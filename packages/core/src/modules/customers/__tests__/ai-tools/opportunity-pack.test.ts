@@ -97,10 +97,19 @@ describe('deal creation and partial updates', () => {
     for (const extra of [{ organizationId: 'x' }, { closedAt: updatedAt }, { ownerId: ownerUserId }, { lossNotes: 'test' }]) {
       expect(create.inputSchema.safeParse({ ...input, ...extra }).success).toBe(false)
     }
-    await expect(create.loadBeforeRecord!({ ...input, valueMode: 'line_items' }, context())).rejects.toThrow(/manual value/)
-    await expect(create.loadBeforeRecord!(input, context({ organizationId: null }))).rejects.toThrow(/organization/)
+    await expect(create.loadBeforeRecord!({ ...input, valueMode: 'line_items' }, context())).rejects.toMatchObject({
+      status: 400,
+      body: { error: 'A manual value includes its currency and cannot be combined with a calculated amount.' },
+    })
+    await expect(create.loadBeforeRecord!(input, context({ organizationId: null }))).rejects.toMatchObject({
+      status: 403,
+      body: { error: 'Select an authorized organization for this deal.' },
+    })
     findMany.mockResolvedValue([])
-    await expect(create.loadBeforeRecord!({ title: input.title, personIds: [personId] }, context())).rejects.toThrow(/linked customer/)
+    await expect(create.loadBeforeRecord!({ title: input.title, personIds: [personId] }, context())).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'A linked customer is unavailable in this organization.' },
+    })
     expect(run).not.toHaveBeenCalled()
   })
 
@@ -296,7 +305,10 @@ describe('reopen and deal history', () => {
     findOne.mockResolvedValueOnce(deal)
       .mockResolvedValueOnce(lost).mockResolvedValueOnce({ ...stage, label: 'Won' })
       .mockResolvedValueOnce(lost).mockResolvedValueOnce({ ...stage, pipelineId: personId })
-    await expect(reopen.handler(input, context())).rejects.toThrow(/already open/)
+    await expect(reopen.handler(input, context())).rejects.toMatchObject({
+      status: 409,
+      body: { error: 'The deal is already open.' },
+    })
     await expect(reopen.handler(input, context())).rejects.toThrow(/open stage/)
     await expect(reopen.handler(input, context())).rejects.toThrow(/pipeline/)
     expect(run).not.toHaveBeenCalled()

@@ -18,7 +18,7 @@ import { translateCustomerToolMessage } from './translations'
  */
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, badRequest, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
 import {
   createAiApiOperationRunner,
@@ -430,12 +430,12 @@ async function stageChange(
   const rawStatus = input.toStage ?? input.closureOutcome
   const status = rawStatus ? canonicalDealStatus(rawStatus, vocabulary) : undefined
   const closure = status ? resolveDealClosure(deal, { status, closureOutcome: input.closureOutcome }, vocabulary) : null
-  if (status && !closure) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.closureConflict', 'The requested deal status conflicts with the closure outcome.'))
+  if (status && !closure) throw badRequest(await translateCustomerToolMessage('customers.aiTools.errors.closureConflict', 'The requested deal status conflicts with the closure outcome.'))
   if (closure?.reopens && !authorizeFeatures(dealReopenFeatures, {
     grantedFeatures: ctx.userFeatures, unrestricted: ctx.isSuperAdmin,
-  })) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.reopenStageAccessRequired', 'Reopening this deal requires sales.reopen. Use customers.reopen_deal.'))
+  })) throw forbidden(await translateCustomerToolMessage('customers.aiTools.errors.reopenStageAccessRequired', 'Reopening this deal requires sales.reopen. Use customers.reopen_deal.'))
   if ((input.lossReasonId || input.lossNotes) && closure?.closureOutcome !== 'lost') {
-    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.lossOutcomeRequired', 'Loss reason and notes require a lost outcome.'))
+    throw badRequest(await translateCustomerToolMessage('customers.aiTools.errors.lossOutcomeRequired', 'Loss reason and notes require a lost outcome.'))
   }
   const stage = input.toPipelineStageId
     ? await loadPipelineStage(resolveEm(ctx), deal.tenantId, input.toPipelineStageId, deal.organizationId)

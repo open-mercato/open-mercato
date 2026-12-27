@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { canonicalCalendarTimezone } from '@open-mercato/core/helpers/calendar/timezone'
 import { expectedRecordVersionFor } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { resolveAiToolUserId } from '@open-mercato/shared/lib/ai/session-user'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, badRequest } from '@open-mercato/shared/lib/crud/errors'
 import { instantToWallTime } from '@open-mercato/shared/lib/time/wall-time'
 import { E } from '#generated/entities.ids.generated'
 import type { CalendarEventTypeBehavior } from '../calendar-event-types'
@@ -27,10 +27,10 @@ const scheduleFields = {
 async function schedule(input: { scheduledAt: string; timezone: string; durationMinutes?: number }) {
   const instant = new Date(input.scheduledAt)
   const timezone = canonicalCalendarTimezone(input.timezone)
-  if (!timezone) throw new Error(await translateCustomerToolMessage('customers.calendar.editor.validation.timezoneInvalid', 'Invalid time zone'))
+  if (!timezone) throw badRequest(await translateCustomerToolMessage('customers.calendar.editor.validation.timezoneInvalid', 'Invalid time zone'))
   const { date, time } = instantToWallTime(instant, timezone)
   if (!input.scheduledAt.endsWith('Z') && input.scheduledAt.slice(0, 16) !== `${date}T${time}`) {
-    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.timezoneOffsetMismatch', 'UTC offset does not match the appointment time zone'))
+    throw badRequest(await translateCustomerToolMessage('customers.aiTools.errors.timezoneOffsetMismatch', 'UTC offset does not match the appointment time zone'))
   }
   return {
     scheduledAt: instant.toISOString(), timezone,
@@ -88,7 +88,7 @@ const conflictsTool: CustomersAiToolDefinition = {
     const access = await interactionQueryAccess(ctx, ['owner_user_id', 'author_user_id', 'duration_minutes'])
     const { scheduledAt, timezone } = await schedule(input)
     const instant = new Date(scheduledAt)
-    if (instant.getUTCSeconds() || instant.getUTCMilliseconds()) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.wholeMinuteRequired', 'Conflict checks require a whole minute'))
+    if (instant.getUTCSeconds() || instant.getUTCMilliseconds()) throw badRequest(await translateCustomerToolMessage('customers.aiTools.errors.wholeMinuteRequired', 'Conflict checks require a whole minute'))
     const { date, time: startTime } = instantToWallTime(instant, timezone)
     const timezoneOffsetMinutes = (Date.parse(`${date}T${startTime}:00Z`) - instant.getTime()) / 60_000
     const { result } = await runCustomerApi<{ result: { conflicts: Conflict[] } }>(ctx, {

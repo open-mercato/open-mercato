@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { notFound } from '@open-mercato/shared/lib/crud/errors'
 import { expectedRecordVersionFor } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { addressCreateSchema, addressUpdateSchema, tagAssignmentSchema } from '../data/validators'
 import { toIso } from './_shared'
@@ -37,7 +38,7 @@ const manageAddress: CustomersAiToolDefinition = {
     }, manageAddress)
     const address = items.find((item) => item.id === addressId && (item.entity_id ?? item.entityId) === entityId)
     const recordVersion = toIso(address?.updated_at ?? address?.updatedAt)
-    if (!address || !recordVersion) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.addressUnavailable', 'Address unavailable for this customer'))
+    if (!address || !recordVersion) throw notFound(await translateCustomerToolMessage('customers.aiTools.errors.addressUnavailable', 'Address unavailable for this customer'))
     return { entityType, recordId: addressId, recordVersion, before: previewFields(address, fields), after: fields }
   },
   async handler(raw, ctx) {
@@ -75,7 +76,7 @@ const manageTag: CustomersAiToolDefinition = {
       method: 'GET', path: '/customers/tags', query: { ids: tagId, pageSize: 1 },
     }, manageTag)
     const tag = items.find((item) => item.id === tagId)
-    if (!tag) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.tagUnavailable', 'Customer tag unavailable'))
+    if (!tag) throw notFound(await translateCustomerToolMessage('customers.aiTools.errors.tagUnavailable', 'Customer tag unavailable'))
     return {
       recordId: entityId, entityType: 'customers.tagAssignment', recordVersion: null,
       before: {}, after: { action, entityId, tagId, label: tag.label },

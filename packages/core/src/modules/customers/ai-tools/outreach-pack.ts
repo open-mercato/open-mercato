@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { expectedRecordVersionFor } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { resolveAiToolUserId } from '@open-mercato/shared/lib/ai/session-user'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { CRM_OUTREACH_POLICY_ID } from '../lib/outreachSuppression'
 import { runCustomerApi } from './api-operation'
 import { readOutreachDelivery } from './outreach-delivery'
@@ -264,7 +264,7 @@ function dispatchTool(
     handler: async (raw, ctx) => {
       const input = schema.parse(raw)
       if (!ctx.approvedPendingActionId || expectedRecordVersionFor(ctx, input.personId) !== input.proposalId) {
-        throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.emailApprovalRequired', 'Explicit approval for this email proposal is required'))
+        throw forbidden(await translateCustomerToolMessage('customers.aiTools.errors.emailApprovalRequired', 'Explicit approval for this email proposal is required'))
       }
       const stopOnReplySince = new Date().toISOString()
       const review = await verifiedReview(ctx, input)

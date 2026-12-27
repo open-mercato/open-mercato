@@ -3,7 +3,7 @@ import type { ValidateSenderChannelService } from '@open-mercato/core/modules/co
 import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { resolveAiToolUserId } from '@open-mercato/shared/lib/ai/session-user'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
@@ -26,16 +26,16 @@ export async function outreachPerson(ctx: CustomersToolContext, personId: string
   const { tenantId, organizationId } = scope
   const userId = resolveAiToolUserId(ctx)
   if (scope.denyAll || !organizationId || !userId) {
-    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.staffOrganizationRequired', 'A staff user and active CRM organization are required'))
+    throw forbidden(await translateCustomerToolMessage('customers.aiTools.errors.staffOrganizationRequired', 'A staff user and active CRM organization are required'))
   }
   const access = resolveAiToolRecordReadGuard(ctx, outreachFeatures)
-  if (!await access.canRead(E.customers.customer_entity, personId)) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.personUnavailable', 'Person unavailable'))
+  if (!await access.canRead(E.customers.customer_entity, personId)) throw notFound(await translateCustomerToolMessage('customers.aiTools.errors.personUnavailable', 'Person unavailable'))
   const person = await findOneWithDecryption(resolveEm(ctx), CustomerEntity,
     { id: personId, tenantId, organizationId, kind: 'person', deletedAt: null },
     { fields: ['id', 'tenantId', 'organizationId', 'primaryEmail', 'updatedAt'], disableIdentityMap: true }, scope,
   )
   if (!person || person.tenantId !== tenantId || person.organizationId !== organizationId) {
-    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.personUnavailable', 'Person unavailable'))
+    throw notFound(await translateCustomerToolMessage('customers.aiTools.errors.personUnavailable', 'Person unavailable'))
   }
   const projected = await access.projectRecord(E.customers.customer_entity, {
     id: personId, primaryEmail: person.primaryEmail, updatedAt: toIso(person.updatedAt),

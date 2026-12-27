@@ -1,5 +1,4 @@
 import { registerModules, withRequestLocale } from '@open-mercato/shared/lib/i18n/server'
-import { runCustomerApi } from '../../ai-tools/api-operation'
 import dealLineTools from '../../ai-tools/deal-lines'
 import { dealListQuery } from '../../ai-tools/deal-read'
 import followUpTools from '../../ai-tools/follow-up-pack'
@@ -13,7 +12,11 @@ import ko from '../../i18n/ko.json'
 import pl from '../../i18n/pl.json'
 import { makeCtx } from './shared'
 
-jest.mock('../../ai-tools/api-operation', () => ({ runCustomerApi: jest.fn() }))
+const mockRun = jest.fn()
+jest.mock('@open-mercato/shared/lib/ai/api-operation-runner', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/ai/api-operation-runner'),
+  createAiApiOperationRunner: () => ({ run: mockRun }),
+}))
 
 const dealId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const personId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
@@ -30,6 +33,10 @@ afterAll(() => {
   jest.restoreAllMocks()
 })
 
+beforeEach(() => {
+  mockRun.mockReset()
+})
+
 it('returns Polish guidance for an invalid close-date range', async () => {
   await expect(withRequestLocale('pl', () => dealListQuery({
     closedAtFrom: '2026-12-28T00:00:00.000Z',
@@ -38,7 +45,7 @@ it('returns Polish guidance for an invalid close-date range', async () => {
 })
 
 it('localizes a line approval preview without changing its reviewed values or version', async () => {
-  jest.mocked(runCustomerApi).mockResolvedValueOnce({ items: [], total: 0, dealUpdatedAt: updatedAt })
+  mockRun.mockResolvedValueOnce({ success: true, data: { items: [], total: 0, dealUpdatedAt: updatedAt } })
   const tool = dealLineTools.find((candidate) => candidate.name === 'customers.manage_deal_line_item')!
   const line = { name: 'Service', quantity: '2', unitPrice: { amount: '12.3', currencyCode: 'PLN' } }
   const preview = await withRequestLocale('pl', () => tool.loadBeforeRecord!({ dealId, action: 'create', line, valueMode: 'line_items' }, {
@@ -70,7 +77,7 @@ it.each(['update', 'delete'] as const)('formats the %s preview while preserving 
     id: lineId, dealId, name: 'Service', quantity: '2', updatedAt: lineUpdatedAt,
     unitPrice: { amount: '12.3', currencyCode: 'PLN' }, discountType: 'percent', discountPercent: '2.5',
   }
-  jest.mocked(runCustomerApi).mockResolvedValueOnce({ items: [existing], total: 1, dealUpdatedAt: updatedAt })
+  mockRun.mockResolvedValueOnce({ success: true, data: { items: [existing], total: 1, dealUpdatedAt: updatedAt } })
   const tool = dealLineTools.find((candidate) => candidate.name === 'customers.manage_deal_line_item')!
   const line = { quantity: '3', unitPrice: { amount: '1234567890123.1234', currencyCode: 'PLN' } }
   const preview = await withRequestLocale('pl', () => tool.loadBeforeRecord!({ dealId, lineId, action, ...(action === 'update' ? { line } : {}) }, {
@@ -92,26 +99,40 @@ it.each(['update', 'delete'] as const)('formats the %s preview while preserving 
   })
 })
 
+it.each([
+  ['  [internal] Route diagnostic', 'Solicitud CRM rechazada'],
+  ['Falta la moneda', 'Falta la moneda'],
+])('filters internal diagnostics before formatting an upstream refusal in Spanish (%s)', async (error, expected) => {
+  const tool = dealLineTools.find((candidate) => candidate.name === 'customers.manage_deal_line_item')!
+  const ctx = makeCtx() as unknown as CustomersToolContext
+  mockRun.mockResolvedValueOnce({ success: false, statusCode: 403, error })
+  await expect(withRequestLocale('es', () => tool.loadBeforeRecord!({ dealId, action: 'delete', lineId: personId }, ctx)))
+    .rejects.toMatchObject({ status: 403, body: { error: `Error en la solicitud CRM: ${expected} (HTTP 403)` } })
+})
+
 it('explains invalid appointment offsets in the request language before querying the calendar', async () => {
   const tool = followUpTools.find((candidate) => candidate.name === 'customers.check_interaction_conflicts')!
   const input = { scheduledAt: '2027-01-08T10:00:00+02:00', timezone: 'Europe/Berlin', ownerUserId: personId }
   const ctx = makeCtx() as unknown as CustomersToolContext
-  jest.mocked(runCustomerApi).mockClear()
   await expect(withRequestLocale('de', () => tool.handler(input, ctx))).rejects.toMatchObject({
-    message: 'Der UTC-Versatz stimmt nicht mit der Zeitzone des Termins überein.',
+    status: 400,
+    body: { error: 'Der UTC-Versatz stimmt nicht mit der Zeitzone des Termins überein.' },
   })
-  expect(runCustomerApi).not.toHaveBeenCalled()
+  expect(mockRun).not.toHaveBeenCalled()
 })
 
 it('explains an existing company link in the language of the intake preview', async () => {
   const tool = relationshipTools.find((candidate) => candidate.name === 'customers.manage_person_company_link')!
   const ctx = makeCtx() as unknown as CustomersToolContext
-  jest.mocked(runCustomerApi).mockResolvedValueOnce({
-    person: { id: personId, organizationId: ctx.organizationId, updatedAt },
-    companies: [{ id: companyId }],
+  mockRun.mockResolvedValueOnce({
+    success: true,
+    data: {
+      person: { id: personId, organizationId: ctx.organizationId, updatedAt },
+      companies: [{ id: companyId }],
+    },
   })
   await expect(withRequestLocale('es', () => tool.loadBeforeRecord!({ action: 'link', personId, companyId }, ctx)))
-    .rejects.toMatchObject({ message: 'Esta empresa ya está vinculada a esta persona.' })
+    .rejects.toMatchObject({ status: 409, body: { error: 'Esta empresa ya está vinculada a esta persona.' } })
 })
 
 it('refuses unapproved email in Korean without sending anything', async () => {
@@ -121,9 +142,9 @@ it('refuses unapproved email in Korean without sending anything', async () => {
     personId, userChannelId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', recipient: 'example@example.test',
     proposalId: 'a'.repeat(64), subject: 'Demo', body: 'Test',
   }
-  jest.mocked(runCustomerApi).mockClear()
   await expect(withRequestLocale('ko', () => tool.handler(input, ctx))).rejects.toMatchObject({
-    message: '이 이메일 제안에는 명시적인 승인이 필요합니다.',
+    status: 403,
+    body: { error: '이 이메일 제안에는 명시적인 승인이 필요합니다.' },
   })
-  expect(runCustomerApi).not.toHaveBeenCalled()
+  expect(mockRun).not.toHaveBeenCalled()
 })

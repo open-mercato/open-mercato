@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { badRequest, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { expectedRecordVersionFor } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { MAX_CUSTOM_FIELD_KEYS_PER_RECORD } from '@open-mercato/shared/modules/entities/validation'
@@ -44,10 +45,10 @@ export async function checkIntakeReferences(
   userId?: string,
 ) {
   const scope = assertTenantScope(ctx)
-  if (tool.isMutation && !scope.organizationId) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.changeOrganizationRequired', 'Select a CRM organization before proposing a change'))
+  if (tool.isMutation && !scope.organizationId) throw badRequest(await translateCustomerToolMessage('customers.aiTools.errors.changeOrganizationRequired', 'Select a CRM organization before proposing a change'))
   if (entityId) {
     const access = resolveAiToolRecordReadGuard(ctx, tool.requiredFeatures)
-    if (!(await canReadCustomerParents(access, { entityId }))) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.customerUnavailable', 'Customer unavailable'))
+    if (!(await canReadCustomerParents(access, { entityId }))) throw notFound(await translateCustomerToolMessage('customers.aiTools.errors.customerUnavailable', 'Customer unavailable'))
   }
   if (userId) await requireInteractionUsersInScope(resolveEm(ctx), scope, { ownerUserId: userId })
 }
@@ -96,7 +97,7 @@ function recordTool(kind: RecordKind, action: 'create' | 'update'): CustomersAiT
       const detail = await runCustomerApi<RecordDetail>(ctx, { method: 'GET', path: `${path}/${id}` }, tool)
       const entity = detail[kind]
       if (!entity || entity.id !== id || entity.organizationId !== ctx.organizationId || entity.tenantId !== ctx.tenantId) {
-        throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.organizationCustomerUnavailable', 'Customer unavailable in the active organization'))
+        throw notFound(await translateCustomerToolMessage('customers.aiTools.errors.organizationCustomerUnavailable', 'Customer unavailable in the active organization'))
       }
       const recordVersion = toIso(entity.updatedAt)
       if (!recordVersion) throw new Error('[internal] Missing customer version')

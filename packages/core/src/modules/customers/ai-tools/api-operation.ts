@@ -25,7 +25,9 @@ export async function runCustomerApi<T>(
   const result = await runner.run<T>(request)
   if (!result.success) {
     if (result.statusCode >= 400 && result.statusCode < 500) {
-      const message = result.error ?? await translateCustomerToolMessage('customers.aiTools.errors.requestFailed', 'CRM request refused')
+      const message = result.error && !result.error.trimStart().startsWith('[internal]')
+        ? result.error
+        : await translateCustomerToolMessage('customers.aiTools.errors.requestFailed', 'CRM request refused')
       const error = await translateCustomerToolMessage('customers.aiTools.errors.requestRefused', '{message} (HTTP {status})', {
         message, status: result.statusCode,
       })

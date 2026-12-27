@@ -5,7 +5,7 @@ import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { fieldHookAppliesTo } from '@open-mercato/shared/lib/access/types'
 import { resolveAiToolUserId } from '@open-mercato/shared/lib/ai/session-user'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { instantToWallTime, isValidTimezone } from '@open-mercato/shared/lib/time/wall-time'
 import { E } from '#generated/entities.ids.generated'
@@ -62,7 +62,7 @@ function snapshot(row: CustomerInteraction) {
 
 async function loadInteraction(ctx: CustomersToolContext, id: string, requiredFeatures: string[]) {
   const scope = await resolveAiToolScope({ ...ctx, tool: { requiredFeatures } })
-  if (scope.denyAll || !scope.organizationId) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.organizationRequired', 'No active CRM organization'))
+  if (scope.denyAll || !scope.organizationId) throw forbidden(await translateCustomerToolMessage('customers.aiTools.errors.organizationRequired', 'No active CRM organization'))
   const access = resolveAiToolRecordReadGuard(ctx, requiredFeatures)
   const row = await findOneWithDecryption(resolveEm(ctx), CustomerInteraction, {
     tenantId: scope.tenantId, organizationId: scope.organizationId, id, deletedAt: null, interactionType: { $ne: 'email' },

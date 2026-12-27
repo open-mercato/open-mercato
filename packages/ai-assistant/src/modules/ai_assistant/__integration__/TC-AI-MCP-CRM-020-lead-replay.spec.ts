@@ -26,7 +26,7 @@ const grants = [
   'customers.interactions.view', 'customers.interactions.manage',
 ]
 
-async function connectWorker(secret: string) {
+async function connectWorker(secret: string, locale: 'en' | 'pl' = 'en') {
   const client = new Client({ name: 'crm-integration-worker', version: '1' })
   const env = Object.fromEntries(Object.entries(process.env)
     .filter((pair): pair is [string, string] => typeof pair[1] === 'string'))
@@ -34,7 +34,7 @@ async function connectWorker(secret: string) {
     command: process.execPath,
     args: ['scripts/mercato-cli.mjs', 'ai_assistant', 'mcp:serve', '--mutation-mode', 'approval'],
     cwd: resolveAppRoot(),
-    env: { ...env, OPEN_MERCATO_API_KEY: secret, OM_LOG_DESTINATION: 'stderr' },
+    env: { ...env, OPEN_MERCATO_API_KEY: secret, OM_FORCE_LOCALE: locale, OM_LOG_DESTINATION: 'stderr' },
     stderr: 'ignore',
   })
   try {
@@ -143,7 +143,7 @@ test('TC-AI-MCP-CRM-020: replay one approved inquiry after a lost stdio response
     } finally {
       await other.close()
     }
-    worker = await connectWorker(key.secret)
+    worker = await connectWorker(key.secret, 'pl')
     for (const step of ['person', 'deal', 'followUp']) {
       const outcome = await advanceCrmLead(worker, journal, lead)
       expect(outcome).toMatchObject({ state: 'waiting', step })
@@ -161,6 +161,18 @@ test('TC-AI-MCP-CRM-020: replay one approved inquiry after a lost stdio response
     const company = await crmRows(request, admin, `companies?search=${encodeURIComponent(lead.company)}`)
     const person = await crmRows(request, admin, `people?search=${encodeURIComponent(lead.email)}`)
     expect(person.primary_email ?? person.primaryEmail).toBe(lead.email)
+    // The restarted worker uses Polish. A duplicate link must be refused
+    // during preview with actionable guidance and no new approval.
+    const duplicateLink = await callCrmTool(worker, {
+      name: 'customers.manage_person_company_link',
+      arguments: { action: 'link', personId: ready.personId, companyId: ready.companyId },
+    })
+    expect(duplicateLink.isError).toBe(true)
+    const [refusal] = z.array(z.object({ type: z.literal('text'), text: z.string() })).nonempty().parse(duplicateLink.content)
+    expect(JSON.parse(refusal.text)).toMatchObject({
+      code: 'EXECUTION_ERROR', error: 'Ta firma jest już powiązana z tą osobą.',
+    })
+
     const link = await crmRows(request, admin, `people/${ready.personId}/companies`)
     const deal = await crmRows(request, admin, `deals?search=${encodeURIComponent(lead.title)}`)
     const task = await crmRows(request, admin, `interactions?dealId=${ready.dealId}`)

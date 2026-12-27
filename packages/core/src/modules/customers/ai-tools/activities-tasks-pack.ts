@@ -8,6 +8,7 @@
  */
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import {
   createAiApiOperationRunner,
   type AiApiOperationRequest,
@@ -158,7 +159,7 @@ async function canonicalActivityGrant(
   }
   const scope = await resolveAiToolScope({ ...ctx, tool: { requiredFeatures } })
   if (scope.denyAll || (scope.organizationIds && !scope.organizationIds.includes(String(body?.organizationId ?? ctx.organizationId)))) {
-    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.interactionOrganizationPermission', 'Canonical interaction management permission is required in this organization'))
+    throw forbidden(await translateCustomerToolMessage('customers.aiTools.errors.interactionOrganizationPermission', 'Canonical interaction management permission is required in this organization'))
   }
   return requiredFeatures
 }

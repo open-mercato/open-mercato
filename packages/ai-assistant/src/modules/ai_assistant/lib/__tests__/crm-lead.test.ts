@@ -191,9 +191,10 @@ describe('supervised CRM inquiry', () => {
     const { control, run, effects } = fixture()
     expect((await run()).state).toBe('ready')
     control[field] = false
-    expect((await run()).state).toBe('review')
+    const reason = field === 'primary' ? 'contact_affiliation_changed' : 'deal_participants_changed'
+    expect(await run()).toEqual({ state: 'review', reason })
     control.outcome = 'won'
-    expect((await run(inquiry, { ...inquiry.followUp, title: 'Onboard' })).state).toBe('review')
+    expect(await run(inquiry, { ...inquiry.followUp, title: 'Onboard' })).toEqual({ state: 'review', reason })
     expect(effects.size).toBe(4)
   })
 
@@ -219,7 +220,8 @@ describe('supervised CRM inquiry', () => {
     expect(await run()).toEqual({ state: 'review', reason: 'schedule_conflict', step: 'followUp' })
     expect(effects.size).toBe(3)
     control.conflict = false
-    expect((await run({ ...inquiry, email: 'different@example.invalid' })).state).toBe('review')
+    expect(await run({ ...inquiry, email: 'different@example.invalid' }))
+      .toEqual({ state: 'review', reason: 'source_or_identity_changed' })
     journal.binding = 'other-org'
     expect(await run()).toEqual({ state: 'review', reason: 'source_or_identity_changed' })
     expect(effects.size).toBe(3)
@@ -228,12 +230,23 @@ describe('supervised CRM inquiry', () => {
   it('allows correcting a conflict before submission and keeps the submitted time fixed', async () => {
     const { run, control, effects } = fixture()
     control.conflict = true
-    expect((await run()).state).toBe('review')
+    expect(await run()).toEqual({ state: 'review', reason: 'schedule_conflict', step: 'followUp' })
     control.conflict = false
     const followUp = { ...inquiry.followUp, scheduledAt: '2027-03-22T13:00:00Z' }
     expect((await run({ ...inquiry, followUp })).state).toBe('ready')
     expect(effects.get('referral.101.followUp')?.args).toMatchObject({ ...followUp, requiredDealState: 'open' })
-    expect((await run()).state).toBe('review')
+    expect(await run()).toEqual({ state: 'review', reason: 'appointment_input_changed', step: 'followUp' })
+  })
+
+  it.each([
+    { change: { scheduledAt: '2026-12-27T09:00:00Z' }, reason: 'appointment_not_future' },
+    { change: { interactionType: 'disabled' }, reason: 'interaction_type_unavailable' },
+  ])('stops before scheduling and returns $reason', async ({ change, reason }) => {
+    const { run, effects } = fixture()
+    expect(await run({ ...inquiry, followUp: { ...inquiry.followUp, ...change } })).toEqual({
+      state: 'review', reason, step: 'followUp',
+    })
+    expect(effects.has('referral.101.followUp')).toBe(false)
   })
 
   it('validates names and time before intake and stops for a loss before qualification', async () => {
@@ -243,7 +256,7 @@ describe('supervised CRM inquiry', () => {
     await expect(run({ ...inquiry, followUp: { ...inquiry.followUp, scheduledAt: '2027-01-01T12:15:01Z' } })).rejects.toThrow()
     expect(effects.size).toBe(0)
     control.outcome = 'lost'
-    expect((await run()).state).toBe('review')
+    expect(await run()).toEqual({ state: 'review', reason: 'deal_not_open' })
     expect(effects.size).toBe(3)
   })
 
@@ -253,11 +266,26 @@ describe('supervised CRM inquiry', () => {
     for (const change of [{ ownerUserId: randomUUID() }, { status: 'canceled' }, { entityId: null },
       { scheduledAt: '2027-05-01T10:00:00Z' }, { dealId: randomUUID() }]) {
       control.interaction = change
-      expect((await run()).state).toBe('review')
+      expect(await run()).toEqual({ state: 'review', reason: 'appointment_changed', step: 'followUp' })
     }
     control.interaction = { status: 'done' }
     expect((await run()).state).toBe('ready')
     expect(effects.size).toBe(4)
+  })
+
+  it('requires a win and the original instructions to resume an undecided handoff', async () => {
+    const { run, control, effects } = fixture()
+    const handoff = { ...inquiry.followUp, title: 'Onboard account', ownerUserId: randomUUID() }
+    expect(await run(inquiry, handoff)).toEqual({ state: 'review', reason: 'win_required' })
+    expect(effects.size).toBe(4)
+    control.outcome = 'won'
+    control.status = 'pending'
+    const waiting = await run(inquiry, handoff)
+    const actionId = effects.get('referral.101.handoff')?.actionId
+    expect(waiting).toEqual({ state: 'waiting', step: 'handoff', actionId })
+    expect(await run()).toEqual({ state: 'review', reason: 'handoff_input_required', actionId })
+    expect(await run(inquiry, handoff)).toEqual(waiting)
+    expect(effects.size).toBe(5)
   })
 
   it('only proposes one named handoff for a verified win and never converts an order', async () => {
@@ -273,12 +301,13 @@ describe('supervised CRM inquiry', () => {
     expect(await run(inquiry, handoff)).toEqual(won)
     expect(await run()).toEqual(won)
     control.outcome = 'open'
-    expect((await run()).state).toBe('review')
+    expect(await run()).toEqual({ state: 'review', reason: 'handoff_changed' })
     control.outcome = 'won'
     expect(effects.size).toBe(5)
     expect(effects.get('referral.101.handoff')).toMatchObject({
       name: 'customers.schedule_interaction', args: { ...handoff, requiredDealState: 'won' },
     })
-    expect((await run(inquiry, { ...handoff, ownerUserId: randomUUID() })).state).toBe('review')
+    expect(await run(inquiry, { ...handoff, ownerUserId: randomUUID() }))
+      .toEqual({ state: 'review', reason: 'appointment_input_changed', step: 'handoff' })
   })
 })

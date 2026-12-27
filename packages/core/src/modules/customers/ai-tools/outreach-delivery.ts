@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { conflict, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
@@ -47,7 +48,7 @@ export async function readOutreachDelivery(
   const messageEntityId = E.messages?.message
   const access = resolveAiToolRecordReadGuard(ctx, outreachFeatures)
   if (!messageEntityId || !person.recipient || !await access.canRead(messageEntityId, messageId)) {
-    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.deliveryUnavailable', 'CRM delivery unavailable'))
+    throw notFound(await translateCustomerToolMessage('customers.aiTools.errors.deliveryUnavailable', 'CRM delivery unavailable'))
   }
   const em = resolveEm(ctx)
   const message = await findOneWithDecryption<MailMessage>(em, 'Message' as never, {
@@ -55,7 +56,7 @@ export async function readOutreachDelivery(
     sourceEntityType: 'communication_channels.send_as_user', visibility: 'public', isDraft: false, emailSendSeparately: false,
   }, { fields: ['id', 'threadId', 'parentMessageId', 'senderUserId', 'sourceEntityId'], disableIdentityMap: true }, scope)
   if (!message || message.senderUserId !== userId || message.sourceEntityId !== userChannelId) {
-    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.deliveryUnavailable', 'CRM delivery unavailable'))
+    throw notFound(await translateCustomerToolMessage('customers.aiTools.errors.deliveryUnavailable', 'CRM delivery unavailable'))
   }
   const link = await findOneWithDecryption<MailLink>(em, 'MessageChannelLink' as never, {
     ...scope, messageId, direction: 'outbound', channelType: 'email', externalParticipantId: null,
@@ -63,17 +64,17 @@ export async function readOutreachDelivery(
   const parsed = metadataSchema.safeParse(link?.channelMetadata)
   if (!link || !parsed.success || parsed.data.crmPersonId !== personId
     || parsed.data.outboundPolicyContext.personId !== personId || !parsed.data.outboundRequiredPolicyIds.includes(CRM_OUTREACH_POLICY_ID)) {
-    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.deliveryUnavailable', 'CRM delivery unavailable'))
+    throw notFound(await translateCustomerToolMessage('customers.aiTools.errors.deliveryUnavailable', 'CRM delivery unavailable'))
   }
   const metadata = parsed.data
   const dealId = outreachDealId(metadata.outboundPolicyContext.objects)
-  if (dealId === null) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.deliveryUnavailable', 'CRM delivery unavailable'))
+  if (dealId === null) throw notFound(await translateCustomerToolMessage('customers.aiTools.errors.deliveryUnavailable', 'CRM delivery unavailable'))
   const participants = await findWithDecryption<MailRecipient>(em, 'MessageExternalParticipant' as never, { ...scope, messageId },
     { fields: ['role', 'email', 'deliveryStatus', 'sentAt', 'nextAttemptAt'], limit: 2, disableIdentityMap: true }, scope)
   const participant = participants[0]
   if (participants.length !== 1 || participant.role !== 'to' || metadata.to.length !== 1 || metadata.cc?.length || metadata.bcc?.length
     || participant.email.toLowerCase() !== metadata.to[0].toLowerCase()) {
-    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.singleRecipientRequired', 'Expected one matching CRM recipient'))
+    throw conflict(await translateCustomerToolMessage('customers.aiTools.errors.singleRecipientRequired', 'Expected one matching CRM recipient'))
   }
   const status = metadata.lastError === 'delivery_outcome_unknown' ? 'unknown'
     : participant.deliveryStatus === 'sent' && participant.sentAt ? 'sent'

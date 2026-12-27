@@ -2,6 +2,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { translateCustomerToolMessage } from './translations'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { badRequest, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { expectedRecordVersionFor, type AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { moneyInputSchema } from '@open-mercato/shared/lib/money'
 import { dealLineCreateSchema, dealLineUpdateSchema } from '../data/validators'
@@ -61,7 +62,7 @@ const manageInput = z.strictObject({
 type LineInput = z.infer<typeof manageInput>
 
 async function readLine(input: LineInput, ctx: CustomersToolContext) {
-  if (!ctx.organizationId) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.lineOrganizationRequired', 'Select an organization before changing a deal line.'))
+  if (!ctx.organizationId) throw badRequest(await translateCustomerToolMessage('customers.aiTools.errors.lineOrganizationRequired', 'Select an organization before changing a deal line.'))
   const { dealId, lineId } = input
   const page = await runCustomerApi<LinesPage>(ctx, {
     method: 'GET', path, query: { dealId, ...(lineId ? { id: lineId } : {}), page: 1, pageSize: 1 },
@@ -69,7 +70,7 @@ async function readLine(input: LineInput, ctx: CustomersToolContext) {
   const existing = lineId ? page.items.find((row) => row.id === lineId && row.dealId === dealId) : undefined
   const parentVersion = toIso(page.dealUpdatedAt)
   const lineVersion = toIso(existing?.updatedAt)
-  if (!parentVersion || (lineId && !lineVersion)) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.lineUnavailable', 'The deal or line is unavailable. Reload the deal before continuing.'))
+  if (!parentVersion || (lineId && !lineVersion)) throw notFound(await translateCustomerToolMessage('customers.aiTools.errors.lineUnavailable', 'The deal or line is unavailable. Reload the deal before continuing.'))
   return { existing, version: lineVersion ? lineVersion + '|' + parentVersion : parentVersion }
 }
 

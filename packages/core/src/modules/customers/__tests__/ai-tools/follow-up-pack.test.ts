@@ -123,6 +123,8 @@ it('rechecks the won deal, view permission and version for a linked onboarding t
 it('rejects invalid time zones, nonexistent local times, unscoped owners and arbitrary API fields', async () => {
   const schedule = tool('schedule_interaction')
   const input = { ...date, ownerUserId, interactionType: 'task', title: 'Onboard' }
+  await expect(schedule.loadBeforeRecord!({ ...input, scheduledAt: '2027-03-28T02:30:00+01:00' }, context()))
+    .rejects.toMatchObject({ status: 400, body: { error: 'UTC offset does not match the appointment time zone' } })
   for (const patch of [
     { timezone: 'X/Unknown' }, { scheduledAt: '2027-03-28T02:30:00+01:00' },
     { scheduledAt: '2027-03-20T14:30:00' }, { interactionType: 'email' }, { tenantId: 'other' },
