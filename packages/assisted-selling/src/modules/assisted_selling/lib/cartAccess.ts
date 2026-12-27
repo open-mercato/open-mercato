@@ -10,6 +10,7 @@ export type AssistedSellingCartSummary = {
   tenantId: string
   organizationId: string
   storeId: string | null
+  channel?: string | null
   kind: string
   status: string
   customerId: string | null

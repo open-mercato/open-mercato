@@ -7,9 +7,11 @@ import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 
 export { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+export { applyLiveProposalCountDelta } from '../lib/liveProposalCount'
 
 export const ASSISTED_SELLING_STORE_SETTINGS_RESOURCE_KIND = 'assisted_selling.store_settings'
 export const ASSISTED_SELLING_THREAD_RESOURCE_KIND = 'assisted_selling.thread'
+export const ASSISTED_SELLING_PROPOSAL_RESOURCE_KIND = 'assisted_selling.proposal'
 
 /**
  * Wildcard-aware feature check through `rbacService` (spec §6.1, S21), evaluated in the

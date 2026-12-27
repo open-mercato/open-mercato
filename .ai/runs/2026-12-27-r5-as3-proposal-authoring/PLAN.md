@@ -16,8 +16,8 @@
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
 | 1 | 1.1 | Spec rev 6.10: organization, locking, compensation, withdraw on closed threads, re-author pre-checks, error rows, AS3 gate, changelog | inline | done | 6f84f4c161 |
-| 2 | 2.1 | API-key actor in requireActorId (D-AS3-2) for open, join, leave, assign and post | inline | done | pending |
-| 2 | 2.2 | Proposal validators, digest, counter SQL, cart command duck types and error mapping, buyer resolution, route helpers and locale keys | inline | todo | — |
+| 2 | 2.1 | API-key actor in requireActorId (D-AS3-2) for open, join, leave, assign and post | inline | done | def12d2172 |
+| 2 | 2.2 | Proposal validators, digest, counter SQL, cart command duck types and error mapping, buyer resolution, route helpers and locale keys | inline | done | pending |
 | 2 | 2.3 | Author command with performAuthorProposal, scoped proposal lookup and compensation | inline | todo | — |
 | 2 | 2.4 | Withdraw command: reject first, abandoned resume, conditional claim | inline | todo | — |
 | 2 | 2.5 | Re-author saga and reauthorProposalForMergeRetarget | inline | todo | — |

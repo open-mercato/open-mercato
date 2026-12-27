@@ -15,10 +15,11 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 import {
   ASSISTED_SELLING_MESSAGE_MAX_LENGTH,
   assistedSellingMessagePostRequestSchema,
+  assistedSellingProposalAuthorRequestSchema,
   assistedSellingThreadListQuerySchema,
   assistedSellingThreadOpenRequestSchema,
 } from '../../data/validators'
-import { respondWithStaffRouteError } from '../staffRoute'
+import { parseProposalIdParam, respondWithStaffRouteError } from '../staffRoute'
 
 const CART_ID = '33333333-3333-4333-8333-333333333333'
 
@@ -145,5 +146,27 @@ describe('respondWithStaffRouteError', () => {
     expect(response.status).toBe(400)
     const payload = await response.json()
     expect(payload.error).toBe('Message cannot exceed 2000 characters.')
+  })
+})
+
+describe('proposal routes', () => {
+  it('answers 400 invalid_proposal_id for a non-uuid proposal id', async () => {
+    const error = await parseProposalIdParam({ params: { id: 'not-a-uuid' } }).catch((err: unknown) => err)
+    expect(error).toMatchObject({ status: 400, body: { code: 'invalid_proposal_id', error: 'assisted_selling.errors.invalid_proposal_id' } })
+    await expect(parseProposalIdParam({ params: Promise.resolve({ id: CART_ID }) })).resolves.toBe(CART_ID)
+  })
+
+  it('gives a too-long proposal note the localized limit message', async () => {
+    const err = parseError(() =>
+      assistedSellingProposalAuthorRequestSchema.parse({
+        lines: [{ productId: CART_ID, quantity: '1' }],
+        note: 'x'.repeat(ASSISTED_SELLING_MESSAGE_MAX_LENGTH + 1),
+        idempotencyKey: 'key-12345678',
+      }),
+    )
+
+    const response = await respondWithStaffRouteError(err, 'assisted_selling.errors.unexpected', 'assisted_selling.proposal.author')
+    expect(response.status).toBe(400)
+    expect((await response.json()).error).toBe('Message cannot exceed 2000 characters.')
   })
 })
