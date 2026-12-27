@@ -4,6 +4,7 @@ import type { CommandExecuteResult, CommandRuntimeContext, CommandUndoLogEntry }
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CheckoutLink } from '../data/entities'
 import type { CheckoutLinkCartTemplateLineInput } from '../data/validators'
@@ -27,6 +28,18 @@ type AggregateActionLogService = {
     input: { id: string; tenantId: string; organizationId: string; context: Record<string, unknown> },
     em: EntityManager,
   ): Promise<boolean>
+}
+
+async function requireAggregateHistory(ctx: CommandRuntimeContext): Promise<AggregateActionLogService> {
+  const service = tryResolve<AggregateActionLogService>(ctx.container, 'actionLogService')
+  if (!service || typeof service.findForRecovery !== 'function' || typeof service.updateTransactionalContext !== 'function') {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(503, {
+      error: translate('checkout.errors.cartTemplate.historyUnavailable', 'This change cannot be saved because its undo history is unavailable. Try again later.'),
+      code: 'checkout_link_history_unavailable',
+    })
+  }
+  return service
 }
 
 const childCommands = new Set([
@@ -97,18 +110,24 @@ export async function saveAggregateLines<TResult extends object>(
   rawLines: unknown,
   writeParent: (ctx: CommandRuntimeContext) => Promise<TResult>,
   resolveLinkId: (result: TResult) => string,
+  existingLinkId?: string,
 ): Promise<TResult> {
   if (!ctx.transactionalEm || !ctx.transactionLifetime) {
     throw new Error('[internal] Cart template aggregate requires an owned command transaction')
   }
+  const scope = resolveCommandScope(ctx)
+  const existingRows = existingLinkId
+    ? await loadLiveCartTemplateLines(resolveLinkCommandEm(ctx), existingLinkId, scope)
+    : []
+  const emptyUnchanged = Array.isArray(rawLines) && rawLines.length === 0 && existingRows.length === 0
+  if (!emptyUnchanged) await requireAggregateHistory(ctx)
   const parentCtx = childContext(ctx)
   aggregateParentWrites.add(parentCtx)
   const result = await writeParent(parentCtx)
+  if (emptyUnchanged) return result
   const linkId = resolveLinkId(result)
   const link = await lockCheckoutLinkAggregate(ctx, linkId)
   if (!link || link.deletedAt) throw await aggregateConflict()
-  const scope = resolveCommandScope(ctx)
-  const existingRows = await loadLiveCartTemplateLines(resolveLinkCommandEm(ctx), linkId, scope)
   const lines: CheckoutLinkCartTemplateLineInput[] = await prepareLinkCartTemplateLines({
     rawLines, target: resolveCartTemplateTarget({}, link), existingRows, container: ctx.container, scope,
   })
@@ -130,7 +149,7 @@ export async function saveAggregateLines<TResult extends object>(
 }
 
 async function readChildOperation(ctx: CommandRuntimeContext, operation: CartTemplateChildOperation, linkId: string): Promise<StoredChildOperation> {
-  const service = ctx.container.resolve<AggregateActionLogService>('actionLogService')
+  const service = await requireAggregateHistory(ctx)
   const scope = resolveCommandScope(ctx)
   if (!ctx.transactionalEm) throw await aggregateConflict()
   const entry = await service.findForRecovery(operation.id, scope, ctx.transactionalEm)
@@ -149,7 +168,7 @@ export async function assertAggregateReplayVersion(
 ): Promise<CheckoutLink> {
   const link = await lockCheckoutLinkAggregate(ctx, snapshot.id)
   if (!link || link.isLocked) throw await aggregateConflict()
-  const service = ctx.container.resolve<AggregateActionLogService>('actionLogService')
+  const service = await requireAggregateHistory(ctx)
   const scope = resolveCommandScope(ctx)
   const source = operation === 'redo' && logEntry.id && ctx.transactionalEm
     ? await service.findForRecovery(logEntry.id, scope, ctx.transactionalEm)
@@ -179,10 +198,10 @@ export async function undoAggregateChildren(ctx: CommandRuntimeContext, linkId: 
 
 export async function recordAggregateUndoVersion(ctx: CommandRuntimeContext, logEntry: CommandUndoLogEntry, link: CheckoutLink): Promise<void> {
   if (!ctx.transactionalEm || !logEntry.id) throw await aggregateConflict()
+  const service = await requireAggregateHistory(ctx)
   touchCheckoutLinkVersion(link)
   await ctx.transactionalEm.flush()
   const context = isRecord(logEntry.contextJson) ? logEntry.contextJson : {}
-  const service = ctx.container.resolve<AggregateActionLogService>('actionLogService')
   if (!await service.updateTransactionalContext({
     id: logEntry.id, ...resolveCommandScope(ctx), context: { ...context, [REPLAY_STATE_KEY]: { updatedAt: link.updatedAt.toISOString() } },
   }, ctx.transactionalEm)) throw await aggregateConflict()

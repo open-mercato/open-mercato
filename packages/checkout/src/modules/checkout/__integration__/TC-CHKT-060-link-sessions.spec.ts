@@ -42,7 +42,7 @@ import {
 } from './helpers/sessions'
 
 export const integrationMeta = {
-  dependsOnModules: ['checkout', 'cart', 'catalog', 'ecommerce', 'customer_accounts', 'customers', 'sales'],
+  dependsOnModules: ['checkout', 'cart', 'catalog', 'ecommerce', 'customer_accounts', 'customers', 'sales', 'audit_logs'],
 }
 
 const LINKS_PATH = '/api/checkout/links'

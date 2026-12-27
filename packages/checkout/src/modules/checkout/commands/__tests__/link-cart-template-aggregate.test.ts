@@ -358,3 +358,59 @@ test('rolls back both aggregates when an interceptor rewrites a child to another
   expect(setup.state).toEqual(before)
   expect(emitCheckoutEvent).not.toHaveBeenCalled()
 })
+
+test.each(['absent', 'findForRecovery', 'updateTransactionalContext'] as const)('refuses aggregate creation before any mutation when history capability is %s', async (missing) => {
+  const setup = fixture()
+  setup.ctx.container.register('actionLogService', asValue(missing === 'absent' ? undefined : { ...setup.service, [missing]: undefined }))
+  await expect(setup.create()).rejects.toMatchObject({ status: 503, body: { code: 'checkout_link_history_unavailable' } })
+  expect(setup.state).toEqual({ links: [], lines: [], logs: [] })
+  expect(emitCheckoutEvent).not.toHaveBeenCalled()
+})
+
+test('requires complete history before clearing existing children, while header-only writes remain available', async () => {
+  const setup = fixture()
+  const created = await setup.create()
+  setup.ctx.container.register('actionLogService', asValue({ ...setup.service, updateTransactionalContext: undefined }))
+  await setup.update(created.result.id, { title: 'Header stays available' })
+  const before = structuredClone(setup.state)
+  jest.mocked(emitCheckoutEvent).mockClear()
+  await expect(setup.update(created.result.id, { title: 'Must not persist', cartTemplateLines: [] }))
+    .rejects.toMatchObject({ status: 503 })
+  expect(setup.state).toEqual(before)
+  expect(emitCheckoutEvent).not.toHaveBeenCalled()
+})
+
+test('an empty list without children keeps ordinary parent undo and redo when aggregate history is unavailable', async () => {
+  const setup = fixture()
+  setup.ctx.container.register('actionLogService', asValue({ ...setup.service, findForRecovery: undefined, updateTransactionalContext: undefined }))
+  const created = await setup.bus.execute<Record<string, unknown>, { id: string }>('checkout.link.create', {
+    input: { name: 'Empty link', checkoutType: 'simple_checkout', gatewayProviderKey: 'mock', cartTemplateLines: [] }, ctx: setup.ctx,
+  })
+  expect(setup.liveLines()).toEqual([])
+  const updated = await setup.update(created.result.id, { title: 'Empty parent update', cartTemplateLines: [] })
+  await setup.bus.undo(updated.logEntry.undoToken, setup.ctx)
+  await setup.bus.execute('checkout.cartTemplate.create', {
+    input: { ...line('Later independent child'), linkId: created.result.id }, ctx: setup.ctx,
+  })
+  const independentLines = lineState(setup)
+  await setup.redo(updated.logEntry.id)
+  expect(setup.state.links[0].title).toBe('Empty parent update')
+  expect(lineState(setup)).toEqual(independentLines)
+  expect(setup.liveLines()).toHaveLength(1)
+})
+
+test.each(['undo', 'redo'] as const)('refuses aggregate %s before mutations when history loses a required capability', async (operation) => {
+  const setup = fixture()
+  const created = await setup.create()
+  const updated = await setup.update(created.result.id, {
+    cartTemplateLines: setup.liveLines().map((row, index) => ({ ...fields(row), quantity: index + 3 })),
+  })
+  if (operation === 'redo') await setup.bus.undo(updated.logEntry.undoToken, setup.ctx)
+  setup.ctx.container.register('actionLogService', asValue({ ...setup.service, updateTransactionalContext: undefined }))
+  const before = structuredClone(setup.state)
+  jest.mocked(emitCheckoutEvent).mockClear()
+  await expect(operation === 'undo' ? setup.bus.undo(updated.logEntry.undoToken, setup.ctx) : setup.redo(updated.logEntry.id))
+    .rejects.toMatchObject({ status: 503, body: { code: 'checkout_link_history_unavailable' } })
+  expect(setup.state).toEqual(before)
+  expect(emitCheckoutEvent).not.toHaveBeenCalled()
+})

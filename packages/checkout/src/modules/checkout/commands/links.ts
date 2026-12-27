@@ -209,7 +209,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
       organizationId: link.organizationId,
     })
     const snapshot = captureLinkSnapshot(link, custom)
-    if (splitCartTemplateLinesBody(input).present) snapshot.cartTemplateLines = await captureAggregateLines(ctx, link.id)
+    if (readAggregateChildOperations(result) !== undefined) snapshot.cartTemplateLines = await captureAggregateLines(ctx, link.id)
     return snapshot
   },
   buildLog: async ({ result, snapshots }) => {
@@ -380,7 +380,7 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
     if (aggregate.present) {
       return saveAggregateLines(ctx, aggregate.rawLines,
         async (parentCtx) => await updateLinkCommand.execute(aggregate.linkBody, parentCtx),
-        () => parsed.id)
+        () => parsed.id, parsed.id)
     }
     const nextValues = toTemplateOrLinkMutationInput(link, parsed)
     if (!isAggregateParentWrite(ctx) && Object.prototype.hasOwnProperty.call(rawInput, 'flatRateShipping')
@@ -456,7 +456,7 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
       organizationId: link.organizationId,
     })
     const snapshot = captureLinkSnapshot(link, custom)
-    if (splitCartTemplateLinesBody(input).present) snapshot.cartTemplateLines = await captureAggregateLines(ctx, link.id)
+    if (readAggregateChildOperations(result) !== undefined) snapshot.cartTemplateLines = await captureAggregateLines(ctx, link.id)
     return snapshot
   },
   buildLog: async ({ snapshots, result }) => {
@@ -532,7 +532,9 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
     const undo = extractUndoPayload<CheckoutLinkUndoPayload>(logEntry)
     const before = undo?.before
     const after = undo?.after
-    if (!before?.cartTemplateLines || !after?.cartTemplateLines) return updateLinkCommand.execute(input, ctx)
+    if (!before?.cartTemplateLines || !after?.cartTemplateLines) {
+      return updateLinkCommand.execute(splitCartTemplateLinesBody(input).linkBody, ctx)
+    }
     const link = await assertAggregateReplayVersion(ctx, logEntry, before, 'redo')
     const em = resolveLinkCommandEm(ctx)
     await ctx.beforeTransactionalWrite?.(em, input)
