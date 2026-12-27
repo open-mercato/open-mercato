@@ -11,6 +11,7 @@
 .github/scripts/                       @open-mercato/deploy-admins
 scripts/ci/                            @open-mercato/deploy-admins
 scripts/lib/                           @open-mercato/deploy-admins
+scripts/check-version-alignment.sh     @open-mercato/deploy-admins
 scripts/publish-packages.sh            @open-mercato/deploy-admins
 scripts/release-line.mts               @open-mercato/deploy-admins
 scripts/release-snapshot.sh            @open-mercato/deploy-admins
