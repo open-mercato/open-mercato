@@ -21,6 +21,7 @@ import {
   createAuditableDictionaryEntry,
   DICTIONARY_ENTRY_RESOURCE_KIND,
   listActionLogs,
+  redoAction,
   undoAction,
 } from './helpers/auditLogsApi'
 
@@ -31,11 +32,11 @@ export const integrationMeta = {
 const INTERACTIONS_PATH = '/api/customers/interactions'
 const PEOPLE_PATH = '/api/customers/people'
 
-async function findUndoToken(
+async function findUndoableActionLog(
   request: APIRequestContext,
   token: string,
   params: { resourceKind: string; resourceId: string; commandId: string },
-): Promise<string> {
+): Promise<{ id: string; undoToken: string }> {
   const { status, body } = await listActionLogs(request, token, {
     resourceKind: params.resourceKind,
     resourceId: params.resourceId,
@@ -50,7 +51,7 @@ async function findUndoToken(
       && Boolean(item.undoToken),
   )
   expect(entry?.undoToken, `Expected undoToken for ${params.commandId} (${params.resourceId})`).toBeTruthy()
-  return entry!.undoToken as string
+  return { id: entry!.id, undoToken: entry!.undoToken as string }
 }
 
 test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, channels, and calendars', () => {
@@ -156,19 +157,19 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
       expect(directDelete.status()).toBe(403)
 
       // Admin discovers undoToken and attempts undo -> 403
-      const composeUndoToken = await findUndoToken(request, tenantAdminToken, {
+      const composeLog = await findUndoableActionLog(request, tenantAdminToken, {
         resourceKind: 'messages.message',
         resourceId: composedId,
         commandId: 'messages.messages.compose',
       })
-      const adminUndoCompose = await undoAction(request, tenantAdminToken, composeUndoToken)
+      const adminUndoCompose = await undoAction(request, tenantAdminToken, composeLog.undoToken)
       expect(adminUndoCompose.status()).toBe(403)
 
       // Message remains readable for A and B
       expect((await apiRequest(request, 'GET', `/api/messages/${composedId}?skipMarkRead=1`, { token: senderToken })).status()).toBe(200)
       expect((await apiRequest(request, 'GET', `/api/messages/${composedId}?skipMarkRead=1`, { token: recipientToken })).status()).toBe(200)
 
-      // 2. Draft edit (A creates and updates a draft)
+      // 2. Draft edit (A creates and updates a draft) + undo/redo checks
       const draftRes = await apiRequest(request, 'POST', '/api/messages', {
         token: senderToken,
         data: {
@@ -193,13 +194,15 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
       })
       expect(editDraftRes.status()).toBe(200)
 
-      const draftUndoToken = await findUndoToken(request, tenantAdminToken, {
+      const draftLog = await findUndoableActionLog(request, tenantAdminToken, {
         resourceKind: 'messages.message',
         resourceId: draftId,
         commandId: 'messages.messages.update_draft',
       })
-      expect((await undoAction(request, tenantAdminToken, draftUndoToken)).status()).toBe(403)
-      expect((await undoAction(request, senderToken, draftUndoToken)).status()).toBe(200)
+      expect((await undoAction(request, tenantAdminToken, draftLog.undoToken)).status()).toBe(403)
+      expect((await undoAction(request, senderToken, draftLog.undoToken)).status()).toBe(200)
+      expect((await redoAction(request, tenantAdminToken, draftLog.id)).status()).toBe(403)
+      expect((await redoAction(request, senderToken, draftLog.id)).status()).toBe(200)
 
       // 3. Reply (B replies to A's message)
       const replyRes = await apiRequest(request, 'POST', `/api/messages/${composedId}/reply`, {
@@ -210,13 +213,13 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
       const replyId = expectId((await readJsonSafe<{ id?: string }>(replyRes))?.id, 'Reply id')
       messagesToCleanup.push({ id: replyId, token: recipientToken })
 
-      const replyUndoToken = await findUndoToken(request, tenantAdminToken, {
+      const replyLog = await findUndoableActionLog(request, tenantAdminToken, {
         resourceKind: 'messages.message',
         resourceId: replyId,
         commandId: 'messages.messages.reply',
       })
-      expect((await undoAction(request, tenantAdminToken, replyUndoToken)).status()).toBe(403)
-      expect((await undoAction(request, recipientToken, replyUndoToken)).status()).toBe(200)
+      expect((await undoAction(request, tenantAdminToken, replyLog.undoToken)).status()).toBe(403)
+      expect((await undoAction(request, recipientToken, replyLog.undoToken)).status()).toBe(200)
 
       // 4. Forward (B forwards A's message)
       const forwardRes = await apiRequest(request, 'POST', `/api/messages/${composedId}/forward`, {
@@ -230,16 +233,29 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
       const forwardId = expectId((await readJsonSafe<{ id?: string }>(forwardRes))?.id, 'Forward id')
       messagesToCleanup.push({ id: forwardId, token: recipientToken })
 
-      const forwardUndoToken = await findUndoToken(request, tenantAdminToken, {
+      const forwardLog = await findUndoableActionLog(request, tenantAdminToken, {
         resourceKind: 'messages.message',
         resourceId: forwardId,
         commandId: 'messages.messages.forward',
       })
-      expect((await undoAction(request, tenantAdminToken, forwardUndoToken)).status()).toBe(403)
-      expect((await undoAction(request, recipientToken, forwardUndoToken)).status()).toBe(200)
+      expect((await undoAction(request, tenantAdminToken, forwardLog.undoToken)).status()).toBe(403)
+      expect((await undoAction(request, recipientToken, forwardLog.undoToken)).status()).toBe(200)
+
+      // 4b. Recipient delete_for_actor (B deletes A's message for self)
+      const recipientDeleteRes = await apiRequest(request, 'DELETE', `/api/messages/${composedId}`, {
+        token: recipientToken,
+      })
+      expect(recipientDeleteRes.status()).toBe(200)
+      const deleteForActorLog = await findUndoableActionLog(request, tenantAdminToken, {
+        resourceKind: 'messages.message',
+        resourceId: composedId,
+        commandId: 'messages.messages.delete_for_actor',
+      })
+      expect((await undoAction(request, tenantAdminToken, deleteForActorLog.undoToken)).status()).toBe(403)
+      expect((await undoAction(request, recipientToken, deleteForActorLog.undoToken)).status()).toBe(200)
 
       // 5. Owner A can still undo their own original composed message (admin's 403 did not consume the token)
-      expect((await undoAction(request, senderToken, composeUndoToken)).status()).toBe(200)
+      expect((await undoAction(request, senderToken, composeLog.undoToken)).status()).toBe(200)
       expect((await apiRequest(request, 'GET', `/api/messages/${composedId}?skipMarkRead=1`, { token: senderToken })).status()).toBe(404)
       expect((await apiRequest(request, 'GET', `/api/messages/${composedId}?skipMarkRead=1`, { token: recipientToken })).status()).toBe(404)
 
@@ -248,12 +264,12 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
         keyPrefix: `qa13937_${seed.slice(0, 8)}`,
       })
       dictionaryId = createdDict.dictionaryId
-      const dictUndoToken = await findUndoToken(request, tenantAdminToken, {
+      const dictLog = await findUndoableActionLog(request, tenantAdminToken, {
         resourceKind: DICTIONARY_ENTRY_RESOURCE_KIND,
         resourceId: createdDict.entryId,
         commandId: 'dictionaries.entries.create',
       })
-      expect((await undoAction(request, tenantAdminToken, dictUndoToken)).status()).toBe(200)
+      expect((await undoAction(request, tenantAdminToken, dictLog.undoToken)).status()).toBe(200)
     } finally {
       for (const message of messagesToCleanup.reverse()) {
         await apiRequest(request, 'DELETE', `/api/messages/${message.id}`, { token: message.token }).catch(() => undefined)
@@ -301,6 +317,7 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
           'communication_channels.connect_user_channel',
           'audit_logs.view_self',
           'audit_logs.undo_self',
+          'audit_logs.redo_self',
         ],
         organizations: [organizationId],
       })
@@ -317,6 +334,8 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
           'audit_logs.view_tenant',
           'audit_logs.undo_self',
           'audit_logs.undo_tenant',
+          'audit_logs.redo_self',
+          'audit_logs.redo_tenant',
         ],
         organizations: [organizationId],
       })
@@ -352,13 +371,15 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
       )
       expect(disconnectRes.status()).toBe(204)
 
-      const disconnectUndoToken = await findUndoToken(request, tenantAdminToken, {
+      const disconnectLog = await findUndoableActionLog(request, tenantAdminToken, {
         resourceKind: 'communication_channels.channel',
         resourceId: disconnectChannelId,
         commandId: 'communication_channels.channel.disconnect',
       })
-      expect((await undoAction(request, tenantAdminToken, disconnectUndoToken)).status()).toBe(403)
-      expect((await undoAction(request, ownerToken, disconnectUndoToken)).status()).toBe(200)
+      expect((await undoAction(request, tenantAdminToken, disconnectLog.undoToken)).status()).toBe(403)
+      expect((await undoAction(request, ownerToken, disconnectLog.undoToken)).status()).toBe(200)
+      expect((await redoAction(request, tenantAdminToken, disconnectLog.id)).status()).toBe(403)
+      expect((await redoAction(request, ownerToken, disconnectLog.id)).status()).toBe(200)
 
       // Personal channel delete
       const deleteChannelId = await seedConnectedChannel(request, ownerToken, {
@@ -374,13 +395,13 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
       )
       expect(deleteRes.status()).toBe(204)
 
-      const deleteUndoToken = await findUndoToken(request, tenantAdminToken, {
+      const deleteLog = await findUndoableActionLog(request, tenantAdminToken, {
         resourceKind: 'communication_channels.channel',
         resourceId: deleteChannelId,
         commandId: 'communication_channels.channel.delete',
       })
-      expect((await undoAction(request, tenantAdminToken, deleteUndoToken)).status()).toBe(403)
-      expect((await undoAction(request, ownerToken, deleteUndoToken)).status()).toBe(200)
+      expect((await undoAction(request, tenantAdminToken, deleteLog.undoToken)).status()).toBe(403)
+      expect((await undoAction(request, ownerToken, deleteLog.undoToken)).status()).toBe(200)
     } finally {
       for (const channelId of channelIds) {
         await deleteChannelIfExists(request, ownerToken, channelId)
@@ -424,6 +445,7 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
           'customers.interactions.manage',
           'audit_logs.view_self',
           'audit_logs.undo_self',
+          'audit_logs.redo_self',
         ],
         organizations: [organizationId],
       })
@@ -441,6 +463,8 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
           'audit_logs.view_tenant',
           'audit_logs.undo_self',
           'audit_logs.undo_tenant',
+          'audit_logs.redo_self',
+          'audit_logs.redo_tenant',
         ],
         organizations: [organizationId],
       })
@@ -487,12 +511,12 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
       })
       expect(updateConnRes.status()).toBe(200)
 
-      const connUndoToken = await findUndoToken(request, tenantAdminToken, {
+      const connLog = await findUndoableActionLog(request, tenantAdminToken, {
         resourceKind: 'calendar_sync.connection',
         resourceId: connectionId,
         commandId: 'calendar_sync.connection.update',
       })
-      expect((await undoAction(request, tenantAdminToken, connUndoToken)).status()).toBe(403)
+      expect((await undoAction(request, tenantAdminToken, connLog.undoToken)).status()).toBe(403)
 
       // Confirm shareEventDetails was NOT flipped back to true by admin
       const afterDeniedRes = await apiRequest(request, 'GET', '/api/calendar_sync/connections', { token: ownerToken })
@@ -501,13 +525,16 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
       )?.items?.find((item) => item.id === connectionId)
       expect(afterDeniedConn?.shareEventDetails).toBe(false)
 
-      // Owner undo restores shareEventDetails -> true
-      expect((await undoAction(request, ownerToken, connUndoToken)).status()).toBe(200)
+      // Owner undo restores shareEventDetails -> true; admin redo denied with 403; owner redo succeeds
+      expect((await undoAction(request, ownerToken, connLog.undoToken)).status()).toBe(200)
       const afterOwnerUndoRes = await apiRequest(request, 'GET', '/api/calendar_sync/connections', { token: ownerToken })
       const afterOwnerUndoConn = (
         await readJsonSafe<{ items?: Array<{ id: string; shareEventDetails: boolean }> }>(afterOwnerUndoRes)
       )?.items?.find((item) => item.id === connectionId)
       expect(afterOwnerUndoConn?.shareEventDetails).toBe(true)
+
+      expect((await redoAction(request, tenantAdminToken, connLog.id)).status()).toBe(403)
+      expect((await redoAction(request, ownerToken, connLog.id)).status()).toBe(200)
 
       // 2. Calendar event-link update
       personId = await createPersonFixture(request, ownerToken, {
@@ -536,13 +563,13 @@ test.describe('TC-AUD-13937: Cross-user undo owner checks for private messages, 
       expect(linkRes.status()).toBe(200)
       const linkId = expectId((await readJsonSafe<{ id?: string }>(linkRes))?.id, 'Event link id')
 
-      const linkUndoToken = await findUndoToken(request, tenantAdminToken, {
+      const linkLog = await findUndoableActionLog(request, tenantAdminToken, {
         resourceKind: 'calendar_sync.event_link',
         resourceId: linkId,
         commandId: 'calendar_sync.event_link.update',
       })
-      expect((await undoAction(request, tenantAdminToken, linkUndoToken)).status()).toBe(403)
-      expect((await undoAction(request, ownerToken, linkUndoToken)).status()).toBe(200)
+      expect((await undoAction(request, tenantAdminToken, linkLog.undoToken)).status()).toBe(403)
+      expect((await undoAction(request, ownerToken, linkLog.undoToken)).status()).toBe(200)
     } finally {
       await withClient(async (client) => {
         await client.query(

@@ -44,7 +44,7 @@ import {
 import { conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildBatchNotificationFromType } from '../../notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '../../notifications/lib/notificationService'
 import { notificationTypes } from '../notifications'
@@ -387,7 +387,7 @@ async function createMessageReplayForbiddenError() {
     const { translate } = await resolveTranslations()
     message = translate('messages.errors.accessDenied', fallback)
   } catch (error) {
-    getTelemetryRuntime()?.reportError(error, {
+    reportTelemetryError(error, {
       module: 'messages',
       code: 'messages.replay_error_translation_failed',
     })
@@ -557,7 +557,7 @@ async function authorizeDeleteForActorReplay(
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const scopeTenantId = logEntry.tenantId ?? ctx.auth!.tenantId!
     const scopeOrganizationId = logEntry.organizationId ?? null
-    if (before.recipientId) {
+    if (before.recipientId && before.messageId) {
       const recipient = await em.findOne(MessageRecipient, {
         id: before.recipientId,
         messageId: before.messageId,

@@ -133,6 +133,7 @@ async function authorizeEventLinkReplay({
   // Isolated read context when authorizeReplay runs outside an ambient transaction.
   const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
 
+  const verifiedConnectionIds = new Set<string>()
   if (linkId) {
     const liveLink = await em.findOne(
       CalendarEventLink,
@@ -140,20 +141,23 @@ async function authorizeEventLinkReplay({
       { populate: ['connection'] },
     )
     if (liveLink?.connection) {
-      if (liveLink.connection.id) connectionIds.add(liveLink.connection.id)
       if (liveLink.connection.userId !== undefined) {
         const linkOwnerId = normalizeUserId(liveLink.connection.userId)
         if (!linkOwnerId || linkOwnerId !== actorUserId) {
           throw await createEventLinkReplayForbiddenError()
         }
         ownerIds.add(linkOwnerId)
+        if (liveLink.connection.id) verifiedConnectionIds.add(liveLink.connection.id)
+      } else if (liveLink.connection.id) {
+        connectionIds.add(liveLink.connection.id)
       }
     }
   }
 
-  if (connectionIds.size > 0) {
+  const unverifiedConnectionIds = Array.from(connectionIds).filter((id) => !verifiedConnectionIds.has(id))
+  if (unverifiedConnectionIds.length > 0) {
     const connections = await em.find(CalendarConnection, {
-      id: { $in: Array.from(connectionIds) },
+      id: { $in: unverifiedConnectionIds },
       tenantId,
       ...(organizationId !== null ? { organizationId } : {}),
     })
