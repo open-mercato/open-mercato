@@ -48,6 +48,10 @@ const confirmResponseSchema = z.object({
   redirect: z.string().optional(),
 })
 
+const pendingErrorSchema = securityErrorSchema.extend({
+  ok: z.literal(false).optional(),
+})
+
 export const metadata = {
   POST: { requireAuth: false },
   PUT: { requireAuth: false },
@@ -129,12 +133,23 @@ async function confirmForCustomer(
 ): Promise<NextResponse> {
   const policyError = await rejectMethodOutsidePortalPolicy(context, providerType)
   if (policyError) return policyError
-  const existingMethods = await listPortalActiveMethods(context)
-  await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, await buildPortalMfaRuntimeContext(context, req))
-  await context.mfaVerificationService.expirePendingEnrollmentChallenges(context.principal, {
-    tenantId: context.tenantId,
-  })
-  if (existingMethods.length > 0) {
+  const runtimeContext = await buildPortalMfaRuntimeContext(context, req)
+  const locked = await context.mfaVerificationService.runWithEnrollmentConfirmationLock(
+    context.principal,
+    context.tenantId,
+    async () => {
+      const existingMethods = await listPortalActiveMethods(context)
+      await context.mfaVerificationService.expirePendingEnrollmentChallenges(context.principal, {
+        tenantId: context.tenantId,
+        invalidatePendingSetups: true,
+        excludeSetupId: setupId,
+      })
+      await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, runtimeContext)
+      return { firstMethod: existingMethods.length === 0 }
+    },
+    { mode: 'wait' },
+  )
+  if (!locked.acquired || !locked.value.firstMethod) {
     return NextResponse.json({ ok: true })
   }
 
@@ -167,6 +182,13 @@ async function confirmForPendingEnrollment(
       const claimed = await context.mfaVerificationService.markChallengeVerified(challenge.id, context.principal, providerType)
       if (!claimed) return portalMfaChallengeGone()
 
+      await context.mfaVerificationService.expirePendingEnrollmentChallenges(context.principal, {
+        tenantId: context.tenantId,
+        excludeChallengeId: challenge.id,
+        invalidatePendingSetups: true,
+        excludeSetupId: setupId,
+      })
+
       try {
         await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, runtimeContext)
       } catch (error) {
@@ -174,10 +196,6 @@ async function confirmForPendingEnrollment(
         throw error
       }
 
-      await context.mfaVerificationService.expirePendingEnrollmentChallenges(context.principal, {
-        tenantId: context.tenantId,
-        excludeChallengeId: challenge.id,
-      })
       return { challenge, firstMethod }
     },
   )
@@ -240,7 +258,7 @@ export const openApi = buildSecurityOpenApi({
         { status: 403, description: 'Cross-site request, missing feature, re-authentication required/failed, password required (`code: "password_required"`), or provider not allowed by the portal policy', schema: securityErrorSchema },
         { status: 404, description: 'Customer accounts module unavailable', schema: securityErrorSchema },
         { status: 409, description: 'Provider already configured', schema: securityErrorSchema },
-        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: securityErrorSchema },
+        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: pendingErrorSchema },
         { status: 429, description: 'Too many requests or failed re-authentication attempts', schema: securityErrorSchema },
       ],
     },
@@ -258,7 +276,7 @@ export const openApi = buildSecurityOpenApi({
         { status: 401, description: 'Customer authentication or an enrolment-step pending sign-in required', schema: securityErrorSchema },
         { status: 403, description: 'Cross-site request, missing feature, or provider not allowed by the portal policy', schema: securityErrorSchema },
         { status: 404, description: 'Setup session not found or customer accounts module unavailable', schema: securityErrorSchema },
-        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: securityErrorSchema },
+        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: pendingErrorSchema },
         { status: 429, description: 'Too many requests', schema: securityErrorSchema },
       ],
     },

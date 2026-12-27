@@ -451,7 +451,8 @@ describe('GET /portal/mfa/challenge', () => {
     expect(body.step).toBe('enroll')
     expect(body.flow).toBe('invitation')
     expect(body.allowRecoveryCode).toBe(false)
-    expect(body.availableMethods).toHaveLength(3)
+    expect(body.availableMethods).toHaveLength(2)
+    expect(harness.mfaService.getAvailableProviders).not.toHaveBeenCalled()
     expect(harness.mfaService.countRemainingRecoveryCodes).not.toHaveBeenCalled()
   })
 
@@ -1185,7 +1186,7 @@ describe('forced enrolment under a step=enroll pending token', () => {
     )
     expect(harness.mfaVerificationService.expirePendingEnrollmentChallenges).toHaveBeenCalledWith(
       { type: 'customer_user', id: CUSTOMER_ID },
-      { tenantId: TENANT_ID, excludeChallengeId: CHALLENGE_ID },
+      { tenantId: TENANT_ID, excludeChallengeId: CHALLENGE_ID, invalidatePendingSetups: true, excludeSetupId: 'setup-1' },
     )
     expect(harness.sessionService.revokeOtherUserSessions).toHaveBeenCalledWith(CUSTOMER_ID, null)
     expect(harness.sessionService.createSession).toHaveBeenCalledTimes(1)

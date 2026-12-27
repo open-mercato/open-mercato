@@ -138,6 +138,10 @@ function createHarness(options: HarnessOptions = {}) {
     prepareChallenge: jest.fn(async () => ({ clientData: { challenge: 'test-challenge' } })),
     verifyChallenge: jest.fn(async (_id: string, _type: string, payload: Record<string, unknown>) => payload.code === '123456'),
     expirePendingEnrollmentChallenges: jest.fn(async () => 0),
+    runWithEnrollmentConfirmationLock: jest.fn(async (_principal: unknown, _tenantId: string, work: () => Promise<unknown>) => ({
+      acquired: true as const,
+      value: await work(),
+    })),
   }
   const mfaEnforcementService = {
     resolveEffectivePolicy: jest.fn(async () => policy),
@@ -724,9 +728,15 @@ describe('PUT /portal/mfa/provider/[providername]', () => {
       expect.anything(),
     )
     expect(harness.mfaService.generateRecoveryCodes).toHaveBeenCalledWith({ type: 'customer_user', id: CUSTOMER_ID })
+    expect(harness.mfaVerificationService.runWithEnrollmentConfirmationLock).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      TENANT_ID,
+      expect.any(Function),
+      { mode: 'wait' },
+    )
     expect(harness.mfaVerificationService.expirePendingEnrollmentChallenges).toHaveBeenCalledWith(
       { type: 'customer_user', id: CUSTOMER_ID },
-      { tenantId: TENANT_ID },
+      { tenantId: TENANT_ID, invalidatePendingSetups: true, excludeSetupId: 'setup-1' },
     )
     expect(harness.sessionService.revokeOtherUserSessions).toHaveBeenCalledWith(CUSTOMER_ID, SESSION_ID)
     expect(await readBody(response)).toEqual({ ok: true, recoveryCodes: ['AAAAA11111', 'BBBBB22222'] })
@@ -744,7 +754,7 @@ describe('PUT /portal/mfa/provider/[providername]', () => {
     expect(await readBody(response)).toEqual({ ok: true })
     expect(harness.mfaVerificationService.expirePendingEnrollmentChallenges).toHaveBeenCalledWith(
       { type: 'customer_user', id: CUSTOMER_ID },
-      { tenantId: TENANT_ID },
+      { tenantId: TENANT_ID, invalidatePendingSetups: true, excludeSetupId: 'setup-2' },
     )
     expect(harness.mfaService.generateRecoveryCodes).not.toHaveBeenCalled()
     expect(harness.sessionService.revokeOtherUserSessions).not.toHaveBeenCalled()

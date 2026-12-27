@@ -1,5 +1,6 @@
-import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
+import { LockMode, TransactionContext, type EntityManager } from '@mikro-orm/postgresql'
 import { ZodError } from 'zod'
+import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   EnforcementAudience,
@@ -27,6 +28,7 @@ import { persistSignInMfaReceipt, reportSignInMfaFailure, type SignInMfaIdentity
 import { MFA_ENROLLMENT_REQUIRED_CODE, MFA_NO_METHODS_CONFIGURED_CODE } from '../lib/mfa-error-codes'
 import {
   audienceForPrincipal,
+  enrollmentLockKey,
   isCustomerPrincipal,
   normalizePrincipalType,
   principalFilter,
@@ -187,6 +189,10 @@ export class MfaVerificationService {
     }
   }
 
+  private activeEm(): EntityManager {
+    return (TransactionContext.getEntityManager() as EntityManager | undefined) ?? this.em
+  }
+
   async markChallengeVerified(
     challengeId: string,
     principalInput: string | MfaPrincipal,
@@ -195,7 +201,7 @@ export class MfaVerificationService {
     const principal = toMfaPrincipal(principalInput)
     const filter = principalFilter(principal)
     const now = new Date()
-    const rows = await this.em.getConnection().execute<Array<{ id: string }>>(
+    const rows = await this.activeEm().execute<Array<{ id: string }>>(
       'UPDATE mfa_challenges SET verified_at = ?, method_type = coalesce(?, method_type) WHERE id = ? AND user_id = ? AND principal_type = ? AND verified_at IS NULL AND expires_at > ? RETURNING id',
       [now, methodType ?? null, challengeId, filter.userId, filter.principalType, now],
     )
@@ -204,11 +210,17 @@ export class MfaVerificationService {
 
   async expirePendingEnrollmentChallenges(
     principalInput: string | MfaPrincipal,
-    options: { tenantId?: string; excludeChallengeId?: string } = {},
+    options: {
+      tenantId?: string
+      excludeChallengeId?: string
+      invalidatePendingSetups?: boolean
+      excludeSetupId?: string
+    } = {},
   ): Promise<number> {
     const principal = toMfaPrincipal(principalInput)
     const now = new Date()
-    return this.em.nativeUpdate(
+    const em = this.activeEm()
+    const expiredCount = await em.nativeUpdate(
       MfaChallenge,
       {
         ...principalFilter(principal),
@@ -220,21 +232,45 @@ export class MfaVerificationService {
       },
       { expiresAt: now },
     )
+    if (options.invalidatePendingSetups) {
+      const excludedHashes = options.excludeSetupId ? lookupHashCandidates(options.excludeSetupId) : []
+      await em.nativeUpdate(
+        UserMfaMethod,
+        {
+          ...principalFilter(principal),
+          ...(options.tenantId ? { tenantId: options.tenantId } : {}),
+          isActive: false,
+          deletedAt: null,
+          ...(excludedHashes.length > 0 ? { $not: { secretHash: { $in: excludedHashes } } } : {}),
+        },
+        { deletedAt: now, updatedAt: now },
+      )
+    }
+    return expiredCount
   }
 
   async runWithEnrollmentConfirmationLock<T>(
     principalInput: string | MfaPrincipal,
-    tenantId: string,
+    _tenantId: string,
     work: () => Promise<T>,
+    options: { mode?: 'try' | 'wait' } = {},
   ): Promise<{ acquired: true; value: T } | { acquired: false }> {
     const principal = toMfaPrincipal(principalInput)
-    const lockKey = `${mfaVerificationLockKey(tenantId, principal.id, principal.type)}:enroll`
+    const lockKey = `${enrollmentLockKey(principal)}:confirm`
+    const mode = options.mode ?? 'try'
     return this.em.transactional(async (transactionalEm) => {
-      const [lock] = await transactionalEm.execute<Array<{ locked: boolean }>>(
-        'select pg_try_advisory_xact_lock(hashtextextended(?::text, 0)) as locked',
-        [lockKey],
-      )
-      if (!lock?.locked) return { acquired: false as const }
+      if (mode === 'wait') {
+        await transactionalEm.execute(
+          'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+          [lockKey],
+        )
+      } else {
+        const [lock] = await transactionalEm.execute<Array<{ locked: boolean }>>(
+          'select pg_try_advisory_xact_lock(hashtextextended(?::text, 0)) as locked',
+          [lockKey],
+        )
+        if (!lock?.locked) return { acquired: false as const }
+      }
       const value = await work()
       return { acquired: true as const, value }
     })
@@ -243,7 +279,7 @@ export class MfaVerificationService {
   async releaseChallengeClaim(challengeId: string, principalInput: string | MfaPrincipal): Promise<void> {
     const principal = toMfaPrincipal(principalInput)
     const filter = principalFilter(principal)
-    await this.em.getConnection().execute(
+    await this.activeEm().execute(
       'UPDATE mfa_challenges SET verified_at = NULL, method_type = NULL WHERE id = ? AND user_id = ? AND principal_type = ? AND verified_at IS NOT NULL',
       [challengeId, filter.userId, filter.principalType],
     )

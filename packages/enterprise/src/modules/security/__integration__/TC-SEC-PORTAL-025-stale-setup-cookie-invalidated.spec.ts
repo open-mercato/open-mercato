@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { portalLogin } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -26,7 +26,6 @@ import {
   readSessionFromResponse,
   submitPortalRecoveryCode,
   verifyPortalChallenge,
-  waitForNextTotpWindow,
   type DedicatedPortalOrganization,
   type PortalMfaUserFixture,
 } from './helpers/portalMfaFixtures'
@@ -55,16 +54,17 @@ function absolute(baseUrl: URL, path: string): string {
 
 async function enrolPasskeyAndReadRecoveryCodes(
   page: Page,
-  request: APIRequestContext,
   baseUrl: URL,
   orgSlug: string,
   fixture: PortalMfaUserFixture,
 ): Promise<string[]> {
-  const session = await portalLogin(request, {
-    email: fixture.user.email,
-    password: fixture.user.password,
-    tenantId: fixture.tenantId,
-  })
+  const session = await withCredentialIsolatedRequest((portal) =>
+    portalLogin(portal, {
+      email: fixture.user.email,
+      password: fixture.user.password,
+      tenantId: fixture.tenantId,
+    }),
+  )
   await page.context().clearCookies()
   await page.context().addCookies([
     { name: CUSTOMER_AUTH_COOKIE, value: session.authToken, url: baseUrl.origin, sameSite: 'Lax' },
@@ -80,14 +80,14 @@ async function enrolPasskeyAndReadRecoveryCodes(
     )
     .toBe(true)
 
-  const confirmPromise = page.waitForResponse(
-    (response) => response.url().includes(`${PORTAL_MFA_BASE_PATH}/provider/passkey`) && response.request().method() === 'PUT',
-    { timeout: 15_000 },
-  )
   await addPasskey.click()
   const reauthDialog = page.getByRole('dialog')
   await expect(reauthDialog).toBeVisible()
   await reauthDialog.getByLabel('Current password', { exact: true }).fill(fixture.user.password)
+  const confirmPromise = page.waitForResponse(
+    (response) => response.url().includes(`${PORTAL_MFA_BASE_PATH}/provider/passkey`) && response.request().method() === 'PUT',
+    { timeout: 15_000 },
+  )
   await reauthDialog.getByRole('button', { name: 'Confirm', exact: true }).click()
   await expect(reauthDialog).toBeHidden({ timeout: 15_000 })
 
@@ -203,7 +203,6 @@ test.describe('TC-SEC-PORTAL-025: stale portal MFA setup cookies are refused aft
         expect((methods.methods ?? []).map((method) => method.type)).toEqual(['totp'])
 
         // Subsequent sign-in requires MFA verification against the owner's TOTP factor.
-        await waitForNextTotpWindow()
         const followUpLogin = await postPortalLogin(portal, credentials)
         const challenge = await expectPortalMfaChallenge(followUpLogin, 'subsequent sign-in after enrolment')
         const verify = await verifyPortalChallenge(portal, challenge, generateNextTotpCode(ownerEnrollment.secret))
@@ -250,6 +249,17 @@ test.describe('TC-SEC-PORTAL-025: stale portal MFA setup cookies are refused aft
           await postPortalLogin(portal, credentials),
           'attacker setup cookie before Security-page enrolment',
         )
+        const attackerPreSetupRes = await portalCookieFetch(
+          portal,
+          'POST',
+          `${PORTAL_MFA_BASE_PATH}/provider/totp`,
+          attackerPending.pendingCookieHeader,
+          { label: 'Attacker pre-prepared TOTP' },
+        )
+        expect(attackerPreSetupRes.status(), 'attacker pre-setup succeeds before Security-page enrolment').toBe(200)
+        const attackerPreSetup = await readJsonSafe<SetupBody>(attackerPreSetupRes)
+        expect(typeof attackerPreSetup?.setupId).toBe('string')
+        expect(typeof attackerPreSetup?.clientData?.secret).toBe('string')
 
         // Owner enrols TOTP through the authenticated Security-page endpoint.
         const ownerSetupRes = await portalSessionFetch(
@@ -273,7 +283,7 @@ test.describe('TC-SEC-PORTAL-025: stale portal MFA setup cookies are refused aft
         )
         expect(ownerConfirmRes.status(), 'owner Security-page confirm').toBe(200)
 
-        // Attacker's open setup cookie is now refused.
+        // Attacker's open setup cookie and pre-prepared setupId are now refused.
         const staleSetup = await portalCookieFetch(
           portal,
           'POST',
@@ -283,6 +293,19 @@ test.describe('TC-SEC-PORTAL-025: stale portal MFA setup cookies are refused aft
         )
         expect(staleSetup.status(), 'POST /provider/passkey refused after Security-page enrolment').toBe(410)
         expectNoSessionCookies(staleSetup, 'stale setup after Security-page enrolment')
+
+        const staleConfirm = await portalCookieFetch(
+          portal,
+          'PUT',
+          `${PORTAL_MFA_BASE_PATH}/provider/totp`,
+          attackerPending.pendingCookieHeader,
+          {
+            setupId: attackerPreSetup?.setupId as string,
+            payload: { code: generateTotpCode(attackerPreSetup?.clientData?.secret as string) },
+          },
+        )
+        expect(staleConfirm.status(), 'PUT /provider/totp refused after Security-page enrolment').toBe(410)
+        expectNoSessionCookies(staleConfirm, 'stale confirm after Security-page enrolment')
       })
     } finally {
       await deleteEnforcementPolicy(request, organization?.superadminToken ?? null, policyId)
@@ -317,7 +340,7 @@ test.describe('TC-SEC-PORTAL-025: stale portal MFA setup cookies are refused aft
       // Enrol a passkey (which will become disallowed once the TOTP-only policy is enabled).
       await page.goto(absolute(baseUrl, `/${organization.orgSlug}/portal/login`), { waitUntil: 'domcontentloaded' })
       removeAuthenticator = await createPasskeyAuthenticator(page)
-      const recoveryCodes = await enrolPasskeyAndReadRecoveryCodes(page, request, baseUrl, organization.orgSlug, userFixture)
+      const recoveryCodes = await enrolPasskeyAndReadRecoveryCodes(page, baseUrl, organization.orgSlug, userFixture)
       expect(recoveryCodes.length).toBeGreaterThanOrEqual(2)
 
       // Enforce an overdue TOTP-only portal policy so the existing passkey is disallowed.
@@ -397,7 +420,6 @@ test.describe('TC-SEC-PORTAL-025: stale portal MFA setup cookies are refused aft
         expectNoSessionCookies(staleSecondSetup, 'second setup cookie after allowed method confirmed')
 
         // Subsequent sign-in verifies against TOTP and opens a session directly.
-        await waitForNextTotpWindow()
         const finalLogin = await postPortalLogin(portal, credentials)
         const finalChallenge = await expectPortalMfaChallenge(finalLogin, 'sign-in after enrolling allowed TOTP')
         const finalVerify = await verifyPortalChallenge(portal, finalChallenge, generateNextTotpCode(totpSecret))

@@ -25,6 +25,10 @@ const providersResponseSchema = z.object({
   }),
 })
 
+const pendingErrorSchema = securityErrorSchema.extend({
+  ok: z.literal(false).optional(),
+})
+
 export const metadata = {
   GET: { requireAuth: false },
 }
@@ -79,7 +83,7 @@ export const openApi = buildSecurityOpenApi({
         { status: 401, description: 'Customer authentication or an enrolment-step pending sign-in required', schema: securityErrorSchema },
         { status: 403, description: 'Missing portal.security.mfa.manage', schema: securityErrorSchema },
         { status: 404, description: 'Customer accounts module unavailable', schema: securityErrorSchema },
-        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: securityErrorSchema },
+        { status: 410, description: 'Enrolment sign-in already used, expired, or invalidated', schema: pendingErrorSchema },
       ],
     },
   },

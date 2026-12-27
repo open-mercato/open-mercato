@@ -62,11 +62,10 @@ async function getChallengeResponse(req: Request): Promise<NextResponse> {
     if (context.claims.step === 'enroll') {
       const pendingEnrollment = await loadPortalPendingEnrollment(context)
       if (pendingEnrollment instanceof NextResponse) return pendingEnrollment
-      const providers = await context.mfaService.getAvailableProviders(
-        context.tenantId,
-        context.organizationId ?? undefined,
-        EnforcementAudience.PORTAL,
-      )
+      const allowedMethods = pendingEnrollment.policy?.isEnforced && pendingEnrollment.policy.allowedMethods?.length
+        ? pendingEnrollment.policy.allowedMethods
+        : null
+      const providers = context.mfaService.getProviderDisplays(EnforcementAudience.PORTAL, allowedMethods)
       return NextResponse.json({
         challengeId: context.claims.challengeId,
         step: context.claims.step,

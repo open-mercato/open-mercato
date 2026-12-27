@@ -124,7 +124,11 @@ function createServiceContext(
 
   const states: MfaVerificationState[] = []
   const em = {
-    execute: jest.fn(async () => [{ locked: true }]),
+    execute: jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('pg_try_advisory_xact_lock')) return [{ locked: true }]
+      if (sql.includes('pg_advisory_xact_lock')) return []
+      return execute(sql, params)
+    }),
     transactional: jest.fn(async (callback: (em: unknown) => Promise<unknown>) => {
       const result = await callback(em)
       await em.flush()
@@ -843,7 +847,7 @@ describe('MfaVerificationService', () => {
     await expect(service.markChallengeVerified(enrollB.challengeId, customerPrincipal, 'totp')).resolves.toBe(false)
   })
 
-  test('runWithEnrollmentConfirmationLock runs work when lock is acquired and skips when busy', async () => {
+  test('runWithEnrollmentConfirmationLock runs work when lock is acquired, supports wait mode, and skips when busy', async () => {
     const { service, em } = createServiceContext()
     const principal = { type: 'customer_user' as const, id: 'customer-1' }
     const work = jest.fn(async () => 'done')
@@ -854,11 +858,21 @@ describe('MfaVerificationService', () => {
     })
     expect(work).toHaveBeenCalledTimes(1)
 
+    await expect(service.runWithEnrollmentConfirmationLock(principal, 'tenant-1', work, { mode: 'wait' })).resolves.toEqual({
+      acquired: true,
+      value: 'done',
+    })
+    expect(work).toHaveBeenCalledTimes(2)
+    expect(em.execute).toHaveBeenCalledWith(
+      'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+      ['security:mfa:enrollment:customer_user:customer-1:confirm'],
+    )
+
     em.execute.mockResolvedValueOnce([{ locked: false }])
     await expect(service.runWithEnrollmentConfirmationLock(principal, 'tenant-1', work)).resolves.toEqual({
       acquired: false,
     })
-    expect(work).toHaveBeenCalledTimes(1)
+    expect(work).toHaveBeenCalledTimes(2)
   })
 
   describe('customer_user principal', () => {
