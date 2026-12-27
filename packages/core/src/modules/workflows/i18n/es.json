@@ -1186,6 +1186,7 @@
   "workflows.instances.elapsed": "Transcurrido",
   "workflows.instances.errors.alreadyResumed": "Otra solicitud ya reanudó esta ejecución.",
   "workflows.instances.errors.compensatedNotAdvanceable": "Esta ejecución se compensó y no se puede avanzar.",
+  "workflows.instances.errors.statusChanged": "Esta instancia de flujo de trabajo ya no se encuentra en un estado reintentable porque otra solicitud ya la actualizó.",
   "workflows.instances.errors.stepNotManuallyAdvanceable": "Este paso del flujo de trabajo no puede avanzar manualmente.",
   "workflows.instances.fields.cancelledAt": "Cancelado el",
   "workflows.instances.fields.completedAt": "Completado el",

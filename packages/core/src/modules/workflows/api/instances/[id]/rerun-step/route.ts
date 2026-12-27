@@ -23,7 +23,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { WorkflowInstance, StepInstance } from '../../../../data/entities'
+import { WorkflowInstance, StepInstance, type WorkflowInstanceStatus } from '../../../../data/entities'
 import { findDefinitionForInstance } from '../../../../lib/find-definition'
 import { logWorkflowEvent, WorkflowEventTypes } from '../../../../lib/event-logger'
 import { computeContextDiff, resolveRerunEligibility } from '../../../../lib/rerun-from-step'
@@ -32,7 +32,11 @@ import { workflowInstanceResponseSchema } from '../../../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { WorkflowBusinessKeyHeldError, reopenWorkflowInstance } from '../../../../lib/business-key-ownership'
+import {
+  WorkflowBusinessKeyHeldError,
+  WorkflowInstanceStatusChangedError,
+  reopenWorkflowInstance,
+} from '../../../../lib/business-key-ownership'
 import { observeInstanceWait, resolveInstanceNotPausedBody, resumeObservedInstanceWait } from '../../../../lib/instance-resume-claim'
 
 const logger = createLogger('workflows')
@@ -132,8 +136,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const previousInstanceStatus = instance.status
     const observedWait = observeInstanceWait(instance)
 
-    const applyRerun = (writeEm: EntityManager) =>
+    const applyRerun = (writeEm: EntityManager, expectedStatus?: WorkflowInstanceStatus) =>
       reopenWorkflowInstance(writeEm, instance, {
+        ...(expectedStatus ? { expectedStatus } : {}),
         reopen: () => {
           if (parsed.data.contextPatch) {
             instance.context = { ...(instance.context || {}), ...parsed.data.contextPatch }
@@ -174,14 +179,15 @@ export async function POST(request: NextRequest, context: RouteContext) {
     // Two overlapping reruns of a PAUSED run both read the same snapshot, so
     // leaving the wait is a claim taken BEFORE anything is written: only the
     // winner applies the rerun, records it and publishes `resumed`. A FAILED
-    // run publishes nothing on its way back to RUNNING.
+    // run publishes nothing on its way back to RUNNING, and claims the
+    // transition atomically via `reopenWorkflowInstance`'s conditional UPDATE.
     if (previousInstanceStatus === 'PAUSED') {
-      const resumed = await resumeObservedInstanceWait(em, instance, observedWait, applyRerun)
+      const resumed = await resumeObservedInstanceWait(em, instance, observedWait, (trx) => applyRerun(trx))
       if (!resumed) {
         return NextResponse.json(await resolveInstanceNotPausedBody(), { status: 409 })
       }
     } else {
-      await applyRerun(em)
+      await applyRerun(em, previousInstanceStatus)
     }
 
     const { executeStep } = await import('../../../../lib/step-handler')
@@ -204,6 +210,19 @@ export async function POST(request: NextRequest, context: RouteContext) {
     })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (error instanceof WorkflowInstanceStatusChangedError) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          error: translate(
+            'workflows.instances.errors.statusChanged',
+            'This workflow instance is no longer in a retryable state because another request already updated it.',
+          ),
+          code: error.code,
+        },
+        { status: 409 }
+      )
+    }
     if (error instanceof WorkflowBusinessKeyHeldError) {
       const { translate } = await resolveTranslations()
       return NextResponse.json(

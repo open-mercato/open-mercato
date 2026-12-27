@@ -710,7 +710,10 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
   rerun-step and bulk replay today. An ended run's key may have moved to a newer open run, so a direct
   `instance.status = 'RUNNING'` on an ended run hits the unique index. It refuses with
   `WorkflowBusinessKeyHeldError` (HTTP 409 `WORKFLOW_BUSINESS_KEY_HELD` + `holderInstanceId`; bulk replay counts it
-  as skipped), commits the state change and its audit record together, and restores the entity on any failed write.
+  as skipped), claims the terminal → `RUNNING` transition atomically with a conditional `nativeUpdate` scoped to
+  tenant, organization, `deletedAt: null`, expected status, `retryCount`, and `waitVersion` (refusing racing callers
+  with `WorkflowInstanceStatusChangedError` / HTTP 409 `WORKFLOW_INSTANCE_STATUS_CHANGED`, or skipped in bulk replay),
+  commits the state change and its audit record together, and restores the entity on any failed write.
   Step-through and advance refuse ended runs instead: an armed step-through marker survives a failure, and neither
   path may re-enter an ended run.
 - The keyed insert runs in `em.transactional` (a SAVEPOINT inside a caller's transaction) so a lost
