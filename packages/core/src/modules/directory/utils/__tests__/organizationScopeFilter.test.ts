@@ -110,5 +110,29 @@ describe('resolveOrganizationScopeFilter', () => {
     expect(result.organizationIds).toEqual(['org-selected'])
     expect(result.where).toEqual({ organizationId: { $in: ['org-selected'] } })
     expect(result.rbacOrganizationId).toBe('org-selected')
+    expect(result.rbacOrganizationIds).toEqual(['org-selected'])
+  })
+
+  it('exposes rbacOrganizationIds as a list for multi-org and null for unrestricted all-orgs', () => {
+    const multiOrg = resolveOrganizationScopeFilter(
+      { selectedId: null, filterIds: ['org-a', 'org-b'], allowedIds: ['org-a', 'org-b'], tenantId: 't1' },
+      { orgId: 'org-b' },
+    )
+    expect(multiOrg.rbacOrganizationIds).toEqual(['org-a', 'org-b'])
+
+    const allOrgs = resolveOrganizationScopeFilter(
+      { selectedId: null, filterIds: null, allowedIds: null, tenantId: 't1' },
+      { orgId: 'org-b' },
+    )
+    expect(allOrgs.rbacOrganizationIds).toBeNull()
+
+    const emptyAllowed = resolveOrganizationScopeFilter(
+      { selectedId: null, filterIds: null, allowedIds: [], tenantId: 't1' },
+      { orgId: 'org-b' },
+    )
+    expect(emptyAllowed.organizationIds).toEqual([])
+    expect(emptyAllowed.where).toEqual({ organizationId: { $in: [] } })
+    expect(emptyAllowed.rbacOrganizationId).toBeNull()
+    expect(emptyAllowed.rbacOrganizationIds).toEqual([])
   })
 })

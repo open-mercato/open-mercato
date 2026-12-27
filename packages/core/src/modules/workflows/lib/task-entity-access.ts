@@ -50,7 +50,7 @@ import {
 import { resolveRegisteredTaskEntityViewFeatures } from './task-entity-registry'
 import type { TaskEntityAccessDecision, TaskEntityAccessMap } from './task-visibility'
 
-export type TaskEntityAccessScope = { tenantId: string | null; organizationId: string | null }
+export type TaskEntityAccessScope = { tenantId: string | null; organizationId: string | null; tenantWide?: boolean }
 
 export type TaskEntityAccessAcl = {
   isSuperAdmin: boolean

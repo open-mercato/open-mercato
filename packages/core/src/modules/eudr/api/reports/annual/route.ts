@@ -8,8 +8,11 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  resolveFeatureScopedOrganizationIds,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import {
   accumulateSupplementaryQuantities,
   annualReportSchema,
@@ -78,7 +81,7 @@ type ReportScope = {
 
 type RequestContext = ReportScope & {
   db: Kysely<AnnualReportDatabase>
-  hasFeature: (feature: string) => Promise<boolean>
+  resolveFeatureScope: (feature: string) => Promise<ReportScope | null>
 }
 
 type StatusCountRow = { status: string; count: unknown; legacy: unknown }
@@ -113,10 +116,15 @@ async function resolveRequestContext(request: Request): Promise<RequestContext> 
   }
 
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request })
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+  }
   const organizationIds = Array.isArray(organizationScope.filterIds)
     ? organizationScope.filterIds
     : null
-  const featureOrganizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null
+  const singleOrganizationId =
+    organizationScope.selectedId
+    ?? (organizationIds?.length === 1 ? organizationIds[0] : null)
   const tenantId = auth.tenantId
   const userId = auth.sub ?? null
   const em = container.resolve('em') as EntityManager
@@ -132,15 +140,35 @@ async function resolveRequestContext(request: Request): Promise<RequestContext> 
     db: em.getKysely<AnnualReportDatabase>(),
     tenantId,
     organizationIds,
-    hasFeature: async (feature: string) => {
-      if (!rbacService || !userId) return false
+    resolveFeatureScope: async (feature: string): Promise<ReportScope | null> => {
+      if (!rbacService || !userId) return null
       try {
-        return await rbacService.userHasAllFeatures(userId, [feature], {
-          tenantId,
-          organizationId: featureOrganizationId,
-        })
+        if (singleOrganizationId) {
+          const allowed = await rbacService.userHasAllFeatures(userId, [feature], {
+            tenantId,
+            organizationId: singleOrganizationId,
+          })
+          return allowed ? { tenantId, organizationIds } : null
+        }
+        if (typeof rbacService.resolveFeatureOrganizationAccess === 'function') {
+          const featureOrganizationIds = await resolveFeatureScopedOrganizationIds({
+            em,
+            rbac: rbacService,
+            subject: userId,
+            tenantId,
+            organizationIds,
+            requiredFeatures: [feature],
+          })
+          if (featureOrganizationIds === null) {
+            return { tenantId, organizationIds }
+          }
+          return featureOrganizationIds.length > 0
+            ? { tenantId, organizationIds: featureOrganizationIds }
+            : null
+        }
+        return null
       } catch {
-        return false
+        return null
       }
     },
   }
@@ -414,18 +442,20 @@ export async function GET(request: Request) {
     }
     const start = new Date(Date.UTC(parsedQuery.data.year, 0, 1))
     const end = new Date(Date.UTC(parsedQuery.data.year + 1, 0, 1))
-    const [canViewCountries, canViewRisk] = await Promise.all([
-      context.hasFeature('eudr.submissions.view'),
-      context.hasFeature('eudr.risk.view'),
+    const [countriesScope, riskScope] = await Promise.all([
+      context.resolveFeatureScope('eudr.submissions.view'),
+      context.resolveFeatureScope('eudr.risk.view'),
     ])
+    const canViewCountries = countriesScope !== null
+    const canViewRisk = riskScope !== null
 
     const [{ legacyStatements, ...statements }, countries, riskBlocks] = await Promise.all([
       fetchStatementAggregates(context.db, scope, start, end),
-      canViewCountries
-        ? fetchCountryAggregates(context.db, scope, start, end)
+      countriesScope
+        ? fetchCountryAggregates(context.db, countriesScope, start, end)
         : Promise.resolve(null),
-      canViewRisk
-        ? fetchRiskAggregates(context.db, scope, start, end)
+      riskScope
+        ? fetchRiskAggregates(context.db, riskScope, start, end)
         : Promise.resolve(null),
     ])
 

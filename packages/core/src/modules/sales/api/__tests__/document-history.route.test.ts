@@ -1,6 +1,9 @@
 /** @jest-environment node */
 
-const mockRbac = {
+const mockRbac: {
+  userHasAllFeatures: jest.Mock
+  resolveFeatureOrganizationAccess?: jest.Mock
+} = {
   userHasAllFeatures: jest.fn(),
 }
 const mockActionLogService = {
@@ -8,6 +11,7 @@ const mockActionLogService = {
 }
 const mockEm = {
   fork: jest.fn(() => mockEm),
+  find: jest.fn(async () => []),
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -26,6 +30,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/organizationScope'),
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 
@@ -59,6 +64,7 @@ function requestFor(kind: 'order' | 'quote') {
 describe('sales document-history route authorization', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    delete mockRbac.resolveFeatureOrganizationAccess
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
       sub: 'user-1',
       tenantId: 'tenant-1',
@@ -383,6 +389,72 @@ describe('sales document-history route authorization', () => {
       const body = await response.json()
       expect(body.items.map((entry: { id: string }) => entry.id)).toEqual(['log-1'])
       expect((findWithDecryption as jest.Mock).mock.calls.map((call) => call[1].name)).toEqual(['SalesNote'])
+    })
+  })
+
+  describe('all-organizations permission scoping (#13913)', () => {
+    it('narrows document lookup to organizations holding the document view feature and denies org A', async () => {
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-b',
+      })
+      ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
+        selectedId: null,
+        allowedIds: null,
+        filterIds: null,
+        tenantId: 'tenant-1',
+      })
+      mockRbac.resolveFeatureOrganizationAccess = jest.fn(async () => ({
+        unrestricted: false,
+        filterOrganizationIds: () => ['org-b'],
+      }))
+      mockEm.find.mockResolvedValueOnce([
+        { id: 'org-a', ancestorIds: [] },
+        { id: 'org-b', ancestorIds: [] },
+      ])
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(null)
+
+      const response = await GET(requestFor('order'))
+
+      expect(response.status).toBe(404)
+      const [, , documentWhere] = (findOneWithDecryption as jest.Mock).mock.calls[0]
+      expect(documentWhere).toEqual({
+        id: DOCUMENT_ID,
+        tenantId: 'tenant-1',
+        organizationId: { $in: ['org-b'] },
+        deletedAt: null,
+      })
+      expect(mockActionLogService.list).not.toHaveBeenCalled()
+      expect(findWithDecryption).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 under all-organizations when no visible organization grants the feature', async () => {
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-b',
+      })
+      ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
+        selectedId: null,
+        allowedIds: null,
+        filterIds: null,
+        tenantId: 'tenant-1',
+      })
+      mockRbac.resolveFeatureOrganizationAccess = jest.fn(async () => ({
+        unrestricted: false,
+        filterOrganizationIds: () => [],
+      }))
+      mockEm.find.mockResolvedValueOnce([
+        { id: 'org-a', ancestorIds: [] },
+        { id: 'org-b', ancestorIds: [] },
+      ])
+
+      const response = await GET(requestFor('quote'))
+
+      expect(response.status).toBe(403)
+      expect(findOneWithDecryption).not.toHaveBeenCalled()
+      expect(mockActionLogService.list).not.toHaveBeenCalled()
     })
   })
 })

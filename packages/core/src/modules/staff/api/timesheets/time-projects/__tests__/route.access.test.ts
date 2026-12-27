@@ -42,13 +42,34 @@ let grantedFeatures: string[] = ['staff.timesheets.projects.view']
 let rbacThrows = false
 let authValue: Record<string, unknown> | null = null
 
+let resolveFeatureOrganizationAccessMock:
+  | ((sub: string, required: readonly string[]) => Promise<{
+      unrestricted: boolean
+      filterOrganizationIds: (orgs: readonly { id: string }[]) => string[]
+    }>)
+  | undefined
+let organizationRows: Array<{ id: string; ancestorIds: string[] }> = []
+
 const findWithDecryption = jest.fn(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+  if (entity === StaffTeamMember) {
+    return memberRows.filter(
+      (row) =>
+        row.userId === where.userId
+        && row.tenantId === where.tenantId
+        && row.deletedAt === null
+        && (where.organizationId === undefined || row.organizationId === where.organizationId),
+    )
+  }
   if (entity === StaffTimeProjectMember) {
     return projectMemberRows.filter(
       (row) =>
-        row.staffMemberId === where.staffMemberId &&
-        row.tenantId === where.tenantId &&
-        row.organizationId === where.organizationId,
+        (typeof where.staffMemberId === 'string'
+          ? row.staffMemberId === where.staffMemberId
+          : Array.isArray((where.staffMemberId as { $in?: string[] })?.$in)
+            ? (where.staffMemberId as { $in: string[] }).$in.includes(row.staffMemberId)
+            : false)
+        && row.tenantId === where.tenantId
+        && (where.organizationId === undefined || row.organizationId === where.organizationId),
     )
   }
   return []
@@ -71,7 +92,7 @@ const findOneWithDecryption = jest.fn(async (_em: unknown, entity: unknown, wher
 
 const em = {
   fork: () => em,
-  find: jest.fn(async () => projectMemberRows),
+  find: jest.fn(async (_entity?: unknown) => organizationRows.length ? organizationRows : projectMemberRows),
 }
 
 const container = {
@@ -89,6 +110,9 @@ const container = {
             grant === '*' || grant === feature || (grant.endsWith('.*') && feature.startsWith(grant.slice(0, -1))),
           ),
         ),
+      ...(resolveFeatureOrganizationAccessMock
+        ? { resolveFeatureOrganizationAccess: resolveFeatureOrganizationAccessMock }
+        : {}),
     }
     }
     if (name === 'moduleConfigService') throw new Error('[internal] moduleConfigService not registered')
@@ -121,6 +145,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/organizationScope'),
   resolveOrganizationScopeForRequest: jest.fn(async () => ({ tenantId: tenantA, selectedId: organizationId, allowedIds: [organizationId], filterIds: [organizationId] })),
 }))
 
@@ -170,6 +195,8 @@ describe('time-projects list route project access scoping', () => {
     crudGet.mockClear()
     findWithDecryption.mockClear()
     findOneWithDecryption.mockClear()
+    resolveFeatureOrganizationAccessMock = undefined
+    organizationRows = []
     rbacThrows = false
     grantedFeatures = ['staff.timesheets.projects.view']
     authValue = { sub: userId, tenantId: tenantA, orgId: organizationId }
@@ -417,6 +444,49 @@ describe('time-projects list route project access scoping', () => {
       await buildFilters({ ids: memberProjectId }, request)
 
       expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
+    })
+
+    it('denies org-A project lookup under All organizations when projects.manage is limited to home org B (#13913)', async () => {
+      const orgA = '22222222-2222-4222-8222-222222222221'
+      const orgB = organizationId
+      memberRows = []
+      projectMemberRows = []
+      organizationRows = [
+        { id: orgA, ancestorIds: [] },
+        { id: orgB, ancestorIds: [] },
+      ]
+      resolveFeatureOrganizationAccessMock = async () => ({
+        unrestricted: false,
+        filterOrganizationIds: () => [orgB],
+      })
+      jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValueOnce({
+        tenantId: tenantA,
+        selectedId: null,
+        allowedIds: null,
+        filterIds: null,
+      })
+
+      const request = listRequest({ ids: foreignProjectId })
+      const response = await GET(request)
+
+      expect(response.status).toBe(404)
+      expect(crudGet).not.toHaveBeenCalled()
+      await expect(response.json()).resolves.toMatchObject({ reason: NO_PROJECT_ACCESS_REASON })
+
+      const filters = await buildFilters(
+        { ids: foreignProjectId },
+        request,
+        {
+          auth: { sub: userId, tenantId: tenantA, orgId: null },
+          organizationScope: { tenantId: tenantA, selectedId: null, allowedIds: null, filterIds: null },
+          selectedOrganizationId: null,
+          organizationIds: null,
+        },
+      )
+      expect(filters).toEqual({
+        id: { $in: [foreignProjectId] },
+        organization_id: { $in: [orgB] },
+      })
     })
   })
 })

@@ -514,7 +514,11 @@ const updateLeaveRequestCommand: CommandHandler<StaffLeaveRequestUpdateInput, { 
     await ensurePendingStatus(request)
 
     if (parsed.memberId !== undefined) {
-      const member = await requireTeamMember(em, parsed.memberId, scope)
+      const member = await requireTeamMember(
+        em,
+        parsed.memberId,
+        explicitStaffCommandScope(request.tenantId, request.organizationId),
+      )
       ensureTenantScope(ctx, member.tenantId)
       ensureOrganizationScope(ctx, member.organizationId)
       request.member = member

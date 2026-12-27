@@ -94,7 +94,7 @@ export async function GET(
       em,
       auth: { userId: auth.sub, tenantId, roleNames: auth.roles ?? [] },
       organizationIds: orgFilter.organizationIds ?? null,
-      aclOrganizationId: orgFilter.rbacOrganizationId,
+      aclOrganizationId: task.organizationId,
       entityTypes: collectTaskEntityTypesFromTasks([task]),
     })
 

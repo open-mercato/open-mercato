@@ -291,6 +291,35 @@ describe('GET /api/workflows/tasks/[id] — disclosure', () => {
     // about the bindings the row in hand carries.
     expect(stubs.execute).not.toHaveBeenCalled()
   })
+
+  test('under All organizations, checks RBAC in the loaded task organization rather than home org B (#13913)', async () => {
+    const ORG_A = '11111111-2222-4333-8444-aaaaaaaaaaa1'
+    const { resolveOrganizationScopeForRequest } = require('@open-mercato/core/modules/directory/utils/organizationScope')
+    resolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    stubs.rbacService.loadAcl.mockImplementation(async (_userId: string, scope: { organizationId: string | null }) => ({
+      isSuperAdmin: false,
+      features: scope.organizationId === ORG_ID
+        ? ['workflows.tasks.view', 'workflows.tasks.view_all']
+        : ['workflows.tasks.view'],
+    }))
+    setTask(makeTask({ organizationId: ORG_A, assignedTo: 'somebody-else', assignedToRoles: null }))
+
+    const response = await runDetail()
+
+    expect(stubs.rbacService.loadAcl).toHaveBeenCalledWith(USER_ID, {
+      tenantId: TENANT_ID,
+      organizationId: ORG_A,
+    })
+    expect(await bodyAndStatus(response)).toEqual({
+      status: 404,
+      body: { error: 'Task not found' },
+    })
+  })
 })
 
 /**

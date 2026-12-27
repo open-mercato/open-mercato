@@ -199,7 +199,11 @@ describe('staff assignable team-members route', () => {
 
   it('aggregates tenant-wide staff under the "All organizations" scope (no organizationId filter)', async () => {
     useAllOrganizationsScope(null, null)
-    mockResolveFeatureOrganizationAccess.mockResolvedValueOnce({ unrestricted: true })
+    mockResolveFeatureOrganizationAccess.mockImplementation(async (_actor, features: string[]) =>
+      features.includes('customers.interactions.manage')
+        ? { unrestricted: true, filterOrganizationIds: () => [] }
+        : { unrestricted: false, filterOrganizationIds: () => [] },
+    )
     mockFindWithDecryption
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
@@ -228,15 +232,15 @@ describe('staff assignable team-members route', () => {
   it('combines the existing All organizations role roster with the scoped calendar roster', async () => {
     const visibleIds = ['org-1', 'org-2', 'org-3', 'org-4']
     useAllOrganizationsScope(visibleIds, 'org-1')
-    mockResolveFeatureOrganizationAccess.mockResolvedValueOnce({ unrestricted: false, filterOrganizationIds: () => ['org-2'] })
-    mockResolveFeatureCheckContext.mockResolvedValueOnce({
-      organizationId: 'org-1',
-      scope: { selectedId: null, filterIds: ['org-1', 'org-3'], allowedIds: ['org-1', 'org-3'], tenantId: 'tenant-1' },
+    mockResolveFeatureOrganizationAccess.mockImplementation(async (_actor, features: string[]) => {
+      if (features.includes('customers.roles.manage')) {
+        return { unrestricted: false, filterOrganizationIds: () => ['org-1', 'org-3'] }
+      }
+      if (features.includes('customers.interactions.manage')) {
+        return { unrestricted: false, filterOrganizationIds: () => ['org-2'] }
+      }
+      return { unrestricted: false, filterOrganizationIds: () => [] }
     })
-    mockUserHasAllFeatures.mockImplementation(async (_actor, features: string[], scope: { organizationId: string }) =>
-      scope.organizationId === 'org-1'
-      && features.every((feature) => ['customers.roles.view', 'customers.roles.manage'].includes(feature)),
-    )
     mockFindWithDecryption
       .mockResolvedValueOnce(visibleIds.map((id) => ({ id })))
       .mockResolvedValueOnce([])
@@ -245,9 +249,7 @@ describe('staff assignable team-members route', () => {
     const response = await GET(new Request('http://localhost/api/staff/team-members/assignable'))
 
     expect(response.status).toBe(200)
-    expect(mockResolveFeatureCheckContext).toHaveBeenCalledWith(
-      expect.objectContaining({ requiredFeatures: ['customers.roles.view'] }),
-    )
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
     expect(mockFindWithDecryption.mock.calls[0][2]).toEqual({
       tenant: 'tenant-1', deletedAt: null, id: { $in: visibleIds },
     })
@@ -256,19 +258,40 @@ describe('staff assignable team-members route', () => {
     })
   })
 
+  it('does not apply home-org customers.roles.manage across all organizations when customers.roles.view is unrestricted (#13913)', async () => {
+    useAllOrganizationsScope(null, 'org-b')
+    mockResolveFeatureOrganizationAccess.mockImplementation(async (_actor, features: string[]) => {
+      if (features.includes('customers.roles.manage')) {
+        return { unrestricted: false, filterOrganizationIds: () => ['org-b'] }
+      }
+      return { unrestricted: false, filterOrganizationIds: () => [] }
+    })
+    mockFindWithDecryption
+      .mockResolvedValueOnce([{ id: 'org-a', ancestorIds: [] }, { id: 'org-b', ancestorIds: [] }])
+      .mockResolvedValueOnce([])
+
+    const { GET } = await import('../route')
+    const response = await GET(new Request('http://localhost/api/staff/team-members/assignable'))
+
+    expect(response.status).toBe(200)
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
+    expect(mockFindWithDecryption.mock.calls[1][2]).toEqual({
+      tenantId: 'tenant-1',
+      organizationId: { $in: ['org-b'] },
+      deletedAt: null,
+      isActive: true,
+    })
+  })
+
   it.each([
     { calendarIds: [], status: 403 },
     { calendarIds: ['org-2'], status: 200 },
   ])('ignores an empty legacy feature scope when calendar access is $calendarIds', async ({ calendarIds, status }) => {
     useAllOrganizationsScope(['org-1', 'org-2'], null)
-    mockResolveFeatureCheckContext.mockResolvedValueOnce({
-      organizationId: null,
-      scope: { selectedId: null, filterIds: [], allowedIds: [], tenantId: 'tenant-1' },
-    })
-    mockUserHasAllFeatures.mockResolvedValue(true)
-    mockResolveFeatureOrganizationAccess.mockResolvedValueOnce({
-      unrestricted: false, filterOrganizationIds: () => calendarIds,
-    })
+    mockResolveFeatureOrganizationAccess.mockImplementation(async (_actor, features: string[]) => ({
+      unrestricted: false,
+      filterOrganizationIds: () => (features.includes('customers.interactions.manage') ? calendarIds : []),
+    }))
     mockFindWithDecryption.mockResolvedValueOnce([{ id: 'org-1' }, { id: 'org-2' }]).mockResolvedValueOnce([])
 
     const { GET } = await import('../route')
@@ -290,8 +313,7 @@ describe('staff assignable team-members route', () => {
       mockResolveCustomersRequestContext.mockRejectedValueOnce(new Error('Scope unavailable'))
     } else {
       useAllOrganizationsScope(null, null)
-      mockResolveFeatureOrganizationAccess.mockResolvedValueOnce({ unrestricted: false })
-      mockResolveFeatureCheckContext.mockRejectedValueOnce(new CrudHttpError(503, 'Scope unavailable'))
+      mockResolveFeatureOrganizationAccess.mockRejectedValueOnce(new CrudHttpError(503, 'Scope unavailable'))
     }
 
     const { GET } = await import('../route')

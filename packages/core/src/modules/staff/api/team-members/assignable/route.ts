@@ -9,7 +9,6 @@ import { createPagedListResponseSchema as createSharedPagedListResponseSchema } 
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import {
@@ -71,7 +70,6 @@ const assignableStaffFeatureAlternatives = [
 
 async function resolveAssignableStaffFilter(
   context: CustomersRequestContext,
-  request: Request,
 ): Promise<ReturnType<typeof resolveOrganizationScopeFilter>['where'] | null> {
   const { auth, container, em, scope } = context
   const rbac = container.resolve<RbacService | undefined>('rbacService')
@@ -89,24 +87,11 @@ async function resolveAssignableStaffFilter(
     return null
   }
 
-  const calendarAccess = await rbac.resolveFeatureOrganizationAccess(actorId, ['customers.interactions.manage'], { tenantId })
-  if (calendarAccess.unrestricted) return orgFilter.where
-
-  const legacyView = await resolveFeatureCheckContext({
-    container, auth, request, requiredFeatures: ['customers.roles.view'],
-  })
-  const legacyFilter = resolveOrganizationScopeFilter(legacyView.scope, auth)
-  const canViewRoles = !isExplicitlyEmptyOrganizationScope(legacyView.scope) && await rbac.userHasAllFeatures(actorId, ['customers.roles.view'], {
-    tenantId: legacyView.scope.tenantId ?? tenantId,
-    organizationId: legacyView.organizationId,
-  })
-  const legacyScope = { tenantId, organizationId: legacyFilter.rbacOrganizationId }
-  const canUseLegacyRoster = canViewRoles && (
-    await rbac.userHasAllFeatures(actorId, ['customers.roles.manage'], legacyScope)
-    || await rbac.userHasAllFeatures(actorId, ['customers.activities.manage'], legacyScope)
-  )
-  if (canUseLegacyRoster && !legacyFilter.organizationIds) {
-    return orgFilter.where
+  const restrictedAccess = []
+  for (const features of assignableStaffFeatureAlternatives) {
+    const access = await rbac.resolveFeatureOrganizationAccess(actorId, features, { tenantId })
+    if (access.unrestricted) return orgFilter.where
+    restrictedAccess.push(access)
   }
 
   const organizations = await findWithDecryption(
@@ -116,9 +101,11 @@ async function resolveAssignableStaffFilter(
     { fields: ['id', 'ancestorIds'] },
     { tenantId, organizationId: null },
   )
-  const permittedIds = new Set(calendarAccess.filterOrganizationIds(organizations))
-  if (canUseLegacyRoster) {
-    for (const organizationId of legacyFilter.organizationIds ?? []) permittedIds.add(organizationId)
+  const permittedIds = new Set<string>()
+  for (const access of restrictedAccess) {
+    for (const organizationId of access.filterOrganizationIds(organizations)) {
+      permittedIds.add(organizationId)
+    }
   }
   const organizationIds = organizations.map(({ id }) => id).filter((id) => permittedIds.has(id))
   return organizationIds.length > 0 ? { organizationId: { $in: organizationIds } } : null
@@ -131,7 +118,7 @@ export async function GET(request: Request) {
     let organizationFilter: Awaited<ReturnType<typeof resolveAssignableStaffFilter>>
     try {
       context = await resolveCustomersRequestContext(request)
-      organizationFilter = await resolveAssignableStaffFilter(context, request)
+      organizationFilter = await resolveAssignableStaffFilter(context)
     } catch (error) {
       if (isCrudHttpError(error) && error.status < 500) throw error
       getTelemetryRuntime()?.reportError(error, { module: 'api', code: 'api.organization_scope_resolution_failed' })
@@ -154,7 +141,11 @@ export async function GET(request: Request) {
 
     const query = querySchema.parse(Object.fromEntries(new URL(request.url).searchParams))
     const { auth, em } = context
-    const scope = { tenantId: auth.tenantId, organizationId: resolveOrganizationScopeFilter(context.scope, auth).rbacOrganizationId }
+    const allowedOrgIds = organizationFilter.organizationId?.$in
+    const scope = {
+      tenantId: auth.tenantId,
+      organizationId: allowedOrgIds?.length === 1 ? allowedOrgIds[0] : (context.scope.selectedId ?? null),
+    }
     const normalizedSearch = query.search?.trim().toLowerCase() ?? ''
 
     const members = await findWithDecryption(

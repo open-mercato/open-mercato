@@ -9,19 +9,30 @@ import { PROJECT_SCOPE_TENANT_HEADER, PROJECT_SCOPE_ORGANIZATION_HEADER, type Re
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  resolveFeatureScopedOrganizationIds,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { isIdsParamProvided, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { StaffTimeProject, StaffTimeProjectMember, StaffTeamMember } from '../../../data/entities'
 import { staffTimeProjectCreateSchema, staffTimeProjectUpdateSchema } from '../../../data/validators'
 import { resolveFeatureAccess } from '../../../lib/time-tracking/featureAccess'
-import { MANAGE_PROJECTS_FEATURE, resolveProjectAccess, type ProjectAccess } from '../../../lib/time-tracking/access'
-import { resolveMoneyVisibility } from '../../../lib/time-tracking/moneyVisibility'
+import {
+  isWithinAssignmentWindow,
+  MANAGE_PROJECTS_FEATURE,
+  normalizeAssignmentGraceDays,
+  resolveProjectAccess,
+  toDayIndex,
+  type ProjectAccess,
+} from '../../../lib/time-tracking/access'
+import { RATES_FEATURE, resolveMoneyVisibility } from '../../../lib/time-tracking/moneyVisibility'
 import {
   hasProjectMoneySort,
   isProjectMoneyField,
@@ -112,7 +123,20 @@ export const NO_PROJECT_ACCESS_REASON = 'no_project_access'
  */
 const IMPOSSIBLE_PROJECT_ID = '00000000-0000-0000-0000-000000000000'
 
-const DENIED_ACCESS: ProjectAccess = { canManageAll: false, projectIds: [], staffMemberId: null }
+type ScopedProjectAccess = ProjectAccess & {
+  /**
+   * `null` = unrestricted manager across all visible organizations (or single-org `canManageAll: true`).
+   * `string[]` = finite organizations where the caller holds `staff.timesheets.projects.manage`.
+   */
+  manageOrganizationIds: string[] | null
+}
+
+const DENIED_ACCESS: ScopedProjectAccess = {
+  canManageAll: false,
+  projectIds: [],
+  staffMemberId: null,
+  manageOrganizationIds: [],
+}
 
 type ContainerLike = { resolve: (name: string) => unknown }
 
@@ -123,7 +147,7 @@ type ContainerLike = { resolve: (name: string) => unknown }
  * memoised per `Request`; the factory hands `buildFilters` the same object the
  * route received.
  */
-const accessByRequest = new WeakMap<Request, Promise<ProjectAccess>>()
+const accessByRequest = new WeakMap<Request, Promise<ScopedProjectAccess>>()
 
 async function resolveAssignmentGraceDays(
   container: ContainerLike,
@@ -144,7 +168,7 @@ async function loadProjectAccess(
   userId: string | null,
   tenantId: string | null,
   organizationId: string | null,
-): Promise<ProjectAccess> {
+): Promise<ScopedProjectAccess> {
   if (!tenantId || !organizationId) return { ...DENIED_ACCESS }
   const scope = { tenantId, organizationId }
   try {
@@ -153,7 +177,7 @@ async function loadProjectAccess(
     // into `userFeatures`, which the guards downstream read.
     const access = await resolveFeatureAccess(container, userId, [MANAGE_PROJECTS_FEATURE], scope)
     const em = container.resolve('em') as EntityManager
-    return await resolveProjectAccess({
+    const resolved = await resolveProjectAccess({
       em: em.fork(),
       userId,
       tenantId,
@@ -162,16 +186,121 @@ async function loadProjectAccess(
       userFeatures: access.grantedFeatures,
       assignmentGraceDays: await resolveAssignmentGraceDays(container, tenantId),
     })
+    return { ...resolved, manageOrganizationIds: resolved.canManageAll ? null : [] }
   } catch (err) {
     logger.error('staff.timesheets.time-projects access resolution failed', { err })
     return { ...DENIED_ACCESS }
   }
 }
 
+async function loadMultiOrgProjectAccess(
+  container: ContainerLike,
+  userId: string | null,
+  tenantId: string | null,
+  visibleOrgIds: string[] | null,
+): Promise<ScopedProjectAccess> {
+  if (!tenantId || !userId) return { ...DENIED_ACCESS }
+  if (Array.isArray(visibleOrgIds) && visibleOrgIds.length === 0) return { ...DENIED_ACCESS }
+  try {
+    const em = container.resolve('em') as EntityManager
+    let manageOrganizationIds: string[] | null = []
+    try {
+      const rbac = container.resolve('rbacService') as RbacService | null
+      if (rbac && typeof rbac.resolveFeatureOrganizationAccess === 'function') {
+        manageOrganizationIds = await resolveFeatureScopedOrganizationIds({
+          em: em.fork(),
+          rbac,
+          subject: userId,
+          tenantId,
+          organizationIds: visibleOrgIds,
+          requiredFeatures: [MANAGE_PROJECTS_FEATURE],
+        })
+      }
+    } catch (err) {
+      logger.error('staff.timesheets.time-projects multi-org manage resolution failed', { err })
+      manageOrganizationIds = []
+    }
+
+    if (manageOrganizationIds === null) {
+      return { canManageAll: true, projectIds: [], staffMemberId: null, manageOrganizationIds: null }
+    }
+
+    if (userId.startsWith('api_key:')) {
+      return { canManageAll: false, projectIds: [], staffMemberId: null, manageOrganizationIds }
+    }
+
+    const staffMembers = await findWithDecryption(
+      em.fork(),
+      StaffTeamMember,
+      {
+        userId,
+        tenantId,
+        deletedAt: null,
+        ...(visibleOrgIds ? { organizationId: { $in: visibleOrgIds } } : {}),
+      },
+      { orderBy: { createdAt: 'asc', id: 'asc' } },
+      { tenantId, organizationId: null },
+    )
+    const staffMemberIds = staffMembers.map((member) => member.id)
+    if (staffMemberIds.length === 0) {
+      return { canManageAll: false, projectIds: [], staffMemberId: null, manageOrganizationIds }
+    }
+
+    const memberships = await findWithDecryption(
+      em.fork(),
+      StaffTimeProjectMember,
+      {
+        staffMemberId: staffMemberIds.length === 1 ? staffMemberIds[0] : { $in: staffMemberIds },
+        tenantId,
+        status: 'active',
+        deletedAt: null,
+        ...(visibleOrgIds ? { organizationId: { $in: visibleOrgIds } } : {}),
+      },
+      {},
+      { tenantId, organizationId: null },
+    )
+    const graceDays = normalizeAssignmentGraceDays(await resolveAssignmentGraceDays(container, tenantId))
+    const todayIndex = toDayIndex(new Date())
+    const projectIds = Array.from(new Set(
+      memberships
+        .filter((membership) =>
+          typeof membership.timeProjectId === 'string'
+          && membership.timeProjectId.length > 0
+          && todayIndex !== null
+          && isWithinAssignmentWindow(membership, todayIndex, graceDays),
+        )
+        .map((membership) => membership.timeProjectId),
+    ))
+    return {
+      canManageAll: false,
+      projectIds,
+      staffMemberId: staffMemberIds[0] ?? null,
+      ...(staffMemberIds.length > 1 ? { staffMemberIds } : {}),
+      manageOrganizationIds,
+    }
+  } catch (err) {
+    logger.error('staff.timesheets.time-projects multi-org access resolution failed', { err })
+    return { ...DENIED_ACCESS }
+  }
+}
+
+async function loadScopedProjectAccess(
+  container: ContainerLike,
+  userId: string | null,
+  tenantId: string | null,
+  singleOrganizationId: string | null,
+  visibleOrganizationIds: string[] | null,
+): Promise<ScopedProjectAccess> {
+  if (singleOrganizationId) {
+    return loadProjectAccess(container, userId, tenantId, singleOrganizationId)
+  }
+  return loadMultiOrgProjectAccess(container, userId, tenantId, visibleOrganizationIds)
+}
+
 function resolveRequestProjectAccess(
   request: Request | undefined,
-  load: () => Promise<ProjectAccess>,
-): Promise<ProjectAccess> {
+  load: () => Promise<ScopedProjectAccess>,
+): Promise<ScopedProjectAccess> {
   if (!request) return load()
   const cached = accessByRequest.get(request)
   if (cached) return cached
@@ -180,17 +309,34 @@ function resolveRequestProjectAccess(
   return pending
 }
 
-function resolveCtxScope(ctx: CrudCtx): { tenantId: string | null; organizationId: string | null } {
-  return {
-    tenantId: ctx.auth?.tenantId ?? null,
-    organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+function resolveCtxScope(ctx: CrudCtx): {
+  tenantId: string | null
+  singleOrganizationId: string | null
+  visibleOrganizationIds: string[] | null
+} {
+  const tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
+  if (isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) {
+    return { tenantId, singleOrganizationId: null, visibleOrganizationIds: [] }
   }
+  const singleOrganizationId =
+    ctx.selectedOrganizationId
+    ?? ctx.organizationScope?.selectedId
+    ?? (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 1 ? ctx.organizationIds[0] : null)
+    ?? (!ctx.organizationScope && !ctx.organizationIds ? ctx.auth?.orgId ?? null : null)
+  const visibleOrganizationIds = singleOrganizationId
+    ? [singleOrganizationId]
+    : Array.isArray(ctx.organizationIds)
+      ? ctx.organizationIds
+      : Array.isArray(ctx.organizationScope?.filterIds)
+        ? ctx.organizationScope.filterIds
+        : null
+  return { tenantId, singleOrganizationId, visibleOrganizationIds }
 }
 
-async function resolveListProjectAccess(ctx: CrudCtx): Promise<ProjectAccess> {
-  const { tenantId, organizationId } = resolveCtxScope(ctx)
+async function resolveListProjectAccess(ctx: CrudCtx): Promise<ScopedProjectAccess> {
+  const { tenantId, singleOrganizationId, visibleOrganizationIds } = resolveCtxScope(ctx)
   return resolveRequestProjectAccess(ctx.request, () =>
-    loadProjectAccess(ctx.container, ctx.auth?.sub ?? null, tenantId, organizationId),
+    loadScopedProjectAccess(ctx.container, ctx.auth?.sub ?? null, tenantId, singleOrganizationId, visibleOrganizationIds),
   )
 }
 
@@ -316,10 +462,18 @@ export const timeProjectListFields = [
 
 const timeProjectListFieldsWithoutMoney = timeProjectListFields.filter((field) => !isProjectMoneyField(field))
 
-const projectMoneyByRequest = new WeakMap<Request, boolean>()
+type ProjectMoneyScope = 'all' | 'none' | ReadonlySet<string>
+
+const projectMoneyByRequest = new WeakMap<Request, ProjectMoneyScope>()
+
+function getProjectMoneyScope(ctx: CrudCtx): ProjectMoneyScope {
+  if (ctx.request === undefined) return 'none'
+  return projectMoneyByRequest.get(ctx.request) ?? 'none'
+}
 
 function canSeeProjectListMoney(ctx: CrudCtx): boolean {
-  return ctx.request !== undefined && projectMoneyByRequest.get(ctx.request) === true
+  const scope = getProjectMoneyScope(ctx)
+  return scope === 'all' || (scope !== 'none' && scope.size > 0)
 }
 
 function stripProjectMoneyFields(record: Record<string, unknown>): void {
@@ -358,10 +512,18 @@ const crud = makeCrudRoute({
       // The membership set, its assignment window, and rate visibility are not in
       // the request, so they partition the list cache (#7529, #13890).
       const access = await resolveListProjectAccess(ctx)
+      const manageOrgs = access.manageOrganizationIds
+        ? [...access.manageOrganizationIds].sort((left, right) => left.localeCompare(right)).join(',')
+        : null
       const projectScope = access.canManageAll
         ? 'projects:all'
-        : `projects:${[...access.projectIds].sort((left, right) => left.localeCompare(right)).join(',') || 'none'}`
-      const moneyScope = canSeeProjectListMoney(ctx) ? 'rates:visible' : 'rates:hidden'
+        : `manageOrgs:${manageOrgs || 'none'}|projects:${[...access.projectIds].sort((left, right) => left.localeCompare(right)).join(',') || 'none'}`
+      const money = getProjectMoneyScope(ctx)
+      const moneyScope = money === 'all'
+        ? 'rates:visible'
+        : money === 'none'
+          ? 'rates:hidden'
+          : `rates:orgs:${[...money].sort((left, right) => left.localeCompare(right)).join(',')}`
       return `${projectScope}|${moneyScope}`
     },
     buildFilters: async (query, ctx) => {
@@ -402,12 +564,29 @@ const crud = makeCrudRoute({
       // redacted one — so the customer and project name never leave the server.
       const access = await resolveListProjectAccess(ctx)
       if (!access.canManageAll) {
-        narrowIds = narrowIds
-          ? narrowIds.filter((id) => access.projectIds.includes(id))
-          : [...access.projectIds]
-        if (narrowIds.length === 0) {
-          filters[F.id] = { $in: [IMPOSSIBLE_PROJECT_ID] }
-          return filters
+        const manageOrgIds = access.manageOrganizationIds ?? []
+        if (manageOrgIds.length > 0) {
+          if (access.projectIds.length === 0) {
+            filters[F.organization_id] = { $in: manageOrgIds }
+          } else {
+            filters.$and = [
+              ...(Array.isArray(filters.$and) ? filters.$and : []),
+              {
+                $or: [
+                  { [F.organization_id]: { $in: manageOrgIds } },
+                  { [F.id]: { $in: access.projectIds } },
+                ],
+              },
+            ]
+          }
+        } else {
+          narrowIds = narrowIds
+            ? narrowIds.filter((id) => access.projectIds.includes(id))
+            : [...access.projectIds]
+          if (narrowIds.length === 0) {
+            filters[F.id] = { $in: [IMPOSSIBLE_PROJECT_ID] }
+            return filters
+          }
         }
       }
       if (narrowIds && narrowIds.length > 0) {
@@ -432,18 +611,44 @@ const crud = makeCrudRoute({
   hooks: {
     async beforeList(query, ctx) {
       const { auth, container, request } = ctx
-      const tenantId = auth?.tenantId ?? null
-      const organizationId = ctx.selectedOrganizationId ?? auth?.orgId ?? null
-      const canSeeMoney = Boolean(
-        auth && tenantId && organizationId &&
-        await resolveMoneyVisibility(
-          container,
-          typeof auth.sub === 'string' ? auth.sub : null,
-          { tenantId, organizationId },
-        ),
-      )
-      if (request) projectMoneyByRequest.set(request, canSeeMoney)
-      if (canSeeMoney) return
+      const { tenantId, singleOrganizationId, visibleOrganizationIds } = resolveCtxScope(ctx)
+      const userId = typeof auth?.sub === 'string' ? auth.sub : null
+      let moneyScope: ProjectMoneyScope = 'none'
+      if (auth && tenantId && userId) {
+        if (singleOrganizationId) {
+          const canSeeMoney = await resolveMoneyVisibility(
+            container,
+            userId,
+            { tenantId, organizationId: singleOrganizationId },
+          )
+          moneyScope = canSeeMoney ? 'all' : 'none'
+        } else if (!Array.isArray(visibleOrganizationIds) || visibleOrganizationIds.length > 0) {
+          try {
+            const rbac = container.resolve('rbacService') as RbacService | null
+            const em = container.resolve('em') as EntityManager | null
+            if (rbac && em && typeof rbac.resolveFeatureOrganizationAccess === 'function') {
+              const rateOrgIds = await resolveFeatureScopedOrganizationIds({
+                em: em.fork(),
+                rbac,
+                subject: userId,
+                tenantId,
+                organizationIds: visibleOrganizationIds,
+                requiredFeatures: [RATES_FEATURE],
+              })
+              if (rateOrgIds === null) {
+                moneyScope = 'all'
+              } else if (rateOrgIds.length > 0) {
+                moneyScope = new Set(rateOrgIds)
+              }
+            }
+          } catch (err) {
+            logger.error('staff.timesheets.time-projects multi-org rates check failed', { err })
+            moneyScope = 'none'
+          }
+        }
+      }
+      if (request) projectMoneyByRequest.set(request, moneyScope)
+      if (moneyScope === 'all') return
 
       const rawQuery = request ? buildQueryParams(new URL(request.url).searchParams) : {}
       if (hasProjectMoneySort({ ...rawQuery, ...query })) throw forbidden()
@@ -454,16 +659,28 @@ const crud = makeCrudRoute({
         ? ((res as { items: ProjectListItem[] }).items)
         : []
       if (items.length === 0) return
-      if (!canSeeProjectListMoney(ctx)) {
+      const moneyScope = getProjectMoneyScope(ctx)
+      if (moneyScope === 'none') {
         for (const item of items) {
           stripProjectMoneyFields(item as Record<string, unknown>)
         }
+      } else if (moneyScope !== 'all') {
+        for (const item of items) {
+          const record = item as Record<string, unknown>
+          const itemOrgId = typeof record.organization_id === 'string'
+            ? record.organization_id
+            : typeof record.organizationId === 'string'
+              ? record.organizationId
+              : null
+          if (!itemOrgId || !moneyScope.has(itemOrgId)) {
+            stripProjectMoneyFields(record)
+          }
+        }
       }
-      const tenantId = ctx.auth?.tenantId ?? null
-      const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-      if (!tenantId || !organizationId) return
+      const { tenantId, singleOrganizationId } = resolveCtxScope(ctx)
+      if (!tenantId || !singleOrganizationId) return
       const em = ctx.container.resolve('em') as EntityManager
-      await decorateProjectCurrencyLock(items, em.fork(), { tenantId, organizationId })
+      await decorateProjectCurrencyLock(items, em.fork(), { tenantId, organizationId: singleOrganizationId })
     },
   },
   actions: {
@@ -483,14 +700,30 @@ const crud = makeCrudRoute({
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
         const input = parseWithLocalizedIssues(() => parseScopedCommandInput(staffTimeProjectUpdateSchema, raw ?? {}, ctx, translate), translate)
-        const tenantId = ctx.auth?.tenantId ?? null
-        const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+        const { tenantId, singleOrganizationId, visibleOrganizationIds } = resolveCtxScope(ctx)
+        let targetOrganizationId = singleOrganizationId
+        if (!targetOrganizationId && tenantId && input.id) {
+          const em = ctx.container.resolve('em') as EntityManager
+          const existing = await findOneWithDecryption(
+            em.fork(),
+            StaffTimeProject,
+            {
+              id: input.id,
+              tenantId,
+              deletedAt: null,
+              ...(visibleOrganizationIds ? { organizationId: { $in: visibleOrganizationIds } } : {}),
+            },
+            { fields: ['id', 'organizationId'] },
+            { tenantId, organizationId: null },
+          )
+          targetOrganizationId = existing?.organizationId ?? null
+        }
         const canSeeMoney = Boolean(
-          ctx.auth && tenantId && organizationId &&
+          ctx.auth && tenantId && targetOrganizationId &&
           await resolveMoneyVisibility(
             ctx.container,
             typeof ctx.auth.sub === 'string' ? ctx.auth.sub : null,
-            { tenantId, organizationId },
+            { tenantId, organizationId: targetOrganizationId },
           ),
         )
         if (!canSeeMoney) {
@@ -553,23 +786,55 @@ async function resolveProjectAccessDenial(req: Request): Promise<{ denial: Respo
     // Unauthenticated and unscoped requests are the factory's to reject.
     if (!auth) return unresolved
     const orgScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    if (isExplicitlyEmptyOrganizationScope(orgScope)) {
+      return { denial: await buildAccessDenialResponse(), scope: null }
+    }
     const tenantId = orgScope?.tenantId ?? auth.tenantId ?? null
-    const organizationId = resolveSingleOrganizationIdOrDeny(orgScope, auth) ?? null
-    if (!tenantId || !organizationId) return unresolved
+    if (!tenantId) return unresolved
+
+    const singleOrganizationId = orgScope
+      ? (orgScope.selectedId
+        ?? (Array.isArray(orgScope.filterIds) && orgScope.filterIds.length === 1 ? orgScope.filterIds[0] : null))
+      : (auth.orgId ?? null)
+    const visibleOrganizationIds = singleOrganizationId
+      ? [singleOrganizationId]
+      : Array.isArray(orgScope?.filterIds)
+        ? orgScope.filterIds
+        : null
 
     const scope = orgScope?.tenantId && orgScope.selectedId && orgScope.selectionRejected !== true
       ? { tenantId: orgScope.tenantId, organizationId: orgScope.selectedId }
       : null
     const access = await resolveRequestProjectAccess(req, () =>
-      loadProjectAccess(
+      loadScopedProjectAccess(
         container,
         typeof auth.sub === 'string' ? auth.sub : null,
         tenantId,
-        organizationId,
+        singleOrganizationId,
+        visibleOrganizationIds,
       ),
     )
     if (access.canManageAll) return { denial: null, scope }
     if (requestedIds.some((id) => access.projectIds.includes(id))) return { denial: null, scope }
+    if (access.manageOrganizationIds && access.manageOrganizationIds.length > 0) {
+      const em = container.resolve('em') as EntityManager
+      const matchedProject = await findOneWithDecryption(
+        em.fork(),
+        StaffTimeProject,
+        {
+          id: { $in: requestedIds },
+          tenantId,
+          organizationId: { $in: access.manageOrganizationIds },
+          deletedAt: null,
+        },
+        { fields: ['id'] },
+        {
+          tenantId,
+          organizationId: access.manageOrganizationIds.length === 1 ? access.manageOrganizationIds[0] : null,
+        },
+      )
+      if (matchedProject) return { denial: null, scope }
+    }
     return { denial: await buildAccessDenialResponse(), scope }
   } catch (err) {
     // Fail closed: an access decision that could not be made is a denial.

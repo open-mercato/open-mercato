@@ -147,3 +147,47 @@ for (const decision of ['accept', 'reject']) {
     })
   })
 }
+
+describe('staff.leave-requests.update cross-organization member scoping (#13913)', () => {
+  it('scopes member lookup to the leave request organization under All organizations', async () => {
+    const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+    await import('../leave-requests')
+    const updateCommand = commandRegistry.get('staff.leave-requests.update')
+    if (!updateCommand) throw new Error('Command not registered')
+
+    const orgB = '22222222-2222-4222-8222-222222222222'
+    const foreignMemberId = '55555555-5555-4555-8555-555555555555'
+    mockFindOne.mockResolvedValueOnce({
+      id: requestId,
+      tenantId,
+      organizationId: orgB,
+      member: '66666666-6666-4666-8666-666666666666',
+      status: 'pending',
+      startDate: new Date('2026-01-10T00:00:00Z'),
+      endDate: new Date('2026-01-12T00:00:00Z'),
+      timezone: 'UTC',
+    })
+    const emFindOne = jest.fn().mockResolvedValueOnce(null)
+    const allOrgsEm = { ...em, findOne: emFindOne, fork: jest.fn().mockReturnThis() }
+    mockResolve.mockImplementation((token: string) => {
+      if (token === 'em') return allOrgsEm
+      return null
+    })
+
+    const allOrgsCtx: CommandRuntimeContext = {
+      auth: { sub: actorId, tenantId, orgId: null },
+      container: { resolve: mockResolve } as unknown as CommandRuntimeContext['container'],
+      organizationScope: { selectedId: null, filterIds: null, allowedIds: null, tenantId },
+      selectedOrganizationId: null,
+      organizationIds: null,
+    }
+
+    await expect(
+      updateCommand.execute({ id: requestId, memberId: foreignMemberId }, allOrgsCtx),
+    ).rejects.toMatchObject({ status: 404 })
+    expect(emFindOne).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: foreignMemberId, tenantId, organizationId: orgB, deletedAt: null }),
+    )
+  })
+})
