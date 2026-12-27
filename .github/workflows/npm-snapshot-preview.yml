@@ -79,7 +79,7 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-      id-token: write  # required for npm provenance attestation
+      id-token: write  # npm Trusted Publishing and provenance
     outputs:
       snapshot_version: ${{ steps.release.outputs.version }}
       publish_tag: ${{ steps.channel.outputs.publish_tag }}
@@ -89,8 +89,6 @@ jobs:
     # npm only accepts from a `github-hosted` runner. Guarded by
     # scripts/__tests__/npm-provenance-runners.test.mjs.
     runs-on: ubuntu-latest
-    env:
-      YARN_NPM_AUTH_TOKEN: ${{ secrets.NPM_PREVIEW_TOKEN }}
 
     steps:
       - name: Verify independent preview approval
@@ -135,17 +133,11 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '24.19.0'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
 
       - name: Enable Corepack
         run: corepack enable
-
-      - name: Configure npm authentication
-        run: |
-          test -n "$NPM_TOKEN" || { echo "NPM_PREVIEW_TOKEN must be configured in the npm-preview environment."; exit 1; }
-          echo "//registry.npmjs.org/:_authToken=${NPM_TOKEN}" > .npmrc
-          echo "access=public" >> .npmrc
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_PREVIEW_TOKEN }}
 
       - name: Install dependencies
         run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable

@@ -24,6 +24,7 @@ import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encrypt
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { encryptWithAesGcm, decryptWithAesGcm, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { getSharedApiKeyAuthCache } from '@open-mercato/shared/lib/auth/apiKeyAuthCache'
+import { isSessionOwnerEligibleByCheckers } from '@open-mercato/shared/lib/auth/sessionOwnerEligibility'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -538,7 +539,12 @@ async function isSessionOwnerEligible(em: EntityManager, record: ApiKey): Promis
     isActive: true,
     deletedAt: null,
   }, { refresh: true }, scope)
-  return Boolean(tenant)
+  if (!tenant) return false
+  return isSessionOwnerEligibleByCheckers(em, {
+    userId: ownerId,
+    tenantId,
+    organizationId: scope.organizationId,
+  })
 }
 
 /**

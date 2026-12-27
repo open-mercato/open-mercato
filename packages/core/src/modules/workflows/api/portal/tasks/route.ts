@@ -10,6 +10,9 @@
  * directions rather than merely asserted.
  */
 
+import { reportErrorSafely } from '../../../lib/report-error-safely'
+import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { raw } from '@mikro-orm/core'
 import { NextRequest, NextResponse } from 'next/server'
 import { WORKFLOW_LIST_MAX_OFFSET, WORKFLOW_LIST_OFFSET_ERROR } from '../../../data/pagination'
 import type { z } from 'zod'
@@ -23,7 +26,7 @@ import type { CustomerRbacService } from '@open-mercato/core/modules/customer_ac
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { UserTask } from '../../../data/entities'
-import { serializeUserTask } from '../../tasks/serialize'
+import { serializePortalUserTask } from '../../tasks/serialize'
 import {
   buildPortalTaskConditions,
   filterVisiblePortalTasks,
@@ -42,7 +45,7 @@ const logger = createLogger('workflows')
 const DEFAULT_PORTAL_TASK_LIMIT = 25
 const MAX_PORTAL_TASK_LIMIT = 100
 
-export const metadata: { requireAuth?: boolean } = { requireAuth: false }
+export const metadata = { requireAuth: 'customer' } as const
 
 export async function GET(request: NextRequest) {
   const auth = await getCustomerAuthFromRequest(request)
@@ -96,23 +99,30 @@ export async function GET(request: NextRequest) {
       assigneeIds: resolved.assigneeIds,
     })
 
+    const ownership = raw(
+      alias => `(jsonb_typeof(${alias}.entity_bindings) = 'array'
+        and ${alias}.entity_bindings <> '[]'::jsonb
+        and not exists (
+          select 1 from jsonb_array_elements(case when jsonb_typeof(${alias}.entity_bindings) = 'array'
+            then ${alias}.entity_bindings else '[]'::jsonb end) binding
+          where binding->>'entityId' is null or not jsonb_exists(?::jsonb, binding->>'entityId')
+        ))`,
+      [JSON.stringify([...resolved.principal.ownedRecordIds])],
+    )
+    Object.assign(where, { [ownership]: true })
+
     if (status) {
       const statusValues = status.split(',').map((value) => value.trim()).filter(Boolean)
       if (statusValues.length === 1) where.status = statusValues[0]
       else if (statusValues.length > 1) where.status = { $in: statusValues }
     }
 
-    const [tasks, total] = await em.findAndCount(UserTask, where, {
+    const [tasks, matched] = await findAndCountWithDecryption(em, UserTask, where, {
       orderBy: { createdAt: 'DESC', id: 'DESC' },
       limit: pageSize,
       offset: (page - 1) * pageSize,
-    })
+    }, { tenantId: auth.tenantId, organizationId: auth.orgId })
 
-    // The SQL is the structural half; ownership is a per-row set membership the
-    // jsonb bindings cannot express, so this genuinely drops rows rather than
-    // being a belt-and-braces no-op. A drop means a task assigned to a company
-    // member is bound to a record outside that company — an authoring anomaly
-    // worth a log line, never a silent gap.
     const visible = filterVisiblePortalTasks(resolved.principal, tasks)
     if (visible.length !== tasks.length) {
       logger.warn('Portal task page dropped rows that failed the ownership check', {
@@ -123,9 +133,10 @@ export async function GET(request: NextRequest) {
       })
     }
 
+    const total = Math.max(0, matched - (tasks.length - visible.length))
     const body: z.infer<typeof portalTaskListResponseSchema> = {
       ok: true,
-      tasks: visible.map(serializeUserTask),
+      tasks: visible.map(serializePortalUserTask),
       pagination: {
         page,
         pageSize,
@@ -137,6 +148,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(body)
   } catch (error) {
     logger.error('Error listing portal tasks', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.portal_tasks.get' })
     return NextResponse.json({ ok: false, error: 'Failed to list tasks' }, { status: 500 })
   }
 }

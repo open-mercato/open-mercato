@@ -42,16 +42,41 @@ export interface EvaluationContext {
   [key: string]: any
 }
 
+export const MAX_EXPRESSION_DEPTH = 10
+export const MAX_EXPRESSION_NODES = 500
+
+type TraversalBudget = {
+  nodes: number
+}
+
 /**
  * Evaluate a condition expression (simple or grouped)
  */
 export function evaluateExpression(
   expression: ConditionExpression,
-  data: any,
+  data: unknown,
   context: EvaluationContext
 ): boolean {
+  return evaluateExpressionNode(expression, data, context, 0, { nodes: 0 })
+}
+
+function evaluateExpressionNode(
+  expression: ConditionExpression,
+  data: unknown,
+  context: EvaluationContext,
+  depth: number,
+  budget: TraversalBudget,
+): boolean {
+  if (depth > MAX_EXPRESSION_DEPTH) {
+    throw new Error(`Condition expression exceeds maximum nesting depth (${MAX_EXPRESSION_DEPTH})`)
+  }
+  budget.nodes += 1
+  if (budget.nodes > MAX_EXPRESSION_NODES) {
+    throw new Error(`Condition expression exceeds maximum node limit (${MAX_EXPRESSION_NODES})`)
+  }
+
   if (isGroupCondition(expression)) {
-    return evaluateGroupCondition(expression, data, context)
+    return evaluateGroupCondition(expression, data, context, depth, budget)
   }
 
   return evaluateSimpleCondition(expression, data, context)
@@ -69,13 +94,13 @@ function isGroupCondition(expression: ConditionExpression): expression is GroupC
  */
 function evaluateSimpleCondition(
   condition: SimpleCondition,
-  data: any,
+  data: unknown,
   context: EvaluationContext
 ): boolean {
   // Left side: always resolve from data (field path)
   const leftValue = resolveFieldPath(condition.field, data)
 
-  let rightValue: any
+  let rightValue: unknown
   if (condition.valueField) {
     // Field-to-field comparison: resolve from data
     rightValue = resolveFieldPath(condition.valueField, data)
@@ -103,8 +128,10 @@ function evaluateSimpleCondition(
  */
 function evaluateGroupCondition(
   condition: GroupCondition,
-  data: any,
-  context: EvaluationContext
+  data: unknown,
+  context: EvaluationContext,
+  depth: number,
+  budget: TraversalBudget,
 ): boolean {
   const { operator, rules } = condition
 
@@ -118,20 +145,20 @@ function evaluateGroupCondition(
 
   switch (operator) {
     case 'AND':
-      result = rules.every((rule) => evaluateExpression(rule, data, context))
+      result = rules.every((rule) => evaluateExpressionNode(rule, data, context, depth + 1, budget))
       break
 
     case 'OR':
-      result = rules.some((rule) => evaluateExpression(rule, data, context))
+      result = rules.some((rule) => evaluateExpressionNode(rule, data, context, depth + 1, budget))
       break
 
     case 'NOT':
       // NOT operator - negate the first rule (or all rules combined with AND)
       if (rules.length === 1) {
-        result = !evaluateExpression(rules[0], data, context)
+        result = !evaluateExpressionNode(rules[0], data, context, depth + 1, budget)
       } else {
         // Multiple rules - combine with AND then negate
-        result = !rules.every((rule) => evaluateExpression(rule, data, context))
+        result = !rules.every((rule) => evaluateExpressionNode(rule, data, context, depth + 1, budget))
       }
       break
 
@@ -147,7 +174,7 @@ function evaluateGroupCondition(
 /**
  * Resolve a field path from data
  */
-function resolveFieldPath(path: string, data: any): any {
+function resolveFieldPath(path: string, data: unknown): unknown {
   return getNestedValue(data, path)
 }
 
@@ -225,59 +252,165 @@ function applyOperator(left: any, operator: ComparisonOperator, right: any): boo
   }
 }
 
+const NUMERIC_STRING_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+const EXACT_DECIMAL_RE = /^([+-]?)(\d+)(?:\.(\d+))?$/
+const ANCHORED_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?$/
+
+function isNumericOperand(value: unknown): value is number | string {
+  if (typeof value === 'number') {
+    return !Number.isNaN(value)
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed.length > 0 && NUMERIC_STRING_RE.test(trimmed)
+  }
+  return false
+}
+
+function parseExactDecimal(value: number | string): { negative: boolean; intPart: string; fracPart: string } | null {
+  const raw = typeof value === 'number'
+    ? (Number.isFinite(value) ? String(value) : '')
+    : value.trim()
+  const normalized = raw.startsWith('.')
+    ? `0${raw}`
+    : raw.startsWith('+.')
+      ? `+0${raw.slice(1)}`
+      : raw.startsWith('-.')
+        ? `-0${raw.slice(1)}`
+        : raw
+  const match = EXACT_DECIMAL_RE.exec(normalized)
+  if (!match) return null
+  const sign = match[1]
+  const intPart = match[2].replace(/^0+(?=\d)/, '')
+  const fracPart = (match[3] ?? '').replace(/0+$/, '')
+  const isZero = intPart === '0' && fracPart.length === 0
+  return {
+    negative: !isZero && sign === '-',
+    intPart,
+    fracPart,
+  }
+}
+
+function compareNumericValues(left: number | string, right: number | string): number {
+  const leftDecimal = parseExactDecimal(left)
+  const rightDecimal = parseExactDecimal(right)
+  if (leftDecimal && rightDecimal) {
+    const scale = Math.max(leftDecimal.fracPart.length, rightDecimal.fracPart.length)
+    const leftScaled = BigInt(`${leftDecimal.negative ? '-' : ''}${leftDecimal.intPart}${leftDecimal.fracPart.padEnd(scale, '0')}`)
+    const rightScaled = BigInt(`${rightDecimal.negative ? '-' : ''}${rightDecimal.intPart}${rightDecimal.fracPart.padEnd(scale, '0')}`)
+    if (leftScaled < rightScaled) return -1
+    if (leftScaled > rightScaled) return 1
+    return 0
+  }
+  const leftNum = Number(left)
+  const rightNum = Number(right)
+  if (Number.isNaN(leftNum) || Number.isNaN(rightNum)) return NaN
+  return leftNum - rightNum
+}
+
+function parseBooleanTokenOperand(value: unknown): boolean | null {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase()
+    if (normalized === 'true') return true
+    if (normalized === 'false') return false
+  }
+  return null
+}
+
+function toTimestamp(value: unknown): number | null {
+  if (value instanceof Date) {
+    const time = value.getTime()
+    return Number.isNaN(time) ? null : time
+  }
+  if (isDateString(value)) {
+    const time = Date.parse(value)
+    return Number.isNaN(time) ? null : time
+  }
+  return null
+}
+
 /**
- * Equality comparison (handles different types)
+ * Equality comparison (handles different types safely)
  */
 function equals(left: any, right: any): boolean {
   // Handle null/undefined
   if (left == null && right == null) return true
   if (left == null || right == null) return false
 
-  // Type coercion for numbers
-  if (typeof left === 'number' || typeof right === 'number') {
-    if (isBlankString(left) || isBlankString(right)) return false
-    return Number(left) === Number(right)
+  // Date comparison (supports Date vs Date and Date vs anchored ISO date string)
+  if (left instanceof Date || right instanceof Date) {
+    const leftTs = toTimestamp(left)
+    const rightTs = toTimestamp(right)
+    if (leftTs === null || rightTs === null) return false
+    return leftTs === rightTs
   }
 
-  // String comparison (case-sensitive)
-  return left === right
-}
+  // Boolean comparison: allow boolean vs 'true'/'false' strings, never boolean vs number
+  if (typeof left === 'boolean' || typeof right === 'boolean') {
+    const leftBool = parseBooleanTokenOperand(left)
+    const rightBool = parseBooleanTokenOperand(right)
+    if (leftBool === null || rightBool === null) return false
+    return leftBool === rightBool
+  }
 
-function isBlankString(value: unknown): boolean {
-  return typeof value === 'string' && value.trim() === ''
+  // Exact numeric/decimal comparison (excludes booleans, arrays, blank strings, objects)
+  if (isNumericOperand(left) && isNumericOperand(right)) {
+    return compareNumericValues(left, right) === 0
+  }
+
+  // Anchored ISO date string equality (e.g. '2026-05-01' vs '2026-05-01T00:00:00.000Z')
+  if (isDateString(left) && isDateString(right)) {
+    const leftTs = toTimestamp(left)
+    const rightTs = toTimestamp(right)
+    if (leftTs !== null && rightTs !== null) {
+      return leftTs === rightTs
+    }
+  }
+
+  // Strict comparison (case-sensitive for strings)
+  return left === right
 }
 
 /**
  * Comparison for ordering (>, <, >=, <=)
  */
 function compare(left: any, right: any): number {
-  // Handle null/undefined
-  if (left == null && right == null) return 0
-  if (left == null) return -1
-  if (right == null) return 1
+  // Missing values are unordered (all <, <=, >, >= evaluate to false)
+  if (left == null || right == null) return NaN
 
-  // Date comparison
-  if (left instanceof Date && right instanceof Date) {
-    return left.getTime() - right.getTime()
+  // Booleans are unordered
+  if (typeof left === 'boolean' || typeof right === 'boolean') return NaN
+
+  // Date & anchored ISO date string comparison (including Date vs {{today}}/{{now}})
+  const leftTs = toTimestamp(left)
+  const rightTs = toTimestamp(right)
+  if (leftTs !== null && rightTs !== null) {
+    return leftTs - rightTs
+  }
+  if (left instanceof Date || right instanceof Date) {
+    return NaN
   }
 
-  // String date comparison
-  if (isDateString(left) && isDateString(right)) {
-    return new Date(left).getTime() - new Date(right).getTime()
+  // Strict numeric / exact decimal comparison (excludes blank strings, arrays, objects)
+  if (isNumericOperand(left) && isNumericOperand(right)) {
+    return compareNumericValues(left, right)
   }
 
-  // Numeric comparison
-  const leftNum = Number(left)
-  const rightNum = Number(right)
-  if (!isNaN(leftNum) && !isNaN(rightNum)) {
-    if (isBlankString(left) !== isBlankString(right)) return NaN
-    return leftNum - rightNum
+  // Never fall through to lexicographical comparison when one side is numeric and the other is blank/non-numeric
+  if (typeof left === 'number' || typeof right === 'number') {
+    return NaN
   }
 
-  // String comparison
-  const leftStr = String(left)
-  const rightStr = String(right)
-  return leftStr.localeCompare(rightStr)
+  // Only compare strings lexicographically
+  if (typeof left === 'string' && typeof right === 'string') {
+    if (left.trim() === '' !== (right.trim() === '')) {
+      if (isNumericOperand(left) || isNumericOperand(right)) return NaN
+    }
+    return left.localeCompare(right)
+  }
+
+  return NaN
 }
 
 /**
@@ -345,12 +478,6 @@ function matches(str: any, pattern: any): boolean {
       return false
     }
 
-    // Check for dangerous patterns that can cause exponential backtracking
-    // Patterns like (a+)+, (a*)*, (a+)*, etc.
-    if (/(\(.*[+*]\).*[+*])/.test(patternStr)) {
-      return false
-    }
-
     const testStr = String(str)
     if (testStr.length > MAX_REGEX_INPUT_LENGTH) {
       return false
@@ -387,16 +514,14 @@ function isEmpty(value: any): boolean {
 }
 
 /**
- * Check if string looks like a date (ISO format or common date formats)
+ * Check if string is a strictly anchored ISO date/timestamp string
  */
-function isDateString(value: any): boolean {
+function isDateString(value: unknown): value is string {
   if (typeof value !== 'string') return false
 
-  // ISO date format: YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss
-  const isoDateRegex = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2})?/
-  if (isoDateRegex.test(value)) {
-    const date = new Date(value)
-    return !isNaN(date.getTime())
+  if (ANCHORED_ISO_DATE_RE.test(value)) {
+    const time = Date.parse(value)
+    return !Number.isNaN(time)
   }
 
   return false
