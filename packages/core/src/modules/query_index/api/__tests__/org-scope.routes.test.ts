@@ -13,6 +13,7 @@ const mockRecordIndexerLog = jest.fn()
 const mockLoadAcl = jest.fn()
 const mockReadCoverageSnapshots = jest.fn()
 const mockRefreshCoverageSnapshot = jest.fn()
+const mockTranslate = jest.fn((_key: string, fallback?: string) => fallback ?? _key)
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
@@ -29,8 +30,8 @@ jest.mock('@open-mercato/shared/lib/indexers/status-log', () => ({
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
     locale: 'en',
-    t: (_key: string, fallback?: string) => fallback ?? _key,
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
+    t: (key: string, fallback?: string) => mockTranslate(key, fallback),
+    translate: (key: string, fallback?: string) => mockTranslate(key, fallback),
   })),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/entityIds', () => ({
@@ -263,6 +264,11 @@ describe('Query Index purge, reindex, and status org isolation (#13899: home org
     const res = await statusGet(new Request('http://localhost/api/query_index/status'))
 
     expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ error: 'Organization access denied' })
+    expect(mockTranslate).toHaveBeenCalledWith(
+      'query_index.errors.organizationAccessDenied',
+      'Organization access denied',
+    )
     expect(mockReadCoverageSnapshots).not.toHaveBeenCalled()
   })
 

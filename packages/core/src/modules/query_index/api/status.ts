@@ -70,7 +70,10 @@ export async function GET(req: Request) {
   const { translate } = await resolveTranslations()
 
   if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0) {
-    return NextResponse.json({ error: 'Organization access denied' }, { status: 403 })
+    return NextResponse.json(
+      { error: translate('query_index.errors.organizationAccessDenied', 'Organization access denied') },
+      { status: 403 },
+    )
   }
 
   if (scope.selectionRejected) {
@@ -92,7 +95,10 @@ export async function GET(req: Request) {
   }
 
   if (isExplicitlyEmptyOrganizationScope(scope)) {
-    return NextResponse.json({ error: 'Organization access denied' }, { status: 403 })
+    return NextResponse.json(
+      { error: translate('query_index.errors.organizationAccessDenied', 'Organization access denied') },
+      { status: 403 },
+    )
   }
 
   let organizationId: string | null = null
@@ -128,7 +134,10 @@ export async function GET(req: Request) {
   const organizationFilter = organizationIds ?? null
 
   if (Array.isArray(organizationFilter) && organizationFilter.length === 0) {
-    return NextResponse.json({ error: 'Organization access denied' }, { status: 403 })
+    return NextResponse.json(
+      { error: translate('query_index.errors.organizationAccessDenied', 'Organization access denied') },
+      { status: 403 },
+    )
   }
 
   const organizationScopeIds = organizationFilter === null
@@ -142,7 +151,10 @@ export async function GET(req: Request) {
     )
 
   if (Array.isArray(organizationScopeIds) && organizationScopeIds.length === 0) {
-    return NextResponse.json({ error: 'Organization access denied' }, { status: 403 })
+    return NextResponse.json(
+      { error: translate('query_index.errors.organizationAccessDenied', 'Organization access denied') },
+      { status: 403 },
+    )
   }
 
   const url = new URL(req.url)
