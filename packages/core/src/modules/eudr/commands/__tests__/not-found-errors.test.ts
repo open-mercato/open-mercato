@@ -2,8 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { translateEudrCrudError } from '../../components/crudErrorI18n'
+import { isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
 
 jest.mock('@open-mercato/shared/lib/commands/customFieldSnapshots', () => ({
   loadCustomFieldSnapshot: jest.fn(async () => ({})),
@@ -94,16 +93,12 @@ describe.each([
     },
   )
 
-  it.each(LOCALES)('ships a %s translation that the client error bridge applies', (locale) => {
+  it.each(LOCALES)('ships a %s message that the route error translation applies', (locale) => {
     const messages = readLocale(locale)
     expect(typeof messages[errorKey]).toBe('string')
     expect(messages[errorKey]).not.toBe('')
 
-    const translate = (key: string) => messages[key] ?? key
-    const rejection = Object.assign(new Error(errorKey), { status: 404, error: errorKey })
-    const translated = translateEudrCrudError(rejection, translate)
-
-    expect(translated).toBeInstanceOf(Error)
-    expect((translated as Error).message).toBe(messages[errorKey])
+    const translate = (key: string, fallback?: string) => messages[key] ?? fallback ?? key
+    expect(translateCrudErrorBody({ error: errorKey }, translate)).toEqual({ error: messages[errorKey] })
   })
 })

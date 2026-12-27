@@ -9,22 +9,25 @@ export const integrationMeta = { dependsOnModules: ['eudr'] }
 const STATEMENTS_PATH = '/api/eudr/statements'
 const PRODUCT_MAPPINGS_PATH = '/api/eudr/product-mappings'
 
-test.describe('TC-EUDR-028: missing statements and product mappings report translatable 404 errors', () => {
-  test('update and delete of a missing record return an eudr.errors key', async ({ request }) => {
+test.describe('TC-EUDR-028: missing statements and product mappings report localized 404 errors', () => {
+  test('update and delete of a missing record return a localized message', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const missingId = randomUUID()
+    const headers = { 'accept-language': 'pl' }
     const cases = [
-      { path: STATEMENTS_PATH, key: 'eudr.errors.statementNotFound' },
-      { path: PRODUCT_MAPPINGS_PATH, key: 'eudr.errors.productMappingNotFound' },
+      { path: STATEMENTS_PATH, message: 'Nie znaleziono oświadczenia.', legacy: 'EUDR due diligence statement not found' },
+      { path: PRODUCT_MAPPINGS_PATH, message: 'Nie znaleziono mapowania produktu.', legacy: 'EUDR product mapping not found' },
     ]
-    for (const { path, key } of cases) {
-      const update = await apiRequest(request, 'PUT', path, { token, data: { id: missingId, notes: 'TC-EUDR-028' } })
+    for (const { path, message, legacy } of cases) {
+      const update = await apiRequest(request, 'PUT', path, { token, headers, data: { id: missingId, notes: 'TC-EUDR-028' } })
       expect(update.status(), `PUT ${path}`).toBe(404)
-      expect((await readJsonSafe<{ error?: string }>(update))?.error).toBe(key)
+      const updateError = (await readJsonSafe<{ error?: string }>(update))?.error
+      expect(updateError).toBe(message)
+      expect(updateError).not.toBe(legacy)
 
-      const remove = await apiRequest(request, 'DELETE', `${path}?id=${encodeURIComponent(missingId)}`, { token })
+      const remove = await apiRequest(request, 'DELETE', `${path}?id=${encodeURIComponent(missingId)}`, { token, headers })
       expect(remove.status(), `DELETE ${path}`).toBe(404)
-      expect((await readJsonSafe<{ error?: string }>(remove))?.error).toBe(key)
+      expect((await readJsonSafe<{ error?: string }>(remove))?.error).toBe(message)
     }
   })
 
