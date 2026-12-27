@@ -36,6 +36,11 @@ test('the changelog override requires a dual-surface migration companion', () =>
   assert.match(changelogOverride, /Automatic.*Detect and report.*No code action/s)
 })
 
+test('the changelog override keeps the companion usable without the framework repository', () => {
+  assert.match(changelogOverride, /blob\/v<version>\/upgrade-notes\/versions\/<from>-to-<version>\.md/)
+  assert.match(changelogOverride, /copies every SQL statement it tells an operator to run/)
+})
+
 test('the changelog override preserves dry-run and validation safety', () => {
   assert.match(changelogOverride, /With `--dry-run`/)
   assert.match(changelogOverride, /without editing any file or invoking `om-auto-create-pr`/)
@@ -114,6 +119,15 @@ test('the latest changelog upgrade window ships one aligned companion in both ag
   )
   assert.equal(standaloneSkill, monorepoSkill, `${skillName} must stay byte-identical`)
   assert.match(monorepoSkill, new RegExp(`^name: ${skillName}$`, 'm'))
+
+  // Standalone apps receive the skill but not `upgrade-notes/`, so the skill has to say where the
+  // notes are and carry the SQL it tells an operator to run.
+  const versionedNotesUrl = `https://github.com/open-mercato/open-mercato/blob/v${matchingWindow.toVersion}/upgrade-notes/versions/${versionFileName}`
+  assert.ok(monorepoSkill.includes(versionedNotesUrl), `${skillName} must link to ${versionedNotesUrl}`)
+  assert.doesNotMatch(monorepoSkill, /\bdocumented (?:\w+ )?SQL\b/i, `${skillName} must include the SQL it refers to`)
+  for (const block of monorepoSkill.match(/^```sql\n[\s\S]*?^```$/gm) ?? []) {
+    assert.ok(upgradeNotes.includes(block), `${skillName} SQL must match ${versionFileName}:\n${block}`)
+  }
 
   const monorepoManifest = JSON.parse(
     fs.readFileSync(new URL('../../../../.ai/skills/tiers.json', import.meta.url), 'utf8'),
