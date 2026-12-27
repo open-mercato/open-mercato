@@ -174,5 +174,70 @@ describe('GET /api/customer_accounts/domain-check', () => {
     expect(res.headers.get('x-custom-origin-proof')).toBe(
       computeDomainOriginProof(TEST_SECRET, 'shop.example.com', TEST_NONCE),
     )
+    expect(res.headers.get('cache-control')).toBe('no-store')
+  })
+
+  it.each([
+    ['31 hex chars (below minimum)', 'a'.repeat(31), false],
+    ['32 hex chars (minimum valid)', 'a'.repeat(32), true],
+    ['128 hex chars (maximum valid)', 'f'.repeat(128), true],
+    ['129 hex chars (above maximum)', 'f'.repeat(129), false],
+  ])('enforces nonce length boundary for %s', async (_label, nonce, expectProof) => {
+    const res = await GET(new Request('https://app:3000/api/customer_accounts/domain-check', {
+      headers: {
+        'x-domain-check-secret': TEST_SECRET,
+        'x-forwarded-host': 'shop.example.com',
+        [DOMAIN_CHECK_NONCE_HEADER]: nonce,
+      },
+    }))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('x-open-mercato-origin')).toBe('1')
+    if (expectProof) {
+      expect(res.headers.get('x-open-mercato-origin-proof')).toBe(
+        computeDomainOriginProof(TEST_SECRET, 'shop.example.com', nonce),
+      )
+      expect(res.headers.get('cache-control')).toBe('no-store')
+    } else {
+      expect(res.headers.get('x-open-mercato-origin-proof')).toBeNull()
+      expect(res.headers.get('cache-control')).toBeNull()
+    }
+  })
+
+  it('normalizes X-Forwarded-Host port and whitespace when matching query host for proof signing', async () => {
+    const res = await GET(new Request('https://app:3000/api/customer_accounts/domain-check?host=shop.example.com', {
+      headers: {
+        'x-domain-check-secret': TEST_SECRET,
+        'x-forwarded-host': '  SHOP.EXAMPLE.COM:443  ',
+        [DOMAIN_CHECK_NONCE_HEADER]: TEST_NONCE,
+      },
+    }))
+    expect(res.status).toBe(200)
+    expect(res.headers.get('x-open-mercato-origin-proof')).toBe(
+      computeDomainOriginProof(TEST_SECRET, 'shop.example.com', TEST_NONCE),
+    )
+    expect(res.headers.get('cache-control')).toBe('no-store')
+  })
+
+  it('omits Cache-Control no-store on non-proof 200 and error responses', async () => {
+    const noNonceRes = await GET(new Request('https://app:3000/api/customer_accounts/domain-check', {
+      headers: {
+        'x-domain-check-secret': TEST_SECRET,
+        'x-forwarded-host': 'shop.example.com',
+      },
+    }))
+    expect(noNonceRes.status).toBe(200)
+    expect(noNonceRes.headers.get('x-open-mercato-origin-proof')).toBeNull()
+    expect(noNonceRes.headers.get('cache-control')).toBeNull()
+
+    const forbiddenRes = await GET(new Request('https://app:3000/api/customer_accounts/domain-check', {
+      headers: {
+        'x-domain-check-secret': 'invalid-secret',
+        'x-forwarded-host': 'shop.example.com',
+        [DOMAIN_CHECK_NONCE_HEADER]: TEST_NONCE,
+      },
+    }))
+    expect(forbiddenRes.status).toBe(403)
+    expect(forbiddenRes.headers.get('x-open-mercato-origin-proof')).toBeNull()
+    expect(forbiddenRes.headers.get('cache-control')).toBeNull()
   })
 })
