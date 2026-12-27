@@ -115,6 +115,15 @@ function mockLookups(options: { existingMovement: boolean }) {
     }
     return null
   })
+  findWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+    if (entity === InventoryBalance) {
+      return [
+        balance,
+        { ...balance, id: 'balance-active', location: { id: ACTIVE_LOCATION_ID } },
+      ]
+    }
+    return []
+  })
   return balance
 }
 

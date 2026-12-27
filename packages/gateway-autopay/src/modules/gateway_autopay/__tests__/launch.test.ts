@@ -111,10 +111,12 @@ describe('return targets', () => {
     })
 
     it('shows a settled or in-progress page when no success address was stored', () => {
-      for (const status of ['captured', 'authorized', 'partially_captured', 'refunded', 'partially_refunded'] as const) {
+      for (const status of ['captured', 'authorized', 'partially_captured'] as const) {
         expect(resolveReturnOutcome(status, noTargets)).toEqual({ kind: 'settled', shopUrl: null })
       }
       expect(resolveReturnOutcome('pending', noTargets)).toEqual({ kind: 'pending', shopUrl: null })
+      expect(resolveReturnOutcome('refunded', noTargets)).toEqual({ kind: 'not_completed', shopUrl: null })
+      expect(resolveReturnOutcome('partially_refunded', noTargets)).toEqual({ kind: 'unconfirmed', shopUrl: null })
     })
 
     it('never redirects an unrecognized status, only links back to the shop', () => {
