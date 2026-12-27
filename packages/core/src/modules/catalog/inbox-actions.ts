@@ -1,13 +1,13 @@
 import type { InboxActionDefinition, InboxActionExecutionContext } from '@open-mercato/shared/modules/inbox-actions'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { createProductPayloadSchema } from '../inbox_ops/data/validators'
-import type { CreateProductPayload } from '../inbox_ops/data/validators'
+import { createProductPayloadSchema } from '@open-mercato/inbox-ops/modules/inbox_ops/data/validators'
+import type { CreateProductPayload } from '@open-mercato/inbox-ops/modules/inbox_ops/data/validators'
 import {
   asHelperContext,
   ExecutionError,
   executeCommand,
-} from '../inbox_ops/lib/executionHelpers'
-import { findCatalogCandidates, resolveProduct } from '../inbox_ops/lib/productMatching'
+} from '@open-mercato/inbox-ops/modules/inbox_ops/lib/executionHelpers'
+import { findCatalogCandidates, resolveProduct } from '@open-mercato/inbox-ops/modules/inbox_ops/lib/productMatching'
 import { CatalogPriceKind } from './data/entities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 

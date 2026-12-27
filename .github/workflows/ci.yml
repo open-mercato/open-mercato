@@ -1543,9 +1543,17 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/ecommerce,')) }}
         run: yarn workspace @open-mercato/ecommerce test:pg-integration
 
+      - name: Run inbox ops module suites against real Postgres
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/inbox-ops,')) }}
+        run: yarn workspace @open-mercato/inbox-ops test:pg-integration
+
       - name: Run promotions module suites against real Postgres
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/promotions,')) }}
         run: yarn workspace @open-mercato/promotions test:pg-integration
+
+      - name: Run enterprise module suites against real Postgres
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/enterprise,')) }}
+        run: yarn workspace @open-mercato/enterprise test:pg-integration
 
       - name: Install Redis durability test client
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}

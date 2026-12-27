@@ -13,6 +13,7 @@ import { deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crm
 import { customerTestPassword, uniqueSuffix } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import {
   MAILBOX_OWNER_FEATURES,
   SEEDING_SKIP_REASON,
@@ -54,6 +55,8 @@ const NOT_FOUND_BODY = { error: 'Email not found' }
  * Spec: .ai/specs/2026-12-18-crm-email-thread-summary.md (Phase 3)
  */
 test.describe('TC-CRM-EMAIL-SUM-003: email thread summary refusals', () => {
+  useRaisedExternalEmailBudget()
+
   test('anonymous, viewless, forbidden, manual email, foreign tenant and API key callers are refused', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     test.skip(!(await isChannelSeedingAvailable(request, adminToken)), SEEDING_SKIP_REASON)

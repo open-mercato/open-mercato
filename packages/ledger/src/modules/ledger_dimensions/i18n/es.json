@@ -1,5 +1,6 @@
 {
   "ledger_dimensions.audit.set": "Dimensión de línea de asiento contable establecida",
+  "ledger_dimensions.errors.assignmentChanged": "La asignación ha cambiado desde esta acción. Deshaga primero el cambio más reciente.",
   "ledger_dimensions.errors.duplicateDimensionIds": "La misma dimensión no puede indicarse más de una vez.",
   "ledger_dimensions.errors.fiscalPeriodLocked": "El período fiscal que cubre este asiento contable está bloqueado. Contabilice en su lugar un asiento de corrección con sus propias dimensiones.",
   "ledger_dimensions.errors.lineNotFound": "Línea de asiento contable no encontrada.",

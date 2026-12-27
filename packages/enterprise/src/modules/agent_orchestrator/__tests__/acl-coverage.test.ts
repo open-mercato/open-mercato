@@ -48,4 +48,14 @@ describe('agent_orchestrator defaultRoleFeatures ACL coverage', () => {
     }
     expect(roleGrants.admin).toContain('agent_orchestrator.*')
   })
+
+  it('declares proposals.dispose_override depending on proposals.dispose and grants it only via the admin wildcard', () => {
+    const feature = aclFeatures.find((entry) => entry.id === 'agent_orchestrator.proposals.dispose_override')
+    expect(feature?.dependsOn).toEqual(['agent_orchestrator.proposals.dispose'])
+    for (const role of ['employee', 'operator', 'engineer']) {
+      expect(roleGrants[role] ?? []).not.toContain('agent_orchestrator.proposals.dispose_override')
+    }
+    expect(roleGrants.admin).toContain('agent_orchestrator.*')
+    expect(roleGrants.superadmin).toContain('agent_orchestrator.*')
+  })
 })

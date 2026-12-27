@@ -941,7 +941,7 @@ describe('MfaService', () => {
     expect(portal.map((provider) => provider.type)).toEqual(['passkey'])
   })
 
-  test('a disabled portal organization policy overrides tenant provider restrictions', async () => {
+  test('a disabled portal organization policy cannot relax tenant provider restrictions', async () => {
     const { service, registry, enforcementPolicies } = createServiceContext()
     registry.register(createProvider({ type: 'passkey' }))
     enforcementPolicies.push(
@@ -951,7 +951,7 @@ describe('MfaService', () => {
 
     const providers = await service.getAvailableProviders('tenant-1', 'org-1', EnforcementAudience.PORTAL)
 
-    expect(providers.map((provider) => provider.type)).toEqual(['totp', 'passkey'])
+    expect(providers.map((provider) => provider.type)).toEqual(['totp'])
   })
 
   test('getAvailableProviders hides providers outside the requested audience', async () => {

@@ -1,5 +1,6 @@
 'use client'
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import * as React from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -65,8 +66,9 @@ export function useLastRunOverlay(options: {
   const { workflowId, enabled } = options
   const active = enabled && !!workflowId
 
+  const scopeVersion = useOrganizationScopeVersion()
   const instanceQuery = useQuery({
-    queryKey: ['workflow-last-run', workflowId],
+    queryKey: ['workflow-last-run', workflowId, scopeVersion],
     enabled: active,
     queryFn: async () => {
       const params = new URLSearchParams({ workflowId: workflowId!, limit: '1' })
@@ -79,7 +81,7 @@ export function useLastRunOverlay(options: {
   const instanceId = instanceQuery.data?.id ?? null
 
   const stepsQuery = useQuery({
-    queryKey: ['workflow-last-run-steps', instanceId],
+    queryKey: ['workflow-last-run-steps', instanceId, scopeVersion],
     enabled: active && !!instanceId,
     queryFn: async () => {
       const result = await apiCall<StepsResponse>(
@@ -93,7 +95,7 @@ export function useLastRunOverlay(options: {
   // Events carry the TAKEN PATH — a transition leaves no row of its own, so the
   // route overlay has no other source.
   const eventsQuery = useQuery({
-    queryKey: ['workflow-last-run-events', instanceId],
+    queryKey: ['workflow-last-run-events', instanceId, scopeVersion],
     enabled: active && !!instanceId,
     queryFn: async () => {
       const result = await apiCall<EventsResponse>(
@@ -110,7 +112,7 @@ export function useLastRunOverlay(options: {
   // the same 100-row page the taken path depends on. Two cheap reads, both only
   // once the toggle is on.
   const parkEventsQuery = useQuery({
-    queryKey: ['workflow-last-run-park-events', instanceId],
+    queryKey: ['workflow-last-run-park-events', instanceId, scopeVersion],
     enabled: active && !!instanceId,
     queryFn: async () => {
       const result = await apiCall<EventsResponse>(

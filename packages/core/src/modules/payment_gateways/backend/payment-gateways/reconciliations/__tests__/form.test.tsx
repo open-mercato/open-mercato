@@ -4,6 +4,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { dismissRecordConflict, getRecordConflictForTest } from '@open-mercato/ui/backend/conflicts'
 import dictionary from '../../../../i18n/en.json'
+import plDictionary from '../../../../i18n/pl.json'
 import ReconciliationsPage from '../page'
 
 const mockApi = jest.fn()
@@ -41,16 +42,28 @@ beforeEach(() => {
   })
 })
 
-async function showForm() {
-  const view = renderWithProviders(<ReconciliationsPage />, { dict: { ...dictionary, 'ui.forms.errors.required': 'Required', 'ui.forms.flash.recordModified': 'Record changed; refresh before retrying.' } })
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+async function showForm(localeDict: Record<string, string> = dictionary) {
+  const view = renderWithProviders(<ReconciliationsPage />, {
+    dict: {
+      ...localeDict,
+      'ui.forms.errors.required': 'Required',
+      'ui.forms.errors.highlighted': 'Please fix the highlighted fields.',
+      'ui.forms.flash.recordModified': 'Record changed; refresh before retrying.',
+    },
+  })
   fireEvent.click(await screen.findByText(row.id))
-  await screen.findByLabelText(/Provider refund reference/)
+  const refundRefPattern = new RegExp(escapeRegExp(localeDict['payment_gateways.reconciliation.refundReference']))
+  await screen.findByLabelText(refundRefPattern)
   return view
 }
 
-async function fillEvidence() {
-  fireEvent.change(screen.getByLabelText(/Provider refund reference/), { target: { value: 'fixture-receipt' } })
-  fireEvent.change(screen.getByLabelText(/Final settlement time/), { target: { value: new Date(Date.now() - 1000).toISOString() } })
+async function fillEvidence(localeDict: Record<string, string> = dictionary) {
+  fireEvent.change(screen.getByLabelText(new RegExp(escapeRegExp(localeDict['payment_gateways.reconciliation.refundReference']))), { target: { value: 'fixture-receipt' } })
+  fireEvent.change(screen.getByLabelText(new RegExp(escapeRegExp(localeDict['payment_gateways.reconciliation.confirmedAt']))), { target: { value: new Date(Date.now() - 1000).toISOString() } })
   fireEvent.click(screen.getByRole('checkbox'))
 }
 
@@ -101,4 +114,99 @@ it('normalizes Polish decimal-comma amounts before submitting reconciliation evi
     expect.objectContaining({ refund: { amount: '123.45', currencyCode: 'USD' }, refundReference: 'fixture-receipt', confirmed: true }),
     expect.anything(),
   ))
+})
+
+it('accepts valid decimal-dot amounts and submits them unchanged', async () => {
+  mockCreate.mockResolvedValue({ ok: true })
+  const view = await showForm()
+  await fillEvidence()
+  fireEvent.change(screen.getByLabelText(/Exact amount/), { target: { value: '123.45' } })
+  await act(async () => { fireEvent.submit(view.container.querySelector('form') as HTMLFormElement) })
+  await waitFor(() => expect(mockCreate).toHaveBeenCalledWith(
+    `payment_gateways/reconciliations/${row.id}/resolve`,
+    expect.objectContaining({ refund: { amount: '123.45', currencyCode: 'USD' }, refundReference: 'fixture-receipt', confirmed: true }),
+    expect.anything(),
+  ))
+})
+
+it.each(['abc', '12,5,0'])(
+  'shows a localized field validation error under Exact amount for malformed input %s without calling the API',
+  async (invalidAmount) => {
+    const view = await showForm()
+    await fillEvidence()
+    fireEvent.change(screen.getByLabelText(/Exact amount/), { target: { value: invalidAmount } })
+    await act(async () => { fireEvent.submit(view.container.querySelector('form') as HTMLFormElement) })
+    expect(mockCreate).not.toHaveBeenCalled()
+    const amountField = screen.getByLabelText(/Exact amount/).closest('[data-crud-field-id="refundAmount"]')
+    expect(await screen.findByText(dictionary['payment_gateways.errors.amountInvalid'])).toBeTruthy()
+    expect(amountField?.textContent).toContain(dictionary['payment_gateways.errors.amountInvalid'])
+    expect(screen.queryByText(dictionary['payment_gateways.reconciliation.resolveError'])).toBeNull()
+    expect(mockFlash).not.toHaveBeenCalledWith(expect.anything(), 'success')
+  },
+)
+
+it.each(['abc', '12,5,0'])(
+  'shows the Polish field validation message under Dokładna kwota for malformed input %s',
+  async (invalidAmount) => {
+    const view = await showForm(plDictionary)
+    await fillEvidence(plDictionary)
+    fireEvent.change(screen.getByLabelText(/Dokładna kwota/), { target: { value: invalidAmount } })
+    await act(async () => { fireEvent.submit(view.container.querySelector('form') as HTMLFormElement) })
+    expect(mockCreate).not.toHaveBeenCalled()
+    const amountField = screen.getByLabelText(/Dokładna kwota/).closest('[data-crud-field-id="refundAmount"]')
+    expect(await screen.findByText(plDictionary['payment_gateways.errors.amountInvalid'])).toBeTruthy()
+    expect(amountField?.textContent).toContain(plDictionary['payment_gateways.errors.amountInvalid'])
+    expect(screen.queryByText(plDictionary['payment_gateways.reconciliation.resolveError'])).toBeNull()
+  },
+)
+
+it.each(['0', '-12,50'])(
+  'shows amountMustBePositive under Exact amount for non-positive amount %s',
+  async (nonPositiveAmount) => {
+    const view = await showForm()
+    await fillEvidence()
+    fireEvent.change(screen.getByLabelText(/Exact amount/), { target: { value: nonPositiveAmount } })
+    await act(async () => { fireEvent.submit(view.container.querySelector('form') as HTMLFormElement) })
+    expect(mockCreate).not.toHaveBeenCalled()
+    expect(await screen.findByText(dictionary['payment_gateways.errors.amountMustBePositive'])).toBeTruthy()
+  },
+)
+
+it('maps nested server 422 fieldErrors onto the Exact amount and Currency form fields', async () => {
+  const serverError = Object.assign(new Error(dictionary['payment_gateways.reconciliation.errors.invalidPayload']), {
+    status: 422,
+    fieldErrors: {
+      'refund.amount': dictionary['payment_gateways.errors.amountInvalid'],
+      'refund.currencyCode': 'Invalid currency code',
+    },
+  })
+  mockCreate.mockRejectedValueOnce(serverError)
+  const view = await showForm()
+  await fillEvidence()
+  await act(async () => { fireEvent.submit(view.container.querySelector('form') as HTMLFormElement) })
+  const amountField = screen.getByLabelText(/Exact amount/).closest('[data-crud-field-id="refundAmount"]')
+  const currencyField = screen.getByLabelText(/Currency/).closest('[data-crud-field-id="currencyCode"]')
+  expect(await screen.findByText(dictionary['payment_gateways.errors.amountInvalid'])).toBeTruthy()
+  expect(amountField?.textContent).toContain(dictionary['payment_gateways.errors.amountInvalid'])
+  expect(currencyField?.textContent).toContain('Invalid currency code')
+})
+
+it('shows the mismatch error message when a valid decimal amount does not match the captured total', async () => {
+  mockCreate.mockRejectedValueOnce(
+    Object.assign(new Error(plDictionary['payment_gateways.reconciliation.errors.evidenceMismatch']), {
+      status: 409,
+      code: 'payment_reconciliation_evidenceMismatch',
+    }),
+  )
+  const view = await showForm(plDictionary)
+  await fillEvidence(plDictionary)
+  fireEvent.change(screen.getByLabelText(/Dokładna kwota/), { target: { value: '49,99' } })
+  await act(async () => { fireEvent.submit(view.container.querySelector('form') as HTMLFormElement) })
+  await waitFor(() => expect(mockCreate).toHaveBeenCalledWith(
+    `payment_gateways/reconciliations/${row.id}/resolve`,
+    expect.objectContaining({ refund: { amount: '49.99', currencyCode: 'USD' } }),
+    expect.anything(),
+  ))
+  expect(await screen.findByText(plDictionary['payment_gateways.reconciliation.errors.evidenceMismatch'])).toBeTruthy()
+  expect(mockFlash).not.toHaveBeenCalledWith(expect.anything(), 'success')
 })

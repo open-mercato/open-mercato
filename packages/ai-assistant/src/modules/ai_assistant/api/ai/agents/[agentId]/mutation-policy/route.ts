@@ -1,9 +1,10 @@
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAgent, loadAgentRegistry } from '../../../../../lib/agent-registry'
@@ -11,6 +12,7 @@ import { hasRequiredFeatures } from '../../../../../lib/auth'
 import {
   isKnownMutationPolicy,
   isMutationPolicyEscalation,
+  resolveEffectiveMutationPolicy,
 } from '../../../../../lib/agent-policy'
 import { AiAgentMutationPolicyOverrideRepository } from '../../../../../data/repositories/AiAgentMutationPolicyOverrideRepository'
 import type { AiAgentMutationPolicyOverride } from '../../../../../data/entities'
@@ -53,9 +55,11 @@ export const openApi: OpenApiRouteDoc = {
       summary:
         'Read the effective mutationPolicy for an agent — code-declared value plus any tenant override.',
       description:
-        'Returns `{ agentId, codeDeclared, override }` where `codeDeclared` is the agent\'s ' +
-        'compiled-in `mutationPolicy` and `override` is the persisted tenant-scoped override ' +
-        '(or `null`). Requires `ai_assistant.view`.',
+        'Returns `{ agentId, codeDeclared, effectivePolicy, overrideIgnored, override }` where ' +
+        '`codeDeclared` is the agent\'s compiled-in `mutationPolicy`, `effectivePolicy` is the ' +
+        'enforced policy after clamping any escalating stored override, `overrideIgnored` is true ' +
+        'when a stored override is more permissive than `codeDeclared`, and `override` is the ' +
+        'persisted tenant-scoped override (or `null`). Requires `ai_assistant.view`.',
       responses: [
         {
           status: 200,
@@ -146,7 +150,7 @@ interface ResolvedAuth {
   userId: string
   isSuperAdmin: boolean
   features: string[]
-  container: Awaited<ReturnType<typeof createRequestContainer>>
+  container: Awaited<ReturnType<typeof getAiRequestContainer>>
   rbacService: RbacService
 }
 
@@ -154,11 +158,11 @@ async function resolveAuthOrRespond(
   req: NextRequest,
   requiredFeature: string,
 ): Promise<ResolvedAuth | NextResponse> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
-  const container = await createRequestContainer()
+  const container = await getAiRequestContainer(req)
   const rbacService = container.resolve<RbacService>('rbacService')
   const acl = await rbacService.loadAcl(auth.sub, {
     tenantId: auth.tenantId,
@@ -219,6 +223,8 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
       return NextResponse.json({
         agentId: agent.id,
         codeDeclared: declared,
+        effectivePolicy: declared,
+        overrideIgnored: false,
         override: null,
       })
     }
@@ -230,9 +236,22 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
       organizationId: authResult.organizationId,
     })
 
+    const storedPolicy =
+      current && isKnownMutationPolicy(current.mutationPolicy) ? current.mutationPolicy : null
+    const effectivePolicy = resolveEffectiveMutationPolicy(
+      declared,
+      storedPolicy,
+      agent.id,
+    )
+    const overrideIgnored = Boolean(
+      current && (storedPolicy === null || isMutationPolicyEscalation(declared, storedPolicy)),
+    )
+
     return NextResponse.json({
       agentId: agent.id,
       codeDeclared: declared,
+      effectivePolicy,
+      overrideIgnored,
       override: current ? serializeOverride(current) : null,
     })
   } catch (error) {
@@ -296,7 +315,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     }
 
     const em = authResult.container.resolve<EntityManager>('em')
-    const repo = new AiAgentMutationPolicyOverrideRepository(em)
+    const repo = new AiAgentMutationPolicyOverrideRepository(em, authResult.container, req)
     const saved = await repo.set(
       {
         agentId: agent.id,
@@ -307,6 +326,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
         tenantId: authResult.tenantId,
         organizationId: authResult.organizationId,
         userId: authResult.userId,
+        ...(readOptimisticLockExpected(req) ? { expectedUpdatedAt: readOptimisticLockExpected(req) } : {}),
       },
     )
 
@@ -317,6 +337,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
       override: serializeOverride(saved),
     })
   } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('AI Mutation Policy POST — Failure', { err: error })
     reportAiAssistantError(error, 'ai_assistant.mutation_policy_save_failed')
     return jsonError(500, 'Failed to save mutationPolicy override.', 'internal_error')
@@ -354,8 +375,9 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
     }
 
     const em = authResult.container.resolve<EntityManager>('em')
-    const repo = new AiAgentMutationPolicyOverrideRepository(em)
+    const repo = new AiAgentMutationPolicyOverrideRepository(em, authResult.container, req)
     const cleared = await repo.clear(agent.id, {
+      ...(readOptimisticLockExpected(req) ? { expectedUpdatedAt: readOptimisticLockExpected(req) } : {}),
       tenantId: authResult.tenantId,
       organizationId: authResult.organizationId,
     })
@@ -368,6 +390,7 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
       cleared,
     })
   } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('AI Mutation Policy DELETE — Failure', { err: error })
     reportAiAssistantError(error, 'ai_assistant.mutation_policy_clear_failed')
     return jsonError(500, 'Failed to clear mutationPolicy override.', 'internal_error')

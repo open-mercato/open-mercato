@@ -13,6 +13,12 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CustomerGroupTerms, type CustomerGroupApprovalPolicy } from '../data/entities'
 import { customerGroupTermsCreateSchema, customerGroupTermsUpdateSchema, type CustomerGroupTermsCreateInput, type CustomerGroupTermsUpdateInput } from '../data/validators'
 import { announceCustomerGroupTermsUpdated } from '../lib/groupEvents'
+import {
+  assertAllOrganizationsAccess,
+  assertGroupMembershipsInScope,
+  isDefaultGroupOrAncestor,
+  resolvePermittedOrganizationIdsForFeature,
+} from '../lib/customerScope'
 import { lockCustomerGroup } from '../lib/groupLock'
 import { isPriceKindInTenant } from '../lib/priceKindScope'
 import { afterCustomerGroupCommit, assertCustomerGroupReplayFeature, assertReplayVersion, indexCustomerGroupChange, writeManager } from './writeSupport'
@@ -154,6 +160,13 @@ export const upsertCustomerGroupTerms: CommandHandler<TermsWriteInput, TermsWrit
     const em = writeManager(ctx)
     await ctx.beforeTransactionalWrite?.(em, input)
     await lockTermsGroup(em, tenantId, input.groupId)
+    const organizationIds = await resolvePermittedOrganizationIdsForFeature(ctx, em, 'customer_groups.terms.manage')
+    if (organizationIds !== null) {
+      await assertGroupMembershipsInScope(em, tenantId, input.groupId, organizationIds, translate, 'terms')
+      if (await isDefaultGroupOrAncestor(em, tenantId, input.groupId)) {
+        assertAllOrganizationsAccess(organizationIds, translate, 'defaultGroup')
+      }
+    }
     const existing = await em.findOne(CustomerGroupTerms, { groupId: input.groupId, tenantId, deletedAt: null })
     if ((existing?.id ?? null) !== input.observedTermsId) throw conflict(translate(
       'customer_groups.errors.terms_conflict',
@@ -205,9 +218,16 @@ export const upsertCustomerGroupTerms: CommandHandler<TermsWriteInput, TermsWrit
     ensureTenantScope(ctx, tenantId)
     const em = writeManager(ctx)
     await lockTermsGroup(em, tenantId, groupId)
+    const { translate } = await resolveTranslations()
+    const organizationIds = await resolvePermittedOrganizationIdsForFeature(ctx, em, 'customer_groups.terms.manage')
+    if (organizationIds !== null) {
+      await assertGroupMembershipsInScope(em, tenantId, groupId, organizationIds, translate, 'terms')
+      if (await isDefaultGroupOrAncestor(em, tenantId, groupId)) {
+        assertAllOrganizationsAccess(organizationIds, translate, 'defaultGroup')
+      }
+    }
     const terms = await em.findOne(CustomerGroupTerms, { id, groupId, tenantId, deletedAt: null })
     if (!terms) {
-      const { translate } = await resolveTranslations()
       throw conflict(translate('customer_groups.errors.terms_conflict', 'These commercial terms were changed at the same time by someone else. Reload and try again.'))
     }
     assertReplayVersion(terms.updatedAt, version)

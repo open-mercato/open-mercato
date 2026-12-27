@@ -130,7 +130,11 @@ export async function settleScheduledJobOccurrence(
        and occ.claimed_at = ?::timestamptz
        and (
          occ.execution_state = 'claimed'
-         or (occ.execution_state = 'attention_required' and occ.attention_reason = 'worker_claim_stale')
+         or (
+           occ.execution_state = 'attention_required'
+           and occ.attention_reason = 'worker_claim_stale'
+           and occ.resolved_at is null
+         )
        )`,
     [state, options.attentionReason ?? null, ...authorityParams(authority), options.claimToken],
   )

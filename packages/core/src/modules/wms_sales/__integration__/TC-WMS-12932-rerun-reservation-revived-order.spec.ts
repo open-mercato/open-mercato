@@ -246,7 +246,7 @@ test.describe('TC-WMS-12932: re-run reservation tops up a revived on_hold order'
         `/api/wms/sales-orders/${encodeURIComponent(orderId)}/re-run-reservation`,
         { token: adminToken, data: { organizationId: scope.organizationId, tenantId: scope.tenantId } },
       )
-      expect(rerun.status(), 'Re-run reservation should succeed').toBe(200)
+      expect(rerun.status(), 'A fulfilled order is not eligible for a reservation retry').toBe(409)
       expect(await heldQuantity(), 'A fulfilled order must not have its hold topped up').toBe(heldAfterRevive)
     } finally {
       await deleteSalesEntityIfExists(request, adminToken, '/api/sales/orders', orderId)

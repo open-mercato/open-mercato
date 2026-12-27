@@ -83,7 +83,15 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: jest.fn(async () => ({ translate: (key: string, fallback?: string) => fallback ?? `t:${key}` })),
+  resolveTranslations: jest.fn(async () => ({
+    translate: (key: string, fallback?: string, params?: Record<string, string | number>) => {
+      const template = fallback ?? `t:${key}`
+      if (!params) return template
+      return template.replace(/\{(\w+)\}/g, (match, token: string) =>
+        params[token] !== undefined ? String(params[token]) : match,
+      )
+    },
+  })),
 }))
 
 import { GET, POST, openApi } from '../route'
@@ -305,6 +313,17 @@ describe('POST /api/assisted_selling/threads', () => {
     const response = await callPost()
     expect(response.status).toBe(400)
     expect(mockGetForOrganizations).not.toHaveBeenCalled()
+  })
+
+  it('answers 400 with a localized 2000-character limit error and preserves the zod too_big issue for a message over 2000 characters', async () => {
+    bodyPayload = { cartId: CART_ID, message: 'x'.repeat(2001) }
+    const response = await callPost()
+    expect(response.status).toBe(400)
+    const body = await response.json()
+    expect(body.error).toBe('Message cannot exceed 2000 characters.')
+    expect(body.issues[0]).toMatchObject({ code: 'too_big', origin: 'string', maximum: 2000, path: ['message'] })
+    expect(mockGetForOrganizations).not.toHaveBeenCalled()
+    expect(mockCommandBusExecute).not.toHaveBeenCalled()
   })
 
   it('answers 404 before the guards for a missing cart or a proposal cart', async () => {

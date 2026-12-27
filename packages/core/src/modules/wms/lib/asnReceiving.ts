@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { decimalToNumber, subtractDecimals } from '@open-mercato/shared/lib/decimal'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AsnStatus, ReceivingLineQcStatus } from '../data/entities'
 
@@ -138,7 +139,7 @@ export function resolveAsnReceiveAttempt(input: {
     throw new CrudHttpError(422, { error: 'target_received_qty_required' })
   }
   const targetReceivedQty = Number(input.targetReceivedQty)
-  const applyQty = Math.max(0, targetReceivedQty - input.priorReceivedQty)
+  const applyQty = Math.max(0, decimalToNumber(subtractDecimals(targetReceivedQty, input.priorReceivedQty)))
   // Always include absolute target so same idempotencyKey + higher target cannot
   // reuse the first movement referenceId / putaway_key while applyQty > 0.
   const attemptKey = idempotencyKey

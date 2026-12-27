@@ -73,6 +73,18 @@ export function readAttachmentMetadata(raw: unknown): AttachmentMetadata {
   }
 }
 
+/**
+ * Set on rows stored with `textExtraction: 'return'` or `'none'`: the owner keeps (or forgoes) the
+ * text itself, so document structure extraction, its OCR and section indexing never run for them.
+ */
+export const OWNER_MANAGED_TEXT_METADATA_KEY = 'textExtraction'
+
+export function isOwnerManagedTextAttachment(raw: unknown): boolean {
+  if (!isDict(raw)) return false
+  const mode = raw[OWNER_MANAGED_TEXT_METADATA_KEY]
+  return mode === 'return' || mode === 'none'
+}
+
 export function mergeAttachmentMetadata(
   raw: unknown,
   patch: Partial<Pick<AttachmentMetadata, 'assignments' | 'tags'>>,
