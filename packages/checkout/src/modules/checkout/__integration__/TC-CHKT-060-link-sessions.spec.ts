@@ -47,6 +47,7 @@ const DELIVERY_OPTIONS_PATH = '/api/checkout/sessions/current/delivery-options'
 const OVERRIDE_GROSS = '7.50'
 const CHANNEL_GROSS = 12
 const CUSTOMER_GROSS = 9.6
+const PRICE_TAX_RATE = 20
 
 type Buyer = { user: CustomerUserFixture; session: PortalSession }
 
@@ -107,8 +108,8 @@ async function createCustomerPrice(
       priceKindId: product.priceKindId,
       customerId: input.customerId,
       currencyCode: 'EUR',
-      unitPriceNet: 8,
       unitPriceGross: CUSTOMER_GROSS,
+      taxRate: PRICE_TAX_RATE,
     },
   })
   expect(response.status(), `customer price create should be 201 (${await response.text()})`).toBe(201)
@@ -146,8 +147,7 @@ test.describe('TC-CHKT-060: checkout sessions from simple checkout links', () =>
       stamp,
       label: 'link-catalog',
       salesChannelId: store.salesChannelId,
-      unitPriceNet: 10,
-      unitPriceGross: CHANNEL_GROSS,
+      grossPrice: { unitPriceGross: CHANNEL_GROSS, taxRate: PRICE_TAX_RATE },
     })
     buyerCompanyId = await createCustomerCompanyFixture(request, adminToken, `QA Link Session Company ${stamp}`)
     await createCustomerPrice(request, adminToken, catalogProduct, { salesChannelId: store.salesChannelId, customerId: buyerCompanyId })

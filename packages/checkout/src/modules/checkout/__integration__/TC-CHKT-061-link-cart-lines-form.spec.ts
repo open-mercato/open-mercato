@@ -57,6 +57,16 @@ async function readSavedLines(request: Parameters<typeof readLink>[0], token: st
   return ((link as unknown as { cartTemplateLines?: SavedLine[] }).cartTemplateLines ?? [])
 }
 
+async function findLinkIdByName(name: string): Promise<string | null> {
+  return withClient(async (client) => {
+    const result = await client.query<{ id: string }>(
+      'select id from checkout_links where name = $1 and deleted_at is null order by created_at desc limit 1',
+      [name],
+    )
+    return result.rows[0]?.id ?? null
+  })
+}
+
 async function deleteCartTemplateRows(linkId: string | null): Promise<void> {
   if (!linkId) return
   await withClient(async (client) => {
@@ -103,10 +113,10 @@ test.describe('TC-CHKT-061: link form cart lines', () => {
         response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/checkout/links')
       await saveButton(page).click()
       const created = await createResponse
-      expect(created.status(), `link create should be 201 (${await created.text()})`).toBe(201)
-      linkId = ((await created.json()) as { id?: string }).id ?? null
-      expect(linkId, 'created link id').toBeTruthy()
+      expect(created.status(), 'link create should be 201').toBe(201)
       await expect(page).toHaveURL(/\/backend\/checkout\/pay-links(?:\?.*)?$/, { timeout: 20_000 })
+      linkId = await findLinkIdByName(linkName)
+      expect(linkId, 'created link id').toBeTruthy()
 
       const link = await readLink(request, token, linkId!)
       expect((link as unknown as { checkoutType?: string }).checkoutType).toBe('simple_checkout')
