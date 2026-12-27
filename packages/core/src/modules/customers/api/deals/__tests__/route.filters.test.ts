@@ -274,6 +274,16 @@ describe('customers deals list filters', () => {
     })
   })
 
+  it('uses inclusive timestamp bounds independently of forecast dates and rejects invalid timestamps', async () => {
+    const instant = '2026-03-31T23:59:59.000Z'
+    const parsed = dealListQuerySchema.parse({ closedAtFrom: instant, closedAtTo: instant })
+    const filters = await buildDealListFilters(parsed)
+    expect(filters.closed_at).toEqual({ $gte: new Date(instant), $lte: new Date(instant) })
+    expect(filters.expected_close_at).toBeUndefined()
+    expect(dealListQuerySchema.safeParse({ closedAtFrom: 'yesterday' }).success).toBe(false)
+    expect(dealListQuerySchema.safeParse({ closedAtTo: '2026-04-31T01:00:00Z' }).success).toBe(false)
+  })
+
   it('isOverdue=true narrows to open status with expected_close_at < today', async () => {
     const parsed = dealListQuerySchema.parse({ isOverdue: 'true' })
     const filters = await buildDealListFilters(parsed)

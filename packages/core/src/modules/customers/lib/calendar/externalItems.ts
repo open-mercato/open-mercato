@@ -146,6 +146,7 @@ export function mapExternalItemToCalendarItem(
       meetingProvider: ext.redacted ? null : (ext.meetingProvider ?? null),
       ownerUserId: ext.ownerUserId ?? null,
       allDay: ext.allDay,
+      timezone: ext.timezone ?? null,
     },
   }
 }

@@ -24,6 +24,12 @@ jest.mock('../../../../lib/api-key-principal', () => ({
   resolveToolPrincipalIds: (...args: unknown[]) => resolveToolPrincipalIdsMock(...args),
 }))
 
+const resolveAiToolScopeMock = jest.fn()
+
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  resolveAiToolScope: (...args: unknown[]) => resolveAiToolScopeMock(...args),
+}))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: (...args: unknown[]) => createRequestContainerMock(...args),
 }))
@@ -920,6 +926,62 @@ describe('POST /api/ai_assistant/ai/run-object', () => {
 
       expect(response.status).toBe(404)
       expect(dispatcher.runObject).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('organization allowlist resolution for org-less callers (#13997)', () => {
+    it('passes resolved allowedOrganizationIds to runAiAgentObject for an org-less API key', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'workflows.author',
+          moduleId: 'workflows',
+          executionMode: 'object',
+          requiredFeatures: ['workflows.definitions.create'],
+          output: { schema: z.object({ ok: z.boolean() }) },
+        }),
+      ])
+      authMock.mockResolvedValueOnce({
+        sub: 'api_key:key-org-b',
+        tenantId: 'tenant-1',
+        orgId: null,
+        isApiKey: true,
+        keyId: 'key-org-b',
+      })
+      loadAclMock.mockResolvedValueOnce({
+        features: ['ai_assistant.view', 'workflows.definitions.create'],
+        isSuperAdmin: false,
+      })
+      resolveToolPrincipalIdsMock.mockResolvedValueOnce({ principalApiKeyId: 'key-org-b' })
+      resolveAiToolScopeMock.mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        organizationIds: ['org-b'],
+        denyAll: false,
+        where: { tenantId: 'tenant-1', organizationId: { $in: ['org-b'] } },
+      })
+
+      const response = await POST(
+        buildRequest({
+          agent: 'workflows.author',
+          messages: [{ role: 'user', content: 'Extract from attachment' }],
+          attachmentIds: ['att-org-a'],
+        }) as any,
+      )
+
+      expect(response.status).toBe(200)
+      expect(resolveAiToolScopeMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId: 'tenant-1',
+          organizationId: null,
+          userId: 'api_key:key-org-b',
+          principalApiKeyId: 'key-org-b',
+          tool: { requiredFeatures: ['ai_assistant.view', 'workflows.definitions.create'] },
+        }),
+      )
+      const callArg = runAiAgentObjectMock.mock.calls[0][0] as {
+        authContext: { allowedOrganizationIds?: string[] | null }
+      }
+      expect(callArg.authContext.allowedOrganizationIds).toEqual(['org-b'])
     })
   })
 })

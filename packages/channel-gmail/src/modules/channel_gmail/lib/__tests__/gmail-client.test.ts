@@ -362,6 +362,26 @@ describe('FetchGmailApiClient.requestJson retry/backoff', () => {
     expect(capturedDelays).toEqual([500])
   })
 
+  it.each([
+    new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }),
+    new TypeError('terminated'),
+    Object.assign(new Error('socket closed'), { code: 'UND_ERR_SOCKET' }),
+  ])('preserves transient RAW read failures for cursor recovery after retries (%s)', async (failure) => {
+    const request = jest.fn().mockRejectedValue(failure)
+    globalThis.fetch = request
+    await expect(getGmailApiClient().getMessageRaw({ accessToken: 'token' }, 'message-id'))
+      .rejects.toMatchObject({ name: 'GmailApiError', status: 599, transient: true })
+    expect(request).toHaveBeenCalledTimes(4)
+  })
+
+  it('does not retry a programming error during a RAW read', async () => {
+    const failure = new TypeError('invalid URL')
+    const request = jest.fn().mockRejectedValue(failure)
+    globalThis.fetch = request
+    await expect(getGmailApiClient().getMessageRaw({ accessToken: 'token' }, 'message-id')).rejects.toBe(failure)
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
   it('throws a GmailApiError after timeouts exhaust the retry budget (issue #2976)', async () => {
     Math.random = () => 0
     let calls = 0

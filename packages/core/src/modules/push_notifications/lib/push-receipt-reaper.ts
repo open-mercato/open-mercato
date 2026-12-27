@@ -11,14 +11,16 @@ import type { CommunicationChannel } from '@open-mercato/core/modules/communicat
 import type { UserDevice } from '@open-mercato/core/modules/devices/data/entities'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { PushNotificationDelivery } from '../data/entities'
-import { softDeleteUnregisteredDevice } from './push-delivery'
+import { tryDeactivateUnregisteredDevice } from './push-delivery'
 
 const logger = createLogger('push_notifications')
 
 type Resolve = <T = unknown>(name: string) => T
 
 interface ChannelAdapterRegistryLike {
+  list(): ChannelAdapter[]
   get(providerKey: string): ChannelAdapter | undefined
 }
 
@@ -73,47 +75,20 @@ function readSentTokenGeneration(delivery: PushNotificationDelivery): { hash: st
   return Number.isNaN(version.getTime()) ? null : { hash, updatedAt: version }
 }
 
-function markReceiptChecked(delivery: PushNotificationDelivery, unregistered: boolean): void {
-  delivery.providerResponse = {
-    ...(delivery.providerResponse ?? {}),
-    receiptChecked: true,
-    ...(unregistered ? { unregistered: true } : {}),
-  }
-}
+const MAX_CLEANUP_FAILURES = 3
 
-/**
- * Second-pass hygiene for push providers whose "device unregistered" signal arrives in an ASYNCHRONOUS
- * receipt phase rather than the synchronous send ticket (Expo). Runs on the per-tenant reclaim tick.
- *
- * For each `sent` delivery old enough to have a receipt, group ticket ids by provider, and for every
- * provider whose adapter implements the optional `PushReceiptChecker` capability, poll receipts using
- * the same channel credentials as the send path. A `DeviceNotRegistered` receipt is routed through the
- * SAME `softDeleteUnregisteredDevice` contract the synchronous path uses — no separate deletion path —
- * but only for a device that is still active on the exact token generation used for the send.
- * `MessageRateExceeded` and other transient receipt errors resolve the receipt but never kill the token.
- * The returned `unregistered` count is the number of devices queued for deactivation.
- *
- * Each resolved row is marked (`providerResponse.receiptChecked`) so it is never re-polled, and each
- * device is deactivated at most once per sweep.
- */
-export async function checkPushReceipts(
+async function collectReceipts(
   em: EntityManager,
   scope: { tenantId: string },
   resolve: Resolve,
-  now: Date = new Date(),
-  container: CommandRuntimeContext['container'] | undefined = undefined,
-): Promise<ReceiptReaperResult> {
+  now: Date,
+): Promise<Map<PushNotificationDelivery, boolean>> {
+  const resolved = new Map<PushNotificationDelivery, boolean>()
   const registry = resolve('channelAdapterRegistry') as ChannelAdapterRegistryLike | undefined
-  if (!registry) return { checked: 0, unregistered: 0 }
+  if (!registry) return resolved
+  const providers = registry.list().filter(supportsReceiptChecking).map((adapter) => adapter.providerKey)
+  if (providers.length === 0) return resolved
 
-  // Exclude non-workable rows in SQL, not in memory. A resolved row keeps `status: 'sent'` (the
-  // `receiptChecked` marker lives in the `provider_response` JSON, not the status column), and rows
-  // with no pollable ticket id (fcm/apns report unregistered synchronously and persist an empty
-  // `externalMessageId`) can never be receipt-checked. Filtering those in memory after a
-  // `LIMIT … ORDER BY sent_at ASC` fetch lets an oldest-first backlog of them fill the bounded batch
-  // and starve every still-unchecked Expo row in the tenant — the batch does zero work forever until
-  // the backlog ages past MAX_AGE. Push both predicates into the query so the budget only ever loads
-  // rows that can actually make progress. (`provider_response` is `json`; `->>` reads it as text.)
   const workableRow = raw(
     `(nullif(provider_response->>'externalMessageId', '') is not null and coalesce((provider_response->>'receiptChecked')::boolean, false) = false)`,
   )
@@ -122,14 +97,13 @@ export async function checkPushReceipts(
     {
       tenantId: scope.tenantId,
       status: 'sent',
+      provider: { $in: providers },
       sentAt: { $gte: new Date(now.getTime() - RECEIPT_MAX_AGE_MS), $lte: new Date(now.getTime() - RECEIPT_MIN_AGE_MS) },
       [workableRow as unknown as string]: true,
     },
     { limit: RECEIPT_BATCH_LIMIT, orderBy: { sentAt: 'asc' } },
   )
 
-  // Group unchecked rows that have a real ticket id by provider. Providers whose adapter doesn't
-  // implement receipt checking (fcm/apns) never issue a network call — they are dropped below.
   const byProvider = new Map<string, { ticketId: string; delivery: PushNotificationDelivery }[]>()
   for (const delivery of candidates) {
     if (isReceiptChecked(delivery)) continue
@@ -139,7 +113,7 @@ export async function checkPushReceipts(
     list.push({ ticketId, delivery })
     byProvider.set(delivery.provider, list)
   }
-  if (byProvider.size === 0) return { checked: 0, unregistered: 0 }
+  if (byProvider.size === 0) return resolved
 
   let credentialsService: CredentialsServiceLike | undefined
   try {
@@ -148,10 +122,6 @@ export async function checkPushReceipts(
     credentialsService = undefined
   }
   const ChannelRef = resolve('CommunicationChannel') as EntityName<CommunicationChannel>
-  const DeviceRef = resolve('UserDevice') as EntityName<UserDevice>
-
-  let checked = 0
-  let unregistered = 0
 
   for (const [provider, entries] of byProvider) {
     const adapter = registry.get(provider)
@@ -188,6 +158,7 @@ export async function checkPushReceipts(
     try {
       outcomes = await adapter.checkReceipts([...byTicket.keys()], credentials)
     } catch (error) {
+      getTelemetryRuntime()?.reportError(error, { module: 'push_notifications', code: 'push_notifications.receipt_check_failed' })
       logger.error('Push receipt check failed', {
         tenantId: scope.tenantId,
         provider,
@@ -196,75 +167,114 @@ export async function checkPushReceipts(
       continue
     }
 
-    const unregisteredDeviceIds = new Set<string>()
     for (const outcome of outcomes) {
-      if (!outcome.unregistered) continue
-      for (const delivery of byTicket.get(outcome.ticketId) ?? []) unregisteredDeviceIds.add(delivery.userDeviceId)
-    }
-    const devicesById = new Map<string, UserDevice>()
-    if (unregisteredDeviceIds.size > 0) {
-      const devices = await findWithDecryption(
-        em,
-        DeviceRef,
-        { id: { $in: [...unregisteredDeviceIds] }, tenantId: scope.tenantId, deletedAt: null },
-        undefined,
-        { tenantId: scope.tenantId },
-      )
-      for (const device of devices) devicesById.set(device.id, device)
-    }
-
-    // Persist the receipt-checked marks first, then run the device deactivations AFTER the flush so a
-    // command that reads on the same EntityManager can never discard the pending scalar marks.
-    const toDeactivate = new Map<
-      string,
-      {
-        id: string
-        tenantId: string
-        userId: string
-        organizationId: string | null
-        expectedPushToken: { hash: string; updatedAt: Date | null }
+      for (const delivery of byTicket.get(outcome.ticketId) ?? []) {
+        resolved.set(delivery, outcome.unregistered)
       }
-    >()
-    for (const outcome of outcomes) {
-      const deliveries = byTicket.get(outcome.ticketId)
-      if (!deliveries) continue
-      for (const delivery of deliveries) {
-        markReceiptChecked(delivery, outcome.unregistered)
-        checked += 1
-        if (!outcome.unregistered) continue
-        delivery.lastError = DEVICE_UNREGISTERED
-        const device = devicesById.get(delivery.userDeviceId)
-        const generation = readSentTokenGeneration(delivery)
-        if (
-          !device?.pushToken ||
-          !generation ||
-          device.pushTokenUpdatedAt?.getTime() !== generation.updatedAt.getTime() ||
-          createHash('sha256').update(device.pushToken).digest('hex') !== generation.hash
-        ) {
-          logger.info('Push receipt reported an unregistered token the device no longer holds; device kept', {
-            tenantId: scope.tenantId,
-            deliveryId: delivery.id,
-            userDeviceId: delivery.userDeviceId,
-            reason: !device ? 'device_inactive' : !device.pushToken ? 'no_token' : !generation ? 'generation_unknown' : 'token_rotated',
-          })
-          continue
-        }
-        if (toDeactivate.has(device.id)) continue
-        toDeactivate.set(device.id, {
+    }
+  }
+  return resolved
+}
+
+type DeviceCleanup = {
+  input: Parameters<typeof tryDeactivateUnregisteredDevice>[1]
+  deliveries: PushNotificationDelivery[]
+}
+
+export async function checkPushReceipts(
+  em: EntityManager,
+  scope: { tenantId: string },
+  resolve: Resolve,
+  now: Date = new Date(),
+  container: CommandRuntimeContext['container'] | undefined = undefined,
+): Promise<ReceiptReaperResult> {
+  const receipts = await collectReceipts(em, scope, resolve, now)
+  const pending = await em.find(
+    PushNotificationDelivery,
+    {
+      tenantId: scope.tenantId,
+      status: 'sent',
+      lastError: DEVICE_UNREGISTERED,
+      [raw("provider_response->>'receiptCleanupPending'") as unknown as string]: 'true',
+    },
+    { limit: RECEIPT_BATCH_LIMIT, orderBy: { updatedAt: 'asc' } },
+  )
+  if (!receipts.size && !pending.length) return { checked: 0, unregistered: 0 }
+
+  const cleanups = new Map<string, DeviceCleanup>()
+  const rejected = [...pending]
+  for (const [delivery, unregistered] of receipts) {
+    if (unregistered) rejected.push(delivery)
+  }
+  const devicesById = new Map<string, UserDevice>()
+  if (rejected.length) {
+    const ids = [...new Set(rejected.map((delivery) => delivery.userDeviceId))]
+    const devices = await findWithDecryption(
+      em,
+      resolve('UserDevice') as EntityName<UserDevice>,
+      { id: { $in: ids }, tenantId: scope.tenantId, deletedAt: null },
+      undefined,
+      { tenantId: scope.tenantId },
+    )
+    for (const device of devices) devicesById.set(device.id, device)
+  }
+
+  for (const [delivery, unregistered] of receipts) {
+    delivery.providerResponse = {
+      ...delivery.providerResponse,
+      receiptChecked: true,
+      ...(unregistered ? { unregistered: true } : {}),
+    }
+    if (unregistered) delivery.lastError = DEVICE_UNREGISTERED
+  }
+  for (const delivery of rejected) {
+    const device = devicesById.get(delivery.userDeviceId)
+    const generation = readSentTokenGeneration(delivery)
+    if (
+      !device?.pushToken ||
+      !generation ||
+      device.pushProvider !== delivery.provider ||
+      device.pushTokenUpdatedAt?.getTime() !== generation.updatedAt.getTime() ||
+      createHash('sha256').update(device.pushToken).digest('hex') !== generation.hash
+    ) {
+      if (delivery.providerResponse?.receiptCleanupPending) {
+        delivery.providerResponse = { ...delivery.providerResponse, receiptCleanupPending: false }
+      }
+      continue
+    }
+    delivery.providerResponse = { ...delivery.providerResponse, receiptCleanupPending: true }
+    const cleanup = cleanups.get(device.id)
+    if (cleanup) {
+      cleanup.deliveries.push(delivery)
+    } else {
+      cleanups.set(device.id, {
+        input: {
           id: device.id,
           tenantId: device.tenantId,
           userId: device.userId,
           organizationId: device.organizationId ?? null,
-          expectedPushToken: generation,
-        })
-        unregistered += 1
-      }
-    }
-    await em.flush()
-    for (const input of toDeactivate.values()) {
-      await softDeleteUnregisteredDevice(resolve, input, container)
+          expectedPushToken: { ...generation, provider: delivery.provider },
+        },
+        deliveries: [delivery],
+      })
     }
   }
+  await em.flush()
 
-  return { checked, unregistered }
+  let unregistered = 0
+  for (const { input, deliveries } of cleanups.values()) {
+    const outcome = await tryDeactivateUnregisteredDevice(resolve, input, container)
+    if (outcome === 'deactivated') unregistered += 1
+    for (const delivery of deliveries) {
+      const previous = delivery.providerResponse?.receiptCleanupFailures
+      const failures = (typeof previous === 'number' ? previous : 0) + (outcome === 'failed' ? 1 : 0)
+      delivery.providerResponse = {
+        ...delivery.providerResponse,
+        receiptCleanupPending: outcome === 'failed' && failures < MAX_CLEANUP_FAILURES,
+        ...(failures > 0 ? { receiptCleanupFailures: failures } : {}),
+      }
+    }
+  }
+  if (cleanups.size) await em.flush()
+  return { checked: receipts.size, unregistered }
 }

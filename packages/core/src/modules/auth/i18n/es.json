@@ -769,6 +769,7 @@
   "auth.profile.timeZone.preview": "Hora actual",
   "auth.profile.timeZone.previewAfterSave": "Se mostrará en la zona horaria de la organización después de guardar.",
   "auth.profile.timeZone.profileGroup": "Perfil",
+  "auth.profile.timeZone.retry": "Reintentar",
   "auth.profile.timeZone.save": "Guardar zona horaria",
   "auth.profile.timeZone.saved": "Zona horaria guardada.",
   "auth.profile.title": "Perfil",
