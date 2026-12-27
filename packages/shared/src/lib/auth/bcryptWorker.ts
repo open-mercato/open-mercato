@@ -69,6 +69,7 @@ const DEFAULT_IDLE_TIMEOUT_MS = 30_000
 const DEFAULT_OPERATION_TIMEOUT_MS = 30_000
 
 const WORKER_SAFE_VALUE_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader'])
+const WORKER_SAFE_EQUALS_FLAGS = new Set(['--require', '--import', '--loader', '--experimental-loader'])
 
 type WorkerTelemetryCode =
   | 'shared.bcrypt_worker_failed'
@@ -117,7 +118,7 @@ export function buildBcryptWorkerExecArgv(parentExecArgv: readonly string[] = pr
       continue
     }
     const separator = arg.indexOf('=')
-    if (separator > 0 && WORKER_SAFE_VALUE_FLAGS.has(arg.slice(0, separator))) {
+    if (separator > 0 && WORKER_SAFE_EQUALS_FLAGS.has(arg.slice(0, separator))) {
       result.push(arg)
     }
   }
@@ -232,10 +233,15 @@ type PooledWorker = {
   destroyed: boolean
 }
 
+function clampNonNegativeInt(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.max(0, Math.floor(value))
+}
+
 export function createBcryptWorkerPool(options: BcryptWorkerPoolOptions = {}): BcryptWorkerPool {
-  const maxIdleWorkers = Math.max(0, Math.floor(options.maxIdleWorkers ?? DEFAULT_MAX_IDLE_WORKERS))
-  const idleTimeoutMs = Math.max(0, Math.floor(options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS))
-  const operationTimeoutMs = Math.max(0, Math.floor(options.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS))
+  const maxIdleWorkers = clampNonNegativeInt(options.maxIdleWorkers, DEFAULT_MAX_IDLE_WORKERS)
+  const idleTimeoutMs = clampNonNegativeInt(options.idleTimeoutMs, DEFAULT_IDLE_TIMEOUT_MS)
+  const operationTimeoutMs = clampNonNegativeInt(options.operationTimeoutMs, DEFAULT_OPERATION_TIMEOUT_MS)
   const workerFactory = options.workerFactory ?? defaultWorkerFactory
   const idleWorkers: PooledWorker[] = []
   const allWorkers = new Set<PooledWorker>()

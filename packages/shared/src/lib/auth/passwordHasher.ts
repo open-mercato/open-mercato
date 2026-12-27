@@ -58,7 +58,7 @@ export type PasswordHasherConfig = {
   verificationSchedule?: PasswordVerificationSchedule
   bcryptCost: number
   argon2id: Argon2idParams
-  /** Bounds for memory-hard Argon2 work. Defaults to `DEFAULT_ARGON2_WORK_LIMITS`. */
+  /** Bounds for concurrent password hashing/verification work (bcrypt and Argon2id). Defaults to `DEFAULT_ARGON2_WORK_LIMITS`. */
   argon2Limits?: Argon2WorkLimits
   /**
    * Keeps verifying stored Argon2id hashes while `algorithm` is `bcrypt`.

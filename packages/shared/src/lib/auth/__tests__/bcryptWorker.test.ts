@@ -303,4 +303,74 @@ describe('bcryptWorker pool', () => {
     await expect(inFlight).rejects.toThrow('[internal] Bcrypt worker pool disposed')
     expect(pool.size()).toBe(0)
   })
+
+  it('handles worker reply failures, non-duplicate error+exit reporting, sync dispatch throws, terminate failures, and NaN options', async () => {
+    const reportError = jest.fn()
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, operation) => operation(),
+      recordHttpDuration: () => undefined,
+      reportError,
+      shutdown: async () => undefined,
+    })
+
+    // Sync workerFactory throw
+    const failingFactoryPool = createBcryptWorkerPool({
+      maxIdleWorkers: Number.NaN,
+      idleTimeoutMs: Number.NaN,
+      operationTimeoutMs: Number.NaN,
+      workerFactory: () => {
+        throw Object.assign(new Error('spawn blocked'), { code: 'ERR_WORKER_INIT_FAILED' })
+      },
+    })
+    await expect(failingFactoryPool.compare('pw', 'hash')).rejects.toThrow('[internal] Failed to start bcrypt worker')
+
+    // Worker message.ok=false keeps worker reusable, error+exit reports once, postMessage throw destroys & reports, terminate failure reports
+    const workers: FakeBcryptWorker[] = []
+    const pool = createBcryptWorkerPool({
+      maxIdleWorkers: 2,
+      idleTimeoutMs: 5_000,
+      workerFactory: () => {
+        const worker = new FakeBcryptWorker()
+        workers.push(worker)
+        return worker
+      },
+    })
+    try {
+      const opFailed = pool.compare('pw', 'hash')
+      const w1 = workers[0]
+      w1.emitMessage({ id: w1.posted[0].id, ok: false, message: '[internal] Bcrypt worker operation failed' })
+      await expect(opFailed).rejects.toThrow('[internal] Bcrypt worker operation failed')
+      expect(pool.size()).toBe(1)
+
+      // Trigger error then exit on same worker; terminate rejects -> reportError once for error + once for terminate (no duplicate exit report).
+      reportError.mockClear()
+      w1.terminate.mockRejectedValueOnce(Object.assign(new Error('term fail'), { code: 'ERR_TERMINATE' }))
+      const crashed = pool.compare('pw', 'hash')
+      w1.emitError(Object.assign(new Error('crash'), { code: 'ERR_CRASH' }))
+      w1.emitExit(1)
+      await expect(crashed).rejects.toThrow('[internal] Bcrypt worker failed')
+      await new Promise((resolve) => setImmediate(resolve))
+      const failedCalls = reportError.mock.calls.filter(([, ctx]) => (ctx as { code: string }).code === 'shared.bcrypt_worker_failed')
+      const termCalls = reportError.mock.calls.filter(([, ctx]) => (ctx as { code: string }).code === 'shared.bcrypt_worker_terminate_failed')
+      expect(failedCalls).toHaveLength(1)
+      expect(termCalls).toHaveLength(1)
+
+      // postMessage synchronous throw
+      const pool2 = createBcryptWorkerPool({
+        workerFactory: () => {
+          const worker = new FakeBcryptWorker()
+          jest.spyOn(worker, 'postMessage').mockImplementation(() => {
+            throw Object.assign(new Error('post fail'), { code: 'ERR_POST' })
+          })
+          return worker
+        },
+      })
+      await expect(pool2.compare('pw', 'hash')).rejects.toThrow('[internal] Failed to dispatch bcrypt worker job')
+      expect(pool2.size()).toBe(0)
+    } finally {
+      await pool.dispose()
+    }
+  })
 })
