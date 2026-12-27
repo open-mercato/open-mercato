@@ -9,6 +9,12 @@
 /** Default server-side hard ceiling (10 MiB) when `FORMS_MAX_UPLOAD_BYTES` is unset/invalid. */
 export const DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 
+/**
+ * Default server-side cap on active `user_upload` attachments per submission
+ * when `FORMS_MAX_ATTACHMENTS_PER_SUBMISSION` is unset/invalid.
+ */
+export const DEFAULT_MAX_ATTACHMENTS_PER_SUBMISSION = 20
+
 export type UploadGateInput = {
   contentType: string
   sizeBytes: number
@@ -34,6 +40,19 @@ export function resolveMaxUploadBytes(env: NodeJS.ProcessEnv = process.env): num
   if (typeof raw !== 'string' || raw.trim().length === 0) return DEFAULT_MAX_UPLOAD_BYTES
   const parsed = Number.parseInt(raw.trim(), 10)
   if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_MAX_UPLOAD_BYTES
+  return parsed
+}
+
+/**
+ * Resolves the server-side cap on active `user_upload` attachments per
+ * submission from the environment. Falls back to
+ * {@link DEFAULT_MAX_ATTACHMENTS_PER_SUBMISSION} when unset, non-numeric, or <= 0.
+ */
+export function resolveMaxAttachmentsPerSubmission(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.FORMS_MAX_ATTACHMENTS_PER_SUBMISSION
+  if (typeof raw !== 'string' || raw.trim().length === 0) return DEFAULT_MAX_ATTACHMENTS_PER_SUBMISSION
+  const parsed = Number.parseInt(raw.trim(), 10)
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_MAX_ATTACHMENTS_PER_SUBMISSION
   return parsed
 }
 

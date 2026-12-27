@@ -29,6 +29,7 @@ jest.mock('../api/attachment-helpers', () => {
 
 import { POST as uploadAttachment } from '../api/form-submissions/[id]/attachments/route'
 import { FormSubmission, FormSubmissionActor, FormVersion } from '../data/entities'
+import { AttachmentServiceError } from '../services/attachment-service'
 import { FormVersionCompiler } from '../services/form-version-compiler'
 import { RolePolicyService } from '../services/role-policy-service'
 
@@ -49,6 +50,12 @@ const pinnedVersion = {
       public_scan: {
         type: 'array',
         'x-om-type': 'file',
+        'x-om-editable-by': ['patient', 'clinician'],
+      },
+      multi_scan: {
+        type: 'array',
+        'x-om-type': 'file',
+        'x-om-multiple': true,
         'x-om-editable-by': ['patient', 'clinician'],
       },
       shared_scan: {
@@ -135,7 +142,39 @@ describe('Forms authenticated attachment upload route', () => {
       submissionId,
       fieldKey: 'public_scan',
       uploadedBy: auth.sub,
+      multiple: false,
     }))
+  })
+
+  it('forwards x-om-multiple and maps INVALID_STATUS / TOO_MANY_FILES to 422', async () => {
+    parseUploadBody.mockResolvedValueOnce({
+      fieldKey: 'multi_scan',
+      filename: 'scan-2.png',
+      contentType: 'image/png',
+      bytes: Buffer.from('scan-2'),
+    })
+    const multi = await uploadAttachment(uploadRequest() as never, { params: { id: submissionId } })
+    expect(multi.status).toBe(201)
+    expect(storeUpload).toHaveBeenCalledWith(expect.objectContaining({
+      fieldKey: 'multi_scan',
+      multiple: true,
+    }))
+
+    storeUpload.mockRejectedValueOnce(new AttachmentServiceError('INVALID_STATUS', 'Submission is already submitted.', 422))
+    const submitted = await uploadAttachment(uploadRequest() as never, { params: { id: submissionId } })
+    expect(submitted.status).toBe(422)
+    expect(await submitted.json()).toEqual({
+      error: 'INVALID_STATUS',
+      message: 'Submission is already submitted.',
+    })
+
+    storeUpload.mockRejectedValueOnce(new AttachmentServiceError('TOO_MANY_FILES', 'Submission has reached the maximum.', 422))
+    const capped = await uploadAttachment(uploadRequest() as never, { params: { id: submissionId } })
+    expect(capped.status).toBe(422)
+    expect(await capped.json()).toEqual({
+      error: 'TOO_MANY_FILES',
+      message: 'Submission has reached the maximum.',
+    })
   })
 
   it('AC-2: still rejects a caller without an active actor row', async () => {

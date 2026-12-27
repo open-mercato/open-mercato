@@ -87,6 +87,7 @@ export async function POST(
       uploadedBy: principal.source === 'customer' ? principal.principal : null,
       accept: config.accept,
       fieldMaxSizeBytes: config.maxSizeBytes,
+      multiple: config.multiple,
     })
     return NextResponse.json(stored, { status: 201 })
   } catch (error) {
@@ -110,8 +111,9 @@ const postMethodDoc: OpenApiMethodDoc = {
   errors: [
     { status: 401, description: 'Missing or invalid access token / session', schema: errorSchema },
     { status: 404, description: 'Field not found or not editable by the participant role', schema: errorSchema },
+    { status: 409, description: 'Submission has been erased', schema: errorSchema },
     { status: 413, description: 'File empty or oversize', schema: errorSchema },
-    { status: 422, description: 'Disallowed type / invalid field / scan rejected', schema: errorSchema },
+    { status: 422, description: 'Disallowed type / invalid field / invalid status / too many files / scan rejected', schema: errorSchema },
     { status: 429, description: 'Rate limit exceeded', schema: errorSchema },
     { status: 503, description: 'Rate limiting unavailable', schema: errorSchema },
   ],

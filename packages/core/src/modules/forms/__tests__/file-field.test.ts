@@ -1,9 +1,13 @@
+import { LockMode } from '@mikro-orm/core'
+import { FormSubmission, type FormSubmissionStatus } from '../data/entities'
 import { V1_FIELD_TYPES } from '../schema/field-type-registry'
 import { FILE_TYPE, readFileRefs } from '../schema/file-field'
 import {
+  DEFAULT_MAX_ATTACHMENTS_PER_SUBMISSION,
   DEFAULT_MAX_UPLOAD_BYTES,
   evaluateUploadGate,
   isContentTypeAllowed,
+  resolveMaxAttachmentsPerSubmission,
   resolveMaxUploadBytes,
 } from '../services/upload-validation'
 import {
@@ -102,6 +106,17 @@ describe('upload-validation gate (SEC-4)', () => {
     )
   })
 
+  it('resolves the env per-submission attachment cap and falls back to the default', () => {
+    expect(resolveMaxAttachmentsPerSubmission({ FORMS_MAX_ATTACHMENTS_PER_SUBMISSION: '5' } as NodeJS.ProcessEnv)).toBe(5)
+    expect(resolveMaxAttachmentsPerSubmission({} as NodeJS.ProcessEnv)).toBe(DEFAULT_MAX_ATTACHMENTS_PER_SUBMISSION)
+    expect(resolveMaxAttachmentsPerSubmission({ FORMS_MAX_ATTACHMENTS_PER_SUBMISSION: '0' } as NodeJS.ProcessEnv)).toBe(
+      DEFAULT_MAX_ATTACHMENTS_PER_SUBMISSION,
+    )
+    expect(resolveMaxAttachmentsPerSubmission({ FORMS_MAX_ATTACHMENTS_PER_SUBMISSION: 'abc' } as NodeJS.ProcessEnv)).toBe(
+      DEFAULT_MAX_ATTACHMENTS_PER_SUBMISSION,
+    )
+  })
+
   it('matches exact and wildcard MIME allowlist entries', () => {
     expect(isContentTypeAllowed('image/png', ['image/*'])).toBe(true)
     expect(isContentTypeAllowed('image/png', ['image/png'])).toBe(true)
@@ -173,23 +188,51 @@ describe('AttachmentService scan hook (SEC-4)', () => {
   const tenantId = 'tenant-1'
   const submissionId = 'sub-1'
 
-  function buildEm(persisted: Record<string, unknown>[]) {
-    const submissionRow = { id: submissionId, organizationId, tenantId, deletedAt: null }
-    return {
-      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+  function buildEm(
+    persisted: Record<string, unknown>[],
+    options: {
+      status?: FormSubmissionStatus
+      erasedAt?: Date | null
+      existingAttachments?: Record<string, unknown>[]
+    } = {},
+  ) {
+    const submissionRow = {
+      id: submissionId,
+      organizationId,
+      tenantId,
+      status: options.status ?? ('draft' as FormSubmissionStatus),
+      erasedAt: options.erasedAt ?? null,
+      deletedAt: null,
+    }
+    const existing = options.existingAttachments ?? []
+    const em = {
+      findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>, _opts?: Record<string, unknown>) => {
         // The service first re-fetches the scoped submission row.
         if (where.id === submissionId) return submissionRow
         return null
       }),
+      count: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
+        const all = [...existing, ...persisted]
+        return all.filter((row) => {
+          if (where.submissionId !== undefined && row.submissionId !== where.submissionId) return false
+          if (where.organizationId !== undefined && row.organizationId !== where.organizationId) return false
+          if (where.fieldKey !== undefined && row.fieldKey !== where.fieldKey) return false
+          if (where.kind !== undefined && row.kind !== where.kind) return false
+          if (where.removedAt === null && row.removedAt != null) return false
+          return true
+        }).length
+      }),
       create: jest.fn((_entity: unknown, data: Record<string, unknown>) => {
-        const row = { id: `att-${persisted.length + 1}`, ...data }
+        const row = { id: `att-${persisted.length + 1}`, removedAt: null, ...data }
         return row
       }),
       persist: jest.fn((row: Record<string, unknown>) => {
         persisted.push(row)
       }),
       flush: jest.fn(async () => undefined),
+      transactional: jest.fn(async <T,>(cb: (trx: typeof em) => Promise<T>) => cb(em)),
     }
+    return em
   }
 
   const encryption: EncryptionService = {
@@ -211,7 +254,7 @@ describe('AttachmentService scan hook (SEC-4)', () => {
     accept: ['image/*'],
   }
 
-  it('persists an encrypted attachment when the scanner reports clean', async () => {
+  it('persists an encrypted attachment when the scanner reports clean and locks the submission row', async () => {
     const persisted: Record<string, unknown>[] = []
     const em = buildEm(persisted)
     const service = new AttachmentService({
@@ -223,12 +266,130 @@ describe('AttachmentService scan hook (SEC-4)', () => {
     const result = await service.storeUpload(baseArgs)
     expect(result.filename).toBe('box.jpg')
     expect(result.sizeBytes).toBe(baseArgs.bytes.length)
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(em.findOne).toHaveBeenCalledWith(
+      FormSubmission,
+      { id: submissionId, organizationId, tenantId, deletedAt: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+    )
     expect(persisted).toHaveLength(1)
     expect(encryption.encrypt).toHaveBeenCalledWith(organizationId, baseArgs.bytes)
     const stored = persisted[0]
     expect(Buffer.isBuffer(stored.payloadInline)).toBe(true)
     expect((stored.payloadInline as Buffer).subarray(0, 4).toString()).toBe('enc:')
     expect(stored.kind).toBe('user_upload')
+  })
+
+  it('accepts uploads on reopened submissions', async () => {
+    const persisted: Record<string, unknown>[] = []
+    const em = buildEm(persisted, { status: 'reopened' })
+    const service = new AttachmentService({
+      emFactory: () => em as never,
+      encryptionService: encryption,
+      scanner: new NoopUploadScanner(),
+      hardCeilingBytes: 10 * 1024,
+    })
+    const result = await service.storeUpload(baseArgs)
+    expect(result.id).toBe('att-1')
+    expect(persisted).toHaveLength(1)
+  })
+
+  it.each<FormSubmissionStatus>(['submitted', 'archived'])(
+    'refuses uploads with 422 INVALID_STATUS when submission status is %s',
+    async (status) => {
+      const persisted: Record<string, unknown>[] = []
+      const em = buildEm(persisted, { status })
+      const scanner: UploadScanner = { scan: jest.fn(async () => ({ clean: true })) }
+      const service = new AttachmentService({
+        emFactory: () => em as never,
+        encryptionService: encryption,
+        scanner,
+        hardCeilingBytes: 10 * 1024,
+      })
+      await expect(service.storeUpload(baseArgs)).rejects.toMatchObject({
+        code: 'INVALID_STATUS',
+        httpStatus: 422,
+      })
+      expect(scanner.scan).not.toHaveBeenCalled()
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(persisted).toHaveLength(0)
+    },
+  )
+
+  it('keeps 409 SUBMISSION_ERASED precedence over status checks on erased submitted rows', async () => {
+    const persisted: Record<string, unknown>[] = []
+    const em = buildEm(persisted, { status: 'submitted', erasedAt: new Date('2026-01-01T00:00:00Z') })
+    const service = new AttachmentService({
+      emFactory: () => em as never,
+      encryptionService: encryption,
+      scanner: new NoopUploadScanner(),
+      hardCeilingBytes: 10 * 1024,
+    })
+    await expect(service.storeUpload(baseArgs)).rejects.toMatchObject({
+      code: 'SUBMISSION_ERASED',
+      httpStatus: 409,
+    })
+    expect(persisted).toHaveLength(0)
+  })
+
+  it('enforces single-file fields (multiple: false / omitted) while permitting uploads to other fields', async () => {
+    const persisted: Record<string, unknown>[] = []
+    const em = buildEm(persisted)
+    const scanner: UploadScanner = { scan: jest.fn(async () => ({ clean: true })) }
+    const service = new AttachmentService({
+      emFactory: () => em as never,
+      encryptionService: encryption,
+      scanner,
+      hardCeilingBytes: 10 * 1024,
+    })
+
+    await expect(service.storeUpload({ ...baseArgs, multiple: false })).resolves.toMatchObject({ id: 'att-1' })
+    await expect(service.storeUpload({ ...baseArgs, multiple: false })).rejects.toMatchObject({
+      code: 'TOO_MANY_FILES',
+      httpStatus: 422,
+    })
+    // Omitted `multiple` also fails closed to single-file.
+    await expect(service.storeUpload(baseArgs)).rejects.toMatchObject({
+      code: 'TOO_MANY_FILES',
+      httpStatus: 422,
+    })
+    // A separate single-file field on the same submission still accepts its first file.
+    await expect(service.storeUpload({ ...baseArgs, fieldKey: 'field_2', multiple: false })).resolves.toMatchObject({
+      id: 'att-2',
+    })
+    expect(persisted).toHaveLength(2)
+    expect(scanner.scan).toHaveBeenCalledTimes(2)
+  })
+
+  it('allows multiple files when multiple is true up to maxAttachmentsPerSubmission and ignores non-user or removed rows', async () => {
+    const persisted: Record<string, unknown>[] = []
+    const em = buildEm(persisted, {
+      existingAttachments: [
+        { submissionId, organizationId, fieldKey: 'field_1', kind: 'snapshot', removedAt: null },
+        { submissionId, organizationId, fieldKey: 'field_1', kind: 'generated', removedAt: null },
+        { submissionId, organizationId, fieldKey: 'field_1', kind: 'user_upload', removedAt: new Date() },
+      ],
+    })
+    const service = new AttachmentService({
+      emFactory: () => em as never,
+      encryptionService: encryption,
+      scanner: new NoopUploadScanner(),
+      hardCeilingBytes: 10 * 1024,
+      maxAttachmentsPerSubmission: 2,
+    })
+
+    await expect(service.storeUpload({ ...baseArgs, multiple: true })).resolves.toMatchObject({ id: 'att-1' })
+    await expect(service.storeUpload({ ...baseArgs, multiple: true })).resolves.toMatchObject({ id: 'att-2' })
+    await expect(service.storeUpload({ ...baseArgs, multiple: true })).rejects.toMatchObject({
+      code: 'TOO_MANY_FILES',
+      httpStatus: 422,
+    })
+    // Also blocked on a different field once submission total hits the cap.
+    await expect(service.storeUpload({ ...baseArgs, fieldKey: 'field_2', multiple: false })).rejects.toMatchObject({
+      code: 'TOO_MANY_FILES',
+      httpStatus: 422,
+    })
+    expect(persisted).toHaveLength(2)
   })
 
   it('rejects the upload with 422 when the scanner reports not-clean', async () => {

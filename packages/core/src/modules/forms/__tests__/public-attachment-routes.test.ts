@@ -55,6 +55,7 @@ import { POST as uploadAttachment } from '../api/public/submissions/[id]/attachm
 import { GET as downloadAttachment } from '../api/public/submissions/[id]/attachments/[attachmentId]/route'
 import { GET as downloadPdf } from '../api/public/submissions/[id]/pdf/route'
 import { FormAttachment, FormSubmission, FormVersion } from '../data/entities'
+import { AttachmentServiceError } from '../services/attachment-service'
 import { FormVersionCompiler } from '../services/form-version-compiler'
 import { RolePolicyService } from '../services/role-policy-service'
 
@@ -70,6 +71,12 @@ const pinnedVersion = {
       public_scan: {
         type: 'array',
         'x-om-type': 'file',
+        'x-om-editable-by': ['patient', 'clinician'],
+      },
+      multi_scan: {
+        type: 'array',
+        'x-om-type': 'file',
+        'x-om-multiple': true,
         'x-om-editable-by': ['patient', 'clinician'],
       },
       private_scan: {
@@ -346,5 +353,43 @@ describe('Forms public attachment routes', () => {
     expect(response.status).toBe(200)
     expect(response.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
     expect(response.headers.get('x-content-type-options')).toBe('nosniff')
+  })
+
+  it('forwards the pinned field multiple setting to storeUpload and maps 422 service errors', async () => {
+    const single = await uploadAttachment(uploadRequest() as never, { params: { id: 'sub-1' } })
+    expect(single.status).toBe(201)
+    expect(storeUpload).toHaveBeenCalledWith(expect.objectContaining({
+      fieldKey: 'public_scan',
+      multiple: false,
+    }))
+
+    parseUploadBody.mockResolvedValueOnce({
+      fieldKey: 'multi_scan',
+      filename: 'scan-2.png',
+      contentType: 'image/png',
+      bytes: Buffer.from('scan-2'),
+    })
+    const multi = await uploadAttachment(uploadRequest() as never, { params: { id: 'sub-1' } })
+    expect(multi.status).toBe(201)
+    expect(storeUpload).toHaveBeenLastCalledWith(expect.objectContaining({
+      fieldKey: 'multi_scan',
+      multiple: true,
+    }))
+
+    storeUpload.mockRejectedValueOnce(new AttachmentServiceError('INVALID_STATUS', 'Submission is already submitted.', 422))
+    const submitted = await uploadAttachment(uploadRequest() as never, { params: { id: 'sub-1' } })
+    expect(submitted.status).toBe(422)
+    expect(await submitted.json()).toEqual({
+      error: 'INVALID_STATUS',
+      message: 'Submission is already submitted.',
+    })
+
+    storeUpload.mockRejectedValueOnce(new AttachmentServiceError('TOO_MANY_FILES', 'Field "public_scan" accepts only a single file.', 422))
+    const tooMany = await uploadAttachment(uploadRequest() as never, { params: { id: 'sub-1' } })
+    expect(tooMany.status).toBe(422)
+    expect(await tooMany.json()).toEqual({
+      error: 'TOO_MANY_FILES',
+      message: 'Field "public_scan" accepts only a single file.',
+    })
   })
 })
