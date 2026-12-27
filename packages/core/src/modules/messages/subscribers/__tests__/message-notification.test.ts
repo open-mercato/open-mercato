@@ -5,10 +5,10 @@ const createQueueMock = jest.fn(() => ({ enqueue: enqueueMock }))
 const createMock = jest.fn(async () => ({}))
 const createBatchMock = jest.fn(async () => [])
 const resolveNotificationServiceMock = jest.fn(() => ({ create: createMock, createBatch: createBatchMock }))
-const buildBatchNotificationFromTypeMock = jest.fn(() => ({ type: 'messages.new' }))
-const buildNotificationFromTypeMock = jest.fn((_typeDef: unknown, options: { recipientUserId: string }) => ({
+const buildBatchNotificationFromTypeMock = jest.fn((_typeDef: unknown, options: { recipientUserIds: string[]; groupKey?: string }) => ({
   type: 'messages.new',
-  recipientUserId: options.recipientUserId,
+  recipientUserIds: options.recipientUserIds,
+  ...(options.groupKey ? { groupKey: options.groupKey } : {}),
 }))
 const findOneWithDecryptionMock = jest.fn()
 const resolveMessageChannelThreadAccessMock = jest.fn()
@@ -21,7 +21,6 @@ jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', ()
 }))
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationBuilder', () => ({
   buildBatchNotificationFromType: (...args: unknown[]) => buildBatchNotificationFromTypeMock(...args),
-  buildNotificationFromType: (...args: unknown[]) => buildNotificationFromTypeMock(...args),
 }))
 jest.mock('@open-mercato/core/modules/messages/notifications', () => ({
   notificationTypes: [{ type: 'messages.new', module: 'messages', titleKey: 'messages.notifications.new.title' }],
@@ -124,6 +123,7 @@ describe('messages sent subscriber', () => {
     expect(createBatchMock).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'messages.new' }),
       expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1' }),
+      { skipExistingGroup: true },
     )
 
     expect(enqueueMock).toHaveBeenNthCalledWith(
@@ -138,6 +138,35 @@ describe('messages sent subscriber', () => {
       3,
       expect.objectContaining({ type: 'external_participants', messageId: expect.any(String) }),
     )
+  })
+
+  it('replays the mail enqueue without refreshing an existing or dismissed notification', async () => {
+    const { buildBatchNotificationFromType } = jest.requireActual('@open-mercato/core/modules/notifications/lib/notificationBuilder')
+    buildBatchNotificationFromTypeMock
+      .mockImplementationOnce(buildBatchNotificationFromType)
+      .mockImplementationOnce(buildBatchNotificationFromType)
+    enqueueMock.mockRejectedValueOnce(new Error('queue unavailable'))
+    const payload = {
+      messageId: 'message-1',
+      senderUserId: 'sender-1',
+      recipientUserIds: ['u1'],
+      sendViaEmail: true,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    }
+
+    await expect(handle(payload, ctx)).rejects.toThrow('queue unavailable')
+    await handle(payload, ctx)
+
+    for (const attempt of [1, 2]) {
+      expect(createBatchMock).toHaveBeenNthCalledWith(
+        attempt,
+        expect.objectContaining({ recipientUserIds: ['u1'], groupKey: 'messages.new:message-1' }),
+        expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1' }),
+        { skipExistingGroup: true },
+      )
+    }
+    expect(enqueueMock).toHaveBeenCalledTimes(2)
   })
 
   it('skips the external job for a send_as_user sourced message but still notifies internal recipients', async () => {
@@ -441,7 +470,7 @@ describe('messages sent subscriber', () => {
     expect(createQueueMock).toHaveBeenCalledWith('messages-email', 'local')
   })
 
-  it('notifies each BCC recipient individually so batch_created SSE never leaks BCC IDs (#13961)', async () => {
+  it('notifies each BCC recipient in an isolated deduplicated batch so batch_created SSE never leaks BCC IDs (#13961)', async () => {
     const emFind = jest.fn(async () => [
       { messageId: 'message-1', recipientUserId: 'u-bcc-1', recipientType: 'bcc', deletedAt: null },
       { messageId: 'message-1', recipientUserId: 'u-bcc-2', recipientType: 'bcc', deletedAt: null },
@@ -464,24 +493,32 @@ describe('messages sent subscriber', () => {
       recipientType: 'bcc',
       deletedAt: null,
     })
-    expect(buildBatchNotificationFromTypeMock).toHaveBeenCalledTimes(1)
-    expect(buildBatchNotificationFromTypeMock).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'messages.new' }),
-      expect.objectContaining({ recipientUserIds: ['u-to'] }),
-    )
-    expect(createBatchMock).toHaveBeenCalledTimes(1)
-    expect(buildNotificationFromTypeMock).toHaveBeenCalledTimes(2)
-    expect(buildNotificationFromTypeMock).toHaveBeenNthCalledWith(
+    expect(buildBatchNotificationFromTypeMock).toHaveBeenCalledTimes(3)
+    expect(buildBatchNotificationFromTypeMock).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({ type: 'messages.new' }),
-      expect.objectContaining({ recipientUserId: 'u-bcc-1' }),
+      expect.objectContaining({ recipientUserIds: ['u-to'], groupKey: 'messages.new:message-1' }),
     )
-    expect(buildNotificationFromTypeMock).toHaveBeenNthCalledWith(
+    expect(buildBatchNotificationFromTypeMock).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({ type: 'messages.new' }),
-      expect.objectContaining({ recipientUserId: 'u-bcc-2' }),
+      expect.objectContaining({ recipientUserIds: ['u-bcc-1'], groupKey: 'messages.new:message-1' }),
     )
-    expect(createMock).toHaveBeenCalledTimes(2)
+    expect(buildBatchNotificationFromTypeMock).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ type: 'messages.new' }),
+      expect.objectContaining({ recipientUserIds: ['u-bcc-2'], groupKey: 'messages.new:message-1' }),
+    )
+    expect(createBatchMock).toHaveBeenCalledTimes(3)
+    for (const [callIndex, recipientIds] of [[1, ['u-to']], [2, ['u-bcc-1']], [3, ['u-bcc-2']]] as const) {
+      expect(createBatchMock).toHaveBeenNthCalledWith(
+        callIndex,
+        expect.objectContaining({ type: 'messages.new', recipientUserIds: recipientIds, groupKey: 'messages.new:message-1' }),
+        expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1' }),
+        { skipExistingGroup: true },
+      )
+    }
+    expect(createMock).not.toHaveBeenCalled()
     expect(enqueueMock).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'recipient', recipientUserId: 'u-to' }),
     )
@@ -493,7 +530,7 @@ describe('messages sent subscriber', () => {
     )
   })
 
-  it('notifies BCC-only messages individually without calling createBatch (#13961)', async () => {
+  it('notifies BCC-only messages in isolated single-recipient batches without combining recipients (#13961)', async () => {
     const emFind = jest.fn(async () => [
       { messageId: 'message-1', recipientUserId: 'u-bcc-only', recipientType: 'bcc', deletedAt: null },
     ])
@@ -510,13 +547,18 @@ describe('messages sent subscriber', () => {
       organizationId: 'org-1',
     }, ctxWithEmFind)
 
-    expect(createBatchMock).not.toHaveBeenCalled()
-    expect(buildNotificationFromTypeMock).toHaveBeenCalledTimes(1)
-    expect(buildNotificationFromTypeMock).toHaveBeenCalledWith(
+    expect(buildBatchNotificationFromTypeMock).toHaveBeenCalledTimes(1)
+    expect(buildBatchNotificationFromTypeMock).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'messages.new' }),
-      expect.objectContaining({ recipientUserId: 'u-bcc-only' }),
+      expect.objectContaining({ recipientUserIds: ['u-bcc-only'], groupKey: 'messages.new:message-1' }),
     )
-    expect(createMock).toHaveBeenCalledTimes(1)
+    expect(createBatchMock).toHaveBeenCalledTimes(1)
+    expect(createBatchMock).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientUserIds: ['u-bcc-only'], groupKey: 'messages.new:message-1' }),
+      expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1' }),
+      { skipExistingGroup: true },
+    )
+    expect(createMock).not.toHaveBeenCalled()
   })
 
   it('demotes BCC recipients present in legacy payloads and continues on per-BCC notification errors (#13961)', async () => {
@@ -527,7 +569,10 @@ describe('messages sent subscriber', () => {
     const ctxWithEmFind = {
       resolve: jest.fn(() => ({ fork: () => ({ find: emFind }) })),
     }
-    createMock.mockRejectedValueOnce(new Error('recipient out of scope')).mockResolvedValueOnce({})
+    createBatchMock
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('recipient out of scope'))
+      .mockResolvedValueOnce([])
 
     await handle({
       messageId: 'message-1',
@@ -538,11 +583,22 @@ describe('messages sent subscriber', () => {
       organizationId: 'org-1',
     }, ctxWithEmFind)
 
-    expect(buildBatchNotificationFromTypeMock).toHaveBeenCalledWith(
+    expect(buildBatchNotificationFromTypeMock).toHaveBeenNthCalledWith(
+      1,
       expect.objectContaining({ type: 'messages.new' }),
-      expect.objectContaining({ recipientUserIds: ['u-to'] }),
+      expect.objectContaining({ recipientUserIds: ['u-to'], groupKey: 'messages.new:message-1' }),
     )
-    expect(createMock).toHaveBeenCalledTimes(2)
+    expect(buildBatchNotificationFromTypeMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ type: 'messages.new' }),
+      expect.objectContaining({ recipientUserIds: ['u-bcc-1'], groupKey: 'messages.new:message-1' }),
+    )
+    expect(buildBatchNotificationFromTypeMock).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ type: 'messages.new' }),
+      expect.objectContaining({ recipientUserIds: ['u-bcc-2'], groupKey: 'messages.new:message-1' }),
+    )
+    expect(createBatchMock).toHaveBeenCalledTimes(3)
     expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'recipient', recipientUserId: 'u-to' }))
     expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'recipient', recipientUserId: 'u-bcc-1' }))
     expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ type: 'recipient', recipientUserId: 'u-bcc-2' }))

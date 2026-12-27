@@ -5,7 +5,7 @@ import { getEmailDeliveryMaxHours, getEmailDeliveryRetryDelaySeconds } from '@op
 import { Message, MessageExternalParticipant } from '../data/entities'
 import { emitMessagesEvent } from '../events'
 import type { ExternalParticipantDeliveryStatus, ExternalParticipantRole } from '../data/entities'
-import type { ExternalParticipantInput } from '../data/validators'
+import type { ExternalParticipantInput, UpdateDraftInput } from '../data/validators'
 
 export type PlannedExternalParticipant = {
   email: string
@@ -18,6 +18,14 @@ export type PlannedExternalParticipant = {
 export type ComposeExternalParticipantsPlan = {
   externalEmail: string | undefined
   participants: PlannedExternalParticipant[]
+}
+
+export function resolveDraftRouting(message: Pick<Message, 'visibility' | 'senderChannelId'>, input: UpdateDraftInput) {
+  if (message.visibility === 'public' && input.visibility === 'internal') {
+    return { switchingToInternal: true, senderChannelId: null, externalEmail: undefined, externalEmails: [] }
+  }
+  const senderChannelId = input.senderChannelId === undefined ? message.senderChannelId ?? null : input.senderChannelId
+  return { switchingToInternal: false, senderChannelId, externalEmail: input.externalEmail, externalEmails: input.externalEmails }
 }
 
 type ComposeExternalAddressing = {

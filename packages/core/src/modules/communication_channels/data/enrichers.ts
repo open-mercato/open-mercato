@@ -161,6 +161,14 @@ async function loadParticipantMessageIds(
   return new Map(participantRows.map((row) => [row.id, row.sender_user_id === userId]))
 }
 
+const REDACTED_BCC_METADATA_KEYS = new Set([
+  'bcc',
+  'accepted',
+  'rejected',
+  'rejectedtransient',
+  'lasterrormetadata',
+])
+
 function redactBccValue(value: unknown, insideHeaders = false): unknown {
   if (Array.isArray(value)) {
     const filtered = insideHeaders
@@ -180,12 +188,12 @@ function redactBccValue(value: unknown, insideHeaders = false): unknown {
   if (proto !== Object.prototype && proto !== null) return value
   return Object.fromEntries(
     Object.entries(value as Record<string, unknown>)
-      .filter(([key]) => key.toLowerCase() !== 'bcc')
+      .filter(([key]) => !REDACTED_BCC_METADATA_KEYS.has(key.toLowerCase()))
       .map(([key, entryValue]) => [key, redactBccValue(entryValue, key.toLowerCase() === 'headers')]),
   )
 }
 
-/** BCC addressees are visible to the author only; older links and inbound headers/payloads can still carry them. */
+/** BCC addressees and delivery outcome metadata are visible to the author only; older links and inbound headers/payloads can still carry them. */
 export function redactBcc(metadata: Record<string, unknown> | null): Record<string, unknown> | null {
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return metadata
   return redactBccValue(metadata) as Record<string, unknown>

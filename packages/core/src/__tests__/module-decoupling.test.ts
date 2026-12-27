@@ -546,8 +546,9 @@ describe('Module Decoupling', () => {
       await handleMessageSent(sentPayload, { resolve: <T,>() => em as T })
 
       expect(mockCreateBatch).toHaveBeenCalledWith(
-        expect.objectContaining({ recipientUserIds: ['recipient-1'], sourceEntityId: 'message-1' }),
+        expect.objectContaining({ recipientUserIds: ['recipient-1'], sourceEntityId: 'message-1', groupKey: 'messages.new:message-1' }),
         { tenantId: 'tenant-1', organizationId: 'org-1' },
+        { skipExistingGroup: true },
       )
       expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ type: 'recipient', recipientUserId: 'recipient-1' }))
     })

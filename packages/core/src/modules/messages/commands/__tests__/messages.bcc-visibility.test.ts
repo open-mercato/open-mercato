@@ -267,6 +267,8 @@ describe('messages commands — BCC broadcast and replyAll isolation (#13961)', 
     const scheduledMessage = {
       id: messageId,
       senderUserId,
+      subject: 'Scheduled BCC subject',
+      body: 'Scheduled BCC body',
       visibility: 'internal',
       sendViaEmail: false,
       externalEmail: null,

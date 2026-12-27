@@ -3,10 +3,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createQueue } from '@open-mercato/queue'
-import {
-  buildBatchNotificationFromType,
-  buildNotificationFromType,
-} from '../../notifications/lib/notificationBuilder'
+import { buildBatchNotificationFromType } from '../../notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '../../notifications/lib/notificationService'
 import {
   MESSAGES_EMAIL_QUEUE_NAME,
@@ -246,6 +243,7 @@ export default async function handle(payload: MessageSentPayload, ctx: ResolverC
       tenantId: payload.tenantId,
       organizationId: payload.organizationId ?? null,
     }
+    const groupKey = `messages.new:${payload.messageId}`
     if (visibleRecipientUserIds.length > 0) {
       const notificationInput = buildBatchNotificationFromType(typeDef, {
         recipientUserIds: visibleRecipientUserIds,
@@ -253,23 +251,26 @@ export default async function handle(payload: MessageSentPayload, ctx: ResolverC
         bodyVariables: variables,
         sourceEntityType: 'message',
         sourceEntityId: payload.messageId,
+        groupKey,
         linkHref: `/backend/messages/${payload.messageId}`,
       })
-      await notificationService.createBatch(notificationInput, notificationScope)
+      await notificationService.createBatch(notificationInput, notificationScope, { skipExistingGroup: true })
     }
-    // Notify each BCC recipient individually so `notifications.notification.batch_created`
-    // never broadcasts BCC user IDs or counts to `to`/`cc` or other BCC browsers over SSE.
+    // Notify each BCC recipient in its own single-recipient deduplicated batch so
+    // `notifications.notification.batch_created` never broadcasts BCC user IDs or inflated counts
+    // to `to`/`cc` or other BCC browsers over SSE, while preserving `skipExistingGroup` replay safety.
     for (const bccRecipientUserId of bccRecipientUserIds) {
       try {
-        const bccInput = buildNotificationFromType(typeDef, {
-          recipientUserId: bccRecipientUserId,
+        const bccInput = buildBatchNotificationFromType(typeDef, {
+          recipientUserIds: [bccRecipientUserId],
           titleVariables: variables,
           bodyVariables: variables,
           sourceEntityType: 'message',
           sourceEntityId: payload.messageId,
+          groupKey,
           linkHref: `/backend/messages/${payload.messageId}`,
         })
-        await notificationService.create(bccInput, notificationScope)
+        await notificationService.createBatch(bccInput, notificationScope, { skipExistingGroup: true })
       } catch (error) {
         getTelemetryRuntime()?.reportError(error, {
           module: 'messages',
