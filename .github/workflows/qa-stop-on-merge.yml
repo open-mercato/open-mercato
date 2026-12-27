@@ -155,7 +155,7 @@ jobs:
           APP_ID: ${{ steps.app.outputs.app_id }}
         run: |
           set -euo pipefail
-          curl -fsS -X POST "${DOKPLOY_URL}/api/application.stop" \
+          curl -fsS -o /dev/null -X POST "${DOKPLOY_URL}/api/application.stop" \
             -H "x-api-key: ${DOKPLOY_API_KEY}" \
             -H "Content-Type: application/json" \
             -d "{\"applicationId\":\"${APP_ID}\"}"

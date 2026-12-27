@@ -1926,6 +1926,15 @@ jobs:
       # OM_OPTIMISTIC_LOCK and OM_OPTIMISTIC_LOCK_DEBUG are set at the
       # workflow level so both the build and the run-time stack agree.
     steps:
+<<<<<<< HEAD
+=======
+      - name: Generate test encryption key
+        run: |
+          encryption_key=$(openssl rand -hex 32)
+          echo "::add-mask::$encryption_key"
+          printf 'FORMS_ENCRYPTION_MASTER_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
+
+>>>>>>> 8f8b7984fc (fix(ci): keep preview credentials out of public workflow runs (#14611))
       - name: Compute shard metadata
         id: shard-meta
         env:

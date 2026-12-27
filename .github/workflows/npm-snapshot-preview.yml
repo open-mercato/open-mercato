@@ -334,6 +334,15 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/ci/npm-retry-on-quarantine.sh" \
             npx "create-mercato-app@${{ needs.snapshot.outputs.snapshot_version }}" /tmp/standalone-app --skip-agentic-setup --registry https://registry.npmjs.org
 
+<<<<<<< HEAD
+=======
+      - name: Generate test encryption key
+        run: |
+          encryption_key=$(openssl rand -hex 32)
+          echo "::add-mask::$encryption_key"
+          printf 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
+
+>>>>>>> 8f8b7984fc (fix(ci): keep preview credentials out of public workflow runs (#14611))
       - name: Configure standalone app environment
         working-directory: /tmp/standalone-app
         run: |

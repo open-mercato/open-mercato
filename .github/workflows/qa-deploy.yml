@@ -173,7 +173,7 @@ jobs:
             exit 1
           fi
 
-          curl -fsS -X POST "${DOKPLOY_URL}/api/application.saveDockerProvider" \
+          curl -fsS -o /dev/null -X POST "${DOKPLOY_URL}/api/application.saveDockerProvider" \
             -H "x-api-key: ${DOKPLOY_API_KEY}" \
             -H "Content-Type: application/json" \
             -d "$(jq -n \
@@ -199,7 +199,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          curl -fsS -X POST "${DOKPLOY_URL}/api/application.deploy" \
+          curl -fsS -o /dev/null -X POST "${DOKPLOY_URL}/api/application.deploy" \
             -H "x-api-key: ${DOKPLOY_API_KEY}" \
             -H "Content-Type: application/json" \
             -d "$(jq -n --arg applicationId "$APP_ID" '{applicationId: $applicationId}')"
