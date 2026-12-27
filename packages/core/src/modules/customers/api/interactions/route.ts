@@ -384,11 +384,12 @@ const INTERACTION_LIST_COLUMNS = [
 
 const appointmentStart = sql<Date>`coalesce(occurred_at, scheduled_at)`
 const appointmentDuration = sql`make_interval(mins => coalesce(duration_minutes, 30))`
+const allDaySpan = sql`make_interval(days => greatest(1, round(duration_minutes / 1440.0)::integer))`
 
 function appointmentOverlap(from: Date, to: Date, fallbackTimezone: string) {
   return sql<boolean>`case when all_day then (
     select least(default_start, case when (alternate_start at time zone event_zone) = local_day then alternate_start end) < ${to}
-      and least(default_end, case when (alternate_end at time zone event_zone) = local_day + interval '1 day' then alternate_end end) > ${from}
+      and least(default_end, case when (alternate_end at time zone event_zone) = local_end then alternate_end end) > ${from}
     from (values (array(select lower(name) from pg_catalog.pg_timezone_names))) as known(zone_names)
     cross join lateral (values (
       case
@@ -400,11 +401,12 @@ function appointmentOverlap(from: Date, to: Date, fallbackTimezone: string) {
     cross join lateral (values (
       date_trunc('day', ${appointmentStart} at time zone event_zone)
     )) as boundary(local_day)
+    cross join lateral (values (local_day + ${allDaySpan})) as span(local_end)
     cross join lateral (values (
       local_day at time zone event_zone,
       ((local_day - interval '1 day') at time zone event_zone) + interval '24 hours',
-      (local_day + interval '1 day') at time zone event_zone,
-      (local_day at time zone event_zone) + interval '24 hours'
+      local_end at time zone event_zone,
+      ((local_end - interval '1 day') at time zone event_zone) + interval '24 hours'
     )) as candidates(default_start, alternate_start, default_end, alternate_end)
   ) else (
     coalesce(duration_minutes, 30) > 0 and ${appointmentStart} < ${to} and ${appointmentStart} + ${appointmentDuration} > ${from}
@@ -468,7 +470,7 @@ function applyInteractionListFilters(
   }
   if (query.overlap === 'true' && query.from && query.to) {
     if (query.recurrenceMasters === 'true') {
-      const recurrenceTail = sql`case when all_day then interval '2 days' else ${appointmentDuration} + interval '1 day' end`
+      const recurrenceTail = sql`(case when all_day then ${allDaySpan} else ${appointmentDuration} end) + interval '1 day'`
       return q.where('recurrence_rule', 'is not', null)
         .where(sql<boolean>`${appointmentStart} < ${query.to}`)
         .where(sql<boolean>`(recurrence_end is null or recurrence_end + ${recurrenceTail} > ${query.from})`)
