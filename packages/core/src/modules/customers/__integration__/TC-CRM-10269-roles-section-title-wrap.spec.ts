@@ -17,6 +17,15 @@ import {
   deleteEntityIfExists,
 } from '@open-mercato/core/helpers/integration/crmFixtures'
 
+async function waitForLayoutSettle(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      }),
+  )
+}
+
 async function assertNoHorizontalOverflow(page: Page, contextLabel: string): Promise<void> {
   const metrics = await page.evaluate(() => {
     const scrollWidth = document.documentElement.scrollWidth
@@ -150,6 +159,8 @@ test.describe('TC-CRM-10269: RolesSection title wrapping for long unbroken displ
 
       for (const vp of viewports) {
         await page.setViewportSize({ width: vp.width, height: vp.height })
+        await waitForLayoutSettle(page)
+        await expect(rolesTrigger.or(expandZone1Button)).toBeVisible({ timeout: 15000 })
         if (await expandZone1Button.isVisible().catch(() => false)) {
           await expandZone1Button.click()
         }
@@ -184,6 +195,7 @@ test.describe('TC-CRM-10269: RolesSection title wrapping for long unbroken displ
 
       for (const vp of viewports) {
         await page.setViewportSize({ width: vp.width, height: vp.height })
+        await waitForLayoutSettle(page)
         await assertTitleWrapsWithoutClipping(
           companyRolesTitle,
           `company-v2 @ ${vp.label}`,
