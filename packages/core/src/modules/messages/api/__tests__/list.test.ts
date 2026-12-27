@@ -259,3 +259,18 @@ describe('messages GET without the attachments module (#9201)', () => {
     expect(referencesAttachmentsTable()).toBe(true)
   })
 })
+
+describe('messages GET — BCC recipient count isolation (#13961)', () => {
+  it('filters other users BCC rows out of recipientCounts for non-author rows', async () => {
+    await GET(new Request('http://localhost/api/messages?folder=inbox&pageSize=2'))
+
+    const recipientCountQuery = recordedQueries.find(
+      (query) => query.sql.toLowerCase().includes('"message_recipients"') && query.sql.toLowerCase().includes('group by'),
+    )
+    expect(recipientCountQuery).toBeDefined()
+    const sqlText = recipientCountQuery!.sql.toLowerCase()
+    expect(sqlText).toContain('"recipient_type" <> $')
+    expect(sqlText).toContain('"recipient_user_id" = $')
+    expect(recipientCountQuery!.parameters).toEqual(expect.arrayContaining(['bcc', userId]))
+  })
+})

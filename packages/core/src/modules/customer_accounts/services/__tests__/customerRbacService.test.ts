@@ -190,4 +190,33 @@ describe('CustomerRbacService explicit cache invalidation scope', () => {
     expect(await service.loadAcl(userId, scope)).toEqual({ isPortalAdmin: false, features })
     expect(await runWithCacheTenant('unrelated-tenant', () => cache.get('sentinel'))).toBe('retained')
   })
+
+  it('bypasses cache, reuses an explicit transactional EntityManager, and filters soft-deleted CustomerUserAcl rows', async () => {
+    const { createCacheService } = await import('@open-mercato/cache')
+    const scope = { tenantId: 'tx-rbac-tenant', organizationId: 'tx-rbac-org' }
+    const userId = 'tx-rbac-user'
+    const em = createMockEm()
+    const txEm = createMockEm()
+    const cache = createCacheService({ strategy: 'memory' })
+
+    em.findOne.mockResolvedValue({ isPortalAdmin: false, featuresJson: ['portal.orders.view'] })
+    txEm.findOne.mockResolvedValue({ isPortalAdmin: true, featuresJson: ['portal.*'] })
+
+    const service = new CustomerRbacService(em as unknown as import('@mikro-orm/postgresql').EntityManager, cache)
+    const cached = await service.loadAcl(userId, scope)
+    expect(cached).toEqual({ isPortalAdmin: false, features: ['portal.orders.view'] })
+
+    const fresh = await service.loadAcl(userId, scope, {
+      bypassCache: true,
+      em: txEm as unknown as import('@mikro-orm/postgresql').EntityManager,
+    })
+
+    expect(fresh).toEqual({ isPortalAdmin: true, features: ['portal.*'] })
+    expect(txEm.findOne).toHaveBeenCalledWith(CustomerUserAcl, {
+      user: userId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+    })
+    expect(txEm.fork).not.toHaveBeenCalled()
+  })
 })

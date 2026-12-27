@@ -73,6 +73,7 @@
   "configs.dateLocale.preview.timeZone": "Zona horaria",
   "configs.dateLocale.preview.weekStart": "La semana empieza el",
   "configs.dateLocale.readOnly": "Puedes ver estos ajustes, pero no cambiarlos.",
+  "configs.dateLocale.retry": "Reintentar",
   "configs.dateLocale.save": "Guardar ajustes",
   "configs.dateLocale.source.device": "sin valor predeterminado del entorno",
   "configs.dateLocale.source.env": "del entorno de despliegue",

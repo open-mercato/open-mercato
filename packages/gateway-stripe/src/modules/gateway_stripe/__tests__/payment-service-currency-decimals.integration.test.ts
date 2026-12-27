@@ -20,6 +20,11 @@ import { POST as refreshStatusRoute } from '@open-mercato/core/modules/payment_g
 import { createPaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { register as registerStripeModule } from '../di'
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
 }))
