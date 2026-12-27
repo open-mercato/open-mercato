@@ -7,7 +7,7 @@ import { z } from 'zod'
 export async function fingerprintVercelSource(appDir: string): Promise<string> {
   const digest = createHash('sha256').update('open-mercato-vercel-source-v1\0')
   async function visit(directory: string) {
-    for (const name of (await readdir(directory)).sort()) {
+    for (const name of (await readdir(directory)).sort((left, right) => left < right ? -1 : left > right ? 1 : 0)) {
       const file = path.join(directory, name)
       const metadata = await lstat(file)
       if (metadata.isDirectory()) {
