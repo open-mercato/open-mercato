@@ -195,7 +195,54 @@ test.describe('TC-CRM-TL-004: deals timeline contrast, named popover, drawer err
 
       await openTimeline(page, `pipelineId=${scope.pipelineId}&bucket=week`);
       const thisWeekCell = timelineCell(page, adminUserId, 1);
-      await thisWeekCell.getByRole('button', { name: /\+2 more/i }).click();
+      const moreButton = thisWeekCell.getByRole('button', { name: /\+2 more/i });
+      await expect(moreButton).toBeVisible();
+      const moreContrast = await moreButton.evaluate((el) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1;
+        canvas.height = 1;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        const chain: HTMLElement[] = [];
+        let cursor: HTMLElement | null = el as HTMLElement;
+        while (cursor) {
+          chain.push(cursor);
+          cursor = cursor.parentElement;
+        }
+        chain.reverse();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, 1, 1);
+        for (const node of chain) {
+          const bg = getComputedStyle(node).backgroundColor;
+          if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') continue;
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, 1, 1);
+        }
+        const bgData = ctx.getImageData(0, 0, 1, 1).data;
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = getComputedStyle(el).color;
+        ctx.fillRect(0, 0, 1, 1);
+        const fgData = ctx.getImageData(0, 0, 1, 1).data;
+        const alpha = fgData[3] / 255;
+        const fg: [number, number, number] = [
+          Math.round(fgData[0] * alpha + bgData[0] * (1 - alpha)),
+          Math.round(fgData[1] * alpha + bgData[1] * (1 - alpha)),
+          Math.round(fgData[2] * alpha + bgData[2] * (1 - alpha)),
+        ];
+        const bg: [number, number, number] = [bgData[0], bgData[1], bgData[2]];
+        const lum = ([r, g, b]: [number, number, number]) => {
+          const ch = (v: number) => {
+            const s = v / 255;
+            return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+          };
+          return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+        };
+        const l1 = lum(fg);
+        const l2 = lum(bg);
+        return Number(((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)).toFixed(2));
+      });
+      expect(moreContrast ?? 0, '+2 more button in current column meets WCAG AA 4.5:1').toBeGreaterThanOrEqual(4.5);
+      await moreButton.click();
       const namedDialog = page.getByRole('dialog', { name: /Week \d+/i }).last();
       await expect(namedDialog).toBeVisible();
       const labelledBy = await namedDialog.getAttribute('aria-labelledby');
