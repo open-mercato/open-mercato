@@ -16,7 +16,7 @@ import {
 import { resourcesResourceCommentCrudEvents } from '../lib/crud'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
-import { ensureResourceScope, findResourceRecord, requireResourceRecordId, extractUndoPayload, requireResource, resolveResourceAuthorUserId } from './shared'
+import { ensureResourceScope, findResourceRecord, requireResourceRecordId, extractUndoPayload, requireResourceInScope, resolveResourceAuthorUserId } from './shared'
 import { E } from '#generated/entities.ids.generated'
 
 const commentCrudIndexer: CrudIndexerConfig<ResourcesResourceComment> = {
@@ -66,7 +66,7 @@ const createCommentCommand: CommandHandler<
     await ensureResourceScope(ctx, parsed)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const resource = await requireResource(em, parsed.entityId, parsed)
+    const resource = await requireResourceInScope(em, parsed.entityId, parsed)
     const normalizedAuthor = await resolveResourceAuthorUserId(em, parsed.authorUserId, ctx, {
       tenantId: resource.tenantId,
       organizationId: resource.organizationId,
@@ -166,7 +166,7 @@ const createCommentCommand: CommandHandler<
       createdAt: after.createdAt ?? new Date(),
     }, ['createdAt']),
     beforeRestore: async ({ em, ctx, snapshot }) => {
-      const resource = await requireResource(em, snapshot.resourceId, await ensureResourceScope(ctx, snapshot))
+      const resource = await requireResourceInScope(em, snapshot.resourceId, await ensureResourceScope(ctx, snapshot))
       return { resource }
     },
     findRow: ({ em, ctx, id, snapshot }) => findResourceRecord(em, ResourcesResourceComment, ctx, id, { snapshot }),
@@ -191,7 +191,7 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
     if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
 
     if (parsed.entityId !== undefined) {
-      const resource = await requireResource(em, parsed.entityId, comment)
+      const resource = await requireResourceInScope(em, parsed.entityId, comment)
       comment.resource = resource
     }
     if (parsed.body !== undefined) comment.body = parsed.body
@@ -255,7 +255,7 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let comment = await findResourceRecord(em, ResourcesResourceComment, ctx, before.id, { snapshot: before })
-    const resource = await requireResource(em, before.resourceId, await ensureResourceScope(ctx, before))
+    const resource = await requireResourceInScope(em, before.resourceId, await ensureResourceScope(ctx, before))
 
     if (!comment) {
       comment = em.create(ResourcesResourceComment, {
@@ -353,7 +353,7 @@ const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; que
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const resource = await requireResource(em, before.resourceId, await ensureResourceScope(ctx, before))
+    const resource = await requireResourceInScope(em, before.resourceId, await ensureResourceScope(ctx, before))
     let comment = await findResourceRecord(em, ResourcesResourceComment, ctx, before.id, { snapshot: before })
     if (!comment) {
       comment = em.create(ResourcesResourceComment, {

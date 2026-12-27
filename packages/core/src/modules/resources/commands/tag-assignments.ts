@@ -13,7 +13,7 @@ import {
   type ResourcesResourceTagAssignmentInput,
 } from '../data/validators'
 import { resourcesResourceTagAssignmentCrudEvents } from '../lib/crud'
-import { ensureResourceScope, extractUndoPayload, flushTagChange, requireResource } from './shared'
+import { ensureResourceScope, extractUndoPayload, flushTagChange, requireResourceInScope } from './shared'
 
 type AssignmentInput = ResourcesResourceTagAssignmentInput
 type AssignmentUndo = { before?: AssignmentInput | null }
@@ -43,7 +43,7 @@ async function addAssignment(ctx: CommandRuntimeContext, input: AssignmentInput,
   const em = ctx.container.resolve<EntityManager>('em').fork()
   const tag = await findOneWithDecryption(em, ResourcesResourceTag, { id: input.tagId, ...scope }, undefined, scope)
   if (!tag) throw new CrudHttpError(404, { error: 'Tag not found.' })
-  const resource = await requireResource(em, input.resourceId, scope)
+  const resource = await requireResourceInScope(em, input.resourceId, scope)
   const link = { tag, resource, ...scope }
   const existing = await findOneWithDecryption(em, ResourcesResourceTagAssignment, link, undefined, scope)
   if (existing) {

@@ -5,6 +5,8 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { normalizeAuthorUserId, requireId } from '@open-mercato/shared/lib/commands/helpers'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getDatabaseRequest } from '@open-mercato/shared/lib/db/request'
+import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { z } from 'zod'
 import type { EntityClass, EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -86,11 +88,38 @@ export async function findResourceRecord<TEntity extends ResourceScope>(
   return record
 }
 
+/**
+ * @deprecated Use requireResourceInScope with a verified tenant and organization.
+ * The legacy form derives them from the authenticated API request. earliest-removal=0.14.0
+ */
 export async function requireResource(
   em: EntityManager,
   resourceId: string,
-  target: ResourceScope,
+  message?: string,
 ): Promise<ResourcesResource> {
+  const request = getDatabaseRequest()
+  if (!request) throw await resourceForbidden()
+  const { resolveRequestContext } = await import('@open-mercato/shared/lib/api/context')
+  const { resolveOrganizationScopeForRequest } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+  const { ctx: { container, auth } } = await resolveRequestContext(request)
+  if (!auth?.tenantId || !auth.sub) throw await resourceForbidden()
+  const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request })
+  const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth)
+  if (!organizationId || organizationScope.tenantId !== auth.tenantId) throw await resourceForbidden()
+  const scope = await ensureResourceScope({
+    container, auth, organizationScope, selectedOrganizationId: organizationId,
+    organizationIds: organizationScope.filterIds, request,
+  }, { tenantId: auth.tenantId, organizationId })
+  return requireResourceInScope(em, resourceId, scope, message)
+}
+
+export async function requireResourceInScope(
+  em: EntityManager,
+  resourceId: string,
+  target: ResourceScope,
+  message?: string,
+): Promise<ResourcesResource> {
+  if (!target?.tenantId || !target.organizationId) throw await resourceForbidden()
   const { tenantId, organizationId } = target
   const resource = await findOneWithDecryption(
     em, ResourcesResource, { id: resourceId, tenantId, organizationId, deletedAt: null },
@@ -98,7 +127,7 @@ export async function requireResource(
   )
   if (!resource || resource.deletedAt) {
     const { translate } = await resolveTranslations()
-    throw new CrudHttpError(404, { error: translate('resources.messageObjects.notFound', 'Resource not found') })
+    throw new CrudHttpError(404, { error: message ?? translate('resources.messageObjects.notFound', 'Resource not found') })
   }
   ensureSameScope(resource, organizationId, tenantId)
   return resource
