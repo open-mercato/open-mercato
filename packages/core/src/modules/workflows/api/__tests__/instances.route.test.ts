@@ -105,6 +105,7 @@ describe('Workflow Instances API', () => {
       persist: jest.fn(function persist(this: any) { return this }),
       flush: jest.fn(),
       refresh: jest.fn(),
+      nativeUpdate: jest.fn(async () => 1),
       transactional: jest.fn(async (work: (trx: unknown) => Promise<unknown>) => work(mockEm)),
     }
 
@@ -1465,6 +1466,64 @@ describe('Workflow Instances API', () => {
       expect(mockInstance.retryCount).toBe(1)
       expect(mockEm.flush).not.toHaveBeenCalled()
       expect(workflowExecutor.executeWorkflow).not.toHaveBeenCalled()
+    })
+
+    test('returns 409 WORKFLOW_INSTANCE_STATUS_CHANGED when a parallel retry already claimed the FAILED run (#13993)', async () => {
+      const row = {
+        id: testInstanceId,
+        status: 'FAILED',
+        retryCount: 0,
+        waitVersion: 1,
+        deletedAt: null,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        errorMessage: 'Transient error',
+        errorDetails: null,
+        updatedAt: new Date(),
+      }
+      mockEm.findOne.mockImplementation(async () => ({ ...row }))
+      mockEm.nativeUpdate.mockImplementation(
+        async (_entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+          const matches = Object.entries(where).every(([key, value]) => (row as Record<string, unknown>)[key] === value)
+          if (!matches) return 0
+          row.status = String(data.status)
+          row.waitVersion += 1
+          return 1
+        },
+      )
+      ;(workflowExecutor.executeWorkflow as jest.Mock).mockResolvedValue({
+        status: 'COMPLETED',
+        currentStep: 'end',
+        context: {},
+        events: [],
+        executionTime: 1,
+      })
+
+      const responses = await Promise.all([
+        retryInstance(
+          new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, { method: 'POST' }),
+          { params: Promise.resolve({ id: testInstanceId }) },
+        ),
+        retryInstance(
+          new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, { method: 'POST' }),
+          { params: Promise.resolve({ id: testInstanceId }) },
+        ),
+        retryInstance(
+          new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, { method: 'POST' }),
+          { params: Promise.resolve({ id: testInstanceId }) },
+        ),
+      ])
+
+      const statuses = responses.map((res) => res.status).sort()
+      expect(statuses).toEqual([200, 409, 409])
+      expect(workflowExecutor.executeWorkflow).toHaveBeenCalledTimes(1)
+
+      const rejected = responses.filter((res) => res.status === 409)
+      for (const res of rejected) {
+        const body = await res.json()
+        expect(body.code).toBe('WORKFLOW_INSTANCE_STATUS_CHANGED')
+        expect(body.error).toBeTruthy()
+      }
     })
   })
 
