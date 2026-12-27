@@ -72,7 +72,7 @@ type AgentResolution = {
   agentId: string
   moduleId: string
   allowRuntimeOverride: boolean
-  override?: { baseURL: string | null; updatedAt: string } | null
+  override?: { providerId?: string | null; modelId?: string | null; baseURL: string | null; updatedAt: string } | null
   providerId: string
   modelId: string
   baseURL: string | null
@@ -331,8 +331,6 @@ function PerAgentOverrideList({
 
   if (agents.length === 0) return null
 
-  const overriddenAgents = agents.filter((agent) => agent.source !== 'env_default' && agent.source !== 'provider_default')
-
   return (
     <div className="rounded-lg border bg-card p-6" data-ai-settings-agent-overrides="">
       <h2 className="mb-1 text-sm font-semibold">
@@ -365,8 +363,7 @@ function PerAgentOverrideList({
           </thead>
           <tbody>
             {agents.map((agent) => {
-              const hasOverride = overriddenAgents.some((candidate) => candidate.agentId === agent.agentId)
-                || (agent.baseURLBlocked && Boolean(agent.override?.baseURL))
+              const hasOverride = Boolean(agent.override?.providerId || agent.override?.modelId || agent.override?.baseURL)
               return (
                 <tr
                   key={agent.agentId}
@@ -491,7 +488,7 @@ function AiAssistantSettingsContent({
   })
 
   const settingsQuery = useQuery({
-    queryKey: ['ai-assistant', 'settings'],
+    queryKey: ['ai_assistant', 'settings'],
     queryFn: fetchSettings,
     staleTime: 60000,
   })
@@ -503,7 +500,12 @@ function AiAssistantSettingsContent({
   })
 
   const handleOverrideSaved = React.useCallback(
-    () => queryClient.invalidateQueries({ queryKey: ['ai-assistant', 'settings'] }),
+    async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['ai_assistant', 'settings'] }),
+        queryClient.invalidateQueries({ queryKey: ['ai_assistant', 'agent_settings', 'loop_override'] }),
+      ])
+    },
     [queryClient],
   )
 

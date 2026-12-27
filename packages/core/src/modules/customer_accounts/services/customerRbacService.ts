@@ -72,24 +72,31 @@ export class CustomerRbacService {
   async loadAcl(
     userId: string,
     scope: { tenantId: string; organizationId: string },
+    options?: { bypassCache?: boolean; em?: EntityManager },
   ): Promise<CustomerAclData> {
     const cacheKey = this.getCacheKey(userId, scope)
-    const cached = await this.getFromCache(cacheKey, scope.tenantId)
-    if (cached) return cached
+    const shouldUseCache = !options?.bypassCache && !options?.em
+    if (shouldUseCache) {
+      const cached = await this.getFromCache(cacheKey, scope.tenantId)
+      if (cached) return cached
+    }
 
-    const em = this.em.fork()
+    const em = options?.em ?? this.em.fork()
 
     // Per-user ACL first
     const userAcl = await em.findOne(CustomerUserAcl, {
       user: userId as any,
       tenantId: scope.tenantId,
+      deletedAt: null,
     })
     if (userAcl) {
       const result: CustomerAclData = {
         isPortalAdmin: !!userAcl.isPortalAdmin,
         features: Array.isArray(userAcl.featuresJson) ? userAcl.featuresJson : [],
       }
-      await this.setCache(cacheKey, result, userId, scope)
+      if (shouldUseCache) {
+        await this.setCache(cacheKey, result, userId, scope)
+      }
       return result
     }
 
@@ -123,7 +130,9 @@ export class CustomerRbacService {
     }
 
     const result: CustomerAclData = { isPortalAdmin, features }
-    await this.setCache(cacheKey, result, userId, scope)
+    if (shouldUseCache) {
+      await this.setCache(cacheKey, result, userId, scope)
+    }
     return result
   }
 

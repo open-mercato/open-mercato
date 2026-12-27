@@ -1,3 +1,5 @@
+import { reportErrorSafely } from '../../../lib/report-error-safely'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 /**
  * Prompt-to-draft API (spec §9, "AI-assisted authoring")
  *
@@ -36,11 +38,10 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { zodToJsonSchema } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../../lib/route-context'
 import { getDeclaredEvents } from '@open-mercato/shared/modules/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { WorkflowDefinitionData } from '../../../data/entities'
 import {
   transitionTriggerSchema,
@@ -80,6 +81,7 @@ const DEFINITIONS_CREATE = 'workflows.definitions.create'
 export const metadata = {
   requireAuth: true,
   requireFeatures: [DEFINITIONS_CREATE],
+  rateLimit: { points: 10, duration: 60, keyPrefix: 'workflow_definition_generate' },
 }
 
 const generateDefinitionRequestSchema = z.object({
@@ -142,10 +144,10 @@ async function tryComputeLedger(
   }
 }
 
-export async function POST(request: NextRequest) {
+export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth || !auth.sub) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -153,7 +155,7 @@ export async function POST(request: NextRequest) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth) ?? null
 
     if (!tenantId) {
       return NextResponse.json({ error: 'Missing tenant context' }, { status: 400 })
@@ -179,7 +181,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
 
-    const body = await request.json()
+    const body = await readJsonSafe(request)
     const validation = generateDefinitionRequestSchema.safeParse(body)
     if (!validation.success) {
       return NextResponse.json(
@@ -256,13 +258,11 @@ export async function POST(request: NextRequest) {
         })
       } catch (error) {
         const kind = classifyWorkflowDraftFailure(error)
+        reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_generate.post' })
         logger.warn('Workflow draft generation failed', { err: error, kind, attempt })
         return NextResponse.json({
           ok: false,
           reason: kind,
-          ...(kind === 'failed'
-            ? { message: error instanceof Error ? error.message : String(error) }
-            : {}),
         })
       }
 
@@ -310,6 +310,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error generating workflow definition draft', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_generate.post' })
     return NextResponse.json({ error: 'Failed to generate workflow draft' }, { status: 500 })
   }
 }
@@ -330,6 +331,7 @@ export const openApi: OpenApiRouteDoc = {
             'The generated draft with its Problems-panel evaluation, or a structured refusal',
           schema: generateDefinitionResponseSchema,
         },
+        { status: 429, description: 'Too many generation requests', schema: workflowErrorSchema },
         { status: 400, description: 'Invalid request body', schema: workflowErrorSchema },
         { status: 401, description: 'Unauthorized', schema: workflowErrorSchema },
         { status: 403, description: 'Insufficient permissions', schema: workflowErrorSchema },

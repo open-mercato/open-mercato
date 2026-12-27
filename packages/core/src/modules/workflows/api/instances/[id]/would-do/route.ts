@@ -15,11 +15,13 @@
  * correct answer, not a missing resource.
  */
 
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
+import { findAndCountWithDecryption, findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NextRequest, NextResponse } from 'next/server'
 import { WORKFLOW_LIST_MAX_OFFSET, WORKFLOW_LIST_OFFSET_ERROR } from '../../../../data/pagination'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, isWorkflowUuid } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { WorkflowInstance, WorkflowEvent, StepInstance } from '../../../../data/entities'
@@ -54,12 +56,13 @@ function parsePositiveInt(raw: string | null, fallback: number): number {
   return parsed
 }
 
-export async function GET(request: NextRequest, context: RouteContext) {
+export async function GET(request: NextRequest, context: RouteContext & WorkflowRouteAuth) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id)) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -73,11 +76,12 @@ export async function GET(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Missing tenant context' }, { status: 400 })
     }
 
-    const instance = await em.findOne(WorkflowInstance, {
+    const instance = await findOneWithDecryption(em, WorkflowInstance, {
+      deletedAt: null,
       id: params.id,
       tenantId,
       ...orgFilter.where,
-    })
+    }, undefined, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })
 
     if (!instance) {
       return NextResponse.json({ error: 'Workflow instance not found' }, { status: 404 })
@@ -100,22 +104,18 @@ export async function GET(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: WORKFLOW_LIST_OFFSET_ERROR }, { status: 400 })
     }
 
-    const [events, total] = await em.findAndCount(
-      WorkflowEvent,
-      {
+    const [events, total] = await findAndCountWithDecryption(em, WorkflowEvent, {
         workflowInstanceId: params.id,
         tenantId,
         ...orgFilter.where,
         eventType: { $in: REPORTED_EVENT_TYPES },
-      },
-      {
+      }, {
         // `id` breaks ties: two entries can share a millisecond, and a report
         // that reorders between two reads is not evidence.
         orderBy: [{ occurredAt: 'ASC' }, { id: 'ASC' }],
         limit,
         offset,
-      }
-    )
+      }, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })
 
     // `WorkflowEvent` carries the step INSTANCE id; the report is read against
     // the canvas, which addresses steps by their definition `stepId`. Resolving
@@ -129,11 +129,17 @@ export async function GET(request: NextRequest, context: RouteContext) {
       )
     )
     const stepInstances = stepInstanceIds.length
-      ? await em.find(StepInstance, {
+      ? await findWithDecryption(
+        em,
+        StepInstance,
+        {
           id: { $in: stepInstanceIds },
           tenantId,
           ...orgFilter.where,
-        })
+        },
+        undefined,
+        { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null },
+      )
       : []
     const stepIdByInstanceId = new Map<string, string>(
       stepInstances.map((step: StepInstance) => [step.id, step.stepId])
@@ -169,6 +175,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     })
   } catch (error) {
     logger.error('Error building workflow would-do report', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.instances_by_id_would_do.get' })
     return NextResponse.json({ error: 'Failed to build would-do report' }, { status: 500 })
   }
 }
@@ -190,7 +197,7 @@ export const openApi = {
       description:
         'List every side effect a dry run suppressed, in execution order: simulated activities with their would-do output, activity types that refused simulation and stopped the run, user tasks that were not raised, and business rules whose action arm was withheld. A real (non-dry) run answers with an empty report.',
       tags: ['Workflows'],
-      params: z.object({ id: z.string().uuid() }),
+      pathParams: z.object({ id: z.string().uuid() }),
       query: z.object({
         limit: z.number().int().positive().max(WOULD_DO_PAGE_SIZE_MAX).optional(),
         offset: z.number().int().min(0).max(WORKFLOW_LIST_MAX_OFFSET).optional(),
