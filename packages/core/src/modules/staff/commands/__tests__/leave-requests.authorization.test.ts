@@ -215,4 +215,60 @@ describe('staff.leave-requests.update cross-organization member scoping (#13913)
       organizationId: orgB,
     })
   })
+
+  it('keeps commandActorScope fail-closed for multi-org restricted actors while allowing updateLeaveRequestCommand to pin secondary lookups to the loaded row org', async () => {
+    const { commandActorScope, applyScopeToWhere } = await import('../shared')
+    const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+    await import('../leave-requests')
+    const updateCommand = commandRegistry.get('staff.leave-requests.update')
+    if (!updateCommand) throw new Error('Command not registered')
+
+    const orgA = organizationId
+    const orgB = '22222222-2222-4222-8222-222222222222'
+    const foreignMemberId = '55555555-5555-4555-8555-555555555555'
+    const multiOrgCtx: CommandRuntimeContext = {
+      auth: { sub: actorId, tenantId, orgId: null },
+      container: { resolve: mockResolve } as unknown as CommandRuntimeContext['container'],
+      organizationScope: { selectedId: null, filterIds: [orgA, orgB], allowedIds: [orgA, orgB], tenantId },
+      selectedOrganizationId: null,
+      organizationIds: [orgA, orgB],
+    }
+
+    // Sibling staff commands using commandActorScope remain fail-closed (no $in widening)
+    const sharedScope = commandActorScope(multiOrgCtx)
+    expect(sharedScope).toEqual({
+      tenantId,
+      organizationId: null,
+      requireTenant: true,
+      requireOrganization: true,
+    })
+    expect(applyScopeToWhere({ id: requestId }, sharedScope)).toEqual({
+      id: requestId,
+      tenantId,
+      organizationId: null,
+    })
+
+    // updateLeaveRequestCommand loads the org-B row via multi-org filterIds and pins member lookup strictly to orgB
+    mockFindOne.mockResolvedValueOnce({
+      id: requestId,
+      tenantId,
+      organizationId: orgB,
+      member: '66666666-6666-4666-8666-666666666666',
+      status: 'pending',
+      startDate: new Date('2026-01-10T00:00:00Z'),
+      endDate: new Date('2026-01-12T00:00:00Z'),
+      timezone: 'UTC',
+    })
+    const emFindOne = jest.fn().mockResolvedValueOnce(null)
+    const multiEm = { ...em, findOne: emFindOne, fork: jest.fn().mockReturnThis() }
+    mockResolve.mockImplementation((token: string) => (token === 'em' ? multiEm : null))
+
+    await expect(
+      updateCommand.execute({ id: requestId, memberId: foreignMemberId }, multiOrgCtx),
+    ).rejects.toMatchObject({ status: 404 })
+    expect(emFindOne).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ id: foreignMemberId, tenantId, organizationId: orgB, deletedAt: null }),
+    )
+  })
 })

@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges } from '@open-mercato/shared/lib/commands/helpers'
@@ -206,15 +206,31 @@ function leaveRequestSeedFromSnapshot(snapshot: LeaveRequestSnapshot): Record<st
   }
 }
 
+function resolveMultiOrgLeaveRequestFilterIds(ctx: CommandRuntimeContext): readonly string[] | null {
+  if (ctx.auth?.isSuperAdmin === true || ctx.systemActor === true) return null
+  if (ctx.selectedOrganizationId || ctx.auth?.orgId) return null
+  const filterIds = Array.isArray(ctx.organizationScope?.filterIds)
+    ? ctx.organizationScope.filterIds
+    : Array.isArray(ctx.organizationIds)
+      ? ctx.organizationIds
+      : null
+  return filterIds && filterIds.length > 1 ? filterIds : null
+}
+
 async function requireLeaveRequest(
   em: EntityManager,
   id: string,
   scope: ReturnType<typeof explicitStaffCommandScope>,
+  multiOrgFilterIds: readonly string[] | null = null,
 ): Promise<StaffLeaveRequest> {
+  const where = applyScopeToWhere<StaffLeaveRequest>({ id, deletedAt: null }, scope) as Record<string, unknown>
+  if (scope.requireOrganization && scope.organizationId === null && multiOrgFilterIds && multiOrgFilterIds.length > 1) {
+    where.organizationId = { $in: [...multiOrgFilterIds] }
+  }
   const request = await findOneWithDecryption(
     em,
     StaffLeaveRequest,
-    applyScopeToWhere<StaffLeaveRequest>({ id, deletedAt: null }, scope),
+    where as FilterQuery<StaffLeaveRequest>,
     undefined,
     scopeForDecryption(scope),
   )
@@ -508,7 +524,7 @@ const updateLeaveRequestCommand: CommandHandler<StaffLeaveRequestUpdateInput, { 
     const parsed = staffLeaveRequestUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
-    const request = await requireLeaveRequest(em, parsed.id, scope)
+    const request = await requireLeaveRequest(em, parsed.id, scope, resolveMultiOrgLeaveRequestFilterIds(ctx))
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)
     await ensurePendingStatus(request)
@@ -628,7 +644,7 @@ const deleteLeaveRequestCommand: CommandHandler<{ id: string }, { requestId: str
   async execute(rawInput, ctx) {
     const parsed = staffLeaveRequestDecisionSchema.pick({ id: true }).parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const request = await requireLeaveRequest(em, parsed.id, commandActorScope(ctx))
+    const request = await requireLeaveRequest(em, parsed.id, commandActorScope(ctx), resolveMultiOrgLeaveRequestFilterIds(ctx))
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)
     await ensurePendingStatus(request)
@@ -710,7 +726,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     await requireLeaveDecisionPermission(ctx)
     const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const request = await requireLeaveRequest(em, parsed.id, commandActorScope(ctx))
+    const request = await requireLeaveRequest(em, parsed.id, commandActorScope(ctx), resolveMultiOrgLeaveRequestFilterIds(ctx))
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)
     await ensurePendingStatus(request)
@@ -926,7 +942,7 @@ const rejectLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     await requireLeaveDecisionPermission(ctx)
     const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const request = await requireLeaveRequest(em, parsed.id, commandActorScope(ctx))
+    const request = await requireLeaveRequest(em, parsed.id, commandActorScope(ctx), resolveMultiOrgLeaveRequestFilterIds(ctx))
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)
     await ensurePendingStatus(request)

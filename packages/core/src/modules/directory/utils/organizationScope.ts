@@ -873,6 +873,7 @@ export async function loadFeatureOrganizationHierarchyCandidates(
   tenantId: string,
   organizationIds: readonly string[] | null,
 ): Promise<FeatureOrganizationHierarchyCandidate[]> {
+  if (organizationIds && organizationIds.length === 0) return []
   return runOnPrimary(async () => {
     const organizations = await em.find(Organization, {
       tenant: tenantId,

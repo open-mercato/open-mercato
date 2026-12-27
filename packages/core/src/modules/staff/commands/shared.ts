@@ -14,7 +14,6 @@ export { ensureOrganizationScope, ensureTenantScope, extractUndoPayload }
 export type StaffCommandScope = {
   tenantId: string | null
   organizationId: string | null
-  organizationIds?: readonly string[] | null
   requireTenant: boolean
   requireOrganization: boolean
 }
@@ -32,15 +31,10 @@ export function commandActorScope(ctx: CommandRuntimeContext): StaffCommandScope
     : null
   const singleScopedOrganizationId =
     rawOrganizationId ?? (scopedFilterIds && scopedFilterIds.length === 1 ? scopedFilterIds[0] : null)
-  const multiScopedOrganizationIds =
-    singleScopedOrganizationId === null && scopedFilterIds && scopedFilterIds.length > 1
-      ? scopedFilterIds
-      : null
   const organizationUnrestricted =
     isPrivilegedActor
     || (
       singleScopedOrganizationId === null
-      && multiScopedOrganizationIds === null
       && scopedFilterIds === null
       && tenantId !== null
       && ctx.organizationScope?.allowedIds === null
@@ -48,7 +42,6 @@ export function commandActorScope(ctx: CommandRuntimeContext): StaffCommandScope
   return {
     tenantId,
     organizationId: organizationUnrestricted ? null : singleScopedOrganizationId,
-    ...(multiScopedOrganizationIds ? { organizationIds: multiScopedOrganizationIds } : {}),
     requireTenant: !isPrivilegedActor,
     requireOrganization: !organizationUnrestricted,
   }
@@ -92,11 +85,7 @@ export function applyScopeToWhere<TEntity extends object>(
 ): FilterQuery<TEntity> {
   const scoped = { ...(where as Record<string, unknown>) }
   if (scope.requireTenant || scope.tenantId !== null) scoped.tenantId = scope.tenantId
-  if (scope.organizationIds && scope.organizationIds.length > 0) {
-    scoped.organizationId = { $in: [...scope.organizationIds] }
-  } else if (scope.requireOrganization || scope.organizationId !== null) {
-    scoped.organizationId = scope.organizationId
-  }
+  if (scope.requireOrganization || scope.organizationId !== null) scoped.organizationId = scope.organizationId
   return scoped as FilterQuery<TEntity>
 }
 
