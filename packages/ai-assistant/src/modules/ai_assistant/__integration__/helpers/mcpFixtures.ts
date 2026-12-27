@@ -65,6 +65,22 @@ export function uniqueStamp(): string {
   return `${Date.now()}-${randomUUID().slice(0, 8)}`;
 }
 
+export async function createServerApiKey(
+  request: APIRequestContext,
+  adminToken: string,
+  roleId: string,
+): Promise<{ id: string; secret: string }> {
+  const { organizationId } = getTokenScope(adminToken);
+  const response = await apiRequest(request, 'POST', '/api/api_keys/keys', {
+    token: adminToken,
+    data: { name: `it-mcp-server-${uniqueStamp()}`, roles: [roleId], organizationId },
+  });
+  expect(response.ok(), `server API key creation failed: ${response.status()}`).toBeTruthy();
+  const body = await readJsonSafe<{ id?: string; secret?: string }>(response);
+  expect(typeof body?.id === 'string' && typeof body?.secret === 'string').toBe(true);
+  return { id: body!.id!, secret: body!.secret! };
+}
+
 export async function createScopedUser(
   request: APIRequestContext,
   adminToken: string,

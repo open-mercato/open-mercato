@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import {
   createRoleFixture,
@@ -6,12 +6,13 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures';
 import { createDealFixture } from '@open-mercato/core/helpers/integration/crmFixtures';
-import { getTokenContext, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
+import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/apiKeyVerificationFetch';
 import {
   DEAL_MUTATION_TOOL,
   DEAL_READ_TOOL,
   createScopedUser,
+  createServerApiKey,
   deleteDeal,
   deleteScopedUser,
   uniqueStamp,
@@ -67,22 +68,6 @@ async function listToolNames(url: string, headers: Record<string, string>): Prom
   expect(response.status, 'tools/list should return 200').toBe(200);
   const body = (await response.json()) as { result?: { tools?: Array<{ name?: string }> } };
   return (body.result?.tools ?? []).map((tool) => tool.name ?? '');
-}
-
-async function createServerApiKey(
-  request: APIRequestContext,
-  adminToken: string,
-  roleId: string,
-): Promise<{ id: string; secret: string }> {
-  const { organizationId } = getTokenScope(adminToken);
-  const response = await apiRequest(request, 'POST', '/api/api_keys/keys', {
-    token: adminToken,
-    data: { name: `it-mcp-server-${uniqueStamp()}`, roles: [roleId], organizationId },
-  });
-  expect(response.ok(), `server API key creation failed: ${response.status()}`).toBeTruthy();
-  const body = await readJsonSafe<{ id?: string; secret?: string }>(response);
-  expect(typeof body?.id === 'string' && typeof body?.secret === 'string').toBe(true);
-  return { id: body!.id!, secret: body!.secret! };
 }
 
 test('TC-AI-MCP-SERVER-019: real MCP HTTP server filters tools per principal and checks ACL per call', async ({ request }) => {
