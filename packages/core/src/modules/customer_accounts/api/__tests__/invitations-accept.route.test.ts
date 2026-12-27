@@ -172,6 +172,15 @@ describe('POST /api/customer_accounts/invitations/accept', () => {
     await expect(res.json()).resolves.toMatchObject({ ok: true, user: { email: 'new@example.com' } })
     expect(mockCreateSession).toHaveBeenCalledTimes(1)
     expect(mockRunDatabaseContext).toHaveBeenCalledWith({ kind: 'tenant', tenantId: '11111111-1111-4111-8111-111111111111', source: 'public-token', operation: 'customer-invitation-accepted' }, expect.any(Function))
+    expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
+      'customer_accounts.invitation.accepted',
+      expect.objectContaining({
+        invitationId: 'inv-1',
+        userId: acceptedInvitation.user.id,
+        tenantId: acceptedInvitation.user.tenantId,
+        organizationId: acceptedInvitation.user.organizationId,
+      }),
+    )
   })
 
   it.each(['deadline', 'transient_db'] as const)(

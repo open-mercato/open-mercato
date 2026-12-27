@@ -54,7 +54,8 @@ export function getWebhookSubscriptionCacheTtlMs(): number {
 }
 
 function normalizeScopeSegment(organizationId: string | null | undefined): string {
-  return organizationId ?? GLOBAL_SCOPE_SEGMENT
+  const normalized = organizationId?.trim()
+  return normalized ? normalized : GLOBAL_SCOPE_SEGMENT
 }
 
 export function getWebhookSubscriptionCacheKey(tenantId: string, organizationId: string | null | undefined): string {
@@ -71,6 +72,7 @@ function isCachedActiveWebhookList(value: unknown): value is CachedActiveWebhook
     && typeof entry === 'object'
     && typeof (entry as CachedActiveWebhook).id === 'string'
     && typeof (entry as CachedActiveWebhook).tenantId === 'string'
+    && ((entry as CachedActiveWebhook).organizationId === null || typeof (entry as CachedActiveWebhook).organizationId === 'string')
     && Array.isArray((entry as CachedActiveWebhook).subscribedEvents)
   ))
 }
