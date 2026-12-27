@@ -17,11 +17,19 @@ export const STAFF_SEED_PERF_OPTIONS_CONFIG: SeedPerfOptionsConfig<StaffPerfProf
   requireOwnersFile: false,
 }
 
-export const STAFF_SEED_PERF_USAGE = formatSeedPerfUsage(STAFF_SEED_PERF_OPTIONS_CONFIG)
+export const STAFF_SEED_PERF_USAGE = formatSeedPerfUsage(STAFF_SEED_PERF_OPTIONS_CONFIG).replace(' [--link-existing]', '')
 
 export function parseStaffSeedPerfOptions(
   argv: readonly string[],
   context: ParseSeedPerfContext = {},
 ): ParseOptionsResult<StaffSeedPerfOptions> {
-  return parseSharedSeedPerfOptions(argv, STAFF_SEED_PERF_OPTIONS_CONFIG, context)
+  const parsed = parseSharedSeedPerfOptions(argv, STAFF_SEED_PERF_OPTIONS_CONFIG, context)
+  if (!parsed.ok) return parsed
+  if (parsed.options.linkExisting) {
+    return {
+      ok: false,
+      message: '--link-existing is not supported by staff seed-perf (standalone module)',
+    }
+  }
+  return parsed
 }

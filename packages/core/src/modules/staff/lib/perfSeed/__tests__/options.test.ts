@@ -61,11 +61,23 @@ describe('staff perfSeed options', () => {
       '--tier', 'XS',
     ])
     expect(badTenant.ok).toBe(false)
+
+    const unsupportedLinkExisting = parseStaffSeedPerfOptions([
+      '--tenant', TENANT_ID,
+      '--org', ORG_ID,
+      '--tier', 'XS',
+      '--link-existing',
+    ])
+    expect(unsupportedLinkExisting.ok).toBe(false)
+    if (!unsupportedLinkExisting.ok) {
+      expect(unsupportedLinkExisting.message).toMatch(/--link-existing/i)
+    }
   })
 
   it('exposes formatted staff CLI usage', () => {
     expect(STAFF_SEED_PERF_USAGE).toContain('mercato staff seed-perf')
     expect(STAFF_SEED_PERF_USAGE).toContain('[--owners-file <path>]')
     expect(STAFF_SEED_PERF_USAGE).toContain('--profile perf-v1')
+    expect(STAFF_SEED_PERF_USAGE).not.toContain('--link-existing')
   })
 })

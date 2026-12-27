@@ -470,14 +470,18 @@ export function buildRegistrationBatch(
         ? ctx.linked.orders[index % ctx.linked.orders.length]
         : null
     const linkedCustomer: LinkedCustomerRecord | null =
-      ctx.linked.mode === 'linked' && ctx.linked.customers.length > 0
-        ? (linkedOrder?.customerId ? ctx.linked.customersById.get(linkedOrder.customerId) : null)
-          ?? ctx.linked.customers[index % ctx.linked.customers.length]
+      ctx.linked.mode === 'linked'
+        ? linkedOrder?.customerId
+          ? (ctx.linked.customersById.get(linkedOrder.customerId) ?? null)
+          : (ctx.linked.customers.length > 0
+              ? ctx.linked.customers[index % ctx.linked.customers.length]
+              : null)
         : null
 
     const customerId = linkedCustomer
       ? linkedCustomer.id
-      : seedRecordId(ns, 'synthetic-customer', index % SYNTHETIC_CUSTOMER_COMPANIES.length)
+      : linkedOrder?.customerId
+        ?? seedRecordId(ns, 'synthetic-customer', index % SYNTHETIC_CUSTOMER_COMPANIES.length)
     const orderId = linkedOrder
       ? linkedOrder.id
       : seedRecordId(ns, 'synthetic-order', index)
@@ -607,6 +611,13 @@ function parseSafeLinkedPrice(raw: string | null, currency: Currency): Money | n
   }
 }
 
+function parseSafeLinkedQuantity(raw: string | null): number | null {
+  if (!raw) return null
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed) || parsed < 1) return null
+  return Math.floor(parsed)
+}
+
 export type GeneratedClaimBatch = {
   rows: Record<ClaimBatchTable, SqlRow[]>
 }
@@ -639,21 +650,26 @@ export function buildClaimBatch(
       ? rejectionReasonCodes[index % rejectionReasonCodes.length]
       : null
 
-    // Resolve customer & order (linked real rows vs deterministic synthetic UUIDv5)
+    // Resolve customer & order (linked real rows vs deterministic synthetic UUIDv5).
+    // Never pair a real sales_orders.id with a customer other than linkedOrder.customerId.
     const linkedOrder: LinkedOrderRecord | null =
       ctx.linked.mode === 'linked' && ctx.linked.orders.length > 0
         ? ctx.linked.orders[index % ctx.linked.orders.length]
         : null
     const linkedCustomer: LinkedCustomerRecord | null =
-      ctx.linked.mode === 'linked' && ctx.linked.customers.length > 0
-        ? (linkedOrder?.customerId ? ctx.linked.customersById.get(linkedOrder.customerId) : null)
-          ?? ctx.linked.customers[index % ctx.linked.customers.length]
+      ctx.linked.mode === 'linked'
+        ? linkedOrder?.customerId
+          ? (ctx.linked.customersById.get(linkedOrder.customerId) ?? null)
+          : (ctx.linked.customers.length > 0
+              ? ctx.linked.customers[index % ctx.linked.customers.length]
+              : null)
         : null
 
     const syntheticCompany = SYNTHETIC_CUSTOMER_COMPANIES[index % SYNTHETIC_CUSTOMER_COMPANIES.length]
     const customerId = linkedCustomer
       ? linkedCustomer.id
-      : seedRecordId(ns, 'synthetic-customer', index % SYNTHETIC_CUSTOMER_COMPANIES.length)
+      : linkedOrder?.customerId
+        ?? seedRecordId(ns, 'synthetic-customer', index % SYNTHETIC_CUSTOMER_COMPANIES.length)
     const customerName = linkedCustomer
       ? linkedCustomer.displayName
       : `${syntheticCompany} (${plan.uniqueToken})`
@@ -690,15 +706,16 @@ export function buildClaimBatch(
       : null
     const updatedAt = closedAt ?? resolvedAt ?? slaPausedAt ?? submittedAt ?? createdAt
 
-    // Escalation & SLA notifications (interleaved across active non-paused submitted claims)
+    // Escalation & SLA notifications (interleaved across active non-paused submitted claims
+    // so escalationLevel 0, 1, and 2 are all represented even at small scale)
     const canEmitSla = isSubmitted
       && plan.status !== 'resolved'
       && plan.status !== 'closed'
       && plan.status !== 'cancelled'
       && plan.status !== 'rejected'
       && !slaPausedAt
-    const isAtRisk = canEmitSla && index % 3 === 0
     const isBreached = canEmitSla && index % 6 === 0
+    const isAtRisk = canEmitSla && (isBreached || index % 4 === 1)
     const slaAtRiskNotifiedAt = isAtRisk && submittedAt
       ? new Date(submittedAt.getTime() + 36 * HOUR_MS)
       : null
@@ -757,16 +774,27 @@ export function buildClaimBatch(
     }
     const builtLines: BuiltLineMeta[] = []
 
+    const isFirstLinkedOrderPass = linkedOrder !== null && index < ctx.linked.orders.length
+
     for (let lineIdx = 0; lineIdx < lineCount; lineIdx += 1) {
       const lineNo = lineIdx + 1
       const lineId = seedRecordId(ns, 'claim-line', `${index}:${lineNo}`)
       const product = ctx.profile.products[(index + lineIdx) % ctx.profile.products.length]
-      const linkedLine = linkedOrder?.lines[lineIdx % Math.max(1, linkedOrder.lines.length)] ?? null
-      const productId = linkedLine?.productId ?? seedRecordId(ns, 'synthetic-product', product.sku)
-      const variantId = linkedLine?.variantId ?? seedRecordId(ns, 'synthetic-variant', product.sku)
-      const sku = linkedLine?.sku ?? product.sku
-      const productName = linkedLine?.productName ?? product.name
-      const orderLineId = linkedLine?.id ?? seedRecordId(ns, 'synthetic-order-line', `${index}:${lineNo}`)
+      const linkedMetaLine = linkedOrder && linkedOrder.lines.length > 0
+        ? linkedOrder.lines[lineIdx % linkedOrder.lines.length]
+        : null
+      // Bind each real sales_order_lines.id at most once (first pass over linked orders, without
+      // wrapping lines inside the same claim) so over-claim guards never trip on linked datasets.
+      const boundLinkedLine = isFirstLinkedOrderPass && linkedOrder && lineIdx < linkedOrder.lines.length
+        ? linkedOrder.lines[lineIdx]
+        : null
+      const productId = linkedMetaLine?.productId ?? seedRecordId(ns, 'synthetic-product', product.sku)
+      const variantId = linkedMetaLine?.variantId ?? seedRecordId(ns, 'synthetic-variant', product.sku)
+      const sku = linkedMetaLine?.sku ?? product.sku
+      const productName = linkedMetaLine?.productName ?? product.name
+      const orderLineId = ctx.linked.mode === 'linked'
+        ? (boundLinkedLine?.id ?? null)
+        : seedRecordId(ns, 'synthetic-order-line', `${index}:${lineNo}`)
 
       const lineStatus = resolveLineStatusForClaim(plan.status, lineNo, lineCount, index)
       const faultCode = faultCodes[(index + lineIdx) % faultCodes.length]
@@ -800,7 +828,9 @@ export function buildClaimBatch(
         : `SN-${seedRecordId(ns, 'line-serial', `${index}:${lineNo}`).replace(/-/g, '').slice(0, 12).toUpperCase()}`
       const lotNumber = `LOT-${ctx.anchor.getUTCFullYear()}-${String(((index + lineIdx) % 52) + 1).padStart(2, '0')}`
 
-      const qtyClaimed = 1 + ((index + lineIdx) % 3)
+      const rawQtyClaimed = 1 + ((index + lineIdx) % 3)
+      const linkedLineQtyCap = parseSafeLinkedQuantity(boundLinkedLine?.quantity ?? null)
+      const qtyClaimed = linkedLineQtyCap !== null ? Math.min(rawQtyClaimed, linkedLineQtyCap) : rawQtyClaimed
       const qtyApproved = APPROVED_LINE_STATUSES.has(lineStatus)
         ? (lineIdx === 1 && qtyClaimed > 1 ? qtyClaimed - 1 : qtyClaimed)
         : lineStatus === 'rejected'
@@ -864,7 +894,7 @@ export function buildClaimBatch(
       } else if (isFeeExceedsCreditEdgeCase) {
         creditMoney = minorUnitsToMoney(1_500, currency)
       } else {
-        const linkedUnitPrice = parseSafeLinkedPrice(linkedLine?.unitPriceGross ?? null, currency)
+        const linkedUnitPrice = parseSafeLinkedPrice(linkedMetaLine?.unitPriceGross ?? null, currency)
         const unitMoney = linkedUnitPrice ?? minorUnitsToMoney(product.unitCreditMinor, currency)
         creditMoney = multiplyMoney(unitMoney, qtyClaimed)
       }
@@ -1302,10 +1332,12 @@ export function buildClaimBatch(
       })
     }
 
-    // Return label provider operations (respects check constraint + partial active unique index)
+    // Return label provider operations (respects check constraint + partial active unique index).
+    // STATUS_CYCLE puts `awaiting_return` at index % 24 === 5 (odd) and 14 (even), so keying
+    // `reserved` off the 24-claim cycle parity ensures both `reserved` and `completed` ops are emitted.
     if (hasReturnLabel) {
       const opId = seedRecordId(ns, 'return-label-op', `${index}:primary`)
-      const opStatus = plan.status === 'awaiting_return' && index % 4 === 0
+      const opStatus = plan.status === 'awaiting_return' && Math.floor(index / 24) % 2 === 0
         ? 'reserved'
         : 'completed'
       returnLabelOpRows.push({

@@ -93,7 +93,22 @@ describe('messages perfSeed options', () => {
     ])
     expect(badProfile.ok).toBe(false)
 
+    const unsupportedLinkExisting = parseSeedPerfOptions([
+      '--tenant',
+      TENANT_ID,
+      '--org',
+      ORG_ID,
+      '--tier',
+      'XS',
+      '--link-existing',
+    ])
+    expect(unsupportedLinkExisting.ok).toBe(false)
+    if (!unsupportedLinkExisting.ok) {
+      expect(unsupportedLinkExisting.message).toMatch(/--link-existing/i)
+    }
+
     expect(SEED_PERF_USAGE).toContain('Usage: mercato messages seed-perf')
     expect(SEED_PERF_USAGE).toContain('--dry-run')
+    expect(SEED_PERF_USAGE).not.toContain('--link-existing')
   })
 })

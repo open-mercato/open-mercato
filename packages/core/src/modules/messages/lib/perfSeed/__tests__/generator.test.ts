@@ -8,11 +8,15 @@ import {
 } from '../generator'
 import { messageActionDataSchema } from '../../../data/validators'
 import {
+  BODY_SNIPPETS,
   MESSAGE_PRIORITIES,
   MESSAGE_STATUSES,
   OBJECT_ENTITY_SPECS,
   PERF_PROFILES,
   REGISTERED_MESSAGE_TYPES,
+  REPLY_SNIPPETS,
+  SUBJECT_KEYWORDS,
+  SUBJECT_PREFIX_HEADS,
   THREAD_BUCKETS,
 } from '../profile'
 import { MESSAGE_SEED_TABLES, type GeneratorContext } from '../types'
@@ -278,5 +282,34 @@ describe('messages perfSeed generator', () => {
       }
     }
     expect(validatedActionDataCount).toBeGreaterThan(0)
+  })
+
+  it('orders reply timestamps strictly monotonically within every multi-message thread and keeps body snippets disjoint from search keywords/prefixes', () => {
+    const ctx = makeCtx({ threadCount: 40 })
+    let multiMessageThreads = 0
+    for (let i = 0; i < 40; i += 1) {
+      const bundle = buildThreadBundle(ctx, i)
+      const msgs = bundle.rows.messages
+      if (msgs.length > 1) {
+        multiMessageThreads += 1
+        for (let idx = 1; idx < msgs.length; idx += 1) {
+          const prevCreated = (msgs[idx - 1]!.created_at as Date).getTime()
+          const currCreated = (msgs[idx]!.created_at as Date).getTime()
+          expect(currCreated).toBeGreaterThan(prevCreated)
+          if (msgs[idx - 1]!.sent_at && msgs[idx]!.sent_at) {
+            expect((msgs[idx]!.sent_at as Date).getTime()).toBeGreaterThan((msgs[idx - 1]!.sent_at as Date).getTime())
+          }
+        }
+      }
+    }
+    expect(multiMessageThreads).toBeGreaterThan(0)
+
+    const terms = [...SUBJECT_KEYWORDS, ...SUBJECT_PREFIX_HEADS].map((term) => term.toLowerCase())
+    for (const snippet of [...BODY_SNIPPETS, ...REPLY_SNIPPETS]) {
+      const lowered = snippet.toLowerCase()
+      for (const term of terms) {
+        expect(lowered).not.toContain(term)
+      }
+    }
   })
 })

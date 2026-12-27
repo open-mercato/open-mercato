@@ -22,6 +22,7 @@ import {
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runStaffPerfSeed, type StaffPerfSeedDeps } from '../run'
 import { defaultStaffSeedDictionaries } from '../setup'
+import { emptyStaffManifestCounts } from '../types'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -293,5 +294,79 @@ describe('staff perfSeed run orchestration', () => {
     expect(collisionExit).toBe(SEED_PERF_EXIT.usage)
     expect(ensurePrereqsSpy).not.toHaveBeenCalled()
     expect(errors.some((line) => line.includes('staff_teams.id') || line.includes('staff_team_members.id'))).toBe(true)
+
+    // Resume with drifted inputsChecksum must also fail with exit code 2 before calling ensurePrerequisites
+    await fs.writeFile(
+      path.join(tmpDir, 'seed-state.json'),
+      JSON.stringify({
+        version: 1,
+        inputsChecksum: '0'.repeat(64),
+        startedAt: '2026-11-26T00:00:00.000Z',
+        updatedAt: '2026-11-26T00:00:01.000Z',
+        insertFinishedAt: null,
+        identity: {
+          suite: 'staff',
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          tier: 'XS',
+          profile: 'perf-v1',
+          seed: 42,
+          anchor: '2026-11-26',
+          scale: 0.1,
+          teamCount: 3,
+          projectCount: 4,
+          memberCount: 10,
+          taskCount: 16,
+          entryCount: 30,
+          reportCount: 4,
+        },
+        progress: {
+          nextMemberIndex: 4,
+          nextTaskIndex: 0,
+          nextEntryIndex: 0,
+          nextReportIndex: 0,
+        },
+        baseline: emptyStaffManifestCounts(),
+        counts: {
+          ...emptyStaffManifestCounts(),
+          staff_teams: 3,
+          staff_team_roles: 9,
+          staff_team_members: 4,
+          staff_time_projects: 4,
+        },
+      }),
+    )
+
+    const resumeErrors: string[] = []
+    const resumeExit = await runStaffPerfSeed(
+      [
+        '--tenant', TENANT_ID,
+        '--org', ORG_ID,
+        '--tier', 'XS',
+        '--scale', '0.1',
+        '--anchor', '2026-11-26',
+        '--resume',
+        '--out-dir', tmpDir,
+      ],
+      {
+        createContainer: async () => makeFakeContainer(makeFakeDb(0)),
+        writeLine: () => undefined,
+        writeError: (line) => resumeErrors.push(line),
+        validateScope: async () => null,
+        ensurePrerequisites: ensurePrereqsSpy,
+        loadDictionaries: async () => defaultStaffSeedDictionaries(),
+        loadExistingRoutingCategories: async () => new Set(),
+        loadCustomFieldDefs: async () => new Map(),
+        withLock: async (_db, _input, fn) => fn(),
+        inspectSchemas: async () => ({
+          columns: new Map(),
+          jsonbColumns: new Map(),
+          softDeleteTables: new Set(),
+        }),
+      },
+    )
+    expect(resumeExit).toBe(SEED_PERF_EXIT.usage)
+    expect(ensurePrereqsSpy).not.toHaveBeenCalled()
+    expect(resumeErrors.some((line) => /checksum|changed/i.test(line))).toBe(true)
   })
 })

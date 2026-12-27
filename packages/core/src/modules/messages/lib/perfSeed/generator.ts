@@ -263,6 +263,9 @@ export function buildThreadBundle(ctx: GeneratorContext, threadIndex: number): T
       : []
 
   const participants = Array.from(new Set([plan.senderUserId, ...threadRecipients]))
+  const maxReplySpanMs = Math.max(0, plan.messageCount - 1) * 4 * MS_PER_HOUR
+  const effectiveRootBaseMs = Math.min(rootBaseMs, anchorMs - MS_PER_MINUTE - maxReplySpanMs)
+  let elapsedMs = 0
 
   for (let ordinal = 0; ordinal < plan.messageCount; ordinal += 1) {
     const isRoot = ordinal === 0
@@ -274,8 +277,10 @@ export function buildThreadBundle(ctx: GeneratorContext, threadIndex: number): T
       : seedRecordId(namespace, 'message', threadIndex, ordinal - 1)
     const status = isRoot ? plan.rootStatus : 'sent'
     const isDraft = status !== 'sent'
-    const stepMs = ordinal * rng.int(15 * MS_PER_MINUTE, 4 * MS_PER_HOUR)
-    const eventMs = Math.min(anchorMs - MS_PER_MINUTE, rootBaseMs + stepMs)
+    if (!isRoot) {
+      elapsedMs += rng.int(15 * MS_PER_MINUTE, 4 * MS_PER_HOUR)
+    }
+    const eventMs = Math.min(anchorMs - MS_PER_MINUTE, effectiveRootBaseMs + elapsedMs)
     const createdAt = new Date(eventMs)
     const sentAt = isDraft ? null : createdAt
 

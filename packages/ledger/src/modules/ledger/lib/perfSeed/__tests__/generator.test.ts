@@ -1,6 +1,8 @@
 /** @jest-environment node */
 import { createMoney, moneyEquals, sumMoney } from '@open-mercato/shared/lib/money'
+import { projectGdprReturnRecord } from '@open-mercato/shared/modules/data-exit'
 import { parseAnchorDate } from '@open-mercato/shared/lib/perfSeed'
+import ledgerDataExit from '../../../data-exit'
 import type { JournalEntryType } from '../../../data/entities'
 import { postJournalEntrySchema } from '../../../data/validators'
 import { DIMENSION_TYPES, DIMENSION_WRITERS } from '../../../../ledger_dimensions/data/validators'
@@ -491,5 +493,29 @@ describe('ledger perfSeed generator', () => {
     expect(catalog.searchTerms.unique.some((item) => item.term === 'ORD-REUSED-001')).toBe(false)
     const uniqueTermsSet = new Set(catalog.searchTerms.unique.map((item) => item.term))
     expect(uniqueTermsSet.size).toBe(catalog.searchTerms.unique.length)
+  })
+
+  it('emits contractor_snapshot payloads aligned with data-exit LEDGER_CONTRACTOR_SNAPSHOT_ALLOWED_PATHS', () => {
+    const ctx = makeContext({ tier: 'XS', scale: 0.1 })
+    const batch = buildJournalEntryBatch(ctx, 0, ctx.journalEntryCount)
+    const snapshotLines = batch.rows.journal_entry_lines.filter(
+      (row) => typeof row.contractor_snapshot === 'string' && row.contractor_snapshot.length > 0,
+    )
+    expect(snapshotLines.length).toBeGreaterThan(0)
+
+    const linePolicy = ledgerDataExit.gdprReturn!.entities!['ledger:journal_entry_line']
+    for (const line of snapshotLines) {
+      const parsed = JSON.parse(String(line.contractor_snapshot)) as Record<string, unknown>
+      expect(parsed.bankAccount).toBeUndefined()
+      expect(parsed.whiteListStatus).toBeUndefined()
+      expect(String(parsed.bankAccountMasked)).toMatch(/^\*{4}\d{4}$/)
+
+      const projection = projectGdprReturnRecord(
+        { ...line, contractor_snapshot: parsed },
+        linePolicy,
+      )
+      expect(projection.omittedNestedPaths).toEqual([])
+      expect(projection.projected.contractor_snapshot).toEqual(parsed)
+    }
   })
 })

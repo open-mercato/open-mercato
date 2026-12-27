@@ -5,6 +5,7 @@ import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import {
+  computeReferenceFingerprint,
   extractCatalogReferencePool,
   linkedPoolsFingerprint,
   loadScopedReferenceRows,
@@ -284,34 +285,80 @@ export async function loadLinkedUpstreamData(input: {
       `--link-existing expected at least 1 existing rows in sales_orders for tenant=${input.scope.tenantId} org=${input.scope.organizationId}; seed sales first or omit --link-existing.`,
     )
   }
-  pools.push(orderPool)
-
   const orderCustomerIds = Array.from(
     new Set(
       orderPool.rows
         .map((row) => readString(row.customer_entity_id))
         .filter((id): id is string => Boolean(id)),
     ),
-  )
-  const customerIdFilter = allowedCustomerIds
-    ? Array.from(new Set([...allowedCustomerIds, ...orderCustomerIds]))
-    : null
+  ).sort()
 
-  const customerPool = await loadScopedReferenceRows<RawCustomerRow>(input.db, {
-    table: 'customer_entities',
-    key: 'customer_entities',
-    scope: input.scope,
-    columns: ['id', 'display_name', 'primary_email'],
-    where: customerIdFilter && customerIdFilter.length > 0 ? sql`id in (${sql.join(customerIdFilter)})` : undefined,
-    limit: MAX_LINKED_CUSTOMERS,
-    minCount: 0,
-  })
-  if (customerPool.rows.length < 1) {
+  const customerRowById = new Map<string, RawCustomerRow>()
+  if (orderCustomerIds.length > 0) {
+    const orderCustomerPool = await loadScopedReferenceRows<RawCustomerRow>(input.db, {
+      table: 'customer_entities',
+      key: 'customer_entities',
+      scope: input.scope,
+      columns: ['id', 'display_name', 'primary_email'],
+      where: sql`id in (${sql.join(orderCustomerIds)})`,
+      limit: Math.max(MAX_LINKED_CUSTOMERS, orderCustomerIds.length),
+      minCount: 0,
+    })
+    for (const row of orderCustomerPool.rows) {
+      customerRowById.set(row.id, row)
+    }
+  }
+
+  const remainingCustomerSlots = Math.max(0, MAX_LINKED_CUSTOMERS - customerRowById.size)
+  const hasOrderWithoutCustomer = orderPool.rows.some((row) => !readString(row.customer_entity_id))
+  if (remainingCustomerSlots > 0) {
+    if (allowedCustomerIds) {
+      const extraAllowedCustomerIds = allowedCustomerIds.filter((id) => !customerRowById.has(id))
+      if (extraAllowedCustomerIds.length > 0) {
+        const extraPool = await loadScopedReferenceRows<RawCustomerRow>(input.db, {
+          table: 'customer_entities',
+          key: 'customer_entities',
+          scope: input.scope,
+          columns: ['id', 'display_name', 'primary_email'],
+          where: sql`id in (${sql.join(extraAllowedCustomerIds)})`,
+          limit: remainingCustomerSlots,
+          minCount: 0,
+        })
+        for (const row of extraPool.rows) {
+          customerRowById.set(row.id, row)
+        }
+      }
+    } else if (hasOrderWithoutCustomer || customerRowById.size === 0) {
+      const extraPool = await loadScopedReferenceRows<RawCustomerRow>(input.db, {
+        table: 'customer_entities',
+        key: 'customer_entities',
+        scope: input.scope,
+        columns: ['id', 'display_name', 'primary_email'],
+        limit: remainingCustomerSlots,
+        minCount: 0,
+      })
+      for (const row of extraPool.rows) {
+        customerRowById.set(row.id, row)
+      }
+    }
+  }
+
+  const customerRows = Array.from(customerRowById.values()).sort((left, right) => left.id.localeCompare(right.id))
+  if (customerRows.length < 1) {
     throw new LinkedUpstreamUsageError(
       `--link-existing expected at least 1 existing rows in customer_entities for tenant=${input.scope.tenantId} org=${input.scope.organizationId}; seed customers first or omit --link-existing.`,
     )
   }
-  pools.push(customerPool)
+  const customerIds = customerRows.map((row) => row.id)
+  const customerPool: LinkedReferencePool<RawCustomerRow> = {
+    key: 'customer_entities',
+    source: 'database',
+    table: 'customer_entities',
+    ids: customerIds,
+    rows: customerRows,
+    count: customerRows.length,
+    fingerprint: computeReferenceFingerprint(customerIds),
+  }
 
   const customers = await decryptUpstreamCustomerRows({
     rows: customerPool.rows,
@@ -321,7 +368,29 @@ export async function loadLinkedUpstreamData(input: {
   })
   const customersById = new Map<string, LinkedCustomerRecord>(customers.map((customer) => [customer.id, customer]))
 
-  const orderIds = [...orderPool.ids]
+  const eligibleOrderRows = orderPool.rows.filter((row) => {
+    const orderCustomerId = readString(row.customer_entity_id)
+    return !orderCustomerId || customersById.has(orderCustomerId)
+  })
+  if (eligibleOrderRows.length < 1) {
+    throw new LinkedUpstreamUsageError(
+      `--link-existing found ${orderPool.rows.length} sales_orders for tenant=${input.scope.tenantId} org=${input.scope.organizationId}, but none reference an active scoped row in customer_entities.`,
+    )
+  }
+  const eligibleOrderIds = eligibleOrderRows.map((row) => row.id)
+  const filteredOrderPool: LinkedReferencePool<RawOrderRow> = {
+    key: 'sales_orders',
+    source: 'database',
+    table: 'sales_orders',
+    ids: eligibleOrderIds,
+    rows: eligibleOrderRows,
+    count: eligibleOrderRows.length,
+    fingerprint: computeReferenceFingerprint(eligibleOrderIds),
+  }
+  pools.push(filteredOrderPool)
+  pools.push(customerPool)
+
+  const orderIds = [...filteredOrderPool.ids]
   let orderLinesByOrderId = new Map<string, LinkedOrderLineRecord[]>()
   if (orderIds.length > 0) {
     const orderLinesPool = await loadScopedReferenceRows<RawOrderLineRow>(input.db, {
@@ -353,7 +422,7 @@ export async function loadLinkedUpstreamData(input: {
     }
   }
 
-  const orders: LinkedOrderRecord[] = orderPool.rows.map((row) => {
+  const orders: LinkedOrderRecord[] = filteredOrderPool.rows.map((row) => {
     const id = row.id
     return {
       id,

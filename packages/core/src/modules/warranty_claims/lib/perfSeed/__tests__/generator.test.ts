@@ -191,6 +191,9 @@ describe('warranty_claims perfSeed generator', () => {
         activeRlClaims.add(cid)
       }
     }
+    expect(activeRlClaims.size).toBeGreaterThan(0)
+    expect(new Set(rlOps.map((op) => op.status))).toEqual(new Set(['reserved', 'completed', 'not_configured']))
+    expect(new Set(claims.map((c) => c.escalation_level))).toEqual(new Set([0, 1, 2]))
   })
 
   it('maintains exact Money calculation parity with computeHeaderRollups and vendorPolicyRecovery including zero-amount edge cases', () => {

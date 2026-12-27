@@ -286,15 +286,21 @@ function buildContractorSnapshot(
   const prefix = CONTRACTOR_PREFIXES[ordinal % CONTRACTOR_PREFIXES.length]
   const suffix = CONTRACTOR_SUFFIXES[Math.floor(ordinal / CONTRACTOR_PREFIXES.length) % CONTRACTOR_SUFFIXES.length]
   const nipTail = String(100_000_000 + rng.int(0, 899_999_999))
-  const bankDigits = `${String(10 + (ordinal % 89))}${String(1000 + rng.int(0, 8999))}${String(10_000_000 + rng.int(0, 89_999_999))}${String(10_000_000 + rng.int(0, 89_999_999))}`
+  const last4 = String(1000 + rng.int(0, 8999))
+  const source = ordinal % 2 === 0 ? 'vendor_invoice' : 'payment'
+  const contractorId = seedRecordId(ctx.namespace, 'contractor', ordinal)
+  const requestId = `req-perf-${ctx.scopeTag.toLowerCase()}-${String(ordinal + 1).padStart(6, '0')}`
   return JSON.stringify({
+    source,
+    contractorId,
     name: `${prefix} ${suffix} #${ordinal + 1}`,
     taxId: `PL5${nipTail}`,
-    country: 'PL',
-    bankAccount: `PL${bankDigits}`,
-    whiteListStatus: 'active',
-    verifiedAt: operationDate,
-    scopeTag: ctx.scopeTag,
+    bankAccountMasked: `****${last4}`,
+    whitelistCheck: {
+      status: 'WHITELISTED',
+      checkedAt: `${operationDate}T09:00:00.000Z`,
+      requestId,
+    },
   })
 }
 

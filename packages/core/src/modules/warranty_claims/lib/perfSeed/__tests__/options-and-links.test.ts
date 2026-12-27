@@ -16,7 +16,7 @@ import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encrypt
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { computeInputsChecksum, type PerfSeedDatabase, type PerfSeedDb } from '@open-mercato/shared/lib/perfSeed'
 import { buildManifest } from '../catalog'
-import { buildClaimBatch, idNamespace } from '../generator'
+import { buildClaimBatch, buildRegistrationBatch, idNamespace } from '../generator'
 import { decryptUpstreamCustomerRows, loadLinkedUpstreamData } from '../links'
 import { parseSeedPerfOptions } from '../options'
 import { PERF_V1_PROFILE } from '../profile'
@@ -358,5 +358,122 @@ describe('warranty_claims perfSeed options and --link-existing', () => {
     } finally {
       await rm(tmpDir, { recursive: true, force: true })
     }
+  })
+
+  it('prioritizes order owners, never pairs an order with a mismatched customer, and never over-claims or duplicates linked order_line_id', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'no'
+    const orderIdOwned = '10000000-0000-4000-8000-000000000011'
+    const orderIdOrphan = '10000000-0000-4000-8000-000000000012'
+    const ownerCustomerId = '20000000-0000-4000-8000-000000000011'
+    const missingCustomerId = '20000000-0000-4000-8000-000000000099'
+    const otherCustomerId = '20000000-0000-4000-8000-000000000012'
+    const lineId1 = '30000000-0000-4000-8000-000000000011'
+    const productId1 = '40000000-0000-4000-8000-000000000011'
+
+    const { db, queries } = createMockDb({
+      sales_orders: [
+        {
+          id: orderIdOwned,
+          order_number: 'SO-OWNED-001',
+          customer_entity_id: ownerCustomerId,
+          currency_code: 'USD',
+          placed_at: new Date('2026-06-15T10:00:00.000Z'),
+          created_at: new Date('2026-06-15T10:00:00.000Z'),
+        },
+        {
+          id: orderIdOrphan,
+          order_number: 'SO-ORPHAN-002',
+          customer_entity_id: missingCustomerId,
+          currency_code: 'USD',
+          placed_at: new Date('2026-06-16T10:00:00.000Z'),
+          created_at: new Date('2026-06-16T10:00:00.000Z'),
+        },
+      ],
+      customer_entities: [
+        {
+          id: ownerCustomerId,
+          display_name: 'Owner Corp',
+          primary_email: 'owner@example.test',
+        },
+        {
+          id: otherCustomerId,
+          display_name: 'Unrelated Corp',
+          primary_email: 'other@example.test',
+        },
+      ],
+      sales_order_lines: [
+        {
+          id: lineId1,
+          order_id: orderIdOwned,
+          product_id: productId1,
+          product_variant_id: null,
+          name: 'Single-Unit Pump',
+          catalog_snapshot: { sku: 'PUMP-01' },
+          unit_price_gross: '250.00',
+          quantity: '1',
+        },
+      ],
+    })
+
+    const linked = await loadLinkedUpstreamData({
+      db,
+      em: {} as EntityManager,
+      scope: SCOPE,
+      encryptionService: null,
+    })
+
+    // Query prioritized orderCustomerIds before general customer rows
+    expect(queries.some((q) => q.includes('from "customer_entities"') && q.includes('id in ('))).toBe(true)
+    // Order with missing/soft-deleted customer is excluded so customer_id never mismatches order_id
+    expect(linked.orders.map((o) => o.id)).toEqual([orderIdOwned])
+
+    const ns = idNamespace({ profile: PERF_V1_PROFILE, seed: 42, scope: SCOPE })
+    const ctx: GeneratorContext = {
+      profile: PERF_V1_PROFILE,
+      tier: 'XS',
+      seed: 42,
+      anchor: new Date('2026-11-26T00:00:00.000Z'),
+      scale: 0.1,
+      scope: SCOPE,
+      primaryClaimCount: 12,
+      registrationCount: 6,
+      refs: buildPlaceholderRefs(ns, [], linked),
+      linked,
+    }
+
+    const claimBatch = buildClaimBatch(ctx, 0, ctx.primaryClaimCount)
+    const regBatch = buildRegistrationBatch(ctx, 0, ctx.registrationCount)
+
+    // Every primary claim and registration tied to orderIdOwned must belong to ownerCustomerId
+    for (const claim of claimBatch.rows.warranty_claims) {
+      if (claim.order_id === orderIdOwned) {
+        expect(claim.customer_id).toBe(ownerCustomerId)
+      }
+    }
+    for (const reg of regBatch.rows.warranty_claim_registrations) {
+      if (reg.order_id === orderIdOwned) {
+        expect(reg.customer_id).toBe(ownerCustomerId)
+      }
+    }
+
+    // Real sales_order_lines.id is bound at most once across all claims and capped to quantity=1
+    const boundLines = claimBatch.rows.warranty_claim_lines.filter((line) => line.order_line_id !== null)
+    expect(boundLines).toHaveLength(1)
+    expect(boundLines[0].order_line_id).toBe(lineId1)
+    expect(Number(boundLines[0].qty_claimed)).toBe(1)
+
+    // Even if a synthetic linked fixture omits order.customerId from customersById, generator never pairs a different customer
+    const brokenLinked: typeof linked = {
+      ...linked,
+      customersById: new Map([[otherCustomerId, { id: otherCustomerId, displayName: 'Other', primaryEmail: null }]]),
+      customers: [{ id: otherCustomerId, displayName: 'Other', primaryEmail: null }],
+    }
+    const fallbackCtx: GeneratorContext = { ...ctx, linked: brokenLinked }
+    const fallbackClaim = buildClaimBatch(fallbackCtx, 0, 1).rows.warranty_claims[0]
+    const fallbackReg = buildRegistrationBatch(fallbackCtx, 0, 1).rows.warranty_claim_registrations[0]
+    expect(fallbackClaim.order_id).toBe(orderIdOwned)
+    expect(fallbackClaim.customer_id).toBe(ownerCustomerId)
+    expect(fallbackReg.order_id).toBe(orderIdOwned)
+    expect(fallbackReg.customer_id).toBe(ownerCustomerId)
   })
 })

@@ -253,8 +253,8 @@ export const BODY_SNIPPETS = [
   'Action requested: verify the figures below and respond directly in this thread.',
   'Summary of today’s call with stakeholders regarding delivery milestones and SLA targets.',
   'All preliminary checks passed; awaiting final confirmation before closing the workflow.',
-  'Attached references cover the current billing cycle and outstanding reconciliation items.',
-  'Escalating to priority queue due to approaching fulfillment cutoff window.',
+  'Attached references cover the current billing cycle and outstanding ledger items.',
+  'Moving to priority queue due to approaching dispatch cutoff window.',
 ] as const
 
 export const REPLY_SNIPPETS = [

@@ -15,7 +15,7 @@ export const MESSAGES_SEED_PERF_OPTIONS_CONFIG: SeedPerfOptionsConfig<PerfProfil
   requireOwnersFile: false,
 }
 
-export const SEED_PERF_USAGE = formatSeedPerfUsage(MESSAGES_SEED_PERF_OPTIONS_CONFIG)
+export const SEED_PERF_USAGE = formatSeedPerfUsage(MESSAGES_SEED_PERF_OPTIONS_CONFIG).replace(' [--link-existing]', '')
 
 export type SeedPerfOptions = BaseSeedPerfOptions<PerfProfileId>
 
@@ -24,7 +24,15 @@ export function parseSeedPerfOptions(
   now: Date = new Date(),
   cwd: string = process.cwd(),
 ): ParseOptionsResult<SeedPerfOptions> {
-  return parseSharedSeedPerfOptions(argv, MESSAGES_SEED_PERF_OPTIONS_CONFIG, { now, cwd })
+  const parsed = parseSharedSeedPerfOptions(argv, MESSAGES_SEED_PERF_OPTIONS_CONFIG, { now, cwd })
+  if (!parsed.ok) return parsed
+  if (parsed.options.linkExisting) {
+    return {
+      ok: false,
+      message: '--link-existing is not supported by messages seed-perf (standalone module)',
+    }
+  }
+  return parsed
 }
 
 export { readOwnersFile }

@@ -333,18 +333,27 @@ async function ensureCurrencies(
   `.execute(db)
 
   const existing = existingResult.rows
-  const liveBases = existing.filter((row) => row.deleted_at == null && row.is_base && row.is_active)
-  if (liveBases.length > 1) {
+  const nonDeletedBases = existing.filter((row) => row.deleted_at == null && row.is_base)
+  if (nonDeletedBases.length > 1) {
     throw new Error(
-      `Organization ${scope.organizationId} has ${liveBases.length} active base currencies; ledger requires exactly one base currency.`,
+      `Organization ${scope.organizationId} has ${nonDeletedBases.length} base currencies; ledger requires exactly one base currency.`,
     )
   }
 
   const byCode = new Map(existing.map((row) => [row.code.toUpperCase(), row]))
   let baseCurrency: CurrencyRef
 
-  if (liveBases.length === 1) {
-    const base = liveBases[0]
+  if (nonDeletedBases.length === 1) {
+    const base = nonDeletedBases[0]
+    if (!base.is_active) {
+      await sql`
+        update currencies
+        set is_active = true, updated_at = ${now}
+        where id = ${base.id}
+          and tenant_id = ${scope.tenantId}
+          and organization_id = ${scope.organizationId}
+      `.execute(db)
+    }
     baseCurrency = {
       id: base.id,
       code: base.code.toUpperCase(),
@@ -410,10 +419,10 @@ async function ensureCurrencies(
   const existingForeign = byCode.get(foreignCode)
   let foreignCurrency: CurrencyRef
   if (existingForeign) {
-    if (!existingForeign.is_active || existingForeign.deleted_at != null) {
+    if (!existingForeign.is_active || existingForeign.deleted_at != null || existingForeign.is_base) {
       await sql`
         update currencies
-        set is_active = true, deleted_at = null, updated_at = ${now}
+        set is_base = false, is_active = true, deleted_at = null, updated_at = ${now}
         where id = ${existingForeign.id}
           and tenant_id = ${scope.tenantId}
           and organization_id = ${scope.organizationId}
@@ -661,6 +670,11 @@ export async function ensureLedgerPerfSetup(input: {
     if (!typeRef) return
     const existing = existingAccountByNumber.get(spec.number)
     if (existing) {
+      if (spec.currencyId && existing.currency_id && existing.currency_id !== spec.currencyId) {
+        throw new Error(
+          `Existing ledger account ${spec.number} is pinned to currency ${existing.currency_id}, which conflicts with required currency ${spec.currencyId}. Target a fresh organization or align the account currency.`,
+        )
+      }
       accounts.push({
         id: existing.id,
         number: existing.number,
