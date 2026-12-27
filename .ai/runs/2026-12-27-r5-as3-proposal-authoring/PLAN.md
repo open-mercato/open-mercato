@@ -22,8 +22,8 @@
 | 2 | 2.4 | Withdraw command: reject first, abandoned resume, conditional claim | inline | done | fae320dbfe |
 | 2 | 2.5 | Re-author saga and reauthorProposalForMergeRetarget | inline | done | 37b8d2cfb6 |
 | 2 | 2.6 | Author, withdraw and re-author routes with guards in the record organization, route enumeration test | inline | done | 2b6527428f |
-| 3 | 3.1 | Playwright TC-ASSIST-010 proposal authoring, withdraw and re-author | dispatch | done | pending |
-| 3 | 3.2 | Playwright TC-ASSIST-011 proposal races | dispatch | todo | — |
+| 3 | 3.1 | Playwright TC-ASSIST-010 proposal authoring, withdraw and re-author | dispatch | done | 38666c8f93 |
+| 3 | 3.2 | Playwright TC-ASSIST-011 proposal races | dispatch | done | pending |
 | 3 | 3.3 | Upgrade note fragment assisted-selling-proposal-authoring | inline | todo | — |
 
 ## Goal
