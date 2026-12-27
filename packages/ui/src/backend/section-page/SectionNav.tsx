@@ -9,6 +9,7 @@ import type { SectionNavGroup, SectionNavItem } from './types'
 import { mergeMenuItems } from '../injection/mergeMenuItems'
 import { useInjectedMenuItems, type MenuSurfaceId } from '../injection/useInjectedMenuItems'
 import { resolveInjectedIcon } from '../injection/resolveInjectedIcon'
+import { isNavPathActive } from '../nav/navPath'
 
 const DefaultIcon = (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -51,7 +52,7 @@ export function SectionNav({
   const resolvedTitle = titleKey ? t(titleKey, title) : title
 
   const renderItem = (item: SectionNavItem) => {
-    const isActive = activePath === item.href || activePath.startsWith(item.href + '/')
+    const isActive = isNavPathActive(activePath, item.href)
     const label = item.labelKey ? t(item.labelKey, item.label) : item.label
     const base = collapsed ? 'w-10 h-10 justify-center' : 'w-full py-2 gap-2'
     const spacingStyle = !collapsed ? { paddingLeft: '12px', paddingRight: '12px' } : undefined
