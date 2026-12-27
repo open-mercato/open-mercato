@@ -5,8 +5,15 @@ export const dealReopenValues = { status: 'open', closureOutcome: null, lossReas
 
 export function isDealClosedForReopen(deal: {
   closureOutcome?: string | null
+  closedAt?: Date | string | null
   status: string | null
+<<<<<<< HEAD
 }): boolean {
   return deal.closureOutcome === 'won' || deal.closureOutcome === 'lost'
     || isClosedDealStatus(canonicalDealStatus(deal.status?.trim() ?? ''))
+=======
+}, vocabulary?: DealStatusVocabulary): boolean {
+  return deal.closedAt != null || deal.closureOutcome === 'won' || deal.closureOutcome === 'lost'
+    || isClosedDealStatus(canonicalDealStatus(deal.status?.trim() ?? '', vocabulary), vocabulary)
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
 }

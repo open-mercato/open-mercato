@@ -340,7 +340,11 @@ function buildDealDetailCacheKey(params: {
   relatedAccess: string
 }): string {
   return [
+<<<<<<< HEAD
     'customers:deal:detail:v2',
+=======
+    'customers:deal:detail:v4',
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
     `tenant=${params.tenantId ?? 'null'}`,
     `org=${params.organizationId ?? 'null'}`,
     `deal=${params.dealId}`,
@@ -769,6 +773,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
       valueCurrency: deal.valueCurrency ?? null,
       probability: deal.probability ?? null,
       expectedCloseAt: deal.expectedCloseAt ? deal.expectedCloseAt.toISOString() : null,
+      closedAt: deal.closedAt?.toISOString() ?? null,
       ownerUserId: deal.ownerUserId ?? null,
       createdByUserId: deal.createdByUserId ?? null,
       source: deal.source ?? null,
@@ -864,6 +869,7 @@ const dealDetailResponseSchema = z.object({
     valueCurrency: z.string().nullable().optional(),
     probability: z.number().nullable().optional(),
     expectedCloseAt: z.string().nullable().optional(),
+    closedAt: z.string().datetime({ offset: true }).nullable().optional(),
     ownerUserId: z.string().uuid().nullable().optional(),
     createdByUserId: z
       .string()

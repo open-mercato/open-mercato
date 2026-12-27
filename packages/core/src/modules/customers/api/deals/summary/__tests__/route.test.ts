@@ -202,6 +202,57 @@ describe('customers deals summary route', () => {
     const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
     expect(response.status).toBe(401)
     expect(executeMock).not.toHaveBeenCalled()
+<<<<<<< HEAD
+=======
+    expect(resolveDealStatusVocabularyMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['tenant', 'env'])('resolves %s outcome vocabulary for the effective authenticated tenant', async (source) => {
+    const effectiveTenantId = '44444444-4444-4444-8444-444444444444'
+    resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({ tenantId: effectiveTenantId, filterIds: [organizationId] })
+    resolveDealStatusVocabularyMock.mockResolvedValueOnce({
+      vocabulary: { won: ['signed'], lost: ['declined'], closed: ['archived'] },
+      source,
+      updatedAt: null,
+    })
+    executeMock.mockResolvedValue([])
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/summary?tenantId=untrusted'))
+
+    expect(response.status).toBe(200)
+    expect(resolveDealStatusVocabularyMock).toHaveBeenCalledWith(container, effectiveTenantId)
+    expect(executeMock.mock.calls[1][1]).toEqual(expect.arrayContaining([effectiveTenantId, organizationId, 'signed', 'win', 'won']))
+    expect(executeMock.mock.calls[1][1]).toContain('declined')
+    expect(executeMock.mock.calls[2][1]).toContain('signed')
+    expect(executeMock.mock.calls[0][1].slice(4)).toEqual([effectiveTenantId, organizationId, 'open', 'in_progress'])
+  })
+
+  it('starts scoped aggregates while the optional currency lookup is pending', async () => {
+    let aggregatesStarted = false
+    resolveBaseCurrencyMock.mockImplementationOnce(async () => {
+      await Promise.resolve()
+      aggregatesStarted = executeMock.mock.calls.length > 0
+      return { status: 'resolved', code: 'USD' }
+    })
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
+
+    expect(response.status).toBe(200)
+    expect(aggregatesStarted).toBe(true)
+  })
+
+  it('passes built-in aliases to summary queries so historical won rows agree with other readers', async () => {
+    executeMock.mockResolvedValue([])
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
+
+    expect(response.status).toBe(200)
+    expect(String(executeMock.mock.calls[1][0])).toContain('LOWER(BTRIM(status,')
+    expect(String(executeMock.mock.calls[1][0])).toContain("closure_outcome = 'won' OR (closure_outcome IS NULL AND")
+    expect(String(executeMock.mock.calls[1][0])).toContain("closure_outcome = 'lost' OR (closure_outcome IS NULL AND")
+    expect(executeMock.mock.calls[1][1]).toEqual(expect.arrayContaining(['win', 'won']))
+    expect(executeMock.mock.calls[2][1]).toEqual(['win', 'won', 'lost', 'loose', tenantId, organizationId, '2025-09-01T00:00:00.000Z'])
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
   })
 
   // A null `orgId` is how an all-organizations selection reaches this route (the super-admin

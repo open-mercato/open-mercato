@@ -31,7 +31,13 @@ import {
   dealClosureOutcomeFromStatus,
   loadClosurePipelineStageSnapshot,
 } from '../lib/closureStage'
+<<<<<<< HEAD
 import { canonicalDealStatus, isClosedDealStatus } from '../lib/dealStatus'
+=======
+import { canonicalDealStatus } from '../lib/dealStatus'
+import { resolveDealClosure } from '../lib/dealClosure'
+import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
 import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
 import { buildDealCitationLabel } from '../lib/recordLinks'
 import {
@@ -539,6 +545,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
     const beforeClosureOutcome = visible.closureOutcome
     const beforeLossReasonId = visible.lossReasonId
     const beforeLossNotes = visible.lossNotes
+<<<<<<< HEAD
     // Mirror the update command exactly (#5107): a status-only write derives the closure
     // outcome for terminal spellings, clears outcome plus loss columns for non-closed
     // non-terminal ones (reopen), and leaves `closed` and stage-only writes untouched.
@@ -554,9 +561,15 @@ const updateDealStageTool: CustomersAiToolDefinition = {
     const afterClosureOutcome = clearsClosure
       ? null
       : requestedOutcome ?? beforeClosureOutcome
+=======
+    const closure = input.toStage !== undefined && !input.toPipelineStageId
+      ? resolveDealClosure(visible, { status: input.toStage }, vocabulary)
+      : null
+    const afterClosureOutcome = closure ? closure.closureOutcome : beforeClosureOutcome
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
     const closureOutcomeCleared = beforeClosureOutcome !== null && afterClosureOutcome === null
-    const afterLossReasonId = closureOutcomeCleared ? null : beforeLossReasonId
-    const afterLossNotes = closureOutcomeCleared ? null : beforeLossNotes
+    const afterLossReasonId = closure?.clearLoss ? null : beforeLossReasonId
+    const afterLossNotes = closure?.clearLoss ? null : beforeLossNotes
     return {
       recordId: deal.id,
       entityType: 'customers.deal',

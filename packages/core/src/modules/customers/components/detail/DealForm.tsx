@@ -1336,10 +1336,13 @@ export function DealForm({
         if (!parsed.success) {
           throw buildDealValidationError(parsed.error.issues, t)
         }
+        const clearedValue = (field: keyof DealFormBaseValues, saved = initialValues?.[field]) =>
+          mode === 'edit' && field in values && saved != null && saved !== '' ? null : undefined
+        const amount = parsed.data.valueAmount ?? clearedValue('valueAmount', initialValues?.valueAmountExact ?? initialValues?.valueAmount)
         const expectedCloseAt =
           parsed.data.expectedCloseAt && parsed.data.expectedCloseAt.length
             ? new Date(parsed.data.expectedCloseAt).toISOString()
-            : undefined
+            : clearedValue('expectedCloseAt')
         const personIds = sanitizeIdList(parsed.data.personIds)
         const companyIds = sanitizeIdList(parsed.data.companyIds)
         const base: DealFormBaseValues = {
@@ -1351,16 +1354,25 @@ export function DealForm({
           pipelineStage: parsed.data.pipelineStage || undefined,
           pipelineId: parsed.data.pipelineId || undefined,
           pipelineStageId: parsed.data.pipelineStageId || undefined,
+<<<<<<< HEAD
           valueAmount:
             typeof parsed.data.valueAmount === 'string' ? decimalToNumber(parsed.data.valueAmount) : undefined,
           valueAmountExact: parsed.data.valueAmount,
           valueCurrency: parsed.data.valueCurrency || undefined,
           probability:
             typeof parsed.data.probability === 'number' ? parsed.data.probability : undefined,
+=======
+          ...(hasCalculatedValue ? {} : {
+            valueAmount: typeof amount === 'string' ? decimalToNumber(amount) : amount,
+            valueAmountExact: amount,
+          }),
+          valueCurrency: parsed.data.valueCurrency || clearedValue('valueCurrency'),
+          probability: parsed.data.probability ?? clearedValue('probability'),
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
           expectedCloseAt,
           description: parsed.data.description && parsed.data.description.length
             ? parsed.data.description
-            : undefined,
+            : clearedValue('description'),
           // `base` is an explicit allow-list: a field omitted here never reaches the API.
           // An empty picker sends `null` rather than being omitted, because clearing an owner
           // is supported (spec D5) and the update command distinguishes the two — an explicit
@@ -1384,7 +1396,11 @@ export function DealForm({
         setPending(false)
       }
     },
+<<<<<<< HEAD
     [hasInitialDealType, isSubmitting, mode, onSubmit, pending, showAssociationsGroup, t],
+=======
+    [hasCalculatedValue, hasInitialDealType, initialValues, isSubmitting, mode, onSubmit, pending, showAssociationsGroup, t],
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
   )
 
   return (

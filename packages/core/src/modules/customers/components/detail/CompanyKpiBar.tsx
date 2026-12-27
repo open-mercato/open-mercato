@@ -11,13 +11,20 @@ import {
   writeVersionedIdSet,
   clearVersionedPreference,
 } from '@open-mercato/shared/lib/browser/versionedPreference'
+<<<<<<< HEAD
 import { isOpenDealStatus, isWonDealStatus } from '../../lib/dealStatus'
+=======
+import type { DealStatusVocabulary } from '../../lib/dealStatus'
+import { isActiveCompanyDeal, summarizeCompanyDealKpis, type CompanyDealBreakdown } from '../../lib/companyDealKpis'
+import { useDealStatusVocabulary } from '../hooks/useDealStatusVocabulary'
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
 import type { CompanyOverview, DealSummary, InteractionSummary } from '../formConfig'
 import { formatCurrency } from './utils'
 
 const STORAGE_KEY = 'om:company-detail-kpi-hidden'
 const STORAGE_VERSION = 1
 
+<<<<<<< HEAD
 function sumActiveDeals(deals: DealSummary[]): number {
   return deals
     .filter((d) => isOpenDealStatus(d.status))
@@ -37,6 +44,23 @@ function firstDealCurrency(deals: DealSummary[]): string | null {
 
 function getActiveDeals(deals: DealSummary[]): DealSummary[] {
   return deals.filter((d) => isOpenDealStatus(d.status))
+=======
+function formatDealTotals(
+  breakdown: CompanyDealBreakdown | undefined,
+  value: number | null,
+  currency: string | null | undefined,
+  locale: string,
+) {
+  if (breakdown?.totals.length) {
+    return {
+      value: Number(breakdown.totals[0].amount),
+      formatValue: () => breakdown.totals.map(({ amount, currencyCode }) =>
+        formatCurrency(Number(amount), currencyCode, locale),
+      ).join(' · '),
+    }
+  }
+  return { value: value ?? null, formatValue: (amount: number) => formatCurrency(amount, currency ?? null, locale) }
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
 }
 
 function computeActivityTrend(interactions: InteractionSummary[]): KpiTrend | undefined {
@@ -59,8 +83,13 @@ function computeActivityTrend(interactions: InteractionSummary[]): KpiTrend | un
   return { value: Math.abs(pct), direction: pct > 0 ? 'up' : 'down' }
 }
 
+<<<<<<< HEAD
 function computeDealTrend(deals: DealSummary[]): KpiTrend | undefined {
   const active = deals.filter((d) => isOpenDealStatus(d.status))
+=======
+function computeDealTrend(deals: DealSummary[], vocabulary: DealStatusVocabulary): KpiTrend | undefined {
+  const active = deals.filter((deal) => isActiveCompanyDeal(deal, vocabulary))
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
   if (active.length === 0) return undefined
   const now = Date.now()
   const monthMs = 30 * 86_400_000
@@ -78,6 +107,7 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
   const t = useT()
   const locale = useLocale()
 
+<<<<<<< HEAD
   const activeDeals = React.useMemo(() => getActiveDeals(data.deals), [data.deals])
   const activeDealsValue = React.useMemo(
     () => data.kpis?.activeDealsValue ?? sumActiveDeals(data.deals),
@@ -87,12 +117,19 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
   const ltvCurrency = data.kpis?.ltvCurrency !== undefined
     ? data.kpis.ltvCurrency
     : firstDealCurrency(data.deals.filter((d) => isWonDealStatus(d.status)))
+=======
+  const dealKpis = React.useMemo(
+    () => data.kpis ?? summarizeCompanyDealKpis(data.deals, vocabulary),
+    [data.kpis, data.deals, vocabulary],
+  )
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
   const activityTrend = React.useMemo(
     () => data.kpis?.activityTrend ?? computeActivityTrend(data.interactions),
     [data.interactions, data.kpis?.activityTrend],
   )
   const dealTrend = React.useMemo(() => computeDealTrend(data.deals), [data.deals])
 
+<<<<<<< HEAD
   const ltvValue = React.useMemo(() => {
     if (data.kpis?.ltvValue !== undefined) return data.kpis.ltvValue
     const wonDeals = data.deals.filter((d) => isWonDealStatus(d.status))
@@ -103,6 +140,8 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
     }, 0)
   }, [data.deals, data.kpis?.ltvValue])
 
+=======
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
   const clientTenureYears = React.useMemo(() => {
     if (data.kpis?.clientTenureYears !== undefined) return data.kpis.clientTenureYears
     const allDates = data.interactions
@@ -133,16 +172,16 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
     clearVersionedPreference(STORAGE_KEY)
   }, [])
 
-  const activeDealsCount = data.kpis?.activeDealsCount ?? activeDeals.length
+  const { activeDealsCount, activeDealsBreakdown, activeDealsValue, dealCurrency, ltvValue, ltvBreakdown, ltvCurrency, completedDealsCount } = dealKpis
 
   const kpiTiles = React.useMemo(() => [
     {
       id: 'activeDeals',
       requiresDealsAccess: true,
       title: t('customers.companies.dashboard.kpi.activeDeals', 'ACTIVE DEALS'),
-      value: activeDealsValue,
+      ...formatDealTotals(activeDealsBreakdown, activeDealsCount === 0 ? 0 : activeDealsValue, dealCurrency, locale),
+      missingCurrencyCount: activeDealsBreakdown?.missingCurrencyCount,
       trend: dealTrend,
-      formatValue: (v: number) => formatCurrency(v, dealCurrency, locale),
       comparisonLabel: t(
         `customers.companies.dashboard.kpi.pipelineCount.${new Intl.PluralRules(locale).select(activeDealsCount)}`,
         activeDealsCount === 1 ? '{count} pipeline' : '{count} pipelines',
@@ -160,9 +199,9 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
       id: 'ltv',
       requiresDealsAccess: true,
       title: t('customers.companies.dashboard.kpi.ltv', 'CUSTOMER VALUE (LTV)'),
-      value: ltvValue,
-      formatValue: ltvValue !== null ? (v: number) => formatCurrency(v, ltvCurrency, locale) : undefined,
-      comparisonLabel: ltvValue !== null
+      ...formatDealTotals(ltvBreakdown, ltvValue, ltvCurrency, locale),
+      missingCurrencyCount: ltvBreakdown?.missingCurrencyCount,
+      comparisonLabel: completedDealsCount > 0
         ? t('customers.companies.dashboard.kpi.wonDeals', 'won deals total')
         : t('customers.companies.dashboard.kpi.noWonDeals', 'No won deals'),
     },
@@ -175,6 +214,7 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
           ? `< 1 ${t('customers.companies.dashboard.kpi.year', 'year')}`
           : `${v} ${v === 1 ? t('customers.companies.dashboard.kpi.year', 'year') : t('customers.companies.dashboard.kpi.years', 'years')}`
         : undefined,
+<<<<<<< HEAD
       comparisonLabel: clientTenureYears === null
         ? t('customers.companies.dashboard.kpi.noInteractions', 'No interactions yet')
         : canViewDeals
@@ -182,6 +222,17 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
           : undefined,
     },
   ], [t, locale, activeDealsValue, dealTrend, dealCurrency, ltvCurrency, activeDealsCount, activityTrend, ltvValue, clientTenureYears, data.deals, data.interactions.length, data.kpis, canViewDeals])
+=======
+      comparisonLabel: fallbackLoading || fallbackError
+        ? undefined
+        : clientTenureYears === null
+          ? t('customers.companies.dashboard.kpi.noInteractions', 'No interactions yet')
+          : canViewDeals
+            ? `${completedDealsCount} ${t('customers.companies.dashboard.kpi.completedDeals', 'completed deals')}`
+            : undefined,
+    },
+  ], [t, locale, activeDealsValue, dealTrend, dealCurrency, ltvCurrency, activeDealsCount, activityTrend, ltvValue, clientTenureYears, completedDealsCount, activeDealsBreakdown, ltvBreakdown, data.interactions.length, data.kpis, canViewDeals, fallbackError, fallbackLoading])
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
 
   const availableTiles = kpiTiles.filter((tile) => canViewDeals || !tile.requiresDealsAccess)
   const visibleTiles = availableTiles.filter((tile) => !hiddenTiles.has(tile.id))
@@ -198,6 +249,18 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
               trend={tile.trend}
               formatValue={tile.formatValue}
               comparisonLabel={tile.comparisonLabel}
+<<<<<<< HEAD
+=======
+              footer={'missingCurrencyCount' in tile && tile.missingCurrencyCount ? (
+                <span className="text-sm text-muted-foreground">
+                  {t('customers.companies.dashboard.kpi.missingCurrency', '{count} without a currency', { count: tile.missingCurrencyCount })}
+                </span>
+              ) : null}
+              loading={(tile.id === 'activeDeals' || tile.id === 'ltv') && fallbackLoading}
+              error={(tile.id === 'activeDeals' || tile.id === 'ltv') && fallbackError
+                ? t('customers.settings.dealStatusVocabulary.errorLoad', 'Failed to load deal status vocabulary.')
+                : null}
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
               className="w-full"
             />
             <IconButton
