@@ -1,0 +1,16 @@
+{
+  "runtimeHead": "42f28453e0c69ece7f2eb654c6c9a4f9f92a7cf0",
+  "finalHead": "dff839fe63931f22550b31515238c3259b3c6053",
+  "applicationEquivalent": true,
+  "exactFinalHeadRuntimeClaimed": false,
+  "command": "official CLI reused isolated env; OM_INTEGRATION_SPECS exactTC060+061",
+  "stats": {
+    "startTime": "2026-12-27T20:02:48.714Z",
+    "duration": 57010.642,
+    "expected": 17,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  },
+  "errors": 0
+}
