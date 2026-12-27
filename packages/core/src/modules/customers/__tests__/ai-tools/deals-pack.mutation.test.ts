@@ -331,7 +331,7 @@ describe('customers.update_deal_stage — loadBeforeRecord', () => {
   })
 
   it.each(['Closed', 'CLOSED'])(
-    'previews closure state as preserved for the %s status spelling',
+    'previews loss details clearing for the neutral %s status spelling',
     async (statusSpelling) => {
       const updatedAt = new Date('2026-04-18T12:00:00Z')
       const deal = {
@@ -353,15 +353,12 @@ describe('customers.update_deal_stage — loadBeforeRecord', () => {
         { dealId: DEAL_ID, toStage: statusSpelling } as any,
         ctx as any,
       )
-      // `closed` in any casing is not a reopen, so the approval card must not promise to
-      // clear the loss columns — and the update command must agree (see the matching
-      // case in commands/__tests__/deals.stage-transitions.test.ts).
       expect(before?.after).toEqual({
         status: 'closed',
         pipelineStageId: WIN_STAGE_ID,
-        closureOutcome: 'lost',
-        lossReasonId: 'e1b2c3d4-e5f6-4f01-8f02-0123456789ab',
-        lossNotes: 'Pricing objection',
+        closureOutcome: null,
+        lossReasonId: null,
+        lossNotes: null,
       })
     },
   )

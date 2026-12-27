@@ -8,6 +8,7 @@ import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { enforceIpRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isGuidShape } from '@open-mercato/shared/lib/crud/ids'
 import {
   isWebhookTimestampWithinTolerance,
   readBoundedRequestBody,
@@ -18,7 +19,12 @@ import {
 import { getWebhookEndpointAdapter } from '../../../lib/adapter-registry'
 import { getWebhookSource } from '../../../lib/inbound-registry'
 import { receiveInboundWebhook } from '../../../lib/inbound-receipt'
-import { isWebhookIntegrationEnabled, WEBHOOK_INTEGRATION_DISABLED_MESSAGE } from '../../../lib/integration-state'
+import {
+  isIntegrationIdEnabled,
+  isWebhookIntegrationEnabled,
+  WEBHOOK_INTEGRATION_DISABLED_MESSAGE,
+} from '../../../lib/integration-state'
+import { webhookCustomIntegrationId } from '../../../integration'
 import { json } from '../../helpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -29,6 +35,26 @@ type IntegrationCredentialsService = {
     integrationId: string,
     scope: { organizationId: string; tenantId: string },
   ) => Promise<Record<string, unknown> | null>
+}
+
+const CONFIG_PAGE_SIZE = 50
+
+async function* inboundCandidates(em: EntityManager, where: Record<string, unknown>) {
+  let cursor: Pick<InboundEndpointConfigEntity, 'id' | 'createdAt'> | null = null
+  for (;;) {
+    const page: InboundEndpointConfigEntity[] = await findWithDecryption(
+      em,
+      InboundEndpointConfigEntity,
+      cursor ? { ...where, $or: [
+        { createdAt: { $gt: cursor.createdAt } },
+        { createdAt: cursor.createdAt, id: { $gt: cursor.id } },
+      ] } : where,
+      { orderBy: { createdAt: 'ASC', id: 'ASC' }, limit: CONFIG_PAGE_SIZE, disableIdentityMap: true },
+    )
+    yield* page
+    if (page.length < CONFIG_PAGE_SIZE) return
+    cursor = page[page.length - 1]
+  }
 }
 
 const logger = createLogger('webhooks').child({ component: 'inbound-webhook' })
@@ -58,7 +84,7 @@ function toStringCredentials(credentials: Record<string, unknown> | null): Recor
   const result: Record<string, string> = {}
   if (!credentials) return result
   for (const [key, value] of Object.entries(credentials)) {
-    if (typeof value === 'string') result[key] = value
+    if (typeof value === 'string' && value.trim().length > 0) result[key] = value
   }
   return result
 }
@@ -144,29 +170,55 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     let parsedBody: Record<string, unknown> = {}
     try {
       const parsed = JSON.parse(body)
-      if (parsed && typeof parsed === 'object') parsedBody = parsed as Record<string, unknown>
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parsedBody = parsed as Record<string, unknown>
+      }
     } catch {
       parsedBody = {}
     }
     const inboundRequest: InboundWebhookRequest = { body, headers, parsedBody }
 
+    const configWhere: Record<string, unknown> = { sourceKey: params.endpointId, isActive: true }
+    if (source.scopeExtractor) {
+      let extractedScope: { tenantId?: string; organizationId?: string } | undefined
+      try {
+        extractedScope = source.scopeExtractor(parsedBody, headers)
+      } catch {
+        return json({ error: translate('webhooks.errors.invalidPayload', 'Invalid webhook payload') }, { status: 400 })
+      }
+      if (extractedScope && typeof extractedScope === 'object') {
+        const extractedTenantId = typeof extractedScope.tenantId === 'string' ? extractedScope.tenantId.trim() : ''
+        const extractedOrganizationId = typeof extractedScope.organizationId === 'string' ? extractedScope.organizationId.trim() : ''
+        if (extractedTenantId) {
+          if (!isGuidShape(extractedTenantId)) {
+            return json({ error: translate('webhooks.errors.signatureVerificationFailed', 'Signature verification failed') }, { status: 401 })
+          }
+          configWhere.tenantId = extractedTenantId
+        }
+        if (extractedOrganizationId) {
+          if (!isGuidShape(extractedOrganizationId)) {
+            return json({ error: translate('webhooks.errors.signatureVerificationFailed', 'Signature verification failed') }, { status: 401 })
+          }
+          configWhere.organizationId = extractedOrganizationId
+        }
+      }
+    }
+
     const credentialsService = tryResolve<IntegrationCredentialsService>(container, 'integrationCredentialsService')
-    const configs = await findWithDecryption(
-      em,
-      InboundEndpointConfigEntity,
-      { sourceKey: params.endpointId, isActive: true },
-      {},
-    )
+    if (!credentialsService) return json({ error: translate('webhooks.errors.signatureVerificationFailed', 'Signature verification failed') }, { status: 401 })
+
+    const requiredCredentialKeys = (source.credentialFields ?? [])
+      .filter((field) => field.required !== false)
+      .map((field) => field.key)
 
     let verifiedScope: { organizationId: string; tenantId: string } | null = null
+    let verifiedConfig: InboundEndpointConfigEntity | null = null
     let skippedForMissingKey = false
-    for (const config of configs) {
+    for await (const config of inboundCandidates(em, configWhere)) {
       const scope = { organizationId: config.organizationId, tenantId: config.tenantId }
       let credentials: Record<string, unknown> | null = null
       try {
-        credentials = credentialsService
-          ? await credentialsService.resolve(`webhook_source_${params.endpointId}`, scope)
-          : null
+        credentials = await credentialsService.resolve(`webhook_source_${params.endpointId}`, scope)
       } catch (error) {
         if (!isCredentialsEncryptionUnavailable(error)) throw error
         logger.warn('Inbound webhook config skipped: its source credentials cannot be opened', {
@@ -183,14 +235,24 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
         if (error.reason === 'no-dek') skippedForMissingKey = true
         continue
       }
+
+      const stringCredentials = toStringCredentials(credentials)
+      const hasRequiredCredentials = requiredCredentialKeys.length > 0
+        ? requiredCredentialKeys.every((key) => typeof stringCredentials[key] === 'string' && stringCredentials[key].trim().length > 0)
+        : Object.keys(stringCredentials).length > 0
+      if (!hasRequiredCredentials) {
+        continue
+      }
+
       let valid = false
       try {
-        valid = await source.verifier(inboundRequest, toStringCredentials(credentials))
+        valid = await source.verifier(inboundRequest, stringCredentials)
       } catch {
         valid = false
       }
       if (valid) {
         verifiedScope = scope
+        verifiedConfig = config
         break
       }
     }
@@ -199,7 +261,22 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       return json({ error: 'Webhook credentials temporarily unavailable' }, { status: 503, headers: { 'Retry-After': '30' } })
     }
     if (!verifiedScope) {
-      return json({ error: 'Signature verification failed' }, { status: 401 })
+      return json({ error: translate('webhooks.errors.signatureVerificationFailed', 'Signature verification failed') }, { status: 401 })
+    }
+
+    const webhooksIntegrationEnabled = await isWebhookIntegrationEnabled(em, verifiedScope)
+    if (!webhooksIntegrationEnabled) {
+      return json({ error: WEBHOOK_INTEGRATION_DISABLED_MESSAGE }, { status: 503 })
+    }
+
+    const sourceIntegrationId = typeof verifiedConfig?.integrationId === 'string'
+      ? verifiedConfig.integrationId.trim()
+      : ''
+    if (sourceIntegrationId && sourceIntegrationId !== webhookCustomIntegrationId) {
+      const sourceIntegrationEnabled = await isIntegrationIdEnabled(em, sourceIntegrationId, verifiedScope)
+      if (!sourceIntegrationEnabled) {
+        return json({ error: WEBHOOK_INTEGRATION_DISABLED_MESSAGE }, { status: 503 })
+      }
     }
 
     if (source.timestampExtractor) {
@@ -220,8 +297,25 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       }
     }
 
-    const eventType = source.eventTypeExtractor(parsedBody, headers)
-    const messageId = source.messageIdExtractor?.(parsedBody, headers)
+    let eventType: string
+    try {
+      eventType = source.eventTypeExtractor(parsedBody, headers)
+    } catch {
+      return json({ error: translate('webhooks.errors.invalidPayload', 'Invalid webhook payload') }, { status: 400 })
+    }
+    if (typeof eventType !== 'string' || eventType.trim().length === 0) {
+      return json({ error: translate('webhooks.errors.invalidPayload', 'Invalid webhook payload') }, { status: 400 })
+    }
+
+    let extractedMessageId: string | undefined
+    if (source.messageIdExtractor) {
+      try {
+        extractedMessageId = source.messageIdExtractor(parsedBody, headers)
+      } catch {
+        return json({ error: translate('webhooks.errors.invalidPayload', 'Invalid webhook payload') }, { status: 400 })
+      }
+    }
+    const messageId = extractedMessageId
       ?? resolveInboundReceiptMessageId({
         endpointId: params.endpointId,
         providerKey: params.endpointId,
@@ -317,7 +411,7 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 503,
           description:
-            'Webhook integration disabled (adapter flow), or the encryption key for the source credentials is temporarily unavailable and no other configuration verified the request (source flow); the key outage answer carries a Retry-After header and the same delivery should be retried',
+            'Webhook integration disabled (adapter or source flow), or the encryption key for the source credentials is temporarily unavailable and no other configuration verified the request (source flow); the key outage answer carries a Retry-After header and the same delivery should be retried',
           schema: errorSchema,
         },
       ],

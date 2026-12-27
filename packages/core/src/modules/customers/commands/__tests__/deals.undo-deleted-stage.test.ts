@@ -19,6 +19,8 @@ import type {
   CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
 import {
+  CustomerActivity,
+  CustomerComment,
   CustomerDeal,
   CustomerDealStageTransition,
   CustomerPipelineStage,
@@ -277,6 +279,44 @@ describe('deal undo/redo with a since-deleted pipeline stage', () => {
 
     const [created] = createdOf(em, CustomerDeal)
     expect(created).toEqual(expect.objectContaining({ id: DEAL_ID, pipelineId: PIPELINE_ID, pipelineStageId: null }))
+  })
+
+  it('delete undo restores creation and close dates and reattaches only unchanged detached notes and activities in scope', async () => {
+    const em = makeEm(null)
+    const snapshot = dealSnapshot(null, null)
+    const createdAt = '2026-01-05T05:30:00.001Z'
+    const closedAt = '2026-05-07T04:30:00.500Z'
+    const updatedAt = '2026-06-10T00:00:00.000Z'
+    const before = {
+      ...snapshot,
+      deal: { ...snapshot.deal, status: 'win', closureOutcome: 'won', createdAt, closedAt },
+      timelineLinks: {
+        comments: ['comment', 'edited', 'moved'].map((id) => ({ id, updatedAt })),
+        activities: [{ id: 'legacy', updatedAt }],
+      },
+    }
+    const comment = { id: 'comment', updatedAt: new Date(updatedAt), deal: null }
+    const edited = { id: 'edited', updatedAt: new Date('2026-06-11T00:00:00Z'), deal: null }
+    const moved = { id: 'moved', updatedAt: new Date(updatedAt), deal: { id: 'other' } }
+    const activity = { id: 'legacy', updatedAt: new Date(updatedAt), deal: null }
+    em.find.mockImplementation(async (ctor: unknown) =>
+      ctor === CustomerComment ? [comment, edited, moved] : ctor === CustomerActivity ? [activity] : [],
+    )
+    await handler('customers.deals.delete').undo!(replayParams(em, { resourceId: DEAL_ID, commandPayload: { undo: { before } } }))
+
+    const restored = { id: DEAL_ID, createdAt: new Date(createdAt), closedAt: new Date(closedAt) }
+    expect(createdOf(em, CustomerDeal)[0]).toMatchObject(restored)
+    expect(comment.deal).toMatchObject(restored)
+    expect(activity.deal).toMatchObject(restored)
+    expect(edited.deal).toBeNull()
+    expect(moved.deal.id).toBe('other')
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1', deal: null }
+    expect(em.find).toHaveBeenCalledWith(CustomerComment, {
+      ...scope, deletedAt: null, id: { $in: ['comment', 'edited', 'moved'] },
+    }, expect.objectContaining({ refresh: true }))
+    expect(em.find).toHaveBeenCalledWith(CustomerActivity, {
+      ...scope, id: { $in: ['legacy'] },
+    }, expect.objectContaining({ refresh: true }))
   })
 
   it('delete undo keeps a stage id that still exists', async () => {

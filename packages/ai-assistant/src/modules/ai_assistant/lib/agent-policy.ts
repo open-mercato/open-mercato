@@ -32,6 +32,8 @@ export type AgentPolicyDenyCode =
   | 'loop_runtime_override_disabled'
   /** agent.allowRuntimeOverride is false and per-call callSettings were supplied. */
   | 'runtime_override_disabled'
+  /** Tenant model allowlist lookup failed; failing closed rather than bypassing tenant restrictions. */
+  | 'tenant_allowlist_unavailable'
 
 export type AgentPolicyDecision =
   | { ok: true; agent: AiAgentDefinition; tool?: AiToolDefinition }
