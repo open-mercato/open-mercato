@@ -101,7 +101,12 @@ async function flushAddress(em: EntityManager, address: StaffTeamMemberAddress):
     async () => {
       const member = await findOneWithDecryption(em, StaffTeamMember, { id: memberId, ...scope, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE, flushMode: FlushMode.COMMIT }, scope)
-      if (!member) throw new CrudHttpError(404, { error: 'Team member not found' })
+      if (!member) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(404, {
+          error: translate('staff.teamMembers.form.errors.notFound', 'Team member not found.'),
+        })
+      }
     },
     async () => {
       await em.nativeUpdate(StaffTeamMemberAddress,

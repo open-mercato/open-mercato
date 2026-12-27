@@ -133,7 +133,7 @@ export async function GET(request: Request, route?: { auth?: AuthContext }) {
     let context: AssignableContext
     let organizationFilter: Awaited<ReturnType<typeof resolveAssignableStaffFilter>>
     try {
-      context = await resolveAssignableStaffContext(request, container, route?.auth)
+      context = await resolveAssignableStaffContext(request, container, route?.auth, translate)
       organizationFilter = await resolveAssignableStaffFilter(context, request)
     } catch (error) {
       if (isCrudHttpError(error) && error.status < 500) throw error
