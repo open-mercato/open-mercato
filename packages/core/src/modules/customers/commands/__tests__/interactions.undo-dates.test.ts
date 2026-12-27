@@ -56,6 +56,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { CustomerInteraction } from '../../data/entities'
 import '../interactions'
 import '../activities'
+import '../todos'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORGANIZATION_ID = '22222222-2222-4222-8222-222222222222'
@@ -287,20 +288,23 @@ describe('customers interaction undo/redo snapshot date revival (#6473)', () => 
       },
     )
 
-    it('throws 400 CrudHttpError when redo snapshot is missing or malformed', async () => {
+    it.each([
+      ['empty object', { resourceId: INTERACTION_ID, commandPayload: { undo: { after: {} } } }],
+      ['array interaction payload', { resourceId: INTERACTION_ID, commandPayload: { undo: { after: { interaction: [] } } } }],
+    ])('throws 400 CrudHttpError when redo snapshot is malformed (%s)', async (_label, logEntry) => {
       const em = buildFakeEm(null)
       const { ctx } = buildCtx(em)
       const handler = getHandler('customers.interactions.create')
 
-      await expect(
-        handler.redo!({ logEntry: { resourceId: INTERACTION_ID, commandPayload: { undo: { after: {} } } }, ctx } as never),
-      ).rejects.toBeInstanceOf(CrudHttpError)
+      const promise = handler.redo!({ logEntry, ctx } as never)
+      await expect(promise).rejects.toBeInstanceOf(CrudHttpError)
+      await expect(promise).rejects.toMatchObject({ status: 400 })
       expect(em.flush).not.toHaveBeenCalled()
     })
   })
 
-  describe('customers.activities.create redo (legacy adapter)', () => {
-    it('delegates to interaction create redo and revives serialized dates', async () => {
+  describe('legacy create redo adapters', () => {
+    it('customers.activities.create redo delegates to interaction create redo and revives serialized dates', async () => {
       const em = buildFakeEm(null)
       const { ctx } = buildCtx(em)
       const handler = getHandler('customers.activities.create')
@@ -308,6 +312,18 @@ describe('customers interaction undo/redo snapshot date revival (#6473)', () => 
       const result = await handler.redo!({ logEntry: buildCreateLogEntry(buildSnapshotJson()), ctx } as never)
 
       expect(result).toEqual({ activityId: INTERACTION_ID })
+      expect(em.create).toHaveBeenCalledTimes(1)
+      expectRevivedDates(em.create.mock.calls[0][1])
+    })
+
+    it('customers.todos.create redo delegates to interaction create redo and revives serialized dates', async () => {
+      const em = buildFakeEm(null)
+      const { ctx } = buildCtx(em)
+      const handler = getHandler('customers.todos.create')
+
+      const result = await handler.redo!({ logEntry: buildCreateLogEntry(buildSnapshotJson()), ctx } as never)
+
+      expect(result).toEqual({ linkId: INTERACTION_ID, todoId: INTERACTION_ID })
       expect(em.create).toHaveBeenCalledTimes(1)
       expectRevivedDates(em.create.mock.calls[0][1])
     })
@@ -346,6 +362,34 @@ describe('customers interaction undo/redo snapshot date revival (#6473)', () => 
 
       expect(em.create).toHaveBeenCalledTimes(1)
       expectRevivedDates(em.create.mock.calls[0][1])
+    })
+
+    it('clears recurrenceEnd to null when a historical update snapshot omits recurrenceEnd', async () => {
+      const existing: Record<string, unknown> = {
+        id: INTERACTION_ID,
+        organizationId: ORGANIZATION_ID,
+        tenantId: TENANT_ID,
+        entity: { id: ENTITY_ID },
+        interactionType: 'meeting',
+        visibility: null,
+        authorUserId: null,
+        scheduledAt: new Date('2026-09-02T00:00:00.000Z'),
+        occurredAt: new Date('2026-09-02T01:00:00.000Z'),
+        recurrenceEnd: new Date(RECURRENCE_END_ISO),
+      }
+      const em = buildFakeEm(existing)
+      const { ctx } = buildCtx(em)
+      const handler = getHandler('customers.interactions.update')
+
+      await handler.undo!({
+        logEntry: buildUndoLogEntry(buildSnapshotJson({ scheduledAt: SCHEDULED_AT_ISO, occurredAt: null })),
+        ctx,
+      } as never)
+
+      expect(existing.scheduledAt).toBeInstanceOf(Date)
+      expect((existing.scheduledAt as Date).toISOString()).toBe(SCHEDULED_AT_ISO)
+      expect(existing.occurredAt).toBeNull()
+      expect(existing.recurrenceEnd).toBeNull()
     })
   })
 

@@ -33,8 +33,6 @@ async function readInteraction(
 }
 
 test.describe('TC-CRM-6473: customer interaction dates survive undo and redo', () => {
-  test.setTimeout(120_000)
-
   test.beforeEach(() => skipIfUndoTestsDisabled())
 
   test('restores scheduledAt, occurredAt, and recurrenceEnd across create-undo-redo, update-undo, complete-undo, cancel-undo, and delete-undo', async ({ request }) => {
@@ -92,6 +90,11 @@ test.describe('TC-CRM-6473: customer interaction dates survive undo and redo', (
       })
       expect(updated.status(), `PUT ${INTERACTIONS_PATH} status ${updated.status()}`).toBe(200)
       const updateOp = expectOperation(updated, 'customers interaction update')
+      const afterUpdate = await readInteraction(request, token, personId, createdId)
+      expect(afterUpdate?.title).toBe(`${marker}-updated`)
+      expect(afterUpdate?.scheduledAt).toBe(UPDATED_SCHEDULED_AT)
+      expect(afterUpdate?.occurredAt).toBe(UPDATED_OCCURRED_AT)
+      expect(afterUpdate?.recurrenceEnd).toBe(UPDATED_RECURRENCE_END)
 
       await undoOk(request, token, updateOp.undoToken, 'customers interaction undo update')
       const afterUpdateUndo = await readInteraction(request, token, personId, createdId)
@@ -107,6 +110,9 @@ test.describe('TC-CRM-6473: customer interaction dates survive undo and redo', (
       })
       expect(completed.ok(), `POST ${INTERACTIONS_PATH}/complete status ${completed.status()}`).toBeTruthy()
       const completeOp = expectOperation(completed, 'customers interaction complete')
+      const afterComplete = await readInteraction(request, token, personId, createdId)
+      expect(afterComplete?.status).toBe('done')
+      expect(afterComplete?.occurredAt).toBe(UPDATED_OCCURRED_AT)
 
       await undoOk(request, token, completeOp.undoToken, 'customers interaction undo complete')
       const afterCompleteUndo = await readInteraction(request, token, personId, createdId)
@@ -120,6 +126,8 @@ test.describe('TC-CRM-6473: customer interaction dates survive undo and redo', (
       })
       expect(canceled.ok(), `POST ${INTERACTIONS_PATH}/cancel status ${canceled.status()}`).toBeTruthy()
       const cancelOp = expectOperation(canceled, 'customers interaction cancel')
+      const afterCancel = await readInteraction(request, token, personId, createdId)
+      expect(afterCancel?.status).toBe('canceled')
 
       await undoOk(request, token, cancelOp.undoToken, 'customers interaction undo cancel')
       const afterCancelUndo = await readInteraction(request, token, personId, createdId)
