@@ -1,4 +1,8 @@
-## `module doctor` reads the sources of installed packages
+---
+pr: 14590
+---
+
+## `module doctor` reads the sources of installed packages (#14590)
 
 No database migration and no app change.
 
