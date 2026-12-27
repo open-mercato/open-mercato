@@ -25,6 +25,7 @@ import { canReadCustomerParents, filterRowsByCustomerParents, loadDealForScope, 
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { listActivitiesForScope, loadActivityForScope, type ActivityRecord } from './activity-read-model'
 import { resolveFollowUpTarget } from './follow-up-target'
+import { translateCustomerToolMessage } from './translations'
 import {
   CustomerComment,
   CustomerDealCompanyLink,
@@ -157,7 +158,7 @@ async function canonicalActivityGrant(
   }
   const scope = await resolveAiToolScope({ ...ctx, tool: { requiredFeatures } })
   if (scope.denyAll || (scope.organizationIds && !scope.organizationIds.includes(String(body?.organizationId ?? ctx.organizationId)))) {
-    throw new Error('[internal] Canonical interaction management permission is required in this organization')
+    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.interactionOrganizationPermission', 'Canonical interaction management permission is required in this organization'))
   }
   return requiredFeatures
 }

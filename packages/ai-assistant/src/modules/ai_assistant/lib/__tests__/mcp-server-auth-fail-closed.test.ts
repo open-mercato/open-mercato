@@ -1,4 +1,7 @@
 import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
+import { registerModules } from '@open-mercato/shared/lib/modules/registry'
+import enTranslations from '../../i18n/en.json'
+import plTranslations from '../../i18n/pl.json'
 import { MCP_VERIFICATION_THROTTLED } from '../mcp-effect'
 import { createMcpServer } from '../mcp-server'
 import type { McpServerOptions } from '../types'
@@ -160,7 +163,12 @@ describe('issue #2673 — MCP stdio server must fail closed without auth', () =>
     expect(mockExecuteTool.mock.calls[0][2]).not.toHaveProperty('apiKeyUserId')
   })
 
-  it('reports the verifier retry window before dispatching a request', async () => {
+  it.each([
+    ['en', enTranslations['ai_assistant.errors.verificationThrottled']],
+    ['pl', plTranslations['ai_assistant.errors.verificationThrottled']],
+  ])('reports the verifier retry window in %s before dispatching a request', async (locale, message) => {
+    registerModules([{ id: 'ai_assistant', translations: { en: enTranslations, pl: plTranslations } }])
+    jest.replaceProperty(process, 'env', { ...process.env, OM_FORCE_LOCALE: locale })
     authenticateMcpRequest.mockResolvedValueOnce({
       success: true, tenantId: 't1', organizationId: 'o1', userId: 'api_key:key-1', keyId: 'key-1',
       features: ['ai_assistant.view'], isSuperAdmin: false, keyName: 'test',
@@ -168,7 +176,9 @@ describe('issue #2673 — MCP stdio server must fail closed without auth', () =>
     await createMcpServer(baseOptions({ apiKeySecret: 'test' }))
     const callTool = [...mockRequestHandlers.entries()].find(([schema]) => (schema as { name?: string }).name === 'call')?.[1]
     await expect(callTool?.({ params: { name: 'customers.list_people', arguments: {} } })).rejects.toMatchObject({
-      code: MCP_VERIFICATION_THROTTLED, data: { retryAfterMs: 843 },
+      code: MCP_VERIFICATION_THROTTLED,
+      message: expect.stringContaining(message),
+      data: { retryAfterMs: 843 },
     })
     expect(mockExecuteTool).not.toHaveBeenCalled()
   })

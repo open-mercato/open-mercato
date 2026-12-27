@@ -7,6 +7,7 @@ import { findCustomerIdsByAddress } from '../lib/findPeopleByAddresses'
 import { normalizePhoneLookupDigits } from '../lib/personPhoneLookup'
 import { canReadCustomerParents, projectCustomerNames, readProjectedString, resolveEm } from './_shared'
 import { runCustomerApi } from './api-operation'
+import { translateCustomerToolMessage } from './translations'
 import type { CustomersAiToolDefinition, CustomersToolContext } from './types'
 import intakeRecordTools from './intake-records'
 import intakeAddressTools from './intake-addresses-tags'
@@ -50,7 +51,7 @@ function matchesProjectedEmail(row: MatchPage['items'][number], email: string) {
 async function matchEmail(ctx: CustomersToolContext, email: string, access: RecordReadGuard) {
   const scope = await resolveAiToolScope({ ...ctx, tool: matchLead })
   if (scope.denyAll || !scope.organizationId || scope.organizationId !== ctx.organizationId) {
-    throw new Error('[internal] Select an authorized organization before checking lead addresses')
+    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.leadOrganizationRequired', 'Select an authorized organization before checking lead addresses'))
   }
   const org = { tenantId: scope.tenantId, organizationId: scope.organizationId }
   const candidates = async (kind: 'person' | 'company') => {

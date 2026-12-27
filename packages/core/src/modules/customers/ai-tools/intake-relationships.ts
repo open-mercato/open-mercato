@@ -4,6 +4,7 @@ import { entityRoleCreateSchema, personCompanyEmploymentEndSchema } from '../dat
 import { runCustomerApi } from './api-operation'
 import { checkIntakeReferences } from './intake-records'
 import { toIso } from './_shared'
+import { translateCustomerToolMessage } from './translations'
 import type { CustomersAiToolDefinition, CustomersToolContext } from './types'
 
 const target = entityRoleCreateSchema.pick({ entityType: true, entityId: true }).strict()
@@ -69,7 +70,7 @@ const manageRole: CustomersAiToolDefinition = {
     }
     const role = (await listRoles(ctx, input, manageRole)).find((item) => item.id === roleId)
     const recordVersion = toIso(role?.updatedAt)
-    if (!role || !recordVersion) throw new Error('[internal] Role unavailable for this customer')
+    if (!role || !recordVersion) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.roleUnavailable', 'Role unavailable for this customer'))
     const before = { entityId, roleType: role.roleType, userId: role.userId }
     return {
       recordId: role.id, entityType, recordVersion, before,
@@ -125,19 +126,19 @@ const manageLink: CustomersAiToolDefinition = {
       person: { id: string; displayName: string; updatedAt: string; organizationId: string }
       companies: Array<{ id: string; displayName: string; isPrimary: boolean }>
     }>(ctx, { method: 'GET', path: `/customers/people/${personId}` }, manageLink)
-    if (person.id !== personId || person.organizationId !== ctx.organizationId) throw new Error('[internal] Person unavailable')
+    if (person.id !== personId || person.organizationId !== ctx.organizationId) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.personUnavailable', 'Person unavailable'))
     const current = companies.find((company) => company.id === companyId)
     let recordVersion = toIso(person.updatedAt)
     let companyName = current?.displayName
     if (action === 'link') {
-      if (current) throw new Error('[internal] Company already linked to this person')
+      if (current) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.companyAlreadyLinked', 'Company already linked to this person'))
       const { company } = await runCustomerApi<{ company: { id: string; displayName: string; organizationId: string } }>(
         ctx, { method: 'GET', path: `/customers/companies/${companyId}` }, manageLink,
       )
-      if (company.id !== companyId || company.organizationId !== person.organizationId) throw new Error('[internal] Company unavailable')
+      if (company.id !== companyId || company.organizationId !== person.organizationId) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.companyUnavailable', 'Company unavailable'))
       companyName = company.displayName
     } else {
-      if (!current) throw new Error('[internal] Active affiliation unavailable')
+      if (!current) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.affiliationUnavailable', 'Active affiliation unavailable'))
       const { items } = await runCustomerApi<{ items: Array<{ id: string; updatedAt: string | null }> }>(ctx, {
         method: 'GET', path: `/customers/companies/${companyId}/people`,
         query: { employmentStatus: 'active', search: person.displayName, pageSize: 100 },

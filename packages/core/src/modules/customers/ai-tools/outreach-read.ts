@@ -13,6 +13,7 @@ import type { PersonEmailMessage, PersonEmailThread } from '../lib/personEmailTh
 import { filterRowsByCustomerParents, resolveEm, toIso } from './_shared'
 import { runCustomerApi } from './api-operation'
 import { resolveFollowUpTarget } from './follow-up-target'
+import { translateCustomerToolMessage } from './translations'
 import type { CustomersToolContext } from './types'
 
 export const threadFeatures = ['customers.people.view']
@@ -25,16 +26,16 @@ export async function outreachPerson(ctx: CustomersToolContext, personId: string
   const { tenantId, organizationId } = scope
   const userId = resolveAiToolUserId(ctx)
   if (scope.denyAll || !organizationId || !userId) {
-    throw new Error('[internal] A staff user and active CRM organization are required')
+    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.staffOrganizationRequired', 'A staff user and active CRM organization are required'))
   }
   const access = resolveAiToolRecordReadGuard(ctx, outreachFeatures)
-  if (!await access.canRead(E.customers.customer_entity, personId)) throw new Error('[internal] Person unavailable')
+  if (!await access.canRead(E.customers.customer_entity, personId)) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.personUnavailable', 'Person unavailable'))
   const person = await findOneWithDecryption(resolveEm(ctx), CustomerEntity,
     { id: personId, tenantId, organizationId, kind: 'person', deletedAt: null },
     { fields: ['id', 'tenantId', 'organizationId', 'primaryEmail', 'updatedAt'], disableIdentityMap: true }, scope,
   )
   if (!person || person.tenantId !== tenantId || person.organizationId !== organizationId) {
-    throw new Error('[internal] Person unavailable')
+    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.personUnavailable', 'Person unavailable'))
   }
   const projected = await access.projectRecord(E.customers.customer_entity, {
     id: personId, primaryEmail: person.primaryEmail, updatedAt: toIso(person.updatedAt),

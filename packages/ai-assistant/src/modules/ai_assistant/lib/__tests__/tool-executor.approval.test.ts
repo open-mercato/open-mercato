@@ -221,22 +221,26 @@ describe('executeTool approval mode', () => {
     expect(mutationHandler).not.toHaveBeenCalled()
   })
 
-  it('localizes effect refusals in Polish while retaining codes and the original decision', async () => {
+  it.each([
+    { source: 'server', serverLocale: 'pl', validationLocale: undefined },
+    { source: 'request', serverLocale: undefined, validationLocale: 'pl' as const },
+  ])('uses the Polish $source locale while retaining refusal codes and the original decision', async ({ serverLocale, validationLocale }) => {
     const originalLocale = process.env.OM_FORCE_LOCALE
     registerModules([
       { id: 'ai_assistant', translations: { en: enTranslations, pl: plTranslations } },
       { id: 'customers' },
     ])
-    process.env.OM_FORCE_LOCALE = 'pl'
+    if (serverLocale) process.env.OM_FORCE_LOCALE = serverLocale
+    else delete process.env.OM_FORCE_LOCALE
     try {
-      const invalid = await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions({ effectId: 'invalid effect' }))
+      const invalid = await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions({ validationLocale, effectId: 'invalid effect' }))
       expect(invalid).toMatchObject({
         success: false,
         errorCode: 'VALIDATION_ERROR',
         error: plTranslations['ai_assistant.errors.invalidEffectId'],
       })
       expect(mockCreateCalls).toHaveLength(0)
-      const options = approvalOptions({ effectId: 'referral.101.contact' })
+      const options = approvalOptions({ validationLocale, effectId: 'referral.101.contact' })
       const queued = await executeTool(MUTATION_TOOL, { id: 'p-1', name: 'Original' }, buildContext(), options)
       const changed = await executeTool(MUTATION_TOOL, { id: 'p-1', name: 'Changed' }, buildContext(), options)
       expect(changed).toMatchObject({

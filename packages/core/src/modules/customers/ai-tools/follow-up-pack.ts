@@ -24,13 +24,13 @@ const scheduleFields = {
   durationMinutes: z.number().int().min(1).max(1440).optional(),
 }
 
-function schedule(input: { scheduledAt: string; timezone: string; durationMinutes?: number }) {
+async function schedule(input: { scheduledAt: string; timezone: string; durationMinutes?: number }) {
   const instant = new Date(input.scheduledAt)
   const timezone = canonicalCalendarTimezone(input.timezone)
-  if (!timezone) throw new Error('[internal] Invalid time zone')
+  if (!timezone) throw new Error(await translateCustomerToolMessage('customers.calendar.editor.validation.timezoneInvalid', 'Invalid time zone'))
   const { date, time } = instantToWallTime(instant, timezone)
   if (!input.scheduledAt.endsWith('Z') && input.scheduledAt.slice(0, 16) !== `${date}T${time}`) {
-    throw new Error('[internal] UTC offset does not match the appointment time zone')
+    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.timezoneOffsetMismatch', 'UTC offset does not match the appointment time zone'))
   }
   return {
     scheduledAt: instant.toISOString(), timezone,
@@ -86,9 +86,9 @@ const conflictsTool: CustomersAiToolDefinition = {
       throw new CrudHttpError(400, { error: await translateCustomerToolMessage('customers.aiTools.errors.ownerRequired', 'Provide ownerUserId when there is no verified staff session.') })
     }
     const access = await interactionQueryAccess(ctx, ['owner_user_id', 'author_user_id', 'duration_minutes'])
-    const { scheduledAt, timezone } = schedule(input)
+    const { scheduledAt, timezone } = await schedule(input)
     const instant = new Date(scheduledAt)
-    if (instant.getUTCSeconds() || instant.getUTCMilliseconds()) throw new Error('[internal] Conflict checks require a whole minute')
+    if (instant.getUTCSeconds() || instant.getUTCMilliseconds()) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.wholeMinuteRequired', 'Conflict checks require a whole minute'))
     const { date, time: startTime } = instantToWallTime(instant, timezone)
     const timezoneOffsetMinutes = (Date.parse(`${date}T${startTime}:00Z`) - instant.getTime()) / 60_000
     const { result } = await runCustomerApi<{ result: { conflicts: Conflict[] } }>(ctx, {
@@ -128,7 +128,7 @@ async function prepareSchedule(raw: unknown, ctx: CustomersToolContext) {
   const { entityId, dealId, tenantId, organizationId } = target
   const { interactionType, ownerUserId, title, body, priority } = input
   const after = {
-    interactionType, title, ownerUserId, status: INTERACTION_STATUS_PLANNED, ...schedule(input),
+    interactionType, title, ownerUserId, status: INTERACTION_STATUS_PLANNED, ...await schedule(input),
     ...(body ? { body } : {}), ...(entityId ? { entityId } : {}), ...(dealId ? { dealId } : {}),
     ...(priority !== undefined ? { priority } : {}),
   }
@@ -164,11 +164,13 @@ const interactionTarget = {
   updatedAt: instantSchema.optional().describe('Version from the last read. A changed record requires a new review.'),
 }
 
+type InteractionChange = { body: Record<string, unknown>; status?: string }
+
 function changeTool<T extends { interactionId: string; updatedAt?: string }>(
   operation: 'assign' | 'reschedule' | 'complete' | 'cancel',
   description: string,
   schema: z.ZodType<T>,
-  changes: (input: T) => { body: Record<string, unknown>; status?: string },
+  changes: (input: T) => InteractionChange | Promise<InteractionChange>,
 ): CustomersAiToolDefinition {
   async function prepare(raw: unknown, ctx: CustomersToolContext) {
     const input = schema.parse(raw)
@@ -176,7 +178,7 @@ function changeTool<T extends { interactionId: string; updatedAt?: string }>(
     const expected = expectedRecordVersionFor(ctx, before.id)
     if ((input.updatedAt && new Date(input.updatedAt).toISOString() !== before.updatedAt)
       || (expected && expected !== before.updatedAt)) throw new CrudHttpError(409, { error: 'stale_version' })
-    const { body, status } = changes(input)
+    const { body, status } = await changes(input)
     if (typeof body.ownerUserId === 'string') {
       await requireInteractionUsersInScope(resolveEm(ctx), ctx, { ownerUserId: body.ownerUserId })
     }
@@ -220,7 +222,7 @@ export const followUpAiTools: CustomersAiToolDefinition[] = [
     ({ ownerUserId }) => ({ body: { ownerUserId } })),
   changeTool('reschedule', 'Move an open interaction to a new date and time. Check conflicts first. Existing duration is preserved unless supplied.',
     z.object({ ...interactionTarget, ...scheduleFields }).strict(),
-    (input) => ({ body: schedule(input) })),
+    async (input) => ({ body: await schedule(input) })),
   changeTool('complete', 'Mark an open interaction done. Omit occurredAt to record the confirmation time.',
     z.object({ ...interactionTarget, occurredAt: instantSchema.optional() }).strict(),
     ({ occurredAt }) => ({ body: occurredAt ? { occurredAt } : {}, status: INTERACTION_STATUS_COMPLETED })),

@@ -6,6 +6,7 @@ import { companyCreateSchema, companyUpdateSchema, personCreateSchema, personUpd
 import { requireInteractionUsersInScope } from '../lib/interactionUsers'
 import { canReadCustomerParents, resolveEm, toIso } from './_shared'
 import { runCustomerApi } from './api-operation'
+import { translateCustomerToolMessage } from './translations'
 import { assertTenantScope, type CustomersAiToolDefinition, type CustomersToolContext } from './types'
 
 const scalar = z.union([z.string().max(10_000), z.number(), z.boolean()])
@@ -43,10 +44,10 @@ export async function checkIntakeReferences(
   userId?: string,
 ) {
   const scope = assertTenantScope(ctx)
-  if (tool.isMutation && !scope.organizationId) throw new Error('[internal] Select a CRM organization before proposing a change')
+  if (tool.isMutation && !scope.organizationId) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.changeOrganizationRequired', 'Select a CRM organization before proposing a change'))
   if (entityId) {
     const access = resolveAiToolRecordReadGuard(ctx, tool.requiredFeatures)
-    if (!(await canReadCustomerParents(access, { entityId }))) throw new Error('[internal] Customer unavailable')
+    if (!(await canReadCustomerParents(access, { entityId }))) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.customerUnavailable', 'Customer unavailable'))
   }
   if (userId) await requireInteractionUsersInScope(resolveEm(ctx), scope, { ownerUserId: userId })
 }
@@ -95,7 +96,7 @@ function recordTool(kind: RecordKind, action: 'create' | 'update'): CustomersAiT
       const detail = await runCustomerApi<RecordDetail>(ctx, { method: 'GET', path: `${path}/${id}` }, tool)
       const entity = detail[kind]
       if (!entity || entity.id !== id || entity.organizationId !== ctx.organizationId || entity.tenantId !== ctx.tenantId) {
-        throw new Error('[internal] Customer unavailable in the active organization')
+        throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.organizationCustomerUnavailable', 'Customer unavailable in the active organization'))
       }
       const recordVersion = toIso(entity.updatedAt)
       if (!recordVersion) throw new Error('[internal] Missing customer version')

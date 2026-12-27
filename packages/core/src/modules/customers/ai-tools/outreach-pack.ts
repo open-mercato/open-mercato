@@ -264,7 +264,7 @@ function dispatchTool(
     handler: async (raw, ctx) => {
       const input = schema.parse(raw)
       if (!ctx.approvedPendingActionId || expectedRecordVersionFor(ctx, input.personId) !== input.proposalId) {
-        throw new Error('[internal] Explicit approval for this email proposal is required')
+        throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.emailApprovalRequired', 'Explicit approval for this email proposal is required'))
       }
       const stopOnReplySince = new Date().toISOString()
       const review = await verifiedReview(ctx, input)

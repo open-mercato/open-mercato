@@ -1,5 +1,5 @@
 import type { Locale } from '@open-mercato/shared/lib/i18n/config'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveTranslations, withRequestLocale } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -368,6 +368,16 @@ export async function executeTool(
   input: unknown,
   context: McpToolContext,
   options: ExecuteToolOptions = {}
+): Promise<ToolExecutionResult> {
+  const run = () => executeInRequest(toolName, input, context, options)
+  return options.validationLocale ? withRequestLocale(options.validationLocale, run) : run()
+}
+
+async function executeInRequest(
+  toolName: string,
+  input: unknown,
+  context: McpToolContext,
+  options: ExecuteToolOptions,
 ): Promise<ToolExecutionResult> {
   const registry = getToolRegistry()
   const tool = registry.getTool(toolName)

@@ -16,7 +16,10 @@ import type { CustomersAiToolDefinition, CustomersToolContext } from './types'
 
 export const interactionReadFeatures = ['customers.interactions.view']
 export const interactionWriteFeatures = [...interactionReadFeatures, 'customers.interactions.manage']
-export const timezoneSchema = z.string().trim().min(1).max(120).refine(isValidTimezone)
+export const timezoneSchema = z.string().trim().min(1).max(120).refine(isValidTimezone, {
+  message: 'Invalid time zone',
+  params: { i18nKey: 'customers.calendar.editor.validation.timezoneInvalid' },
+})
 export const instantSchema = z.string().datetime({ offset: true })
 
 export async function interactionQueryAccess(ctx: CustomersToolContext, filters: string[]) {
@@ -59,7 +62,7 @@ function snapshot(row: CustomerInteraction) {
 
 async function loadInteraction(ctx: CustomersToolContext, id: string, requiredFeatures: string[]) {
   const scope = await resolveAiToolScope({ ...ctx, tool: { requiredFeatures } })
-  if (scope.denyAll || !scope.organizationId) throw new Error('[internal] No active CRM organization')
+  if (scope.denyAll || !scope.organizationId) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.organizationRequired', 'No active CRM organization'))
   const access = resolveAiToolRecordReadGuard(ctx, requiredFeatures)
   const row = await findOneWithDecryption(resolveEm(ctx), CustomerInteraction, {
     tenantId: scope.tenantId, organizationId: scope.organizationId, id, deletedAt: null, interactionType: { $ne: 'email' },

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { defaultLocale, locales, type Locale } from './config'
 import type { Dict } from './context'
 import { resolveForcedLocale, resolveLocaleFromAcceptLanguage } from './locale'
@@ -34,6 +35,16 @@ function flattenDictionary(source: unknown, prefix = ''): Dict {
   return result
 }
 
+// A standalone HTTP server has no Next.js headers. Keep its negotiated locale
+// local to one request, including previews and route handlers loaded by other bundles.
+const requestLocaleKey = Symbol.for('@open-mercato/shared/i18n/request-locale')
+const scope = globalThis as typeof globalThis & { [requestLocaleKey]?: AsyncLocalStorage<Locale> }
+const requestLocale = scope[requestLocaleKey] ??= new AsyncLocalStorage<Locale>()
+
+export function withRequestLocale<T>(locale: Locale, run: () => T): T {
+  return requestLocale.run(locale, run)
+}
+
 export type DetectLocaleOptions = {
   /**
    * Restrict detection to this set — typically the current tenant's selection,
@@ -48,6 +59,8 @@ export async function detectLocale(options?: DetectLocaleOptions): Promise<Local
   const forced = resolveForcedLocale(process.env)
   if (forced) return forced
   const supported = options?.supportedLocales ?? getSupportedLocales()
+  const requested = requestLocale.getStore()
+  if (requested && supported.includes(requested)) return requested
   // Dynamic import to avoid requiring Next.js in non-Next.js contexts (CLI, tests)
   try {
     const { cookies, headers } = await import('next/headers')

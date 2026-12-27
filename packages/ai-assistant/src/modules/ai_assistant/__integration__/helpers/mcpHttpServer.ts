@@ -27,7 +27,7 @@ export type McpToolCallOutcome = {
 
 export type McpHttpServerHandle = {
   url: string
-  callTool: (serverApiKey: string, name: string, args: Record<string, unknown>) => Promise<McpToolCallOutcome>
+  callTool: (serverApiKey: string, name: string, args: Record<string, unknown>, acceptLanguage?: string) => Promise<McpToolCallOutcome>
   stop: () => Promise<void>
 }
 
@@ -88,6 +88,7 @@ function parseToolText(text: string | undefined): unknown {
 
 export type StartMcpHttpServerOptions = {
   mutationMode?: 'direct' | 'deny' | 'approval'
+  useRequestLanguage?: boolean
 }
 
 export async function startMcpHttpServer(
@@ -104,7 +105,13 @@ export async function startMcpHttpServer(
   const resolvedSpawn = resolveSpawnCommand(process.execPath, args, { detached: process.platform !== 'win32' })
   const child = spawn(resolvedSpawn.command, resolvedSpawn.args, {
     cwd: resolveAppRoot(),
-    env: { ...process.env, MCP_SERVER_API_KEY: delegationKey, FORCE_COLOR: '0', NODE_NO_WARNINGS: '1' },
+    env: {
+      ...process.env,
+      ...(options.useRequestLanguage ? { OM_FORCE_LOCALE: '' } : {}),
+      MCP_SERVER_API_KEY: delegationKey,
+      FORCE_COLOR: '0',
+      NODE_NO_WARNINGS: '1',
+    },
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     ...resolvedSpawn.spawnOptions,
@@ -146,7 +153,7 @@ export async function startMcpHttpServer(
   }
 
   let requestId = 0
-  const callTool: McpHttpServerHandle['callTool'] = async (serverApiKey, name, args) => {
+  const callTool: McpHttpServerHandle['callTool'] = async (serverApiKey, name, args, acceptLanguage) => {
     requestId += 1
     const response = await fetchWithApiKeyVerificationRetry(`${baseUrl}/mcp`, {
       method: 'POST',
@@ -154,6 +161,7 @@ export async function startMcpHttpServer(
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
         'x-api-key': serverApiKey,
+        ...(acceptLanguage ? { 'accept-language': acceptLanguage } : {}),
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: requestId, method: 'tools/call', params: { name, arguments: args } }),
     })
