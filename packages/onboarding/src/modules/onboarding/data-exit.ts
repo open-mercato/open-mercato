@@ -10,8 +10,9 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  * Scoping & encryption notes:
  * - `onboarding_existing_account_notices` is excluded because it is an
  *   instance-wide anti-enumeration rate-limit table with no `tenant_id` column
- *   storing only `email_hash` and notice timestamps; subject erasure is
- *   handled via `privacy.ts` (`onboarding.existing_account_notices`).
+ *   storing only `email_hash` and notice timestamps; rows are age-bounded by
+ *   operational retention (`onboarding:retention-prune`) and excluded from
+ *   tenant subject erasure to prevent cross-tenant account-existence disclosure.
  * - `onboarding_requests` carries nullable `tenant_id` and nullable
  *   `organization_id` (pending/expired pre-provisioning requests have
  *   `tenant_id IS NULL` and are never selected by Data Exit's `tenant_id = ?`
@@ -47,7 +48,7 @@ export const dataExit: DataExitModuleDeclaration = {
   exclude: {
     'onboarding:onboarding_existing_account_notice': {
       reason:
-        'Instance-wide anti-enumeration rate-limit table with no tenant_id column storing only email hashes and notice timestamps; handled by privacy erasure and excluded from tenant exports.',
+        'Instance-wide anti-enumeration rate-limit table with no tenant_id column storing only email hashes and notice timestamps; age-bounded by operational retention and excluded from tenant exports and erasure.',
     },
   },
   denyFields: {
