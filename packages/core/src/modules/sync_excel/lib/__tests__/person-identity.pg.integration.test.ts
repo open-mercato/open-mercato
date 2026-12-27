@@ -8,11 +8,11 @@ import * as customerEntities from '../../../customers/data/entities'
 import { CustomerEntity } from '../../../customers/data/entities'
 import { createExternalIdMappingService } from '../../../data_sync/lib/id-mapping'
 import { SyncExternalIdMapping } from '../../../integrations/data/entities'
-import { preparePersonIdentity } from '../person-identity'
+import { ConcurrentPersonCreated, preparePersonIdentity } from '../person-identity'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
-describeWithPostgres('sync_excel external ID only person creation', () => {
+describeWithPostgres('sync_excel replay-safe person creation', () => {
   let postgres: StartedTestContainer | undefined
   let orm: MikroORM
 
@@ -73,6 +73,34 @@ describeWithPostgres('sync_excel external ID only person creation', () => {
     await expect(create()).rejects.toThrow()
     expect(await orm.em.fork().count(CustomerEntity, scope)).toBe(1)
     expect(await lookup()).toBe(recoveredId)
+  })
+
+  it.each(['email-only', 'email-and-id'])('serializes competing deliveries of an uncheckpointed %s row', async (kind) => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const source = kind === 'email-only' ? { uploadId: randomUUID(), rowNumber: 7 } : 'ext-7'
+    const email = 'ada@example.com'
+    const create = async () => {
+      const tx = orm.em.fork()
+      const service = createExternalIdMappingService(orm.em.fork())
+      const identity = preparePersonIdentity(service, source, scope, email)
+      let created: CustomerEntity | undefined
+      try {
+        await withAtomicFlush(tx, [async () => {
+          await identity.beforeTransactionalWrite(tx)
+          created = tx.create(CustomerEntity, { ...scope, kind: 'person', displayName: 'Ada Lovelace', primaryEmail: email })
+        }], { transaction: true })
+      } catch (error) {
+        if (error instanceof ConcurrentPersonCreated) return { id: error.personId, created: false }
+        throw error
+      }
+      return { id: created!.id, created: true }
+    }
+    const deliveries = await Promise.all([create(), create()])
+    expect(deliveries.filter((entry) => entry.created)).toHaveLength(1)
+    expect(deliveries[0].id).toBe(deliveries[1].id)
+    expect(await create()).toEqual({ id: deliveries[0].id, created: false })
+    expect(await orm.em.fork().count(CustomerEntity, scope)).toBe(1)
+    expect(await orm.em.fork().count(SyncExternalIdMapping, scope)).toBe(1)
   })
 
   it('leaves concurrent person creation in a different transaction and organization untouched', async () => {

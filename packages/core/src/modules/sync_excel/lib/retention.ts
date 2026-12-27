@@ -31,9 +31,10 @@ import {
   type ReadRetentionWindowOptions,
 } from '@open-mercato/shared/lib/retention/windows'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { pruneScopedIdMappings } from '@open-mercato/core/modules/data_sync/lib/id-mapping'
 import { readRunInput } from '@open-mercato/core/modules/data_sync/lib/run-input'
 import { lockAndFindRunningOverlap, type SyncRunService } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
-import { createCursor, SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION } from './upload-storage'
+import { createCursor, SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION, uploadRowMappingType } from './upload-storage'
 
 export const SYNC_EXCEL_MODULE_ID = 'sync_excel'
 export const SYNC_EXCEL_UPLOADS_TABLE = 'sync_excel_uploads'
@@ -298,6 +299,11 @@ export async function pruneSingleSyncExcelUpload(
     if (deletedCount === 0) {
       return { deleted: false as const, cleanup: undefined }
     }
+
+    await pruneScopedIdMappings(txEm, SYNC_EXCEL_MODULE_ID, uploadRowMappingType(candidate.id), {
+      tenantId: candidate.tenantId,
+      organizationId: candidate.organizationId,
+    })
 
     try {
       const cleanup = await releaseScoped.call(

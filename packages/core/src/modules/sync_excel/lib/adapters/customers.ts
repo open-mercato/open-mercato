@@ -33,7 +33,7 @@ import {
   type SyncExcelDataMapping,
 } from '../source-mapping'
 import { createCursor, scopedSyncExcelUpload } from '../upload-storage'
-import { personExists, preparePersonIdentity } from '../person-identity'
+import { ConcurrentPersonCreated, personExists, preparePersonIdentity } from '../person-identity'
 import { E } from '#generated/entities.ids.generated'
 
 type SyncExcelCursor = {
@@ -953,6 +953,7 @@ function isEmptyRow(row: CsvPreviewRow | CsvPreviewRowValues): boolean {
 }
 
 async function processRow(params: {
+  uploadId: string
   row: CsvPreviewRow | CsvPreviewRowValues
   headers?: string[]
   resolvedMapping?: Extract<ResolvedSyncExcelMapping, { ok: true }>
@@ -1025,9 +1026,9 @@ async function processRow(params: {
     }
   }
 
-  const rememberPersonIdentity = async (personId: string): Promise<void> => {
+  const rememberPersonIdentity = async (personId: string, alreadyMapped = false): Promise<void> => {
     if (payload.values.primaryEmail) rememberEmail(params.emailDedupeIndex, personId, payload.values.primaryEmail)
-    if (externalId) {
+    if (externalId && !alreadyMapped) {
       await params.externalIdMappingService.storeExternalIdMapping(
         'sync_excel',
         'customers.person',
@@ -1072,9 +1073,12 @@ async function processRow(params: {
       }
     }
 
-    const transactionalIdentity = externalId && !payload.values.primaryEmail
-      ? preparePersonIdentity(params.externalIdMappingService, externalId, params.scope)
-      : null
+    const transactionalIdentity = preparePersonIdentity(
+      params.externalIdMappingService,
+      externalId ?? { uploadId: params.uploadId, rowNumber: params.rowNumber },
+      params.scope,
+      payload.values.primaryEmail,
+    )
     const commandResult = await params.commandBus.execute<
       NonNullable<BuiltPersonPayload['createInput']>,
       { entityId: string; personId: string }
@@ -1083,17 +1087,17 @@ async function processRow(params: {
         ...payload.createInput!,
         ...(Object.keys(customFieldResult.values).length > 0 ? { customFields: customFieldResult.values } : {}),
       },
-      ctx: transactionalIdentity
-        ? { ...params.commandContext, beforeTransactionalWrite: transactionalIdentity.beforeTransactionalWrite }
-        : params.commandContext,
+      ctx: { ...params.commandContext, beforeTransactionalWrite: transactionalIdentity.beforeTransactionalWrite },
+    }).catch((error: unknown) => {
+      if (error instanceof ConcurrentPersonCreated) return { result: { entityId: error.personId, personId: null } }
+      throw error
     })
 
-    if (!transactionalIdentity?.isRecorded(commandResult.result.entityId)) {
-      await rememberPersonIdentity(commandResult.result.entityId)
-    }
+    const { entityId, personId } = commandResult.result
+    await rememberPersonIdentity(entityId, personId === null || transactionalIdentity.isRecorded(entityId))
 
     await upsertPrimaryAddress({
-      entityId: commandResult.result.entityId,
+      entityId,
       addressValues: payload.addressValues,
       scope: params.scope,
       commandBus: params.commandBus,
@@ -1103,10 +1107,10 @@ async function processRow(params: {
 
     return {
       externalId: externalId ?? sourceIdentifier,
-      action: 'create',
+      action: personId === null ? 'update' : 'create',
       data: {
-        localId: commandResult.result.entityId,
-        personId: commandResult.result.personId,
+        localId: entityId,
+        ...(personId ? { personId } : {}),
         rowNumber: params.rowNumber,
         sourceIdentifier,
       },
@@ -1197,6 +1201,7 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = requireRunInput({
           // is exactly the case where the operator would otherwise wait out the whole batch.
           if (input.signal?.aborted) return
           items.push(await processRow({
+            uploadId: upload.id,
             row: batchRowValues[index],
             headers: batch.headers,
             resolvedMapping,

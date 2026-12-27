@@ -186,4 +186,18 @@ export function createExternalIdMappingService(em: EntityManager) {
   }
 }
 
+export async function pruneScopedIdMappings(
+  tx: EntityManager,
+  integrationId: string,
+  entityType: string,
+  scope: MappingScope,
+) {
+  return tx.nativeDelete(SyncExternalIdMapping, {
+    integrationId,
+    internalEntityType: entityType,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  })
+}
+
 export type ExternalIdMappingService = ReturnType<typeof createExternalIdMappingService>

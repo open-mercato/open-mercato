@@ -21,6 +21,10 @@ import {
 } from '../retention'
 import { SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION } from '../upload-storage'
 
+jest.mock('@open-mercato/core/modules/data_sync/lib/id-mapping', () => ({
+  pruneScopedIdMappings: jest.fn().mockResolvedValue(0),
+}))
+
 jest.mock('@open-mercato/core/modules/data_sync/lib/sync-run-service', () => ({
   lockAndFindRunningOverlap: jest.fn().mockResolvedValue(null),
 }))

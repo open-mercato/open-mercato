@@ -24,3 +24,7 @@ export function createCursor(uploadId: string, offset: number): string {
     offset,
   })
 }
+
+export function uploadRowMappingType(uploadId: string): string {
+  return `sync_excel.upload_row:${uploadId}`
+}

@@ -738,6 +738,35 @@ describe('sync_excel customers adapter', () => {
     ])
   })
 
+  it('reuses the winner of a concurrent email-only create and refreshes the stale email index', async () => {
+    setUploadCsv(['Record Id,Email,Lead Name', ',ada@example.com,Ada Lovelace', ',ada@example.com,Ada Byron'])
+    const tx = {
+      getTransactionContext: () => ({}),
+      isInTransaction: () => true,
+      execute: jest.fn().mockResolvedValue([]),
+    }
+    const originalLookup = mockFindOneWithDecryption.getMockImplementation()!
+    mockFindOneWithDecryption.mockImplementation(async (...args) => {
+      if (args[0] === tx) return { id: 'person-a', primaryEmail: 'ADA@example.com' } as never
+      return originalLookup(...args)
+    })
+    mockExternalIdMappingService.lookupLocalId.mockResolvedValue('person-a')
+    mockCommandBus.execute.mockImplementationOnce(async (_command, { ctx }) => {
+      await ctx.beforeTransactionalWrite(tx)
+      throw new Error('unexpected second person creation')
+    })
+    const result = await runImport(personMapping)
+    expect(mockExternalIdMappingService.lookupLocalId).toHaveBeenCalledWith(
+      'sync_excel', `sync_excel.upload_row:${uploadRecord.id}`, `${uploadRecord.id}:1`,
+      { organizationId: 'org-1', tenantId: 'tenant-1' }, tx,
+    )
+    expect(result[0].items.map((item) => item.data.localId)).toEqual(['person-a', 'person-a'])
+    expect(mockCommandBus.execute.mock.calls.map(([command]) => command)).toEqual([
+      'customers.people.create', 'customers.people.update',
+    ])
+    expect(mockExternalIdMappingService.storeExternalIdMapping).not.toHaveBeenCalled()
+  })
+
   it('checks the scoped upload at admission before accepting a retry', async () => {
     const available = runInputAvailability(syncExcelCustomersAdapter)!
     const tx = { count: jest.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1) }

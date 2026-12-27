@@ -148,6 +148,8 @@ test.describe('TC-INT-011: manual probes preserve pending credentials and refres
       const base = '**/api/integrations/gateway_stripe'
       let checked = false
       let delayed = false
+      const overlapping = Promise.withResolvers<void>()
+      const releaseOverlap = Promise.withResolvers<void>()
       const refreshStarted = Promise.withResolvers<void>()
       const releaseRefresh = Promise.withResolvers<void>()
       await page.route(base, async (route) => {
@@ -156,6 +158,9 @@ test.describe('TC-INT-011: manual probes preserve pending credentials and refres
           refreshStarted.resolve()
           await releaseRefresh.promise
           if (action === 'state') return route.fulfill({ status: 503, json: {} })
+        } else if (checked && action === 'version') {
+          overlapping.resolve()
+          await releaseOverlap.promise
         }
         await route.fulfill({
           json: {
@@ -177,11 +182,14 @@ test.describe('TC-INT-011: manual probes preserve pending credentials and refres
         return route.fulfill({ json: { status: 'healthy', checkedAt, latencyMs: 20 } })
       })
       await page.route(`${base}/${action}`, (route) => route.fulfill({ json: { ok: true } }))
-      await page.goto('/backend/integrations/gateway_stripe')
+      await page.route('**/api/data_sync/runs/*', (route) => route.fulfill({ status: 404, json: {} }))
+      await page.goto('/backend/integrations/gateway_stripe' + (action === 'version' ? '?runId=probe-refresh' : ''))
       const draft = page.locator('[data-crud-field-id="publishableKey"] input')
       await expect(draft).toHaveValue('original')
       await draft.fill('unsaved')
+      const initialActivity = action === 'version' ? page.waitForResponse(base) : null
       await page.getByRole('tab', { name: 'Health', exact: true }).click()
+      await initialActivity
       const check = page.getByRole('button', { name: 'Run Check', exact: true })
       const toggle = page.getByRole('switch').first()
       const version = page.getByText('v2', { exact: true })
@@ -190,11 +198,17 @@ test.describe('TC-INT-011: manual probes preserve pending credentials and refres
         await refreshStarted.promise
         await expect(toggle).toBeDisabled()
         if (action === 'version') {
+          await page.getByRole('button', { name: 'Refresh', exact: true }).last().click()
+          await overlapping.promise
+          releaseRefresh.resolve()
+          await expect(check).toBeEnabled()
+          await expect(toggle).toBeDisabled()
           await page.getByRole('tab', { name: 'Version', exact: true }).click()
           await expect(page.locator('[aria-disabled="true"]').filter({ has: version })).toBeVisible()
         }
       } finally {
         releaseRefresh.resolve()
+        releaseOverlap.resolve()
       }
       if (action === 'state') {
         await expect(page.getByText('Failed to load integration', { exact: true })).toBeVisible()

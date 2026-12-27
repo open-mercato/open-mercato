@@ -21,6 +21,8 @@ import {
 } from '../../../attachments/data/entities'
 import { DefaultAttachmentService } from '../../../attachments/lib/attachment-service'
 import type { StorageDriver, StorageDriverFactory } from '../../../attachments/lib/drivers'
+import { SyncExternalIdMapping } from '../../../integrations/data/entities'
+import { createExternalIdMappingService } from '../../../data_sync/lib/id-mapping'
 import { SyncCursor, SyncRun } from '../../../data_sync/data/entities'
 import { withRunInput } from '../../../data_sync/lib/run-input'
 import { createSyncRunService } from '../../../data_sync/lib/sync-run-service'
@@ -31,7 +33,7 @@ import {
   SYNC_EXCEL_RETENTION_SCHEDULE_KEY,
   SYNC_EXCEL_UPLOADS_RETENTION_ENV_VAR,
 } from '../../lib/retention'
-import { createCursor, SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION } from '../../lib/upload-storage'
+import { createCursor, SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION, uploadRowMappingType } from '../../lib/upload-storage'
 import { Migration20260329181120_sync_excel } from '../../migrations/Migration20260329181120_sync_excel'
 import {
   Migration20261214234500_sync_excel_retention_indexes,
@@ -317,6 +319,7 @@ describeWithPostgres('TC-SYNC-EXCEL-RET-001 against disposable real PostgreSQL',
         AttachmentDocumentExtraction,
         AttachmentDocumentSection,
         SyncRun,
+        SyncExternalIdMapping,
         SyncCursor,
         SyncExcelUpload,
       ],
@@ -437,9 +440,21 @@ describeWithPostgres('TC-SYNC-EXCEL-RET-001 against disposable real PostgreSQL',
       }),
     })
 
+    const mappings = createExternalIdMappingService(fork())
+    const prunedType = uploadRowMappingType(oldACompleted.uploadId)
+    const retainedType = uploadRowMappingType(oldBResuming.uploadId)
+    await mappings.storeExternalIdMapping('sync_excel', prunedType, randomUUID(), 'row-1', tenantA)
+    await mappings.storeExternalIdMapping('sync_excel', prunedType, randomUUID(), 'row-1', tenantB)
+    await mappings.storeExternalIdMapping('sync_excel', retainedType, randomUUID(), 'row-1', tenantB)
+    await mappings.storeExternalIdMapping('sync_excel', 'customers.person', randomUUID(), 'row-1', tenantA)
+
     // Run 1 via worker entrypoint
     await syncExcelRetentionHandle(makeJob({ module: SYNC_EXCEL_MODULE_ID }), makeContext())
 
+    expect(await mappings.lookupLocalId('sync_excel', prunedType, 'row-1', tenantA)).toBeNull()
+    expect(await mappings.lookupLocalId('sync_excel', prunedType, 'row-1', tenantB)).toBeTruthy()
+    expect(await mappings.lookupLocalId('sync_excel', retainedType, 'row-1', tenantB)).toBeTruthy()
+    expect(await mappings.lookupLocalId('sync_excel', 'customers.person', 'row-1', tenantA)).toBeTruthy()
     const remainingUploads = new Set(await readUploadIds())
     const remainingAttachments = new Set(await readAttachmentIds())
 

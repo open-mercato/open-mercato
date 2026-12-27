@@ -482,7 +482,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
 
   const [isCheckingHealth, setIsCheckingHealth] = React.useState(false)
   const [isUpdatingState, setIsUpdatingState] = React.useState(false)
-  const [stateRefreshFailed, setStateRefreshFailed] = React.useState(false)
+  const [stateRefresh, setStateRefresh] = React.useState<'ready' | 'pending' | 'failed'>('ready')
   const detailRequest = React.useRef(0)
   const [latestHealthResult, setLatestHealthResult] = React.useState<HealthCheckResponse | null>(null)
   const [activeRunDetail, setActiveRunDetail] = React.useState<DataSyncRunDetail | null>(null)
@@ -497,7 +497,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     canManageIntegration,
   } = useIntegrationCredentialsFeatureAccess()
 
-  const canEditState = canManageIntegration && !isCheckingHealth && !isUpdatingState && !stateRefreshFailed
+  const canEditState = canManageIntegration && !isCheckingHealth && !isUpdatingState && stateRefresh === 'ready'
 
   const loadDetail = React.useCallback(async (options?: { showLoading?: boolean }) => {
     const requestId = ++detailRequest.current
@@ -518,7 +518,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
       )
       if (requestId !== detailRequest.current) return
       if (!call.ok || !call.result) {
-        if (!showLoading) setStateRefreshFailed(true)
+        if (!showLoading) setStateRefresh('failed')
         if (call.status === 404) {
           if (showLoading) setIsNotFound(true)
         } else {
@@ -528,12 +528,12 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
         return
       }
       setDetail(call.result)
-      setStateRefreshFailed(false)
+      setStateRefresh('ready')
       setError(null)
       setIsLoading(false)
     } catch {
       if (requestId !== detailRequest.current) return
-      if (!showLoading) setStateRefreshFailed(true)
+      if (!showLoading) setStateRefresh('failed')
       if (showLoading) setError(t('integrations.detail.loadError', 'Failed to load integration'))
       setIsLoading(false)
     }
@@ -603,6 +603,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     await loadLogs()
   }, [loadLogs])
   const refreshHealthSnapshot = React.useCallback(async () => {
+    setStateRefresh('pending')
     await loadDetail({ showLoading: false })
   }, [loadDetail])
   const runIdFromUrl = searchParams?.get('runId') ?? null
@@ -868,7 +869,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
             lastHealthLatencyMs: result.latencyMs ?? prev.state.lastHealthLatencyMs,
           },
         } : prev)
-        await refreshIntegrationRunActivityPanels({ loadLogs, loadDetail })
+        await refreshIntegrationRunActivityPanels({ loadLogs, loadDetail: refreshHealthSnapshot })
       } else {
         flash(t('integrations.detail.health.checkError'), 'error')
       }
@@ -877,7 +878,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     } finally {
       setIsCheckingHealth(false)
     }
-  }, [loadLogs, loadDetail, integrationId, runMutationWithContext, t])
+  }, [loadLogs, refreshHealthSnapshot, integrationId, runMutationWithContext, t])
 
   const hasVersions = Boolean(detail?.integration.apiVersions?.length)
   const integration = detail?.integration ?? null
@@ -1193,7 +1194,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
           </div>
         </section>
 
-        {stateRefreshFailed ? (
+        {stateRefresh === 'failed' ? (
           <section className="flex items-center gap-2">
             <ErrorMessage label={t('integrations.detail.loadError')} />
             <Button type="button" variant="outline" size="sm" onClick={() => void refreshHealthSnapshot()}>
