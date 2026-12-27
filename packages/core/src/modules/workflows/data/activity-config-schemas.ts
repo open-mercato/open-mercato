@@ -88,6 +88,7 @@ export const sendEmailConfigSchema = z.looseObject({
   template: z.string().optional(),
   templateData: z.record(z.string(), z.any()).optional(),
   body: z.any().optional(),
+  bodyFormat: z.enum(['text', 'html']).optional(),
 })
 export type SendEmailConfig = z.infer<typeof sendEmailConfigSchema>
 

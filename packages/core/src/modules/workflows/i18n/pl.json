@@ -92,7 +92,7 @@
   "workflows.activities.editActivity": "Edytuj Działanie",
   "workflows.activities.plural": "Działania",
   "workflows.activities.retryPolicy": "Polityka Ponowień",
-  "workflows.activities.sendEmailSimulatedHint": "Bez skonfigurowanej usługi e-mail wysyłka jest tylko symulowana – żadna wiadomość nie zostanie wysłana.",
+  "workflows.activities.sendEmailSimulatedHint": "Bez skonfigurowanej usługi e-mail wysyłka jest tylko symulowana – żadna wiadomość nie zostanie wysłana. Szablon bez treści także wymaga własnej usługi e-mail.",
   "workflows.activities.singular": "Działanie",
   "workflows.activities.timeout": "Limit Czasu",
   "workflows.activities.title": "Działania",

@@ -92,7 +92,7 @@
   "workflows.activities.editActivity": "Editar actividad",
   "workflows.activities.plural": "Actividades",
   "workflows.activities.retryPolicy": "Politica de reintentos",
-  "workflows.activities.sendEmailSimulatedHint": "Sin un servicio de correo configurado, la entrega solo se simula: no se envía ningún correo.",
+  "workflows.activities.sendEmailSimulatedHint": "Sin un servicio de correo configurado, la entrega solo se simula: no se envía ningún correo. Una plantilla sin cuerpo también requiere un servicio de correo propio.",
   "workflows.activities.singular": "Actividad",
   "workflows.activities.timeout": "Tiempo limite",
   "workflows.activities.title": "Actividades",
