@@ -25,7 +25,7 @@ Do not remove the pin while this package depends on `@parse/node-apn`: dropping 
 
 ## Adapter Contract
 
-Implements the shared push-adapter contract (see `channel-fcm` AGENTS.md). Permanent-token reasons mapped to the uniform `device_unregistered` sentinel: `Unregistered` (410), `BadDeviceToken` (400). One HTTP/2 `apn.Provider` is cached per credentials hash. The `ApnsSender` seam keeps the node-apn provider out of the control flow and out of unit tests.
+Implements the shared push-adapter contract (see `channel-fcm` AGENTS.md). Only `Unregistered` or a bare HTTP 410 maps to `device_unregistered`. Keep the device on `BadDeviceToken` (400) because a valid token can be sent to the wrong APNs environment. One HTTP/2 `apn.Provider` is cached per credentials hash. The `ApnsSender` seam isolates node-apn in tests.
 
 A visible push with `pushOptions.image` sets `mutable-content: 1` and sends the URL as a top-level `imageUrl` key beside `aps` (it overrides a `data.imageUrl` key), so the app's Notification Service Extension can download and attach it. Silent pushes ignore `image`. Treat the `imageUrl` key name as a client contract.
 

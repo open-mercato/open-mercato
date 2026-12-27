@@ -249,6 +249,7 @@ class GmailChannelAdapter implements ChannelAdapter {
     const api = getGmailApiClient()
     const auth = { accessToken: userCredentials.accessToken }
     let fromAddress = userCredentials.email
+    let submittedMessageId: string | undefined
     try {
       if (!fromAddress) {
         const profile = await api.getProfile(auth)
@@ -267,11 +268,13 @@ class GmailChannelAdapter implements ChannelAdapter {
         fromAddress,
       })
       const metadata = native.metadata as unknown as GmailEmailNativeMetadata
+      submittedMessageId = metadata.messageId
       const response = await api.sendRawMessage(auth, {
         rawBase64Url: encodeBase64Url(metadata.rawMessage),
         rawMessage: metadata.rawMessage,
         threadId: metadata.threadId,
       })
+      if (!response?.id) throw new GmailApiError('delivery_outcome_unknown', 599, 'delivery_outcome_unknown', { transient: false })
       const sentMessageId = await readSentMessageId(api, auth, response.id)
       return {
         externalMessageId: metadata.messageId ?? response.id,
@@ -297,6 +300,15 @@ class GmailChannelAdapter implements ChannelAdapter {
           throw Object.assign(error, { transient: true })
         }
         throw error
+      }
+      if (submittedMessageId && (!(error instanceof GmailApiError) || error.status === 408 || error.status >= 500)) {
+        return {
+          externalMessageId: '',
+          status: 'failed',
+          error: 'delivery_outcome_unknown',
+          transient: false,
+          metadata: { deliveryOutcome: 'unknown', messageId: submittedMessageId },
+        }
       }
       const message = error instanceof Error ? error.message : 'Gmail send failed'
       if (error instanceof GmailApiError) {
@@ -661,14 +673,10 @@ class GmailChannelAdapter implements ChannelAdapter {
       const pending = refs.filter((ref) => !consumed.has(ref.id))
       const { hardFailed, consumedCount } = await this.fetchAndNormalize(api, auth, pending, accountIdentifier, sources, batch)
       if (consumedCount < pending.length) {
-        // Keep retrying the same window on a legacy transient failure. Once a
-        // slice has checkpointed work, retry its page without losing that progress.
-        if (!hardFailed || channelState.pendingPageProgress) {
-          for (const ref of pending.slice(0, consumedCount)) consumed.add(ref.id)
-          nextState.pendingHistoryPageToken = pageToken
-          nextState.pendingPageProgress = { consumedIds: [...consumed] }
-        }
-        return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: true }
+        for (const ref of pending.slice(0, consumedCount)) consumed.add(ref.id)
+        nextState.pendingHistoryPageToken = pageToken
+        nextState.pendingPageProgress = { consumedIds: [...consumed] }
+        return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: !hardFailed }
       }
 
       if (!history.nextPageToken) {
@@ -728,15 +736,14 @@ class GmailChannelAdapter implements ChannelAdapter {
       nextState.pendingMessagesPageToken = pageToken
       nextState.pendingMessagesHistoryIdSnapshot = terminalHistoryId?.toString()
       if (sources) nextState.pendingMessagesLabelIndex = index
-      if (!hardFailed || progress) {
-        nextState.pendingPageProgress = {
-          maxResults,
-          consumedIds: [
-            ...refs.filter((ref) => seen.has(ref.id)).map((ref) => ref.id),
-            ...pending.slice(0, consumedCount).map((ref) => ref.id),
-          ],
-        }
+      nextState.pendingPageProgress = {
+        maxResults,
+        consumedIds: [
+          ...refs.filter((ref) => seen.has(ref.id)).map((ref) => ref.id),
+          ...pending.slice(0, consumedCount).map((ref) => ref.id),
+        ],
       }
+      if (hardFailed) return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: false }
     } else if (list.nextPageToken || index + 1 < labels.length) {
       nextState.pendingMessagesPageToken = list.nextPageToken
       nextState.pendingMessagesHistoryIdSnapshot = terminalHistoryId?.toString()
@@ -912,17 +919,22 @@ class GmailChannelAdapter implements ChannelAdapter {
           const raw = await api.getMessageRaw(auth, ref.id)
           return await normalizeRawMessage(raw, ref, accountIdentifier, sources, false)
         } catch (error) {
-          if (isFatalGmailImportError(error)) throw error
+          const vanished = error instanceof GmailApiError && (error.status === 404 || error.status === 410)
+          if (!vanished && !(error instanceof GmailInboundSizeError)) throw error
           reportSkippedMessage(ref, error, 'skipping unreadable message during history import')
           return null
         }
       }))
       // A revoked grant aborts the entire slice, including any earlier results.
       for (const result of results) {
-        if (result.status === 'rejected') throw result.reason
+        if (result.status === 'rejected' && !isRetryableGmailReadError(result.reason)) throw result.reason
       }
       for (const result of results) {
-        if (result.status === 'fulfilled' && !appendInbound(batch, result.value)) return count
+        if (result.status === 'rejected') {
+          if (count === 0 && batch.messages.length === 0) throw result.reason
+          return count
+        }
+        if (!appendInbound(batch, result.value)) return count
         count += 1
       }
     }
@@ -942,20 +954,6 @@ class GmailChannelAdapter implements ChannelAdapter {
     return emailResolveContact(input)
   }
 
-  /**
-   * Fetch + normalize each collected message ref.
-   *
-   * L3 fix: a non-404/410 error on `getMessageRaw` (e.g. a transient 500/403)
-   * used to re-throw and abort the whole tick, discarding messages that had
-   * already normalized in the same page. Worse, because the cursor could be
-   * advanced from a different source (a push notification carrying a higher
-   * historyId), the transiently-failed messages could be skipped permanently.
-   *
-   * We now treat a hard failure as a stop point: keep the messages normalized
-   * BEFORE the failure and signal `hardFailed: true` so the caller pins the
-   * persisted `historyId` (does NOT advance past the failure) and re-fetches on
-   * the next tick. 404/410 stay skipped (the message is genuinely gone).
-   */
   private async fetchAndNormalize(
     api: GmailApiClient,
     auth: { accessToken: string },
@@ -980,6 +978,7 @@ class GmailChannelAdapter implements ChannelAdapter {
           consumedCount += 1
           continue
         }
+        if (!isRetryableGmailReadError(error) || (consumedCount === 0 && batch.messages.length === 0)) throw error
         return { consumedCount, hardFailed: true }
       }
       try {
@@ -1188,14 +1187,8 @@ function decodeGmailImportCursor(value: string | undefined): GmailImportCursor |
   }
 }
 
-/**
- * A 401 (expired/revoked grant) or a 403 that survived the client's bounded
- * retry (permission denied, or exhausted per-user quota) will fail every
- * remaining message in the sweep, so it aborts the page instead of being
- * skipped message by message.
- */
-function isFatalGmailImportError(error: unknown): boolean {
-  return error instanceof GmailApiError && (error.status === 401 || error.status === 403)
+function isRetryableGmailReadError(error: unknown): boolean {
+  return error instanceof GmailApiError && (error.transient ?? (error.status === 408 || error.status === 429 || error.status >= 500))
 }
 
 function collectMessageRefs(

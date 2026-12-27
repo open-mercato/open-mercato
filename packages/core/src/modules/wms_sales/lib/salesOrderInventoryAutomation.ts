@@ -821,6 +821,7 @@ async function trimExcessOrderHolds(ctx: EventContext, scope: Scope, orderId: st
           rejectIfAllocated: true,
           metadata: {
             automation: 'sales.document.totals.calculated',
+            idempotencyKey: `order-trim:${reservation.id}:${reservationQuantity}:${trimQuantity}`,
             orderId,
           },
         },

@@ -1,5 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Notification } from '../data/entities'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { deliverNotificationOnce } from '../lib/deliveryState'
 import { NOTIFICATION_EVENTS, type NotificationCreatedPayload } from '../lib/events'
 import { DEFAULT_NOTIFICATION_DELIVERY_CONFIG, resolveNotificationDeliveryConfig, resolveNotificationPanelUrl } from '../lib/deliveryConfig'
 import { getNotificationDeliveryStrategies, type NotificationDeliveryContext } from '../lib/deliveryStrategies'
@@ -250,6 +252,7 @@ export default async function handle(payload: Omit<NotificationCreatedPayload, '
         debug('failed to persist recomputed channels', err)
       }
     }
+    const failures: unknown[] = []
     for (const strategy of strategies) {
       if (targetChannels && !targetChannels.includes(strategy.id)) {
         debug('channel not targeted', strategy.id)
@@ -283,13 +286,14 @@ export default async function handle(payload: Omit<NotificationCreatedPayload, '
           debug('strategy not configured', strategy.id)
           continue
         }
-        await strategy.deliver(context)
+        await deliverNotificationOnce(em, notification, strategy.id, () => strategy.deliver(context))
       } catch (error) {
-        logger.error('Delivery strategy failed', { strategyId: strategy.id, err: error })
+        failures.push(error)
       }
     }
+    if (failures.length) throw new AggregateError(failures, '[internal] Notification delivery failed')
   } catch (err) {
-    logger.error('Failed to deliver notification', { notificationId: payload.notificationId, recipientUserId: notification.recipientUserId, err })
+    getTelemetryRuntime()?.reportError(err, { module: 'notifications', code: 'notifications.delivery_failed' })
     throw err
   }
 
