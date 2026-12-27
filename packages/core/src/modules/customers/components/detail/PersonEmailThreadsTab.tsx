@@ -31,6 +31,7 @@ import { PersonEmailShareControl } from './PersonEmailShareControl'
 type PersonEmailThreadsTabProps = {
   personId: string
   defaultRecipient?: string | null
+  canViewThreads?: boolean
   canCompose?: boolean
   canConnectMailbox?: boolean
   canShareConversation?: boolean
@@ -104,6 +105,7 @@ function PersonEmailThreads({
   scopeVersion,
   personId,
   defaultRecipient,
+  canViewThreads = true,
   canCompose = true,
   canConnectMailbox = true,
   canShareConversation,
@@ -115,6 +117,7 @@ function PersonEmailThreads({
   const queryKey = React.useMemo(() => ['customers', 'email-threads', scopeVersion, personId] as const, [scopeVersion, personId])
   const { data: threads = EMPTY_THREADS, error, isPending, refetch } = useQuery({
     queryKey,
+    enabled: canViewThreads,
     queryFn: async ({ signal }) => {
       const response = await apiCall<{ threads?: EmailThread[] }>(
         `/api/customers/people/${encodeURIComponent(personId)}/email-threads`,
@@ -167,7 +170,7 @@ function PersonEmailThreads({
   // a read may describe a later commit, so queue exactly one trailing read.
   const trailing = React.useRef<Promise<void> | null>(null)
   const loadThreads = React.useCallback(async () => {
-    if (!mounted.current) return
+    if (!mounted.current || !canViewThreads) return
     if (trailing.current) return trailing.current
     const pending = queryClient.isFetching({ queryKey, exact: true })
     const read = refetch({ cancelRefetch: false })
@@ -177,10 +180,10 @@ function PersonEmailThreads({
     }
     trailing.current = read.then(async () => {
       trailing.current = null
-      if (mounted.current) await refetch({ cancelRefetch: false })
+      if (mounted.current && canViewThreads) await refetch({ cancelRefetch: false })
     })
     return trailing.current
-  }, [queryClient, queryKey, refetch])
+  }, [canViewThreads, queryClient, queryKey, refetch])
 
   const loadChannels = React.useCallback(async () => {
     if (channelsEnabled === false) {
@@ -382,10 +385,10 @@ function PersonEmailThreads({
           { clientId, threadKey: threadId ?? `optimistic:${clientId}`, message },
         ])
       }
-      startBurst()
+      if (canViewThreads) startBurst()
       return { messageId }
     },
-    [sendEmail, t, buildOptimisticMessage, startBurst],
+    [canViewThreads, sendEmail, t, buildOptimisticMessage, startBurst],
   )
 
   const onRetry = React.useCallback(
@@ -422,8 +425,8 @@ function PersonEmailThreads({
     } finally {
       setRefreshing(false)
     }
-    startBurst()
-  }, [triggerSync, loadThreads, startBurst])
+    if (canViewThreads) startBurst()
+  }, [canViewThreads, triggerSync, loadThreads, startBurst])
 
   const mergedThreads = React.useMemo(() => {
     const merged = mergeOptimisticEmailThreads(
@@ -462,7 +465,7 @@ function PersonEmailThreads({
 
   return (
     <>
-      {!isPending ? (
+      {canViewThreads && !isPending ? (
         <PersonEmailShareControl
           personId={personId}
           reloadToken={threadsRevision}
@@ -472,8 +475,8 @@ function PersonEmailThreads({
       ) : null}
       <EmailThreadsPanel
         threads={mergedThreads}
-        loading={isPending || refreshing}
-        error={error?.message ?? null}
+        loading={(canViewThreads && isPending) || refreshing}
+        error={canViewThreads ? (error?.message ?? null) : null}
         canCompose={canUseComposer && channels.length > 0}
         composeDisabledHint={composeDisabledHint}
         onComposeNew={onComposeNew}

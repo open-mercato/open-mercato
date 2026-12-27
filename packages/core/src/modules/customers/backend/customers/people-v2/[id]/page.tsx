@@ -359,10 +359,12 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     [injectedTabIds, searchParams],
   )
   const [selectedTab, setSelectedTab] = React.useState<PersonTabId>(initialTab)
+  const canViewEmailsTab = canViewInteractions || canComposeEmail
   const hiddenTabIds = React.useMemo(() => {
     if (!isChromeReady) return []
     return [
       ...(!canViewActivityTab ? ['activities'] : []),
+      ...(!canViewEmailsTab ? ['emails'] : []),
       ...(!canViewTasks ? ['tasks'] : []),
       ...(!canViewCompanies ? ['companies'] : []),
       ...(!canViewDeals ? ['deals'] : []),
@@ -370,9 +372,15 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
       ...(!canViewFiles ? ['files'] : []),
       ...(!canViewHistory ? ['changelog'] : []),
     ]
-  }, [isChromeReady, canViewActivityTab, canViewTasks, canViewCompanies, canViewDeals, canViewActivities, canViewFiles, canViewHistory])
+  }, [isChromeReady, canViewActivityTab, canViewEmailsTab, canViewTasks, canViewCompanies, canViewDeals, canViewActivities, canViewFiles, canViewHistory])
+  const firstVisibleTab = React.useMemo(() => {
+    const hidden = new Set(hiddenTabIds)
+    const builtIn = PERSON_DETAIL_TAB_IDS.find((tabId) => !hidden.has(tabId))
+    if (builtIn) return builtIn
+    return injectedTabIds.find((tabId) => !hidden.has(tabId)) ?? ''
+  }, [hiddenTabIds, injectedTabIds])
   const activeTab = isChromeReady && hiddenTabIds.includes(selectedTab)
-    ? (canViewActivityTab ? 'activities' : 'emails')
+    ? firstVisibleTab
     : selectedTab
 
   React.useEffect(() => {
@@ -690,11 +698,12 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                     )
                   }
 
-                  if (activeTab === 'emails') {
+                  if (isChromeReady && activeTab === 'emails' && canViewEmailsTab) {
                     return (
                       <PersonEmailThreadsTab
                         personId={personId}
                         defaultRecipient={data.person?.primaryEmail ?? null}
+                        canViewThreads={canViewInteractions}
                         canCompose={canComposeEmail}
                         canConnectMailbox={canConnectMailbox}
                         canShareConversation={canShareConversation}

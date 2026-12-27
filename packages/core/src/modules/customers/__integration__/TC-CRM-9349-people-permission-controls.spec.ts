@@ -62,7 +62,7 @@ test('a People viewer can browse without unauthorized controls or related reques
     const login = await page.request.post('/api/auth/login', { form: { email, password } })
     expect(login.ok()).toBe(true)
     const unauthorizedRequests: string[] = []
-    const relatedPersonPath = new RegExp(`^/api/customers/people/${personId}/(companies|roles)(/|$)`)
+    const relatedPersonPath = new RegExp(`^/api/customers/people/${personId}/(companies|roles|email-threads|email-share)(/|$)`)
     page.on('request', (outgoing) => {
       const { pathname } = new URL(outgoing.url())
       if (relatedPersonPath.test(pathname) || restrictedRequests.some((path) => pathname === path || pathname.startsWith(`${path}/`))) {
@@ -77,11 +77,11 @@ test('a People viewer can browse without unauthorized controls or related reques
     await expect(personRow.getByRole('checkbox')).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Set normal priority', exact: true })).toHaveCount(0)
 
-    const emailsLoaded = page.waitForResponse((response) =>
-      new URL(response.url()).pathname === `/api/customers/people/${personId}/email-threads` && response.ok(),
+    const personLoaded = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api/customers/people/${personId}` && response.ok(),
     )
     await page.goto(`/backend/customers/people-v2/${personId}?tab=files`)
-    await emailsLoaded
+    await personLoaded
     await expect(page.getByRole('heading', { name: displayName })).toBeVisible()
     const firstName = page.getByRole('textbox', { name: /first name/i })
     if (!(await firstName.isVisible())) {
@@ -89,7 +89,7 @@ test('a People viewer can browse without unauthorized controls or related reques
     }
     await expect(firstName).toHaveValue('Permission')
     await expect(firstName).toBeDisabled()
-    await expect(page.getByRole('tab', { name: 'Emails', exact: true })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByRole('tab', { name: 'Emails', exact: true })).toHaveCount(0)
     await expect(page.getByRole('tab', { name: 'Files', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: /^(Save|Delete|Edit tags|Send message|Manage fields)$/i })).toHaveCount(0)
     await expect(page.getByRole('link', { name: 'Connect your mailbox' })).toHaveCount(0)
