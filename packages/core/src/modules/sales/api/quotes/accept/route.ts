@@ -4,6 +4,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { normalizeIsoToken } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
@@ -64,7 +65,14 @@ export async function POST(req: Request) {
       if (rateLimitResponse) return rateLimitResponse
     }
 
+<<<<<<< HEAD
     const { token } = quoteAcceptSchema.parse(await req.json().catch(() => ({})))
+=======
+    const { token, expectedUpdatedAt } = quoteAcceptSchema.parse(await readPublicRequestJson(req).catch((error: unknown) => {
+      if (error instanceof PublicRequestBodyTooLargeError) throw error
+      return {}
+    }))
+>>>>>>> 21e3f274e7 (fix(sales): invalidate sent quote acceptance link on line and adjustment edits (#14493))
     const auth = await getAuthFromRequest(req)
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager).fork()
@@ -115,6 +123,49 @@ export async function POST(req: Request) {
         })
       }
 
+<<<<<<< HEAD
+=======
+      if (expectedUpdatedAt !== undefined) {
+        const expectedIso = normalizeIsoToken(expectedUpdatedAt)
+        const currentIso = quote.updatedAt instanceof Date
+          ? quote.updatedAt.toISOString()
+          : typeof quote.updatedAt === 'string'
+            ? normalizeIsoToken(quote.updatedAt)
+            : null
+        if (!expectedIso || !currentIso || currentIso !== expectedIso) {
+          throw new CrudHttpError(409, {
+            error: translate(
+              'sales.quotes.accept.changed',
+              'This quote has been updated since you opened it. Please reload the page to review the latest terms before accepting.',
+            ),
+            code: 'quote_changed',
+          })
+        }
+      }
+
+      const rawRequirement = quote.approvalRequirement ?? null
+      const gate = rawRequirement
+        ? await evaluateQuoteApprovalGate({
+            rawRequirement,
+            quote,
+            lookupApproval: createQuoteApprovalLookup(
+              container,
+              { tenantId: quote.tenantId, organizationId: quote.organizationId },
+              trx,
+            ),
+          })
+        : 'not_required'
+      if (gate === 'unsatisfied') {
+        throw new CrudHttpError(409, {
+          error: translate(
+            'sales.quotes.accept.requiresApproval',
+            'This quote needs approval for its current total before it can be accepted. Please contact the seller.',
+          ),
+          code: 'quote_requires_approval',
+        })
+      }
+
+>>>>>>> 21e3f274e7 (fix(sales): invalidate sent quote acceptance link on line and adjustment edits (#14493))
       quote.status = 'confirmed'
       quote.statusEntryId = await resolveStatusEntryIdByValue(trx, {
         tenantId: quote.tenantId,
@@ -211,6 +262,20 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid or expired quote', schema: z.object({ error: z.string() }) },
         { status: 403, description: 'Cross-site request rejected', schema: z.object({ error: z.string() }) },
         { status: 404, description: 'Quote not found', schema: z.object({ error: z.string() }) },
+<<<<<<< HEAD
+=======
+        {
+          status: 409,
+          description: 'The quote changed since it was viewed or requires an approval that no longer covers it',
+          schema: z.object({ error: z.string(), code: z.enum(['quote_requires_approval', 'quote_changed']) }),
+        },
+        {
+          status: 422,
+          description: 'Recurring quote has no lines or its start date has passed',
+          schema: recurringQuoteConversionErrorSchema,
+        },
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
+>>>>>>> 21e3f274e7 (fix(sales): invalidate sent quote acceptance link on line and adjustment edits (#14493))
         { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
       ],
     },
