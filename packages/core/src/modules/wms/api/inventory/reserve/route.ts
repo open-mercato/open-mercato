@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { inventoryReservationCreateSchema } from '../../../data/validators'
+import { inventoryReservationCreateSchema, inventoryReservationCreateWriteSchema } from '../../../data/validators'
 import { executeWmsCustomPostRoute } from '../helpers'
 
 export const metadata = {
@@ -11,7 +11,7 @@ export async function POST(request: Request) {
   return executeWmsCustomPostRoute({
     request,
     routePath: 'wms/inventory/reserve',
-    inputSchema: inventoryReservationCreateSchema,
+    inputSchema: inventoryReservationCreateWriteSchema,
     commandId: 'wms.inventory.reserve',
     requiredFeatureSets: [['wms.manage_reservations']],
     describeResource: (input) => ({

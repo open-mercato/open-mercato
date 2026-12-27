@@ -9,6 +9,7 @@ import {
   CalendarInteractionStatus,
 } from '../../data/entities'
 import enrichers from '../../data/enrichers'
+import { hashAttendeeEmail } from '../content-hash'
 import { runOutboundSync } from '../outbound-runner'
 import { CalendarProviderUnavailableError } from '../provider/errors'
 import { FakeCalendarProviderAdapter } from '../provider/fake-adapter'
@@ -283,6 +284,7 @@ describe('runOutboundSync', () => {
     expect(r1.action).toBe('inserted_provider')
     expect(link.syncedInteractionUpdatedAt).toEqual(interactionRow.updatedAt)
     expect(link.contentHash).toBeTruthy()
+    expect(link.attendeeEmailHashes).toEqual([hashAttendeeEmail('buyer@acme.com')])
     const insertHash = link.contentHash
     expect(em.findOne).toHaveBeenCalledWith(
       CommunicationChannel, { id: conn.channelId, tenantId: TENANT_ID }, undefined,
@@ -301,6 +303,7 @@ describe('runOutboundSync', () => {
 
     // 2. Patch
     interactionRow.title = 'Demo with Acme (Updated)'
+    interactionRow.participants = [{ email: 'new@acme.com', role: 'attendee' }]
     interactionRow.scheduledAt = '2026-03-28T23:00:00.000Z'
     interactionRow.durationMinutes = null
     interactionRow.timezone = 'Europe/Warsaw'
@@ -309,6 +312,7 @@ describe('runOutboundSync', () => {
     const r2 = await runOutboundSync(deps, { linkId: link.id, tenantId: TENANT_ID })
     expect(r2.action).toBe('patched_provider')
     expect(link.contentHash).not.toBe(insertHash)
+    expect(link.attendeeEmailHashes).toEqual([hashAttendeeEmail('new@acme.com')])
     expect(link.syncedInteractionUpdatedAt).toEqual(interactionRow.updatedAt)
     expect(patchEvent).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       event: expect.objectContaining({

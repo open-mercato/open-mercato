@@ -44,6 +44,17 @@ export function isLotEligible(lot: LotEligibilityInput, now: Date = new Date()):
   return true
 }
 
+export function isBalanceReservable(balance: {
+  location?: { type?: string | null; deletedAt?: Date | string | null } | string | null
+  warehouse?: { isActive?: boolean | null; deletedAt?: Date | string | null } | string | null
+  lot?: LotEligibilityInput | string
+}, now: Date): boolean {
+  const { location, warehouse, lot } = balance
+  if (warehouse && typeof warehouse !== 'string' && (warehouse.deletedAt || warehouse.isActive === false)) return false
+  if (location && typeof location !== 'string' && location.deletedAt) return false
+  return isBalanceLocationReservable(balance) && typeof lot !== 'string' && isLotEligible(lot, now)
+}
+
 type NumericLike = string | number | null | undefined
 
 type StrategyProfile = {
@@ -74,26 +85,14 @@ function toNumber(value: NumericLike): number {
   return 0
 }
 
-function buildBucketKey(bucket: InventoryStrategyBucket): string {
+export function buildBucketKey(bucket: Omit<InventoryStrategyBucket, 'createdAt'>): string {
   return [
     bucket.warehouseId,
     bucket.locationId,
     bucket.catalogVariantId,
     bucket.lotId ?? '',
-    bucket.serialNumber ?? '',
+    bucket.serialNumber?.trim() ?? '',
   ].join('::')
-}
-
-function resolveBucketSortValue(
-  bucket: InventoryStrategyBucket,
-  strategy: InventoryStrategy,
-  receiptMap: Map<string, Date>,
-): number {
-  const receiptAt = receiptMap.get(buildBucketKey(bucket))
-  if (strategy === 'fefo') {
-    return bucket.lotExpiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER
-  }
-  return receiptAt?.getTime() ?? bucket.createdAt.getTime()
 }
 
 export function sortBucketsForStrategy<T extends InventoryStrategyBucket>(
@@ -101,13 +100,16 @@ export function sortBucketsForStrategy<T extends InventoryStrategyBucket>(
   strategy: InventoryStrategy,
   receiptMap: Map<string, Date>,
 ): T[] {
+  const age = (bucket: T) => (receiptMap.get(buildBucketKey(bucket)) ?? bucket.createdAt).getTime()
   return [...buckets].sort((left, right) => {
-    const leftValue = resolveBucketSortValue(left, strategy, receiptMap)
-    const rightValue = resolveBucketSortValue(right, strategy, receiptMap)
-    if (leftValue === rightValue) {
-      return left.createdAt.getTime() - right.createdAt.getTime()
+    if (strategy === 'fefo') {
+      const leftExpiry = left.lotExpiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER
+      const rightExpiry = right.lotExpiresAt?.getTime() ?? Number.MAX_SAFE_INTEGER
+      if (leftExpiry !== rightExpiry) return leftExpiry - rightExpiry
     }
-    return strategy === 'lifo' ? rightValue - leftValue : leftValue - rightValue
+    const receiptOrder = age(left) - age(right)
+    if (receiptOrder === 0) return left.createdAt.getTime() - right.createdAt.getTime()
+    return strategy === 'lifo' ? -receiptOrder : receiptOrder
   })
 }
 

@@ -11,11 +11,17 @@ import {
 
 const mockFindApiKey = jest.fn()
 const mockIsStaffTenantActive = jest.fn()
+const mockIsSessionBoundApiKey = jest.fn()
+const mockResolveVerifiedSessionKeyUserId = jest.fn()
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   loadDictionary: async (locale: string) => locale === 'pl' ? polishMessages : {},
 }))
 jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
   findApiKeyBySecret: (...args: unknown[]) => mockFindApiKey(...args),
+}))
+jest.mock('@open-mercato/core/modules/api_keys/services/sessionKeyRoles', () => ({
+  isSessionBoundApiKey: (...args: unknown[]) => mockIsSessionBoundApiKey(...args),
+  resolveVerifiedSessionKeyUserId: (...args: unknown[]) => mockResolveVerifiedSessionKeyUserId(...args),
 }))
 jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
   isStaffTenantActive: (...args: unknown[]) => mockIsStaffTenantActive(...args),
@@ -25,6 +31,10 @@ beforeEach(() => {
   mockFindApiKey.mockReset()
   mockIsStaffTenantActive.mockReset()
   mockIsStaffTenantActive.mockResolvedValue(true)
+  mockIsSessionBoundApiKey.mockReset()
+  mockIsSessionBoundApiKey.mockReturnValue(false)
+  mockResolveVerifiedSessionKeyUserId.mockReset()
+  mockResolveVerifiedSessionKeyUserId.mockResolvedValue(null)
 })
 
 it.each([
@@ -172,6 +182,42 @@ it('accepts expression-bodied value-returning onReject callbacks for backward Ty
     const response = await fetch(`http://127.0.0.1:${port}`)
     expect(response.status).toBe(401)
     expect(rejectedReasons).toEqual(['invalid_or_expired'])
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  }
+})
+
+it('rejects a session-bound API key with 401 when its owner fails verification (e.g. SCIM deactivation)', async () => {
+  mockFindApiKey.mockResolvedValue({ id: 'key-session-1', tenantId: 'tenant-1', sessionUserId: 'user-1' })
+  mockIsStaffTenantActive.mockResolvedValue(true)
+  mockIsSessionBoundApiKey.mockReturnValue(true)
+  mockResolveVerifiedSessionKeyUserId.mockResolvedValue(null)
+  const onReject = jest.fn()
+  const server = createServer(async (request, response) => {
+    const record = await authenticateHttpApiKey(
+      () => ({} as EntityManager),
+      'omk_12345678.secret',
+      response,
+      request.headers['accept-language'],
+      { onReject },
+    )
+    if (record) response.end('authenticated')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const { port } = server.address() as AddressInfo
+    const englishResponse = await fetch(`http://127.0.0.1:${port}`)
+    expect(englishResponse.status).toBe(401)
+    expect(await englishResponse.json()).toEqual({ error: 'Invalid or expired API key' })
+
+    const polishResponse = await fetch(`http://127.0.0.1:${port}`, {
+      headers: { 'accept-language': 'pl-PL, en;q=0.5' },
+    })
+    expect(polishResponse.status).toBe(401)
+    expect(await polishResponse.json()).toEqual({
+      error: polishMessages['ai_assistant.errors.invalidOrExpiredApiKey'],
+    })
+    expect(onReject).toHaveBeenCalledWith('invalid_or_expired', undefined)
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
   }

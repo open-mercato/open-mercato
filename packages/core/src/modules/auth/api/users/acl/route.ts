@@ -336,6 +336,7 @@ export async function PUT(req: Request) {
       isSuperAdmin: requestedIsSuperAdmin,
       features: requestedFeatures,
       organizations: requestedOrganizations,
+      grantee: 'user',
     })
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })

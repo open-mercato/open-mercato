@@ -271,4 +271,37 @@ describe('stripe webhooks through the payment gateway webhook route', () => {
     expect(credentialsService.resolve).not.toHaveBeenCalled()
     expect(paymentGatewayService.syncTransactionStatus).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['empty string', '', ''],
+    ['whitespace only', '   ', '   '],
+    ['missing', undefined, ''],
+  ])('guard: rejects payment_intent.succeeded signed with blank key when stored webhookSecret is %s (#13941)', async (_label, storedSecret, signingSecret) => {
+    credentialsService.resolve.mockResolvedValueOnce({
+      secretKey: 'sk_test_local',
+      ...(storedSecret !== undefined ? { webhookSecret: storedSecret } : {}),
+    } as { secretKey: string; webhookSecret: string })
+
+    const response = await post(signedRequest(
+      'payment_intent.succeeded',
+      { id: 'pi_tenant_a', object: 'payment_intent', status: 'succeeded' },
+      signingSecret,
+    ))
+
+    expect(response.status).toBe(401)
+    expect(paymentGatewayService.syncTransactionStatus).not.toHaveBeenCalled()
+    expect(mockEnqueue).not.toHaveBeenCalled()
+  })
+
+  it('guard: rejects payment_intent.succeeded signed with an empty key when a real webhookSecret is configured (#13941)', async () => {
+    const response = await post(signedRequest(
+      'payment_intent.succeeded',
+      { id: 'pi_tenant_a', object: 'payment_intent', status: 'succeeded' },
+      '',
+    ))
+
+    expect(response.status).toBe(401)
+    expect(paymentGatewayService.syncTransactionStatus).not.toHaveBeenCalled()
+    expect(mockEnqueue).not.toHaveBeenCalled()
+  })
 })
