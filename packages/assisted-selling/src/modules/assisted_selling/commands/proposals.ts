@@ -1,0 +1,456 @@
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { registerCommand } from '@open-mercato/shared/lib/commands'
+import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { AssistedSellingMessage, AssistedSellingProposal, type AssistedSellingThread } from '../data/entities'
+import { emitAssistedSellingEvent } from '../events'
+import { assortmentScopeUnavailable, resolveTargetBuyerContext, type AssistedSellingTargetBuyer } from '../lib/buyerResolution'
+import { resolveCartService } from '../lib/cartAccess'
+import {
+  CART_PROPOSAL_CREATE_COMMAND_ID,
+  CART_PROPOSAL_REJECT_COMMAND_ID,
+  mapCartProposalError,
+  type CartProposalCreateCommandInput,
+  type CartProposalCreateCommandResult,
+  type CartProposalCreateLine,
+  type CartProposalRejectCommandInput,
+  type CartProposalRejectCommandResult,
+  type CartProposalRejectedLine,
+} from '../lib/cartProposalCommands'
+import { resolveOrBuildRepParticipant } from '../lib/participants'
+import { computeAssistedSellingRequestDigest } from '../lib/requestDigest'
+import { resolveEffectiveAssistedSellingSettings } from '../lib/settings'
+import { applyLiveProposalCountDelta, ensureTenantScope, requireAssistedSellingFeatures } from './shared'
+import {
+  PARTICIPANT_UNIQUE_INDEX,
+  emitParticipantJoined,
+  findRepParticipant,
+  joinThreadAsRep,
+  lockThreadForWrite,
+  requireActorId,
+  resolveThreadForCaller,
+  threadClosed,
+  type AssistedSellingCallerScope,
+} from './threads'
+
+const logger = createLogger('assisted_selling').child({ component: 'proposals' })
+
+export const ASSISTED_SELLING_PROPOSAL_AUTHOR_FEATURES = ['assisted_selling.proposals.author', 'cart.proposals.author']
+
+export const PROPOSAL_IDEMPOTENCY_UNIQUE_INDEX = 'assisted_selling_proposals_thread_idempotency_key_unique'
+
+type RecordScope = { tenantId: string; organizationId: string }
+
+/** The `201` body of authoring and re-author, stored verbatim as `response_snapshot` (spec §6.3). */
+export type AssistedSellingProposalSnapshot = {
+  proposalId: string
+  proposalCartId: string
+  messageId: string
+  expiresAt: string
+  rejectedLines: CartProposalRejectedLine[]
+}
+
+export type AssistedSellingProposalAuthorResult = AssistedSellingProposalSnapshot & { replayed: boolean }
+
+export function proposalNotFound(): CrudHttpError {
+  return new CrudHttpError(404, { error: 'assisted_selling.errors.proposal_not_found', code: 'proposal_not_found' })
+}
+
+function idempotencyKeyMismatch(): CrudHttpError {
+  return new CrudHttpError(409, { error: 'assisted_selling.errors.idempotency_key_mismatch', code: 'idempotency_key_mismatch' })
+}
+
+function assistedSellingUnavailable(): CrudHttpError {
+  return new CrudHttpError(409, { error: 'assisted_selling.errors.assisted_selling_unavailable', code: 'assisted_selling_unavailable' })
+}
+
+function cartReadUnavailable(): CrudHttpError {
+  return new CrudHttpError(503, { error: 'assisted_selling.errors.cart_read_unavailable', code: 'cart_read_unavailable' })
+}
+
+function cartNotFound(): CrudHttpError {
+  return new CrudHttpError(404, { error: 'assisted_selling.errors.cart_not_found', code: 'cart_not_found' })
+}
+
+/** More lines than the store allows is a validation error on `lines`, before any cart call (§8.9). */
+export function tooManyProposalLines(maximum: number): z.ZodError {
+  return new z.ZodError([
+    {
+      code: 'too_big',
+      origin: 'array',
+      maximum,
+      inclusive: true,
+      path: ['lines'],
+      message: `Too big: expected array to have <=${maximum} items`,
+      input: undefined,
+    },
+  ])
+}
+
+function forkEm(ctx: CommandRuntimeContext): EntityManager {
+  return ctx.container.resolve<EntityManager>('em').fork()
+}
+
+function scopeOf(record: RecordScope): RecordScope {
+  return { tenantId: record.tenantId, organizationId: record.organizationId }
+}
+
+/**
+ * Nested cart commands run in the record's organization (spec §6.3, rev 6.10): `cart.proposal.create`
+ * takes its author scope from the selected organization and `cart.proposal.reject` checks it.
+ */
+function nestedCartContext(ctx: CommandRuntimeContext, organizationId: string): CommandRuntimeContext {
+  return { ...ctx, selectedOrganizationId: organizationId, organizationScope: null }
+}
+
+async function executeCartCommand<TInput, TResult>(
+  ctx: CommandRuntimeContext,
+  organizationId: string,
+  commandId: string,
+  input: TInput,
+): Promise<TResult> {
+  const commandBus = ctx.container.resolve<CommandBus>('commandBus')
+  try {
+    const { result } = await commandBus.execute<TInput, TResult>(commandId, { input, ctx: nestedCartContext(ctx, organizationId) })
+    return result
+  } catch (error) {
+    return mapCartProposalError(error)
+  }
+}
+
+export async function rejectProposalCart(
+  ctx: CommandRuntimeContext,
+  scope: RecordScope,
+  proposalCartId: string,
+): Promise<CartProposalRejectCommandResult> {
+  return executeCartCommand<CartProposalRejectCommandInput, CartProposalRejectCommandResult>(
+    ctx,
+    scope.organizationId,
+    CART_PROPOSAL_REJECT_COMMAND_ID,
+    { proposalCartId, tenantId: scope.tenantId, organizationId: scope.organizationId, rejectedBy: 'author' },
+  )
+}
+
+/**
+ * Compensation for a proposal cart no local row will reference (spec §6.3, I3). A failure is
+ * reported and swallowed: the orphan is listed nowhere and expires at its own `expires_at`.
+ */
+export async function rejectProposalCartBestEffort(ctx: CommandRuntimeContext, scope: RecordScope, proposalCartId: string): Promise<void> {
+  try {
+    await rejectProposalCart(ctx, scope, proposalCartId)
+  } catch (error) {
+    logger.error('could not reject an orphaned proposal cart', { proposalCartId, err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'assisted_selling', code: 'assisted_selling.proposal_cart_compensation_failed' })
+  }
+}
+
+export async function findProposalByIdempotencyKey(
+  em: EntityManager,
+  thread: RecordScope & { id: string },
+  idempotencyKey: string,
+): Promise<AssistedSellingProposal | null> {
+  return findOneWithDecryption(
+    em,
+    AssistedSellingProposal,
+    { tenantId: thread.tenantId, organizationId: thread.organizationId, threadId: thread.id, idempotencyKey, deletedAt: null },
+    undefined,
+    scopeOf(thread),
+  )
+}
+
+function snapshotOf(proposal: AssistedSellingProposal): AssistedSellingProposalSnapshot {
+  const stored = proposal.responseSnapshot as Partial<AssistedSellingProposalSnapshot> | null | undefined
+  return {
+    proposalId: stored?.proposalId ?? proposal.id,
+    proposalCartId: stored?.proposalCartId ?? proposal.proposalCartId,
+    messageId: stored?.messageId ?? '',
+    expiresAt: stored?.expiresAt ?? proposal.expiresAt.toISOString(),
+    rejectedLines: stored?.rejectedLines ?? [],
+  }
+}
+
+/** A replayed key: the same digest answers the stored snapshot, another digest `409` (S23). */
+export function replayOrMismatch(existing: AssistedSellingProposal, requestDigest: string): AssistedSellingProposalAuthorResult {
+  if (existing.requestDigest !== requestDigest) throw idempotencyKeyMismatch()
+  return { ...snapshotOf(existing), replayed: true }
+}
+
+/**
+ * Spec §6.1: every proposal path resolves the record within the caller's tenant and organizations.
+ * A miss, another organization's proposal and an unknown id answer the same `404`.
+ */
+export async function resolveProposalForCaller(
+  em: EntityManager,
+  scope: AssistedSellingCallerScope,
+  proposalId: string,
+): Promise<AssistedSellingProposal> {
+  if (Array.isArray(scope.organizationIds) && scope.organizationIds.length === 0) throw proposalNotFound()
+  const where: Record<string, unknown> = { id: proposalId, tenantId: scope.tenantId, deletedAt: null }
+  if (Array.isArray(scope.organizationIds)) where.organizationId = { $in: scope.organizationIds }
+  const decryptionOrganizationId =
+    Array.isArray(scope.organizationIds) && scope.organizationIds.length === 1 ? scope.organizationIds[0] : null
+  const proposal = await findOneWithDecryption(em, AssistedSellingProposal, where, undefined, {
+    tenantId: scope.tenantId,
+    organizationId: decryptionOrganizationId,
+  })
+  if (!proposal) throw proposalNotFound()
+  return proposal
+}
+
+/** The §8.1 login-merge path: another target basket and buyer, an author who keeps their participant. */
+export type AssistedSellingMergeTarget = {
+  targetCartId: string
+  targetBuyer: AssistedSellingTargetBuyer
+}
+
+export type PerformAuthorProposalParams = {
+  ctx: CommandRuntimeContext
+  thread: AssistedSellingThread
+  lines: CartProposalCreateLine[]
+  note?: string | null
+  idempotencyKey: string
+  requestDigest: string
+  authorActorId: string
+  merge?: AssistedSellingMergeTarget
+}
+
+type AuthorWriteOutcome =
+  | { kind: 'winner'; winner: AssistedSellingProposal }
+  | {
+      kind: 'written'
+      thread: AssistedSellingThread
+      snapshot: AssistedSellingProposalSnapshot
+      participantId: string
+      joined: boolean
+    }
+
+async function writeAuthoredProposal(
+  em: EntityManager,
+  params: PerformAuthorProposalParams,
+  targetCartId: string,
+  created: CartProposalCreateCommandResult,
+): Promise<AuthorWriteOutcome> {
+  const { thread, authorActorId, idempotencyKey, requestDigest, merge } = params
+  let outcome: AuthorWriteOutcome | null = null
+  let counted: { thread: AssistedSellingThread; now: Date } | null = null
+  await withAtomicFlush(
+    em,
+    [
+      async () => {
+        const locked = await lockThreadForWrite(em, thread)
+        if (!merge && locked.status !== 'open') throw threadClosed()
+        const winner = await findProposalByIdempotencyKey(em, locked, idempotencyKey)
+        if (winner) {
+          outcome = { kind: 'winner', winner }
+          return
+        }
+        let participantId: string
+        let joined = false
+        if (merge) {
+          const { participant, isNew } = await resolveOrBuildRepParticipant(em, { ...scopeOf(locked), threadId: locked.id }, authorActorId)
+          if (isNew) em.persist(participant)
+          participantId = participant.id
+        } else {
+          const present = await findRepParticipant(em, locked, authorActorId)
+          const joinOutcome = present && !present.leftAt
+            ? { participant: present, joined: false }
+            : await joinThreadAsRep(em, locked, authorActorId)
+          participantId = joinOutcome.participant.id
+          joined = joinOutcome.joined
+        }
+
+        const now = new Date(Math.max(Date.now(), locked.updatedAt.getTime() + 1))
+        const proposalId = randomUUID()
+        const messageId = randomUUID()
+        const expiresAt = new Date(created.expiresAt)
+        const snapshot: AssistedSellingProposalSnapshot = {
+          proposalId,
+          proposalCartId: created.proposalCartId,
+          messageId,
+          expiresAt: expiresAt.toISOString(),
+          rejectedLines: created.rejectedLines ?? [],
+        }
+        const proposal = em.create(AssistedSellingProposal, {
+          id: proposalId,
+          tenantId: locked.tenantId,
+          organizationId: locked.organizationId,
+          threadId: locked.id,
+          proposalCartId: created.proposalCartId,
+          targetCartId,
+          authoredByActorType: 'rep' as const,
+          authoredByActorId: authorActorId,
+          status: 'published' as const,
+          publishedAt: now,
+          expiresAt,
+          idempotencyKey,
+          requestDigest,
+          responseSnapshot: snapshot,
+          createdAt: now,
+          updatedAt: now,
+        })
+        const message = em.create(AssistedSellingMessage, {
+          id: messageId,
+          tenantId: locked.tenantId,
+          organizationId: locked.organizationId,
+          threadId: locked.id,
+          participantId,
+          body: params.note?.trim() ?? '',
+          bodyFormat: 'text' as const,
+          proposalId,
+          sentAt: now,
+          createdAt: now,
+          updatedAt: now,
+        })
+        locked.lastActivityAt = now
+        locked.updatedAt = now
+        em.persist(proposal)
+        em.persist(message)
+        em.persist(locked)
+        counted = { thread: locked, now }
+        outcome = { kind: 'written', thread: locked, snapshot, participantId, joined }
+      },
+      async () => {
+        const pending = counted as { thread: AssistedSellingThread; now: Date } | null
+        if (pending) await applyLiveProposalCountDelta(em, pending.thread, 1, pending.now)
+      },
+    ],
+    { transaction: true, label: 'assisted_selling.proposal.author' },
+  )
+  return outcome as unknown as AuthorWriteOutcome
+}
+
+/** One retry after a lost participant race (#9359): the winner's row is read under the lock. */
+async function writeWithParticipantRetry(
+  params: PerformAuthorProposalParams,
+  targetCartId: string,
+  created: CartProposalCreateCommandResult,
+): Promise<AuthorWriteOutcome> {
+  try {
+    // A fresh unit of work per attempt: the rolled-back attempt must not leave managed rows behind.
+    return await writeAuthoredProposal(forkEm(params.ctx), params, targetCartId, created)
+  } catch (error) {
+    if (!isUniqueViolation(error, PARTICIPANT_UNIQUE_INDEX)) throw error
+    // Retry outside the identity map of the rolled-back participant insertion.
+    return writeAuthoredProposal(forkEm(params.ctx), params, targetCartId, created)
+  }
+}
+
+/**
+ * Spec §6.3 in full, shared by authoring, re-author and the login-merge re-author. The caller has
+ * resolved the thread and checked the features in its organization.
+ */
+export async function performAuthorProposal(params: PerformAuthorProposalParams): Promise<AssistedSellingProposalAuthorResult> {
+  const { ctx, thread, lines, idempotencyKey, requestDigest, merge } = params
+  const threadScope = scopeOf(thread)
+
+  // Read the replay outside the request identity map so a committed winner is always visible.
+  const existing = await findProposalByIdempotencyKey(forkEm(ctx), thread, idempotencyKey)
+  if (existing) return replayOrMismatch(existing, requestDigest)
+
+  if (!merge && thread.status !== 'open') throw threadClosed()
+
+  // Settings are read on their own unit of work, never cached on the request EntityManager.
+  const settings = await resolveEffectiveAssistedSellingSettings(forkEm(ctx), { ...threadScope, storeId: thread.storeId })
+  if (settings.mode !== 'rep') throw assistedSellingUnavailable()
+  if (lines.length > settings.maxProposalLines) throw tooManyProposalLines(settings.maxProposalLines)
+
+  const targetCartId = merge?.targetCartId ?? thread.buyerCartId
+  const cartService = resolveCartService(ctx.container)
+  if (!cartService?.getForOrganizations) throw cartReadUnavailable()
+  const basket = await cartService.getForOrganizations({
+    tenantId: thread.tenantId,
+    organizationIds: [thread.organizationId],
+    cartId: targetCartId,
+  })
+  if (!basket || basket.tenantId !== thread.tenantId || basket.kind !== 'basket') throw cartNotFound()
+  if (basket.storeId !== thread.storeId) throw assortmentScopeUnavailable()
+
+  const buyer: AssistedSellingTargetBuyer = merge?.targetBuyer ?? {
+    customerId: basket.customerId ?? null,
+    customerUserId: basket.customerUserId ?? null,
+  }
+  const buyerContext = await resolveTargetBuyerContext(ctx.container, { ...threadScope, storeId: thread.storeId }, buyer)
+
+  const created = await executeCartCommand<CartProposalCreateCommandInput, CartProposalCreateCommandResult>(
+    ctx,
+    thread.organizationId,
+    CART_PROPOSAL_CREATE_COMMAND_ID,
+    { targetCartId, lines, ttlSeconds: settings.proposalTtlSeconds, buyerContext },
+  )
+
+  let outcome: AuthorWriteOutcome
+  try {
+    outcome = await writeWithParticipantRetry(params, targetCartId, created)
+  } catch (error) {
+    await rejectProposalCartBestEffort(ctx, threadScope, created.proposalCartId)
+    if (isUniqueViolation(error, PROPOSAL_IDEMPOTENCY_UNIQUE_INDEX)) {
+      // Read the committed winner outside the identity map of the rolled-back transaction.
+      const winner = await findProposalByIdempotencyKey(forkEm(ctx), thread, idempotencyKey)
+      if (winner) return replayOrMismatch(winner, requestDigest)
+    }
+    throw error
+  }
+
+  if (outcome.kind === 'winner') {
+    await rejectProposalCartBestEffort(ctx, threadScope, created.proposalCartId)
+    return replayOrMismatch(outcome.winner, requestDigest)
+  }
+
+  const written = outcome.thread
+  const emitScope = scopeOf(written)
+  if (outcome.joined) await emitParticipantJoined(written, outcome.participantId)
+  await emitAssistedSellingEvent(
+    'assisted_selling.proposal.published',
+    { threadId: written.id, proposalId: outcome.snapshot.proposalId, ...emitScope },
+    emitScope,
+  )
+  await emitAssistedSellingEvent(
+    'assisted_selling.message.posted',
+    { threadId: written.id, messageId: outcome.snapshot.messageId, ...emitScope },
+    emitScope,
+  )
+  return { ...outcome.snapshot, replayed: false }
+}
+
+export function normalizeProposalNote(note: string | null | undefined): string | null {
+  const trimmed = note?.trim()
+  return trimmed ? trimmed : null
+}
+
+export type AssistedSellingProposalAuthorInput = AssistedSellingCallerScope & {
+  threadId: string
+  lines: CartProposalCreateLine[]
+  note?: string
+  idempotencyKey: string
+}
+
+const authorProposalCommand: CommandHandler<AssistedSellingProposalAuthorInput, AssistedSellingProposalAuthorResult> = {
+  id: 'assisted_selling.proposal.author',
+  isUndoable: false,
+  async execute(input, ctx: CommandRuntimeContext) {
+    ensureTenantScope(ctx, input.tenantId)
+    const authorActorId = requireActorId(ctx)
+    const thread = await resolveThreadForCaller(forkEm(ctx), input, input.threadId)
+    await requireAssistedSellingFeatures(ctx, ASSISTED_SELLING_PROPOSAL_AUTHOR_FEATURES, thread.organizationId)
+    const note = normalizeProposalNote(input.note)
+    return performAuthorProposal({
+      ctx,
+      thread,
+      lines: input.lines,
+      note,
+      idempotencyKey: input.idempotencyKey,
+      requestDigest: computeAssistedSellingRequestDigest({ lines: input.lines, note }),
+      authorActorId,
+    })
+  },
+}
+
+registerCommand(authorProposalCommand)
+
+export { authorProposalCommand }

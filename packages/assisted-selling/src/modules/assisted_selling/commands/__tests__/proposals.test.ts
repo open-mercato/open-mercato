@@ -1,0 +1,506 @@
+const mockEmit = jest.fn(async (..._args: unknown[]) => undefined)
+const mockReportError = jest.fn()
+
+jest.mock('../../events', () => ({ emitAssistedSellingEvent: (...args: unknown[]) => mockEmit(...args) }))
+jest.mock('../../lib/settings', () => ({ resolveEffectiveAssistedSellingSettings: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: () => ({ reportError: mockReportError }) }))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({ translate: (key: string, fallback?: string) => fallback ?? key })),
+}))
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: jest.fn((em: { findOne: (...args: unknown[]) => unknown }, entity: unknown, where: unknown, options?: unknown) =>
+    em.findOne(entity, where, options),
+  ),
+}))
+
+import { z } from 'zod'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import {
+  AssistedSellingMessage,
+  AssistedSellingParticipant,
+  AssistedSellingProposal,
+  AssistedSellingThread,
+} from '../../data/entities'
+import { resolveEffectiveAssistedSellingSettings } from '../../lib/settings'
+import { computeAssistedSellingRequestDigest } from '../../lib/requestDigest'
+import { ORG_A, ORG_B, STORE, TENANT_A, participant, proposal, thread } from '../../lib/__tests__/conversationStore'
+import { authorProposalCommand } from '../proposals'
+import {
+  REP_ID,
+  THREAD_ID,
+  createActionStore,
+  makeActionCtx,
+  makeRbac,
+  participantUniqueViolation,
+  settings,
+  withApiKeyAuth,
+} from './actionStore'
+
+const resolveSettingsMock = resolveEffectiveAssistedSellingSettings as jest.MockedFunction<typeof resolveEffectiveAssistedSellingSettings>
+
+export const PRODUCT_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+export const NEW_CART_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+export const CUSTOMER_USER_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+const EXPIRES_AT = '2026-12-30T10:00:00.000Z'
+const BUYER_CART_ID = `${THREAD_ID.slice(0, 35)}c`
+const repUser = { id: REP_ID, tenantId: TENANT_A, deletedAt: null, name: 'Rep One' }
+const lines = [{ productId: PRODUCT_ID, variantId: null, quantity: '2' }]
+const input = { tenantId: TENANT_A, organizationIds: [ORG_A], threadId: THREAD_ID, lines, note: 'Four more get the tier', idempotencyKey: 'key-12345678' }
+const digest = computeAssistedSellingRequestDigest({ lines, note: 'Four more get the tier' })
+const assortmentScope = { mode: 'all' }
+const resolvedBuyer = {
+  tenantId: TENANT_A,
+  organizationId: ORG_A,
+  storeId: STORE,
+  customerId: 'person-new',
+  customerIds: ['person-new'],
+  customerUserId: null,
+  customerGroupIds: ['group-1'],
+  priceKindId: 'kind-1',
+  taxMode: 'gross',
+  currencyCode: 'EUR',
+  buyerDigest: 'digest-1',
+  assortmentScope,
+}
+
+type CommandCall = { id: string; input: Record<string, unknown>; ctx: CommandRuntimeContext }
+
+export function makeServices(overrides: {
+  basket?: Record<string, unknown> | null
+  cartService?: unknown
+  storeContextService?: unknown
+  create?: (input: Record<string, unknown>) => unknown
+  reject?: (input: Record<string, unknown>) => unknown
+} = {}) {
+  const calls: CommandCall[] = []
+  const basket = overrides.basket === undefined
+    ? { id: BUYER_CART_ID, tenantId: TENANT_A, organizationId: ORG_A, storeId: STORE, kind: 'basket', status: 'active', customerId: null, customerUserId: null }
+    : overrides.basket
+  const cartService = overrides.cartService ?? {
+    getForOrganizations: jest.fn(async () => basket),
+    getProposalCartLines: jest.fn(async () => lines),
+  }
+  const storeContextService = overrides.storeContextService ?? { resolveForBuyer: jest.fn(async () => resolvedBuyer) }
+  let created = 0
+  const commandBus = {
+    execute: jest.fn(async (id: string, options: { input: Record<string, unknown>; ctx: CommandRuntimeContext }) => {
+      calls.push({ id, input: options.input, ctx: options.ctx })
+      if (id === 'cart.proposal.create') {
+        created += 1
+        const result = overrides.create
+          ? await overrides.create(options.input)
+          : {
+              proposalCartId: created === 1 ? NEW_CART_ID : `${NEW_CART_ID.slice(0, 35)}${created}`,
+              tenantId: TENANT_A,
+              organizationId: ORG_A,
+              lines: [],
+              totals: {},
+              rejectedLines: [{ productId: 'other', variantId: null, reason: 'product_unavailable' }],
+              expiresAt: EXPIRES_AT,
+            }
+        return { result }
+      }
+      if (id === 'cart.proposal.reject') {
+        const result = overrides.reject
+          ? await overrides.reject(options.input)
+          : { proposalCartId: options.input.proposalCartId, status: 'abandoned', alreadyResolved: false }
+        return { result }
+      }
+      throw new Error(`[internal] unexpected command ${id}`)
+    }),
+  }
+  return {
+    calls,
+    cartService,
+    storeContextService,
+    services: { commandBus, cartService, storeContextService } as Record<string, unknown>,
+    rejects: () => calls.filter((call) => call.id === 'cart.proposal.reject'),
+    creates: () => calls.filter((call) => call.id === 'cart.proposal.create'),
+  }
+}
+
+async function rejection(promise: Promise<unknown>) {
+  const error = await promise.catch((err: unknown) => err)
+  expect(isCrudHttpError(error)).toBe(true)
+  return error as { status: number; body: Record<string, unknown> }
+}
+
+function idempotencyViolation(): Error {
+  return Object.assign(
+    new Error('duplicate key value violates unique constraint "assisted_selling_proposals_thread_idempotency_key_unique"'),
+    { code: '23505', constraint: 'assisted_selling_proposals_thread_idempotency_key_unique' },
+  )
+}
+
+function storedProposal(extra: Record<string, unknown> = {}) {
+  return proposal('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', THREAD_ID, {
+    status: 'published',
+    idempotencyKey: input.idempotencyKey,
+    requestDigest: digest,
+    responseSnapshot: { proposalId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', proposalCartId: 'winner-cart', messageId: 'winner-message', expiresAt: EXPIRES_AT, rejectedLines: [] },
+    ...extra,
+  })
+}
+
+beforeEach(() => {
+  mockEmit.mockClear()
+  mockReportError.mockClear()
+  resolveSettingsMock.mockReset()
+  resolveSettingsMock.mockResolvedValue(settings('rep'))
+})
+
+describe('assisted_selling.proposal.author', () => {
+  it('authors on the buyer basket, joins the rep, writes the proposal and its message, and counts it', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices()
+
+    const result = await authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services }))
+
+    expect(result).toEqual({
+      proposalId: expect.any(String),
+      proposalCartId: NEW_CART_ID,
+      messageId: expect.any(String),
+      expiresAt: EXPIRES_AT,
+      rejectedLines: [{ productId: 'other', variantId: null, reason: 'product_unavailable' }],
+      replayed: false,
+    })
+    const { replayed: _replayed, ...snapshot } = result
+    expect(store.rows(AssistedSellingProposal)).toEqual([
+      expect.objectContaining({
+        id: result.proposalId,
+        organizationId: ORG_A,
+        threadId: THREAD_ID,
+        proposalCartId: NEW_CART_ID,
+        targetCartId: BUYER_CART_ID,
+        authoredByActorType: 'rep',
+        authoredByActorId: REP_ID,
+        status: 'published',
+        expiresAt: new Date(EXPIRES_AT),
+        idempotencyKey: input.idempotencyKey,
+        requestDigest: digest,
+        responseSnapshot: snapshot,
+      }),
+    ])
+    expect(store.rows(AssistedSellingMessage)).toEqual([
+      expect.objectContaining({ id: result.messageId, proposalId: result.proposalId, body: 'Four more get the tier', bodyFormat: 'text' }),
+    ])
+    expect(store.rows(AssistedSellingParticipant)).toEqual([expect.objectContaining({ actorType: 'rep', actorId: REP_ID })])
+    const [row] = store.rows(AssistedSellingThread)
+    expect(row).toMatchObject({ liveProposalCount: 1, assignedActorId: REP_ID })
+    expect((row.updatedAt as Date).getTime()).toBeGreaterThan(new Date('2026-12-01T10:00:00.000Z').getTime())
+    expect(store.lockCalls()).toHaveLength(1)
+    expect(deps.creates()).toEqual([
+      {
+        id: 'cart.proposal.create',
+        input: {
+          targetCartId: BUYER_CART_ID,
+          lines,
+          ttlSeconds: 259200,
+          buyerContext: {
+            customerId: 'person-new',
+            customerIds: ['person-new'],
+            customerGroupIds: ['group-1'],
+            priceKindId: 'kind-1',
+            taxMode: 'gross',
+            currencyCode: 'EUR',
+            buyerDigest: 'digest-1',
+            assortmentScope,
+          },
+        },
+        ctx: expect.objectContaining({ selectedOrganizationId: ORG_A, organizationScope: null }),
+      },
+    ])
+    expect(deps.rejects()).toEqual([])
+    expect(mockEmit.mock.calls.map((call) => call[0])).toEqual([
+      'assisted_selling.participant.joined',
+      'assisted_selling.proposal.published',
+      'assisted_selling.message.posted',
+    ])
+    expect(mockEmit.mock.calls[1]).toEqual([
+      'assisted_selling.proposal.published',
+      { threadId: THREAD_ID, proposalId: result.proposalId, tenantId: TENANT_A, organizationId: ORG_A },
+      { tenantId: TENANT_A, organizationId: ORG_A },
+    ])
+    expect(mockEmit.mock.calls[2][2]).toEqual({ tenantId: TENANT_A, organizationId: ORG_A })
+  })
+
+  it('writes an empty message body without a note and emits no join for a present rep', async () => {
+    const store = createActionStore({
+      threads: [thread(THREAD_ID, { assignedActorId: REP_ID })],
+      participants: [participant('66666666-6666-4666-8666-666666666666', THREAD_ID, { actorType: 'rep', actorId: REP_ID })],
+      users: [repUser],
+    })
+    const deps = makeServices()
+
+    await authorProposalCommand.execute({ ...input, note: '   ' }, makeActionCtx({ em: store.em, services: deps.services }))
+
+    expect(store.rows(AssistedSellingMessage)[0]).toMatchObject({ body: '', participantId: '66666666-6666-4666-8666-666666666666' })
+    expect(store.rows(AssistedSellingProposal)[0].requestDigest).toBe(computeAssistedSellingRequestDigest({ lines, note: null }))
+    expect(mockEmit.mock.calls.map((call) => call[0])).toEqual(['assisted_selling.proposal.published', 'assisted_selling.message.posted'])
+  })
+
+  it('authors in the thread organization when the caller selected another one', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices()
+    const rbac = makeRbac(['assisted_selling.*', 'cart.*'])
+    const ctx = { ...makeActionCtx({ em: store.em, rbac, services: deps.services }), selectedOrganizationId: ORG_B, organizationIds: [ORG_A, ORG_B] }
+
+    await authorProposalCommand.execute({ ...input, organizationIds: [ORG_A, ORG_B] }, ctx as CommandRuntimeContext)
+
+    expect(rbac.userHasAllFeatures).toHaveBeenCalledWith(REP_ID, ['assisted_selling.proposals.author', 'cart.proposals.author'], { tenantId: TENANT_A, organizationId: ORG_A })
+    expect(deps.creates()[0].ctx).toMatchObject({ selectedOrganizationId: ORG_A, organizationScope: null })
+    expect(deps.cartService).toMatchObject({ getForOrganizations: expect.any(Function) })
+    expect((deps.cartService as { getForOrganizations: jest.Mock }).getForOrganizations).toHaveBeenCalledWith({
+      tenantId: TENANT_A,
+      organizationIds: [ORG_A],
+      cartId: BUYER_CART_ID,
+    })
+  })
+
+  it('passes the basket customerUserId alone to resolveForBuyer', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices({
+      basket: { id: BUYER_CART_ID, tenantId: TENANT_A, organizationId: ORG_A, storeId: STORE, kind: 'basket', status: 'active', customerId: 'person-stale', customerUserId: CUSTOMER_USER_ID },
+    })
+
+    await authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services }))
+
+    expect((deps.storeContextService as { resolveForBuyer: jest.Mock }).resolveForBuyer).toHaveBeenCalledWith({
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      storeId: STORE,
+      customerUserId: CUSTOMER_USER_ID,
+    })
+  })
+
+  it('answers a replay with the stored snapshot before the mode check and any cart call', async () => {
+    resolveSettingsMock.mockResolvedValue(settings('off'))
+    const stored = storedProposal()
+    const store = createActionStore({ threads: [thread(THREAD_ID, { status: 'closed' })], proposals: [stored] })
+    const deps = makeServices()
+
+    const result = await authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services }))
+
+    expect(result).toEqual({ ...(stored.responseSnapshot as Record<string, unknown>), replayed: true })
+    expect(resolveSettingsMock).not.toHaveBeenCalled()
+    expect(deps.calls).toEqual([])
+  })
+
+  it('answers 409 idempotency_key_mismatch for the same key with another body', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], proposals: [storedProposal({ requestDigest: 'other' })] })
+    const deps = makeServices()
+
+    const error = await rejection(authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services })))
+
+    expect(error).toMatchObject({ status: 409, body: { code: 'idempotency_key_mismatch' } })
+    expect(deps.calls).toEqual([])
+  })
+
+  it('answers 409 thread_closed on a closed thread and 409 assisted_selling_unavailable under off, before any cart call', async () => {
+    const closed = createActionStore({ threads: [thread(THREAD_ID, { status: 'closed' })] })
+    const closedDeps = makeServices()
+    expect(await rejection(authorProposalCommand.execute(input, makeActionCtx({ em: closed.em, services: closedDeps.services })))).toMatchObject({
+      status: 409,
+      body: { code: 'thread_closed' },
+    })
+
+    resolveSettingsMock.mockResolvedValue(settings('off'))
+    const off = createActionStore({ threads: [thread(THREAD_ID)] })
+    const offDeps = makeServices()
+    expect(await rejection(authorProposalCommand.execute(input, makeActionCtx({ em: off.em, services: offDeps.services })))).toMatchObject({
+      status: 409,
+      body: { code: 'assisted_selling_unavailable' },
+    })
+    expect((offDeps.cartService as { getForOrganizations: jest.Mock }).getForOrganizations).not.toHaveBeenCalled()
+    expect(closedDeps.calls).toEqual([])
+    expect(offDeps.calls).toEqual([])
+  })
+
+  it("answers a zod too_big on lines with the store's limit before any cart call", async () => {
+    resolveSettingsMock.mockResolvedValue({ ...settings('rep'), maxProposalLines: 1 })
+    const store = createActionStore({ threads: [thread(THREAD_ID)] })
+    const deps = makeServices()
+
+    const error = await authorProposalCommand
+      .execute({ ...input, lines: [...lines, { productId: PRODUCT_ID, variantId: null, quantity: '1' }] }, makeActionCtx({ em: store.em, services: deps.services }))
+      .catch((err: unknown) => err)
+
+    expect(error).toBeInstanceOf(z.ZodError)
+    expect((error as z.ZodError).issues).toEqual([expect.objectContaining({ code: 'too_big', maximum: 1, path: ['lines'] })])
+    expect((deps.cartService as { getForOrganizations: jest.Mock }).getForOrganizations).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['no getForOrganizations', { cartService: {} }, 503, 'cart_read_unavailable'],
+    ['no basket', { basket: null }, 404, 'cart_not_found'],
+    ['a basket of another store', { basket: { id: BUYER_CART_ID, tenantId: TENANT_A, organizationId: ORG_A, storeId: 'other', kind: 'basket', status: 'active', customerId: null, customerUserId: null } }, 503, 'assortment_scope_unavailable'],
+    ['no storeContextService method', { storeContextService: {} }, 503, 'assortment_scope_unavailable'],
+    ['a failing resolveForBuyer', { storeContextService: { resolveForBuyer: jest.fn(async () => { throw new Error('store_misconfigured') }) } }, 503, 'assortment_scope_unavailable'],
+    ['no assortmentScope', { storeContextService: { resolveForBuyer: jest.fn(async () => ({ ...resolvedBuyer, assortmentScope: undefined })) } }, 503, 'assortment_scope_unavailable'],
+  ])('fails closed with %s and creates nothing', async (_name, overrides, status, code) => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)] })
+    const deps = makeServices(overrides as Parameters<typeof makeServices>[0])
+
+    const error = await rejection(authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services })))
+
+    expect(error).toMatchObject({ status, body: { code } })
+    expect(deps.calls).toEqual([])
+    expect(store.rows(AssistedSellingProposal)).toEqual([])
+  })
+
+  it('passes proposal_empty through with the rejected lines and writes nothing', async () => {
+    const rejectedLines = [{ productId: PRODUCT_ID, variantId: null, reason: 'variant_required' }]
+    const store = createActionStore({ threads: [thread(THREAD_ID)] })
+    const deps = makeServices({
+      create: () => {
+        throw new CrudHttpError(422, { error: '[internal] proposal_empty', code: 'proposal_empty', rejectedLines })
+      },
+    })
+
+    const error = await rejection(authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services })))
+
+    expect(error).toMatchObject({ status: 422, body: { error: 'assisted_selling.errors.proposal_empty', code: 'proposal_empty', rejectedLines } })
+    expect(store.rows(AssistedSellingProposal)).toEqual([])
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(0)
+  })
+
+  it('rejects the new proposal cart in the thread organization when the local write fails', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices()
+    const failure = new Error('connection lost')
+    store.failNextFlush(failure)
+
+    const error = await authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services })).catch((err: unknown) => err)
+
+    expect(error).toBe(failure)
+    expect(deps.rejects()).toEqual([
+      {
+        id: 'cart.proposal.reject',
+        input: { proposalCartId: NEW_CART_ID, tenantId: TENANT_A, organizationId: ORG_A, rejectedBy: 'author' },
+        ctx: expect.objectContaining({ selectedOrganizationId: ORG_A, organizationScope: null }),
+      },
+    ])
+    expect(store.rows(AssistedSellingProposal)).toEqual([])
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(0)
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('reports and swallows a failed compensation', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const rejectFailure = new Error('cart down')
+    const deps = makeServices({ reject: () => { throw rejectFailure } })
+    const failure = new Error('connection lost')
+    store.failNextFlush(failure)
+
+    const error = await authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services })).catch((err: unknown) => err)
+
+    expect(error).toBe(failure)
+    expect(mockReportError).toHaveBeenCalledWith(expect.anything(), { module: 'assisted_selling', code: 'assisted_selling.proposal_cart_compensation_failed' })
+  })
+
+  it.each([
+    ['closed', { status: 'closed' }, 409, 'thread_closed'],
+    ['erased', { deletedAt: new Date('2026-12-02T00:00:00.000Z') }, 404, 'thread_not_found'],
+  ])('compensates when the thread was %s under the lock', async (_name, change, status, code) => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices()
+    store.beforeNextLock(() => Object.assign(store.rows(AssistedSellingThread)[0], change))
+
+    const error = await rejection(authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services })))
+
+    expect(error).toMatchObject({ status, body: { code } })
+    expect(deps.rejects()).toHaveLength(1)
+    expect(store.rows(AssistedSellingProposal)).toEqual([])
+  })
+
+  it('answers a lost idempotency race as a replay of the winner and rejects its own cart', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices()
+    const winner = storedProposal()
+    store.failNextFlush(idempotencyViolation())
+    store.afterNextRollback(() => store.rows(AssistedSellingProposal).push(winner))
+
+    const result = await authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services }))
+
+    expect(result).toEqual({ ...(winner.responseSnapshot as Record<string, unknown>), replayed: true })
+    expect(deps.rejects().map((call) => call.input.proposalCartId)).toEqual([NEW_CART_ID])
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('answers 409 idempotency_key_mismatch when the race winner carried another body', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices()
+    store.failNextFlush(idempotencyViolation())
+    store.afterNextRollback(() => store.rows(AssistedSellingProposal).push(storedProposal({ requestDigest: 'other' })))
+
+    const error = await rejection(authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services })))
+
+    expect(error).toMatchObject({ status: 409, body: { code: 'idempotency_key_mismatch' } })
+    expect(deps.rejects()).toHaveLength(1)
+  })
+
+  it('treats a winner found under the lock as a replay and rejects its own cart', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices()
+    const winner = storedProposal()
+    store.beforeNextLock(() => store.rows(AssistedSellingProposal).push(winner))
+
+    const result = await authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services }))
+
+    expect(result.replayed).toBe(true)
+    expect(deps.rejects()).toHaveLength(1)
+    expect(store.rows(AssistedSellingProposal)).toEqual([winner])
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(0)
+  })
+
+  it('retries once after a lost participant race without compensating (#9359)', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices()
+    store.failNextFlush(participantUniqueViolation())
+    store.afterNextRollback(() =>
+      store.rows(AssistedSellingParticipant).push(participant('77777777-7777-4777-8777-77777777777a', THREAD_ID, { actorType: 'rep', actorId: REP_ID })),
+    )
+
+    const result = await authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services }))
+
+    expect(result.replayed).toBe(false)
+    expect(deps.creates()).toHaveLength(1)
+    expect(deps.rejects()).toEqual([])
+    expect(store.rows(AssistedSellingParticipant)).toHaveLength(1)
+    expect(store.rows(AssistedSellingMessage)[0].participantId).toBe('77777777-7777-4777-8777-77777777777a')
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(1)
+  })
+
+  it('authors as the user an API key acts for and refuses a key without one (D-AS3-2)', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices()
+
+    await authorProposalCommand.execute(input, withApiKeyAuth(makeActionCtx({ em: store.em, services: deps.services }), REP_ID))
+    expect(store.rows(AssistedSellingProposal)[0].authoredByActorId).toBe(REP_ID)
+
+    const other = createActionStore({ threads: [thread(THREAD_ID)] })
+    const otherDeps = makeServices()
+    const error = await rejection(authorProposalCommand.execute(input, withApiKeyAuth(makeActionCtx({ em: other.em, services: otherDeps.services }), null)))
+    expect(error).toMatchObject({ status: 403, body: { code: 'forbidden' } })
+    expect(otherDeps.calls).toEqual([])
+  })
+
+  it('answers 404 for a thread outside the caller organizations before the feature check, and 403 without a feature', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID, { organizationId: ORG_B })] })
+    const rbac = makeRbac([])
+    const deps = makeServices()
+    expect(await rejection(authorProposalCommand.execute(input, makeActionCtx({ em: store.em, rbac, services: deps.services })))).toMatchObject({
+      status: 404,
+      body: { code: 'thread_not_found' },
+    })
+    expect(rbac.userHasAllFeatures).not.toHaveBeenCalled()
+
+    const own = createActionStore({ threads: [thread(THREAD_ID)] })
+    const missingCart = makeRbac(['assisted_selling.*'])
+    expect(await rejection(authorProposalCommand.execute(input, makeActionCtx({ em: own.em, rbac: missingCart, services: deps.services })))).toMatchObject({
+      status: 403,
+    })
+    expect(deps.calls).toEqual([])
+  })
+})
