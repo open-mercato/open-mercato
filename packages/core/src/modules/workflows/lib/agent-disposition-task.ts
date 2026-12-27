@@ -139,6 +139,7 @@ export async function createAgentDispositionTask(
     taskName: options.taskName,
     description: options.description,
     status: 'PENDING',
+    completion: { surface: 'host', href: null },
     formSchema: {
       proposalId: options.proposalId,
       payload: options.proposalPayload,

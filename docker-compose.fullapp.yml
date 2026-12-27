@@ -93,6 +93,9 @@ services:
         if (!lookupSecret || unsafe(lookupSecret)) fail('supply a unique effective lookup secret of at least 32 bytes; Vault-only deployments require LOOKUP_HASH_PEPPER; migrate existing hashes before changing it')
 
   opencode:
+    # Read-only access to the transport key written by mcp-entrypoint.sh.
+    group_add:
+      - "54817"
     build:
       context: ./docker/opencode
       args:

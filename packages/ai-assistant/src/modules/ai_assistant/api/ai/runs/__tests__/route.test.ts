@@ -14,6 +14,10 @@ const findMock = jest.fn()
 const findOneMock = jest.fn()
 const findAndCountMock = jest.fn()
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string | null } }) => auth.orgId ?? null,
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
 }))

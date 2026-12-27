@@ -18,6 +18,7 @@ jest.mock('next/navigation', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeVersion: () => 1,
   useOrganizationScopeDetail: () => ({
     tenantId: '123e4567-e89b-12d3-a456-426614174000',
     organizationId: '223e4567-e89b-12d3-a456-426614174000',
@@ -125,7 +126,7 @@ describe('Business rule create & edit form duplicate Rule ID error mapping', () 
   it('preserves fieldErrors.ruleId on EditBusinessRulePage 409 responses', async () => {
     const deletedMessage = 'Rule ID "QA_DUP_1" was used by a deleted rule and remains reserved for this tenant. Choose a different Rule ID.'
     apiFetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
-      if (!init) {
+      if (!init?.method || init.method === 'GET') {
         return jsonResponse({
           id: 'rule-1',
           ruleId: 'QA_ORIG_1',

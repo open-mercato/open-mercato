@@ -138,7 +138,7 @@ export function countTaskFormFields(formSchema: unknown): number {
  * field declared under one of those names can never be submitted. Kept here,
  * pure, so the completion allowlist and the Problems panel share one rule.
  */
-const NON_PREFIXED_RESERVED_TASK_FIELDS: readonly string[] = ['_pendingAsyncActivities']
+const NON_PREFIXED_RESERVED_TASK_FIELDS: readonly string[] = ['_pendingAsyncActivities', 'constructor', 'prototype']
 
 export function isReservedTaskFieldName(name: string): boolean {
   return name.startsWith('__') || NON_PREFIXED_RESERVED_TASK_FIELDS.includes(name)
