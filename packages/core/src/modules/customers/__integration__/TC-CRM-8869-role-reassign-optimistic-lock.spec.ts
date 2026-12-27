@@ -7,6 +7,7 @@
  *   `optimistic_lock_conflict` without overwriting (both company and person)
  * - API PUT with fresh version succeeds and advances updatedAt
  * - API PUT without the header stays backward compatible
+ * - DELETE with an outdated assignment version preserves the newer assignee
  * - Undo/redo safety: fresh undo/redo succeed and advance updatedAt; stale undo
  *   after a later reassignment returns 409 and preserves the newer assignee
  * - Browser UI (two admin contexts) on both company and person detail pages:
@@ -364,7 +365,20 @@ test.describe('TC-CRM-8869: Role reassignment optimistic locking', () => {
           data: { userId: f.priyaId },
         })
         expect(headerlessRes.status(), await headerlessRes.text()).toBe(200)
+        const latest = (await listRoles(request, f.adminAToken, rolesPath)).find((item) => item.id === roleId)!
+        expect(latest.userId).toBe(f.priyaId)
+
+        const remove = (version: string) => apiRequest(request, 'DELETE',
+          `${rolesPath}?roleId=${roleId}&expectedRoleUpdatedAt=${encodeURIComponent(version)}`, { token: f.adminAToken })
+        const staleRemove = await remove(afterRedo.updatedAt)
+        expect(staleRemove.status(), await staleRemove.text()).toBe(409)
+        expect(await staleRemove.json()).toMatchObject({
+          code: 'optimistic_lock_conflict', currentUpdatedAt: latest.updatedAt, expectedUpdatedAt: afterRedo.updatedAt,
+        })
         expect((await listRoles(request, f.adminAToken, rolesPath)).find((item) => item.id === roleId)?.userId).toBe(f.priyaId)
+        const freshRemove = await remove(latest.updatedAt)
+        expect(freshRemove.status(), await freshRemove.text()).toBe(200)
+        expect((await listRoles(request, f.adminAToken, rolesPath)).some((item) => item.id === roleId)).toBe(false)
       }
     } finally {
       await cleanupFixtures(request, fixtures)

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import type { AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { requireInteractionUsersInScope } from '../../lib/interactionUsers'
+import { CustomerEntity } from '../../data/entities'
 import intakeTools from '../../ai-tools/intake-pack'
 import peopleTools from '../../ai-tools/people-pack'
 import companyTools from '../../ai-tools/companies-pack'
@@ -11,9 +12,11 @@ import { knownFeatureIds, makeCtx } from './shared'
 
 const runMock = jest.fn()
 const findMock = jest.fn()
+const findOneMock = jest.fn()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/encryption/find'),
   findWithDecryption: (...args: unknown[]) => findMock(...args),
+  findOneWithDecryption: (...args: unknown[]) => findOneMock(...args),
 }))
 const runnerMock = jest.fn((_ctx: unknown) => ({ run: runMock }))
 
@@ -43,6 +46,7 @@ function tool(name: string) {
 
 beforeEach(() => {
   runMock.mockReset()
+  findOneMock.mockReset()
   findMock.mockReset().mockImplementation(async (_em, _model, where) => where.kind === 'person'
     ? [{ id: personId, primaryEmail: ' Jess@Example.org ' }]
     : [])
@@ -355,6 +359,74 @@ describe('contact and account intake', () => {
   })
 })
 
+describe('customer role types', () => {
+  const target = { entityType: 'person', entityId: personId }
+  const assign = { ...target, action: 'assign', roleType: 'account_manager', userId }
+  const list = tool('list_entity_roles')
+  const manage = tool('manage_entity_role')
+  const dictionary = '/customers/dictionaries/person-company-roles'
+  const entries = [
+    { value: 'buyer', label: 'Buyer', organizationId: scope.organizationId, usageCount: 6 },
+    { value: 'account_manager', label: 'Account manager', organizationId: 'parent', isInherited: true },
+    { value: 'sibling_only', label: 'Sibling only', organizationId: 'sibling', isInherited: true },
+    { value: 'x'.repeat(101), label: 'Too long to assign', organizationId: scope.organizationId },
+  ]
+  const resolveAncestorIds = jest.fn()
+  function roleContext(userFeatures = ['customers.roles.view', 'customers.roles.manage']) {
+    const ctx = makeCtx({ userFeatures, allowedOrganizationIds: [scope.organizationId, 'sibling'] })
+    ctx.container.resolve.mockImplementation((name: string) => {
+      if (name === 'organizationHierarchyService') return { resolveAncestorIds }
+      if (name === 'em') return ctx.em
+      return undefined
+    })
+    return ctx as unknown as CustomersToolContext
+  }
+  beforeEach(() => {
+    resolveAncestorIds.mockReset().mockResolvedValue(['parent'])
+    findOneMock.mockResolvedValue({ ...scope, id: personId, kind: 'person', updatedAt: version })
+    runMock.mockImplementation(async ({ path }: AiApiOperationRequest) => success(page(path === dictionary ? entries : [])))
+  })
+
+  it('keeps the existing assignment-only read and makes discovery opt-in', async () => {
+    await expect(list.handler(target, roleContext(['customers.roles.view']))).resolves.toEqual({ ...target, items: [] })
+    expect(runMock).toHaveBeenCalledTimes(1)
+    expect(runMock).toHaveBeenCalledWith({ method: 'GET', path: `/customers/people/${personId}/roles` })
+    expect(list.inputSchema.safeParse({ ...target, includeRoleTypes: true, organizationId: 'sibling' }).success).toBe(false)
+  })
+
+  it('returns only assignable local and inherited values and labels for a role viewer', async () => {
+    await expect(list.handler({ ...target, includeRoleTypes: true }, roleContext(['customers.roles.view']))).resolves.toEqual({
+      ...target, items: [], roleTypes: [{ value: 'buyer', label: 'Buyer' }, { value: 'account_manager', label: 'Account manager' }],
+    })
+    expect(findOneMock).toHaveBeenCalledWith(expect.anything(), CustomerEntity,
+      { ...scope, id: personId, kind: 'person', deletedAt: null }, expect.anything(), expect.objectContaining(scope))
+    expect(resolveAncestorIds).toHaveBeenCalledWith(scope)
+    expect(runMock).toHaveBeenCalledWith({ method: 'GET', path: dictionary, query: { organizationId: scope.organizationId } })
+    expect(runMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('allows the exact inherited token and rejects labels, unconfigured tokens and visible sibling values before approval', async () => {
+    await expect(manage.loadBeforeRecord!(assign, roleContext())).resolves.toMatchObject({
+      recordId: 'new', after: { entityId: personId, roleType: 'account_manager', userId },
+    })
+    for (const roleType of ['Account manager', 'ACCOUNT_MANAGER', 'consultant', 'sibling_only']) {
+      await expect(manage.loadBeforeRecord!({ ...assign, roleType }, roleContext())).rejects.toMatchObject({ status: 400 })
+    }
+    expect(runMock.mock.calls.every(([request]) => request.path === dictionary && request.method === 'GET')).toBe(true)
+  })
+
+  it('refuses discovery or assignment preview without the relevant roles grant or a scoped target', async () => {
+    const query = { ...target, includeRoleTypes: true }
+    await expect(list.handler(query, roleContext(['customers.people.view']))).rejects.toMatchObject({ status: 403 })
+    await expect(manage.loadBeforeRecord!(assign, roleContext(['customers.roles.view']))).rejects.toMatchObject({ status: 403 })
+    await expect(list.handler(query, { ...roleContext(), organizationId: null })).rejects.toMatchObject({ status: 403 })
+    findOneMock.mockResolvedValue({ ...scope, id: personId, kind: 'person', organizationId: 'sibling' })
+    await expect(list.handler(query, roleContext())).rejects.toMatchObject({ status: 404 })
+    await expect(manage.loadBeforeRecord!(assign, roleContext())).rejects.toMatchObject({ status: 404 })
+    expect(runMock).not.toHaveBeenCalled()
+  })
+})
+
 describe('customer links and assignments', () => {
   it.each([
     ['manage_address', { action: 'create', entityId: companyId, fields: { addressLine1: '8 North Road', city: 'Paris' } },
@@ -364,7 +436,7 @@ describe('customer links and assignments', () => {
     ['manage_entity_role', { action: 'assign', entityType: 'person', entityId: personId, roleType: 'consultant', userId },
       { method: 'POST', path: `/customers/people/${personId}/roles`, body: { roleType: 'consultant', userId } }],
     ['manage_entity_role', { action: 'remove', entityType: 'person', entityId: personId, roleId: otherId },
-      { method: 'DELETE', path: `/customers/people/${personId}/roles`, query: { roleId: otherId }, expectedUpdatedAt: version }],
+      { method: 'DELETE', path: `/customers/people/${personId}/roles`, query: { roleId: otherId, expectedRoleUpdatedAt: version } }],
     ['manage_person_company_link', { action: 'make_primary', personId, companyId },
       { method: 'PATCH', path: `/customers/people/${personId}/companies/${companyId}`, body: { isPrimary: true }, expectedUpdatedAt: version }],
     ['manage_person_company_link', { action: 'unlink', personId, companyId },
@@ -445,6 +517,25 @@ describe('customer links and assignments', () => {
     runMock.mockResolvedValueOnce(success({ ok: true }))
     await definition.handler(input, context(otherId))
     expect(runMock).toHaveBeenLastCalledWith({ method: 'PUT', path: '/customers/addresses', body: { id: otherId, postalCode: '12345' }, expectedUpdatedAt: version })
+  })
+
+  it('sends the reviewed assignment version separately from the parent and stops on a stale removal', async () => {
+    const definition = tool('manage_entity_role')
+    const input = { entityType: 'company', entityId: companyId, roleId: otherId, action: 'remove' }
+    await expect(definition.handler(input, { ...context(), approvedPendingActionId: 'approved' })).rejects.toMatchObject({ status: 409 })
+    expect(runMock).not.toHaveBeenCalled()
+    runMock.mockResolvedValueOnce(success(page([{
+      entityType: 'company', entityId: companyId, id: otherId, roleType: 'adviser', userId, updatedAt: version,
+    }])))
+    expect(await definition.loadBeforeRecord!(input, context())).toMatchObject({
+      recordId: otherId, recordVersion: version, before: { roleType: 'adviser', userId }, after: {},
+    })
+    runMock.mockResolvedValueOnce({ success: false, error: 'Conflict', statusCode: 409 })
+    await expect(definition.handler(input, { ...context(otherId), approvedPendingActionId: 'approved' })).rejects.toMatchObject({ status: 409 })
+    expect(runMock).toHaveBeenCalledTimes(2)
+    expect(runMock).toHaveBeenLastCalledWith({
+      method: 'DELETE', path: `/customers/companies/${companyId}/roles`, query: { roleId: otherId, expectedRoleUpdatedAt: version },
+    })
   })
 
   it('reassigns the selected role only and reports conflicts instead of retrying', async () => {

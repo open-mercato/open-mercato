@@ -57,7 +57,7 @@ const inquiry = {
   email: 'alex@example.invalid',
   title: 'Review the workshop inquiry',
   followUp: {
-    ownerUserId, // verified eligible staff UUID
+    ownerUserId, // verified login userId from the staff roster
     title: 'Qualify the request',
     interactionType: 'task',
     scheduledAt: '2027-03-22T09:00:00Z',
@@ -162,6 +162,18 @@ All tool names in this section use the `customers.` prefix unless shown otherwis
   Verify identity before `update_person`, `update_company` or `manage_person_company_link`. Check role, address and tag permissions
   separately. Use single assignments to preserve other links. The identifier check is a read-only POST and
   requires both company view and manage.
+- **Customer roles.** With `customers.roles.view`, call `customers.list_entity_roles` with
+  `{ entityType: "person", entityId, includeRoleTypes: true }` or use `"company"` for a company.
+  The `items` array lists current assignments. The `roleTypes` array lists values and labels configured
+  in the active organization or inherited from an ancestor. If the list is empty, ask a CRM administrator
+  to configure a role. For `customers.manage_entity_role` with `action: "assign"`, copy the exact
+  `roleTypes[].value` into `roleType` and use the login `userId` from `customers.list_assignable_owners`.
+  The staff profile has its own ID and cannot serve as the login ID. Assignment also requires
+  `customers.roles.manage`. Review checks the configured value before approval. The command checks it
+  again when applying the change. To reassign or remove a role, use the assignment's `items[].id` as `roleId`.
+  If the assignment changes after review, reload the list and request a new decision. The tool passes the
+  reviewed assignment version as `expectedRoleUpdatedAt` on removal. The DELETE request's optimistic lock
+  header remains available for the parent customer.
 - **Opportunity.** Get canonical IDs with `list_pipeline_stages`. Use `update_deal`, `list_deal_line_items`
   and `manage_deal_line_item` for participants, dates and value. For example, pass
   `value: { amount: "1250.00", currencyCode: "USD" }` to a deal writer. Keep decimal amounts as strings.

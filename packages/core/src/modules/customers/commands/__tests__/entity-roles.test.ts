@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { LockMode } from '@mikro-orm/core'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
@@ -333,6 +334,46 @@ describe('customers.entityRoles commands', () => {
     expect(existingRole.userId).toBe(secondUserId)
     expect(em.flush).not.toHaveBeenCalled()
     expect(em.rollback).toHaveBeenCalledTimes(1)
+  })
+
+  it('rolls back a stale removal after reassignment with the standard role conflict', async () => {
+    const expectedRoleUpdatedAt = '2026-12-01T10:00:00.000Z'
+    const currentUpdatedAt = '2026-12-01T10:00:05.000Z'
+    const role = {
+      id: roleId, entityType: 'company', entityId, roleType: 'budget_holder', userId: secondUserId,
+      tenantId, organizationId: orgId, updatedAt: new Date(currentUpdatedAt), deletedAt: null,
+    }
+    const { em, ctx } = makeHarness({ existingRoles: [role] })
+    await expect(commandRegistry.get('customers.entityRoles.delete')!.execute(
+      { id: roleId, tenantId, organizationId: orgId, expectedRoleUpdatedAt }, ctx,
+    )).rejects.toMatchObject({
+      status: 409, body: {
+        error: 'record_modified', code: 'optimistic_lock_conflict', currentUpdatedAt, expectedUpdatedAt: expectedRoleUpdatedAt,
+      },
+    })
+    expect(em.findOne).toHaveBeenCalledWith(CustomerEntityRole,
+      { id: roleId, tenantId, organizationId: orgId, deletedAt: null }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+    expect(role.deletedAt).toBeNull()
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([undefined, '2026-12-01T10:00:05.000Z'])('keeps parent headers independent of the optional removal version %s', async (expectedRoleUpdatedAt) => {
+    const role = {
+      id: roleId, entityType: 'company', entityId, roleType: 'budget_holder', userId,
+      tenantId, organizationId: orgId, updatedAt: new Date('2026-12-01T10:00:05.000Z'), deletedAt: null,
+    }
+    const { em, ctx } = makeHarness({
+      existingRoles: [role],
+      request: new Request('http://localhost/api/customers/companies/roles', {
+        method: 'DELETE', headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-11-30T09:00:00.000Z' },
+      }),
+    })
+    await expect(commandRegistry.get('customers.entityRoles.delete')!.execute(
+      { id: roleId, tenantId, organizationId: orgId, expectedRoleUpdatedAt }, ctx,
+    )).resolves.toEqual({ roleId })
+    expect(role.deletedAt).toBeInstanceOf(Date)
+    expect(em.commit).toHaveBeenCalledTimes(1)
   })
 
   it('accepts a fresh optimistic-lock header and advances updatedAt even within the same millisecond (#8869)', async () => {
