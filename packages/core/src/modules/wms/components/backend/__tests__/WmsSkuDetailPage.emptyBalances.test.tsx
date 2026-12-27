@@ -96,7 +96,7 @@ function page<T>(items: T[], total = items.length) {
 
 type BalanceResolver = (params: URLSearchParams) => unknown
 
-function mockApi(resolveBalances: BalanceResolver) {
+function mockApi(resolveBalances: BalanceResolver, lots: Array<{ id: string; status: string; expires_at?: string }> = []) {
   apiCallMock.mockImplementation(async (url: string) => {
     const [path, query = ''] = url.split('?')
     const params = new URLSearchParams(query)
@@ -105,7 +105,13 @@ function mockApi(resolveBalances: BalanceResolver) {
       return page([
         { id: 'wh-1', name: 'Main' },
         { id: 'wh-2', name: 'Overflow' },
+        { id: 'wh-inactive', name: 'Closed', is_active: false },
       ])
+    }
+    if (path === '/api/wms/inventory-profiles') return page([{ reorder_point: 5 }])
+    if (path === '/api/wms/lots') {
+      const ids = params.get('ids')?.split(',') ?? []
+      return page(lots.filter((lot) => ids.includes(lot.id)))
     }
     if (path === '/api/wms/inventory/balances') return resolveBalances(params)
     return page([])
@@ -135,9 +141,10 @@ describe('WmsSkuDetailPage empty balances', () => {
   it('keeps the KPIs on stocked buckets when empty buckets fill the 100-row page', async () => {
     const stocked = [balance('stocked-a', 10, 2), balance('stocked-b', 5, 0)]
     const empties = Array.from({ length: 99 }, (_, index) => balance(`empty-${index}`, 0, 0))
-    mockApi((params) =>
-      params.get('hideEmpty') === 'true' ? page(stocked) : page([...empties, stocked[0]], 101),
-    )
+    mockApi((params) => {
+      if (params.get('hideEmpty') === 'true') return page(stocked)
+      return params.get('page') === '2' ? page([stocked[1]], 101) : page([...empties, stocked[0]], 101)
+    })
 
     renderWithProviders(<WmsSkuDetailPage variantId={variantId} />, { queryClient: createQueryClient() })
 
@@ -153,6 +160,65 @@ describe('WmsSkuDetailPage empty balances', () => {
     expect(kpiValue('On hand')).toBe('15')
     expect(kpiValue('Reserved')).toBe('2')
     expect(kpiValue('Available')).toBe('13')
+  })
+
+  it('separates physical stock from eligible stock for the low-stock signal and sellable filter', async () => {
+    const rows = [
+      { ...balance('ready', 3, 2), location_type: 'bin' },
+      { ...balance('staged', 8, 0), location_type: 'staging' },
+      { ...balance('dock', 1, 0), location_type: 'dock' },
+      { ...balance('quarantined', 20, 0), lot_id: 'quarantined' },
+      { ...balance('held', 1, 0), lot_id: 'held' },
+      { ...balance('expired', 1, 0), lot_id: 'expired' },
+      { ...balance('past', 1, 0), lot_id: 'past' },
+      { ...balance('deleted-lot', 1, 0), lot_id: 'missing' },
+      { ...balance('deleted-location', 1, 0), location_id: 'missing' },
+      balance('inactive-warehouse', 1, 0, 'wh-inactive'),
+      balance('deleted-warehouse', 1, 0, 'wh-missing'),
+      balance('reserved', 1, 1),
+      { ...balance('allocated', 1, 0), quantity_allocated: 1, quantity_available: 0 },
+    ]
+    mockApi(() => page(rows), [
+      { id: 'quarantined', status: 'quarantine' },
+      { id: 'held', status: 'hold' },
+      { id: 'expired', status: 'expired' },
+      { id: 'past', status: 'available', expires_at: '2000-01-01T00:00:00Z' },
+    ])
+    renderWithProviders(<WmsSkuDetailPage variantId={variantId} />, { queryClient: createQueryClient() })
+
+    await screen.findByText('Ready to allocate')
+    expect(kpiValue('On hand')).toBe('41')
+    expect(kpiValue('Reserved')).toBe('3')
+    expect(kpiValue('Available')).toBe('1')
+    expect(screen.getByText('Below reorder')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Sellable' }))
+    expect(tableRowIds()).toEqual(['ready'])
+  })
+
+  it('does not offer inbound-only stock for allocation', async () => {
+    mockApi(() => page([{ ...balance('staged', 8, 0), location_type: 'staging' }]))
+    renderWithProviders(<WmsSkuDetailPage variantId={variantId} />, { queryClient: createQueryClient() })
+    await screen.findByText('Ready to allocate')
+    expect(kpiValue('On hand')).toBe('8')
+    expect(kpiValue('Available')).toBe('0')
+    fireEvent.click(screen.getByRole('button', { name: 'Sellable' }))
+    expect(tableRowIds()).toEqual([])
+  })
+
+  it('loads lot status beyond the first 100 and keeps all requests bounded', async () => {
+    const lots = Array.from({ length: 101 }, (_, index) => ({
+      id: 'lot-' + String(index).padStart(3, '0'),
+      status: index === 100 ? 'available' : 'quarantine',
+    }))
+    const rows = lots.map((lot) => ({ ...balance(lot.id, 1, 0), lot_id: lot.id }))
+    mockApi((params) => page(params.get('page') === '1' ? rows.slice(0, 100) : rows.slice(100)), lots)
+    renderWithProviders(<WmsSkuDetailPage variantId={variantId} />, { queryClient: createQueryClient() })
+    await screen.findByText('Ready to allocate')
+    expect(kpiValue('Available')).toBe('1')
+    fireEvent.click(screen.getByRole('button', { name: 'Sellable' }))
+    expect(tableRowIds()).toEqual(['lot-100'])
+    const lotUrls = apiCallMock.mock.calls.map(([url]) => new URL(url, 'http://localhost')).filter((url) => url.pathname === '/api/wms/lots')
+    expect(lotUrls.map((url) => url.searchParams.get('pageSize'))).toEqual(['100', '1'])
   })
 
   it('does not keep the previous warehouse rows on screen while the new warehouse loads', async () => {

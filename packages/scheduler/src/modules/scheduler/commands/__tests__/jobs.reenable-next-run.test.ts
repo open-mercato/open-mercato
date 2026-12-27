@@ -76,8 +76,13 @@ function makeEm(schedule: ScheduleRow) {
 
 function makeCtx(em: ReturnType<typeof makeEm>): CommandRuntimeContext {
   return {
-    organizationScope: { tenantId: 'tenant-a', selectedId: null, allowedIds: null, filterIds: null },
     auth: { sub: 'operator', isSuperAdmin: false, tenantId: 'tenant-a', orgId: 'org-a' },
+    organizationScope: {
+      tenantId: 'tenant-a',
+      selectedId: 'org-a',
+      filterIds: ['org-a'],
+      allowedIds: null,
+    },
     container: { resolve: jest.fn((name: string) => name === 'rbacService' ? { userHasAllFeatures: async () => true } : em) },
   } as unknown as CommandRuntimeContext
 }

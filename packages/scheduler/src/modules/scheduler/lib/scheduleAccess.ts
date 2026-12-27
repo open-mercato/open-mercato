@@ -48,9 +48,70 @@ export type ScheduleScopeSubject = {
 
 export type ScheduleAccessDecision = 'allowed' | 'not_found' | 'forbidden'
 
+export type ScheduleAccessOptions = {
+  /** Write and trigger actions require access to all organizations for tenant schedules. */
+  action?: 'read' | 'write' | 'trigger'
+  /**
+   * When true (used by mutating/manual-trigger paths such as `scheduler.jobs.trigger`),
+   * tenant-wide schedules (`organizationId == null`, `scopeType === 'tenant'`) require
+   * unrestricted access across all organizations; restricted callers receive `forbidden`.
+   * Read paths omit this flag so read/list visibility stays unchanged.
+   */
+  requireAllOrganizationsForTenantScope?: boolean
+  /**
+   * Optional resolved organization id filter list from `CommandRuntimeContext`, used as
+   * an additional fail-closed signal when `scope` is omitted by direct non-HTTP callers.
+   */
+  organizationIds?: readonly string[] | null
+}
+
 function normalizeOrganizationIds(ids: readonly string[] | null | undefined): string[] | null {
   if (!Array.isArray(ids)) return null
   return ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+}
+
+/**
+ * Determines whether an actor has unrestricted access to all organizations in the tenant.
+ *
+ * - A missing actor fails closed (`false`).
+ * - Super admins always satisfy the check.
+ * - When a resolved `OrganizationScope` is supplied, explicit empty scopes or a missing
+ *   `tenantId` fail closed and non-super-admins must have `allowedIds === null`.
+ * - When `scope` is omitted (non-HTTP / direct callers), a missing `actor.tenantId`, any
+ *   explicit `organizationIds` array, or a non-null `actor.orgId` fails closed; only a
+ *   tenant-bound actor with no organization binding passes.
+ */
+export function hasAllOrganizationsAccess(
+  actor: ScheduleScopeActor | null | undefined,
+  scope?: ScheduleOrganizationScope | null,
+  organizationIds?: readonly string[] | null,
+): boolean {
+  if (!actor) return false
+  if (actor.isSuperAdmin === true) return true
+  if (scope) {
+    if (typeof scope.tenantId !== 'string' || scope.tenantId.trim().length === 0) {
+      return false
+    }
+    const normalizedFilterIds = normalizeOrganizationIds(scope.filterIds)
+    const normalizedAllowedIds = normalizeOrganizationIds(scope.allowedIds)
+    if (
+      (normalizedFilterIds !== null && normalizedFilterIds.length === 0)
+      || (normalizedAllowedIds !== null && normalizedAllowedIds.length === 0)
+    ) {
+      return false
+    }
+    return isUnrestrictedOrganizationScope({
+      isSuperAdmin: false,
+      allowedOrganizationIds: scope.allowedIds,
+    })
+  }
+  if (typeof actor.tenantId !== 'string' || actor.tenantId.trim().length === 0) {
+    return false
+  }
+  if (Array.isArray(organizationIds)) {
+    return false
+  }
+  return (actor.orgId ?? null) === null
 }
 
 /**
@@ -147,22 +208,16 @@ export async function resolveScheduleRequestScope(input: {
  * Organization isolation uses the resolved `OrganizationScope` when provided:
  * - An explicit empty scope (`filterIds: []` or `allowedIds: []`) fails closed with `not_found`
  *   for every tenant- and organization-bound schedule, matching `buildSchedulerJobsFilters`.
- * - An org-null non-system row is reachable only when `scopeType === 'tenant'`.
+ * - An org-null non-system row is reachable only when `scopeType === 'tenant'`. When
+ *   `options.requireAllOrganizationsForTenantScope` is true (manual trigger / mutating access),
+ *   a caller without unrestricted all-organizations access receives `forbidden` (403) instead of
+ *   `not_found` because tenant-wide schedules are already listed to same-tenant callers.
  * - An org-bound row is allowed when its organization id is permitted by `scope.allowedIds`
  *   (or `allowedIds === null`) and matched by `scope.filterIds` (or `filterIds === null`
  *   under an explicit unrestricted "All organizations" selection where `allowedIds === null`).
  * - When `scope` is omitted (non-HTTP / unit callers), org-bound rows require a non-null
  *   `actor.orgId` equal to `schedule.organizationId`, failing closed when `actor.orgId` is null.
  */
-export type ScheduleAccessOptions = {
-  /**
-   * `'read'` allows org-bound actors in the same tenant to inspect tenant-scoped
-   * schedules (matching the list view). `'write'` and `'trigger'` require
-   * unrestricted tenant organization scope for `scopeType: 'tenant'` schedules.
-   */
-  action?: 'read' | 'write' | 'trigger'
-}
-
 export function resolveScheduleAccess(
   schedule: ScheduleScopeSubject,
   actor: ScheduleScopeActor | null | undefined,
@@ -198,13 +253,11 @@ export function resolveScheduleAccess(
   const scheduleOrganizationId = schedule.organizationId ?? null
   if (scheduleOrganizationId === null) {
     if (schedule.scopeType !== 'tenant') return 'not_found'
-    if (options?.action === 'write' || options?.action === 'trigger') {
-      return isUnrestrictedOrganizationScope({
-        isSuperAdmin,
-        allowedOrganizationIds: scope?.allowedIds,
-      })
-        ? 'allowed'
-        : 'forbidden'
+    if (
+      (options?.requireAllOrganizationsForTenantScope === true || options?.action === 'write' || options?.action === 'trigger')
+      && !hasAllOrganizationsAccess(actor, scope, options.organizationIds)
+    ) {
+      return 'forbidden'
     }
     return 'allowed'
   }

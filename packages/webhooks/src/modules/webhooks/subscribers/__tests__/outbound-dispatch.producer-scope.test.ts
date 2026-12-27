@@ -549,10 +549,15 @@ describe('outbound dispatch through a real producer', () => {
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue(identity)
     ;(getCustomerAuthFromRequest as jest.Mock).mockResolvedValue(identity)
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(user)
+    const routeEm: { findOne: jest.Mock; transactional: jest.Mock } = {
+      findOne: jest.fn(async () => user),
+      transactional: jest.fn(),
+    }
+    routeEm.transactional.mockImplementation(async (work: (tx: typeof routeEm) => Promise<unknown>) => work(routeEm))
     const services = {
       commandBus: new CommandBus(),
       actionLogService: { log: jest.fn(async () => null) },
-      em: { findOne: jest.fn(async () => user) },
+      em: routeEm,
       rbacService: {
         userHasAllFeatures: jest.fn(async () => true),
         getGrantedFeatures: jest.fn(async () => ['customer_accounts.*']),
@@ -575,7 +580,13 @@ describe('outbound dispatch through a real producer', () => {
       expect(createWebhookDelivery).not.toHaveBeenCalled()
       await processNext()
     })
-    if (_role === 'portal') expect(services.customerRbacService.loadAcl).toHaveBeenCalledWith(identity.sub, scope)
+    if (_role === 'portal') {
+      expect(services.customerRbacService.loadAcl).toHaveBeenCalledWith(
+        identity.sub,
+        scope,
+        { bypassCache: true, em: routeEm },
+      )
+    }
     expect(services.customerUserService.softDelete).toHaveBeenCalled()
     expect(jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => [
       delivery.eventId, delivery.webhook.id, delivery.payload.id,

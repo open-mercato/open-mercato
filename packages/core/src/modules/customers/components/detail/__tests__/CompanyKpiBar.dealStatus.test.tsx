@@ -246,6 +246,17 @@ describe('CompanyKpiBar — separate active and won currencies (#8242)', () => {
     expect(within(tile(LTV)).getByText('£4,000')).toBeInTheDocument()
   })
 
+  it('renders mixed currencies independently, including the fallback when the API omits KPIs', () => {
+    renderBar([
+      { ...OPEN_DEAL, valueCurrency: 'EUR' },
+      { ...OPEN_DEAL, id: 'open-usd', valueCurrency: 'USD', valueAmount: 300 },
+      { ...CLOSED_WON_DEAL, valueCurrency: 'GBP' },
+      { ...CLOSED_WON_DEAL, id: 'won-eur', valueCurrency: 'EUR', valueAmount: 500 },
+    ])
+    expect(tile(ACTIVE_DEALS)).toHaveTextContent('€1,000 · $300')
+    expect(tile(LTV)).toHaveTextContent('€500 · £4,000')
+  })
+
   it('derives the won-total currency from won deals when the API sends no KPIs', () => {
     renderBar([
       { ...CLOSED_WON_DEAL, valueCurrency: 'GBP' },
@@ -253,7 +264,8 @@ describe('CompanyKpiBar — separate active and won currencies (#8242)', () => {
       { ...OPEN_DEAL, id: 'deal-open-eur', valueCurrency: 'EUR' },
     ])
 
-    expect(within(tile(ACTIVE_DEALS)).getByText('€2,000')).toBeInTheDocument()
+    expect(within(tile(ACTIVE_DEALS)).getByText('€1,000')).toBeInTheDocument()
+    expect(within(tile(ACTIVE_DEALS)).getByText('1 without a currency')).toBeInTheDocument()
     expect(within(tile(LTV)).getByText('£4,000')).toBeInTheDocument()
   })
 })
