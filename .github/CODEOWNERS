@@ -2,19 +2,20 @@
 # Changes to CI, infrastructure, and publish tooling must be reviewed by a maintainer
 # even if another reviewer has already approved the PR.
 #
-# Workflow files, action files and this file have individually listed owners. The core team
-# owns the other maintainer rules below.
+# Workflows, actions, the scripts privileged workflows run and this file have individually
+# listed owners. The core team owns the other maintainer rules below.
 
 # CI/CD and publish pipeline — any change requires maintainer sign-off
 .github/workflows/                     @patzick @pkarw @dominikpalatynski
 .github/actions/                       @patzick @pkarw @dominikpalatynski
-scripts/publish-packages.sh            @open-mercato/core-team
-scripts/release-line.mts               @open-mercato/core-team
-scripts/lib/release-line.mts           @open-mercato/core-team
-scripts/lib/github-api.mts             @open-mercato/core-team
+.github/scripts/                       @patzick @pkarw @dominikpalatynski
+scripts/ci/                            @patzick @pkarw @dominikpalatynski
+scripts/lib/                           @patzick @pkarw @dominikpalatynski
+scripts/publish-packages.sh            @patzick @pkarw @dominikpalatynski
+scripts/release-line.mts               @patzick @pkarw @dominikpalatynski
+scripts/release-snapshot.sh            @patzick @pkarw @dominikpalatynski
 .github/release.yml                    @open-mercato/core-team
 .github/core-team.json                 @open-mercato/core-team
-scripts/release-snapshot.sh            @open-mercato/core-team
 
 # Container and infrastructure definitions
 Dockerfile                             @open-mercato/core-team
