@@ -152,7 +152,9 @@ test.describe('TC-FORMS-SEC-13989: trusted IP handling for form submissions and 
       expect(exportAuditRows.length, 'export and PDF access-audit rows should exist').toBeGreaterThanOrEqual(2)
       for (const row of exportAuditRows) {
         expect(row.ip, 'access-audit row must never store forged leftmost IP').not.toBe(FORGED_IP)
-        expect(row.ip, 'access-audit row must never store raw multi-hop header').not.toContain(',')
+        if (typeof row.ip === 'string') {
+          expect(row.ip, 'access-audit row must never store raw multi-hop header').not.toContain(',')
+        }
         expect(row.ip, 'access-audit row must never store unknown token').not.toBe('unknown')
         expect(
           row.ip === null || row.ip === auditPeerIp,
