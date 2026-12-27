@@ -199,12 +199,13 @@ export default async function handle(payload: MessageSentPayload, ctx: ResolverC
       bodyVariables: variables,
       sourceEntityType: 'message',
       sourceEntityId: payload.messageId,
+      groupKey: `messages.new:${payload.messageId}`,
       linkHref: `/backend/messages/${payload.messageId}`,
     })
     await notificationService.createBatch(notificationInput, {
       tenantId: payload.tenantId,
       organizationId: payload.organizationId ?? null,
-    })
+    }, { skipExistingGroup: true })
   }
 
   if (!payload.sendViaEmail) {
