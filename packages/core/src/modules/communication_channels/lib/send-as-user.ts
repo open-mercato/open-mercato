@@ -782,7 +782,12 @@ export async function validateSenderChannel(
   // Bind a reviewed draft to an owned mailbox without disclosing provider IDs,
   // credentials or sync state. A reconnect invalidates the reviewed generation.
   const address = channelType === 'email' ? z.string().email().max(320).safeParse(externalIdentifier).data ?? null : null
-  return { ok: true, supportsAttachments, identity: { id, channelType, address, lifecycleGeneration } }
+  // PostgreSQL may hydrate this bigint as a native bigint. Keep the exact decimal
+  // value for both the JSON tool result and the approval fingerprint.
+  return {
+    ok: true, supportsAttachments,
+    identity: { id, channelType, address, lifecycleGeneration: lifecycleGeneration.toString() },
+  }
 }
 
 /**

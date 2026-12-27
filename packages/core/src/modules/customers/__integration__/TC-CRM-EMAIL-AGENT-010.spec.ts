@@ -67,7 +67,9 @@ test('TC-CRM-EMAIL-AGENT-010: preview a response in a personal mailbox and stop 
     expect(await read(colleague, 'list_sender_mailboxes')).toEqual({ items: [] })
     const target = { personId, userChannelId: channelId }
     expect(await read(colleague, 'check_outreach_eligibility', target)).toMatchObject({ eligible: false })
-    expect(await read(owner, 'check_outreach_eligibility', target)).toMatchObject({ eligible: true, recipient })
+    expect(await read(owner, 'check_outreach_eligibility', target)).toMatchObject({
+      eligible: true, recipient, senderGeneration: expect.stringMatching(/^\d+$/),
+    })
 
     const messageThreadId = randomUUID()
     const inbound = { channelId, from: recipient, to: [sender], messageThreadId, subject: 'Initial inquiry' }
