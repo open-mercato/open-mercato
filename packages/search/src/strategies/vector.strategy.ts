@@ -124,6 +124,9 @@ export class VectorSearchStrategy implements SearchStrategy {
     if (organizationIds && organizationIds.length === 0) return []
     if (options.indexDocFilter && !this.supportsIndexDocFilter) return []
     if (options.accessRestrictions?.length && !this.supportsAccessTerms) return []
+    // Document embeddings fold all indexed text into one vector and cannot restrict matching
+    // to a field allowlist at query time; fail closed when a caller asks for specific fields.
+    if (options.fields !== undefined) return []
 
     await this.ensureReady()
     const embedding = await this.embeddingService.createEmbedding(query, { purpose: 'query' })

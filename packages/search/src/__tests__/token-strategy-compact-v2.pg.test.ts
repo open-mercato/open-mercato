@@ -416,4 +416,80 @@ describePostgres('TokenSearchStrategy compact_v2 3-arm UNION ALL on PostgreSQL (
       expect(hit.partialMatch).toBeUndefined()
     }
   })
+
+  it('enforces options.fields in compact_v2 so hidden hs_code cannot match or clear partialMatch (#13949)', async () => {
+    const cfg = resolveSearchConfig()
+    const fieldIds = await ensureSearchTokenFieldIds(db, ['title', 'sku', 'hs_code'])
+    const entityTypeId = await ensureSearchTokenEntityTypeId(db, 'catalog:catalog_product')
+    const key = await resolveSearchTokenWriteKey({ tenantId: TENANT_A })
+    const productId = randomUUID()
+
+    const seedField = async (field: 'title' | 'sku' | 'hs_code', text: string) => {
+      const { tokens } = tokenizeIndexField(text, cfg, { enablePartials: true })
+      await db.insertInto('search_tokens').values(tokens.map((token) => {
+        const { hash, keyVersion } = hashSearchToken(token, key)
+        return {
+          token_hash: hash,
+          tenant_id: TENANT_A,
+          organization_id: ORG_A,
+          entity_id: productId,
+          entity_type: entityTypeId,
+          field: fieldIds.get(field)!,
+          key_version: keyVersion,
+        }
+      })).execute()
+    }
+
+    await seedField('title', 'Merino Jacket')
+    await seedField('sku', 'MRJ-901')
+    await seedField('hs_code', '85176299')
+
+    const strategy = new TokenSearchStrategy(db)
+    const publicFields = ['title', 'subtitle', 'description', 'sku', 'handle']
+
+    const withRealHsPrefix = await strategy.search('Merino 85176', {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      entityTypes: ['catalog:catalog_product'],
+      fields: publicFields,
+    })
+    const withBogusToken = await strategy.search('Merino zqxwv', {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      entityTypes: ['catalog:catalog_product'],
+      fields: publicFields,
+    })
+
+    expect(withRealHsPrefix).toEqual(withBogusToken)
+    expect(withRealHsPrefix).toHaveLength(1)
+    expect(withRealHsPrefix[0]).toMatchObject({ recordId: productId, partialMatch: true, score: 0.5 })
+
+    const hsCodeOnly = await strategy.search('85176299', {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      entityTypes: ['catalog:catalog_product'],
+      fields: publicFields,
+    })
+    expect(hsCodeOnly).toEqual([])
+
+    const publicControl = await strategy.search('Merino MRJ', {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      entityTypes: ['catalog:catalog_product'],
+      fields: publicFields,
+    })
+    expect(publicControl).toHaveLength(1)
+    expect(publicControl[0]).toMatchObject({ recordId: productId, score: 1 })
+    expect(publicControl[0]!.partialMatch).toBeUndefined()
+
+    // Staff search without fields still matches hs_code.
+    const staffSearch = await strategy.search('85176299', {
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      entityTypes: ['catalog:catalog_product'],
+    })
+    expect(staffSearch).toHaveLength(1)
+    expect(staffSearch[0]).toMatchObject({ recordId: productId, score: 1 })
+    expect(staffSearch[0]!.partialMatch).toBeUndefined()
+  })
 })

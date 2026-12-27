@@ -39,6 +39,10 @@ export class FullTextSearchStrategy implements SearchStrategy {
   readonly name = 'Full-Text Search'
   readonly priority = 30 // Highest priority when available
 
+  get supportsFieldFilter(): boolean {
+    return this.driver.supportsFieldFilter === true
+  }
+
   constructor(
     private readonly driver: FullTextSearchDriver,
     private readonly projection?: FullTextSearchDriverConfig,
@@ -62,6 +66,16 @@ export class FullTextSearchStrategy implements SearchStrategy {
   async search(query: string, options: SearchOptions): Promise<SearchResult[]> {
     if (options.indexDocFilter) return []
     if (options.accessRestrictions?.length) return []
+    const allowedFields = options.fields !== undefined
+      ? Array.from(new Set(
+          options.fields
+            .map((value) => (typeof value === 'string' ? value.trim() : ''))
+            .filter((value) => value.length > 0),
+        ))
+      : undefined
+    if (allowedFields !== undefined) {
+      if (!this.supportsFieldFilter || allowedFields.length === 0) return []
+    }
     if (Array.isArray(options.organizationIds)) {
       const organizationIds = options.organizationIds
         .map((value) => (typeof value === 'string' ? value.trim() : ''))
@@ -76,6 +90,7 @@ export class FullTextSearchStrategy implements SearchStrategy {
       entityTypes: options.entityTypes,
       limit: options.limit,
       offset: options.offset,
+      ...(allowedFields !== undefined ? { fields: allowedFields } : {}),
     })
 
     return hits.map((hit) => this.mapHitToResult(hit))

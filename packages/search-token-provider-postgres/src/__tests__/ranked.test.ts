@@ -387,4 +387,212 @@ describe('PostgresSearchTokenProvider searchRankedCandidates', () => {
       expect(typeof candidate.matchCount).toBe('number')
     }
   })
+
+  it('applies fields allowlist across direct, parent, and global arms in compact_v2', async () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    provider.setStorageModeForTests('compact_v2')
+
+    const { db, executed } = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "search_token_fields"')) {
+        return [
+          { id: 11, name: 'title' },
+          { id: 12, name: 'sku' },
+        ]
+      }
+      if (sqlText.includes('from "search_token_entity_types"')) {
+        return [
+          { id: 1, name: 'catalog:catalog_product' },
+          { id: 2, name: 'customers:customer_entity' },
+          { id: 3, name: 'feature_toggles:feature_toggle' },
+        ]
+      }
+      return [
+        {
+          entity_type: 'catalog:catalog_product',
+          entity_id: RECORD_A,
+          organization_id: ORG_ID,
+          match_count: '2',
+        },
+      ]
+    })
+
+    const results = await provider.searchRankedCandidates(db, {
+      tenantId: TENANT_ID,
+      organizationIds: [ORG_ID],
+      tokens: ['alpha', 'beta'],
+      legacyHashes: ['legacy_alpha', 'legacy_beta'],
+      requestedEntityTypes: ['catalog:catalog_product', 'feature_toggles:feature_toggle'],
+      excludedEntityTypes: [],
+      blockedEntityTypes: [],
+      globalEntityTypes: ['feature_toggles:feature_toggle'],
+      parentSourceArms: [
+        {
+          profileEntityId: 'customers:customer_person_profile',
+          parentEntityId: 'customers:customer_entity',
+          joinTable: 'customer_people',
+          profileIdColumn: 'id',
+          parentIdColumn: 'entity_id',
+        },
+      ],
+      fields: ['title', 'sku', 'title', '  '],
+      buildEligibilityPredicate: () => sql<boolean>`true`,
+      limit: 10,
+    })
+
+    expect(results).toHaveLength(1)
+    const rankedQuery = executed.find((q) => q.sql.toLowerCase().includes('from ('))
+    expect(rankedQuery).toBeDefined()
+    const matches = rankedQuery!.sql.toLowerCase().match(/st\.field = any\(\$\d+::integer\[\]\)/g) ?? []
+    expect(matches).toHaveLength(3)
+    expect(rankedQuery!.parameters).toContainEqual([11, 12])
+  })
+
+  it('uses scalar equality for a single resolved field id and fails closed when no fields exist in compact_v2', async () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    provider.setStorageModeForTests('compact_v2')
+
+    const singleCapture = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "search_token_fields"')) {
+        return [{ id: 17, name: 'title' }]
+      }
+      if (sqlText.includes('from "search_token_entity_types"')) {
+        return [{ id: 1, name: 'catalog:catalog_product' }]
+      }
+      return []
+    })
+
+    await provider.searchRankedCandidates(singleCapture.db, {
+      tenantId: TENANT_ID,
+      organizationIds: [ORG_ID],
+      tokens: ['alpha'],
+      legacyHashes: ['legacy_alpha'],
+      requestedEntityTypes: ['catalog:catalog_product'],
+      excludedEntityTypes: [],
+      blockedEntityTypes: [],
+      globalEntityTypes: [],
+      parentSourceArms: [],
+      fields: ['title', 'never_indexed_field'],
+      buildEligibilityPredicate: () => sql<boolean>`true`,
+      limit: 10,
+    })
+
+    const singleRanked = singleCapture.executed.find((q) => q.sql.toLowerCase().includes('from search_tokens'))
+    expect(singleRanked).toBeDefined()
+    expect(singleRanked!.sql.toLowerCase()).toMatch(/st\.field = \$\d+::integer/)
+    expect(singleRanked!.parameters).toContain(17)
+
+    clearDictionaryCache()
+    const unknownCapture = createCapturingDb((sqlText) => {
+      if (sqlText.includes('from "search_token_fields"')) return []
+      throw new Error(`Unexpected query: ${sqlText}`)
+    })
+
+    const unknownResults = await provider.searchRankedCandidates(unknownCapture.db, {
+      tenantId: TENANT_ID,
+      organizationIds: [ORG_ID],
+      tokens: ['alpha'],
+      legacyHashes: ['legacy_alpha'],
+      excludedEntityTypes: [],
+      blockedEntityTypes: [],
+      globalEntityTypes: [],
+      parentSourceArms: [],
+      fields: ['nonexistent_field'],
+      buildEligibilityPredicate: () => sql<boolean>`true`,
+      limit: 10,
+    })
+
+    expect(unknownResults).toEqual([])
+    expect(unknownCapture.executed).toHaveLength(1)
+  })
+
+  it('fails closed on empty or whitespace-only fields without hitting the database', async () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    const failDb = createCapturingDb((sqlText) => {
+      throw new Error(`Should not query database: ${sqlText}`)
+    }).db
+
+    for (const mode of ['compact_v2', 'legacy_v1'] as const) {
+      provider.setStorageModeForTests(mode)
+      await expect(provider.searchRankedCandidates(failDb, {
+        tenantId: TENANT_ID,
+        organizationIds: [ORG_ID],
+        tokens: ['alpha'],
+        legacyHashes: ['legacy_alpha'],
+        excludedEntityTypes: [],
+        blockedEntityTypes: [],
+        globalEntityTypes: [],
+        parentSourceArms: [],
+        fields: [],
+        buildEligibilityPredicate: () => sql<boolean>`true`,
+        limit: 10,
+      })).resolves.toEqual([])
+
+      await expect(provider.searchRankedCandidates(failDb, {
+        tenantId: TENANT_ID,
+        organizationIds: [ORG_ID],
+        tokens: ['alpha'],
+        legacyHashes: ['legacy_alpha'],
+        excludedEntityTypes: [],
+        blockedEntityTypes: [],
+        globalEntityTypes: [],
+        parentSourceArms: [],
+        fields: ['   ', ''],
+        buildEligibilityPredicate: () => sql<boolean>`true`,
+        limit: 10,
+      })).resolves.toEqual([])
+    }
+  })
+
+  it('applies fields allowlist in legacy_v1 direct and parent-arm queries', async () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    provider.setStorageModeForTests('legacy_v1')
+
+    const directCapture = createCapturingDb(() => [])
+    await provider.searchRankedCandidates(directCapture.db, {
+      tenantId: TENANT_ID,
+      organizationIds: [ORG_ID],
+      tokens: ['alpha', 'beta'],
+      legacyHashes: ['legacy_alpha', 'legacy_beta'],
+      excludedEntityTypes: [],
+      blockedEntityTypes: [],
+      globalEntityTypes: [],
+      parentSourceArms: [],
+      fields: ['title', 'sku'],
+      buildEligibilityPredicate: () => sql<boolean>`true`,
+      limit: 10,
+    })
+
+    expect(directCapture.executed).toHaveLength(1)
+    expect(directCapture.executed[0]!.sql.toLowerCase()).toContain('"field" in ($')
+    expect(directCapture.executed[0]!.parameters).toContain('title')
+    expect(directCapture.executed[0]!.parameters).toContain('sku')
+
+    const parentCapture = createCapturingDb(() => [])
+    await provider.searchRankedCandidates(parentCapture.db, {
+      tenantId: TENANT_ID,
+      organizationIds: [ORG_ID],
+      tokens: ['alpha', 'beta'],
+      legacyHashes: ['legacy_alpha', 'legacy_beta'],
+      excludedEntityTypes: [],
+      blockedEntityTypes: [],
+      globalEntityTypes: [],
+      parentSourceArms: [
+        {
+          profileEntityId: 'customers:customer_person_profile',
+          parentEntityId: 'customers:customer_entity',
+          joinTable: 'customer_people',
+          profileIdColumn: 'id',
+          parentIdColumn: 'entity_id',
+        },
+      ],
+      fields: ['title', 'sku'],
+      buildEligibilityPredicate: () => sql<boolean>`true`,
+      limit: 10,
+    })
+
+    expect(parentCapture.executed).toHaveLength(1)
+    const legacyFieldMatches = parentCapture.executed[0]!.sql.toLowerCase().match(/st\.field = any\(\$\d+::text\[\]\)/g) ?? []
+    expect(legacyFieldMatches).toHaveLength(2)
+    expect(parentCapture.executed[0]!.parameters).toContainEqual(['title', 'sku'])
+  })
 })
