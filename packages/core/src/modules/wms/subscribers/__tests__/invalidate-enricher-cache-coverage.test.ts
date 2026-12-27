@@ -26,11 +26,15 @@ function loadInvalidationPatterns(directory: string): SubscriberMetadata[] {
  */
 const EVENTS_WITHOUT_ENRICHED_DATA = new Set([
   // Zones sit below a warehouse; no enriched field reads them. A new location
-  // holds no stock yet. `wms.location.updated` is NOT exempt: the enrichers
-  // skip staging and dock balances, so a location type change moves quantity.
+  // holds no stock yet.
   'wms.zone.created',
   'wms.zone.updated',
   'wms.location.created',
+  // A location type change DOES move enriched quantity (the enrichers skip
+  // staging and dock balances), but the location update command and its undo
+  // drop the inventory tag themselves, post-commit — asserted end-to-end in
+  // `commands/__tests__/configuration.locationEnricherCache.test.ts`.
+  'wms.location.updated',
   // Putaway task status is not projected by the inventory enrichers. Quantity
   // moves on complete emit inventory_balance / inventory_movement events that
   // already invalidate via their own subscribers.

@@ -1,10 +1,7 @@
 /** @jest-environment node */
 
-import fs from 'node:fs'
-import path from 'node:path'
 import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
 import { WMS_INVENTORY_CACHE_TAG } from '../../lib/enricherCacheTags'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -18,6 +15,11 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 jest.mock('../../events', () => ({
   emitWmsEvent: jest.fn().mockResolvedValue(undefined),
+}))
+
+const reportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError }),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -34,19 +36,7 @@ const WAREHOUSE_ID = '33333333-3333-4333-8333-333333333333'
 const LOCATION_ID = '55555555-5555-4555-8555-555555555555'
 const STOCK_KEY = 'catalog-product-stock-summary'
 
-type SubscriberContext = { resolve: <T = unknown>(name: string) => T }
-type Subscriber = {
-  default: (payload: unknown, ctx: SubscriberContext) => Promise<void>
-  metadata: { event: string }
-}
-
-function loadEnricherCacheSubscribers(): Subscriber[] {
-  const directory = path.join(__dirname, '../../subscribers')
-  return fs
-    .readdirSync(directory)
-    .filter((file) => file.startsWith('invalidate-enricher-cache-') && file.endsWith('.ts'))
-    .map((file) => require(path.join(directory, file)) as Subscriber)
-}
+type Resolver = { resolve: <T = unknown>(name: string) => T }
 
 function createHarness(initialType: string) {
   const warehouse = { id: WAREHOUSE_ID, organizationId: ORG, tenantId: TENANT, deletedAt: null }
@@ -81,7 +71,7 @@ function createHarness(initialType: string) {
     cache,
     rbacService: { userHasAllFeatures: async () => true },
   }
-  const container: SubscriberContext = {
+  const container: Resolver = {
     resolve: <T,>(name: string): T => {
       if (name in services) return services[name] as T
       throw new Error(`unexpected resolve: ${name}`)
@@ -108,24 +98,13 @@ async function changeType(harness: ReturnType<typeof createHarness>, type: strin
 }
 
 describe('WMS location type change — cached inventory enrichment', () => {
-  const subscribers = loadEnricherCacheSubscribers()
   let emitWmsEvent: jest.Mock
   let harness: ReturnType<typeof createHarness>
-  let deliveries: Array<Promise<void>>
-
-  const deliverEvents = async () => {
-    await Promise.all(deliveries)
-  }
 
   const useLocationOfType = (type: string) => {
     harness = createHarness(type)
-    deliveries = []
-    emitWmsEvent.mockReset().mockImplementation(async (eventId: string, payload: unknown) => {
-      for (const subscriber of subscribers) {
-        if (!matchEventPattern(eventId, subscriber.metadata.event)) continue
-        deliveries.push(subscriber.default(payload, harness.container))
-      }
-    })
+    emitWmsEvent.mockReset().mockResolvedValue(undefined)
+    reportError.mockReset()
   }
 
   beforeAll(async () => {
@@ -147,13 +126,11 @@ describe('WMS location type change — cached inventory enrichment', () => {
     await harness.warmStock()
 
     const undo = await changeType(harness, to)
-    await deliverEvents()
     expect(harness.location.type).toBe(to)
     await expect(harness.cachedStock()).resolves.toBeNull()
 
     await harness.warmStock()
     await undo()
-    await deliverEvents()
     expect(harness.location.type).toBe(from)
     await expect(harness.cachedStock()).resolves.toBeNull()
   })
@@ -164,7 +141,6 @@ describe('WMS location type change — cached inventory enrichment', () => {
 
     const undo = await changeType(harness, 'dock')
     await undo()
-    await deliverEvents()
 
     await expect(harness.cachedStock(OTHER_TENANT)).resolves.toBe(5)
   })
@@ -180,5 +156,24 @@ describe('WMS location type change — cached inventory enrichment', () => {
       { tenantId: TENANT, organizationId: ORG },
     ]
     expect(emitWmsEvent.mock.calls).toEqual([expectedEvent, expectedEvent])
+  })
+
+  it('reports a failed event delivery without failing the committed update or its undo', async () => {
+    useLocationOfType('bin')
+    await harness.warmStock()
+    const deliveryError = new Error('event bus down')
+    emitWmsEvent.mockRejectedValue(deliveryError)
+
+    const undo = await changeType(harness, 'dock')
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(harness.location.type).toBe('dock')
+    await expect(harness.cachedStock()).resolves.toBeNull()
+
+    await undo()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(harness.location.type).toBe('bin')
+
+    expect(reportError).toHaveBeenCalledTimes(2)
+    expect(reportError).toHaveBeenCalledWith(deliveryError, { module: 'wms', code: 'wms.location_updated_event_failed' })
   })
 })
