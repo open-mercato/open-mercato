@@ -37,6 +37,7 @@ import { expandDealStatusAliases, isClosedDealStatus, type DealStatusVocabulary 
 import { resolveDealStatusFilterVocabulary, restoreDealStatusFilterVariants } from '../../lib/dealStatusFilters'
 import { resolveDealStatusVocabulary } from '../../lib/dealStatusVocabulary'
 import { fetchScopedTimingDealIds } from '../../lib/stuckDeals'
+import { expandCreatedAtDayRules } from '../../lib/createdAtDayFilter'
 import { DEAL_TYPE_FILTER_FIELD, keepScalarDealTypeFilterValuesLiteral, parseDealTypeFilterValues } from '../../lib/dealTypeConstants'
 import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -342,7 +343,10 @@ export async function buildDealListFilters(
 
   const liftedDealTypeFilters: Record<string, unknown>[] = []
   keepScalarDealTypeFilterValuesLiteral(query)
-  const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed)
+  const advancedFilterTree = expandCreatedAtDayRules(
+    await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed),
+    'UTC',
+  )
   const resolvedVocabulary = expandedVocabulary
     ?? (await resolveDealStatusVocabulary(ctx?.container, ctx?.organizationScope?.tenantId ?? ctx?.auth?.tenantId)).vocabulary
   const statusInputs = query.status ? normalizeStringList(query.status) : []

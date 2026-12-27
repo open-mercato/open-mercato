@@ -1,5 +1,6 @@
 {
   "ledger_dimensions.audit.set": "Set journal entry line dimension",
+  "ledger_dimensions.errors.assignmentChanged": "The assignment has changed since this action. Undo the newer change first.",
   "ledger_dimensions.errors.duplicateDimensionIds": "The same dimension cannot be listed more than once.",
   "ledger_dimensions.errors.fiscalPeriodLocked": "The fiscal period covering this journal entry is locked. Post a correcting entry with its own dimensions instead.",
   "ledger_dimensions.errors.lineNotFound": "Journal entry line not found.",

@@ -32,12 +32,25 @@ function collectUsersWithFeature(
   }
 }
 
-export async function getScopedNotificationRecipientUserIds(
+export type NotificationRecipientScopeResult = {
+  /** Recipients that exist, are not deleted, and belong to the tenant/organization scope. */
+  scopedUserIds: string[]
+  /** Subset of `scopedUserIds` whose account is active (`is_confirmed = true`). */
+  activeUserIds: string[]
+}
+
+/**
+ * Resolve which explicit recipients are in scope and which of those have an active account.
+ * Deactivated accounts (`is_confirmed = false`, the "Active" flag on the user form) stay in scope
+ * so callers keep their "recipient not found" semantics, but they must never receive notifications.
+ */
+export async function resolveNotificationRecipientScope(
   db: Kysely<any>,
   tenantId: string,
   organizationId: string | null,
   recipientUserIds: string[],
-): Promise<string[]> {
+): Promise<NotificationRecipientScopeResult> {
+  if (recipientUserIds.length === 0) return { scopedUserIds: [], activeUserIds: [] }
   const builder: any = db
   let query = builder
     .selectFrom('users')
@@ -50,10 +63,26 @@ export async function getScopedNotificationRecipientUserIds(
   }
 
   const users = await query
-    .select('users.id as user_id')
-    .execute() as Array<{ user_id: string }>
+    .select(['users.id as user_id', 'users.is_confirmed as is_confirmed'])
+    .execute() as Array<{ user_id: string; is_confirmed: boolean | null }>
 
-  return users.map((user) => user.user_id)
+  return {
+    scopedUserIds: users.map((user) => user.user_id),
+    activeUserIds: users.filter((user) => user.is_confirmed !== false).map((user) => user.user_id),
+  }
+}
+
+/**
+ * Explicit recipients that are in scope and can receive notifications (live, active account).
+ */
+export async function getScopedNotificationRecipientUserIds(
+  db: Kysely<any>,
+  tenantId: string,
+  organizationId: string | null,
+  recipientUserIds: string[],
+): Promise<string[]> {
+  const { activeUserIds } = await resolveNotificationRecipientScope(db, tenantId, organizationId, recipientUserIds)
+  return activeUserIds
 }
 
 export async function getRecipientUserIdsForRole(
@@ -71,6 +100,7 @@ export async function getRecipientUserIdsForRole(
     .where('roles.deleted_at', 'is', null)
     .where('roles.tenant_id', '=', tenantId)
     .where('users.deleted_at', 'is', null)
+    .where('users.is_confirmed', '=', true)
     .where('users.tenant_id', '=', tenantId)
     .select('users.id as user_id')
     .execute() as Array<{ user_id: string }>
@@ -92,6 +122,7 @@ export async function getRecipientUserIdsForFeature(
     .where('user_acls.tenant_id', '=', tenantId)
     .where('user_acls.deleted_at', 'is', null)
     .where('users.deleted_at', 'is', null)
+    .where('users.is_confirmed', '=', true)
     .where('users.tenant_id', '=', tenantId)
     .select([
       'users.id as user_id',
@@ -113,6 +144,7 @@ export async function getRecipientUserIdsForFeature(
     .where('roles.tenant_id', '=', tenantId)
     .where('user_roles.deleted_at', 'is', null)
     .where('users.deleted_at', 'is', null)
+    .where('users.is_confirmed', '=', true)
     .where('users.tenant_id', '=', tenantId)
     .select([
       'users.id as user_id',

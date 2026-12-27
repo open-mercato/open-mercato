@@ -3,7 +3,8 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createUserFixture, deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { createFreshOrgActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { cleanupConsentDataForUser, withConsentLogService } from './helpers/consentFixtures'
 
@@ -16,8 +17,9 @@ export const integrationMeta = {
  * TC-AUTH-12644: erasing a staff user through the Data Exit erasure routes also erases the
  * user's consent log (PR #12644, GDPR Art. 17).
  *
- * The staff user lives in the caller's home organization because the consent read routes filter
- * by the token organization. Fixture consents are recorded through `consentLogService` (the only sanctioned writer; there
+ * A test-owned organization isolates the erasure preview from custom records created by other tests.
+ * The consent reader has that organization as its home because consent reads filter by the token
+ * organization. Fixture consents are recorded through `consentLogService` (the only sanctioned writer; there
  * is no HTTP route that records staff consents). The erasure itself runs end to end over HTTP
  * (`/api/data_exit/subjects/erasure/preview` → `/api/data_exit/subjects/erasure` → run worker),
  * and the outcome is read back through `GET /api/auth/users/consents` and
@@ -55,12 +57,16 @@ test.describe('TC-AUTH-12644: staff user erasure erases the consent log', () => 
   test('anonymize erasure removes consent projections and unlinks consent events', async ({ request }) => {
     expect(process.env.DATABASE_URL?.trim(), 'The integration runner must provide its database').toBeTruthy()
     const superToken = await getAuthToken(request, 'superadmin')
-    const { tenantId, organizationId } = getTokenContext(superToken)
     const suffix = randomUUID().replaceAll('-', '').slice(0, 12)
     const email = `qa-auth-12644-${suffix}@example.com`
     let userId: string | null = null
     let runId: string | null = null
     const subjectRefs: string[] = []
+    const consentReader = await createFreshOrgActor(request, {
+      label: 'auth-12644-consent-reader',
+      features: ['auth.users.edit'],
+    })
+    const { tenantId, homeOrgId: organizationId, token: consentReaderToken } = consentReader
 
     try {
       userId = await createUserFixture(request, superToken, {
@@ -89,10 +95,10 @@ test.describe('TC-AUTH-12644: staff user erasure erases the consent log', () => 
         subjectRefs.push(recorded.subjectRef)
       }
 
-      const before = await readConsents(request, superToken, subjectUserId)
+      const before = await readConsents(request, consentReaderToken, subjectUserId)
       expect(before.status, 'consents are readable before erasure').toBe(200)
       expect((before.body?.items ?? []).map((item) => item.consentType).sort()).toEqual(['marketing_email', 'terms'])
-      const eventsBefore = await readConsentEvents(request, superToken, subjectUserId)
+      const eventsBefore = await readConsentEvents(request, consentReaderToken, subjectUserId)
       expect(eventsBefore.status).toBe(200)
       expect(eventsBefore.body?.items ?? []).toHaveLength(2)
 
@@ -126,10 +132,10 @@ test.describe('TC-AUTH-12644: staff user erasure erases the consent log', () => 
       expect(detailRes.status()).toBe(200)
       expect((await readJsonSafe<{ run?: { status?: string } }>(detailRes))?.run?.status).toBe('completed')
 
-      const after = await readConsents(request, superToken, subjectUserId)
+      const after = await readConsents(request, consentReaderToken, subjectUserId)
       expect(after.status, 'consents route still answers for the erased user').toBe(200)
       expect(after.body?.items ?? [], 'consent projections are erased').toHaveLength(0)
-      const eventsAfter = await readConsentEvents(request, superToken, subjectUserId)
+      const eventsAfter = await readConsentEvents(request, consentReaderToken, subjectUserId)
       expect(eventsAfter.status).toBe(200)
       expect(eventsAfter.body?.items ?? [], 'consent events are no longer linkable to the user').toHaveLength(0)
 
@@ -156,8 +162,12 @@ test.describe('TC-AUTH-12644: staff user erasure erases the consent log', () => 
           await client.query('delete from data_exit_runs where id = $1', [erasureRunId])
         }).catch(() => undefined)
       }
-      await cleanupConsentDataForUser(userId, subjectRefs)
-      await deleteUserIfExists(request, superToken, userId)
+      try {
+        await cleanupConsentDataForUser(userId, subjectRefs)
+        await deleteUserIfExists(request, superToken, userId)
+      } finally {
+        await consentReader.cleanup()
+      }
     }
   })
 })

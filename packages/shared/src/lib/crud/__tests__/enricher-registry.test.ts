@@ -2,6 +2,8 @@ import {
   registerResponseEnrichers,
   getResponseEnrichers,
   getEnrichersForEntity,
+  getEnricherWatchedTables,
+  isEnricherWatchedTable,
 } from '../enricher-registry'
 import type { ResponseEnricher } from '../response-enricher'
 
@@ -285,6 +287,102 @@ describe('enricher-registry', () => {
 
       const result = getResponseEnrichers()
       expect(result.map((e) => e.enricher.id)).toEqual(['a.high', 'a.low'])
+    })
+  })
+
+  describe('presenceGuard registration & watchedTables', () => {
+    it('collects watched tables across registered enrichers and resets on re-registration', () => {
+      expect(getEnricherWatchedTables().size).toBe(0)
+      expect(isEnricherWatchedTable('carrier_shipments')).toBe(false)
+
+      registerResponseEnrichers([
+        {
+          moduleId: 'shipping_carriers',
+          enrichers: [
+            makeEnricher({
+              id: 'shipping_carriers.sales-shipment-carrier',
+              targetEntity: 'sales.shipment',
+              presenceGuard: { tables: ['carrier_shipments'] },
+            }),
+          ],
+        },
+        {
+          moduleId: 'wms',
+          enrichers: [
+            makeEnricher({
+              id: 'wms.catalog-product-inventory',
+              targetEntity: 'catalog.product',
+              presenceGuard: { tables: ['wms_product_inventory_profiles', 'wms_inventory_balances'] },
+            }),
+          ],
+        },
+      ])
+
+      expect(Array.from(getEnricherWatchedTables()).sort()).toEqual([
+        'carrier_shipments',
+        'wms_inventory_balances',
+        'wms_product_inventory_profiles',
+      ])
+      expect(isEnricherWatchedTable('carrier_shipments')).toBe(true)
+      expect(isEnricherWatchedTable('sales_orders')).toBe(false)
+
+      registerResponseEnrichers([])
+      expect(getEnricherWatchedTables().size).toBe(0)
+      expect(isEnricherWatchedTable('carrier_shipments')).toBe(false)
+    })
+
+    it('rejects empty presenceGuard.tables', () => {
+      expect(() =>
+        registerResponseEnrichers([
+          {
+            moduleId: 'mod-a',
+            enrichers: [
+              makeEnricher({
+                id: 'a.empty-guard',
+                targetEntity: 'customers.person',
+                presenceGuard: { tables: [] },
+              }),
+            ],
+          },
+        ]),
+      ).toThrow(/empty tables/)
+    })
+
+    it('rejects invalid SQL table identifiers in presenceGuard.tables', () => {
+      for (const badTable of ['BadCaps', 'carrier-shipments', 'users; drop table x', '1leading_digit', '']) {
+        expect(() =>
+          registerResponseEnrichers([
+            {
+              moduleId: 'mod-a',
+              enrichers: [
+                makeEnricher({
+                  id: 'a.bad-table',
+                  targetEntity: 'customers.person',
+                  presenceGuard: { tables: [badTable] },
+                }),
+              ],
+            },
+          ]),
+        ).toThrow(/invalid presenceGuard table name/)
+      }
+    })
+
+    it('rejects combining presenceGuard with cacheableOnListHit: true', () => {
+      expect(() =>
+        registerResponseEnrichers([
+          {
+            moduleId: 'mod-a',
+            enrichers: [
+              makeEnricher({
+                id: 'a.conflict',
+                targetEntity: 'customers.person',
+                cacheableOnListHit: true,
+                presenceGuard: { tables: ['carrier_shipments'] },
+              }),
+            ],
+          },
+        ]),
+      ).toThrow(/cacheableOnListHit/)
     })
   })
 })
