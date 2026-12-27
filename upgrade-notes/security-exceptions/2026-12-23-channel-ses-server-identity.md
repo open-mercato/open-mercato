@@ -1,6 +1,8 @@
 ---
+pr: 14188
 surface: "SesChannelAdapter channelScope/validateCredentials/sendMessage, channelSesHealthCheck, readSesEnvPreset, and communication_channels test-send external email budget (#13915)"
 classification: STABLE
+waiver_by: "@kmrosiek"
 spec: .ai/specs/2026-06-03-pluggable-email-providers.md
 ---
 
@@ -17,4 +19,4 @@ This change narrows only the vulnerable surfaces:
 
 Operators running intentional single-tenant or operator-owned SES deployments must set `OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true` before upgrading; multi-tenant deployments should leave it unset and use tenant-supplied credentials (SMTP/Resend) or per-user OAuth/IMAP channels instead. Rolling back restores personal SES connections on the server AWS identity and unbudgeted email `test-send` (any personal SES rows already disabled by the upgrade action remain disconnected unless explicitly re-enabled).
 
-Core-team maintainer sign-off under `BACKWARD_COMPATIBILITY.md` Emergency Security Exception rule 5 is required in PR review before merge. See the [upgrade note](../unreleased/2026-12-23-channel-ses-server-identity.md) and [compatibility rationale](../../.ai/specs/2026-06-03-pluggable-email-providers.md#amazon-ses-tenant-scope-server-aws-identity-opt-in-and-test-send-email-budget-13915).
+Deprecation steps 1–3 were waived by core-team maintainer `@kmrosiek` on 2026-12-27 under the `BACKWARD_COMPATIBILITY.md` Emergency Security Exception ([acknowledgment](https://github.com/open-mercato/open-mercato/pull/14188#issuecomment-8126219346)). See the [upgrade note](../unreleased/2026-12-23-channel-ses-server-identity.md) and [compatibility rationale](../../.ai/specs/2026-06-03-pluggable-email-providers.md#amazon-ses-tenant-scope-server-aws-identity-opt-in-and-test-send-email-budget-13915).
