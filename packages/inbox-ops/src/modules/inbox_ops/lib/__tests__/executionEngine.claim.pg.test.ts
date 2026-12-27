@@ -218,17 +218,43 @@ describeWithPostgres('inbox_ops execution claim against disposable real PostgreS
     })
   })
 
-  it('stores a failed execution of a claimed action', async () => {
+  it('claims a PostgreSQL version within the observed millisecond but refuses the prior millisecond', async () => {
+    const seeded = await seedContactAction({ storedType: 'person', status: 'pending', executionError: null })
+    const observed = new Date('2026-03-16T08:30:00.123Z')
+    await fork().execute(
+      "update inbox_proposal_actions set updated_at = ?::timestamptz + interval '987 microseconds' where id = ?",
+      [observed, seeded.actionId],
+    )
+    grantFeatures(PEOPLE_FEATURE)
+    const entityId = randomUUID()
+    commandBusExecute.mockResolvedValue({ result: { entityId } })
+    seeded.staleAction.updatedAt = new Date(observed.getTime() - 1)
+    await expect(executeAction(seeded.staleAction, makeContext(seeded))).resolves.toMatchObject({
+      success: false, statusCode: 409,
+    })
+    expect(commandBusExecute).not.toHaveBeenCalled()
+    expect((await readStoredAction(seeded.actionId)).status).toBe('pending')
+
+    seeded.staleAction.updatedAt = observed
+    await expect(executeAction(seeded.staleAction, makeContext(seeded))).resolves.toMatchObject({
+      success: true, statusCode: 200, createdEntityId: entityId,
+    })
+    expect(commandBusExecute).toHaveBeenCalledTimes(1)
+    expect((await readStoredAction(seeded.actionId)).status).toBe('executed')
+  })
+
+  it('records a failed claim without returning or storing the provider error', async () => {
     const seeded = await seedContactAction({ storedType: 'person', status: 'pending', executionError: null })
     grantFeatures(PEOPLE_FEATURE)
     commandBusExecute.mockRejectedValue(new Error('Person service rejected the contact'))
 
     const result = await executeAction(seeded.staleAction, makeContext(seeded))
 
-    expect(result).toEqual(expect.objectContaining({ success: false }))
+    expect(commandBusExecute).toHaveBeenCalledWith('customers.people.create', expect.anything())
+    expect(result).toEqual({ success: false, error: 'Action execution failed', statusCode: 500 })
     await expect(readStoredAction(seeded.actionId)).resolves.toEqual({
       status: 'failed',
-      execution_error: expect.stringContaining('Person service rejected the contact'),
+      execution_error: 'Action execution failed',
       created_entity_id: null,
     })
   })

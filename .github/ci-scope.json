@@ -107,7 +107,7 @@
         "@open-mercato/promotions"
       ],
       "modules": {
-        "@open-mercato/core": ["attachments", "audit_logs", "auth", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "data_sync", "devices", "directory", "entities", "eudr", "forms", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "wms_sales", "workflows"],
+        "@open-mercato/core": ["attachments", "audit_logs", "auth", "business_rules", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "data_sync", "devices", "directory", "entities", "eudr", "forms", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "wms_sales", "workflows"],
         "@open-mercato/enterprise": ["agent_orchestrator", "backups", "data_exit", "record_locks", "security", "sso"]
       },
       "paths": [

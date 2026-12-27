@@ -3,8 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { AiPendingActionRepository } from '../../../../../data/repositories/AiPendingActionRepository'
 import { hasRequiredFeatures } from '../../../../../lib/auth'
@@ -117,7 +116,7 @@ async function readRequestBody(req: NextRequest): Promise<unknown> {
 }
 
 export async function POST(req: NextRequest, context: RouteContext): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
@@ -151,7 +150,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
   const parsedBody = bodyResult.data ?? {}
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
     const acl = await rbacService.loadAcl(auth.sub, {
       tenantId: auth.tenantId,
@@ -205,6 +204,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     }
 
     const cancelCtx = {
+      canApproveAny: hasRequiredFeatures([AI_PENDING_ACTION_APPROVE_FEATURE], acl.features, acl.isSuperAdmin),
       tenantId: auth.tenantId,
       organizationId: auth.orgId ?? null,
       userId: auth.sub,

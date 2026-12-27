@@ -39,14 +39,13 @@ test.describe('TC-AI-PENDING-CLAIM-001: Unresolved executing pending action stay
       })
       pendingActionId = seeded.id
 
-      // Confirm on an unresolved executing row must fail closed (409 invalid_status) without executing the tool.
       const confirmRes = await apiRequest(request, 'POST', `${actionsPath}/${seeded.id}/confirm`, {
         token,
         data: {},
       })
       expect(confirmRes.status()).toBe(409)
       const confirmBody = await readJsonSafe<ActionErrorBody>(confirmRes)
-      expect(confirmBody?.code).toBe('invalid_status')
+      expect(confirmBody?.code).toBe('execution_still_active')
 
       // Cancel on an unresolved executing row must also fail closed (409 invalid_status).
       const cancelRes = await apiRequest(request, 'POST', `${actionsPath}/${seeded.id}/cancel`, {
@@ -72,7 +71,7 @@ test.describe('TC-AI-PENDING-CLAIM-001: Unresolved executing pending action stay
       const commentsRes = await apiRequest(request, 'GET', `/api/customers/comments?entityId=${companyId}`, { token })
       expect(commentsRes.status()).toBe(200)
       const comments = await readJsonSafe<CommentList>(commentsRes)
-      expect(comments?.items.filter((comment) => comment.body === marker) ?? []).toHaveLength(0)
+      expect(comments?.items.filter((comment) => comment.body === marker)).toHaveLength(0)
     } finally {
       if (pendingActionId) await deletePendingActionInDb(pendingActionId)
       await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)

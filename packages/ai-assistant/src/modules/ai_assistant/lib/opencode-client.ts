@@ -267,8 +267,9 @@ export class OpenCodeClient {
   /**
    * Create a new conversation session.
    */
-  async createSession(): Promise<OpenCodeSession> {
+  async createSession(signal?: AbortSignal): Promise<OpenCodeSession> {
     const res = await fetchWithTimeout(`${this.baseUrl}/session`, {
+      signal,
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify({}),
@@ -288,8 +289,9 @@ export class OpenCodeClient {
   /**
    * Get an existing session by ID.
    */
-  async getSession(sessionId: string): Promise<OpenCodeSession> {
-    const res = await fetchWithTimeout(`${this.baseUrl}/session/${sessionId}`, {
+  async getSession(sessionId: string, signal?: AbortSignal): Promise<OpenCodeSession> {
+    const res = await fetchWithTimeout(`${this.baseUrl}/session/${encodeURIComponent(sessionId)}`, {
+      signal,
       headers: this.headers,
       timeoutMs: resolveOpencodeTimeoutMs('OPENCODE_REQUEST_TIMEOUT_MS', DEFAULT_OPENCODE_REQUEST_TIMEOUT_MS),
     })
@@ -325,6 +327,7 @@ export class OpenCodeClient {
        * file-agent runner passes its long run deadline here (completion is then
        * driven by SSE/the outcome store, not the HTTP response). Additive / BC-safe.
        */
+      signal?: AbortSignal
       timeoutMs?: number
     }
   ): Promise<OpenCodeMessage> {
@@ -340,8 +343,9 @@ export class OpenCodeClient {
       body.agent = options.agent
     }
 
-    const res = await fetchWithTimeout(`${this.baseUrl}/session/${sessionId}/message`, {
+    const res = await fetchWithTimeout(`${this.baseUrl}/session/${encodeURIComponent(sessionId)}/message`, {
       method: 'POST',
+      signal: options?.signal,
       headers: this.headers,
       body: JSON.stringify(body),
       timeoutMs:
@@ -366,7 +370,7 @@ export class OpenCodeClient {
    * Set authentication credentials for a provider.
    */
   async setAuth(providerId: string, apiKey: string): Promise<void> {
-    const res = await fetchWithTimeout(`${this.baseUrl}/auth/${providerId}`, {
+    const res = await fetchWithTimeout(`${this.baseUrl}/auth/${encodeURIComponent(providerId)}`, {
       method: 'PUT',
       headers: this.headers,
       body: JSON.stringify({ type: 'api', key: apiKey }),
@@ -399,8 +403,9 @@ export class OpenCodeClient {
   /**
    * Get pending questions that need user response.
    */
-  async getPendingQuestions(): Promise<OpenCodeQuestion[]> {
+  async getPendingQuestions(signal?: AbortSignal): Promise<OpenCodeQuestion[]> {
     const res = await fetchWithTimeout(`${this.baseUrl}/question`, {
+      signal,
       headers: this.headers,
       timeoutMs: resolveOpencodeTimeoutMs('OPENCODE_REQUEST_TIMEOUT_MS', DEFAULT_OPENCODE_REQUEST_TIMEOUT_MS),
     })
@@ -442,7 +447,7 @@ export class OpenCodeClient {
 
     logger.debug('Answering question', { questionId, answersCount: answers.length })
 
-    const res = await fetchWithTimeout(`${this.baseUrl}/question/${questionId}/reply`, {
+    const res = await fetchWithTimeout(`${this.baseUrl}/question/${encodeURIComponent(questionId)}/reply`, {
       method: 'POST',
       headers: this.headers,
       body: JSON.stringify(body),
@@ -463,7 +468,7 @@ export class OpenCodeClient {
   async rejectQuestion(questionId: string): Promise<void> {
     logger.info('OpenCode Client — Rejecting question', { questionId: questionId })
 
-    const res = await fetchWithTimeout(`${this.baseUrl}/question/${questionId}/reject`, {
+    const res = await fetchWithTimeout(`${this.baseUrl}/question/${encodeURIComponent(questionId)}/reject`, {
       method: 'POST',
       headers: this.headers,
       timeoutMs: resolveOpencodeTimeoutMs('OPENCODE_REQUEST_TIMEOUT_MS', DEFAULT_OPENCODE_REQUEST_TIMEOUT_MS),
@@ -479,9 +484,10 @@ export class OpenCodeClient {
    * Get session status (idle, busy, waiting for question).
    * Falls back to inferring status from pending questions if endpoint doesn't exist.
    */
-  async getSessionStatus(sessionId: string): Promise<{ status: string; questionId?: string }> {
+  async getSessionStatus(sessionId: string, signal?: AbortSignal): Promise<{ status: string; questionId?: string }> {
     try {
-      const res = await fetchWithTimeout(`${this.baseUrl}/session/${sessionId}/status`, {
+      const res = await fetchWithTimeout(`${this.baseUrl}/session/${encodeURIComponent(sessionId)}/status`, {
+        signal,
         headers: this.headers,
         timeoutMs: resolveOpencodeTimeoutMs('OPENCODE_REQUEST_TIMEOUT_MS', DEFAULT_OPENCODE_REQUEST_TIMEOUT_MS),
       })
@@ -500,7 +506,7 @@ export class OpenCodeClient {
     // Fall back to inferring status from pending questions
     // Note: We can't tell if OpenCode is busy without the status endpoint
     // Return 'unknown' to let SSE events determine actual state
-    const questions = await this.getPendingQuestions()
+    const questions = await this.getPendingQuestions(signal)
     const sessionQuestion = questions.find((q) => q.sessionID === sessionId)
     if (sessionQuestion) {
       return { status: 'waiting', questionId: sessionQuestion.id }
