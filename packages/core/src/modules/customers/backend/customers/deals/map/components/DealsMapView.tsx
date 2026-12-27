@@ -31,7 +31,7 @@ import {
   type CloseDateRange,
 } from '../../pipeline/components/CloseDateFilterPopover'
 import { SortByPopover, type SortOption } from '../../pipeline/components/SortByPopover'
-import { fetchAssignableStaffMembers } from '../../../../../components/detail/assignableStaff'
+import { fetchAssignableStaffMembers } from '@open-mercato/core/modules/customers/lib/assignableStaff'
 import { DealsLocationPanel } from './DealsLocationPanel'
 import {
   DealsMapCanvas,

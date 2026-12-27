@@ -18,6 +18,9 @@ const container = {
     if (name === 'cache') {
       return { deleteByTags: (...args: unknown[]) => deleteByTagsMock(...args) }
     }
+    if (name === 'rbacService') {
+      return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+    }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -34,6 +37,12 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
   runRouteMutationGuards: (...args: unknown[]) => runRouteMutationGuardsMock(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
 }))
 
 import { GET, PUT } from '../route'
@@ -57,6 +66,21 @@ const runAfterSuccessMock = jest.fn().mockResolvedValue(undefined)
 describe('catalog ai-categorization settings route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    container.resolve.mockImplementation((name: string) => {
+      if (name === 'catalogCategorizationService') {
+        return { getStatus: (...args: unknown[]) => getStatusMock(...args) }
+      }
+      if (name === 'moduleConfigService') {
+        return { setValue: (...args: unknown[]) => setValueMock(...args) }
+      }
+      if (name === 'cache') {
+        return { deleteByTags: (...args: unknown[]) => deleteByTagsMock(...args) }
+      }
+      if (name === 'rbacService') {
+        return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+      }
+      throw new Error(`Unexpected container resolve: ${name}`)
+    })
     authValue = { tenantId, sub: userId, orgId: organizationId }
     runAfterSuccessMock.mockClear().mockResolvedValue(undefined)
     runRouteMutationGuardsMock.mockResolvedValue({ ok: true, runAfterSuccess: runAfterSuccessMock })
@@ -227,6 +251,27 @@ describe('catalog ai-categorization settings route', () => {
     const response = await PUT(makePutRequest({ ...DEFAULT_SETTINGS, enabled: false }))
     expect(response.status).toBe(422)
     await expect(response.json()).resolves.toEqual({ code: 'decision_model_unavailable', reason: 'not_configured' })
+    expect(setValueMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a caller limited to some organizations', async () => {
+    container.resolve.mockImplementation((name: string) => {
+      if (name === 'catalogCategorizationService') {
+        return { getStatus: (...args: unknown[]) => getStatusMock(...args) }
+      }
+      if (name === 'moduleConfigService') {
+        return { setValue: (...args: unknown[]) => setValueMock(...args) }
+      }
+      if (name === 'cache') {
+        return { deleteByTags: (...args: unknown[]) => deleteByTagsMock(...args) }
+      }
+      if (name === 'rbacService') {
+        return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: false, filterOrganizationIds: () => [] }) }
+      }
+      throw new Error(`Unexpected container resolve: ${name}`)
+    })
+    const response = await PUT(makePutRequest(DEFAULT_SETTINGS))
+    expect(response.status).toBe(403)
     expect(setValueMock).not.toHaveBeenCalled()
   })
 

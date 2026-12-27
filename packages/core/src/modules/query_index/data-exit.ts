@@ -5,7 +5,7 @@ const DERIVED = 'Derived query index data, rebuilt from the source records by a 
 export const dataExit: DataExitModuleDeclaration = {
   exclude: {
     'query_index:entity_index_row': { reason: DERIVED },
-    'query_index:entity_index_coverage': { reason: DERIVED },
+    'query_index:entity_index_coverage': { reason: 'Derived coverage counts are invalidated by scoped hard-delete cleanup and rebuilt from stored records.' },
     'query_index:entity_index_job': { reason: 'Operational indexing job queue rows.' },
     'query_index:indexer_error_log': { reason: 'Operational indexer diagnostics.' },
     'query_index:indexer_status_log': { reason: 'Operational indexer diagnostics.' },

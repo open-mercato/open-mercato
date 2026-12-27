@@ -13,6 +13,7 @@ describe('fulltext_upsert with vector auto-indexing disabled', () => {
     const enqueue = jest.fn().mockResolvedValue(undefined)
     const ctx = {
       resolve: jest.fn((name: string) => {
+        if (name === 'searchStrategies') return [{ id: 'fulltext' }]
         if (name === 'fulltextIndexQueue') return { enqueue }
         throw new Error(`[internal] not registered: ${name}`)
       }),

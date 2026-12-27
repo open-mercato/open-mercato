@@ -1074,6 +1074,8 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       })
 
       await ensureInteractionPrivacyChangeAccess(ctx, interaction, parsed)
+      const canReassignAuthor = interaction.interactionType === 'email'
+        || (ctx.auth?.isSuperAdmin === true && ctx.auth.isApiKey !== true)
       await requireInteractionUsersInScope(trx, interaction, parsed, interaction)
 
       const nextType = parsed.interactionType ?? interaction.interactionType
@@ -1187,7 +1189,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       if (parsed.timezone !== undefined) interaction.timezone = canonicalCalendarTimezone(parsed.timezone) ?? null
       if (parsed.occurredAt !== undefined) interaction.occurredAt = parsed.occurredAt ?? null
       if (sameTypeFields.priority !== undefined) interaction.priority = sameTypeFields.priority as number | null
-      if (parsed.authorUserId !== undefined) interaction.authorUserId = parsed.authorUserId ?? null
+      if (canReassignAuthor && parsed.authorUserId !== undefined) interaction.authorUserId = parsed.authorUserId
       if (parsed.ownerUserId !== undefined) interaction.ownerUserId = parsed.ownerUserId ?? null
       if (parsed.appearanceIcon !== undefined) interaction.appearanceIcon = parsed.appearanceIcon ?? null
       if (parsed.appearanceColor !== undefined) interaction.appearanceColor = parsed.appearanceColor ?? null

@@ -66,50 +66,49 @@ const LOCALE_CASES: readonly LocaleCase[] = [
  * Issue: https://github.com/open-mercato/open-mercato/issues/11693
  */
 test.describe('TC-CGRP-11693: inherited terms decimal separator matches locale', () => {
-  test('renders inherited approval threshold and minimum order value with the active locale separator', async ({
-    page,
-    request,
-    baseURL,
-  }) => {
-    const token = await getAuthToken(request, 'admin');
-    const stamp = uniqueStamp();
-    const parentCode = `qa-cgrp-11693-parent-${stamp}`;
-    const parentName = `QA Parent 11693 ${stamp}`;
-    const childCode = `qa-cgrp-11693-child-${stamp}`;
-    let parentId: string | null = null;
-    let childId: string | null = null;
+  for (const localeCase of LOCALE_CASES) {
+    test(`renders inherited approval threshold and minimum order value in ${localeCase.locale}`, async ({
+      page,
+      request,
+      baseURL,
+    }) => {
+      const token = await getAuthToken(request, 'admin');
+      const stamp = uniqueStamp();
+      const parentCode = `qa-cgrp-11693-parent-${stamp}`;
+      const parentName = `QA Parent 11693 ${stamp}`;
+      const childCode = `qa-cgrp-11693-child-${stamp}`;
+      let parentId: string | null = null;
+      let childId: string | null = null;
 
-    try {
-      parentId = await createCustomerGroupFixture(request, token, {
-        code: parentCode,
-        name: parentName,
-        kind: 'b2b',
-        priority: fixturePriority(stamp, 1),
-      });
-      const seededTerms = await apiRequest(
-        request,
-        'PUT',
-        `/api/customer_groups/customer-groups/${parentId}/terms`,
-        {
-          token,
-          data: {
-            approvalRequiredAbove: '1234.50',
-            minOrderValue: '99.90',
-            termsCurrencyCode: 'EUR',
+      try {
+        parentId = await createCustomerGroupFixture(request, token, {
+          code: parentCode,
+          name: parentName,
+          kind: 'b2b',
+          priority: fixturePriority(stamp, 1),
+        });
+        const seededTerms = await apiRequest(
+          request,
+          'PUT',
+          `/api/customer_groups/customer-groups/${parentId}/terms`,
+          {
+            token,
+            data: {
+              approvalRequiredAbove: '1234.50',
+              minOrderValue: '99.90',
+              termsCurrencyCode: 'EUR',
+            },
           },
-        },
-      );
-      expect(seededTerms.status(), 'seeding parent terms should succeed').toBe(200);
+        );
+        expect(seededTerms.status(), 'seeding parent terms should succeed').toBe(200);
 
-      childId = await createCustomerGroupFixture(request, token, {
-        code: childCode,
-        name: `QA Child 11693 ${stamp}`,
-        kind: 'b2b',
-        priority: fixturePriority(stamp, 2),
-        parentId,
-      });
-
-      for (const localeCase of LOCALE_CASES) {
+        childId = await createCustomerGroupFixture(request, token, {
+          code: childCode,
+          name: `QA Child 11693 ${stamp}`,
+          kind: 'b2b',
+          priority: fixturePriority(stamp, 2),
+          parentId,
+        });
         await setAuthSessionCookies(page, token, { baseUrl: baseURL, locale: localeCase.locale });
 
         await page.goto(`/backend/customer-groups/${parentId}/edit`);
@@ -138,10 +137,10 @@ test.describe('TC-CGRP-11693: inherited terms decimal separator matches locale',
           localeCase.expectedMinOrderHint(parentName),
           { timeout: 10_000 },
         );
+      } finally {
+        await deleteCustomerGroupIfExists(request, token, childId);
+        await deleteCustomerGroupIfExists(request, token, parentId);
       }
-    } finally {
-      await deleteCustomerGroupIfExists(request, token, childId);
-      await deleteCustomerGroupIfExists(request, token, parentId);
-    }
-  });
+    });
+  }
 });

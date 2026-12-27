@@ -1,10 +1,32 @@
-import { normalizeEnvString } from '@open-mercato/shared/lib/email/config'
+import { createHash, timingSafeEqual } from 'node:crypto'
+import { normalizeEnvString, resolveDefaultEmailFromAddress } from '@open-mercato/shared/lib/email/config'
 
 type SystemEmailProviderConfigContext = {
   fromAddress: string
 }
 
 export const DEFAULT_SYSTEM_EMAIL_PROVIDER = 'resend'
+
+const OPERATOR_CREDENTIAL_SECRET_KEYS = [
+  'apiKey',
+  'password',
+  'secret',
+  'token',
+  'accessToken',
+  'clientSecret',
+  'privateKey',
+] as const
+
+function sha256Digest(value: string): Buffer {
+  return createHash('sha256').update(value, 'utf8').digest()
+}
+
+export function matchesOperatorEmailSecret(candidate: unknown, operatorSecret: unknown): boolean {
+  const expected = typeof operatorSecret === 'string' ? normalizeEnvString(operatorSecret) : undefined
+  const provided = typeof candidate === 'string' ? normalizeEnvString(candidate) : undefined
+  if (!expected || !provided) return false
+  return timingSafeEqual(sha256Digest(provided), sha256Digest(expected))
+}
 
 /**
  * The provider key `sendSystemEmail` resolves channels and credentials against.
@@ -33,6 +55,12 @@ export type SystemEmailProviderConfigResolver = {
   providerKey: string
   isConfigured: () => boolean
   resolveCredentials: (ctx: SystemEmailProviderConfigContext) => Record<string, unknown>
+  /**
+   * Optional provider-specific check for whether a channel's resolved credentials
+   * are the operator's instance-wide credentials (for example matching an operator
+   * API key/password or using ambient instance credentials like SES IAM).
+   */
+  usesOperatorCredentials?: (credentials: Record<string, unknown>) => boolean
 }
 
 const SYSTEM_EMAIL_PROVIDER_CONFIG_REGISTRY = Symbol.for(
@@ -59,4 +87,53 @@ export function getSystemEmailProviderConfigResolver(
   providerKey: string,
 ): SystemEmailProviderConfigResolver | undefined {
   return getRegistry().get(providerKey)
+}
+
+/**
+ * Determine whether `credentials` for `providerKey` use the operator's shared
+ * instance-wide credentials rather than tenant-supplied credentials.
+ *
+ * Uses the provider's registered `SystemEmailProviderConfigResolver` so the hub
+ * remains provider-agnostic:
+ * 1. If the resolver declares `usesOperatorCredentials`, delegate to it.
+ * 2. Otherwise, when the env preset is configured, compare normalized secret
+ *    fields in constant time (`apiKey`, `password`, etc.).
+ * 3. For the test-seed system channel preset (`{ testSeed: true }`), match the
+ *    marker so connected test channels are not misclassified.
+ * 4. For ambient-auth providers whose env preset has no secret fields (such as
+ *    Amazon SES via instance IAM), any channel on that configured system
+ *    provider uses operator credentials.
+ */
+export function isOperatorEmailCredentials(
+  providerKey: string,
+  credentials: Record<string, unknown>,
+): boolean {
+  const resolver = getSystemEmailProviderConfigResolver(providerKey)
+  if (!resolver) return false
+  if (resolver.usesOperatorCredentials) {
+    return Boolean(resolver.usesOperatorCredentials(credentials))
+  }
+  if (!resolver.isConfigured()) return false
+  const operatorCredentials = resolver.resolveCredentials({
+    fromAddress: resolveDefaultEmailFromAddress() ?? '',
+  })
+  if (!operatorCredentials || typeof operatorCredentials !== 'object') return false
+
+  const operatorSecretEntries = OPERATOR_CREDENTIAL_SECRET_KEYS.flatMap((key) => {
+    const raw = operatorCredentials[key]
+    if (typeof raw !== 'string') return []
+    const normalized = normalizeEnvString(raw)
+    return normalized ? [[key, normalized] as const] : []
+  })
+  if (operatorSecretEntries.length > 0) {
+    return operatorSecretEntries.some(([key, expected]) =>
+      matchesOperatorEmailSecret(credentials[key], expected),
+    )
+  }
+
+  if (operatorCredentials.testSeed === true) {
+    return credentials.testSeed === true
+  }
+
+  return true
 }

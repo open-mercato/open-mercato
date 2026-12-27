@@ -1175,7 +1175,8 @@ export class CatalogProductPrice {
 })
 @Index({
   name: 'catalog_price_history_product_channel_idx',
-  properties: ['tenantId', 'organizationId', 'productId', 'channelId', 'priceKindId', 'currencyCode', 'recordedAt'],
+  expression:
+    'create index "catalog_price_history_product_channel_idx" on "catalog_price_history_entries" ("tenant_id", "organization_id", "product_id", "channel_id", "price_kind_id", "currency_code", "recorded_at" desc) where "channel_id" is not null',
 })
 @Index({
   name: 'catalog_price_history_variant_idx',
@@ -1183,11 +1184,13 @@ export class CatalogProductPrice {
 })
 @Index({
   name: 'catalog_price_history_variant_channel_idx',
-  properties: ['tenantId', 'organizationId', 'variantId', 'channelId', 'priceKindId', 'currencyCode', 'recordedAt'],
+  expression:
+    'create index "catalog_price_history_variant_channel_idx" on "catalog_price_history_entries" ("tenant_id", "organization_id", "variant_id", "channel_id", "price_kind_id", "currency_code", "recorded_at" desc) where "channel_id" is not null',
 })
 @Index({
   name: 'catalog_price_history_offer_idx',
-  properties: ['tenantId', 'organizationId', 'offerId', 'priceKindId', 'currencyCode', 'recordedAt'],
+  expression:
+    'create index "catalog_price_history_offer_idx" on "catalog_price_history_entries" ("tenant_id", "organization_id", "offer_id", "price_kind_id", "currency_code", "recorded_at" desc) where "offer_id" is not null',
 })
 @Index({
   name: 'catalog_price_history_price_idx',

@@ -22,6 +22,7 @@ import type { EntityManager, FilterQuery } from "@mikro-orm/postgresql";
 import { LockMode, UniqueConstraintViolationException } from "@mikro-orm/core";
 import { resolveTranslations } from "@open-mercato/shared/lib/i18n/server";
 import { CrudHttpError } from "@open-mercato/shared/lib/crud/errors";
+import { invalidateCrudCache } from "@open-mercato/shared/lib/crud/cache";
 import {
   enforceCommandOptimisticLockWithGuards,
   enforceRecordGoneIsConflict,
@@ -40,6 +41,7 @@ import { withAtomicFlush } from "@open-mercato/shared/lib/commands/flush";
 import { assertCatalogDeletionStockSafe } from "../lib/catalogDeleteStock";
 import { resolveRedoSnapshot, restoreCreatedRow } from "@open-mercato/shared/lib/commands/redo";
 import { E } from "#generated/entities.ids.generated";
+import { slugify } from "@open-mercato/shared/lib/slugify";
 import { slugifyTagLabel } from "@open-mercato/shared/lib/utils";
 import { parseObjectLike } from "@open-mercato/shared/lib/json/parseObjectLike";
 import {
@@ -472,11 +474,7 @@ async function resolveScopedTaxRate(
 }
 
 function slugifyCode(input: string): string {
-  return input
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9\-]+/g, "-")
-    .replace(/(?:^-+|-+$)/g, "");
+  return slugify(input);
 }
 
 function normalizeCatalogOptionSchema(
@@ -1735,22 +1733,23 @@ type VariantCleanupSnapshot = {
   custom: Record<string, unknown> | null;
 };
 
-async function collectProductVariantCleanup(
-  em: EntityManager,
-  product: CatalogProduct,
-): Promise<{
-  variants: CatalogProductVariant[];
-  cleanupEntries: VariantCleanupSnapshot[];
-}> {
-  const variants = await findWithDecryption(
+function loadLockedProductVariants(em: EntityManager, product: CatalogProduct) {
+  const scope = { tenantId: product.tenantId, organizationId: product.organizationId };
+  return findWithDecryption(
     em,
     CatalogProductVariant,
-    { product, tenantId: product.tenantId, organizationId: product.organizationId },
+    { product, ...scope },
     { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: "asc" } },
-    { tenantId: product.tenantId, organizationId: product.organizationId },
+    scope,
   );
-  if (!variants.length) return { variants: [], cleanupEntries: [] };
-  const cleanupEntries: VariantCleanupSnapshot[] = await Promise.all(
+}
+
+async function loadVariantCleanupEntries(
+  em: EntityManager,
+  variants: CatalogProductVariant[],
+): Promise<VariantCleanupSnapshot[]> {
+  if (!variants.length) return [];
+  return Promise.all(
     variants.map(async (variant) => {
       const custom = await loadCustomFieldSnapshot(em, {
         entityId: E.catalog.catalog_product_variant,
@@ -1766,6 +1765,17 @@ async function collectProductVariantCleanup(
       };
     }),
   );
+}
+
+async function collectProductVariantCleanup(
+  em: EntityManager,
+  product: CatalogProduct,
+): Promise<{
+  variants: CatalogProductVariant[];
+  cleanupEntries: VariantCleanupSnapshot[];
+}> {
+  const variants = await loadLockedProductVariants(em, product);
+  const cleanupEntries = await loadVariantCleanupEntries(em, variants);
   return { variants, cleanupEntries };
 }
 
@@ -1828,8 +1838,9 @@ async function emitProductVariantCleanupSideEffects(opts: {
   ctx: CommandRuntimeContext;
   cleanupEntries: VariantCleanupSnapshot[];
   translationsHandled: boolean;
+  cacheReason?: string;
 }): Promise<void> {
-  const { dataEngine, ctx, cleanupEntries } = opts;
+  const { dataEngine, ctx, cleanupEntries, cacheReason } = opts;
   for (const cleanup of cleanupEntries) {
     if (!cleanup.custom) continue;
     const resetValues = buildCustomFieldResetMap(cleanup.custom, undefined);
@@ -1852,6 +1863,19 @@ async function emitProductVariantCleanupSideEffects(opts: {
       action: "deleted",
       translationsHandled: opts.translationsHandled,
     });
+    if (cacheReason) {
+      await invalidateCrudCache(
+        ctx.container,
+        "catalog.variant",
+        {
+          id: cleanup.id,
+          organizationId: cleanup.organizationId,
+          tenantId: cleanup.tenantId,
+        },
+        cleanup.tenantId,
+        cacheReason,
+      );
+    }
   }
 }
 
@@ -2396,13 +2420,114 @@ const createProductCommand: CommandHandler<
     const after = payload?.after;
     if (!after) return;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const record = await findOneWithDecryption(em, CatalogProduct, { id: after.id });
+    const record = await findOneWithDecryption(
+      em,
+      CatalogProduct,
+      { id: after.id, ...commandScopeWhere(ctx) },
+      { populate: ["optionSchemaTemplate"] },
+    );
     if (!record) return;
     ensureTenantScope(ctx, record.tenantId);
     ensureOrganizationScope(ctx, record.organizationId);
-    em.remove(record);
-    await em.flush();
+    const scope = { tenantId: record.tenantId, organizationId: record.organizationId };
+    let removed = false;
+    let lockedRecord: CatalogProduct = record;
+    let cleanupEntries: VariantCleanupSnapshot[] = [];
+    let deletedPrices: PriceHistoryPriceInput[] = [];
+    let removedTemplateId: string | null = null;
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const locked = await findOneWithDecryption(
+            em,
+            CatalogProduct,
+            { id: record.id, ...scope },
+            { lockMode: LockMode.PESSIMISTIC_WRITE },
+            scope,
+          );
+          if (!locked) return;
+          const variants = await loadLockedProductVariants(em, locked);
+          await assertCatalogDeletionStockSafe(
+            ctx,
+            em,
+            "product",
+            scope,
+            variants.map((variant) => variant.id),
+          );
+          lockedRecord = locked;
+          cleanupEntries = await loadVariantCleanupEntries(em, variants);
+          const ownership: FilterQuery<CatalogProductPrice>[] = [{ product: locked.id }];
+          if (variants.length) {
+            ownership.push({ variant: { $in: variants.map((variant) => variant.id) } });
+          }
+          const priceWhere = { ...scope, $or: ownership };
+          deletedPrices = await loadProductPricesForHistory(em, priceWhere, scope);
+          if (deletedPrices.length) {
+            await em.nativeDelete(CatalogProductPrice, {
+              ...priceWhere,
+              id: { $in: deletedPrices.map((price) => price.id) },
+            });
+          }
+          for (const variant of variants) em.remove(variant);
+          removed = true;
+        },
+        async () => {
+          if (!removed) return;
+          const templateToRemove = await resolveOptionSchemaTemplateForRemoval(
+            em,
+            lockedRecord,
+          );
+          if (templateToRemove) {
+            removedTemplateId = templateToRemove.id;
+            lockedRecord.optionSchemaTemplate = null;
+            em.remove(templateToRemove);
+          }
+        },
+        () => {
+          if (removed) em.remove(lockedRecord);
+        },
+      ],
+      { transaction: true, label: "catalog.products.create.undo" },
+    );
+    if (!removed) return;
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
+    if (deletedPrices.length) {
+      await capturePriceHistoryEntries(em, deletedPrices, "delete", {
+        metadata: { undoneCommand: "catalog.products.create" },
+        cache: resolveOmnibusCache(ctx.container),
+      });
+      await emitRelatedPriceChanges({
+        ctx,
+        dataEngine,
+        prices: deletedPrices,
+        action: "deleted",
+        undo: true,
+        cacheReason: "command:catalog.products.create:undo",
+      });
+    }
+    if (cleanupEntries.length) {
+      await emitProductVariantCleanupSideEffects({
+        translationsHandled: false,
+        dataEngine,
+        ctx,
+        cleanupEntries,
+        cacheReason: "command:catalog.products.create:undo",
+      });
+    }
+    if (removedTemplateId) {
+      await invalidateCrudCache(
+        ctx.container,
+        "catalog.optionschema",
+        {
+          id: removedTemplateId,
+          organizationId: lockedRecord.organizationId,
+          tenantId: lockedRecord.tenantId,
+        },
+        lockedRecord.tenantId,
+        "command:catalog.products.create:undo",
+      );
+    }
     const resetValues = buildCustomFieldResetMap(
       undefined,
       after.custom ?? undefined,
@@ -2420,7 +2545,7 @@ const createProductCommand: CommandHandler<
     await emitProductCrudUndoChange({
       dataEngine,
       action: "deleted",
-      product: record,
+      product: lockedRecord,
     });
   },
   redo: async ({ ctx, logEntry }) => {
@@ -2921,7 +3046,7 @@ const updateProductCommand = {
         offerEffects.push({ id: entry.id, action: entry.record ? "updated" : "created", custom: entry.custom, afterSuccess: entry.afterSuccess });
       }
     }
-    await commitOfferEffects(ctx, dataEngine, offerProductScope(record), offerEffects);
+    await commitOfferEffects(ctx, dataEngine, { tenantId: record.tenantId, organizationId: record.organizationId }, offerEffects);
     await emitProductCrudChange({
       dataEngine,
       action: "updated",
@@ -3104,7 +3229,7 @@ const updateProductCommand = {
       { transaction: true },
     );
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
-    await commitOfferEffects(ctx, dataEngine, offerProductScope(record), offerEffects);
+    await commitOfferEffects(ctx, dataEngine, { tenantId: record.tenantId, organizationId: record.organizationId }, offerEffects);
     const resetValues = buildCustomFieldResetMap(
       before.custom ?? undefined,
       payload?.after?.custom ?? undefined,

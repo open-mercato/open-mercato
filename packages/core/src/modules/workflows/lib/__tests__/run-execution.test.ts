@@ -90,7 +90,6 @@ describe('deriveRunExecution — step instances outrank events', () => {
           status: 'COMPLETED',
           enteredAt: '2026-07-29T10:00:00.000Z',
           exitedAt: '2026-07-29T10:00:04.000Z',
-          executionTimeMs: 3980,
           retryCount: 0,
         },
       ],
@@ -98,10 +97,10 @@ describe('deriveRunExecution — step instances outrank events', () => {
 
     const state = execution.stepStates.get('validate')
     expect(state?.status).toBe('completed')
-    expect(state?.durationMs).toBe(3980)
+    expect(state?.durationMs).toBe(4000)
   })
 
-  test('the engine-measured execution time wins over the timestamp difference', () => {
+  test('derives step duration strictly from enteredAt and exitedAt timestamps', () => {
     const execution = deriveRunExecution({
       stepInstances: [
         {
@@ -109,13 +108,20 @@ describe('deriveRunExecution — step instances outrank events', () => {
           status: 'COMPLETED',
           enteredAt: '2026-07-29T10:00:00.000Z',
           exitedAt: '2026-07-29T10:00:10.000Z',
-          executionTimeMs: 120,
+          retryCount: 0,
+        },
+        {
+          stepId: 'pending-exit',
+          status: 'ACTIVE',
+          enteredAt: '2026-07-29T10:00:10.000Z',
+          exitedAt: null,
           retryCount: 0,
         },
       ],
     })
 
-    expect(execution.stepStates.get('charge')?.durationMs).toBe(120)
+    expect(execution.stepStates.get('charge')?.durationMs).toBe(10_000)
+    expect(execution.stepStates.get('pending-exit')?.durationMs).toBeNull()
   })
 
   test('retryCount surfaces as attempts (retries + the original attempt)', () => {

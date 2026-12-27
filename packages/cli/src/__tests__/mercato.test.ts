@@ -2269,6 +2269,7 @@ describe('init command failure output', () => {
     const restoreDefaults = jest.fn().mockResolvedValue(undefined)
     const seedEncryption = jest.fn().mockResolvedValue(undefined)
     const seedDefaults = jest.fn().mockResolvedValue(undefined)
+    const applyIntegrationPresets = jest.fn().mockResolvedValue(undefined)
     const seedExamples = jest.fn().mockResolvedValue(undefined)
     mockInitDependencies({
       authSetup,
@@ -2277,7 +2278,7 @@ describe('init command failure output', () => {
       extraModules: [
         {
           id: 'customer_accounts',
-          setup: { seedDefaults, seedExamples },
+          setup: { seedDefaults, applyIntegrationPresets, seedExamples },
         },
       ],
     })
@@ -2303,6 +2304,13 @@ describe('init command failure output', () => {
       expect(restoreDefaults).toHaveBeenCalledTimes(1)
       expect(seedEncryption).toHaveBeenCalledTimes(1)
       expect(seedDefaults).toHaveBeenCalledTimes(1)
+      expect(seedDefaults).toHaveBeenCalledWith(
+        expect.objectContaining({ creationSource: 'initialize' }),
+      )
+      expect(applyIntegrationPresets).toHaveBeenCalledTimes(1)
+      expect(applyIntegrationPresets).toHaveBeenCalledWith(
+        expect.objectContaining({ creationSource: 'initialize' }),
+      )
       expect(seedExamples).not.toHaveBeenCalled()
       expect(authSetup).toHaveBeenCalledTimes(1)
       expect(authSetup.mock.calls[0][0]).not.toContain('--include-demo-users')
@@ -3067,11 +3075,161 @@ describe('seed:defaults command', () => {
     expect(exitCode).toBe(0)
     expect(workflowsSeedDefaults).not.toHaveBeenCalled()
     expect(catalogSeedDefaults).toHaveBeenCalledWith(
-      expect.objectContaining({ tenantId: 'tenant-1', organizationId: 'org-1' }),
+      expect.objectContaining({
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        creationSource: 'seed-defaults',
+      }),
     )
 
     consoleErrorSpy.mockRestore()
     consoleLogSpy.mockRestore()
+  })
+
+  it('applies integration presets during seed:defaults only for tenants listed in OM_INTEGRATION_PRESET_TENANTS (#13871)', async () => {
+    const previousAllowlist = process.env.OM_INTEGRATION_PRESET_TENANTS
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+
+    const allowedTenantId = '11111111-1111-4111-8111-111111111111'
+    const selfServiceTenantId = '22222222-2222-4222-8222-222222222222'
+    process.env.OM_INTEGRATION_PRESET_TENANTS = `${allowedTenantId}, *`
+
+    const catalogSeedDefaults = jest.fn().mockResolvedValue(undefined)
+    const shopifyApplyPresets = jest.fn().mockResolvedValue(undefined)
+
+    jest.doMock('../lib/resolver', () => ({
+      createResolver: () => ({
+        getAppDir: () => '/tmp/test-app',
+      }),
+    }))
+    jest.doMock('@open-mercato/shared/lib/bootstrap/dynamicLoader', () => ({
+      bootstrapFromAppRoot: jest.fn().mockResolvedValue({
+        modules: [
+          { id: 'catalog', setup: { seedDefaults: catalogSeedDefaults } },
+          { id: 'sync_shopify', setup: { applyIntegrationPresets: shopifyApplyPresets } },
+        ],
+      }),
+    }))
+    jest.doMock('@open-mercato/shared/lib/di/container', () => ({
+      createRequestContainer: jest.fn().mockResolvedValue({
+        resolve: jest.fn().mockReturnValue({
+          find: jest.fn().mockResolvedValue([
+            { id: 'org-allowed', tenant: { id: allowedTenantId } },
+            { id: 'org-self-service', tenant: { id: selfServiceTenantId } },
+          ]),
+        }),
+      }),
+    }))
+    jest.doMock(
+      '@open-mercato/core/modules/directory/data/entities',
+      () => ({ Organization: class Organization {} }),
+      { virtual: true },
+    )
+    jest.doMock(
+      '@open-mercato/core/modules/auth/lib/setup-app',
+      () => ({ ensureCustomRoleAcls: jest.fn().mockResolvedValue(undefined) }),
+      { virtual: true },
+    )
+
+    try {
+      const mercato = await import('../mercato')
+      const exitCode = await mercato.run(['node', 'mercato', 'seed:defaults'])
+
+      expect(exitCode).toBe(0)
+      expect(catalogSeedDefaults).toHaveBeenCalledTimes(2)
+      expect(shopifyApplyPresets).toHaveBeenCalledTimes(1)
+      expect(shopifyApplyPresets).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId: allowedTenantId,
+          organizationId: 'org-allowed',
+          creationSource: 'seed-defaults',
+        }),
+      )
+      expect(consoleLogSpy).toHaveBeenCalledWith(
+        '    ⏭️  Skipping integration env presets (tenant not listed in OM_INTEGRATION_PRESET_TENANTS)',
+      )
+    } finally {
+      if (previousAllowlist === undefined) delete process.env.OM_INTEGRATION_PRESET_TENANTS
+      else process.env.OM_INTEGRATION_PRESET_TENANTS = previousAllowlist
+      consoleErrorSpy.mockRestore()
+      consoleLogSpy.mockRestore()
+    }
+  })
+
+  it('respects overrides.setup.applyIntegrationPresets=false during seed:defaults (#13871)', async () => {
+    const previousAllowlist = process.env.OM_INTEGRATION_PRESET_TENANTS
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation()
+    const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation()
+
+    const allowedTenantId = '11111111-1111-4111-8111-111111111111'
+    process.env.OM_INTEGRATION_PRESET_TENANTS = allowedTenantId
+
+    const {
+      applyModuleOverridesFromEnabledModules,
+      applyModuleOverridesToModules,
+      resetModuleContractOverridesForTests,
+    } = await import('@open-mercato/shared/modules/overrides')
+    const catalogSeedDefaults = jest.fn().mockResolvedValue(undefined)
+    const shopifyApplyPresets = jest.fn().mockResolvedValue(undefined)
+    applyModuleOverridesFromEnabledModules([
+      {
+        id: 'sync_shopify',
+        from: '@open-mercato/sync-shopify',
+        overrides: { setup: { applyIntegrationPresets: false } },
+      },
+    ])
+    const overriddenModules = applyModuleOverridesToModules([
+      {
+        id: 'sync_shopify',
+        setup: { seedDefaults: catalogSeedDefaults, applyIntegrationPresets: shopifyApplyPresets },
+      } as any,
+    ])
+
+    jest.doMock('../lib/resolver', () => ({
+      createResolver: () => ({
+        getAppDir: () => '/tmp/test-app',
+      }),
+    }))
+    jest.doMock('@open-mercato/shared/lib/bootstrap/dynamicLoader', () => ({
+      bootstrapFromAppRoot: jest.fn().mockResolvedValue({
+        modules: overriddenModules,
+      }),
+    }))
+    jest.doMock('@open-mercato/shared/lib/di/container', () => ({
+      createRequestContainer: jest.fn().mockResolvedValue({
+        resolve: jest.fn().mockReturnValue({
+          find: jest.fn().mockResolvedValue([
+            { id: 'org-allowed', tenant: { id: allowedTenantId } },
+          ]),
+        }),
+      }),
+    }))
+    jest.doMock(
+      '@open-mercato/core/modules/directory/data/entities',
+      () => ({ Organization: class Organization {} }),
+      { virtual: true },
+    )
+    jest.doMock(
+      '@open-mercato/core/modules/auth/lib/setup-app',
+      () => ({ ensureCustomRoleAcls: jest.fn().mockResolvedValue(undefined) }),
+      { virtual: true },
+    )
+
+    try {
+      const mercato = await import('../mercato')
+      const exitCode = await mercato.run(['node', 'mercato', 'seed:defaults'])
+
+      expect(exitCode).toBe(0)
+      expect(catalogSeedDefaults).toHaveBeenCalledTimes(1)
+      expect(shopifyApplyPresets).not.toHaveBeenCalled()
+    } finally {
+      resetModuleContractOverridesForTests()
+      if (previousAllowlist === undefined) delete process.env.OM_INTEGRATION_PRESET_TENANTS
+      else process.env.OM_INTEGRATION_PRESET_TENANTS = previousAllowlist
+      consoleErrorSpy.mockRestore()
+      consoleLogSpy.mockRestore()
+    }
   })
 })
 

@@ -22,6 +22,8 @@ function printHelp(): void {
   console.log('  OM_INTEGRATION_AKENEO_PASSWORD')
   console.log('')
   console.log('Optional env vars:')
+  console.log('  OM_INTEGRATION_AKENEO_ENABLED')
+  console.log('  OM_INTEGRATION_AKENEO_FORCE_PRECONFIGURE')
   console.log('  OM_INTEGRATION_AKENEO_PRODUCT_LOCALE')
   console.log('  OM_INTEGRATION_AKENEO_CATEGORY_LOCALE')
   console.log('  OM_INTEGRATION_AKENEO_PRODUCT_CHANNEL')

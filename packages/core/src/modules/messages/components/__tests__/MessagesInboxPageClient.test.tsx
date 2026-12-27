@@ -19,6 +19,7 @@ const mockDataTableProps: Array<{ bulkActions?: unknown[]; actions?: React.React
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn() }),
+  useSearchParams: () => new URLSearchParams(),
 }))
 
 jest.mock('@open-mercato/ui/backend/hooks/useUrlSearchState', () => ({

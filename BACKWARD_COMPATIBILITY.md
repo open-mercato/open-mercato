@@ -185,8 +185,6 @@ Signatures MUST NOT change incompatibly. New optional parameters may be added.
 |`DataTable` component props|`@open-mercato/ui/backend`|MUST NOT remove existing props|
 |`parseBooleanToken` / `parseBooleanWithDefault`|`@open-mercato/shared/lib/boolean`|MUST NOT change|
 
-Payment gateway `CaptureAmounts`, `resolveCaptureAmounts`, `assertCaptureWithinRemaining`, `reserveCaptureAmount`, `settleCapturedAmount`, `releaseCaptureAmount`, `parseAmountUnits` and `formatAmountUnits` keep their four-decimal bigint contracts as deprecated bridges until no earlier than 0.11.0.
-
 `createKmsService()`: a non-empty `VAULT_ADDR` is Vault mode, token or not; writes then never use the env-derived key ([p3]).
 
 `isEncryptedPayloadShape` is a structural check, not an "is this encrypted" oracle: when the encrypt path runs with a DEK, a forged envelope in a mapped field is encrypted or rejected, never stored verbatim.

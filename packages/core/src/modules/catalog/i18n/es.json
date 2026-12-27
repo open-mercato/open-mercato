@@ -890,6 +890,12 @@
   "catalog.products.validation.countryCodeInvalid": "El país de origen debe ser un código ISO de dos letras.",
   "catalog.products.validation.handleFormat": "El identificador solo puede contener letras minúsculas, dígitos, guiones o guiones bajos.",
   "catalog.products.validation.invalidNumber": "Introduce un número válido.",
+  "catalog.products.validation.legacyOptionSchema.codeTooLong": "El código de opción puede tener como máximo 150 caracteres.",
+  "catalog.products.validation.legacyOptionSchema.maxOptions": "El esquema de opciones no puede contener más de 64 opciones.",
+  "catalog.products.validation.legacyOptionSchema.maxValues": "Una opción no puede contener más de 200 valores.",
+  "catalog.products.validation.legacyOptionSchema.titleTooLong": "El título de la opción puede tener como máximo 255 caracteres.",
+  "catalog.products.validation.legacyOptionSchema.valueCodeTooLong": "El código del valor de opción puede tener como máximo 150 caracteres.",
+  "catalog.products.validation.legacyOptionSchema.valueLabelTooLong": "La etiqueta del valor de opción puede tener como máximo 255 caracteres.",
   "catalog.products.validation.lifecycleDateRange": "El fin de vida no puede ser anterior a la fecha de lanzamiento.",
   "catalog.products.validation.orderQtyRange": "La cantidad máxima de pedido no puede ser menor que la mínima.",
   "catalog.products.validation.referenceUnitRequired": "La unidad de referencia es obligatoria cuando la visualización del precio unitario está activada.",
@@ -1176,5 +1182,6 @@
   "customers~catalog.errors.organization_required": "El contexto de organización es obligatorio.",
   "customers~catalog.errors.tenant_required": "El contexto de tenant es obligatorio.",
   "customers~catalog.nav.group": "Catálogo",
-  "notifications.categories.catalog": "Catálogo"
+  "notifications.categories.catalog": "Catálogo",
+  "search.entityType.catalog.catalog_service": "Servicio"
 }

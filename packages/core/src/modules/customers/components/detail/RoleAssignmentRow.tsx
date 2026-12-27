@@ -15,7 +15,7 @@ import { Badge } from '@open-mercato/ui/primitives/badge'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome, useCurrentOrganization } from '@open-mercato/ui/backend/BackendChromeProvider'
-import { fetchAssignableStaffMembers } from './assignableStaff'
+import { fetchAssignableStaffMembers } from '@open-mercato/core/modules/customers/lib/assignableStaff'
 import { isStaleRoleMutationError, resolveRoleMutationErrorMessage } from './roleMutationError'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -45,6 +45,7 @@ interface RoleAssignmentRowProps {
   onUpdated: () => void
   /** Opens the shared assignment dialog in reassign mode; without it the row falls back to its inline lookup. */
   onChangeUser?: () => void
+  readOnly?: boolean
 }
 
 function formatAssignedAt(value: string | undefined, t: ReturnType<typeof useT>): string | null {
@@ -67,11 +68,12 @@ export function RoleAssignmentRow({
   onRemoved,
   onUpdated,
   onChangeUser,
+  readOnly = false,
 }: RoleAssignmentRowProps) {
   const t = useT()
   const activeOrgId = useCurrentOrganization()?.id ?? null
-  const { payload } = useBackendChrome()
-  const canManageRoles = hasFeature(payload?.grantedFeatures ?? [], 'customers.roles.manage')
+  const { payload, isReady: isChromeReady = true } = useBackendChrome()
+  const canManageRoles = !readOnly && isChromeReady && hasFeature(payload?.grantedFeatures ?? [], 'customers.roles.manage')
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [removing, setRemoving] = React.useState(false)
   const [changingUser, setChangingUser] = React.useState(false)

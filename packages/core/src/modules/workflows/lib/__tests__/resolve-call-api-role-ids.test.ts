@@ -3,10 +3,11 @@
  *
  * Regression tests for resolveCallApiRoleIds — the CALL_API role resolver
  * must honor definition grants and otherwise use a manual initiator's roles.
- * Legacy instances with no initiator may fall back to the author. Trigger
- * markers require a definition grant. This prevents
- * privilege escalation where any user with `workflows.instances.create`
- * could run an admin-authored workflow's CALL_API step with admin roles.
+ * Instances with no initiator, or with an unattended marker, must not fall
+ * back to the author. Trigger/error-handler/process markers require a
+ * definition grant. This prevents privilege escalation where any user with
+ * `workflows.instances.create` could run an admin-authored workflow's
+ * CALL_API step with admin roles.
  */
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -32,12 +33,19 @@ jest.mock('../../../auth/lib/executionPrincipal', () => ({
   resolveExecutionPrincipalUserId: (...args: unknown[]) => resolvePrincipalMock(...(args as [])),
 }))
 
-import { resolveCallApiRoleIds, resolveWorkflowPrincipalUserId } from '../activity-executor'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import {
+  resolveCallApiPrincipal,
+  resolveCallApiRoleIds,
+  resolveWorkflowPrincipalUserId,
+} from '../activity-executor'
 import {
   findOneWithDecryption,
   findWithDecryption,
 } from '@open-mercato/shared/lib/encryption/find'
 
+// All persistence calls are intercepted by the decryption and execution-principal mocks.
+const em = {} as EntityManager
 const mockFindOne = findOneWithDecryption as jest.Mock
 const mockFindMany = findWithDecryption as jest.Mock
 
@@ -136,7 +144,7 @@ describe('resolveCallApiRoleIds', () => {
       initiatorRoleIds: ['role-low-priv'],
     })
 
-    const result = await resolveCallApiRoleIds({}, {
+    const result = await resolveCallApiRoleIds(em, {
       id: 'inst-1',
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -163,7 +171,7 @@ describe('resolveCallApiRoleIds', () => {
       authorRoleIds: ['role-admin'],
     })
 
-    const result = await resolveCallApiRoleIds({}, {
+    const result = await resolveCallApiRoleIds(em, {
       id: 'inst-2',
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -181,7 +189,7 @@ describe('resolveCallApiRoleIds', () => {
   test('refuses to run when the initiator user does not exist', async () => {
     setupCommonStubs({ initiatorExists: false })
 
-    const result = await resolveCallApiRoleIds({}, {
+    const result = await resolveCallApiRoleIds(em, {
       id: 'inst-3',
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -195,15 +203,22 @@ describe('resolveCallApiRoleIds', () => {
     expect(calls.some((c) => c.entity === 'User' && c.filter.id === AUTHOR_ID)).toBe(false)
   })
 
-  test.each([null, ['customers.deals.view']])('a trigger marker uses only the definition grant (%j)', async (grantedFeatures) => {
-    setupCommonStubs({ grantedFeatures })
+  test.each([
+    ['trigger:on-person', null],
+    ['trigger:on-person', ['customers.deals.view']],
+    ['error-handler:failed-1', null],
+    ['error-handler:failed-1', ['customers.deals.view']],
+    ['process:exec-1', null],
+    ['process:exec-1', ['customers.deals.view']],
+  ] as const)('an unattended marker %s uses only the definition grant (%j)', async (initiatedBy, grantedFeatures) => {
+    setupCommonStubs({ grantedFeatures: grantedFeatures ? [...grantedFeatures] : null })
 
-    const result = await resolveCallApiRoleIds({}, {
+    const result = await resolveCallApiRoleIds(em, {
       id: 'inst-event',
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
       definitionId: DEFINITION_ID,
-      metadata: { initiatedBy: 'trigger:on-person' },
+      metadata: { initiatedBy },
     })
 
     expect(result).toEqual(grantedFeatures ? ['role-granted'] : [])
@@ -211,10 +226,10 @@ describe('resolveCallApiRoleIds', () => {
     expect(userLookups.map((call) => call.filter.id)).toEqual(grantedFeatures ? [PRINCIPAL_ID] : [])
   })
 
-  test('falls back to the definition author for legacy instances with no initiator', async () => {
+  test('refuses legacy instances with no initiator instead of using the author', async () => {
     setupCommonStubs({ authorRoleIds: ['role-admin'] })
 
-    const result = await resolveCallApiRoleIds({}, {
+    const result = await resolveCallApiRoleIds(em, {
       id: 'inst-4',
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -222,17 +237,17 @@ describe('resolveCallApiRoleIds', () => {
       metadata: null,
     })
 
-    expect(result).toEqual(['role-admin'])
+    expect(result).toEqual([])
 
     const calls = findOneCalls()
     expect(calls.some((c) => c.entity === 'WorkflowDefinition')).toBe(true)
-    expect(calls.some((c) => c.entity === 'User' && c.filter.id === AUTHOR_ID)).toBe(true)
+    expect(calls.some((c) => c.entity === 'User' && c.filter.id === AUTHOR_ID)).toBe(false)
   })
 
-  test('falls back to the author when metadata exists but initiatedBy is empty', async () => {
+  test('refuses when metadata exists but initiatedBy is empty or whitespace-only', async () => {
     setupCommonStubs({ authorRoleIds: ['role-admin'] })
 
-    const result = await resolveCallApiRoleIds({}, {
+    const nullResult = await resolveCallApiRoleIds(em, {
       id: 'inst-5',
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -240,13 +255,40 @@ describe('resolveCallApiRoleIds', () => {
       metadata: { initiatedBy: null },
     })
 
-    expect(result).toEqual(['role-admin'])
+    expect(nullResult).toEqual([])
+
+    const blankResult = await resolveCallApiRoleIds(em, {
+      id: 'inst-5-blank',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      definitionId: DEFINITION_ID,
+      metadata: { initiatedBy: '   ' },
+    })
+
+    expect(blankResult).toEqual([])
+    expect(findOneCalls().some((c) => c.entity === 'User')).toBe(false)
   })
 
-  test('a soft-deleted definition never mints a key through the author fallback', async () => {
+  test('trims padded manual initiatedBy in resolveCallApiRoleIds', async () => {
+    setupCommonStubs({ initiatorRoleIds: ['role-low-priv'] })
+
+    const result = await resolveCallApiRoleIds(em, {
+      id: 'inst-padded',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      definitionId: DEFINITION_ID,
+      metadata: { initiatedBy: `  ${INITIATOR_ID}  ` },
+    })
+
+    expect(result).toEqual(['role-low-priv'])
+    const userCalls = findOneCalls().filter((c) => c.entity === 'User')
+    expect(userCalls.map((c) => c.filter.id)).toEqual([INITIATOR_ID])
+  })
+
+  test('a soft-deleted definition never mints a key without an initiator', async () => {
     setupCommonStubs({ definitionDeletedAt: new Date() })
 
-    const result = await resolveCallApiRoleIds({}, {
+    const result = await resolveCallApiRoleIds(em, {
       id: 'inst-6',
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -254,18 +296,31 @@ describe('resolveCallApiRoleIds', () => {
       metadata: null,
     })
 
-    // The row is now fetched WITHOUT a deletedAt filter (a grant on a deleted
-    // definition must still bind a run that is still executing) and the author
-    // fallback is refused in code instead.
     expect(result).toEqual([])
     const definitionCall = findOneCalls().find((c) => c.entity === 'WorkflowDefinition')
     expect(definitionCall).toBeDefined()
     expect(definitionCall!.filter.deletedAt).toBeUndefined()
+    expect(findOneCalls().some((c) => c.entity === 'User' && c.filter.id === AUTHOR_ID)).toBe(false)
+  })
+
+  test('returns empty array without querying User for api_key: initiators', async () => {
+    setupCommonStubs({ authorRoleIds: ['role-admin'] })
+
+    const result = await resolveCallApiRoleIds(em, {
+      id: 'inst-api-key',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      definitionId: DEFINITION_ID,
+      metadata: { initiatedBy: 'api_key:00000000-0000-4000-8000-000000000099' },
+    })
+
+    expect(result).toEqual([])
+    expect(findOneCalls().some((c) => c.entity === 'User')).toBe(false)
   })
 
   test('returns empty array when no definitionId', async () => {
     setupCommonStubs()
-    const result = await resolveCallApiRoleIds({}, {
+    const result = await resolveCallApiRoleIds(em, {
       id: 'inst-7',
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -280,7 +335,7 @@ describe('a definition declaring grantedFeatures outranks both the initiator and
   test('CALL_API mints its one-time key from the definition principal, not the admin who started the run', async () => {
     setupCommonStubs({ grantedFeatures: ['customers.deals.view'], initiatorRoleIds: ['role-admin'] })
 
-    const result = await resolveCallApiRoleIds({}, {
+    const result = await resolveCallApiRoleIds(em, {
       id: 'inst-granted',
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -299,7 +354,7 @@ describe('a definition declaring grantedFeatures outranks both the initiator and
     resolvePrincipalMock.mockResolvedValue(null)
 
     await expect(
-      resolveCallApiRoleIds({}, {
+      resolveCallApiRoleIds(em, {
         id: 'inst-granted',
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
@@ -312,7 +367,7 @@ describe('a definition declaring grantedFeatures outranks both the initiator and
   test('INVOKE_AGENT runs as the definition principal rather than the initiator', async () => {
     setupCommonStubs({ grantedFeatures: ['customers.deals.view'] })
 
-    const userId = await resolveWorkflowPrincipalUserId({}, {
+    const userId = await resolveWorkflowPrincipalUserId(em, {
       id: 'inst-granted',
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
@@ -333,17 +388,17 @@ describe('a definition declaring grantedFeatures outranks both the initiator and
     }
 
     setupCommonStubs()
-    await expect(resolveWorkflowPrincipalUserId({}, instance)).resolves.toBeNull()
+    await expect(resolveWorkflowPrincipalUserId(em, instance)).resolves.toBeNull()
 
     setupCommonStubs({ grantedFeatures: ['customers.deals.view'] })
-    await expect(resolveWorkflowPrincipalUserId({}, instance)).resolves.toBe(PRINCIPAL_ID)
+    await expect(resolveWorkflowPrincipalUserId(em, instance)).resolves.toBe(PRINCIPAL_ID)
   })
 
-  test('REGRESSION: without a grant, INVOKE_AGENT keeps the initiator → author chain', async () => {
+  test('REGRESSION: without a grant, INVOKE_AGENT uses the initiator and refuses a missing one', async () => {
     setupCommonStubs()
 
     expect(
-      await resolveWorkflowPrincipalUserId({}, {
+      await resolveWorkflowPrincipalUserId(em, {
         id: 'inst-a',
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
@@ -353,13 +408,120 @@ describe('a definition declaring grantedFeatures outranks both the initiator and
     ).toBe(INITIATOR_ID)
 
     expect(
-      await resolveWorkflowPrincipalUserId({}, {
+      await resolveWorkflowPrincipalUserId(em, {
         id: 'inst-b',
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         definitionId: DEFINITION_ID,
         metadata: null,
       }),
-    ).toBe(AUTHOR_ID)
+    ).toBeNull()
+
+    expect(
+      await resolveWorkflowPrincipalUserId(em, {
+        id: 'inst-c',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        definitionId: DEFINITION_ID,
+        metadata: { initiatedBy: 'error-handler:failed-1' },
+      }),
+    ).toBeNull()
+
+    expect(
+      await resolveWorkflowPrincipalUserId(em, {
+        id: 'inst-d',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        definitionId: DEFINITION_ID,
+        metadata: { initiatedBy: '   ' },
+      }),
+    ).toBeNull()
+
+    expect(
+      await resolveWorkflowPrincipalUserId(em, {
+        id: 'inst-e',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        definitionId: DEFINITION_ID,
+        metadata: { initiatedBy: `  ${INITIATOR_ID}  ` },
+      }),
+    ).toBe(INITIATOR_ID)
+  })
+})
+
+describe('resolveCallApiPrincipal', () => {
+  test('returns the initiator actingUserId alongside active roles', async () => {
+    setupCommonStubs({
+      authorRoleIds: ['role-admin'],
+      initiatorRoleIds: ['role-low-priv'],
+    })
+
+    await expect(
+      resolveCallApiPrincipal(em, {
+        id: 'inst-1',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        definitionId: DEFINITION_ID,
+        metadata: { initiatedBy: INITIATOR_ID },
+      }),
+    ).resolves.toEqual({
+      roleIds: ['role-low-priv'],
+      actingUserId: INITIATOR_ID,
+    })
+  })
+
+  test('returns null actingUserId when initiator has no active roles', async () => {
+    setupCommonStubs({ initiatorRoleIds: [], authorRoleIds: ['role-admin'] })
+
+    await expect(
+      resolveCallApiPrincipal(em, {
+        id: 'inst-2',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        definitionId: DEFINITION_ID,
+        metadata: { initiatedBy: INITIATOR_ID },
+      }),
+    ).resolves.toEqual({
+      roleIds: [],
+      actingUserId: null,
+    })
+  })
+
+  test('refuses instances without an initiator or execution grant instead of falling back to the definition author', async () => {
+    setupCommonStubs({ authorRoleIds: ['role-admin'] })
+
+    await expect(
+      resolveCallApiPrincipal(em, {
+        id: 'inst-3',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        definitionId: DEFINITION_ID,
+        metadata: null,
+      }),
+    ).resolves.toEqual({
+      roleIds: [],
+      actingUserId: null,
+    })
+  })
+
+  test('leaves actingUserId null for definitions declaring their own execution grant', async () => {
+    setupCommonStubs({
+      grantedFeatures: ['customers.deals.view'],
+      initiatorRoleIds: ['role-admin'],
+      principalRoleIds: ['role-granted'],
+    })
+
+    await expect(
+      resolveCallApiPrincipal(em, {
+        id: 'inst-granted',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        definitionId: DEFINITION_ID,
+        metadata: { initiatedBy: INITIATOR_ID },
+      }),
+    ).resolves.toEqual({
+      roleIds: ['role-granted'],
+      actingUserId: null,
+    })
   })
 })

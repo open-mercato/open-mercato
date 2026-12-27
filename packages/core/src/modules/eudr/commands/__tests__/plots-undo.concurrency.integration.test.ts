@@ -128,6 +128,7 @@ describeWithPostgres('EUDR plot undo against later plot writes on real PostgreSQ
       organizationIds: [scope.organizationId],
       organizationScope: null,
       container: {
+        hasRegistration: (name: string) => name === 'em' || name === 'eventBus' || name === 'dataEngine',
         resolve: (name: string) => {
           if (name === 'em') return root
           if (name === 'eventBus') return null
@@ -441,7 +442,10 @@ describeWithPostgres('EUDR plot undo against later plot writes on real PostgreSQ
         dataEngine: { ...dataEngine, markOrmEntityChange },
         progressService,
       }
-      const container = { resolve: (name: string) => services[name] } as unknown as AwilixContainer
+      const container = {
+        hasRegistration: (name: string) => Object.prototype.hasOwnProperty.call(services, name),
+        resolve: (name: string) => services[name],
+      } as unknown as AwilixContainer
       return importPlotsWithProgress({ container, payload })
     }
     const countPlots = () => rootEm().count(EudrPlot, {

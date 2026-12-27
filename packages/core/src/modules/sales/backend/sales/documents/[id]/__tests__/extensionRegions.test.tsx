@@ -28,7 +28,11 @@ const mockDocument = {
   contactEmail: 'recipient@example.test',
 }
 const mockReadApiResult = jest.fn()
-const mockRunMutation = jest.fn(async ({ operation }: { operation: () => Promise<unknown> }) => operation())
+const mockRunMutation = jest.fn(async ({ operation, onSuccess }: { operation: () => Promise<unknown>; onSuccess?: () => Promise<void> | void }) => {
+  const result = await operation()
+  await onSuccess?.()
+  return result
+})
 
 jest.mock('next/navigation', () => ({
   useSearchParams: () => mockSearchParams,
@@ -50,6 +54,7 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn().mockResolvedValue({ ok: true, result: { items: [], granted: [] } }),
   apiCallOrThrow: jest.fn().mockResolvedValue({ result: {} }),
   readApiResultOrThrow: (...args: unknown[]) => mockReadApiResult(...args),
+  readScopedApiRequestHeaders: () => ({}),
   withScopedApiRequestHeaders: jest.fn(),
 }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({

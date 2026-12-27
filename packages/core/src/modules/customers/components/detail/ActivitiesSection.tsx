@@ -12,6 +12,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { todayInZone } from '@open-mercato/ui/primitives/date-format'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { useEffectiveDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import type { SectionAction, TabEmptyStateConfig } from '@open-mercato/ui/backend/detail'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Kbd } from '@open-mercato/ui/primitives/kbd'
@@ -190,7 +191,7 @@ export function ActivitiesSection({
   onDataRefresh,
   refreshKey,
   onEditActivity,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   runGuardedMutation,
   excludeInteractionType = 'task',
   canViewLegacyActivities = true,
@@ -199,8 +200,9 @@ export function ActivitiesSection({
   serverHistoryControls = false,
   includeLinked = false,
 }: ActivitiesSectionProps) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const t = useT()
-  const { payload: chrome, isReady: isChromeReady } = useBackendChrome()
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
   const canListAuthUsers = isChromeReady && hasFeature(chrome?.grantedFeatures, 'auth.users.list')
   const [filterTypes, setFilterTypes] = React.useState<string[]>([])
   const [filterDateFrom, setFilterDateFrom] = React.useState('')
@@ -575,7 +577,7 @@ export function ActivitiesSection({
         <>
           <ActivityTimeline
             activities={visibleActivities}
-            onEdit={loadedRefreshKey === refreshKey ? onEditActivity : undefined}
+            onEdit={readOnly ? undefined : (loadedRefreshKey === refreshKey ? onEditActivity : undefined)}
             onMarkDone={readOnly || !canMarkDone ? undefined : handleMarkDone}
             onDelete={readOnly ? undefined : deleteActivity}
             canDelete={canDeleteActivity}

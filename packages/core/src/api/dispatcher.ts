@@ -6,15 +6,34 @@ import { isDatabaseRuntimeEnabled, isInvalidDatabaseExecutionContextError, runWi
 import { crudFormSectionsPrivateHeaders, crudFormSectionsResolvePath } from '@open-mercato/shared/lib/crud/form-sections/protocol'
 import { NextResponse, type NextRequest } from 'next/server'
 import { findApiRouteManifestMatch, getApiRouteManifests, registerApiRouteManifests, type ApiRouteBeforeAuth, type ApiRouteManifestEntry, type HttpMethod } from '@open-mercato/shared/modules/registry'
+import {
+  hasStaffApiAuthGuards,
+  isAlternativeApiAuth,
+  readApiAuthMode,
+  readApiMethodMetadata,
+  type RequireAuth,
+  type ScimRouteAuthenticator,
+  type ScimRouteAuthScope,
+} from '@open-mercato/shared/modules/api-auth'
+import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ENCRYPTION_UNAVAILABLE_ERROR_KEY, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveEncryptionWriteHttpError } from '@open-mercato/shared/lib/encryption/encryptionWriteHttpError'
 import {
   getTelemetryRuntime,
   hasTelemetryHttpObserver,
+  hasTelemetryMetricConsumer,
+  hasTelemetryRateLimitObserver,
   recordTelemetryHttpDuration,
+  recordTelemetryRateLimitEvent,
   reportTelemetryError,
+  type TelemetryRateLimitClientKindHint,
 } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  buildClearSessionCookieOptions,
+  getStaffAuthCookieName,
+  getStaffSessionCookieName,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { attachTrustedAuthContext, resolveAuthFromRequestDetailed, shareDispatcherAuthResolution } from '@open-mercato/shared/lib/auth/server'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -28,7 +47,13 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RateLimitConfig } from '@open-mercato/shared/lib/ratelimit/types'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_FALLBACK_KEY, RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
-import { readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  getRateLimitRequestTelemetryContext,
+  markRateLimitRequestObserved,
+  markRateLimitUnavailableObserved,
+  setRateLimitRequestTelemetryContext,
+} from '@open-mercato/shared/lib/ratelimit/telemetryContext'
+import { readRateLimitEnabled, readRateLimitTrustProxyDepth } from '@open-mercato/shared/lib/ratelimit/config'
 import {
   evaluateRateLimitAdmissionGuard,
   prepareRateLimitAdmissionProvider,
@@ -55,6 +80,56 @@ import {
 const logger = createLogger('api')
 const ADMISSION_REJECTED_ROUTE_LABEL = '<admission>'
 const UNMATCHED_ROUTE_LABEL = '<unmatched>'
+const SAFE_API_KEY_PREFIX_PATTERN = /^(omk_[0-9a-f]{8})(?:\.|$)/i
+
+function isRateLimitTelemetryActive(): boolean {
+  return (
+    (typeof hasTelemetryRateLimitObserver === 'function' && hasTelemetryRateLimitObserver())
+    || (typeof hasTelemetryMetricConsumer === 'function' && hasTelemetryMetricConsumer())
+  )
+}
+
+function extractSafeApiKeyPrefix(req: Request): string | null {
+  const header = (req.headers.get('x-api-key') || '').trim()
+  let candidate = header
+  if (!candidate) {
+    const authHeader = (req.headers.get('authorization') || '').trim()
+    if (authHeader.toLowerCase().startsWith('apikey ')) {
+      candidate = authHeader.slice(7).trim()
+    }
+  }
+  if (!candidate) return null
+  const match = SAFE_API_KEY_PREFIX_PATTERN.exec(candidate)
+  return match ? match[1].toLowerCase() : null
+}
+
+function readTelemetryClientIp(req: Request): string | null {
+  const trustProxyDepth = typeof readRateLimitTrustProxyDepth === 'function'
+    ? readRateLimitTrustProxyDepth()
+    : 0
+  return getClientIp(req, trustProxyDepth)
+}
+
+function resolveAdmissionInitFailureClientTelemetry(
+  auth: AuthContext,
+): { clientKey: string; clientKindHint: TelemetryRateLimitClientKindHint } {
+  if (auth?.isApiKey === true) {
+    const keyId = typeof auth.keyId === 'string' ? auth.keyId.trim() : ''
+    if (keyId) {
+      return { clientKey: `api_key:${keyId}`, clientKindHint: 'api_key' }
+    }
+    return { clientKey: RATE_LIMIT_FALLBACK_KEY, clientKindHint: 'fallback' }
+  }
+  const userId = typeof auth?.userId === 'string' && auth.userId.trim().length > 0
+    ? auth.userId.trim()
+    : typeof auth?.sub === 'string'
+      ? auth.sub.trim()
+      : ''
+  if (userId) {
+    return { clientKey: `actor:${auth?.tenantId ?? 'instance'}:${userId}`, clientKindHint: 'user' }
+  }
+  return { clientKey: RATE_LIMIT_FALLBACK_KEY, clientKindHint: 'fallback' }
+}
 
 const warnedDeprecatedRequireRoles = new Set<string>()
 
@@ -69,7 +144,7 @@ function warnDeprecatedRequireRoles(pathname: string, method: HttpMethod): void 
 }
 
 type MethodMetadata = {
-  requireAuth?: boolean
+  requireAuth?: RequireAuth
   skipPlatformAuth?: boolean
   /** @deprecated Ignored at runtime — role names are mutable and can be spoofed. Use `requireFeatures` instead. */
   requireRoles?: string[]
@@ -110,6 +185,8 @@ type MethodMetadata = {
 type HandlerContext = {
   params: Record<string, string | string[]>
   auth: AuthContext
+  customerAuth?: CustomerAuthContext
+  scimContext?: ScimRouteAuthScope
 }
 
 type LifecycleEventBus = {
@@ -125,8 +202,9 @@ function clearStaffAuthCookies(response: Response): Response {
         statusText: response.statusText,
         headers: response.headers,
       })
-  nextResponse.cookies.set('auth_token', '', { path: '/', maxAge: 0 })
-  nextResponse.cookies.set('session_token', '', { path: '/', maxAge: 0 })
+  const clearOptions = buildClearSessionCookieOptions()
+  nextResponse.cookies.set(getStaffAuthCookieName(), '', clearOptions)
+  nextResponse.cookies.set(getStaffSessionCookieName(), '', clearOptions)
   return nextResponse
 }
 
@@ -162,15 +240,11 @@ async function emitLifecycleEvent(eventId: ApplicationLifecycleEventId, payload:
   }
 }
 
-function extractMethodMetadata(metadata: unknown, method: HttpMethod): MethodMetadata | null {
-  if (!metadata || typeof metadata !== 'object') return null
-  const metadataRecord = metadata as Partial<Record<HttpMethod, unknown>>
-  const entry = metadataRecord[method]
-  const source = entry && typeof entry === 'object'
-    ? entry as Record<string, unknown>
-    : metadata as Record<string, unknown>
+function normalizeMethodMetadata(source: Record<string, unknown> | null): MethodMetadata | null {
+  if (!source) return null
   const normalized: MethodMetadata = {}
-  if (typeof source.requireAuth === 'boolean') normalized.requireAuth = source.requireAuth
+  const mode = readApiAuthMode(source.requireAuth)
+  if (mode !== undefined && mode !== 'invalid') normalized.requireAuth = mode
   if (source.skipPlatformAuth === true) normalized.skipPlatformAuth = true
   if (Array.isArray(source.requireRoles)) {
     normalized.requireRoles = source.requireRoles.filter((role): role is string => typeof role === 'string' && role.length > 0)
@@ -221,20 +295,6 @@ function markOrganizationAdjusted(req: NextRequest, response: Response): Respons
     nextResponse.headers.set(ORGANIZATION_ADJUSTED_HEADER, '1')
     return nextResponse
   }
-}
-
-function normalizeLoadedMetadata(
-  metadata: unknown,
-  method: HttpMethod,
-  routeKind: 'route-file' | 'legacy'
-): unknown {
-  if (routeKind !== 'legacy') return metadata
-  if (!metadata || typeof metadata !== 'object') return metadata
-  const source = metadata as Record<string, unknown>
-  if (['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].some((entryMethod) => entryMethod in source)) {
-    return metadata
-  }
-  return { [method]: metadata }
 }
 
 export async function checkAuthorization(
@@ -313,19 +373,13 @@ export async function checkAuthorization(
       (features) => rbac.userHasAllFeatures(auth.sub, features, featureScope),
     )
     if (!ok) {
-      try {
-        const acl = await rbac.loadAcl(auth.sub, featureScope)
-        logger.warn('Forbidden - missing required features', {
-          method: req.method,
-          requiredFeatureCount: requiredFeatures.length,
-          grantedFeatureCount: acl.features.length,
-        })
-      } catch {
-        reportTelemetryError(
-          new Error('[internal] Failed to record authorization denial'),
-          { module: 'api', code: 'api.denial_logging_failed' },
-        )
-      }
+      emitDiagnosticSafely(() => logger.debug('Forbidden - missing required features', {
+        path: req.nextUrl.pathname,
+        method: req.method,
+        userId: auth.sub,
+        ...featureScope,
+        requiredFeatures,
+      }))
       return NextResponse.json({ error: t('api.errors.forbidden', 'Forbidden'), requiredFeatures }, { status: 403 })
     }
     if (featureContext.adjusted && !isReadHttpMethod(req.method)) {
@@ -524,7 +578,7 @@ export async function extractTenantCandidates(req: NextRequest): Promise<unknown
   return candidates
 }
 
-function observeHeadCleanupFailure(report: () => void): void {
+function emitDiagnosticSafely(report: () => void): void {
   try {
     report()
   } catch {
@@ -536,8 +590,8 @@ async function cancelHeadResponseBody(response: Response): Promise<void> {
   try {
     await response.body?.cancel()
   } catch (error) {
-    observeHeadCleanupFailure(() => logger.error('Failed to cancel suppressed HEAD response body', { err: error }))
-    observeHeadCleanupFailure(() => getTelemetryRuntime()?.reportError(error, { module: 'api', code: 'api.head_body_cancel_failed' }))
+    emitDiagnosticSafely(() => logger.error('Failed to cancel suppressed HEAD response body', { err: error }))
+    emitDiagnosticSafely(() => getTelemetryRuntime()?.reportError(error, { module: 'api', code: 'api.head_body_cancel_failed' }))
   }
 }
 
@@ -580,6 +634,15 @@ async function dispatchRequest(
     admissionRejected: false,
     skipDuration: false,
     reported5xx: false,
+  }
+  if (isRateLimitTelemetryActive()) {
+    setRateLimitRequestTelemetryContext({
+      method,
+      route: UNMATCHED_ROUTE_LABEL,
+      skipApm: false,
+      rateLimitObserved: false,
+      rateLimitUnavailableObserved: false,
+    })
   }
   let releaseAdmission: (() => void) | null = null
   let responseStatus: number | null = null
@@ -635,6 +698,37 @@ async function dispatchRequest(
             ? routeContext.routePath
             : null
       const durationStatus = threw ? 500 : responseStatus
+      if (
+        durationStatus === 429
+        && !routeContext.skipApm
+        && isRateLimitTelemetryActive()
+        && typeof recordTelemetryRateLimitEvent === 'function'
+      ) {
+        try {
+          const rlCtx = getRateLimitRequestTelemetryContext()
+          if (!rlCtx?.rateLimitObserved) {
+            const clientIp = readTelemetryClientIp(req)
+            recordTelemetryRateLimitEvent({
+              outcome: 'limited_429',
+              source: 'http_fallback',
+              policyKey: 'custom_429',
+              route: durationRouteLabel ?? UNMATCHED_ROUTE_LABEL,
+              method,
+              moduleId: routeContext.moduleId ?? undefined,
+              tenantId: rlCtx?.tenantId ?? routeContext.tenantId,
+              organizationId: rlCtx?.organizationId ?? null,
+              clientKey: clientIp ?? RATE_LIMIT_FALLBACK_KEY,
+              clientKindHint: clientIp ? 'ip' : 'fallback',
+            })
+            markRateLimitRequestObserved()
+          }
+        } catch {
+          emitDiagnosticSafely(() => logger.warn('Failed to record rate-limit telemetry', {
+            outcome: 'limited_429',
+            source: 'http_fallback',
+          }))
+        }
+      }
       if (durationRouteLabel !== null && durationStatus !== null) {
         const hasHttpObserver = !routeContext.skipApm
           && typeof hasTelemetryHttpObserver === 'function'
@@ -728,6 +822,13 @@ async function routeAdmittedRequest(
   }
   routeContext.routePath = match.route.path
   routeContext.moduleId = match.route.moduleId ?? null
+  if (isRateLimitTelemetryActive()) {
+    setRateLimitRequestTelemetryContext({
+      method,
+      route: match.route.path,
+      moduleId: match.route.moduleId ?? undefined,
+    })
+  }
   const loadedRouteModule = await match.route.load()
   const rawHandler = match.route.kind === 'legacy'
     ? (loadedRouteModule.default ?? loadedRouteModule[method] ?? loadedRouteModule.handler)
@@ -743,13 +844,48 @@ async function routeAdmittedRequest(
     return response
   }
   const handler = rawHandler as (req: NextRequest, ctx?: HandlerContext) => Promise<Response> | Response
-  const routeMetadata = normalizeLoadedMetadata(loadedRouteModule.metadata, method, match.route.kind)
-  const methodMetadata = extractMethodMetadata(routeMetadata, method)
+  const rawMetadata = readApiMethodMetadata(loadedRouteModule.metadata, method)
+  const authMode = readApiAuthMode(rawMetadata?.requireAuth)
+  const alternativeAuth = isAlternativeApiAuth(authMode)
+  const requiresAlternativeVerification = authMode === 'customer' || authMode === 'scim'
+  const methodMetadata = normalizeMethodMetadata(rawMetadata)
   routeContext.skipApm = methodMetadata?.skipApmTracking === true
+  if (isRateLimitTelemetryActive()) {
+    setRateLimitRequestTelemetryContext({
+      skipApm: routeContext.skipApm,
+    })
+  }
+  const unavailable = () => NextResponse.json(
+    { error: t('api.errors.serviceUnavailable', 'Service temporarily unavailable') },
+    { status: 503 },
+  )
+  const scimUnavailable = () => new Response(
+    JSON.stringify({
+      schemas: ['urn:ietf:params:scim:api:messages:2.0:Error'],
+      status: '503',
+      detail: t('api.errors.serviceUnavailable', 'Service temporarily unavailable'),
+    }),
+    { status: 503, headers: { 'Content-Type': 'application/scim+json' } },
+  )
+  const denyAlternativeAuth = async (response: Response) => {
+    await emitLifecycleEvent(
+      response.status === 429 ? applicationLifecycleEvents.requestRateLimited : applicationLifecycleEvents.requestAuthorizationDenied,
+      { ...receivedPayload, status: response.status, userId: null, tenantId: null, durationMs: Date.now() - startedAt },
+    )
+    return response
+  }
+  if (authMode === 'invalid' || (alternativeAuth && rawMetadata && hasStaffApiAuthGuards(rawMetadata))) {
+    logger.error('Invalid API authentication metadata', { path: match.route.path, method })
+    return denyAlternativeAuth(authMode === 'scim' ? scimUnavailable() : unavailable())
+  }
   if (typeof loadedRouteModule.beforeAuth === 'function') {
     const beforeAuth = loadedRouteModule.beforeAuth as ApiRouteBeforeAuth
     const response = await beforeAuth(req, { method, params: match.params })
     if (response) {
+      if (requiresAlternativeVerification && response.status < 400) {
+        logger.error('API admission returned a successful response before authentication', { path: match.route.path, method })
+        return denyAlternativeAuth(authMode === 'scim' ? scimUnavailable() : unavailable())
+      }
       await emitLifecycleEvent(
         response.status === 429 ? applicationLifecycleEvents.requestRateLimited : applicationLifecycleEvents.requestCompleted,
         { ...receivedPayload, status: response.status, userId: null, tenantId: null, durationMs: Date.now() - startedAt },
@@ -757,14 +893,65 @@ async function routeAdmittedRequest(
       return response
     }
   }
-  const skipPlatformAuth = methodMetadata?.requireAuth === false
-    && methodMetadata.skipPlatformAuth === true
-    && !methodMetadata.requireFeatures?.length
+  let containerPromise: ReturnType<typeof createRequestContainer> | null = null
+  const ensureContainer = () => {
+    containerPromise ??= createRequestContainer()
+    return containerPromise
+  }
+  const verifiedContext: Pick<HandlerContext, 'customerAuth' | 'scimContext'> = {}
+  if (requiresAlternativeVerification) {
+    try {
+      if (authMode === 'customer') {
+        const { resolveCustomerAuthFromRequestDetailed } = await import('@open-mercato/core/modules/customer_accounts/lib/customerAuth')
+        const resolution = await resolveCustomerAuthFromRequestDetailed(req)
+        if (resolution.status === 'error') return denyAlternativeAuth(unavailable())
+        if (resolution.status !== 'authenticated' || !resolution.auth) {
+          return denyAlternativeAuth(NextResponse.json(
+            { error: t('api.errors.unauthorized', 'Unauthorized') },
+            { status: 401 },
+          ))
+        }
+        if (typeof resolution.auth.tenantId !== 'string' || resolution.auth.tenantId.trim().length === 0) {
+          logger.error('Verified customer auth context missing tenantId', { path: match.route.path, method })
+          return denyAlternativeAuth(unavailable())
+        }
+        verifiedContext.customerAuth = resolution.auth
+      } else {
+        const container = await ensureContainer()
+        const resolveScim = container.resolve<ScimRouteAuthenticator>('scimRouteAuthenticator', { allowUnregistered: true })
+        if (typeof resolveScim !== 'function') return denyAlternativeAuth(scimUnavailable())
+        const resolution = await resolveScim(req)
+        if (resolution.ok === false && resolution.response.status >= 400) {
+          return denyAlternativeAuth(resolution.response)
+        }
+        if (resolution.ok !== true || !resolution.scope) return denyAlternativeAuth(scimUnavailable())
+        if (typeof resolution.scope.tenantId !== 'string' || resolution.scope.tenantId.trim().length === 0) {
+          logger.error('Verified SCIM auth scope missing tenantId', { path: match.route.path, method })
+          return denyAlternativeAuth(scimUnavailable())
+        }
+        verifiedContext.scimContext = resolution.scope
+      }
+    } catch (error) {
+      reportDispatcher5xx(method, match.route.path, error)
+      return denyAlternativeAuth(authMode === 'scim' ? scimUnavailable() : unavailable())
+    }
+  }
+  const verifiedTenantId = verifiedContext.customerAuth?.tenantId ?? verifiedContext.scimContext?.tenantId ?? null
+  const skipPlatformAuth = alternativeAuth || (
+    authMode === false && methodMetadata?.skipPlatformAuth === true && !methodMetadata.requireFeatures?.length
+  )
   const authResolution = skipPlatformAuth
     ? { auth: null, status: 'missing' as const }
     : await resolveAuthFromRequestDetailed(req)
   const auth = authResolution.auth
-  routeContext.tenantId = auth?.tenantId ?? null
+  routeContext.tenantId = verifiedTenantId ?? auth?.tenantId ?? null
+  const initialOrganizationId = verifiedContext.customerAuth?.orgId ?? auth?.orgId ?? null
+  if (isRateLimitTelemetryActive()) {
+    setRateLimitRequestTelemetryContext({
+      tenantId: routeContext.tenantId,
+      organizationId: initialOrganizationId,
+    })
+  }
   const sharedResolution = shareDispatcherAuthResolution(req, authResolution)
   if (!sharedResolution && isDatabaseRuntimeEnabled() && authResolution.status === 'authenticated' && auth) {
     attachTrustedAuthContext(req, { auth, status: authResolution.status })
@@ -772,21 +959,16 @@ async function routeAdmittedRequest(
   const runAuthorizedContinuation = async (): Promise<Response> => {
     await emitLifecycleEvent(applicationLifecycleEvents.requestAuthResolved, {
       ...receivedPayload,
-      authenticated: !!auth,
+      authenticated: !!auth || requiresAlternativeVerification,
       userId: auth?.sub ?? null,
-      tenantId: auth?.tenantId ?? null,
+      tenantId: verifiedTenantId ?? auth?.tenantId ?? null,
     })
 
-    let containerPromise: ReturnType<typeof createRequestContainer> | null = null
-    const ensureContainer = () => {
-      containerPromise ??= createRequestContainer()
-      return containerPromise
-    }
     bindRouteFeatureContext(req, {
       requireFeatures: methodMetadata?.requireFeatures ?? [],
       effectiveOrganizationId: null,
     })
-    const authError = await checkAuthorization(methodMetadata, auth, req, ensureContainer)
+    const authError = alternativeAuth ? null : await checkAuthorization(methodMetadata, auth, req, ensureContainer)
     if (authError) {
       // Auth could not be verified because of a transient/unexpected failure (DB
       // unavailable, pool exhausted, timeout). Do NOT clear the session cookies or
@@ -795,10 +977,43 @@ async function routeAdmittedRequest(
       // and leave the cookies intact so the session survives once the DB recovers.
       if (authResolution.status === 'error' && authError.status === 401) {
         const retryAfterMs = authResolution.retryAfterMs
-        const response = retryAfterMs !== undefined
+        const retryAfterSec = retryAfterMs !== undefined ? Math.ceil(retryAfterMs / 1000) : undefined
+        if (
+          retryAfterSec !== undefined
+          && !routeContext.skipApm
+          && isRateLimitTelemetryActive()
+          && typeof recordTelemetryRateLimitEvent === 'function'
+        ) {
+          try {
+            const clientIp = readTelemetryClientIp(req)
+            const apiKeyPrefix = clientIp ? null : extractSafeApiKeyPrefix(req)
+            const clientKey = clientIp ?? apiKeyPrefix ?? RATE_LIMIT_FALLBACK_KEY
+            const clientKindHint = clientIp ? 'ip' : apiKeyPrefix ? 'api_key' : 'fallback'
+            recordTelemetryRateLimitEvent({
+              outcome: 'limited_429',
+              source: 'api_key_verify',
+              policyKey: 'api_key_verification',
+              route: match.route.path,
+              method,
+              moduleId: match.route.moduleId ?? undefined,
+              tenantId: routeContext.tenantId,
+              organizationId: initialOrganizationId,
+              clientKey,
+              clientKindHint,
+              retryAfterSec,
+            })
+            markRateLimitRequestObserved()
+          } catch {
+            emitDiagnosticSafely(() => logger.warn('Failed to record rate-limit telemetry', {
+              outcome: 'limited_429',
+              source: 'api_key_verify',
+            }))
+          }
+        }
+        const response = retryAfterSec !== undefined
           ? NextResponse.json(
             { error: t('api.errors.rateLimit', 'Too many requests. Please try again later.') },
-            { status: 429, headers: { 'retry-after': String(Math.ceil(retryAfterMs / 1000)), [API_KEY_VERIFICATION_THROTTLE_HEADER]: '1' } },
+            { status: 429, headers: { 'retry-after': String(retryAfterSec), [API_KEY_VERIFICATION_THROTTLE_HEADER]: '1' } },
           )
           : NextResponse.json(
             { error: t('api.errors.serviceUnavailable', 'Service temporarily unavailable') },
@@ -826,6 +1041,16 @@ async function routeAdmittedRequest(
       return response
     }
 
+    const resolvedOrganizationId = (methodMetadata?.requireFeatures?.length && !alternativeAuth)
+      ? (getRouteFeatureContext(req)?.effectiveOrganizationId ?? null)
+      : initialOrganizationId
+    if (isRateLimitTelemetryActive()) {
+      setRateLimitRequestTelemetryContext({
+        tenantId: routeContext.tenantId,
+        organizationId: resolvedOrganizationId,
+      })
+    }
+
     // Opt-in regional rate-limit admission guard (e.g. Enterprise Vercel Firewall SDK).
     // Deliberate ordering:
     //   1. Runs AFTER verified authentication and checkAuthorization (401/403/409 do not burn quota).
@@ -837,14 +1062,44 @@ async function routeAdmittedRequest(
       try {
         await prepareRateLimitAdmissionProvider()
       } catch (admissionPrepareError) {
+        const selectedAdmissionProviderId = readSelectedRateLimitAdmissionProviderId() ?? undefined
         logger.error('Selected rate-limit admission provider failed to initialize', {
-          providerId: readSelectedRateLimitAdmissionProviderId(),
+          providerId: selectedAdmissionProviderId ?? null,
         })
         reportTelemetryError(
           new Error('[internal] Selected rate-limit admission provider failed to initialize'),
           { module: 'api', code: 'api.rate_limit_admission_init_failed' },
         )
         void admissionPrepareError
+        if (
+          !routeContext.skipApm
+          && isRateLimitTelemetryActive()
+          && typeof recordTelemetryRateLimitEvent === 'function'
+        ) {
+          try {
+            const { clientKey, clientKindHint } = resolveAdmissionInitFailureClientTelemetry(auth)
+            recordTelemetryRateLimitEvent({
+              outcome: 'fail_closed_503',
+              source: 'admission',
+              policyKey: methodMetadata?.rateLimitAdmissionPolicy ?? 'admission_init',
+              providerId: selectedAdmissionProviderId,
+              route: match.route.path,
+              method,
+              moduleId: match.route.moduleId ?? undefined,
+              tenantId: routeContext.tenantId,
+              organizationId: resolvedOrganizationId,
+              clientKey,
+              clientKindHint,
+              reason: 'init_failed',
+            })
+            markRateLimitUnavailableObserved()
+          } catch {
+            emitDiagnosticSafely(() => logger.warn('Failed to record rate-limit telemetry', {
+              outcome: 'fail_closed_503',
+              source: 'admission',
+            }))
+          }
+        }
         const unavailableResponse = NextResponse.json(
           { error: t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
           { status: 503 },
@@ -958,8 +1213,8 @@ async function routeAdmittedRequest(
           return NextResponse.json(admission.body, { status: admission.statusCode })
         }
       }
-      const handlerContext: HandlerContext = { params: match.params, auth }
-      const runHandler = () => runWithCacheTenant(auth?.tenantId ?? null, () => handler(req, handlerContext))
+      const handlerContext: HandlerContext = { params: match.params, auth, ...verifiedContext }
+      const runHandler = () => runWithCacheTenant(auth?.tenantId ?? verifiedTenantId ?? null, () => handler(req, handlerContext))
       const handlerResponse = methodMetadata?.skipModuleResourceUsageTracking !== true
         ? await withModuleResourceUsage(
           {
@@ -991,7 +1246,7 @@ async function routeAdmittedRequest(
         ...receivedPayload,
         status: finalResponse.status,
         userId: auth?.sub ?? null,
-        tenantId: auth?.tenantId ?? null,
+        tenantId: verifiedTenantId ?? auth?.tenantId ?? null,
         durationMs: Date.now() - startedAt,
       })
       return finalResponse
@@ -1035,10 +1290,11 @@ async function routeAdmittedRequest(
     }
   }
   try {
-    if (methodMetadata?.requireAuth === false) return await runAuthorizedContinuation()
+    const tenantId = verifiedTenantId ?? auth?.tenantId
+    if (authMode === false || authMode === 'custom') return await runAuthorizedContinuation()
     return await runWithDatabaseExecutionContext(
-      auth?.tenantId
-        ? { kind: 'tenant', tenantId: auth.tenantId, source: 'api', operation: `${method} ${match.route.path}` }
+      tenantId
+        ? { kind: 'tenant', tenantId, source: 'api', operation: `${method} ${match.route.path}` }
         : { kind: 'identity', tenantId: null, source: 'identity', operation: `${method} ${match.route.path}` },
       runAuthorizedContinuation,
     )
@@ -1051,7 +1307,12 @@ async function routeAdmittedRequest(
 }
 
 function applyDatabaseUsageNoStoreHeaders(pathname: string, response: Response): Response {
-  if (pathname === '/api/database_usage' || pathname.startsWith('/api/database_usage/')) {
+  if (
+    pathname === '/api/database_usage'
+    || pathname.startsWith('/api/database_usage/')
+    || pathname === '/api/apm'
+    || pathname.startsWith('/api/apm/')
+  ) {
     response.headers.set('Cache-Control', 'private, no-store')
   }
   return response

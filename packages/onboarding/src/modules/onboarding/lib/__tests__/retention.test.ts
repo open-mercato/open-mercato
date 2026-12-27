@@ -11,14 +11,21 @@ import {
 import { DAY_MS, resetRetentionWindowWarnings } from '@open-mercato/shared/lib/retention/windows'
 import { Migration20261214231000_onboarding } from '../../migrations/Migration20261214231000_onboarding'
 import {
+  DEFAULT_ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_DAYS,
   DEFAULT_ONBOARDING_REQUESTS_RETENTION_DAYS,
+  ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_ENV_VAR,
+  ONBOARDING_EXISTING_ACCOUNT_NOTICES_TABLE,
   ONBOARDING_MODULE_ID,
   ONBOARDING_REQUESTS_RETENTION_ENV_VAR,
   ONBOARDING_REQUESTS_TABLE,
   ONBOARDING_RETENTION_QUEUE,
   ONBOARDING_RETENTION_SCHEDULE_KEY,
   deleteExpiredOnboardingRequestsBatch,
+  deleteStaleExistingAccountNoticesBatch,
+  pruneOnboardingExistingAccountNotices,
+  pruneOnboardingOperationalData,
   pruneOnboardingRequests,
+  readOnboardingExistingAccountNoticesRetentionDays,
   readOnboardingRequestsRetentionDays,
   registerOnboardingRetentionSchedule,
 } from '../retention'
@@ -221,6 +228,146 @@ describe('onboarding operational retention helpers', () => {
       expect(transactional).toHaveBeenCalledTimes(2)
       expect(execute).toHaveBeenCalledTimes(2)
       expect(continuationQueue.enqueue).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('readOnboardingExistingAccountNoticesRetentionDays', () => {
+    it('defaults to 1, accepts positive overrides, returns null on 0, and warns once without logging value on invalid input', () => {
+      const warn = jest.fn()
+
+      expect(readOnboardingExistingAccountNoticesRetentionDays({ env: {}, logger: { warn } })).toBe(
+        DEFAULT_ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_DAYS,
+      )
+      expect(
+        readOnboardingExistingAccountNoticesRetentionDays({
+          env: { [ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_ENV_VAR]: '   ' },
+          logger: { warn },
+        }),
+      ).toBe(DEFAULT_ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_DAYS)
+      expect(
+        readOnboardingExistingAccountNoticesRetentionDays({
+          env: { [ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_ENV_VAR]: '3' },
+          logger: { warn },
+        }),
+      ).toBe(3)
+      expect(
+        readOnboardingExistingAccountNoticesRetentionDays({
+          env: { [ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_ENV_VAR]: '0' },
+          logger: { warn },
+        }),
+      ).toBeNull()
+
+      expect(
+        readOnboardingExistingAccountNoticesRetentionDays({
+          env: { [ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_ENV_VAR]: 'secret-bad-notice-window' },
+          logger: { warn },
+        }),
+      ).toBe(DEFAULT_ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_DAYS)
+
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(JSON.stringify(warn.mock.calls)).toContain(ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_ENV_VAR)
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret-bad-notice-window')
+    })
+  })
+
+  describe('deleteStaleExistingAccountNoticesBatch', () => {
+    it('repeats created_at, updated_at, and last_notice_sent_at cutoff predicates in both inner select and outer delete', async () => {
+      const cutoff = new Date('2026-12-13T12:00:00.000Z')
+      const execute = jest.fn(async () => ({ affectedRows: 2 }))
+      const em = { execute } as unknown as EntityManager
+
+      const deleted = await deleteStaleExistingAccountNoticesBatch(em, { cutoff, batchSize: 500 })
+
+      expect(deleted).toBe(2)
+      expect(execute).toHaveBeenCalledTimes(1)
+      const [sql, params, method] = execute.mock.calls[0] as [string, unknown[], string]
+      expect(method).toBe('run')
+      expect(params).toEqual([cutoff, cutoff, cutoff, 500, cutoff, cutoff, cutoff])
+      expect(sql.match(/created_at < \?/g) ?? []).toHaveLength(2)
+      expect(sql.match(/\(updated_at is null or updated_at < \?\)/g) ?? []).toHaveLength(2)
+      expect(sql.match(/\(last_notice_sent_at is null or last_notice_sent_at < \?\)/g) ?? []).toHaveLength(2)
+    })
+  })
+
+  describe('pruneOnboardingExistingAccountNotices', () => {
+    it('disables safely on env=0 without opening a transaction', async () => {
+      const { em, transactional, execute } = createTransactionalEmStub([10])
+      const continuationQueue = { enqueue: jest.fn(async () => undefined) }
+
+      const result = await pruneOnboardingExistingAccountNotices({
+        em,
+        env: { [ONBOARDING_EXISTING_ACCOUNT_NOTICES_RETENTION_ENV_VAR]: '0' },
+        continuationQueue,
+        logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      })
+
+      expect(result).toMatchObject({
+        moduleId: ONBOARDING_MODULE_ID,
+        table: ONBOARDING_EXISTING_ACCOUNT_NOTICES_TABLE,
+        action: 'delete',
+        windowDays: null,
+        cutoff: null,
+        disabled: true,
+        affected: 0,
+      })
+      expect(transactional).not.toHaveBeenCalled()
+      expect(execute).not.toHaveBeenCalled()
+      expect(continuationQueue.enqueue).not.toHaveBeenCalled()
+    })
+
+    it('prunes stale notice rows using the 1-day default window', async () => {
+      const now = new Date('2026-12-14T12:00:00.000Z')
+      const { em, transactional, execute } = createTransactionalEmStub([7])
+
+      const result = await pruneOnboardingExistingAccountNotices({
+        em,
+        now,
+        batchSize: 500,
+        env: {},
+        logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      })
+
+      expect(result).toMatchObject({
+        moduleId: ONBOARDING_MODULE_ID,
+        table: ONBOARDING_EXISTING_ACCOUNT_NOTICES_TABLE,
+        action: 'delete',
+        windowDays: 1,
+        affected: 7,
+        batches: 1,
+        hasMore: false,
+      })
+      expect(result.cutoff).toEqual(new Date(now.getTime() - DAY_MS))
+      expect(transactional).toHaveBeenCalledTimes(1)
+      expect(execute).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('pruneOnboardingOperationalData', () => {
+    it('prunes both onboarding_requests and onboarding_existing_account_notices under one shared budget and coalesced continuation', async () => {
+      const now = new Date('2026-12-14T12:00:00.000Z')
+      const { em, execute } = createTransactionalEmStub([2, 1])
+      const continuationQueue = { enqueue: jest.fn(async () => undefined) }
+
+      const result = await pruneOnboardingOperationalData({
+        em,
+        now,
+        batchSize: 2,
+        maxBatches: 1,
+        env: {},
+        continuationQueue,
+        logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      })
+
+      expect(result.errors).toEqual([])
+      expect(result.totalAffected).toBe(3)
+      expect(result.hasMore).toBe(true)
+      expect(result.continuationQueued).toBe(true)
+      expect(result.results.map((entry) => ({ table: entry.table, affected: entry.affected }))).toEqual([
+        { table: ONBOARDING_REQUESTS_TABLE, affected: 2 },
+        { table: ONBOARDING_EXISTING_ACCOUNT_NOTICES_TABLE, affected: 1 },
+      ])
+      expect(execute).toHaveBeenCalledTimes(2)
+      expect(continuationQueue.enqueue).toHaveBeenCalledTimes(1)
     })
   })
 

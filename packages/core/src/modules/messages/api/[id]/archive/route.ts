@@ -1,4 +1,4 @@
-import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { Message, MessageRecipient } from '../../../data/entities'
@@ -6,6 +6,7 @@ import { attachOperationMetadataHeader } from '../../../lib/operationMetadata'
 import { ensureChannelInboxRecipient } from '../../../lib/channelInboxRecipient'
 import { hasOrganizationAccess, resolveMessageContext } from '../../../lib/routeHelpers'
 import type { MessageScope } from '../../../lib/routeHelpers'
+import { isTechnicalSenderMessage } from '../../../lib/technicalSender'
 import { resolveUserFeatures, runMessageMutationGuardAfterSuccess, runMessageMutationGuards } from '../../guards'
 import { errorResponseSchema, okResponseSchema } from '../../openapi'
 
@@ -45,15 +46,18 @@ async function resolveRecipientContext(
     return { response: Response.json({ error: 'Access denied' }, { status: 403 }) }
   }
 
-  const recipient =
-    (await em.findOne(MessageRecipient, {
-      messageId: id,
-      recipientUserId: scope.userId,
-      deletedAt: null,
-    })) ?? (await ensureChannelInboxRecipient(ctx.container, em, scope, id))
+  const recipient = message.isDraft
+    ? null
+    : (await em.findOne(MessageRecipient, {
+        messageId: id,
+        recipientUserId: scope.userId,
+        deletedAt: null,
+      })) ?? (await ensureChannelInboxRecipient(ctx.container, em, scope, id))
 
   if (!recipient) {
-    if (message.senderUserId === scope.userId) {
+    const isAuthor = message.senderUserId === scope.userId
+      && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
+    if (isAuthor) {
       return { response: Response.json(senderArchiveUnsupportedError, { status: 403 }) }
     }
     return { response: Response.json({ error: 'Access denied' }, { status: 403 }) }

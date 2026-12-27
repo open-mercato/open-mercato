@@ -13,11 +13,11 @@
  * Two inputs, deliberately ranked:
  *
  * - `StepInstance` rows are AUTHORITATIVE for step state. One row per step
- *   execution carries the status, both timestamps, the measured duration and
- *   the attempt count with no inference. There are also far fewer of them than
- *   there are events, which matters: the detail page reads the newest 100
- *   events, so on a long run the STEP_ENTERED of an early step falls off the
- *   page and an event-only derivation paints a completed step as never-run.
+ *   execution carries the status, both timestamps and the attempt count with
+ *   no inference. There are also far fewer of them than there are events,
+ *   which matters: the detail page reads the newest 100 events, so on a long
+ *   run the STEP_ENTERED of an early step falls off the page and an event-only
+ *   derivation paints a completed step as never-run.
  * - `WorkflowEvent` rows are the fallback for step state and the ONLY source
  *   for the taken path — a transition leaves no row of its own.
  */
@@ -80,7 +80,6 @@ export type RunStepInstanceInput = {
   errorData?: unknown
   enteredAt?: string | Date | null
   exitedAt?: string | Date | null
-  executionTimeMs?: number | null
   retryCount?: number | null
   /** Present while an INVOKE_AGENT attempt waits for an external agent runtime. */
   deferredAgent?: { state: 'invoking' | 'pending'; runId: string | null } | null
@@ -91,7 +90,7 @@ export type StepRunState = {
   status: StepRunStatus
   startedAt: Date | null
   completedAt: Date | null
-  /** Measured by the engine when available, otherwise derived from the timestamps. */
+  /** Derived from the step's `enteredAt` and `exitedAt` timestamps when both are present. */
   durationMs: number | null
   /** 1 for a step that ran once; `retryCount + 1` when the engine recorded retries. */
   attempts: number
@@ -242,10 +241,6 @@ function isNewerExecution(candidate: StepRunState, existing: StepRunState): bool
 function stateFromStepInstance(stepInstance: RunStepInstanceInput): StepRunState {
   const startedAt = toDate(stepInstance.enteredAt)
   const completedAt = toDate(stepInstance.exitedAt)
-  const measured =
-    typeof stepInstance.executionTimeMs === 'number' && Number.isFinite(stepInstance.executionTimeMs)
-      ? stepInstance.executionTimeMs
-      : null
   const derived = startedAt && completedAt ? completedAt.getTime() - startedAt.getTime() : null
   const retries =
     typeof stepInstance.retryCount === 'number' && Number.isFinite(stepInstance.retryCount)
@@ -256,7 +251,7 @@ function stateFromStepInstance(stepInstance: RunStepInstanceInput): StepRunState
     status: stepInstanceStatusToRunStatus(stepInstance.status),
     startedAt,
     completedAt,
-    durationMs: measured ?? derived,
+    durationMs: derived,
     attempts: retries + 1,
   }
 }

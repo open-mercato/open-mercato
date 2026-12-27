@@ -14,7 +14,9 @@ import { encryptCustomFieldValue } from '@open-mercato/shared/lib/encryption/cus
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { registerSyncSubscribers, type SyncSubscriberEntry } from '@open-mercato/shared/lib/crud/sync-subscriber-store'
 import type { QueryResult } from '@open-mercato/shared/lib/query/types'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { runWithSealedReadsKept, type TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { sortRowsInMemory } from '@open-mercato/shared/lib/query/encrypted-sort'
+import * as customFieldKinds from '@open-mercato/shared/lib/custom-fields/kinds'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createMemoryStrategy, type CacheStrategy } from '@open-mercato/cache'
 import { invalidateDefinitionsCache } from '@open-mercato/core/modules/entities/api/definitions.cache'
@@ -4066,6 +4068,415 @@ describe('HybridQueryEngine custom-document encryption (#7810)', () => {
     })
     expect(result.items).toEqual([])
     expect(result.total).toBe(0)
+  })
+
+  test('shares a scan-local DEK cache and field descriptors across rows in a scanPlaintext query (#13739)', async () => {
+    const rows: Array<Record<string, unknown>> = []
+    const { engine, seal, getDek } = fixture(rows, [definition('code')])
+    for (let index = 12; index >= 1; index -= 1) {
+      rows.push(row(`doc-${String(index).padStart(2, '0')}`, { code: await seal(`val-${String(index).padStart(2, '0')}`) }))
+    }
+    getDek.mockClear()
+
+    let resolveKindsSpy: jest.Mock | null = null
+    const originalFactory = customFieldKinds.createCustomFieldKindMapResolver
+    const factorySpy = jest.spyOn(customFieldKinds, 'createCustomFieldKindMapResolver').mockImplementation((index) => {
+      const inner = originalFactory(index)
+      resolveKindsSpy = jest.fn((orgId, tenantId) => inner(orgId, tenantId))
+      return resolveKindsSpy
+    })
+
+    try {
+      const result = await engine.query(entity, {
+        fields: ['id', 'code'],
+        tenantId: tenant,
+        forceCustomEntityStorage: true,
+        sort: [{ field: 'code', dir: SortDir.Asc }],
+        page: { page: 1, pageSize: 20 },
+      })
+
+      expect(result.total).toBe(12)
+      expect(result.items).toHaveLength(12)
+      expect(result.items[0]).toEqual({ id: 'doc-01', code: 'val-01' })
+      expect(result.items[11]).toEqual({ id: 'doc-12', code: 'val-12' })
+      expect(getDek).toHaveBeenCalledTimes(1)
+      expect(resolveKindsSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      factorySpy.mockRestore()
+    }
+  })
+
+  test('isolates cached field descriptors per (tenantId, organizationId) scope while keeping foreign-tenant rows sealed (#13739)', async () => {
+    const rows: Array<Record<string, unknown>> = []
+    const definitions = [
+      definition('code', 'integer', 'org-a'),
+      definition('code', 'text', 'org-b'),
+      definition('tag', 'text', null),
+    ]
+    const { engine, seal, getDek } = fixture(rows, definitions)
+    const foreignCiphertext = await seal('999')
+    rows.push(
+      row('a-1', { cf_code: await seal(123), tag: await seal('keep') }, 'org-a'),
+      row('a-2', { cf_code: await seal(456), tag: await seal('keep') }, 'org-a'),
+      row('b-1', { cf_code: await seal('123'), tag: await seal('keep') }, 'org-b'),
+      row('b-2', { cf_code: await seal('456'), tag: await seal('keep') }, 'org-b'),
+      // Legacy plaintext `tag` keeps `scanPlaintext` comparison legal while `cf_code` stays sealed under foreign-tenant refusal.
+      row('foreign', { cf_code: foreignCiphertext, tag: 'keep' }, 'org-a', 'foreign-tenant'),
+    )
+    getDek.mockClear()
+
+    let resolveKindsSpy: jest.Mock | null = null
+    const originalFactory = customFieldKinds.createCustomFieldKindMapResolver
+    const factorySpy = jest.spyOn(customFieldKinds, 'createCustomFieldKindMapResolver').mockImplementation((index) => {
+      const inner = originalFactory(index)
+      resolveKindsSpy = jest.fn((orgId, tenantId) => inner(orgId, tenantId))
+      return resolveKindsSpy
+    })
+
+    try {
+      const result = await engine.query(entity, {
+        fields: ['id', 'cf:code'],
+        tenantId: tenant,
+        forceCustomEntityStorage: true,
+        filters: { tag: 'keep' },
+        page: { page: 1, pageSize: 10 },
+      })
+
+      expect(result.total).toBe(5)
+      expect(result.items).toEqual([
+        { id: 'a-1', cf_code: 123 },
+        { id: 'a-2', cf_code: 456 },
+        { id: 'b-1', cf_code: '123' },
+        { id: 'b-2', cf_code: '456' },
+        { id: 'foreign', cf_code: foreignCiphertext },
+      ])
+      expect(getDek).toHaveBeenCalledTimes(1)
+      expect(resolveKindsSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      factorySpy.mockRestore()
+    }
+  })
+
+  test('recovers from mid-scan key rotation via eviction and single fresh retry without failing closed (#13739)', async () => {
+    const oldKey = Buffer.alloc(32, 31).toString('base64')
+    const newKey = Buffer.alloc(32, 32).toString('base64')
+    const oldDek = { tenantId: tenant, key: oldKey, fetchedAt: 0 }
+    const newDek = { tenantId: tenant, key: newKey, fetchedAt: 1 }
+    const sealWith = (dek: typeof oldDek) => {
+      const svc = withRequireWriteDek({
+        isEnabled: () => true,
+        getReadDeks: async () => [dek],
+        getCurrentReadDek: async () => dek,
+        getWriteDek: async () => dek,
+      }) as unknown as TenantDataEncryptionService
+      return (value: unknown) => encryptCustomFieldValue(value, tenant, svc, new Map())
+    }
+    const sealOld = sealWith(oldDek)
+    const sealNew = sealWith(newDek)
+
+    const rows: Array<Record<string, unknown>> = []
+    for (let index = 1; index <= 8; index += 1) {
+      rows.push(row(`old-${index}`, { code: await sealOld(`code-${String(index).padStart(2, '0')}`) }))
+    }
+    rows.push(
+      row('new-9', { code: await sealNew('code-09') }),
+      row('new-10', { code: await sealNew('code-10') }),
+      row('old-11', { code: await sealOld('code-11') }),
+    )
+
+    let rotated = false
+    const getCurrentReadDek = jest.fn(async () => {
+      if (!rotated) {
+        rotated = true
+        return oldDek
+      }
+      return newDek
+    })
+    const getReadDeks = jest.fn(async () => (rotated ? [newDek, oldDek] : [oldDek]))
+    const service = withRequireWriteDek({
+      isEnabled: () => true,
+      getCurrentReadDek,
+      getReadDeks,
+      getWriteDek: async () => newDek,
+    }) as unknown as TenantDataEncryptionService
+    const db = createFakeKysely({
+      baseTable: 'custom_entities_storage', hasIndexAny: false, baseCount: rows.length, indexCount: 0,
+      customFieldKeys: { [entity]: ['code'] },
+      customFieldDefs: [definition('code')],
+      rows: { custom_entities_storage: rows },
+    })
+    const engine = new HybridQueryEngine(buildEm(db), { query: jest.fn() } as never, undefined, undefined, () => service)
+
+    const result = await engine.query(entity, {
+      fields: ['id', 'code'],
+      tenantId: tenant,
+      forceCustomEntityStorage: true,
+      sort: [{ field: 'code', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 20 },
+    })
+
+    expect(result.total).toBe(11)
+    expect(result.items.map((item) => item.code)).toEqual([
+      'code-01', 'code-02', 'code-03', 'code-04', 'code-05', 'code-06',
+      'code-07', 'code-08', 'code-09', 'code-10', 'code-11',
+    ])
+    // 1 lookup for oldDek, 1 eviction-retry lookup for newDek; new-10 and old-11 reuse the refreshed key.
+    expect(getCurrentReadDek).toHaveBeenCalledTimes(2)
+  })
+
+  test('recovers from mid-scan key rotation when assertSealedReadAllowed throws on the stale cached key (#13739)', async () => {
+    const oldKey = Buffer.alloc(32, 41).toString('base64')
+    const newKey = Buffer.alloc(32, 42).toString('base64')
+    const oldDek = { tenantId: tenant, key: oldKey, fetchedAt: 0 }
+    const newDek = { tenantId: tenant, key: newKey, fetchedAt: 1 }
+    const sealWith = (dek: typeof oldDek) => {
+      const svc = withRequireWriteDek({
+        isEnabled: () => true,
+        getReadDeks: async () => [dek],
+        getCurrentReadDek: async () => dek,
+        getWriteDek: async () => dek,
+      }) as unknown as TenantDataEncryptionService
+      return (value: unknown) => encryptCustomFieldValue(value, tenant, svc, new Map())
+    }
+    const rows = [
+      row('doc-1', { code: await sealWith(oldDek)('alpha') }),
+      row('doc-2', { code: await sealWith(newDek)('beta') }),
+    ]
+
+    let lookupCount = 0
+    const getCurrentReadDek = jest.fn(async () => {
+      lookupCount += 1
+      return lookupCount === 1 ? oldDek : newDek
+    })
+    const getReadDeks = jest.fn(async () => [newDek, oldDek])
+    const service = withRequireWriteDek({
+      isEnabled: () => true,
+      getCurrentReadDek,
+      getReadDeks,
+      getWriteDek: async () => newDek,
+      assertSealedReadAllowed: () => {
+        throw new EncryptionUnavailableError()
+      },
+    }) as unknown as TenantDataEncryptionService
+    const db = createFakeKysely({
+      baseTable: 'custom_entities_storage', hasIndexAny: false, baseCount: rows.length, indexCount: 0,
+      customFieldKeys: { [entity]: ['code'] },
+      customFieldDefs: [definition('code')],
+      rows: { custom_entities_storage: rows },
+    })
+    const engine = new HybridQueryEngine(buildEm(db), { query: jest.fn() } as never, undefined, undefined, () => service)
+
+    const result = await engine.query(entity, {
+      fields: ['id', 'code'],
+      tenantId: tenant,
+      forceCustomEntityStorage: true,
+      sort: [{ field: 'code', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 10 },
+    })
+
+    expect(result.items).toEqual([
+      { id: 'doc-1', code: 'alpha' },
+      { id: 'doc-2', code: 'beta' },
+    ])
+    expect(getCurrentReadDek).toHaveBeenCalledTimes(2)
+  })
+
+  test('does not pin a null or kept-sealed unavailable DEK lookup across subsequent rows (#13739)', async () => {
+    const { seal } = fixture([])
+    const sealedMatch = await seal('recovered')
+    const makeEngine = (getCurrentReadDek: jest.Mock) => {
+      // `order` is a protected integer key with plaintext numbers so `scanPlaintext` runs
+      // while `code` is the only string field invoking DEK lookup and exercises null/unavailable recovery.
+      const rows = [
+        row('doc-1', { order: 1, code: sealedMatch }),
+        row('doc-2', { order: 2, code: sealedMatch }),
+        row('doc-3', { order: 3, code: sealedMatch }),
+      ]
+      const service = withRequireWriteDek({
+        isEnabled: () => true,
+        getCurrentReadDek,
+        getReadDeks: async () => {
+          const dek = await getCurrentReadDek()
+          return dek ? [dek] : []
+        },
+        getWriteDek: async () => ({ tenantId: tenant, key: fixedKey, fetchedAt: 0 }),
+      }) as unknown as TenantDataEncryptionService
+      const db = createFakeKysely({
+        baseTable: 'custom_entities_storage', hasIndexAny: false, baseCount: rows.length, indexCount: 0,
+        customFieldKeys: { [entity]: ['order', 'code'] },
+        customFieldDefs: [definition('order', 'integer'), definition('code')],
+        rows: { custom_entities_storage: rows },
+      })
+      return new HybridQueryEngine(buildEm(db), { query: jest.fn() } as never, undefined, undefined, () => service)
+    }
+
+    const nullThenRecovered = jest.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ tenantId: tenant, key: fixedKey, fetchedAt: 0 })
+    const nullResult = await makeEngine(nullThenRecovered).query(entity, {
+      fields: ['id', 'code'],
+      tenantId: tenant,
+      forceCustomEntityStorage: true,
+      sort: [{ field: 'order', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 10 },
+    })
+    expect(nullResult.total).toBe(3)
+    expect(nullResult.items).toEqual([
+      { id: 'doc-1', code: sealedMatch },
+      { id: 'doc-2', code: 'recovered' },
+      { id: 'doc-3', code: 'recovered' },
+    ])
+    expect(nullThenRecovered).toHaveBeenCalledTimes(2)
+
+    const throwThenRecovered = jest.fn()
+      .mockRejectedValueOnce(new EncryptionUnavailableError())
+      .mockResolvedValue({ tenantId: tenant, key: fixedKey, fetchedAt: 0 })
+    const keptResult = await runWithSealedReadsKept(
+      () => makeEngine(throwThenRecovered).query(entity, {
+        fields: ['id', 'code'],
+        tenantId: tenant,
+        forceCustomEntityStorage: true,
+        sort: [{ field: 'order', dir: SortDir.Asc }],
+        page: { page: 1, pageSize: 10 },
+      }),
+      { driverOutage: true },
+    )
+    expect(keptResult.total).toBe(3)
+    expect(keptResult.items).toEqual([
+      { id: 'doc-1', code: sealedMatch },
+      { id: 'doc-2', code: 'recovered' },
+      { id: 'doc-3', code: 'recovered' },
+    ])
+    expect(throwThenRecovered).toHaveBeenCalledTimes(2)
+  })
+
+  test('selectSortedPage matches sortRowsInMemory across top-k and full-sort page boundaries for asc, desc, ties, nulls, and empty sort (#13739)', async () => {
+    const rawValues: Array<{ id: string; rank: number | null | undefined; tag: string }> = [
+      { id: 'r-01', rank: 50, tag: 'all' },
+      { id: 'r-02', rank: 10, tag: 'all' },
+      { id: 'r-03', rank: null, tag: 'all' },
+      { id: 'r-04', rank: 30, tag: 'all' },
+      { id: 'r-05', rank: 10, tag: 'all' },
+      { id: 'r-06', rank: 40, tag: 'all' },
+      { id: 'r-07', rank: undefined, tag: 'all' },
+      { id: 'r-08', rank: 20, tag: 'all' },
+      { id: 'r-09', rank: 30, tag: 'all' },
+      { id: 'r-10', rank: 5, tag: 'all' },
+      { id: 'r-11', rank: 50, tag: 'all' },
+      { id: 'r-12', rank: 15, tag: 'all' },
+      { id: 'r-13', rank: 25, tag: 'all' },
+      { id: 'r-14', rank: 35, tag: 'all' },
+      { id: 'r-15', rank: 10, tag: 'all' },
+      { id: 'r-16', rank: 45, tag: 'all' },
+      { id: 'r-17', rank: null, tag: 'all' },
+      { id: 'r-18', rank: 20, tag: 'all' },
+      { id: 'r-19', rank: 1, tag: 'all' },
+      { id: 'r-20', rank: 60, tag: 'all' },
+    ]
+    const rows: Array<Record<string, unknown>> = []
+    const { engine, seal } = fixture(rows, [definition('rank', 'integer'), definition('tag', 'text')])
+    for (const entry of rawValues) {
+      const doc: Record<string, unknown> = { tag: await seal(entry.tag) }
+      if (entry.rank !== undefined) doc.rank = entry.rank === null ? null : await seal(entry.rank)
+      rows.push(row(entry.id, doc))
+    }
+
+    const expectedPlainRows = rawValues.map((entry) => {
+      const plain: Record<string, unknown> = { id: entry.id }
+      if (entry.rank !== undefined) plain.rank = entry.rank
+      return plain
+    })
+
+    for (const sort of [
+      [{ field: 'rank', dir: SortDir.Asc }],
+      [{ field: 'rank', dir: SortDir.Desc }],
+      [],
+    ]) {
+      const expected = sortRowsInMemory(expectedPlainRows, sort)
+      const collected: Array<Record<string, unknown>> = []
+      const pageSize = 2
+      for (let page = 1; page <= 10; page += 1) {
+        const res = await engine.query<Record<string, unknown>>(entity, {
+          fields: ['id', 'rank'],
+          tenantId: tenant,
+          forceCustomEntityStorage: true,
+          filters: { tag: 'all' },
+          sort,
+          page: { page, pageSize },
+        })
+        expect(res.total).toBe(20)
+        expect(res.items).toHaveLength(pageSize)
+        collected.push(...res.items)
+      }
+      expect(collected).toEqual(expected)
+
+      const beyondLast = await engine.query<Record<string, unknown>>(entity, {
+        fields: ['id', 'rank'],
+        tenantId: tenant,
+        forceCustomEntityStorage: true,
+        filters: { tag: 'all' },
+        sort,
+        page: { page: 11, pageSize },
+      })
+      expect(beyondLast.total).toBe(20)
+      expect(beyondLast.items).toEqual([])
+    }
+  })
+
+  test('fail-closed regression: sealed late candidate and unavailable key on retry still reject before returning any page (#13739)', async () => {
+    const wrongKey = Buffer.alloc(32, 99).toString('base64')
+    const wrongDek = { tenantId: tenant, key: wrongKey, fetchedAt: 0 }
+    const wrongService = withRequireWriteDek({
+      isEnabled: () => true,
+      getReadDeks: async () => [wrongDek],
+      getCurrentReadDek: async () => wrongDek,
+      getWriteDek: async () => wrongDek,
+    }) as unknown as TenantDataEncryptionService
+    const sealWrong = (value: unknown) => encryptCustomFieldValue(value, tenant, wrongService, new Map())
+
+    const rows: Array<Record<string, unknown>> = []
+    const { engine, seal } = fixture(rows, [definition('rank', 'integer')])
+    for (let index = 1; index <= 19; index += 1) {
+      rows.push(row(`ok-${index}`, { rank: await seal(index) }))
+    }
+    rows.push(row('sealed-20', { rank: await sealWrong(999) }))
+
+    await expect(engine.query(entity, {
+      fields: ['id', 'rank'],
+      tenantId: tenant,
+      forceCustomEntityStorage: true,
+      sort: [{ field: 'rank', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 2 },
+    })).rejects.toThrow('Cannot compare custom entity ciphertext')
+
+    const retryOutageDek = jest.fn()
+      .mockResolvedValueOnce({ tenantId: tenant, key: fixedKey, fetchedAt: 0 })
+      .mockRejectedValue(new EncryptionUnavailableError())
+    const outageService = withRequireWriteDek({
+      isEnabled: () => true,
+      getCurrentReadDek: retryOutageDek,
+      getReadDeks: async () => [{ tenantId: tenant, key: fixedKey, fetchedAt: 0 }],
+      getWriteDek: async () => ({ tenantId: tenant, key: fixedKey, fetchedAt: 0 }),
+    }) as unknown as TenantDataEncryptionService
+    const outageRows = [
+      row('ok-1', { rank: await seal(1) }),
+      row('sealed-2', { rank: await sealWrong(2) }),
+    ]
+    const outageDb = createFakeKysely({
+      baseTable: 'custom_entities_storage', hasIndexAny: false, baseCount: outageRows.length, indexCount: 0,
+      customFieldKeys: { [entity]: ['rank'] },
+      customFieldDefs: [definition('rank', 'integer')],
+      rows: { custom_entities_storage: outageRows },
+    })
+    const outageEngine = new HybridQueryEngine(buildEm(outageDb), { query: jest.fn() } as never, undefined, undefined, () => outageService)
+
+    await expect(outageEngine.query(entity, {
+      fields: ['id', 'rank'],
+      tenantId: tenant,
+      forceCustomEntityStorage: true,
+      sort: [{ field: 'rank', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 2 },
+    })).rejects.toThrow(EncryptionUnavailableError)
   })
 })
 

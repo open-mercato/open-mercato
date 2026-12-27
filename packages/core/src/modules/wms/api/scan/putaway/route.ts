@@ -82,6 +82,7 @@ export async function POST(request: Request) {
       request: scopedRequest,
       routePath: 'wms/scan/putaway',
       inputSchema: putawayTaskCompleteSchema,
+      stampAuthenticatedActor: true,
       commandId: 'wms.putaway-tasks.complete',
       requiredFeatureSets: PUTAWAY_EXECUTION_FEATURES,
       resolvedContext: {
@@ -118,7 +119,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Complete putaway from scanned target location code',
       description:
-        'Resolves the scanned target location code, then executes the same command path as POST /api/wms/putaway-tasks/:id/complete. Organization is taken from the authenticated session scope, not the request body. Callers with `wms.manage_putaway` may complete any task in organization scope; callers with `wms.adjust_inventory` may complete only tasks assigned to themselves.',
+        'Resolves the scanned target location code, then executes the same command path as POST /api/wms/putaway-tasks/:id/complete. Organization is taken from the authenticated session scope, not the request body. Callers with `wms.manage_putaway` may complete any task in organization scope; callers with `wms.adjust_inventory` may complete only tasks assigned to themselves. Audit attribution uses the authenticated staff user or API key. The request still requires `performedBy` for compatibility.',
       requestBody: { contentType: 'application/json', schema: scanPutawaySchema },
       responses: [{ status: 200, description: 'Putaway completed', schema: successSchema }],
       errors: [

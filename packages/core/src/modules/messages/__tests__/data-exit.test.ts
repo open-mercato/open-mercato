@@ -102,7 +102,9 @@ describe('messages data-exit GDPR return declaration', () => {
     expect(Object.keys(validated.exclude ?? {}).sort()).toEqual(EXPECTED_EXCLUDED_ENTITIES)
     expect(validated.denyFields).toEqual({
       'messages:message': ['external_email_hash'],
+      'messages:message_recipient': ['email_claimed_at'],
       'messages:message_external_recipient_day': ['recipient_hash'],
+      'messages:message_external_participant': ['email_hash'],
     })
 
     expect(messagesPrivacy.dataClasses).toEqual([
@@ -117,7 +119,7 @@ describe('messages data-exit GDPR return declaration', () => {
   it('covers 100% of messages ORM entities and migration snapshot tables with disjoint policies and safe columns', () => {
     const { entities, snapshotTables } = loadMessagesOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(8)
+    expect(entities).toHaveLength(9)
 
     const declaredEntities = messagesDataExit.gdprReturn?.entities ?? {}
     const excludedEntities = messagesDataExit.exclude ?? {}

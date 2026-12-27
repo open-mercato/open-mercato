@@ -122,6 +122,8 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
       id: inboundId,
       type: 'channel.discord',
       visibility: 'public',
+      isDraft: false,
+      status: 'sent',
       subject: 'Discord',
       body,
       bodyFormat: 'text',
@@ -176,12 +178,12 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
     )
   }
 
-  async function insertBotUser(tenantId: string): Promise<string> {
+  async function insertBotUser(tenantId: string, kind: 'service' | 'agent' | 'human' = 'service'): Promise<string> {
     const id = randomUUID()
     const [emailHash] = lookupHashCandidates(systemUserEmail(tenantId))
     await orm.em.getConnection().execute(
-      'insert into users (id, email_hash, tenant_id) values (?, ?, ?)',
-      [id, emailHash, tenantId],
+      'insert into users (id, email_hash, tenant_id, kind) values (?, ?, ?, ?)',
+      [id, emailHash, tenantId, kind],
     )
     return id
   }
@@ -219,7 +221,7 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
     })
     await orm.schema.create()
     await orm.em.getConnection().execute(
-      'create table users (id uuid primary key, email_hash text, tenant_id uuid, deleted_at timestamptz)',
+      "create table users (id uuid primary key, email_hash text, tenant_id uuid, kind varchar(20) not null default 'human', deleted_at timestamptz)",
     )
     setGlobalEventBus({
       emit: async (id: string, payload: unknown) => {
@@ -422,6 +424,19 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
 
     expect(aiMod.runAiAgentObject).toHaveBeenCalledTimes(1)
     expect(await proposalsFor(scope, inboundId)).toHaveLength(1)
+  })
+
+  it('ignores a human user holding the channel system address and falls back to the sentinel UUID (#13873)', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const humanHijackerId = await insertBotUser(scope.tenantId, 'human')
+    const { payload, inboundId } = await seedInbound(scope, COMPLEX_BODY)
+    aiMod.runAiAgentObject.mockResolvedValue(modelAnswer({ requiresHuman: true }))
+
+    await handler(payload, subscriberCtx())
+
+    const [proposal] = await proposalsFor(scope, inboundId)
+    expect(proposal.senderUserId).toBe(COMMUNICATION_CHANNELS_SYSTEM_USER_ID)
+    expect(proposal.senderUserId).not.toBe(humanHijackerId)
   })
 
   it('does not let another organization’s rows suppress the reply', async () => {

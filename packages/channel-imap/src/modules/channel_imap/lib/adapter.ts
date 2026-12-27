@@ -55,6 +55,7 @@ import { convertOutboundForEmail } from './convert-outbound'
 import { normalizeInboundImapMessage } from './normalize-inbound'
 import { validateImapCredentials } from './validate-credentials'
 import { emailResolveContact } from '@open-mercato/core/modules/communication_channels/lib/email-contact'
+import { smtpRecipientFailure } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
 import {
   decodeCursor,
   encodeCursor,
@@ -112,7 +113,9 @@ class ImapChannelAdapter implements ChannelAdapter {
     }
     const meta = (native.metadata ?? {}) as Record<string, unknown>
     const to = Array.isArray(meta.to) ? (meta.to as string[]) : []
-    if (to.length === 0) {
+    const cc = Array.isArray(meta.cc) ? (meta.cc as string[]) : []
+    const bcc = Array.isArray(meta.bcc) ? (meta.bcc as string[]) : []
+    if (to.length + cc.length + bcc.length === 0) {
       return { externalMessageId: '', status: 'failed', error: '[internal] Email send requires at least one recipient' }
     }
 
@@ -137,8 +140,8 @@ class ImapChannelAdapter implements ChannelAdapter {
       result = await smtp.send(credentialsToSmtpConnection(credentials), {
         from: credentials.fromAddress,
         to,
-        cc: Array.isArray(meta.cc) ? (meta.cc as string[]) : undefined,
-        bcc: Array.isArray(meta.bcc) ? (meta.bcc as string[]) : undefined,
+        cc: Array.isArray(meta.cc) ? cc : undefined,
+        bcc: Array.isArray(meta.bcc) ? bcc : undefined,
         subject: typeof meta.subject === 'string' ? (meta.subject as string) : undefined,
         text: native.content.text,
         html: native.content.html,
@@ -148,6 +151,8 @@ class ImapChannelAdapter implements ChannelAdapter {
         attachments,
       })
     } catch (error) {
+      const refusal = smtpRecipientFailure(error)
+      if (refusal) return refusal
       if (isSmtpMessageTooLarge(error)) {
         return {
           externalMessageId: '',
@@ -176,6 +181,9 @@ class ImapChannelAdapter implements ChannelAdapter {
     }
 
     const rejected = result.rejected ?? []
+    // A partial rejection is reported like channel-smtp does: failed, carrying the
+    // accepted/rejected split so the hub marks only the rejected recipients failed.
+    // The error text carries counts only: the hub classifies failures by scanning it.
     if (rejected.length > 0) {
       const accepted = result.accepted ?? []
       return {
@@ -183,7 +191,7 @@ class ImapChannelAdapter implements ChannelAdapter {
         conversationId: input.conversationId,
         status: 'failed',
         error: `SMTP_SEND_PARTIALLY_REJECTED: relay rejected ${rejected.length} of ${accepted.length + rejected.length} recipients`,
-        metadata: { ...(result.response ? { response: result.response } : {}), accepted, rejected },
+        metadata: { response: result.response, accepted, rejected, ...(result.rejectedTransient ? { rejectedTransient: result.rejectedTransient } : {}) },
       }
     }
 
@@ -277,6 +285,7 @@ class ImapChannelAdapter implements ChannelAdapter {
     //     mailbox was recreated or renamed; we cannot trust the prior cursor).
     const folderState = await imap.selectInbox(connection)
     const previousUidValidity = toNumberOrUndefined(channelState.uidValidity)
+    const uidValidity = folderState.uidValidity ?? previousUidValidity
     const previousUidNext = toNumberOrUndefined(channelState.uidNext)
     const serverUidNext = toNumberOrUndefined(folderState.uidNext)
     const HARD_CAP = clampHardCap(input.limit)
@@ -323,7 +332,10 @@ class ImapChannelAdapter implements ChannelAdapter {
       const probeLimit = HARD_CAP + 1
       // `<n>:*` also matches the highest existing message when its UID is below
       // `n`, which would import mail from before the cursor.
-      const raw = (await imap.fetchUidRange(connection, range, { limit: probeLimit })).filter(
+      const raw = (await imap.fetchUidRange(connection, range, {
+        limit: probeLimit,
+        ...(uidValidity !== undefined ? { expectedUidValidity: uidValidity } : {}),
+      })).filter(
         (item) => item.uid >= Number(previousUidNext),
       )
       if (raw.length > HARD_CAP) {
@@ -340,6 +352,7 @@ class ImapChannelAdapter implements ChannelAdapter {
       const normalized = await normalizeInboundImapMessage({
         rawMessage: item.rawBody,
         uid: item.uid,
+        uidValidity,
         accountIdentifier: credentials.fromAddress,
         // INTERNALDATE is when the server received the message; the MIME Date
         // header is the sender's and must not date the platform message (#6095).
@@ -373,7 +386,7 @@ class ImapChannelAdapter implements ChannelAdapter {
       return highest + 1
     })()
     const nextChannelState: ImapChannelState = {
-      uidValidity: folderState.uidValidity ?? previousUidValidity,
+      uidValidity,
       uidNext: advancedUidNext,
       lastFolder: 'INBOX',
     }
@@ -537,6 +550,8 @@ class ImapChannelAdapter implements ChannelAdapter {
     let collectedSoFar: number
     let totalCandidates: number | undefined
     const cursor = decodeImportCursor(input.cursor)
+    const uidValidity = cursor?.uidValidity ?? (await imap.selectInbox(connection)).uidValidity
+    const epoch = uidValidity !== undefined ? { expectedUidValidity: uidValidity } : {}
     if (cursor) {
       remainingUids = cursor.remaining
       collectedSoFar = cursor.collected
@@ -549,13 +564,13 @@ class ImapChannelAdapter implements ChannelAdapter {
       const senders = (input.contactEmails ?? []).filter((s): s is string => typeof s === 'string' && s.includes('@'))
       const uidSet = new Set<number>()
       if (senders.length === 0) {
-        const uids = await imap.searchUidsByFromAndSince(connection, { sinceDate })
+        const uids = await imap.searchUidsByFromAndSince(connection, { sinceDate, ...epoch })
         for (const uid of uids) uidSet.add(uid)
       } else {
         const CHUNK_SIZE = 30
         for (let i = 0; i < senders.length; i += CHUNK_SIZE) {
           const chunk = senders.slice(i, i + CHUNK_SIZE)
-          const uids = await imap.searchUidsByFromAndSince(connection, { fromAddresses: chunk, sinceDate })
+          const uids = await imap.searchUidsByFromAndSince(connection, { fromAddresses: chunk, sinceDate, ...epoch })
           for (const uid of uids) uidSet.add(uid)
         }
       }
@@ -573,13 +588,14 @@ class ImapChannelAdapter implements ChannelAdapter {
     const batchUids = remainingUids.slice(0, PAGE_SIZE)
     const stillRemaining = remainingUids.slice(PAGE_SIZE)
     const uidSetExpression = batchUids.join(',')
-    const fetched = await imap.fetchUidRange(connection, uidSetExpression, { limit: PAGE_SIZE })
+    const fetched = await imap.fetchUidRange(connection, uidSetExpression, { limit: PAGE_SIZE, ...epoch })
 
     const messages: NormalizedInboundMessage[] = []
     for (const item of fetched) {
       const normalized = await normalizeInboundImapMessage({
         rawMessage: item.rawBody,
         uid: item.uid,
+        uidValidity,
         accountIdentifier: credentials.fromAddress,
         // INTERNALDATE is when the server received the message; the MIME Date
         // header is the sender's and must not date the platform message (#6095).
@@ -591,7 +607,7 @@ class ImapChannelAdapter implements ChannelAdapter {
     const newCollected = collectedSoFar + messages.length
     const hasMore = stillRemaining.length > 0 && newCollected < maxMessages
     const nextCursor = hasMore
-      ? encodeImportCursor({ remaining: stillRemaining, collected: newCollected, total: totalCandidates })
+      ? encodeImportCursor({ remaining: stillRemaining, collected: newCollected, total: totalCandidates, uidValidity })
       : undefined
 
     return { messages, nextCursor, hasMore, totalCandidates }
@@ -843,6 +859,7 @@ function clampHardCap(callerLimit: number | undefined): number {
 }
 
 interface ImportCursor {
+  uidValidity?: number
   remaining: number[]
   collected: number
   total?: number
@@ -855,13 +872,13 @@ function encodeImportCursor(cursor: ImportCursor): string {
 function decodeImportCursor(value: string | undefined): ImportCursor | null {
   const parsed = decodeCursor(value)
   if (!parsed || typeof parsed !== 'object') return null
-  const obj = parsed as { remaining?: unknown; collected?: unknown; total?: unknown }
+  const obj = parsed as Partial<Record<keyof ImportCursor, unknown>>
   const remaining = Array.isArray(obj.remaining)
     ? obj.remaining.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
     : []
   const collected = typeof obj.collected === 'number' ? obj.collected : 0
   const total = typeof obj.total === 'number' ? obj.total : undefined
-  return { remaining, collected, total }
+  return { remaining, collected, total, uidValidity: toNumberOrUndefined(obj.uidValidity) }
 }
 
 function toNumberOrUndefined(value: unknown): number | undefined {

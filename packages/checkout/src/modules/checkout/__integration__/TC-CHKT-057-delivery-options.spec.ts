@@ -173,7 +173,9 @@ test.describe('TC-CHKT-057: checkout delivery options', () => {
     }))
     expect(typeof option.label).toBe('string')
     expect(option.label).not.toBe('checkout.delivery.flatRateLabel')
-    for (const hidden of ['taxRate', 'labelKey', 'costGross', 'deliveryDiscount']) expect(option).not.toHaveProperty(hidden)
+    expect(option.costGross).toEqual(expect.objectContaining({ currencyCode: 'EUR' }))
+    expect(option.deliveryDiscount).toEqual({ amount: '0', currencyCode: 'EUR' })
+    for (const hidden of ['taxRate', 'labelKey']) expect(option).not.toHaveProperty(hidden)
   })
 
   test('the store flat rate is stored as a MoneySnapshot and refused beyond its currency precision', async ({ request }) => {

@@ -25,6 +25,7 @@ jest.mock('../../../../../lib/deliveryRateQuote', () => ({
   computeDeliveryOptions: (...args: unknown[]) => mockComputeDeliveryOptions(...args),
 }))
 
+import { DefaultSalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { restoreMoney } from '@open-mercato/shared/lib/money'
 import { deliveryUnavailableError, type QuotedDeliveryOption } from '../../../../../lib/deliveryRateQuote'
@@ -74,23 +75,63 @@ const flatRateOption: QuotedDeliveryOption = {
 let consume: jest.Mock
 let limiterRegistered: boolean
 let cache: CacheStrategy
+let cartService: Record<string, unknown> | undefined
+let evaluate: jest.Mock | undefined
+let childAuth: unknown[]
+
+function unresolved(name: string): Error {
+  const error = new Error(`Could not resolve '${name}'.`)
+  error.name = 'AwilixResolutionError'
+  return error
+}
 
 function makeContainer() {
   const registrations = (): Record<string, unknown> => ({
     rateLimiterService: { trustProxyDepth: 0, consume },
     cache,
+    salesCalculationService: new DefaultSalesCalculationService(),
+    cartService,
   })
   return {
     hasRegistration: (name: string) => name !== 'rateLimiterService' || limiterRegistered,
     resolve: (name: string) => {
       if (name === 'rateLimiterService' && !limiterRegistered) throw new Error('not registered')
       const value = registrations()[name]
-      if (value === undefined) {
-        const error = new Error(`Could not resolve '${name}'.`)
-        error.name = 'AwilixResolutionError'
-        throw error
-      }
+      if (value === undefined) throw unresolved(name)
       return value
+    },
+    createScope: () => {
+      const local: Record<string, unknown> = {}
+      return {
+        register: (values: Record<string, { resolve: () => unknown }>) => {
+          for (const [key, resolver] of Object.entries(values)) local[key] = resolver.resolve()
+        },
+        resolve: (name: string) => {
+          if (name === 'promotionsService' && evaluate) {
+            childAuth.push(local.auth)
+            return { evaluate }
+          }
+          throw unresolved(name)
+        },
+      }
+    },
+  }
+}
+
+function pricingInput() {
+  return {
+    lines: [{
+      cartLineId: 'line-1',
+      snapshot: { kind: 'product', productId: 'product-1', productVariantId: null, name: 'Widget', quantity: 1, currencyCode: 'PLN', unitPriceNet: 100, unitPriceGross: 123, taxRate: 23 },
+    }],
+    adjustments: [],
+    totals: { grandTotalGrossAmount: 123, grandTotalGrossAmountExact: '123.00' },
+    currencyCode: 'PLN',
+    updatedAt: new Date('2026-12-19T09:00:00.000Z'),
+    promotion: {
+      items: [{ lineId: 'line-1', productId: 'product-1', variantId: null, quantity: '1', unitPriceNet: '100', unitPriceGross: '123', priceIsPromotional: false }],
+      buyer: { customerId: null, customerIds: [], customerGroupIds: [] },
+      codes: [{ id: 'code-freeship', type: 'static' }],
     },
   }
 }
@@ -126,6 +167,9 @@ beforeEach(() => {
   consume = jest.fn(async () => allowed)
   limiterRegistered = true
   cache = createMemoryStrategy()
+  cartService = undefined
+  evaluate = undefined
+  childAuth = []
   mockCreateRequestContainer.mockImplementation(async () => makeContainer())
   mockResolveCurrentSession.mockResolvedValue(resolvedSession())
   mockComputeDeliveryOptions.mockResolvedValue([carrierOption])
@@ -213,12 +257,14 @@ describe('GET /api/checkout/sessions/current/delivery-options', () => {
         serviceCode: null,
         label: 't(checkout.delivery.flatRateLabel)',
         cost: { amount: '14.9', currencyCode: 'PLN' },
+        costGross: { amount: '18.33', currencyCode: 'PLN' },
+        deliveryDiscount: { amount: '0', currencyCode: 'PLN' },
         currencyCode: 'PLN',
         estimatedDays: null,
         source: 'flat_rate',
       },
     ])
-    for (const hidden of ['costGross', 'deliveryDiscount', 'taxRate', 'labelKey']) {
+    for (const hidden of ['taxRate', 'labelKey']) {
       expect(body.options[0]).not.toHaveProperty(hidden)
     }
     expect(checkoutDeliveryOptionsResponseDocSchema.strict().safeParse(body).success).toBe(true)
@@ -271,5 +317,44 @@ describe('GET /api/checkout/sessions/current/delivery-options', () => {
     const key = setSpy.mock.calls[0][0] as string
     expect(key).toContain(SESSION_ID)
     expect(key).not.toContain(TOKEN)
+  })
+
+  it('prices every option: costGross from sales and the delivery discount of that method only', async () => {
+    mockComputeDeliveryOptions.mockResolvedValue([carrierOption, flatRateOption])
+    const getCheckoutPricingInput = jest.fn(async () => pricingInput())
+    cartService = { getCheckoutPricingInput }
+    evaluate = jest.fn(async (input: { deliveryMethodCode: string; codes: Array<{ id: string }> }) => ({
+      appliedPromotions: input.deliveryMethodCode === 'flat_rate' && input.codes.some((code) => code.id === 'code-freeship')
+        ? [{ promotionId: 'promo-free', effects: [{ type: 'DELIVERY_DISCOUNT', deliveryMethodCode: 'flat_rate', amountGross: '-18.33', amountNet: '-18.33', basis: 'gross' }] }]
+        : [],
+    }))
+
+    const { status, body } = await read(await GET(request()))
+
+    expect(status).toBe(200)
+    expect(getCheckoutPricingInput).toHaveBeenCalledWith({ cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(body.options[0]).toMatchObject({
+      deliveryMethodCode: 'inpost:locker',
+      costGross: { amount: '15.98', currencyCode: 'PLN' },
+      deliveryDiscount: { amount: '0', currencyCode: 'PLN' },
+    })
+    expect(body.options[1]).toMatchObject({
+      deliveryMethodCode: 'flat_rate',
+      costGross: { amount: '18.33', currencyCode: 'PLN' },
+      deliveryDiscount: { amount: '18.33', currencyCode: 'PLN' },
+    })
+    expect(childAuth).toEqual([{ tenantId: TENANT_ID, orgId: ORG_ID }, { tenantId: TENANT_ID, orgId: ORG_ID }])
+    expect(checkoutDeliveryOptionsResponseDocSchema.strict().safeParse(body).success).toBe(true)
+  })
+
+  it('shows no delivery discount when cartService does not offer the pricing read', async () => {
+    cartService = { getCheckoutView: jest.fn() }
+    evaluate = jest.fn()
+
+    const { status, body } = await read(await GET(request()))
+
+    expect(status).toBe(200)
+    expect(body.options[0].deliveryDiscount).toEqual({ amount: '0', currencyCode: 'PLN' })
+    expect(evaluate).not.toHaveBeenCalled()
   })
 })

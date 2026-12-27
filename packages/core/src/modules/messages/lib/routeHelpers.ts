@@ -1,4 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { z } from 'zod'
+import { isSchedulingAvailableFor } from './scheduledSend'
 import { resolveRequestContext } from '@open-mercato/shared/lib/api/context'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -12,6 +14,7 @@ import {
   resolveActorFeatures,
   resolveMessageChannelThreadAccess,
 } from './channelThreadAccess'
+import { isTechnicalSenderMessage } from './technicalSender'
 
 export function hasOrganizationAccess(
   scopeOrganizationId: string | null,
@@ -119,8 +122,9 @@ export async function canUseChannelThreadFallback(
 export async function hasChannelThreadReadAccess(
   ctx: ChannelThreadCallerContext,
   scope: MessageScope,
-  message: { id: string; threadId?: string | null; sourceEntityType?: string | null },
+  message: { id: string; threadId?: string | null; sourceEntityType?: string | null; isDraft?: boolean },
 ): Promise<boolean> {
+  if (message.isDraft === true) return false
   if (message.sourceEntityType !== EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE) return false
   if (!(await canUseChannelThreadFallback(ctx, scope))) return false
   const channelThread = await resolveMessageChannelThreadAccess(
@@ -141,9 +145,11 @@ export type MessageReadAccess = {
 
 /**
  * The read rule of `GET /api/messages/[id]`, for a message already loaded in the
- * caller's scope: the sender, a recipient whose row is not deleted, or — for an
- * explicitly public message only — a caller the channels hub lets work the
- * channel thread. Channel access never opens an internal note.
+ * caller's scope: drafts (including scheduled drafts) are readable by their
+ * genuine author only (#13912); sent messages are readable by the sender, a
+ * recipient whose row is not deleted, or — for an explicitly public message
+ * only — a caller the channels hub lets work the channel thread. Channel access
+ * never opens an internal note or an unsent draft.
  *
  * Shared by the detail read and by every write that names another message as its
  * parent, so "may reference" can never be wider than "may read".
@@ -151,17 +157,30 @@ export type MessageReadAccess = {
 export async function resolveMessageReadAccess(
   ctx: ChannelThreadCallerContext,
   scope: MessageScope,
-  message: Pick<Message, 'id' | 'senderUserId' | 'visibility' | 'threadId' | 'sourceEntityType'>,
+  message: Pick<Message, 'id' | 'senderUserId' | 'visibility' | 'threadId' | 'sourceEntityType'> & {
+    idempotencyKey?: string | null
+    isDraft?: boolean
+  },
   preloaded?: { recipient: MessageRecipient | null },
 ): Promise<MessageReadAccess> {
+  const em = ctx.container.resolve('em') as EntityManager
+  const isSender = message.senderUserId === scope.userId
+    && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
+  if (message.isDraft === true) {
+    return {
+      recipient: null,
+      isSender,
+      hasChannelThreadAccess: false,
+      canRead: isSender,
+    }
+  }
   const recipient = preloaded
     ? preloaded.recipient
-    : await (ctx.container.resolve('em') as EntityManager).findOne(MessageRecipient, {
+    : await em.findOne(MessageRecipient, {
         messageId: message.id,
         recipientUserId: scope.userId,
         deletedAt: null,
       })
-  const isSender = message.senderUserId === scope.userId
   const hasChannelThreadAccess = await hasChannelThreadReadAccess(ctx, scope, message)
   const isParticipant = isSender || Boolean(recipient)
   return {
@@ -260,4 +279,23 @@ export async function canUseMessageEmailFeature(
     })
     return false
   }
+}
+
+/** First message per top-level field of a zod error, e.g. `{ scheduledAt: 'messages.errors.scheduleInPast' }`. */
+export function buildValidationFieldErrors(error: z.ZodError): Record<string, string> {
+  const fieldErrors: Record<string, string> = {}
+  for (const issue of error.issues) {
+    const field = issue.path[0]
+    if (field === undefined || String(field) in fieldErrors) continue
+    fieldErrors[String(field)] = issue.message
+  }
+  return fieldErrors
+}
+
+/** Scheduling needs the scheduler module and an organization, whose release tick sends the message. */
+export async function refuseUnsupportedSchedule(container: unknown, organizationId: string | null | undefined): Promise<Response | null> {
+  if (isSchedulingAvailableFor(container, organizationId)) return null
+  const { translate } = await resolveTranslations()
+  const error = translate('messages.errors.schedulingUnavailable', 'Scheduled sending is not available.')
+  return Response.json({ error, fieldErrors: { scheduledAt: error } }, { status: 422 })
 }

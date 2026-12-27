@@ -1,5 +1,7 @@
 'use client'
 
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+
 import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { Command } from 'cmdk'
@@ -17,14 +19,15 @@ import { DebugPanel } from './DebugPanel'
 
 // Idle state - shown when palette is open but no query submitted
 function IdleState() {
+  const t = useT()
   return (
     <div className="py-8 px-4 text-center text-muted-foreground">
-      <p className="mb-2">Ask me anything or describe what you want to do.</p>
-      <p className="text-sm">Examples:</p>
+      <p className="mb-2">{t('ai_assistant.palette.intro')}</p>
+      <p className="text-sm">{t('ai_assistant.palette.examples')}</p>
       <ul className="text-sm mt-2 space-y-1">
-        <li>&quot;Search for customers in New York&quot;</li>
-        <li>&quot;Create a new product&quot;</li>
-        <li>&quot;Show me recent orders&quot;</li>
+        <li>{t('ai_assistant.palette.customers')}</li>
+        <li>{t('ai_assistant.palette.product')}</li>
+        <li>{t('ai_assistant.palette.orders')}</li>
       </ul>
     </div>
   )
@@ -32,15 +35,17 @@ function IdleState() {
 
 // Routing indicator - shown while fast model analyzes intent
 function RoutingIndicator() {
+  const t = useT()
   return (
     <div className="py-8 flex items-center justify-center gap-2">
       <Loader2 className="h-4 w-4 animate-spin" />
-      <span className="text-sm text-muted-foreground">Analyzing request...</span>
+      <span className="text-sm text-muted-foreground">{t('ai_assistant.palette.analyzing')}</span>
     </div>
   )
 }
 
 export function CommandPalette() {
+  const t = useT()
   const {
     state,
     isThinking,
@@ -170,7 +175,7 @@ export function CommandPalette() {
         >
           {/* Visually hidden title for accessibility */}
           <VisuallyHidden>
-            <DialogTitle>AI Command Palette</DialogTitle>
+            <DialogTitle>{t('ai_assistant.palette.title')}</DialogTitle>
           </VisuallyHidden>
           <Command className="flex flex-col flex-1 min-h-0" shouldFilter={false}>
             {/* Header - shows phase/tool info */}
@@ -187,7 +192,7 @@ export function CommandPalette() {
                 onValueChange={setLocalInput}
                 mode="commands"
                 isLoading={isLoading}
-                placeholder="Ask me anything or describe what you want to do..."
+                placeholder={t('ai_assistant.palette.intro')}
               />
             )}
 
@@ -223,7 +228,7 @@ export function CommandPalette() {
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
                     onKeyDown={handleChatKeyDown}
-                    placeholder="Describe what you want to do..."
+                    placeholder={t('ai_assistant.palette.describe')}
                     className={cn(
                       'flex-1 bg-muted rounded-lg px-4 py-2 text-sm outline-none',
                       'focus-visible:ring-2 focus-visible:ring-ring',
@@ -264,7 +269,7 @@ export function CommandPalette() {
       {isOpen && showDebug && typeof document !== 'undefined' && createPortal(
         <div
           data-debug-panel
-          className="fixed z-top bg-gray-900 rounded-xl border border-gray-700 shadow-2xl flex flex-col overflow-hidden"
+          className="fixed z-top bg-card rounded-xl border border-border shadow-2xl flex flex-col overflow-hidden"
           style={{ top: '80px', right: '20px', width: '400px', minWidth: '400px', maxWidth: '400px', maxHeight: 'calc(100vh - 100px)' }}
         >
           <DebugPanel

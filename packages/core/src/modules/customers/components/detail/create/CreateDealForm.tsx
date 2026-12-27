@@ -28,7 +28,7 @@ import { DealFormField } from './DealFormField'
 import { DealSectionCard } from './DealSectionCard'
 import { DealCustomAttributes, type DealCustomAttributesLoadState } from './DealCustomAttributes'
 import { SuffixInput } from './SuffixInput'
-import { sanitizeProbability } from './dealNumericInput'
+import { isValidDealProbabilityInput } from './dealNumericInput'
 import { decimalToNumber } from '@open-mercato/shared/lib/decimal'
 import { useDealPipelines, type PipelineOption, type PipelineStageOption } from './useDealPipelines'
 import { useDealCustomFields } from './useDealCustomFields'
@@ -226,6 +226,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     return seeded.ownerUserId || !currentUserId ? seeded : { ...seeded, ownerUserId: currentUserId }
   }, [initialValues, currentUserId])
   const [isSubmitting, setIsSubmitting] = React.useState(false)
+  const [probabilityBlurError, setProbabilityBlurError] = React.useState<string | null>(null)
   const autoFilledProbability = React.useRef<string | null>(null)
   // Optional fields start collapsed like the quick-create forms in other CRMs; a seeded value
   // keeps them visible so the caller's prefill is never hidden.
@@ -389,6 +390,8 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
       fields: [...MORE_DETAILS_FIELDS],
       component: ({ values, setValue, errors, injectedFields }) => {
         const current = readCreateValues(values)
+        const probabilityError = errors.probability
+          ?? (probabilityBlurError && !isValidDealProbabilityInput(current.probability) ? probabilityBlurError : undefined)
         return (
           <>
           <DealMoreDetails
@@ -419,7 +422,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
               <DealFormField
                 fieldId="probability"
                 label={tr('customers.deals.create.fields.probability', 'Probability')}
-                error={errors.probability}
+                error={probabilityError}
               >
                 <SuffixInput
                   suffix="%"
@@ -427,10 +430,18 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
                   value={current.probability}
                   onChange={(event) => {
                     autoFilledProbability.current = null
-                    setValue('probability', sanitizeProbability(event.target.value))
+                    setProbabilityBlurError(null)
+                    setValue('probability', event.target.value)
+                  }}
+                  onBlur={() => {
+                    setProbabilityBlurError(
+                      isValidDealProbabilityInput(current.probability)
+                        ? null
+                        : tr('customers.people.detail.deals.probabilityInvalid', 'Probability must be a whole number between 0 and 100'),
+                    )
                   }}
                   placeholder="0"
-                  aria-invalid={errors.probability ? true : undefined}
+                  aria-invalid={probabilityError ? true : undefined}
                   disabled={isSubmitting}
                 />
               </DealFormField>
@@ -476,6 +487,7 @@ export function CreateDealForm({ returnTo, initialValues }: CreateDealFormProps)
     ownerInitialOption,
     pipelineName,
     pipelines,
+    probabilityBlurError,
     revealMoreDetails,
     stages,
     stagesPipelineId,

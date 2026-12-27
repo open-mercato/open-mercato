@@ -15,7 +15,7 @@ import { useSalesDocumentMutation } from './useSalesDocumentMutation'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { createCrud, deleteCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { handleSectionMutationError } from './optimisticLock'
+import { handleSectionMutationError, salesDocumentMutationVersion } from './optimisticLock'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { type DictionaryOption } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import {
@@ -46,6 +46,7 @@ type SalesDocumentAdjustmentsSectionProps = {
   tenantId?: string | null
   onActionChange?: (action: SectionAction | null) => void
   onRowsChange?: (rows: AdjustmentRow[]) => void
+  onDocumentChanged?: () => Promise<void>
   /** Withdraws adjustment writes: on an external order they would all be refused. */
   amountsReadOnly?: boolean
 }
@@ -82,6 +83,7 @@ export function SalesDocumentAdjustmentsSection({
   tenantId: tenantFromProps,
   onActionChange,
   onRowsChange,
+  onDocumentChanged,
   amountsReadOnly = false,
 }: SalesDocumentAdjustmentsSectionProps) {
   const t = useT()
@@ -352,8 +354,8 @@ export function SalesDocumentAdjustmentsSection({
 
       const action = values.id ? updateCrud : createCrud
       try {
-        const result = await runDocumentMutation(() => withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(documentUpdatedAt),
+        await withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt }, t)),
           () =>
             action(
               crudResourcePath,
@@ -365,14 +367,7 @@ export function SalesDocumentAdjustmentsSection({
                 errorMessage: t('sales.documents.adjustments.errorSave', 'Failed to save adjustment.'),
               }
             )
-        ), values.id ? { id: values.id, ...payload } : payload)
-        if (result.ok) {
-          await loadAdjustments()
-          skipNextSelfRefreshRef.current = true
-          emitSalesDocumentTotalsRefresh({ documentId, kind })
-          setDialogOpen(false)
-          setActiveAdjustment(null)
-        }
+        )
       } catch (err) {
         handleSectionMutationError(err, t, () => void loadAdjustments())
         throw err
@@ -388,39 +383,62 @@ export function SalesDocumentAdjustmentsSection({
       crudResourcePath,
       resolvedOrganizationId,
       resolvedTenantId,
-      runDocumentMutation,
       t,
     ]
   )
 
+  const handleFormSubmitSuccess = React.useCallback(async () => {
+    await loadAdjustments()
+    if (onDocumentChanged) await onDocumentChanged()
+    skipNextSelfRefreshRef.current = true
+    emitSalesDocumentTotalsRefresh({ documentId, kind })
+    setDialogOpen(false)
+    setActiveAdjustment(null)
+  }, [documentId, kind, loadAdjustments, onDocumentChanged])
+
   const handleDelete = React.useCallback(
     async (row: AdjustmentRow) => {
+      let deletedOk = false
       try {
-        const result = await runDocumentMutation(() => withScopedApiRequestHeaders(
-          buildOptimisticLockHeader(documentUpdatedAt),
-          () =>
-            deleteCrud(crudResourcePath, {
-              body: {
-                id: row.id,
-                [documentKey]: documentId,
-                organizationId: resolvedOrganizationId ?? undefined,
-                tenantId: resolvedTenantId ?? undefined,
-              },
-              errorMessage: t('sales.documents.adjustments.errorDelete', 'Failed to delete adjustment.'),
-            })
-        ), { id: row.id, [documentKey]: documentId })
-        if (result.ok) {
-          await loadAdjustments()
-          skipNextSelfRefreshRef.current = true
-          emitSalesDocumentTotalsRefresh({ documentId, kind })
-        }
+        await runDocumentMutation(
+          async () => {
+            const result = await withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: documentId, updatedAt: documentUpdatedAt }, t)),
+              () =>
+                deleteCrud(crudResourcePath, {
+                  body: {
+                    id: row.id,
+                    [documentKey]: documentId,
+                    organizationId: resolvedOrganizationId ?? undefined,
+                    tenantId: resolvedTenantId ?? undefined,
+                  },
+                  errorMessage: t('sales.documents.adjustments.errorDelete', 'Failed to delete adjustment.'),
+                })
+            )
+            deletedOk = Boolean(result.ok)
+            return result
+          },
+          { id: row.id, [documentKey]: documentId },
+          {
+            onSuccess: async () => {
+              if (!deletedOk) return
+              await loadAdjustments()
+              if (onDocumentChanged) await onDocumentChanged()
+              skipNextSelfRefreshRef.current = true
+              emitSalesDocumentTotalsRefresh({ documentId, kind })
+            },
+          },
+        )
       } catch (err) {
-        if (handleSectionMutationError(err, t, () => void loadAdjustments())) return
+        if (handleSectionMutationError(err, t, () => {
+          void loadAdjustments()
+          void onDocumentChanged?.()
+        })) return
         logger.error('sales.document.adjustments.delete', { err })
         flash(t('sales.documents.adjustments.errorDelete', 'Failed to delete adjustment.'), 'error')
       }
     },
-    [crudResourcePath, documentId, documentKey, documentUpdatedAt, kind, loadAdjustments, resolvedOrganizationId, resolvedTenantId, runDocumentMutation, t]
+    [crudResourcePath, documentId, documentKey, documentUpdatedAt, kind, loadAdjustments, onDocumentChanged, resolvedOrganizationId, resolvedTenantId, runDocumentMutation, t]
   )
 
   const columns = React.useMemo<ColumnDef<AdjustmentRow>[]>(
@@ -532,6 +550,7 @@ export function SalesDocumentAdjustmentsSection({
           }
         }}
         kind={kind}
+        documentId={documentId}
         currencyCode={currencyCode ?? null}
         kindOptions={kindOptions.length ? kindOptions : fallbackKindOptions}
         loadKindOptions={loadKindOptions}
@@ -543,6 +562,7 @@ export function SalesDocumentAdjustmentsSection({
         }}
         initialAdjustment={activeAdjustment}
         onSubmit={handleFormSubmit}
+        onSubmitSuccess={handleFormSubmitSuccess}
       />
     </div>
   )

@@ -52,7 +52,7 @@ export async function drainQueueFromAppRoot(
     while (true) {
       const result = await queue.process(
         async (job, ctx) => {
-          await Promise.resolve(worker.handler(job, { ...ctx, resolve }))
+          await Promise.resolve(worker.handler(job, { ...ctx, resolve, container }))
         },
         { limit: options.jobLimit },
       )
@@ -88,6 +88,7 @@ const currentFile = fileURLToPath(import.meta.url)
 const invokedFile = process.argv[1] ? path.resolve(process.argv[1]) : null
 
 if (invokedFile === currentFile) {
+  installNextSubpathResolveHook()
   runQueueDrainFromEnv()
     .then(() => {
       process.exit(0)

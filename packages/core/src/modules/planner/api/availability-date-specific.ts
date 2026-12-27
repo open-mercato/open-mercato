@@ -102,9 +102,13 @@ export async function POST(req: Request) {
     const normalized = normalizeDateSpecificPayload(payload)
     let input = parseScopedCommandInput(plannerAvailabilityDateSpecificReplaceSchema, normalized, ctx, translate)
     const assertDateSpecificAccess = async (candidate: typeof input) => {
-      const { subjectType, subjectId, kind, isAvailable } = candidate
+      const { subjectType, subjectId, kind, isAvailable, organizationId } = candidate
       const requiresUnavailability = kind === 'unavailability' || isAvailable === false
-      const access = await assertAvailabilityWriteAccess(ctx, { subjectType, subjectId, requiresUnavailability }, translate)
+      const access = await assertAvailabilityWriteAccess(
+        ctx,
+        { subjectType, subjectId, requiresUnavailability, organizationId },
+        translate,
+      )
       if (!access.canManageAll && !access.canManageUnavailability) {
         await assertNoProtectedDates(ctx, candidate, translate)
       }

@@ -62,6 +62,7 @@ describe('PersonGroupsExplainTerms', () => {
     render(<PersonGroupsExplainTerms customerId="44444444-4444-4444-8444-444444444444" />)
 
     const currencyRow = (await screen.findByText('Terms currency')).closest('li')
+    expect(screen.getByText(/this record only.+primary company/i)).toBeTruthy()
     expect(currencyRow?.textContent).toContain('EUR')
     expect(currencyRow?.textContent).toContain('Organization base currency')
     expect(currencyRow?.textContent).not.toContain('Tenant default')

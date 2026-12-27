@@ -11,7 +11,6 @@ export const searchResultPresenterSchema = z.object({
   title: z.string(),
   subtitle: z.string().optional(),
   icon: z.string().optional(),
-  badge: z.string().optional(),
 })
 
 export const searchResultLinkSchema = z.object({

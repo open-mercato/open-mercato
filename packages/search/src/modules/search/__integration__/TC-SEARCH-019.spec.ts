@@ -34,7 +34,7 @@ test('TC-SEARCH-019: customer records remain searchable by tokens and vector rei
     const fixtures = [
       { entityId: 'customers:customer_person_profile', title: personName, url: `/backend/customers/people-v2/${personId}` },
       { entityId: 'customers:customer_company_profile', title: companyName, url: `/backend/customers/companies-v2/${companyId}` },
-      { entityId: 'customer_accounts:customer_user', title: userName, url: `/backend/customer-accounts/users/${userId}` },
+      { entityId: 'customer_accounts:customer_user', title: userName, url: `/backend/customer_accounts/users/${userId}` },
     ]
 
     for (const { entityId, title, url } of fixtures) {
