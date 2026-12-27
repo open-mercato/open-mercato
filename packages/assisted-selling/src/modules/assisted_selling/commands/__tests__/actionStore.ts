@@ -156,6 +156,23 @@ export function makeActionCtx(options: {
   } as unknown as CommandRuntimeContext
 }
 
+export const API_KEY_ID = '88888888-8888-4888-8888-888888888888'
+
+/** An API-key principal (D-AS3-2): `sub` is `api_key:<id>`, `userId` the user the key acts for. */
+export function withApiKeyAuth(ctx: CommandRuntimeContext, userId: string | null): CommandRuntimeContext {
+  return {
+    ...ctx,
+    auth: {
+      sub: `api_key:${API_KEY_ID}`,
+      tenantId: TENANT_A,
+      orgId: ORG_A,
+      isApiKey: true,
+      keyId: API_KEY_ID,
+      ...(userId ? { userId } : {}),
+    },
+  } as CommandRuntimeContext
+}
+
 export function participantUniqueViolation(): Error {
   return Object.assign(
     new Error('duplicate key value violates unique constraint "assisted_selling_participants_thread_actor_unique_idx"'),

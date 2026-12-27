@@ -13,7 +13,7 @@ import { AssistedSellingMessage, AssistedSellingParticipant, AssistedSellingThre
 import { resolveEffectiveAssistedSellingSettings } from '../../lib/settings'
 import { ORG_A, ORG_B, TENANT_A, participant, thread } from '../../lib/__tests__/conversationStore'
 import { postMessageCommand } from '../messages'
-import { REP_ID, THREAD_ID, createActionStore, makeActionCtx, makeRbac, participantUniqueViolation, settings } from './actionStore'
+import { REP_ID, THREAD_ID, createActionStore, makeActionCtx, makeRbac, participantUniqueViolation, settings, withApiKeyAuth } from './actionStore'
 
 const resolveSettingsMock = resolveEffectiveAssistedSellingSettings as jest.MockedFunction<typeof resolveEffectiveAssistedSellingSettings>
 
@@ -174,5 +174,25 @@ describe('assisted_selling.message.post', () => {
     const error = await postMessageCommand.execute(input, makeActionCtx({ em: store.em })).catch((err: unknown) => err)
     expect(error).toBe(failure)
     expect(store.lockCalls()).toHaveLength(1)
+  })
+})
+
+describe('assisted_selling.message.post by an API key (D-AS3-2)', () => {
+  it('posts as the user the key acts for', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], participants: [joinedRep()], users: [repUser] })
+
+    const result = await postMessageCommand.execute(input, withApiKeyAuth(makeActionCtx({ em: store.em }), REP_ID))
+
+    expect(result).toEqual({ threadId: THREAD_ID, messageId: expect.any(String), participantId: PARTICIPANT_ID, joined: false })
+  })
+
+  it('refuses a key without a user with 403 and writes nothing', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+
+    const error = await rejection(postMessageCommand.execute(input, withApiKeyAuth(makeActionCtx({ em: store.em }), null)))
+
+    expect(error.status).toBe(403)
+    expect(store.rows(AssistedSellingMessage)).toEqual([])
+    expect(mockEmit).not.toHaveBeenCalled()
   })
 })
