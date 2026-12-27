@@ -79,6 +79,13 @@ export async function GET(request: NextRequest, context?: WorkflowRouteAuth) {
     const rbacOrgIds = orgFilter.rbacOrganizationIds !== undefined
       ? orgFilter.rbacOrganizationIds
       : organizationIds
+    if (Array.isArray(rbacOrgIds) && rbacOrgIds.length === 0) {
+      return NextResponse.json({
+        data: [],
+        pagination: { total: 0, limit: query.limit, offset: query.offset, hasMore: false },
+        meta: { kinds: [], degradedKinds: [] },
+      })
+    }
     const visibility = await resolveTaskVisibilityForRequest({
       container,
       em,

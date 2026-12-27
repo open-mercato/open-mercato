@@ -7,10 +7,13 @@ import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/er
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
+  loadFeatureOrganizationHierarchyCandidates,
   resolveFeatureScopedOrganizationIds,
   resolveOrganizationScopeForRequest,
+  type FeatureOrganizationHierarchyCandidate,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import {
@@ -136,6 +139,12 @@ async function resolveRequestContext(request: Request): Promise<RequestContext> 
     rbacService = null
   }
 
+  let candidatesPromise: Promise<readonly FeatureOrganizationHierarchyCandidate[]> | null = null
+  const loadOrganizations = () => {
+    candidatesPromise ??= loadFeatureOrganizationHierarchyCandidates(em, tenantId, organizationIds)
+    return candidatesPromise
+  }
+
   return {
     db: em.getKysely<AnnualReportDatabase>(),
     tenantId,
@@ -158,6 +167,7 @@ async function resolveRequestContext(request: Request): Promise<RequestContext> 
             tenantId,
             organizationIds,
             requiredFeatures: [feature],
+            loadOrganizations,
           })
           if (featureOrganizationIds === null) {
             return { tenantId, organizationIds }
@@ -167,7 +177,9 @@ async function resolveRequestContext(request: Request): Promise<RequestContext> 
             : null
         }
         return null
-      } catch {
+      } catch (err) {
+        logger.error('eudr.annual-report feature scope resolution failed', { err, feature })
+        getTelemetryRuntime()?.reportError(err, { module: 'eudr', code: 'eudr.annual_report_feature_scope_failed' })
         return null
       }
     },

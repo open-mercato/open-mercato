@@ -1,7 +1,11 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveFeatureScopedOrganizationIds } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  loadFeatureOrganizationHierarchyCandidates,
+  resolveFeatureScopedOrganizationIds,
+  type FeatureOrganizationHierarchyCandidate,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -179,6 +183,11 @@ async function loadMultiOrgLeaveRequestAccess(ctx: CrudCtx): Promise<MultiOrgLea
   if (!rbac || !em || typeof rbac.resolveFeatureOrganizationAccess !== 'function') {
     return { manageOrgIds: [], sendOrgIds: [], viewOrgIds: [] }
   }
+  let candidatesPromise: Promise<readonly FeatureOrganizationHierarchyCandidate[]> | null = null
+  const loadOrganizations = () => {
+    candidatesPromise ??= loadFeatureOrganizationHierarchyCandidates(em, tenantId, visibleOrgIds)
+    return candidatesPromise
+  }
   const [manageOrgIds, sendLegacyOrgIds, sendSelfOrgIds, viewSelfOrgIds] = await Promise.all([
     resolveFeatureScopedOrganizationIds({
       em,
@@ -187,6 +196,7 @@ async function loadMultiOrgLeaveRequestAccess(ctx: CrudCtx): Promise<MultiOrgLea
       tenantId,
       organizationIds: visibleOrgIds,
       requiredFeatures: [MANAGE_FEATURE],
+      loadOrganizations,
     }),
     resolveFeatureScopedOrganizationIds({
       em,
@@ -195,6 +205,7 @@ async function loadMultiOrgLeaveRequestAccess(ctx: CrudCtx): Promise<MultiOrgLea
       tenantId,
       organizationIds: visibleOrgIds,
       requiredFeatures: [SEND_FEATURE],
+      loadOrganizations,
     }),
     resolveFeatureScopedOrganizationIds({
       em,
@@ -203,6 +214,7 @@ async function loadMultiOrgLeaveRequestAccess(ctx: CrudCtx): Promise<MultiOrgLea
       tenantId,
       organizationIds: visibleOrgIds,
       requiredFeatures: [MY_SEND_FEATURE],
+      loadOrganizations,
     }),
     resolveFeatureScopedOrganizationIds({
       em,
@@ -211,6 +223,7 @@ async function loadMultiOrgLeaveRequestAccess(ctx: CrudCtx): Promise<MultiOrgLea
       tenantId,
       organizationIds: visibleOrgIds,
       requiredFeatures: [MY_VIEW_FEATURE],
+      loadOrganizations,
     }),
   ])
   const sendOrgIds = unionScopedOrganizationIds(sendLegacyOrgIds, sendSelfOrgIds)
@@ -375,7 +388,7 @@ export async function buildLeaveRequestFilters(
       filters[F.id] = NIL_UUID
       return filters
     }
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.container.resolve('em') as EntityManager
     const ownMembers = await findWithDecryption(
       em,
       StaffTeamMember,
@@ -419,7 +432,7 @@ export async function buildLeaveRequestFilters(
 
   let ownMembersOutsideManage: Array<{ id: string; organizationId: string }> = []
   if (selfOnlyOrgIds === null || selfOnlyOrgIds.length > 0) {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const em = ctx.container.resolve('em') as EntityManager
     const ownMembers = await findWithDecryption(
       em,
       StaffTeamMember,
@@ -588,10 +601,26 @@ const crud = makeCrudRoute({
         const tenantId = resolveLeaveRequestTenantId(ctx)
         const singleOrgId = resolveSingleLeaveRequestOrganizationId(ctx)
         const visibleOrgIds = resolveVisibleLeaveRequestOrganizationIds(ctx)
-        const payloadOrgId = typeof payload.organizationId === 'string' && uuidRegex.test(payload.organizationId.trim())
-          ? payload.organizationId.trim()
-          : null
-        const targetOrganizationId = singleOrgId ?? payloadOrgId
+        const rawCamelOrg = payload.organizationId
+        const rawSnakeOrg = payload.organization_id
+        const parsePayloadOrgId = (value: unknown): string | null => {
+          if (value === undefined || value === null || value === '') return null
+          if (typeof value !== 'string' || !uuidRegex.test(value.trim())) {
+            throw new CrudHttpError(400, {
+              error: translate('staff.leaveRequests.errors.invalidOrganization', 'Invalid organizationId.'),
+            })
+          }
+          return value.trim()
+        }
+        const camelOrgId = parsePayloadOrgId(rawCamelOrg)
+        const snakeOrgId = parsePayloadOrgId(rawSnakeOrg)
+        if (camelOrgId && snakeOrgId && camelOrgId !== snakeOrgId) {
+          throw new CrudHttpError(400, {
+            error: translate('staff.leaveRequests.errors.invalidOrganization', 'Invalid organizationId.'),
+          })
+        }
+        const payloadOrgId = camelOrgId ?? snakeOrgId
+        const targetOrganizationId = payloadOrgId ?? singleOrgId
 
         if (!targetOrganizationId) {
           const multiAccess = await resolveMultiOrgLeaveRequestAccess(ctx)
@@ -617,6 +646,8 @@ const crud = makeCrudRoute({
           }
           payload.memberId = access.memberId
         }
+        payload.organizationId = targetOrganizationId
+        delete payload.organization_id
         return parseScopedCommandInput(staffLeaveRequestCreateSchema, payload, ctx, translate)
       },
       response: ({ result }) => ({ id: result?.requestId ?? null }),
@@ -633,7 +664,7 @@ const crud = makeCrudRoute({
           raw ?? {},
           ctx,
           translate,
-          { requireOrganization: singleOrgId !== null },
+          { requireOrganization: false },
         )
         const error = translate('staff.leaveRequests.errors.forbidden', 'Forbidden')
         const tenantId = resolveLeaveRequestTenantId(ctx)

@@ -190,4 +190,29 @@ describe('staff.leave-requests.update cross-organization member scoping (#13913)
       expect.objectContaining({ id: foreignMemberId, tenantId, organizationId: orgB, deletedAt: null }),
     )
   })
+
+  it('scopes commandActorScope to the single allowed organization when a single-org user updates under All organizations', async () => {
+    const { commandActorScope, applyScopeToWhere } = await import('../shared')
+    const orgB = '22222222-2222-4222-8222-222222222222'
+    const limitedCtx: CommandRuntimeContext = {
+      auth: { sub: actorId, tenantId, orgId: null },
+      container: { resolve: mockResolve } as unknown as CommandRuntimeContext['container'],
+      organizationScope: { selectedId: null, filterIds: [orgB], allowedIds: [orgB], tenantId },
+      selectedOrganizationId: null,
+      organizationIds: [orgB],
+    }
+
+    const scope = commandActorScope(limitedCtx)
+    expect(scope).toMatchObject({
+      tenantId,
+      organizationId: orgB,
+      requireTenant: true,
+      requireOrganization: true,
+    })
+    expect(applyScopeToWhere({ id: requestId }, scope)).toEqual({
+      id: requestId,
+      tenantId,
+      organizationId: orgB,
+    })
+  })
 })

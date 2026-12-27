@@ -303,6 +303,35 @@ test.describe('TC-STAFF-13913: All organizations selection does not widen org-li
         const leaveItems = (await readJsonSafe<{ items?: Array<{ id: string }> }>(leaveList))?.items ?? []
         expect(leaveItems.map((item) => item.id)).toEqual([leaveB])
 
+        // Step 2a: POST /api/staff/leave-requests targeting org A must be forbidden under __all__ AND under om_selected_org=orgB
+        const postAAll = await apiRequest(ctx, 'POST', LEAVE_PATH, {
+          token: dualUser.token,
+          headers: allOrgsHeaders,
+          data: {
+            organizationId: orgA,
+            memberId: memberA,
+            startDate: '2028-07-01',
+            endDate: '2028-07-02',
+            timezone: 'UTC',
+            note: 'Tampered POST all-orgs',
+          },
+        })
+        expect(postAAll.status(), 'POST leave request targeting org A under All organizations must be forbidden').toBe(403)
+
+        const postAFromOrgB = await apiRequest(ctx, 'POST', LEAVE_PATH, {
+          token: dualUser.token,
+          headers: orgCookie(orgB!),
+          data: {
+            organizationId: orgA,
+            memberId: memberA,
+            startDate: '2028-07-01',
+            endDate: '2028-07-02',
+            timezone: 'UTC',
+            note: 'Tampered POST orgB-cookie orgA-body',
+          },
+        })
+        expect(postAFromOrgB.status(), 'POST leave request with orgB cookie and orgA body must be forbidden').toBe(403)
+
         // Step 2: PUT /api/staff/leave-requests on A -> 403; on B -> 200
         const putA = await apiRequest(ctx, 'PUT', LEAVE_PATH, {
           token: dualUser.token,
@@ -352,6 +381,15 @@ test.describe('TC-STAFF-13913: All organizations selection does not widen org-li
           headers: allOrgsHeaders,
         })
         expect(taskBDetail.status(), 'GET workflow task detail in org B must return 200').toBe(200)
+
+        const workInboxRes = await apiRequest(ctx, 'GET', '/api/workflows/work-inbox?limit=100', {
+          token: dualUser.token,
+          headers: allOrgsHeaders,
+        })
+        expect(workInboxRes.status()).toBe(200)
+        const workInboxIds = ((await readJsonSafe<{ data?: Array<{ id: string }> }>(workInboxRes))?.data ?? []).map((row) => row.id)
+        expect(workInboxIds).toContain(taskB)
+        expect(workInboxIds).not.toContain(taskA)
 
         // Step 4b: Time projects
         const projectARes = await apiRequest(ctx, 'GET', `${PROJECTS_PATH}?ids=${encodeURIComponent(projectA)}`, {

@@ -247,4 +247,104 @@ describe('leave-requests all-organizations permission scoping (#13913)', () => {
     })
     expect(created).toMatchObject({ organizationId: ORG_B, memberId: MEMBER_B })
   })
+
+  it('forbids POST when om_selected_org=orgB (or home org B) but payload.organizationId targets org A', async () => {
+    const ctx = makeAllOrgsCtx({
+      [ORG_A]: [],
+      [ORG_B]: ['staff.leave_requests.manage'],
+    })
+    // Simulate caller selecting orgB while holding an unrestricted base role (allowedIds: null)
+    const selectedOrgBCtx = {
+      ...ctx,
+      selectedOrganizationId: ORG_B,
+      organizationIds: [ORG_B],
+      organizationScope: {
+        selectedId: ORG_B,
+        filterIds: [ORG_B],
+        allowedIds: null,
+        tenantId: TENANT_ID,
+      },
+      auth: { ...ctx.auth, orgId: ORG_B },
+    }
+
+    await expect(
+      capturedConfig!.actions.create.mapInput({
+        raw: {
+          organizationId: ORG_A,
+          memberId: MEMBER_A,
+          startDate: '2028-05-01',
+          endDate: '2028-05-02',
+          timezone: 'UTC',
+        },
+        ctx: selectedOrgBCtx,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    // Home org B with no selectedId and unrestricted allowedIds, payload explicitly targets orgA
+    const homeOrgBCtx = {
+      ...ctx,
+      selectedOrganizationId: null,
+      organizationIds: null,
+      organizationScope: {
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId: TENANT_ID,
+      },
+      auth: { ...ctx.auth, orgId: ORG_B },
+    }
+
+    await expect(
+      capturedConfig!.actions.create.mapInput({
+        raw: {
+          organizationId: ORG_A,
+          memberId: MEMBER_A,
+          startDate: '2028-05-01',
+          endDate: '2028-05-02',
+          timezone: 'UTC',
+        },
+        ctx: homeOrgBCtx,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    // Malformed organizationId must be rejected with 400 rather than falling back to singleOrgId
+    await expect(
+      capturedConfig!.actions.create.mapInput({
+        raw: {
+          organizationId: 'not-a-uuid',
+          memberId: MEMBER_B,
+          startDate: '2028-05-01',
+          endDate: '2028-05-02',
+          timezone: 'UTC',
+        },
+        ctx: selectedOrgBCtx,
+      }),
+    ).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('allows PUT for a single-org-limited user under All organizations without failing requireOrganization', async () => {
+    const ctx = makeAllOrgsCtx({
+      [ORG_A]: [],
+      [ORG_B]: ['staff.leave_requests.manage'],
+    })
+    const limitedOrgBCtx = {
+      ...ctx,
+      selectedOrganizationId: null,
+      organizationIds: [ORG_B],
+      organizationScope: {
+        selectedId: null,
+        filterIds: [ORG_B],
+        allowedIds: [ORG_B],
+        tenantId: TENANT_ID,
+      },
+      auth: { ...ctx.auth, orgId: null },
+    }
+    mockFindOneWithDecryption.mockResolvedValue(null)
+
+    const result = await capturedConfig!.actions.update.mapInput({
+      raw: { id: REQUEST_B, note: 'Updated by single-org user under __all__' },
+      ctx: limitedOrgBCtx,
+    })
+    expect(result).toMatchObject({ id: REQUEST_B, note: 'Updated by single-org user under __all__' })
+  })
 })

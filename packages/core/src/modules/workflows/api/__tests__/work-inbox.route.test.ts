@@ -621,3 +621,22 @@ describe('POST /api/workflows/work-inbox/next — claim-next atomicity', () => {
     expect((await runClaimNext()).status).toBe(400)
   })
 })
+
+describe('GET /api/workflows/work-inbox — empty organization scope short-circuit', () => {
+  test('returns empty inbox immediately when filterIds is empty without querying sources', async () => {
+    resolveScopeMock().mockResolvedValue({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+    })
+    const response = await runList()
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body).toEqual({
+      data: [],
+      pagination: { total: 0, limit: 50, offset: 0, hasMore: false },
+      meta: { kinds: [], degradedKinds: [] },
+    })
+    expect(mockEm.findAndCount).not.toHaveBeenCalled()
+  })
+})

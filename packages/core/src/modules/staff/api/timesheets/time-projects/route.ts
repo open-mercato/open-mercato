@@ -20,6 +20,7 @@ import {
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { isIdsParamProvided, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { StaffTimeProject, StaffTimeProjectMember, StaffTeamMember } from '../../../data/entities'
 import { staffTimeProjectCreateSchema, staffTimeProjectUpdateSchema } from '../../../data/validators'
@@ -208,7 +209,7 @@ async function loadMultiOrgProjectAccess(
       const rbac = container.resolve('rbacService') as RbacService | null
       if (rbac && typeof rbac.resolveFeatureOrganizationAccess === 'function') {
         manageOrganizationIds = await resolveFeatureScopedOrganizationIds({
-          em: em.fork(),
+          em,
           rbac,
           subject: userId,
           tenantId,
@@ -218,6 +219,7 @@ async function loadMultiOrgProjectAccess(
       }
     } catch (err) {
       logger.error('staff.timesheets.time-projects multi-org manage resolution failed', { err })
+      getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_projects_multi_org_manage_failed' })
       manageOrganizationIds = []
     }
 
@@ -230,7 +232,7 @@ async function loadMultiOrgProjectAccess(
     }
 
     const staffMembers = await findWithDecryption(
-      em.fork(),
+      em,
       StaffTeamMember,
       {
         userId,
@@ -247,7 +249,7 @@ async function loadMultiOrgProjectAccess(
     }
 
     const memberships = await findWithDecryption(
-      em.fork(),
+      em,
       StaffTimeProjectMember,
       {
         staffMemberId: staffMemberIds.length === 1 ? staffMemberIds[0] : { $in: staffMemberIds },
@@ -280,6 +282,7 @@ async function loadMultiOrgProjectAccess(
     }
   } catch (err) {
     logger.error('staff.timesheets.time-projects multi-org access resolution failed', { err })
+    getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_projects_multi_org_access_failed' })
     return { ...DENIED_ACCESS }
   }
 }
@@ -628,7 +631,7 @@ const crud = makeCrudRoute({
             const em = container.resolve('em') as EntityManager | null
             if (rbac && em && typeof rbac.resolveFeatureOrganizationAccess === 'function') {
               const rateOrgIds = await resolveFeatureScopedOrganizationIds({
-                em: em.fork(),
+                em,
                 rbac,
                 subject: userId,
                 tenantId,
@@ -643,6 +646,7 @@ const crud = makeCrudRoute({
             }
           } catch (err) {
             logger.error('staff.timesheets.time-projects multi-org rates check failed', { err })
+            getTelemetryRuntime()?.reportError(err, { module: 'staff', code: 'staff.time_projects_multi_org_rates_failed' })
             moneyScope = 'none'
           }
         }
@@ -680,6 +684,7 @@ const crud = makeCrudRoute({
       const { tenantId, singleOrganizationId } = resolveCtxScope(ctx)
       if (!tenantId || !singleOrganizationId) return
       const em = ctx.container.resolve('em') as EntityManager
+      // Isolated fork avoids sharing the list-hook unit-of-work with currency-lock queries.
       await decorateProjectCurrencyLock(items, em.fork(), { tenantId, organizationId: singleOrganizationId })
     },
   },
@@ -699,13 +704,16 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        const input = parseWithLocalizedIssues(() => parseScopedCommandInput(staffTimeProjectUpdateSchema, raw ?? {}, ctx, translate), translate)
+        const input = parseWithLocalizedIssues(
+          () => parseScopedCommandInput(staffTimeProjectUpdateSchema, raw ?? {}, ctx, translate, { requireOrganization: false }),
+          translate,
+        )
         const { tenantId, singleOrganizationId, visibleOrganizationIds } = resolveCtxScope(ctx)
         let targetOrganizationId = singleOrganizationId
         if (!targetOrganizationId && tenantId && input.id) {
           const em = ctx.container.resolve('em') as EntityManager
           const existing = await findOneWithDecryption(
-            em.fork(),
+            em,
             StaffTimeProject,
             {
               id: input.id,
@@ -819,7 +827,7 @@ async function resolveProjectAccessDenial(req: Request): Promise<{ denial: Respo
     if (access.manageOrganizationIds && access.manageOrganizationIds.length > 0) {
       const em = container.resolve('em') as EntityManager
       const matchedProject = await findOneWithDecryption(
-        em.fork(),
+        em,
         StaffTimeProject,
         {
           id: { $in: requestedIds },

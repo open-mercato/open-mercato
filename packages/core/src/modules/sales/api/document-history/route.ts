@@ -83,6 +83,7 @@ export async function GET(req: Request) {
 
     const requiredFeature = query.kind === 'order' ? 'sales.orders.view' : 'sales.quotes.view'
     const rbac = container.resolve('rbacService') as RbacService
+    // Isolated fork keeps read-only document/note/organization lookups off the request unit-of-work.
     const em = (container.resolve('em') as EntityManager).fork()
 
     let authorizedOrganizationIds: string[] | undefined = visibleOrganizationIds

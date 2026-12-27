@@ -47,7 +47,11 @@
 import type { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgresEntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveFeatureScopedOrganizationIds } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  loadFeatureOrganizationHierarchyCandidates,
+  resolveFeatureScopedOrganizationIds,
+  type FeatureOrganizationHierarchyCandidate,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { UserTask as UserTaskEntity, type UserTask } from '../data/entities'
 import {
@@ -195,6 +199,11 @@ export async function resolveTaskVisibilityRequestContext(
     const featureRbac = input.rbac
     const scopeOrgIds = input.organizationIds ?? null
     const pgEm = input.em as unknown as PostgresEntityManager
+    let candidatesPromise: Promise<readonly FeatureOrganizationHierarchyCandidate[]> | null = null
+    const loadOrganizations = () => {
+      candidatesPromise ??= loadFeatureOrganizationHierarchyCandidates(pgEm, input.auth.tenantId, scopeOrgIds)
+      return candidatesPromise
+    }
     const subject = { grantedFeatures: access.grantedFeatures, unrestricted: false }
     const hasGlobalViewAll = authorizeFeatures([WORKFLOWS_TASKS_VIEW_ALL_FEATURE], subject)
     const hasGlobalLegacyView =
@@ -209,6 +218,7 @@ export async function resolveTaskVisibilityRequestContext(
           tenantId: input.auth.tenantId,
           organizationIds: scopeOrgIds,
           requiredFeatures: [WORKFLOWS_TASKS_VIEW_ALL_FEATURE],
+          loadOrganizations,
         })
 
     const legacyViewPromise = policy.businessContextEnabled
@@ -222,6 +232,7 @@ export async function resolveTaskVisibilityRequestContext(
             tenantId: input.auth.tenantId,
             organizationIds: scopeOrgIds,
             requiredFeatures: [WORKFLOWS_TASKS_VIEW_FEATURE],
+            loadOrganizations,
           })
 
     const entityTypeEntries: Array<readonly [string, readonly string[]]> = []
@@ -244,6 +255,7 @@ export async function resolveTaskVisibilityRequestContext(
             tenantId: input.auth.tenantId,
             organizationIds: scopeOrgIds,
             requiredFeatures: features,
+            loadOrganizations,
           }),
         ] as const),
       ),
@@ -640,8 +652,9 @@ export function resolveTaskAffordancesForRequest(
   options: TaskFactsOptions = {},
   completionBlock: TaskCompletionGuardSummary | null = null,
 ): TaskAffordances {
+  const effectiveContext = resolveTaskContextForOrganization(context, task.organizationId)
   return resolveTaskAffordances(
-    context.principal,
+    effectiveContext.principal,
     toTaskFacts(task, options),
     decision,
     completionBlock,
