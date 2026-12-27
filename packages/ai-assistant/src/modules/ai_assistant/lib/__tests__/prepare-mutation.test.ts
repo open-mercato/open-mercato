@@ -333,6 +333,10 @@ describe('prepareMutation', () => {
 
     expect(uiPart.componentId).toBe('mutation-preview-card')
     expect(uiPart.props.pendingActionId).toBe(pendingAction.id)
+    expect(uiPart.props.toolName).toBe('catalog.products.update')
+    expect(uiPart.props.operation).toBe('update')
+    expect(uiPart.props.targetEntityType).toBe('catalog.product')
+    expect(uiPart.props.targetRecordId).toBe('p-1')
     expect(uiPart.props.fieldDiff).toEqual([
       { field: 'name', before: 'old', after: 'new' },
     ])
@@ -346,7 +350,16 @@ describe('prepareMutation', () => {
   it('mints a separate pending row per user for the same call in a shared conversation', async () => {
     const em = mockEm()
     const container = makeContainer(em)
-    const tool = makeTool({ name: 'catalog.products.update', isMutation: true })
+    const tool = makeTool({
+      name: 'catalog.products.update',
+      isMutation: true,
+      loadBeforeRecord: async () => ({
+        recordId: 'p-1',
+        entityType: 'catalog.product',
+        recordVersion: 'v-1',
+        before: { name: 'old' },
+      }),
+    })
     const agent = makeAgent({ id: 'catalog.merch' })
     const input = {
       agent,
@@ -541,7 +554,6 @@ describe('prepareMutation', () => {
     { operation: 'update', activityId: 'a-1', body: 'new' },
     { operation: 'create', personId: 'person-1', body: 'new' },
     { operation: 'create', companyId: 'company-1', body: 'new' },
-    { operation: 'delete', commentId: 'c-1' },
   ])('keeps customers tool selectors out of fallback diffs: %j', async (toolCallArgs) => {
     const tool = makeTool({
       name: 'customers.manage_record_comment',
@@ -550,6 +562,7 @@ describe('prepareMutation', () => {
         recordId: 'c-1',
         entityType: 'customers.comment',
         recordVersion: 'v-1',
+        operation: toolCallArgs.operation,
         before: { body: 'old', entityId: 'person-1', authorUserId: 'user-1' },
       }),
     })
@@ -558,9 +571,51 @@ describe('prepareMutation', () => {
       { ...baseCtx, container: makeContainer(mockEm()) },
     )
 
-    expect(uiPart.props.fieldDiff).toEqual(
-      'body' in toolCallArgs ? [{ field: 'body', before: 'old', after: 'new' }] : [],
+    expect(uiPart.props.toolName).toBe('customers.manage_record_comment')
+    expect(uiPart.props.operation).toBe(toolCallArgs.operation)
+    expect(uiPart.props.targetEntityType).toBe('customers.comment')
+    expect(uiPart.props.targetRecordId).toBe('c-1')
+    expect(uiPart.props.fieldDiff).toEqual([{ field: 'body', before: 'old', after: 'new' }])
+  })
+
+  it.each([
+    { label: 'fallback delete without explicit after', withAfter: false },
+    { label: 'explicit null after map', withAfter: true },
+  ])('delete previews list current record values as removed ($label)', async ({ withAfter }) => {
+    const before = { body: 'Legacy note', entityId: 'person-1', authorUserId: 'user-1', emptyField: null }
+    const tool = makeTool({
+      name: 'customers.manage_record_comment',
+      isMutation: true,
+      loadBeforeRecord: async () => ({
+        recordId: 'c-1',
+        entityType: 'customers.comment',
+        recordVersion: 'v-1',
+        operation: 'delete',
+        before,
+        ...(withAfter
+          ? { after: { body: null, entityId: null, authorUserId: null, emptyField: null } }
+          : {}),
+      }),
+    })
+    const { uiPart, pendingAction } = await prepareMutation(
+      {
+        agent: makeAgent({ id: 'customers.assistant' }),
+        tool,
+        toolCallArgs: { operation: 'delete', commentId: 'c-1' },
+      },
+      { ...baseCtx, container: makeContainer(mockEm()) },
     )
+
+    expect(uiPart.props.toolName).toBe('customers.manage_record_comment')
+    expect(uiPart.props.operation).toBe('delete')
+    expect(uiPart.props.targetEntityType).toBe('customers.comment')
+    expect(uiPart.props.targetRecordId).toBe('c-1')
+    expect(uiPart.props.fieldDiff).toEqual([
+      { field: 'body', before: 'Legacy note', after: null },
+      { field: 'entityId', before: 'person-1', after: null },
+      { field: 'authorUserId', before: 'user-1', after: null },
+    ])
+    expect(pendingAction.fieldDiff).toEqual(uiPart.props.fieldDiff)
   })
 
   it('batch fallback patch from flat args: untouched snapshot fields do not surface as cleared (regression #7349)', async () => {
@@ -712,7 +767,7 @@ describe('prepareMutation', () => {
     expect(pendingAction.fieldDiff).toEqual([])
   })
 
-  it('missing loadBeforeRecord: ships fieldDiff=[] + sideEffectsSummary warning + still creates the pending row', async () => {
+  it('refuses with empty_preview and creates no pending row when loadBeforeRecord is missing', async () => {
     const em = mockEm()
     const container = makeContainer(em)
     const warnSpy = testLogger.warn
@@ -723,21 +778,111 @@ describe('prepareMutation', () => {
     })
     const agent = makeAgent({ id: 'catalog.merch' })
 
-    const { uiPart, pendingAction } = await prepareMutation(
-      {
-        agent,
-        tool,
-        toolCallArgs: { productId: 'p-1', patch: { name: 'new' } },
-      },
-      { ...baseCtx, container },
-    )
+    await expect(
+      prepareMutation(
+        {
+          agent,
+          tool,
+          toolCallArgs: { productId: 'p-1', patch: { name: 'new' } },
+        },
+        { ...baseCtx, container },
+      ),
+    ).rejects.toMatchObject({
+      name: 'AiMutationPreparationError',
+      code: 'empty_preview',
+    })
 
-    expect(uiPart.props.fieldDiff).toEqual([])
-    expect(uiPart.props.sideEffectsSummary).toMatch(/did not declare a field-diff resolver/)
-    expect(pendingAction.sideEffectsSummary).toMatch(/did not declare a field-diff resolver/)
-    expect(pendingAction.status).toBe('pending')
+    expect(em.__store).toHaveLength(0)
     expect(warnSpy).toHaveBeenCalled()
-    warnSpy.mockRestore()
+  })
+
+  it('refuses with empty_preview when bulk loadBeforeRecords is missing or returns empty diffs', async () => {
+    const em = mockEm()
+    const container = makeContainer(em)
+    const agent = makeAgent({ id: 'catalog.merch' })
+
+    await expect(
+      prepareMutation(
+        {
+          agent,
+          tool: makeTool({ name: 'catalog.products.bulk_update', isMutation: true, isBulk: true }),
+          toolCallArgs: { records: [{ recordId: 'p-1', patch: { name: 'new' } }] },
+        },
+        { ...baseCtx, container },
+      ),
+    ).rejects.toMatchObject({ code: 'empty_preview' })
+
+    await expect(
+      prepareMutation(
+        {
+          agent,
+          tool: makeTool({
+            name: 'catalog.products.bulk_update',
+            isMutation: true,
+            isBulk: true,
+            loadBeforeRecords: async () => [{
+              recordId: 'p-1',
+              entityType: 'catalog.product',
+              label: 'Widget',
+              recordVersion: 'v-1',
+              before: { name: 'same' },
+            }],
+          }),
+          toolCallArgs: { records: [{ recordId: 'p-1', patch: { name: 'same' } }] },
+        },
+        { ...baseCtx, container },
+      ),
+    ).rejects.toMatchObject({ code: 'empty_preview' })
+
+    expect(em.__store).toHaveLength(0)
+  })
+
+  it.each([
+    {
+      label: 'resolver returns null',
+      loadBeforeRecord: async () => null,
+      toolCallArgs: { productId: 'p-1', patch: { name: 'new' } },
+    },
+    {
+      label: 'update produces no field changes',
+      loadBeforeRecord: async () => ({
+        recordId: 'p-1',
+        entityType: 'catalog.product',
+        recordVersion: 'v-1',
+        before: { name: 'same' },
+      }),
+      toolCallArgs: { productId: 'p-1', patch: { name: 'same' } },
+    },
+    {
+      label: 'delete before snapshot has only empty fields',
+      loadBeforeRecord: async () => ({
+        recordId: 'c-1',
+        entityType: 'customers.comment',
+        recordVersion: 'v-1',
+        operation: 'delete',
+        before: { body: null },
+      }),
+      toolCallArgs: { operation: 'delete', commentId: 'c-1' },
+    },
+  ])('refuses with empty_preview without persisting when $label', async ({ loadBeforeRecord, toolCallArgs }) => {
+    const em = mockEm()
+    const container = makeContainer(em)
+    const tool = makeTool({
+      name: 'catalog.products.update',
+      isMutation: true,
+      loadBeforeRecord,
+    })
+
+    await expect(
+      prepareMutation(
+        { agent: makeAgent({ id: 'catalog.merch' }), tool, toolCallArgs },
+        { ...baseCtx, container },
+      ),
+    ).rejects.toMatchObject({
+      name: 'AiMutationPreparationError',
+      code: 'empty_preview',
+    })
+    expect(em.__store).toHaveLength(0)
   })
 
   it('fails closed with read_only_agent when effective mutationPolicy is read-only', async () => {
@@ -952,13 +1097,13 @@ describe('prepareMutation', () => {
         recordId: 'p-1',
         entityType: 'catalog.product',
         recordVersion: null,
-        before: {},
+        before: { name: 'old' },
       }),
     })
     const agent = makeAgent({ id: 'catalog.merch' })
 
     const { pendingAction } = await prepareMutation(
-      { agent, tool, toolCallArgs: {} },
+      { agent, tool, toolCallArgs: { productId: 'p-1', patch: { name: 'new' } } },
       {
         tenantId: 't-beta',
         organizationId: 'org-beta',
@@ -983,7 +1128,7 @@ describe('prepareMutation', () => {
         recordId: 'p-1',
         entityType: 'catalog.product',
         recordVersion: null,
-        before: {},
+        before: { name: 'old' },
       }),
     })
     const agent = makeAgent({ id: 'catalog.merch' })
@@ -994,7 +1139,7 @@ describe('prepareMutation', () => {
         tool,
         toolCallArgs: {
           productId: 'p-1',
-          patch: {},
+          patch: { name: 'new' },
           attachmentIds: ['att-1', 'att-2'],
         },
       },
@@ -1006,11 +1151,20 @@ describe('prepareMutation', () => {
   it('stamps rows with the agent channel by default', async () => {
     const em = mockEm()
     const container = makeContainer(em)
-    const tool = makeTool({ name: 'catalog.products.update', isMutation: true })
+    const tool = makeTool({
+      name: 'catalog.products.update',
+      isMutation: true,
+      loadBeforeRecord: async () => ({
+        recordId: 'p-1',
+        entityType: 'catalog.product',
+        recordVersion: 'v-1',
+        before: { name: 'old' },
+      }),
+    })
     const agent = makeAgent({ id: 'catalog.merch' })
 
     const { pendingAction } = await prepareMutation(
-      { agent, tool, toolCallArgs: { productId: 'p-1' } },
+      { agent, tool, toolCallArgs: { productId: 'p-1', patch: { name: 'new' } } },
       { ...baseCtx, container },
     )
     expect(pendingAction.channel).toBe('agent')
@@ -1021,14 +1175,23 @@ describe('prepareMutation', () => {
   it('persists channel, apiKeyId and correlationId when supplied', async () => {
     const em = mockEm()
     const container = makeContainer(em)
-    const tool = makeTool({ name: 'catalog.products.update', isMutation: true })
+    const tool = makeTool({
+      name: 'catalog.products.update',
+      isMutation: true,
+      loadBeforeRecord: async () => ({
+        recordId: 'p-1',
+        entityType: 'catalog.product',
+        recordVersion: 'v-1',
+        before: { name: 'old' },
+      }),
+    })
     const agent = makeAgent({ id: 'catalog.merch' })
 
     const { pendingAction } = await prepareMutation(
       {
         agent,
         tool,
-        toolCallArgs: { productId: 'p-1' },
+        toolCallArgs: { productId: 'p-1', patch: { name: 'new' } },
         channel: 'mcp',
         apiKeyId: 'key-1',
         correlationId: 'corr-1',

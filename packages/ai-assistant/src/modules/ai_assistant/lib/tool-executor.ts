@@ -137,6 +137,9 @@ async function queueMutationForApproval(
     if (error instanceof RawToolPreviewRefusal) {
       return { success: false, error: error.message, errorCode: 'EXECUTION_ERROR' }
     }
+    if (error instanceof AiMutationPreparationError && error.code === 'empty_preview') {
+      return { success: false, error: error.message, errorCode: 'EXECUTION_ERROR' }
+    }
     if (error instanceof AiMutationPreparationError && error.code === 'requester_unresolved') {
       return {
         success: false,

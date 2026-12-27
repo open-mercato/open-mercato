@@ -36,9 +36,9 @@ function makeAction(overrides: Partial<AiPendingAction> = {}): AiPendingAction {
     status: 'pending',
     fieldDiff: [],
     records: [
-      { recordId: 'p-1', entityType: 'catalog.product', label: 'p-1', fieldDiff: [], recordVersion: 'v-1' },
-      { recordId: 'p-2', entityType: 'catalog.product', label: 'p-2', fieldDiff: [], recordVersion: 'v-1' },
-      { recordId: 'p-3', entityType: 'catalog.product', label: 'p-3', fieldDiff: [], recordVersion: 'v-1' },
+      { recordId: 'p-1', entityType: 'catalog.product', label: 'p-1', fieldDiff: [{ field: 'title', before: 'Old', after: 'New' }], recordVersion: 'v-1' },
+      { recordId: 'p-2', entityType: 'catalog.product', label: 'p-2', fieldDiff: [{ field: 'title', before: 'Old', after: 'New' }], recordVersion: 'v-1' },
+      { recordId: 'p-3', entityType: 'catalog.product', label: 'p-3', fieldDiff: [{ field: 'title', before: 'Old', after: 'New' }], recordVersion: 'v-1' },
     ],
     failedRecords: null,
     sideEffectsSummary: null,
@@ -74,7 +74,8 @@ function makeBulkTool(currentVersions: Record<string, string>): AiToolDefinition
         entityType: 'catalog.product',
         label: recordId,
         recordVersion,
-        before: {},
+        before: { title: 'Old' },
+        after: { title: 'New' },
       })),
   } as AiToolDefinition
 }
@@ -138,7 +139,13 @@ describe('checkRecordVersion — localized stale messages', () => {
       }),
     } as AiToolDefinition
     const result = await checkRecordVersion(
-      makeAction({ records: null, normalizedInput: { productId: 'p-1' }, recordVersion: 'v-1', targetRecordId: 'p-1' }),
+      makeAction({
+        records: null,
+        fieldDiff: [{ field: 'title', before: 'Old', after: 'New' }],
+        normalizedInput: { productId: 'p-1', title: 'New' },
+        recordVersion: 'v-1',
+        targetRecordId: 'p-1',
+      }),
       tool,
       makeCtx(),
     )

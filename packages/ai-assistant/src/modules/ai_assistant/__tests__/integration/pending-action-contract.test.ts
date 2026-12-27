@@ -110,7 +110,7 @@ function makeSeed(seed: ActionSeed = {}): Row {
     agentId: seed.agentId ?? 'catalog.merchandising_assistant',
     toolName: seed.toolName ?? 'catalog.update_product',
     status: (seed.status ?? 'pending') as AiPendingActionStatus,
-    fieldDiff: [],
+    fieldDiff: seed.records ? [] : [{ field: 'title', before: 'Old', after: 'New' }],
     records: seed.records ?? null,
     failedRecords: null,
     sideEffectsSummary: null,
@@ -641,8 +641,8 @@ describe('Pending-action contract integration (Step 5.17)', () => {
   // Scenario 7 --------------------------------------------------------------
   it('scenario-7 stale-version batch all: every record stale → 412 stale_version, row stays pending', async () => {
     const records: AiPendingActionRecordDiff[] = [
-      { recordId: 'r-1', entityType: 'product', label: 'Row 1', fieldDiff: [], recordVersion: 'v1' },
-      { recordId: 'r-2', entityType: 'product', label: 'Row 2', fieldDiff: [], recordVersion: 'v1' },
+      { recordId: 'r-1', entityType: 'product', label: 'Row 1', fieldDiff: [{ field: 'title', before: 'Old 1', after: 'New 1' }], recordVersion: 'v1' },
+      { recordId: 'r-2', entityType: 'product', label: 'Row 2', fieldDiff: [{ field: 'title', before: 'Old 2', after: 'New 2' }], recordVersion: 'v1' },
     ]
     const seed = makeSeed({ records, recordVersion: null })
     const { store, setStatus } = makeRepoStub({ seeds: [seed] })

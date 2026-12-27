@@ -100,14 +100,42 @@ describe('PendingActionDetailPageClient', () => {
   })
 
   it('renders the diff and the request metadata', async () => {
-    respondWith(() => ({ ok: true, status: 200, result: makeAction() }))
+    respondWith(() => ({ ok: true, status: 200, result: makeAction({ operation: 'update' }) }))
     renderWithProviders(<PendingActionDetailPageClient id={ACTION_ID} />, { dict })
 
     expect(await screen.findByText('New title')).toBeTruthy()
     expect(screen.getByText('Old title')).toBeTruthy()
+    expect(document.querySelector('[data-pending-action-operation]')?.textContent).toContain(
+      dict['ai_assistant.chat.mutation_cards.operations.update'],
+    )
     expect(screen.getByText(dict['ai_assistant.pendingActions.channel.mcp'])).toBeTruthy()
     expect(screen.getByText('API key 33333333')).toBeTruthy()
     expect(String(apiCallMock.mock.calls[0][0])).toBe(DETAIL_URL)
+  })
+
+  it('renders delete operation metadata and removed field values on the detail page', async () => {
+    respondWith(() => ({
+      ok: true,
+      status: 200,
+      result: makeAction({
+        toolName: 'customers.manage_record_comment',
+        operation: 'delete',
+        targetEntityType: 'customers.customer_comment',
+        targetRecordId: 'comment-7',
+        fieldDiff: [
+          { field: 'body', before: 'Legacy note to remove', after: null },
+          { field: 'entityId', before: 'person-7', after: null },
+        ],
+      }),
+    }))
+    renderWithProviders(<PendingActionDetailPageClient id={ACTION_ID} />, { dict })
+
+    expect(await screen.findByText('Legacy note to remove')).toBeTruthy()
+    expect(document.querySelector('[data-pending-action-operation]')?.textContent).toContain(
+      dict['ai_assistant.chat.mutation_cards.operations.delete'],
+    )
+    expect(document.querySelectorAll('[data-ai-field-diff-removed="true"]')).toHaveLength(2)
+    expect(screen.queryByText(dict['ai_assistant.chat.mutation_cards.diff.empty'])).toBeNull()
   })
 
   it('shows a localized fallback and the provided parameter names for a previewless action', async () => {

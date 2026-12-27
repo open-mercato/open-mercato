@@ -458,6 +458,86 @@ describe('attachments.transfer_record_attachments', () => {
       organizationId: { $in: [ORG_B] },
     })
   })
+
+  it('loadBeforeRecord builds a concrete transfer preview and refuses no-op / empty transfers', async () => {
+    findWithDecryptionMock.mockResolvedValueOnce([
+      makeRow({ id: 'att-2', recordId: 'draft-1', fileName: 'contract.pdf' }),
+      makeRow({ id: 'att-1', recordId: 'draft-1', fileName: 'passport.pdf' }),
+    ])
+    const { ctx } = makeCtx()
+    const preview = await tool.loadBeforeRecord!(
+      {
+        fromEntityType: 'customers:customer_person_profile',
+        fromRecordId: 'draft-1',
+        toEntityType: 'customers:customer_person_profile',
+        toRecordId: 'person-9',
+      },
+      ctx as any,
+    )
+    expect(preview).toEqual({
+      recordId: 'person-9',
+      entityType: 'customers:customer_person_profile',
+      recordVersion: null,
+      operation: 'transfer',
+      before: {
+        recordId: 'draft-1',
+        attachmentIds: null,
+      },
+      after: {
+        recordId: 'person-9',
+        attachmentIds: ['att-1', 'att-2'],
+      },
+      display: {
+        fieldLabels: {
+          recordId: 'Record',
+          attachmentIds: 'Attachments',
+        },
+        after: {
+          attachmentIds: 'passport.pdf, contract.pdf',
+        },
+      },
+    })
+
+    // No movable attachments -> null (empty preview rejected by prepareMutation)
+    findWithDecryptionMock.mockResolvedValueOnce([])
+    await expect(
+      tool.loadBeforeRecord!(
+        {
+          fromEntityType: 'customers:customer_person_profile',
+          fromRecordId: 'draft-empty',
+          toEntityType: 'customers:customer_person_profile',
+          toRecordId: 'person-9',
+        },
+        ctx as any,
+      ),
+    ).resolves.toBeNull()
+
+    // Same source and target -> null
+    await expect(
+      tool.loadBeforeRecord!(
+        {
+          fromEntityType: 'customers:customer_person_profile',
+          fromRecordId: 'person-9',
+          toEntityType: 'customers:customer_person_profile',
+          toRecordId: 'person-9',
+        },
+        ctx as any,
+      ),
+    ).resolves.toBeNull()
+
+    // Cross-entity mismatch -> rejects with explicit error
+    await expect(
+      tool.loadBeforeRecord!(
+        {
+          fromEntityType: 'customers:customer_person_profile',
+          fromRecordId: 'draft-1',
+          toEntityType: 'customers:customer_company_profile',
+          toRecordId: 'company-1',
+        },
+        ctx as any,
+      ),
+    ).rejects.toThrow(/fromEntityType and toEntityType to match/)
+  })
 })
 
 describe('attachments-pack tool surface', () => {

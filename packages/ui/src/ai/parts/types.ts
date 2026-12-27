@@ -17,6 +17,16 @@ export type AiPendingActionCardStatus =
   | 'executing'
   | 'failed'
 
+export type AiPendingActionCardOperation =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'transfer'
+  | 'reindex'
+  | 'accept'
+  | 'transition'
+  | 'execute'
+
 export type AiPendingActionCardFieldDiff = {
   field: string
   fieldLabel?: string
@@ -70,6 +80,7 @@ export interface AiPendingActionCardAction {
   id: string
   agentId: string
   toolName: string
+  operation?: AiPendingActionCardOperation | string | null
   status: AiPendingActionCardStatus
   fieldDiff: AiPendingActionCardFieldDiff[]
   records: AiPendingActionCardRecordDiff[] | null

@@ -19,14 +19,16 @@
  * here explicitly with a matching update to {@link SerializedPendingAction}.
  */
 
-import type {
-  AiPendingActionChannel,
-  AiPendingActionExecutionResult,
-  AiPendingActionFailedRecord,
-  AiPendingActionFieldDiff,
-  AiPendingActionQueueMode,
-  AiPendingActionRecordDiff,
-  AiPendingActionStatus,
+import {
+  resolvePendingActionOperation,
+  type AiPendingActionChannel,
+  type AiPendingActionExecutionResult,
+  type AiPendingActionFailedRecord,
+  type AiPendingActionFieldDiff,
+  type AiPendingActionOperation,
+  type AiPendingActionQueueMode,
+  type AiPendingActionRecordDiff,
+  type AiPendingActionStatus,
 } from './pending-action-types'
 import type { PendingActionReconciliationState } from './pending-action-reconcile'
 
@@ -39,6 +41,7 @@ export interface SerializedPendingAction {
   id: string
   agentId: string
   toolName: string
+  operation: AiPendingActionOperation
   status: AiPendingActionStatus
   fieldDiff: AiPendingActionFieldDiff[]
   records: AiPendingActionRecordDiff[] | null
@@ -65,6 +68,8 @@ export interface SerializablePendingActionRow {
   id: string
   agentId: string
   toolName: string
+  operation?: AiPendingActionOperation | null
+  normalizedInput?: Record<string, unknown> | null
   status: AiPendingActionStatus
   fieldDiff?: AiPendingActionFieldDiff[] | null
   records?: AiPendingActionRecordDiff[] | null
@@ -102,13 +107,23 @@ function optionalDateToIso(value: Date | string | null | undefined): string | nu
 export function serializePendingActionForClient(
   row: SerializablePendingActionRow,
 ): SerializedPendingAction {
+  const fieldDiff = Array.isArray(row.fieldDiff) ? row.fieldDiff : []
+  const records = Array.isArray(row.records) && row.records.length > 0 ? row.records : null
+  const operation = resolvePendingActionOperation({
+    operation: row.operation,
+    toolName: row.toolName,
+    normalizedInput: row.normalizedInput,
+    fieldDiff,
+    records,
+  })
   return {
     id: row.id,
     agentId: row.agentId,
     toolName: row.toolName,
+    operation,
     status: row.status,
-    fieldDiff: Array.isArray(row.fieldDiff) ? row.fieldDiff : [],
-    records: Array.isArray(row.records) && row.records.length > 0 ? row.records : null,
+    fieldDiff,
+    records,
     failedRecords:
       Array.isArray(row.failedRecords) && row.failedRecords.length > 0
         ? row.failedRecords

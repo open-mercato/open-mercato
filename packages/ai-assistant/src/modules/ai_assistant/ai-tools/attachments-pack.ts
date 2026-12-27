@@ -191,6 +191,103 @@ const transferRecordAttachmentsTool = defineAiTool({
   isMutation: true,
   requiredFeatures: ['attachments.manage'],
   tags: ['write', 'attachments'],
+  loadBeforeRecord: async (rawInput, ctx) => {
+    const scope = await resolveAiToolScope(ctx)
+    const input = transferInput.parse(rawInput)
+    if (input.fromEntityType !== input.toEntityType) {
+      throw new CrudHttpError(
+        400,
+        'attachments.transfer_record_attachments requires fromEntityType and toEntityType to match',
+      )
+    }
+    if (scope.denyAll || input.fromRecordId === input.toRecordId) return null
+    const em = resolveEm(ctx)
+    const Attachment = await loadAttachmentEntity()
+    const where: Record<string, unknown> = {
+      entityId: input.fromEntityType,
+      recordId: input.fromRecordId,
+      ...scope.where,
+    }
+    if (input.attachmentIds && input.attachmentIds.length > 0) {
+      where.id = { $in: input.attachmentIds }
+    }
+    const candidates = await findWithDecryption<AttachmentRow>(
+      em,
+      Attachment as unknown as new () => AttachmentRow,
+      where,
+      { orderBy: { createdAt: 'desc' } },
+      scope,
+    )
+    const byOrganization = new Map<string, AttachmentRow[]>()
+    for (const row of candidates) {
+      if (!row.organizationId || !isInAiToolScope(row, scope)) continue
+      const group = byOrganization.get(row.organizationId) ?? []
+      group.push(row)
+      byOrganization.set(row.organizationId, group)
+    }
+    const allowedRows: AttachmentRow[] = []
+    for (const [organizationId, group] of byOrganization) {
+      const auth = resolveAiToolAttachmentActor(ctx, scope.tenantId, organizationId)
+      if (!auth) continue
+      const sourceDecision = await authorizeAttachmentParentEntityRequest({
+        container: ctx.container,
+        em,
+        auth,
+        entityId: input.fromEntityType,
+        recordId: input.fromRecordId,
+        action: 'manage',
+        tenantId: scope.tenantId,
+        organizationId,
+      })
+      if (!sourceDecision.ok) {
+        throw new CrudHttpError(sourceDecision.status, await resolveAttachmentTransferDeniedMessage())
+      }
+      const targetDecision = await authorizeAttachmentParentEntityRequest({
+        container: ctx.container,
+        em,
+        auth,
+        entityId: input.toEntityType,
+        recordId: input.toRecordId,
+        action: 'manage',
+        tenantId: scope.tenantId,
+        organizationId,
+      })
+      if (!targetDecision.ok) {
+        throw new CrudHttpError(targetDecision.status, await resolveAttachmentTransferDeniedMessage())
+      }
+      const { allowed } = await filterAttachmentRowsByOwnerAccess(
+        { ...ctx, organizationId, em },
+        group,
+        'metadata',
+      )
+      allowedRows.push(...allowed)
+    }
+    if (allowedRows.length === 0) return null
+    const sorted = [...allowedRows].sort((left, right) => left.id.localeCompare(right.id))
+    return {
+      recordId: input.toRecordId,
+      entityType: input.toEntityType,
+      recordVersion: null,
+      operation: 'transfer',
+      before: {
+        recordId: input.fromRecordId,
+        attachmentIds: null,
+      },
+      after: {
+        recordId: input.toRecordId,
+        attachmentIds: sorted.map((row) => row.id),
+      },
+      display: {
+        fieldLabels: {
+          recordId: 'Record',
+          attachmentIds: 'Attachments',
+        },
+        after: {
+          attachmentIds: sorted.map((row) => row.fileName).join(', '),
+        },
+      },
+    }
+  },
   handler: async (rawInput, ctx) => {
     const scope = await resolveAiToolScope(ctx)
     const input = transferInput.parse(rawInput)

@@ -160,4 +160,82 @@ describe('inbox_ops aiTools', () => {
       createdEntityType: 'catalog_product',
     })
   })
+
+  it('loadBeforeRecord previews pending/failed actions and returns null when already executed or unauthorized', async () => {
+    const PROPOSAL_ID = '11111111-1111-4111-8111-111111111111'
+    const ACTION_ID = '22222222-2222-4222-8222-222222222222'
+    const em = { fork: jest.fn() }
+    em.fork.mockReturnValue(em)
+    const container = {
+      resolve: jest.fn((token: string) => {
+        if (token === 'em') return em
+        throw new Error(`Unknown token: ${token}`)
+      }),
+    }
+    const tool = aiTools.find((candidate) => candidate.name === 'inbox_ops_accept_action')
+    if (!tool) throw new Error('Accept action tool not found')
+    const updatedAt = new Date('2026-06-03T10:00:00.000Z')
+    const baseCtx = {
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      userId: 'user-1',
+      container: container as never,
+      userFeatures: ['inbox_ops.proposals.manage', 'catalog.*'],
+      isSuperAdmin: false,
+    }
+
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: ACTION_ID,
+      proposalId: PROPOSAL_ID,
+      actionType: 'create_product',
+      description: 'Create widget',
+      status: 'pending',
+      requiredFeature: 'catalog.products.manage',
+      updatedAt,
+    })
+    const preview = await tool.loadBeforeRecord!(
+      { proposalId: PROPOSAL_ID, actionId: ACTION_ID } as never,
+      baseCtx,
+    )
+    expect(preview).toMatchObject({
+      recordId: ACTION_ID,
+      entityType: 'inbox_ops.proposal_action',
+      recordVersion: updatedAt.toISOString(),
+      operation: 'accept',
+      before: { status: 'pending' },
+      after: {
+        status: 'executed',
+        actionType: 'create_product',
+        description: 'Create widget',
+        proposalId: PROPOSAL_ID,
+        requiredFeature: 'catalog.products.manage',
+      },
+    })
+
+    // Already executed -> null
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: ACTION_ID,
+      proposalId: PROPOSAL_ID,
+      actionType: 'create_product',
+      status: 'executed',
+      requiredFeature: null,
+      updatedAt,
+    })
+    await expect(
+      tool.loadBeforeRecord!({ proposalId: PROPOSAL_ID, actionId: ACTION_ID } as never, baseCtx),
+    ).resolves.toBeNull()
+
+    // Missing required feature -> null
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: ACTION_ID,
+      proposalId: PROPOSAL_ID,
+      actionType: 'create_order',
+      status: 'pending',
+      requiredFeature: 'sales.orders.manage',
+      updatedAt,
+    })
+    await expect(
+      tool.loadBeforeRecord!({ proposalId: PROPOSAL_ID, actionId: ACTION_ID } as never, baseCtx),
+    ).resolves.toBeNull()
+  })
 })

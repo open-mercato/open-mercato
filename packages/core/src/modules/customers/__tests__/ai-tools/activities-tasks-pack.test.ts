@@ -2,10 +2,11 @@
  * Step 3.9 — `customers.list_activities` / `customers.list_tasks` unit tests.
  */
 const findWithDecryptionMock = jest.fn()
+const findOneWithDecryptionMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
-  findOneWithDecryption: jest.fn(),
+  findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
 }))
 
 jest.mock('../../lib/conversationShares', () => ({
@@ -188,4 +189,208 @@ describe('customers multi-operation mutation tools isDestructive classification 
     expect(predicate(null)).toBe(true)
     expect(predicate(undefined)).toBe(true)
   })
+})
+
+describe('customers multi-operation mutation tools loadBeforeRecord previews (#13894)', () => {
+  const DEAL_ID = '0e4a4e66-2894-4f6c-96bb-fdfa32a9177b'
+  const PERSON_ID = '1e4a4e66-2894-4f6c-96bb-fdfa32a9177b'
+  const COMMENT_ID = '2e4a4e66-2894-4f6c-96bb-fdfa32a9177b'
+  const ACTIVITY_ID = '3e4a4e66-2894-4f6c-96bb-fdfa32a9177b'
+
+  beforeEach(() => {
+    findWithDecryptionMock.mockReset()
+    findOneWithDecryptionMock.mockReset()
+  })
+
+  it.each(['customers.manage_deal_comment', 'customers.manage_record_comment'])(
+    '%s returns explicit null after values and operation=delete on delete, and keeps create/update controls',
+    async (name) => {
+      const tool = findTool(name)
+      const ctx = makeCtx()
+      const updatedAt = new Date('2026-06-01T12:00:00.000Z')
+
+      findOneWithDecryptionMock.mockResolvedValueOnce({
+        id: COMMENT_ID,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        body: 'Existing comment text',
+        deal: DEAL_ID,
+        entity: PERSON_ID,
+        authorUserId: 'user-1',
+        updatedAt,
+      })
+      const deleted = await tool.loadBeforeRecord!({ operation: 'delete', commentId: COMMENT_ID }, ctx as never)
+      expect(deleted).toEqual({
+        recordId: COMMENT_ID,
+        entityType: 'customers.customer_comment',
+        recordVersion: updatedAt.toISOString(),
+        operation: 'delete',
+        before: {
+          body: 'Existing comment text',
+          dealId: DEAL_ID,
+          entityId: PERSON_ID,
+          authorUserId: 'user-1',
+        },
+        after: {
+          body: null,
+          dealId: null,
+          entityId: null,
+          authorUserId: null,
+        },
+      })
+
+      findOneWithDecryptionMock.mockResolvedValueOnce({
+        id: COMMENT_ID,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        body: 'Existing comment text',
+        deal: DEAL_ID,
+        entity: PERSON_ID,
+        authorUserId: 'user-1',
+        updatedAt,
+      })
+      const updated = await tool.loadBeforeRecord!(
+        { operation: 'update', commentId: COMMENT_ID, body: 'Edited text' },
+        ctx as never,
+      )
+      expect(updated).toMatchObject({
+        recordId: COMMENT_ID,
+        entityType: 'customers.customer_comment',
+        operation: 'update',
+        before: { body: 'Existing comment text' },
+      })
+      expect(updated?.after).toBeUndefined()
+
+      if (name === 'customers.manage_deal_comment') {
+        findOneWithDecryptionMock.mockResolvedValueOnce({
+          id: DEAL_ID,
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          updatedAt,
+        })
+        const created = await tool.loadBeforeRecord!(
+          { operation: 'create', dealId: DEAL_ID, body: 'Brand new note' },
+          ctx as never,
+        )
+        expect(created).toMatchObject({
+          recordId: DEAL_ID,
+          entityType: 'customers.deal',
+          operation: 'create',
+          before: { commentId: null, body: null, dealId: DEAL_ID },
+        })
+      } else {
+        const created = await tool.loadBeforeRecord!(
+          { operation: 'create', personId: PERSON_ID, body: 'Brand new note' },
+          ctx as never,
+        )
+        expect(created).toMatchObject({
+          recordId: PERSON_ID,
+          entityType: 'customers.person',
+          operation: 'create',
+          before: { commentId: null, body: null, entityId: PERSON_ID, dealId: null },
+        })
+      }
+    },
+  )
+
+  it.each(['customers.manage_deal_activity', 'customers.manage_record_activity'])(
+    '%s returns explicit null after values and operation=delete on delete, and keeps create/update controls',
+    async (name) => {
+      const tool = findTool(name)
+      const ctx = makeCtx()
+      const updatedAt = new Date('2026-06-02T12:00:00.000Z')
+      const occurredAt = new Date('2026-06-02T09:00:00.000Z')
+
+      findOneWithDecryptionMock.mockResolvedValueOnce({
+        id: ACTIVITY_ID,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        interactionType: 'call',
+        title: 'Quarterly check-in',
+        body: 'Discussed renewal',
+        occurredAt,
+        entity: PERSON_ID,
+        dealId: DEAL_ID,
+        updatedAt,
+      })
+      const deleted = await tool.loadBeforeRecord!({ operation: 'delete', activityId: ACTIVITY_ID }, ctx as never)
+      const expectedBefore = name === 'customers.manage_record_activity'
+        ? {
+            activityType: 'call',
+            subject: 'Quarterly check-in',
+            body: 'Discussed renewal',
+            occurredAt: occurredAt.toISOString(),
+            entityId: PERSON_ID,
+            dealId: DEAL_ID,
+          }
+        : {
+            activityType: 'call',
+            subject: 'Quarterly check-in',
+            body: 'Discussed renewal',
+            occurredAt: occurredAt.toISOString(),
+            dealId: DEAL_ID,
+          }
+      const expectedAfter = Object.fromEntries(Object.keys(expectedBefore).map((key) => [key, null]))
+      expect(deleted).toEqual({
+        recordId: ACTIVITY_ID,
+        entityType: 'customers.customer_interaction',
+        recordVersion: updatedAt.toISOString(),
+        operation: 'delete',
+        before: expectedBefore,
+        after: expectedAfter,
+      })
+
+      findOneWithDecryptionMock.mockResolvedValueOnce({
+        id: ACTIVITY_ID,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        interactionType: 'call',
+        title: 'Quarterly check-in',
+        body: 'Discussed renewal',
+        occurredAt,
+        entity: PERSON_ID,
+        dealId: DEAL_ID,
+        updatedAt,
+      })
+      const updated = await tool.loadBeforeRecord!(
+        { operation: 'update', activityId: ACTIVITY_ID, subject: 'Updated subject' },
+        ctx as never,
+      )
+      expect(updated).toMatchObject({
+        recordId: ACTIVITY_ID,
+        entityType: 'customers.customer_interaction',
+        operation: 'update',
+        before: { subject: 'Quarterly check-in' },
+      })
+      expect(updated?.after).toBeUndefined()
+
+      if (name === 'customers.manage_deal_activity') {
+        findOneWithDecryptionMock.mockResolvedValueOnce({
+          id: DEAL_ID,
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          updatedAt,
+        })
+        const created = await tool.loadBeforeRecord!(
+          { operation: 'create', dealId: DEAL_ID, activityType: 'call', subject: 'Intro' },
+          ctx as never,
+        )
+        expect(created).toMatchObject({
+          recordId: DEAL_ID,
+          entityType: 'customers.deal',
+          operation: 'create',
+        })
+      } else {
+        const created = await tool.loadBeforeRecord!(
+          { operation: 'create', personId: PERSON_ID, activityType: 'call', subject: 'Intro' },
+          ctx as never,
+        )
+        expect(created).toMatchObject({
+          recordId: PERSON_ID,
+          entityType: 'customers.person',
+          operation: 'create',
+        })
+      }
+    },
+  )
 })

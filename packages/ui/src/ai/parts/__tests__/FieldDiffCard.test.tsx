@@ -11,7 +11,10 @@ const dict = {
   'ai_assistant.chat.mutation_cards.diff.fieldHeader': 'Field',
   'ai_assistant.chat.mutation_cards.diff.beforeHeader': 'Before',
   'ai_assistant.chat.mutation_cards.diff.afterHeader': 'After',
+  'ai_assistant.chat.mutation_cards.diff.removed': 'Removed',
   'ai_assistant.chat.mutation_cards.diff.empty': 'No field changes for this record.',
+  'ai_assistant.chat.mutation_cards.diff.emptyDelete':
+    'This action deletes the record, but no field values are available to preview.',
 }
 
 describe('FieldDiffCard', () => {
@@ -164,5 +167,36 @@ describe('FieldDiffCard', () => {
     expect(document.querySelectorAll('h4')[0].textContent).toBe('Alice')
     expect(document.querySelectorAll('h4')[1].textContent).toBe('Bob')
     expect(screen.getByText('Robert')).toBeInTheDocument()
+  })
+
+  it('renders removed values with error semantic tokens and Removed label for delete operations', () => {
+    renderWithProviders(
+      <FieldDiffCard
+        operation="delete"
+        fieldDiff={[
+          { field: 'body', before: 'Important deal note', after: null },
+          { field: 'entityId', before: 'person-1', after: null },
+        ]}
+      />,
+      { dict },
+    )
+
+    expect(screen.getByText('Important deal note')).toBeInTheDocument()
+    expect(screen.getByText('person-1')).toBeInTheDocument()
+    const before = screen.getByText('Important deal note').closest('[data-ai-field-diff-before]')
+    expect(before?.className).toContain('text-status-error-text')
+    const removedCells = document.querySelectorAll('[data-ai-field-diff-removed="true"]')
+    expect(removedCells).toHaveLength(2)
+    expect(removedCells[0].textContent).toBe('Removed')
+    expect(removedCells[0].className).toContain('text-status-error-text')
+  })
+
+  it('shows a delete-specific warning instead of "No field changes" when delete diff is empty', () => {
+    renderWithProviders(<FieldDiffCard operation="delete" fieldDiff={[]} />, { dict })
+
+    expect(
+      screen.getByText('This action deletes the record, but no field values are available to preview.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('No field changes for this record.')).not.toBeInTheDocument()
   })
 })

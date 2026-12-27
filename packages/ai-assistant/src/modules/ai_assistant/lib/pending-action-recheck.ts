@@ -27,6 +27,8 @@ import type { AiToolDefinition, McpToolContext } from './types'
 import type { AiPendingAction } from '../data/entities'
 import {
   AI_RAW_TOOL_AGENT_ID,
+  hasMeaningfulFieldDiff,
+  hasMeaningfulRecordDiffs,
   type AiPendingActionFailedRecord,
   type AiPendingActionRecordDiff,
   type AiPendingActionStatus,
@@ -565,6 +567,9 @@ async function checkConfirmationRecords(
     if (!tool.loadBeforeRecords) {
       return refusePlan(records.map((record) => record.recordId))
     }
+    if (!hasMeaningfulRecordDiffs(records)) {
+      return refuseChangedPreview()
+    }
     const currentRows = await tool.loadBeforeRecords(resolverInput as never, handlerContext)
     const currentById = new Map((currentRows ?? []).map((row) => [row.recordId, row]))
     const approvedById = new Map(records.map((record) => [record.recordId, record]))
@@ -619,11 +624,8 @@ async function checkConfirmationRecords(
   const plan = planPendingActionExecution(action, tool, null, toolInput)
   if (plan.kind === 'refuse') return refusePlan(plan.staleRecordIds)
 
-  if (!tool.loadBeforeRecord) {
-    if (action.targetRecordId != null || action.recordVersion != null || action.fieldDiff?.length) {
-      return refuseChangedPreview()
-    }
-    return { ok: true, executionPlan: plan }
+  if (!tool.loadBeforeRecord || !hasMeaningfulFieldDiff(action.fieldDiff)) {
+    return refuseChangedPreview()
   }
   const before = await tool.loadBeforeRecord(resolverInput as never, handlerContext)
   const targetRecordId = action.targetRecordId
@@ -639,7 +641,10 @@ async function checkConfirmationRecords(
       extra: { recordId: targetRecordId ?? before?.recordId },
     }
   }
-  if (verifyPreviewValues && before && Array.isArray(action.fieldDiff) && !matchesPreviewedValues(
+  if (!before) {
+    return refuseChangedPreview()
+  }
+  if (verifyPreviewValues && Array.isArray(action.fieldDiff) && !matchesPreviewedValues(
     action.fieldDiff,
     resolvePreviewFieldDiff(before, toolInput),
   )) {
