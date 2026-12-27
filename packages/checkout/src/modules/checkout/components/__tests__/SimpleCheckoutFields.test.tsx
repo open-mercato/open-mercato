@@ -234,15 +234,19 @@ describe('LinkTemplateForm checkout type', () => {
       await (props.onSubmit as (values: Record<string, unknown>) => Promise<void>)({
         ...initialValues,
         cartTemplateLines: [{ ...secondLine, unitPriceAmount: '30,00' }, firstLine],
+        flatRateShippingAmount: '10,20',
+        flatRateShippingTaxRate: '8',
+        flatRateShippingLabel: 'Express',
       })
     })
     const body = readPutBody()
     expect(body).toMatchObject({
-      checkoutType: 'simple_checkout',
-      flatRateShipping: { amount: '9.9', currencyCode: 'PLN' },
-      flatRateShippingTaxRate: '23',
-      flatRateShippingLabel: 'Courier',
+      flatRateShipping: { amount: '10.2', currencyCode: 'PLN' },
+      flatRateShippingTaxRate: '8',
+      flatRateShippingLabel: 'Express',
     })
+    expect(body).not.toHaveProperty('checkoutType')
+    expect({ ...initialValues, ...body }).toHaveProperty('checkoutType', 'simple_checkout')
     expect(body).not.toHaveProperty('flatRateShippingAmount')
     expect((body.cartTemplateLines as Array<Record<string, unknown>>).map((line) => [line.name, line.unitPriceOverride])).toEqual([
       ['Mug', { amount: '30', currencyCode: 'PLN' }],
