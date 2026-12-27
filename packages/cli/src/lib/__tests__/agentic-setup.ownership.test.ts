@@ -428,6 +428,75 @@ describe('runAgenticSetup ownership modes', () => {
     expect(existsSync(join(appDir, '.vscode', 'mcp.json.example'))).toBe(false)
   })
 
+  describe('switching Copilot off while its guard file stays on disk', () => {
+    const guardFile = '.github/instructions/entity-guard.instructions.md'
+    const otherCopilotFiles = [
+      '.github/copilot-instructions.md',
+      '.github/instructions/generated-guard.instructions.md',
+      '.vscode/mcp.json.example',
+    ]
+    const bareUpdate = () => runAgenticSetup(appDir, async () => '', { updateHarness: true })
+    const expectCopilotOff = () => {
+      for (const relativePath of [...otherCopilotFiles, `${guardFile}.incoming`]) {
+        expect(existsSync(join(appDir, relativePath))).toBe(false)
+      }
+      expect(existsSync(join(appDir, 'CLAUDE.md'))).toBe(true)
+    }
+
+    it('stays off on later bare updates when the guard file was edited', async () => {
+      await runAgenticSetup(appDir, async () => '', { tool: 'claude-code,github-copilot' })
+      const edited = `${readFileSync(join(appDir, guardFile), 'utf8')}# local note\n`
+      write(join(appDir, guardFile), edited)
+
+      await runAgenticSetup(appDir, async () => '', { updateHarness: true, tool: 'claude-code' })
+      expectCopilotOff()
+      await bareUpdate()
+      expectCopilotOff()
+      await bareUpdate()
+      expectCopilotOff()
+      expect(readFileSync(join(appDir, guardFile), 'utf8')).toBe(edited)
+
+      rmSync(join(appDir, guardFile))
+      await bareUpdate()
+      expectCopilotOff()
+      expect(existsSync(join(appDir, guardFile))).toBe(false)
+    })
+
+    it('stays off when the kept guard file was never recorded in the manifest', async () => {
+      await runAgenticSetup(appDir, async () => '', { tool: 'claude-code' })
+      write(join(appDir, guardFile), '# guard from an older scaffold\n')
+
+      await runAgenticSetup(appDir, async () => '', { updateHarness: true, tool: 'claude-code' })
+      await bareUpdate()
+
+      expectCopilotOff()
+      expect(readFileSync(join(appDir, guardFile), 'utf8')).toBe('# guard from an older scaffold\n')
+    })
+
+    it('comes back, and is kept by bare updates, once Copilot is selected explicitly', async () => {
+      await runAgenticSetup(appDir, async () => '', { tool: 'claude-code,github-copilot' })
+      write(join(appDir, guardFile), '# local rules\n')
+      await runAgenticSetup(appDir, async () => '', { updateHarness: true, tool: 'claude-code' })
+
+      await runAgenticSetup(appDir, async () => '', { updateHarness: true, tool: 'claude-code,github-copilot' })
+      rmSync(join(appDir, '.vscode', 'mcp.json.example'))
+      await bareUpdate()
+
+      for (const relativePath of otherCopilotFiles) {
+        expect(existsSync(join(appDir, relativePath))).toBe(true)
+      }
+    })
+  })
+
+  it('still adopts Copilot on a bare update from a guard file added after setup', async () => {
+    await runAgenticSetup(appDir, async () => '', { tool: 'claude-code' })
+    write(join(appDir, '.github', 'instructions', 'entity-guard.instructions.md'), '# guard\n')
+
+    await runAgenticSetup(appDir, async () => '', { updateHarness: true })
+
+    expect(existsSync(join(appDir, '.github', 'copilot-instructions.md'))).toBe(true)
+  })
+
   it('preserves the persisted tool selection on a bare harness update without prompting', async () => {
     const initialAsk = async () => ''
     await runAgenticSetup(appDir, initialAsk, { tool: 'claude-code,codex' })

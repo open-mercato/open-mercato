@@ -62,6 +62,8 @@ interface HarnessManifestFile {
 interface HarnessManifest {
   version: number
   generator: string
+  /** Tools switched off while their marker file stayed in the app; see `applyHarnessUpdate`. */
+  deselectedTools?: string[]
   files: HarnessManifestFile[]
 }
 
@@ -452,7 +454,15 @@ function readHarnessManifest(manifestPath: string): HarnessManifest | null {
       }
       files.push({ ...entry, path: normalizeManifestRelativePath(entry.path) })
     }
-    return { version: parsed.version, generator: parsed.generator, files }
+    const deselectedTools = Array.isArray(parsed.deselectedTools)
+      ? parsed.deselectedTools.filter((id): id is string => typeof id === 'string')
+      : []
+    return {
+      version: parsed.version,
+      generator: parsed.generator,
+      ...(deselectedTools.length > 0 ? { deselectedTools } : {}),
+      files,
+    }
   } catch {
     return null
   }
@@ -670,8 +680,15 @@ export function applyHarnessUpdate(
   // The candidate hashes deliberately remain in the manifest for conflicts. If
   // the user accepts an .incoming file, a later update can recognize it as an
   // unmodified owned file. Until then the hash mismatch keeps preserving it.
+  //
+  // A Copilot guard file that outlives a run without Copilot (edited, or never
+  // owned) would read as a Copilot selection on the next bare update, so the
+  // manifest records that Copilot was switched off.
+  const copilotSwitchedOff = !candidatePaths.has(GITHUB_COPILOT_MARKER_FILE)
+    && existsSync(join(targetRoot, GITHUB_COPILOT_MARKER_FILE))
   const finalManifest: HarnessManifest = {
     ...candidateManifest,
+    ...(copilotSwitchedOff ? { deselectedTools: ['github-copilot'] } : {}),
     files: [...candidateManifest.files, ...retainedRetiredEntries],
   }
   atomicWriteFile(targetManifestPath, `${JSON.stringify(finalManifest, null, 2)}\n`, targetRoot)
@@ -864,9 +881,11 @@ function persistedAgentSelection(targetDir: string): string[] | null {
   const owned = new Set(manifest?.files.map((entry) => entry.path) ?? [])
   // Copilot is never listed in `agents.ignore` (it is not skill-managed), so
   // tiers.json cannot say whether the app selected it. Its harness-specific
-  // guard file can; a plain `.github/copilot-instructions.md` may be the user's own.
-  const hasGithubCopilotHarness = owned.has(GITHUB_COPILOT_MARKER_FILE)
-    || existsSync(join(targetDir, GITHUB_COPILOT_MARKER_FILE))
+  // guard file can, unless the manifest records that Copilot was switched off;
+  // a plain `.github/copilot-instructions.md` may be the user's own.
+  const hasGithubCopilotHarness = !manifest?.deselectedTools?.includes('github-copilot')
+    && (owned.has(GITHUB_COPILOT_MARKER_FILE)
+      || existsSync(join(targetDir, GITHUB_COPILOT_MARKER_FILE)))
   const tiersPath = join(targetDir, '.ai', 'skills', 'tiers.json')
   try {
     const tiers = JSON.parse(readFileSync(tiersPath, 'utf8')) as { agents?: { ignore?: unknown } }
