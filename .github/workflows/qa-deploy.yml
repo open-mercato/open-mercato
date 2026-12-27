@@ -25,10 +25,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
-  pull-requests: write
-  issues: write
-  actions: read
 
 concurrency:
   group: dokploy-${{ github.event.inputs.slot }}
@@ -44,6 +40,13 @@ env:
 jobs:
   deploy:
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: dokploy-qa
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: write
+      issues: write
+      actions: read
 
     steps:
       - name: Checkout selected branch

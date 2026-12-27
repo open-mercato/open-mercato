@@ -24,6 +24,7 @@ jobs:
   deploy:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 120
+    environment: preview-sandbox
     outputs:
       sandbox_id: ${{ steps.sandbox.outputs.sandbox_id }}
       preview_url: ${{ steps.preview.outputs.preview_url }}
@@ -46,7 +47,7 @@ jobs:
       - name: Prepare CLI
         run: |
           set -euo pipefail
-          : "${MERCATO_API_TOKEN:?Set the MERCATO_API_TOKEN repository secret with sandbox:read and sandbox:write scopes}"
+          : "${MERCATO_API_TOKEN:?Set the MERCATO_API_TOKEN secret of the preview-sandbox environment with sandbox:read and sandbox:write scopes}"
           git check-ref-format "refs/heads/$BRANCH"
           if [[ ! "$AUTO_DELETE_AFTER_HOURS" =~ ^[1-9][0-9]{0,3}$ ]] || (( AUTO_DELETE_AFTER_HOURS > 8760 )); then
             echo "::error::auto_delete_after_hours must be a whole number from 1 to 8760"
