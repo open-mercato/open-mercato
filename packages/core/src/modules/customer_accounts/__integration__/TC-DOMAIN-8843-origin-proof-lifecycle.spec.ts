@@ -82,121 +82,137 @@ async function startControlledHttpsProxy(options: {
   domainCheckSecret: string
 }): Promise<ControlledHttpsProxy> {
   const workDir = mkdtempSync(join(tmpdir(), 'om-tc8843-tls-'))
-  const runOpenSsl = (args: string[]) => {
-    execFileSync('openssl', args, { cwd: workDir, stdio: 'ignore' })
-  }
-
-  writeFileSync(
-    join(workDir, 'ext.cnf'),
-    [
-      '[ca]',
-      'basicConstraints = critical, CA:TRUE',
-      'keyUsage = critical, keyCertSign, cRLSign',
-      '[leaf]',
-      'basicConstraints = critical, CA:FALSE',
-      'keyUsage = critical, digitalSignature, keyEncipherment',
-      'extendedKeyUsage = serverAuth',
-      `subjectAltName = DNS:${options.hostname},IP:127.0.0.1`,
-      '',
-    ].join('\n'),
-  )
-
-  runOpenSsl(['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'ca.key', '-out', 'ca.csr', '-subj', '/O=OpenMercatoQA/CN=TC8843CA'])
-  runOpenSsl(['x509', '-req', '-in', 'ca.csr', '-signkey', 'ca.key', '-set_serial', '2001', '-days', '7', '-extfile', 'ext.cnf', '-extensions', 'ca', '-sha256', '-out', 'ca.pem'])
-  runOpenSsl(['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'leaf.key', '-out', 'leaf.csr', '-subj', `/O=OpenMercatoQA/CN=${options.hostname}`])
-  runOpenSsl(['x509', '-req', '-in', 'leaf.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-set_serial', '2002', '-days', '7', '-extfile', 'ext.cnf', '-extensions', 'leaf', '-sha256', '-out', 'leaf.pem'])
-
-  const caPem = readFileSync(join(workDir, 'ca.pem'), 'utf8')
-  const certPem = readFileSync(join(workDir, 'leaf.pem'), 'utf8')
-  const keyPem = readFileSync(join(workDir, 'leaf.key'), 'utf8')
-
-  let mode: ProxyResponseMode = 'forward-valid'
-  const receivedRequests: Array<{ url: string | undefined; headers: IncomingHttpHeaders }> = []
+  let server: ReturnType<typeof https.createServer> | null = null
   const sockets = new Set<Socket>()
 
-  const server = https.createServer(
-    { key: keyPem, cert: certPem },
-    (req: IncomingMessage, res: ServerResponse) => {
-      receivedRequests.push({ url: req.url, headers: { ...req.headers } })
-      void (async () => {
-        if (mode === 'spoof-200-origin-only') {
-          res.writeHead(200, { 'content-type': 'application/json', 'x-open-mercato-origin': '1' })
-          res.end(JSON.stringify({ ok: true }))
-          return
-        }
-        if (mode === 'spoof-302-no-proof') {
-          res.writeHead(302, { location: `https://${options.hostname}/login`, 'x-open-mercato-origin': '1' })
-          res.end()
-          return
-        }
-        if (mode === 'spoof-invalid-proof') {
-          res.writeHead(200, {
-            'content-type': 'application/json',
-            'x-open-mercato-origin': '1',
-            'x-open-mercato-origin-proof': 'deadbeef'.repeat(8),
-          })
-          res.end(JSON.stringify({ ok: true }))
-          return
-        }
+  try {
+    const runOpenSsl = (args: string[]) => {
+      execFileSync('openssl', args, { cwd: workDir, stdio: 'ignore' })
+    }
 
-        // Simulate Traefik edge injecting X-Domain-Check-Secret and X-Forwarded-Host.
-        const nonceHeader = req.headers[DOMAIN_CHECK_NONCE_HEADER]
-        const upstreamHeaders: Record<string, string> = {
-          'x-domain-check-secret': options.domainCheckSecret,
-          'x-forwarded-host': typeof req.headers.host === 'string' ? req.headers.host : options.hostname,
-        }
-        if (typeof nonceHeader === 'string') {
-          upstreamHeaders[DOMAIN_CHECK_NONCE_HEADER] = nonceHeader
-        }
-        const upstreamRes = await fetch(`${options.upstreamBaseUrl}${req.url ?? DOMAIN_CHECK_PATH}`, {
-          method: 'GET',
-          headers: upstreamHeaders,
-        })
-        const forwardHeaders: Record<string, string> = {}
-        upstreamRes.headers.forEach((value, key) => {
-          if (key.toLowerCase() !== 'transfer-encoding' && key.toLowerCase() !== 'content-encoding') {
-            forwardHeaders[key] = value
+    writeFileSync(
+      join(workDir, 'ext.cnf'),
+      [
+        '[ca]',
+        'basicConstraints = critical, CA:TRUE',
+        'keyUsage = critical, keyCertSign, cRLSign',
+        '[leaf]',
+        'basicConstraints = critical, CA:FALSE',
+        'keyUsage = critical, digitalSignature, keyEncipherment',
+        'extendedKeyUsage = serverAuth',
+        `subjectAltName = DNS:${options.hostname},IP:127.0.0.1`,
+        '',
+      ].join('\n'),
+    )
+
+    runOpenSsl(['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'ca.key', '-out', 'ca.csr', '-subj', '/O=OpenMercatoQA/CN=TC8843CA'])
+    runOpenSsl(['x509', '-req', '-in', 'ca.csr', '-signkey', 'ca.key', '-set_serial', '2001', '-days', '7', '-extfile', 'ext.cnf', '-extensions', 'ca', '-sha256', '-out', 'ca.pem'])
+    runOpenSsl(['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'leaf.key', '-out', 'leaf.csr', '-subj', `/O=OpenMercatoQA/CN=${options.hostname}`])
+    runOpenSsl(['x509', '-req', '-in', 'leaf.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-set_serial', '2002', '-days', '7', '-extfile', 'ext.cnf', '-extensions', 'leaf', '-sha256', '-out', 'leaf.pem'])
+
+    const caPem = readFileSync(join(workDir, 'ca.pem'), 'utf8')
+    const certPem = readFileSync(join(workDir, 'leaf.pem'), 'utf8')
+    const keyPem = readFileSync(join(workDir, 'leaf.key'), 'utf8')
+
+    let mode: ProxyResponseMode = 'forward-valid'
+    const receivedRequests: Array<{ url: string | undefined; headers: IncomingHttpHeaders }> = []
+
+    server = https.createServer(
+      { key: keyPem, cert: certPem },
+      (req: IncomingMessage, res: ServerResponse) => {
+        receivedRequests.push({ url: req.url, headers: { ...req.headers } })
+        void (async () => {
+          if (mode === 'spoof-200-origin-only') {
+            res.writeHead(200, { 'content-type': 'application/json', 'x-open-mercato-origin': '1' })
+            res.end(JSON.stringify({ ok: true }))
+            return
+          }
+          if (mode === 'spoof-302-no-proof') {
+            res.writeHead(302, { location: `https://${options.hostname}/login`, 'x-open-mercato-origin': '1' })
+            res.end()
+            return
+          }
+          if (mode === 'spoof-invalid-proof') {
+            res.writeHead(200, {
+              'content-type': 'application/json',
+              'x-open-mercato-origin': '1',
+              'x-open-mercato-origin-proof': 'deadbeef'.repeat(8),
+            })
+            res.end(JSON.stringify({ ok: true }))
+            return
+          }
+
+          // Simulate Traefik edge injecting X-Domain-Check-Secret and X-Forwarded-Host.
+          const nonceHeader = req.headers[DOMAIN_CHECK_NONCE_HEADER]
+          const upstreamHeaders: Record<string, string> = {
+            'x-domain-check-secret': options.domainCheckSecret,
+            'x-forwarded-host': typeof req.headers.host === 'string' ? req.headers.host : options.hostname,
+          }
+          if (typeof nonceHeader === 'string') {
+            upstreamHeaders[DOMAIN_CHECK_NONCE_HEADER] = nonceHeader
+          }
+          const upstreamRes = await fetch(`${options.upstreamBaseUrl}${req.url ?? DOMAIN_CHECK_PATH}`, {
+            method: 'GET',
+            headers: upstreamHeaders,
+          })
+          const forwardHeaders: Record<string, string> = {}
+          upstreamRes.headers.forEach((value, key) => {
+            if (key.toLowerCase() !== 'transfer-encoding' && key.toLowerCase() !== 'content-encoding') {
+              forwardHeaders[key] = value
+            }
+          })
+          const body = await upstreamRes.text()
+          res.writeHead(upstreamRes.status, forwardHeaders)
+          res.end(body)
+        })().catch(() => {
+          if (!res.headersSent) {
+            res.writeHead(502, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ ok: false }))
           }
         })
-        const body = await upstreamRes.text()
-        res.writeHead(upstreamRes.status, forwardHeaders)
-        res.end(body)
-      })().catch(() => {
-        if (!res.headersSent) {
-          res.writeHead(502, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ ok: false }))
-        }
+      },
+    )
+
+    server.on('connection', (socket: Socket) => {
+      sockets.add(socket)
+      socket.on('close', () => sockets.delete(socket))
+    })
+
+    const boundServer = server
+    await new Promise<void>((resolve, reject) => {
+      boundServer.once('error', reject)
+      boundServer.listen(0, '127.0.0.1', () => {
+        boundServer.off('error', reject)
+        resolve()
       })
-    },
-  )
+    })
+    const address = boundServer.address()
+    if (!address || typeof address === 'string') {
+      throw new Error('[internal] Failed to bind controlled local HTTPS proxy')
+    }
 
-  server.on('connection', (socket: Socket) => {
-    sockets.add(socket)
-    socket.on('close', () => sockets.delete(socket))
-  })
-
-  await new Promise<void>((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve())
-  })
-  const address = server.address()
-  if (!address || typeof address === 'string') {
+    return {
+      port: address.port,
+      caPem,
+      setMode: (nextMode: ProxyResponseMode) => {
+        mode = nextMode
+      },
+      receivedRequests,
+      close: async () => {
+        for (const socket of sockets) socket.destroy()
+        sockets.clear()
+        await new Promise<void>((resolve) => boundServer.close(() => resolve()))
+        rmSync(workDir, { recursive: true, force: true })
+      },
+    }
+  } catch (error) {
+    for (const socket of sockets) socket.destroy()
+    sockets.clear()
+    if (server?.listening) {
+      await new Promise<void>((resolve) => server?.close(() => resolve()))
+    }
     rmSync(workDir, { recursive: true, force: true })
-    throw new Error('[internal] Failed to bind controlled local HTTPS proxy')
-  }
-
-  return {
-    port: address.port,
-    caPem,
-    setMode: (nextMode: ProxyResponseMode) => {
-      mode = nextMode
-    },
-    receivedRequests,
-    close: async () => {
-      for (const socket of sockets) socket.destroy()
-      sockets.clear()
-      await new Promise<void>((resolve) => server.close(() => resolve()))
-      rmSync(workDir, { recursive: true, force: true })
-    },
+    throw error
   }
 }
 
@@ -758,12 +774,17 @@ test.describe('TC-DOMAIN-8843: domain origin-proof lifecycle through UI and guar
       await expect(page.getByRole('button', { name: 'Ponów SSL', exact: true })).toBeVisible()
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 
-      const dismissGdprNotice = page.getByRole('button', { name: 'Rozumiem', exact: true })
-      if (await dismissGdprNotice.isVisible()) {
-        await dismissGdprNotice.click()
+      const gdprBannerDismiss = page
+        .getByRole('region', { name: 'Informacja o Enterprise i RODO' })
+        .getByRole('button', { name: 'Rozumiem', exact: true })
+      if (await gdprBannerDismiss.isVisible()) {
+        await gdprBannerDismiss.click()
+        await expect(gdprBannerDismiss).toBeHidden()
       }
 
-      await page.getByRole('button', { name: 'Usuń domenę', exact: true }).click()
+      const removeButton = page.getByRole('button', { name: 'Usuń domenę', exact: true })
+      await removeButton.scrollIntoViewIfNeeded()
+      await removeButton.click()
       const confirmDialog = page.getByRole('alertdialog', { name: 'Usunąć domenę własną?' })
       await expect(confirmDialog).toBeVisible()
       const deleteWait = page.waitForResponse(

@@ -198,14 +198,39 @@ function createSerializedEm(records: DomainRecord[]) {
 
   const matches = (record: DomainRecord, where: Record<string, unknown>): boolean => {
     for (const [key, expected] of Object.entries(where)) {
-      if (key === '$or' || key === '$and') continue
+      if (key === '$or') {
+        if (!Array.isArray(expected) || !expected.some((branch) => matches(record, branch as Record<string, unknown>))) {
+          return false
+        }
+        continue
+      }
+      if (key === '$and') {
+        if (!Array.isArray(expected) || !expected.every((branch) => matches(record, branch as Record<string, unknown>))) {
+          return false
+        }
+        continue
+      }
       const actual = (record as Record<string, unknown>)[key]
       if (expected === null) {
         if (actual !== null && actual !== undefined) return false
       } else if (expected && typeof expected === 'object' && '$in' in expected) {
         if (!Array.isArray(expected.$in) || !expected.$in.includes(actual)) return false
+      } else if (expected && typeof expected === 'object' && '$nin' in expected) {
+        if (!Array.isArray(expected.$nin) || expected.$nin.includes(actual)) return false
       } else if (expected && typeof expected === 'object' && '$lt' in expected) {
-        if (typeof actual !== 'number' || typeof expected.$lt !== 'number' || !(actual < expected.$lt)) return false
+        const expectedValue = expected.$lt
+        if (actual instanceof Date && expectedValue instanceof Date) {
+          if (!(actual.getTime() < expectedValue.getTime())) return false
+        } else if (typeof actual !== 'number' || typeof expectedValue !== 'number' || !(actual < expectedValue)) {
+          return false
+        }
+      } else if (expected && typeof expected === 'object' && '$gt' in expected) {
+        const expectedValue = expected.$gt
+        if (actual instanceof Date && expectedValue instanceof Date) {
+          if (!(actual.getTime() > expectedValue.getTime())) return false
+        } else if (typeof actual !== 'number' || typeof expectedValue !== 'number' || !(actual > expectedValue)) {
+          return false
+        }
       } else if (actual !== expected) {
         return false
       }
@@ -897,7 +922,7 @@ describe('controlled local TLS & DNS fixture for domain origin-proof lifecycle (
     const { em } = createSerializedEm([eligibleTlsFailed, exhaustedTlsFailed])
     const service = new DomainMappingService(em)
 
-    // Query shape includes verified + tls_failed strictly below maxRetries (6).
+    // Query shape includes verified + tls_failed strictly below maxRetries (6), excluding exhausted rows.
     const candidates = await service.findPendingTls({ maxRetries: 6, batchSize: 10 })
     expect(em.find).toHaveBeenCalledWith(
       expect.anything(),
@@ -910,7 +935,7 @@ describe('controlled local TLS & DNS fixture for domain origin-proof lifecycle (
       }),
       { orderBy: { updatedAt: 'asc' }, limit: 10 },
     )
-    expect(candidates).toBeDefined()
+    expect(candidates.map((row) => row.id)).toEqual([eligibleTlsFailed.id])
 
     // Per the merged contract, isAllowedForTls returns null for tls_failed so domain-check returns 404.
     mockIsAllowedForTls.mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockResolvedValueOnce(null)
