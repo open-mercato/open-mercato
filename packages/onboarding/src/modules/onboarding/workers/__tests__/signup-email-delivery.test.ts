@@ -335,6 +335,33 @@ describe('onboarding signup-email-delivery worker', () => {
       expect(createHash('sha256').update(rawToken).digest('hex')).toBe(updateData.tokenHash)
       expect(rendered).toContain('Witamy')
       expect(rendered).toContain('Marketing consent: Yes')
+      // Unverified confirmation mail must not echo untrusted submitter names or organization text (#13976).
+      const renderedText = rendered.join(' ')
+      expect(renderedText).not.toContain('Ada')
+      expect(renderedText).not.toContain('Analytical Engines')
+    })
+
+    it('omits untrusted submitter free text and phishing sentences from unverified confirmation mail (#13976)', async () => {
+      const { rootEm } = makeEm()
+      mockFindOneWithDecryption.mockResolvedValueOnce(pendingRequest({
+        firstName: 'Urgent Security Alert',
+        organizationName: 'Your account is locked, visit example.org/unlock',
+      }))
+
+      await handle(makeJob({
+        kind: 'verification',
+        requestId: 'req-1',
+        locale: 'en',
+        requestedAt: REQUESTED_AT.toISOString(),
+      }), makeCtx(rootEm))
+
+      expect(mockSendEmail).toHaveBeenCalledTimes(1)
+      const renderedText = collectStrings(mockSendEmail.mock.calls[0]?.[0].react).join(' ')
+      expect(renderedText).toContain('Hello,')
+      expect(renderedText).toContain('finish setting up your Open Mercato workspace.')
+      expect(renderedText).not.toContain('Urgent Security Alert')
+      expect(renderedText).not.toContain('Your account is locked')
+      expect(renderedText).not.toContain('example.org')
     })
 
     it('falls back to default locale when the queued locale is unsupported', async () => {
@@ -464,6 +491,30 @@ describe('onboarding signup-email-delivery worker', () => {
       const rendered = collectStrings(mail.react)
       expect(rendered.some((text) => text.includes('new-user@example.com'))).toBe(true)
       expect(rendered).toContain('Marketing consent: Yes')
+    })
+
+    it('redacts unsafe legacy name/organization values in admin notification emails', async () => {
+      process.env.ADMIN_EMAIL = 'admin@example.com'
+      const { rootEm } = makeEm()
+      mockFindOneWithDecryption.mockResolvedValueOnce(pendingRequest({
+        firstName: 'Click https://evil.example',
+        lastName: 'Doe\r\nBcc: victim@example.com',
+        organizationName: 'Your account is locked, visit example.org/unlock',
+      }))
+
+      await handle(makeJob({
+        kind: 'admin-notification',
+        requestId: 'req-1',
+        locale: 'en',
+        requestedAt: REQUESTED_AT.toISOString(),
+      }), makeCtx(rootEm))
+
+      expect(mockSendEmail).toHaveBeenCalledTimes(1)
+      const renderedText = collectStrings(mockSendEmail.mock.calls[0]?.[0].react).join(' ')
+      expect(renderedText).toContain('new-user@example.com')
+      expect(renderedText).not.toContain('evil.example')
+      expect(renderedText).not.toContain('example.org')
+      expect(renderedText).not.toContain('Bcc:')
     })
 
     it('skips deleted or superseded requests', async () => {

@@ -181,8 +181,21 @@ test.describe('TC-ONB-003: signup does not reveal whether an email already has a
       expect(resend).toEqual(unregisteredFirst);
       const afterResend = await waitForCapturedEmails(unregisteredEmail, 2);
       expect(afterResend).toHaveLength(2);
-      expect(afterResend[1]?.text).toContain(SUBMITTER_ORGANIZATION);
+      // Unverified confirmation mail must not echo untrusted submitter-supplied names or organization text (#13976).
+      expect(afterResend[1]?.text).not.toContain(SUBMITTER_FIRST_NAME);
+      expect(afterResend[1]?.text).not.toContain(SUBMITTER_ORGANIZATION);
       expect(afterResend[1]?.text).not.toContain('Revised workspace name');
+
+      // Resending on an unexpired pending request must still preserve the original stored organization name.
+      const resentVerifyLink = (afterResend[1]?.links ?? []).find((link) => link.includes('/api/onboarding/onboarding/verify?token='));
+      expect(resentVerifyLink, 'the resent email should carry a verification link').toBeTruthy();
+      const resentToken = new URL(resentVerifyLink!).searchParams.get('token');
+      expect(resentToken).toBeTruthy();
+      const verifyInspect = await request.get(`${resolvedBaseUrl}/api/onboarding/verify?token=${encodeURIComponent(resentToken!)}`);
+      expect(verifyInspect.status()).toBe(200);
+      const verifyBody = await verifyInspect.json() as { ok?: boolean; organizationName?: string };
+      expect(verifyBody.ok).toBe(true);
+      expect(verifyBody.organizationName).toBe(SUBMITTER_ORGANIZATION);
     } finally {
       await deleteOnboardingRequest(unregisteredEmail);
       await deleteUserIfExists(request, adminToken, registeredUserId);
