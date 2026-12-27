@@ -54,7 +54,6 @@ registerCommand({
     const em = ctx.container.resolve<EntityManager>('em')
     const rbacService = ctx.container.resolve<RbacService>('rbacService')
     let allowedOrganizationIds: string[] | null | undefined = undefined
-    let targetUser: Pick<User, 'id' | 'tenantId' | 'organizationId'> | undefined = undefined
     if (!isSuperAdmin) {
       const target = tenantId
         ? await findOneWithDecryption(
@@ -81,7 +80,6 @@ registerCommand({
         throw new CrudHttpError(404, { error: translate('auth.users.form.errors.notFound', 'User not found') })
       }
       allowedOrganizationIds = target.organizationId ? [target.organizationId] : null
-      targetUser = target
     }
     const scope: MfaAdminAuthScope = isSuperAdmin
       ? { tenantId, organizationId, isSuperAdmin: true }
@@ -101,7 +99,9 @@ registerCommand({
       requireBoundRbac: true,
       actorUserId: ctx.auth.sub,
       targetUserId: parsed.data.userId,
-      targetUser,
+      targetWhere: !isSuperAdmin && tenantId
+        ? { id: parsed.data.userId, tenantId, deletedAt: null }
+        : undefined,
     })
     try {
       await mfaAdminService.resetUserMfa(

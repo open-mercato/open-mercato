@@ -107,6 +107,11 @@ test('TC-SEC-13953: MFA reset enforces the target-user privilege ceiling while k
       ['security.mfa.manage', 'customers.people.view'],
       null,
     )
+    const crossOrgGrantRole = await createRole(
+      'cross-org-grant',
+      ['customers.people.view'],
+      [orgBId],
+    )
     const tenantAdminLikeRole = await createRole(
       'tenant-admin',
       ['security.admin.manage', 'security.mfa.manage', 'customers.people.view', 'sales.orders.view'],
@@ -120,6 +125,7 @@ test('TC-SEC-13953: MFA reset enforces the target-user privilege ceiling while k
     const strongerRoleTarget = await createUser('stronger-role', orgAId, [strongerRole.name])
     const directAclTarget = await createUser('direct-acl', orgAId, [subordinateRole.name])
     const broaderOrgTarget = await createUser('broader-org', orgAId, [broaderOrgRole.name])
+    const crossOrgGrantTarget = await createUser('cross-org-grant', orgAId, [subordinateRole.name, crossOrgGrantRole.name])
     const superadminTarget = await createUser('superadmin-target', orgAId, [superadminRole.name])
 
     // Direct UserAcl granting a feature the narrow helpdesk actor lacks.
@@ -134,7 +140,7 @@ test('TC-SEC-13953: MFA reset enforces the target-user privilege ceiling while k
     expect(directAclRes.status()).toBe(200)
 
     // Enroll TOTP on every target so we can assert MFA remains intact on 403 and clears on 200.
-    for (const target of [subordinateTarget, strongerRoleTarget, directAclTarget, broaderOrgTarget, superadminTarget]) {
+    for (const target of [subordinateTarget, strongerRoleTarget, directAclTarget, broaderOrgTarget, crossOrgGrantTarget, superadminTarget]) {
       const login = await loginViaApi(request, target.email, password)
       expect(login.mfa_required).not.toBe(true)
       await enrollTotp(request, login.token)
@@ -156,6 +162,7 @@ test('TC-SEC-13953: MFA reset enforces the target-user privilege ceiling while k
       ['stronger role target', strongerRoleTarget.id],
       ['direct UserAcl target', directAclTarget.id],
       ['broader org-scope target', broaderOrgTarget.id],
+      ['cross-org grant target', crossOrgGrantTarget.id],
       ['superadmin target', superadminTarget.id],
     ] as const) {
       const withoutSudo = await fetchJson<{ error?: string }>(
@@ -238,6 +245,7 @@ test('TC-SEC-13953: MFA reset enforces the target-user privilege ceiling while k
       ['stronger role target', strongerRoleTarget.id],
       ['direct UserAcl target', directAclTarget.id],
       ['broader org-scope target', broaderOrgTarget.id],
+      ['cross-org grant target', crossOrgGrantTarget.id],
     ] as const) {
       const resetRes = await fetchJson<{ ok?: boolean }>(
         request,

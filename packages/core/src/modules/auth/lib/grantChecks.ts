@@ -434,12 +434,15 @@ export async function assertActorCanManageUserTarget(input: ManageUserTargetInpu
         error: await translateAuthError('auth.users.errors.notFound', 'User not found'),
       })
     }
-    target = await findOneWithDecryption(
-      input.em,
-      User,
-      where,
-      { refresh: true },
-      { tenantId: null, organizationId: null },
+    target = await runWithSealedReadsKept(
+      () => findOneWithDecryption(
+        input.em,
+        User,
+        where,
+        { refresh: true, disableIdentityMap: true },
+        { tenantId: null, organizationId: null },
+      ),
+      { driverOutage: true },
     )
   }
   if (!target) {

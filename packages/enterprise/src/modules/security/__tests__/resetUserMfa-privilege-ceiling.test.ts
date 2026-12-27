@@ -44,8 +44,10 @@ jest.mock('../lib/sudo-middleware', () => ({
 type Row = Record<string, unknown>
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
+const otherTenantId = '99999999-9999-4999-8999-999999999999'
 const orgAId = '22222222-2222-4222-8222-222222222222'
 const orgBId = '33333333-3333-4333-8333-333333333333'
+const otherTenantOrgId = '66666666-6666-4666-8666-666666666666'
 const actorUserId = '44444444-4444-4444-8444-444444444444'
 const targetUserId = '55555555-5555-4555-8555-555555555555'
 
@@ -68,12 +70,18 @@ type RoleGrant = {
   features: string[]
   organizations: string[] | null
   isSuperAdmin?: boolean
+  deletedAt?: Date | null
+  assignmentDeletedAt?: Date | null
+  aclDeletedAt?: Date | null
+  tenantId?: string
 }
 
 type DirectAclGrant = {
   features: string[] | null
   organizations: string[] | null
   isSuperAdmin?: boolean
+  deletedAt?: Date | null
+  tenantId?: string
 }
 
 function buildScenario(input: {
@@ -82,17 +90,21 @@ function buildScenario(input: {
   targetUserAcls?: DirectAclGrant[]
   actorId?: string
   targetId?: string
+  actorTenantId?: string
+  targetTenantId?: string
   actorOrgId?: string
   targetOrgId?: string
 }) {
   const actorId = input.actorId ?? actorUserId
   const targetId = input.targetId ?? targetUserId
+  const actorTenantId = input.actorTenantId ?? tenantId
+  const targetTenantId = input.targetTenantId ?? tenantId
   const actorOrgId = input.actorOrgId ?? orgAId
   const targetOrgId = input.targetOrgId ?? orgAId
 
-  const users: Row[] = [{ id: actorId, tenantId, organizationId: actorOrgId, deletedAt: null }]
+  const users: Row[] = [{ id: actorId, tenantId: actorTenantId, organizationId: actorOrgId, deletedAt: null }]
   if (targetId !== actorId) {
-    users.push({ id: targetId, tenantId, organizationId: targetOrgId, deletedAt: null })
+    users.push({ id: targetId, tenantId: targetTenantId, organizationId: targetOrgId, deletedAt: null })
   }
 
   const tables = new Map<unknown, Row[]>([
@@ -100,6 +112,7 @@ function buildScenario(input: {
     [Organization, [
       { id: orgAId, tenant: tenantId, ancestorIds: [], deletedAt: null },
       { id: orgBId, tenant: tenantId, ancestorIds: [], deletedAt: null },
+      { id: otherTenantOrgId, tenant: otherTenantId, ancestorIds: [], deletedAt: null },
     ]],
     [Role, []],
     [RoleAcl, []],
@@ -118,35 +131,36 @@ function buildScenario(input: {
   }
   em.fork.mockReturnValue(em)
 
-  const assignRole = (userId: string, grant: RoleGrant) => {
+  const assignRole = (userId: string, defaultTenantId: string, grant: RoleGrant) => {
+    const grantTenantId = grant.tenantId ?? defaultTenantId
     const role = {
       id: `00000000-0000-4000-8000-${String(rows(Role).length + 1).padStart(12, '0')}`,
       name: grant.name ?? `role-${rows(Role).length + 1}`,
-      tenantId,
-      deletedAt: null,
+      tenantId: grantTenantId,
+      deletedAt: grant.deletedAt ?? null,
     }
     rows(Role).push(role)
     rows(RoleAcl).push({
       role,
-      tenantId,
+      tenantId: grantTenantId,
       isSuperAdmin: grant.isSuperAdmin ?? false,
       featuresJson: grant.features,
       organizationsJson: grant.organizations,
-      deletedAt: null,
+      deletedAt: grant.aclDeletedAt ?? null,
     })
-    rows(UserRole).push({ user: userId, role, deletedAt: null })
+    rows(UserRole).push({ user: userId, role, deletedAt: grant.assignmentDeletedAt ?? null })
   }
 
-  for (const grant of input.actorRoles) assignRole(actorId, grant)
-  for (const grant of input.targetRoles) assignRole(targetId, grant)
+  for (const grant of input.actorRoles) assignRole(actorId, actorTenantId, grant)
+  for (const grant of input.targetRoles) assignRole(targetId, targetTenantId, grant)
   for (const acl of input.targetUserAcls ?? []) {
     rows(UserAcl).push({
       user: targetId,
-      tenantId,
+      tenantId: acl.tenantId ?? targetTenantId,
       isSuperAdmin: acl.isSuperAdmin ?? false,
       featuresJson: acl.features,
       organizationsJson: acl.organizations,
-      deletedAt: null,
+      deletedAt: acl.deletedAt ?? null,
     })
   }
 
@@ -162,7 +176,7 @@ function buildScenario(input: {
   const container = {
     resolve: (name: string) => dependencies[name as keyof typeof dependencies],
   }
-  const auth = { sub: actorId, tenantId, orgId: actorOrgId }
+  const auth = { sub: actorId, tenantId: actorTenantId, orgId: actorOrgId }
   const commandContext = { auth, container }
   jest.mocked(resolveSecurityUsersContext).mockResolvedValue({
     auth,
@@ -299,6 +313,62 @@ describe('issue 13953: MFA reset enforces target-user privilege ceiling', () => 
       targetId: actorUserId,
       actorRoles: [{ name: 'helpdesk', features: ['security.admin.manage'], organizations: [orgAId] }],
       targetRoles: [],
+    })
+
+    const routeRes = await scenario.callRoute()
+    expect(routeRes.status).toBe(200)
+    await expect(scenario.callCommand()).resolves.toEqual({ ok: true })
+    expect(scenario.resetUserMfa).toHaveBeenCalledTimes(1)
+  })
+
+  test('denies a mixed-role multi-org actor when target holds a feature in an org where actor lacks that feature', async () => {
+    const scenario = buildScenario({
+      actorRoles: [
+        { name: 'org-a-helpdesk', features: ['security.admin.manage', 'customers.people.view'], organizations: [orgAId] },
+        { name: 'org-b-viewer', features: ['dashboards.view'], organizations: [orgBId] },
+      ],
+      targetRoles: [
+        { name: 'org-b-customers', features: ['customers.people.view'], organizations: [orgBId] },
+      ],
+    })
+
+    const routeRes = await scenario.callRoute()
+    expect(routeRes.status).toBe(403)
+    expect(requireSudo).not.toHaveBeenCalled()
+
+    await expect(scenario.callCommand()).rejects.toMatchObject({ status: 403 })
+    expect(scenario.resetUserMfa).not.toHaveBeenCalled()
+  })
+
+  test('ignores revoked/soft-deleted stronger grants on target so authorized resets remain possible', async () => {
+    const revokedAt = new Date('2026-08-01T00:00:00Z')
+    const scenario = buildScenario({
+      actorRoles: [{ name: 'helpdesk', features: ['security.admin.manage', 'customers.people.view'], organizations: [orgAId] }],
+      targetRoles: [
+        { name: 'staff', features: ['customers.people.view'], organizations: [orgAId] },
+        { name: 'revoked-admin-acl', features: ['auth.*', 'sales.*'], organizations: null, aclDeletedAt: revokedAt },
+        { name: 'revoked-assignment', features: ['auth.*'], organizations: null, assignmentDeletedAt: revokedAt },
+        { name: 'revoked-role', features: ['sales.*'], organizations: null, deletedAt: revokedAt },
+      ],
+      targetUserAcls: [
+        { features: ['sales.orders.manage'], organizations: null, deletedAt: revokedAt },
+      ],
+    })
+
+    const routeRes = await scenario.callRoute()
+    expect(routeRes.status).toBe(200)
+    await expect(scenario.callCommand()).resolves.toEqual({ ok: true })
+    expect(scenario.resetUserMfa).toHaveBeenCalledTimes(1)
+  })
+
+  test('allows a global superadmin to reset MFA of a privileged user in another tenant', async () => {
+    const scenario = buildScenario({
+      actorTenantId: tenantId,
+      targetTenantId: otherTenantId,
+      actorOrgId: orgAId,
+      targetOrgId: otherTenantOrgId,
+      actorRoles: [{ name: 'superadmin', features: ['*'], organizations: null, isSuperAdmin: true }],
+      targetRoles: [{ name: 'tenant-admin', features: ['auth.*', 'security.*'], organizations: null }],
     })
 
     const routeRes = await scenario.callRoute()

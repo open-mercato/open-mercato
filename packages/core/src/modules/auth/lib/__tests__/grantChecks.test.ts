@@ -727,4 +727,36 @@ describe('assertActorCanManageUserTarget', () => {
       targetUserId,
     })).rejects.toMatchObject({ status: 404 })
   })
+
+  test('refreshes target user with sealed reads kept and identity map disabled', async () => {
+    const { areSealedReadsKept } = jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/tenantDataEncryptionService')>(
+      '@open-mercato/shared/lib/encryption/tenantDataEncryptionService',
+    )
+    const db = emptyDb()
+    db.users.push({ id: targetUserId, tenantId, organizationId: orgA, deletedAt: null })
+    const em = makeEm(db)
+    const originalFindOne = mockFindOneWithDecryption.getMockImplementation()
+    let sealedDuringUserLoad = false
+    mockFindOneWithDecryption.mockImplementation((...args: unknown[]) => {
+      if (args[1] === User) sealedDuringUserLoad = areSealedReadsKept()
+      return originalFindOne?.(...args)
+    })
+
+    await expect(assertActorCanManageUserTarget({
+      em: em as never,
+      rbacService: { loadAclWithEntityManager: jest.fn() } as never,
+      requireBoundRbac: true,
+      actorUserId: actorId,
+      targetUserId,
+    })).resolves.toBeUndefined()
+
+    expect(sealedDuringUserLoad).toBe(true)
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      em,
+      User,
+      { id: targetUserId, deletedAt: null },
+      expect.objectContaining({ refresh: true, disableIdentityMap: true }),
+      { tenantId: null, organizationId: null },
+    )
+  })
 })
