@@ -142,22 +142,18 @@ export function PendingActionsPageClient() {
         accessorKey: 'toolName',
         header: t('ai_assistant.pendingActions.columns.tool', 'Tool'),
         cell: ({ row }) => (
-          <Link
-            href={pendingActionDetailHref(row.original.id)}
-            className="font-mono text-xs text-foreground hover:underline"
-            onClick={(event) => event.stopPropagation()}
-          >
-            {row.original.toolName}
-          </Link>
-        ),
-      },
-      {
-        accessorKey: 'operation',
-        header: t('ai_assistant.pendingActions.columns.operation', 'Operation'),
-        cell: ({ row }) => (
-          <StatusBadge variant={pendingActionOperationVariant(row.original.operation)} dot>
-            {pendingActionOperationLabel(t, row.original.operation)}
-          </StatusBadge>
+          <div className="flex flex-col items-start gap-1">
+            <Link
+              href={pendingActionDetailHref(row.original.id)}
+              className="font-mono text-xs text-foreground hover:underline"
+              onClick={(event) => event.stopPropagation()}
+            >
+              {row.original.toolName}
+            </Link>
+            <StatusBadge variant={pendingActionOperationVariant(row.original.operation)} dot>
+              {pendingActionOperationLabel(t, row.original.operation)}
+            </StatusBadge>
+          </div>
         ),
       },
       {

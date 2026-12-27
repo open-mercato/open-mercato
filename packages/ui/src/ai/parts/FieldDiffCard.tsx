@@ -69,7 +69,7 @@ function DiffRow({
         data-ai-field-diff-after
         data-ai-field-diff-removed={isRemoval ? 'true' : undefined}
       >
-        <span className="font-medium break-all">
+        <span className={isRemoval ? 'font-medium whitespace-nowrap' : 'font-medium break-all'}>
           {isRemoval ? removedLabel : (after || '—')}
         </span>
       </td>
