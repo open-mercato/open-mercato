@@ -18,7 +18,7 @@ import { canRenderInlineAttachment } from '@open-mercato/core/modules/attachment
 import { FormSubmission, FormVersion } from '../data/entities'
 import { isFormCompilationError, type FormVersionCompiler } from '../services/form-version-compiler'
 import type { RolePolicyResolution, RolePolicyService } from '../services/role-policy-service'
-import { AttachmentServiceError, isAttachmentServiceError } from '../services/attachment-service'
+import { isAttachmentServiceError } from '../services/attachment-service'
 import { resolveMaxUploadBytes } from '../services/upload-validation'
 
 const logger = createLogger('forms').child({ component: 'api/attachments' })

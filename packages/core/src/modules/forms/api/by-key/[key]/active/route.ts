@@ -34,17 +34,16 @@ export async function GET(
   req: NextRequest,
   context: { params: { key: string } | Promise<{ key: string }> },
 ) {
-  const auth = await getCustomerAuthFromRequest(req)
-  if (!auth) {
-    return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
-  }
-
-  const params = await Promise.resolve(context.params)
-  const key = String(params.key)
-
-  const container = await createRequestContainer()
-
   try {
+    const auth = await getCustomerAuthFromRequest(req)
+    if (!auth) {
+      return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
+    }
+
+    const params = await Promise.resolve(context.params)
+    const key = String(params.key)
+
+    const container = await createRequestContainer()
     const service = container.resolve('formsSubmissionService') as SubmissionService
     const { form, formVersion, compiled } = await service.getActiveFormVersionByKey({
       organizationId: auth.orgId,

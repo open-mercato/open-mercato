@@ -73,6 +73,7 @@ import { listWorkflowFunctions } from '../../../lib/workflow-function-registry'
 import { listWorkflowSafeCommands } from '../../../lib/workflow-safe-commands'
 import { workflowsTag, workflowErrorSchema } from '../../openapi'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('workflows')
 
@@ -258,7 +259,7 @@ export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
         })
       } catch (error) {
         const kind = classifyWorkflowDraftFailure(error)
-        reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_generate.post' })
+        reportErrorSafely(error, { module: 'workflows', code: 'workflows.draft_generation_failed' })
         logger.warn('Workflow draft generation failed', { err: error, kind, attempt })
         return NextResponse.json({
           ok: false,
@@ -308,9 +309,9 @@ export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
       warningCount: evaluation.warningCount,
     })
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return await crudHttpErrorResponse(error)
     logger.error('Error generating workflow definition draft', { err: error })
-    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_generate.post' })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.draft_route_failed' })
     let errorMessage = 'Failed to generate workflow draft'
     try {
       const { translate } = await resolveTranslations()

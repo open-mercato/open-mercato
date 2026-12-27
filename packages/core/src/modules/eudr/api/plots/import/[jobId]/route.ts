@@ -3,6 +3,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -59,8 +60,10 @@ export async function GET(
   req: Request,
   context: { params: Promise<{ jobId: string }> | { jobId: string } },
 ) {
-  const { translate } = await resolveTranslations()
+  let translate: (key: string, fallback?: string) => string = (_key, fallback) => fallback ?? _key
   try {
+    const translations = await resolveTranslations()
+    translate = translations.translate
     const auth = await getAuthFromRequest(req)
     if (!auth || !auth.tenantId) {
       return Response.json({ error: translate('eudr.errors.unauthorized', 'Unauthorized') }, { status: 401 })
@@ -120,7 +123,7 @@ export async function GET(
     })
   } catch (error) {
     if (isCrudHttpError(error)) {
-      return Response.json(error.body, { status: error.status })
+      return await crudHttpErrorResponse(error)
     }
     logger.error('Failed to load EUDR plot import job status', { err: error })
     try {

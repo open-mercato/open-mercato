@@ -1,4 +1,5 @@
 import { asValue, createContainer } from 'awilix'
+import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import type { Notification } from '../data/entities'
 import { createNotificationService } from '../lib/notificationService'
 import { registerNotificationTypes } from '../lib/notification-type-registry'
@@ -304,14 +305,14 @@ describe('notification action route → service → target mutation guard integr
     expect(JSON.stringify(body)).not.toContain(marker)
     expect(mockLoggerError).toHaveBeenCalledWith(
       'Failed to execute notification action',
-      expect.objectContaining({ notificationId: state.notification.id, actionId: staffActionTarget.actionId, err: unexpectedError }),
+      expect.objectContaining({ notificationId: state.notification.id, err: unexpectedError }),
     )
     expect(mockReportError).toHaveBeenCalledWith(
       unexpectedError,
       expect.objectContaining({
         module: 'notifications',
         code: 'notifications.action_execute_failed',
-        attributes: { notificationId: state.notification.id, actionId: staffActionTarget.actionId },
+        attributes: { notificationId: state.notification.id },
       }),
     )
     expect(state.calls).toContain('notification.release')
@@ -321,6 +322,44 @@ describe('notification action route → service → target mutation guard integr
     expect((await state.run()).status).toBe(200)
     expect(state.commandBus.execute).toHaveBeenCalledTimes(2)
     expect(state.targetAfter).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves 4xx command interceptor rejections and masks 5xx interceptor errors', async () => {
+    const state = fixture()
+    state.commandBus.execute.mockRejectedValueOnce(
+      new CommandInterceptorError('Period is closed', {
+        status: 409,
+        body: { error: 'Period is closed', reason: 'locked-period' },
+      }),
+    )
+    const clientRes = await state.run()
+    expect(clientRes.status).toBe(409)
+    await expect(clientRes.json()).resolves.toEqual({ error: 'Period is closed', reason: 'locked-period' })
+    expect(mockReportError).not.toHaveBeenCalled()
+
+    const marker = 'INTERNAL_MARKER_NOTIF_INTERCEPTOR_500_13957'
+    const serverInterceptorError = new CommandInterceptorError(`Internal failure: ${marker}`, {
+      status: 500,
+      body: { error: `Internal failure: ${marker}` },
+    })
+    state.commandBus.execute.mockRejectedValueOnce(serverInterceptorError)
+    const serverRes = await state.run()
+    const serverBody = await serverRes.json()
+    expect(serverRes.status).toBe(400)
+    expect(serverBody).toEqual({ error: 'Failed to execute action' })
+    expect(JSON.stringify(serverBody)).not.toContain(marker)
+    expect(mockLoggerError).toHaveBeenCalledWith(
+      'Failed to execute notification action',
+      expect.objectContaining({ notificationId: state.notification.id, err: serverInterceptorError }),
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      serverInterceptorError,
+      expect.objectContaining({
+        module: 'notifications',
+        code: 'notifications.action_execute_failed',
+        attributes: { notificationId: state.notification.id },
+      }),
+    )
   })
 
   it('does not run target validation or callbacks for a losing concurrent action claim', async () => {

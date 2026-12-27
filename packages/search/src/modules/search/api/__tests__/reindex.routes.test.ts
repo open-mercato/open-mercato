@@ -79,6 +79,7 @@ jest.mock('../../lib/reindex-progress', () => ({
   cancelReindexProgress: (...args: unknown[]) => mockCancelReindexProgress(...args),
 }))
 
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { POST as fulltextReindexPost } from '../reindex/route'
 import { POST as fulltextReindexCancelPost } from '../reindex/cancel/route'
 import { GET as searchSettingsGet } from '../settings/route'
@@ -687,6 +688,86 @@ describe('POST /api/search/reindex', () => {
     expect(mockFailReindexProgress).toHaveBeenCalledWith(expect.objectContaining({
       errorMessage: 'Reindex operation failed.',
     }))
+  })
+
+  test('outer POST catch masks unexpected scope errors and preserves CrudHttpError such as 503 Retry-After', async () => {
+    const scopeMarker = 'INTERNAL_MARKER_SEARCH_OUTER_13957_scope_db'
+    const scopeError = new Error(`scope query failed: ${scopeMarker}`)
+    mockResolveOrganizationScope.mockRejectedValueOnce(scopeError)
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => (name === 'em' ? { getKysely: () => ({}) } : {}),
+      dispose: jest.fn().mockResolvedValue(undefined),
+    })
+
+    const outerRes = await fulltextReindexPost(makeRequest({ action: 'reindex' }))
+    const outerBody = await outerRes.json()
+
+    expect(outerRes.status).toBe(500)
+    expect(outerBody).toEqual({ error: 'Reindex operation failed. Please try again or contact support.' })
+    expect(JSON.stringify(outerBody)).not.toContain(scopeMarker)
+    expect(mockLoggerError).toHaveBeenCalledWith('Failed', expect.objectContaining({ err: scopeError }))
+    expect(mockReportError).toHaveBeenCalledWith(
+      scopeError,
+      expect.objectContaining({ module: 'search', code: 'search.reindex_failed' }),
+    )
+
+    jest.clearAllMocks()
+    mockAuth()
+    mockResolveOrganizationScope.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 8 }))
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => (name === 'em' ? { getKysely: () => ({}) } : {}),
+      dispose: jest.fn().mockResolvedValue(undefined),
+    })
+
+    const encRes = await fulltextReindexPost(makeRequest({ action: 'reindex' }))
+    expect(encRes.status).toBe(503)
+    expect(encRes.headers.get('Retry-After')).toBe('8')
+    await expect(encRes.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(mockReportError).not.toHaveBeenCalled()
+  })
+
+  test('masks result.errors marker text even when result.success is true with partial batch errors', async () => {
+    const partialMarker = 'INTERNAL_MARKER_SEARCH_PARTIAL_13957_batch_err'
+    const mockDb = { db: true }
+    const mockEm = { getKysely: jest.fn(() => mockDb) }
+    const strategy = {
+      id: 'fulltext',
+      isAvailable: jest.fn().mockResolvedValue(true),
+      recreateIndex: jest.fn().mockResolvedValue(undefined),
+    }
+    const searchIndexer = {
+      listEnabledEntities: jest.fn(() => ['test:product']),
+      reindexEntityToFulltext: jest.fn().mockResolvedValue({
+        success: true,
+        entitiesProcessed: 1,
+        recordsIndexed: 10,
+        jobsEnqueued: 0,
+        errors: [{ entityId: 'test:product', error: `Batch 2 failed: ${partialMarker}` }],
+      }),
+    }
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'rbacService') return {}
+        if (name === 'em') return mockEm
+        if (name === 'progressService') return mockProgressService
+        if (name === 'searchStrategies') return [strategy]
+        if (name === 'searchIndexer') return searchIndexer
+        return undefined
+      },
+      dispose: jest.fn().mockResolvedValue(undefined),
+    })
+
+    const res = await fulltextReindexPost(makeRequest({ action: 'reindex', entityId: 'test:product', useQueue: false }))
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.ok).toBe(true)
+    expect(body.result.errors).toEqual([{ entityId: 'test:product', error: 'Reindex operation failed.' }])
+    expect(JSON.stringify(body)).not.toContain(partialMarker)
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: `Batch 2 failed: ${partialMarker}` }),
+      expect.objectContaining({ module: 'search', code: 'search.reindex_entity_failed' }),
+    )
   })
 
   function makeProducerRace(queryEngine: QueryEngine) {

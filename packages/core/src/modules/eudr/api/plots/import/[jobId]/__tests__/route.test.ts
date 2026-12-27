@@ -49,6 +49,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({ translate: (key: string) => key })),
 }))
 
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { GET } from '../route'
 
 const JOB_ID = '55555555-5555-4555-8555-555555555555'
@@ -215,5 +216,39 @@ describe('GET /api/eudr/plots/import/[jobId]', () => {
       module: 'eudr',
       code: 'eudr.plot_import_status_failed',
     })
+  })
+
+  it('preserves CrudHttpError status and headers such as EncryptionUnavailableError 503', async () => {
+    mockGetJob.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 7 }))
+
+    const res = await GET(req(), { params: { jobId: JOB_ID } })
+
+    expect(res.status).toBe(503)
+    expect(res.headers.get('Retry-After')).toBe('7')
+    await expect(res.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(mockReportError).not.toHaveBeenCalled()
+  })
+
+  it('masks raw errorMessage even when job status is not failed', async () => {
+    const marker = 'INTERNAL_MARKER_EUDR_NONFAILED_13957'
+    mockGetJob.mockResolvedValueOnce({
+      id: JOB_ID,
+      jobType: 'eudr.plots.import',
+      status: 'cancelled',
+      processedCount: 1,
+      totalCount: 2,
+      resultSummary: null,
+      meta: null,
+      errorMessage: `stale error: ${marker}`,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+
+    const res = await GET(req(), { params: { jobId: JOB_ID } })
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.errorMessage).toBe('eudr.plots.import.error')
+    expect(JSON.stringify(body)).not.toContain(marker)
   })
 })

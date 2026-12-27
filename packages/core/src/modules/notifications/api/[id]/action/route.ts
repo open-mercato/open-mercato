@@ -5,11 +5,12 @@ import { executeActionSchema } from '../../../data/validators'
 import { actionConflictResponseSchema, actionResultResponseSchema, errorResponseSchema } from '../../openapi'
 import {
   NOTIFICATION_RESOURCE_KIND,
-  notificationCrudErrorResponse,
   notificationValidationErrorResponse,
   resolveNotificationContext,
   runGuardedNotificationWrite,
 } from '../../../lib/routeHelpers'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -29,22 +30,25 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!pathParams.success) return notificationValidationErrorResponse(pathParams.error)
   const { id } = pathParams.data
 
-  const { service, scope, ctx } = await resolveNotificationContext(req)
-  if (scope.selectionRejected) {
-    return Response.json({
-      error: ctx.translate('api.errors.organizationSelectionInvalid', 'Your selected organization is no longer available. Please re-select an organization and try again.'),
-      code: 'organization_selection_invalid',
-    }, { status: 422 })
-  }
-
-  const body = await readJsonSafe<unknown>(req, {})
-  const parsed = executeActionSchema.safeParse(body)
-  if (!parsed.success) {
-    return notificationValidationErrorResponse(parsed.error)
-  }
-  const input = parsed.data
+  let translateFallback: ((key: string, fallback?: string) => string) | undefined
 
   try {
+    const { service, scope, ctx } = await resolveNotificationContext(req)
+    translateFallback = ctx.translate
+    if (scope.selectionRejected) {
+      return Response.json({
+        error: ctx.translate('api.errors.organizationSelectionInvalid', 'Your selected organization is no longer available. Please re-select an organization and try again.'),
+        code: 'organization_selection_invalid',
+      }, { status: 422 })
+    }
+
+    const body = await readJsonSafe<unknown>(req, {})
+    const parsed = executeActionSchema.safeParse(body)
+    if (!parsed.success) {
+      return notificationValidationErrorResponse(parsed.error)
+    }
+    const input = parsed.data
+
     const guarded = await runGuardedNotificationWrite(
       ctx.container,
       scope,
@@ -73,14 +77,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       href,
     })
   } catch (error) {
-    const errorResponse = notificationCrudErrorResponse(error)
-    if (errorResponse) return errorResponse
+    if (isCrudHttpError(error)) return await crudHttpErrorResponse(error)
 
     const interceptorRejection = getCommandInterceptorHttpRejection(error)
     if (interceptorRejection && interceptorRejection.status < 500) {
       logger.warn('Notification action blocked by interceptor', {
         notificationId: id,
-        actionId: input.actionId,
         err: error,
       })
       return Response.json(interceptorRejection.body, { status: interceptorRejection.status })
@@ -88,25 +90,28 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     logger.error('Failed to execute notification action', {
       notificationId: id,
-      actionId: input.actionId,
       err: error,
     })
     try {
       getTelemetryRuntime()?.reportError(error, {
         module: 'notifications',
         code: 'notifications.action_execute_failed',
-        attributes: { notificationId: id, actionId: input.actionId },
+        attributes: { notificationId: id },
       })
     } catch (telemetryError) {
       logger.warn('Failed to report notification action error to telemetry', { err: telemetryError })
     }
 
     let fallback = 'Failed to execute action'
-    try {
-      const { t } = await resolveTranslations()
-      fallback = t('notifications.error.action', fallback)
-    } catch (translationError) {
-      logger.warn('Failed to resolve translations for notification action error', { err: translationError })
+    if (translateFallback) {
+      fallback = translateFallback('notifications.error.action', fallback)
+    } else {
+      try {
+        const { t } = await resolveTranslations()
+        fallback = t('notifications.error.action', fallback)
+      } catch (translationError) {
+        logger.warn('Failed to resolve translations for notification action error', { err: translationError })
+      }
     }
     return Response.json({ error: fallback }, { status: 400 })
   }

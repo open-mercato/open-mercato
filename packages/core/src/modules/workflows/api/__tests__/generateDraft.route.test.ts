@@ -202,7 +202,7 @@ describe('POST /api/workflows/definitions/generate', () => {
     )
     expect(mockReportError).toHaveBeenCalledWith(
       providerError,
-      expect.objectContaining({ module: 'workflows', code: 'workflows.api.definitions_generate.post' }),
+      expect.objectContaining({ module: 'workflows', code: 'workflows.draft_generation_failed' }),
     )
   })
 
@@ -222,7 +222,7 @@ describe('POST /api/workflows/definitions/generate', () => {
     expect(mockLoggerError).toHaveBeenCalledWith('Error generating workflow definition draft', { err: unexpectedError })
     expect(mockReportError).toHaveBeenCalledWith(
       unexpectedError,
-      expect.objectContaining({ module: 'workflows', code: 'workflows.api.definitions_generate.post' }),
+      expect.objectContaining({ module: 'workflows', code: 'workflows.draft_route_failed' }),
     )
   })
 

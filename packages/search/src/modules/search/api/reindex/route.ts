@@ -11,7 +11,9 @@ import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { reportSearchError, searchDebug, searchError } from '../../../../lib/debug'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import { reportSearchError, searchDebug, searchError, searchWarn } from '../../../../lib/debug'
 import {
   acquireReindexLock,
   clearReindexLock,
@@ -123,6 +125,9 @@ export async function POST(req: Request) {
 
     return await runReindex(container, { tenantId, organizationIds, organizationId, userId: auth.sub, action, entityId, useQueue, t })
   } catch (error: unknown) {
+    if (isCrudHttpError(error)) {
+      return await crudHttpErrorResponse(error)
+    }
     searchError('search.reindex', 'Failed', {
       err: error,
       tenantId,
@@ -581,6 +586,28 @@ async function runReindex(container: AwilixContainer, {
       stats,
     })
   } catch (error: unknown) {
+    const genericReindexError = t('search.api.errors.reindexFailed', 'Reindex operation failed.')
+
+    if (isCrudHttpError(error)) {
+      try {
+        await withinRun((transaction) => failReindexProgress({
+          em: transaction,
+          progressService,
+          type: 'fulltext',
+          tenantId,
+          organizationId: organizationId,
+          progressJobId,
+          errorMessage: genericReindexError,
+        }))
+      } catch (cleanupError) {
+        searchWarn('search.reindex', 'Failed to mark reindex progress failed after HTTP error', {
+          err: cleanupError,
+          tenantId,
+        })
+      }
+      return await crudHttpErrorResponse(error)
+    }
+
     // Log full error details server-side only
     searchError('search.reindex', 'Failed', {
       err: error,
@@ -589,28 +616,42 @@ async function runReindex(container: AwilixContainer, {
     reportSearchError('search.reindex', error, 'search.reindex_failed', { action })
 
     // Record error to indexer error logs
-    await recordIndexerError(
-      { em },
-      {
-        source: 'fulltext',
-        handler: 'api:search.reindex',
-        error,
-        entityType: entityId ?? null,
-        tenantId: tenantId,
-        organizationId: organizationId,
-        payload: { action, entityId, useQueue },
-      },
-    )
+    try {
+      await recordIndexerError(
+        { em },
+        {
+          source: 'fulltext',
+          handler: 'api:search.reindex',
+          error,
+          entityType: entityId ?? null,
+          tenantId: tenantId,
+          organizationId: organizationId,
+          payload: { action, entityId, useQueue },
+        },
+      )
+    } catch (logError) {
+      searchWarn('search.reindex', 'Failed to persist indexer error log', {
+        err: logError,
+        tenantId,
+      })
+    }
 
-    await withinRun((transaction) => failReindexProgress({
-      em: transaction,
-      progressService,
-      type: 'fulltext',
-      tenantId,
-      organizationId: organizationId,
-      progressJobId,
-      errorMessage: t('search.api.errors.reindexFailed', 'Reindex operation failed.'),
-    }))
+    try {
+      await withinRun((transaction) => failReindexProgress({
+        em: transaction,
+        progressService,
+        type: 'fulltext',
+        tenantId,
+        organizationId: organizationId,
+        progressJobId,
+        errorMessage: genericReindexError,
+      }))
+    } catch (progressError) {
+      searchWarn('search.reindex', 'Failed to mark reindex progress as failed', {
+        err: progressError,
+        tenantId,
+      })
+    }
 
     // Return generic message to client - don't expose internal error details
     return toJson(
