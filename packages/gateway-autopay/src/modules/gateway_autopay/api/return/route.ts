@@ -7,11 +7,15 @@ import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_g
 import { reportAutopayError } from '../../lib/error-reporting'
 import { isWellFormedOrderId, pickReturnTarget, readReturnTargets } from '../../lib/launch'
 import {
+  acquireUntrustedPublicAdmission,
   findAutopayCandidates,
   limitPublicRequest,
+  limitUnverifiedPublicRequest,
+  limitVerifiedPublicRequest,
   messageResponse,
   readTransactionMetadata,
   redirectResponse,
+  rewardUntrustedPublicAdmission,
 } from '../../lib/public-route'
 import { isValidReturnSignature, readReturnQuery } from '../../lib/return-bridge'
 
@@ -40,13 +44,24 @@ export async function GET(req: Request) {
   if (limited) return limited
 
   const query = readReturnQuery(new URL(req.url).searchParams)
-  if (!query || !isWellFormedOrderId(query.orderId)) return unavailable(400)
+  if (!query || !isWellFormedOrderId(query.orderId)) {
+    const unverifiedLimited = await limitUnverifiedPublicRequest(container, req, 'return')
+    if (unverifiedLimited) return unverifiedLimited
+    return unavailable(400)
+  }
+
+  const fingerprintParts = [query.serviceId, query.orderId, query.hash]
+  const admission = await acquireUntrustedPublicAdmission(container, req, 'return', fingerprintParts)
+  if (!admission.allowed) return admission.response
 
   try {
-    const em = container.resolve('em') as EntityManager
-    const credentialsService = container.resolve('integrationCredentialsService') as CredentialsService
-    const candidates = await findAutopayCandidates(em, query.orderId)
+    let transaction
+    try {
+      const em = container.resolve('em') as EntityManager
+      const credentialsService = container.resolve('integrationCredentialsService') as CredentialsService
+      const candidates = await findAutopayCandidates(em, query.orderId)
 
+<<<<<<< HEAD
     const verified = []
     for (const candidate of candidates) {
       const credentials = await credentialsService.resolve(INTEGRATION_ID, {
@@ -56,8 +71,39 @@ export async function GET(req: Request) {
       if (credentials && isValidReturnSignature(credentials, query)) verified.push(candidate)
     }
     if (verified.length !== 1) return unavailable(400)
+=======
+      const verified = []
+      let skippedForMissingKey = false
+      for (const candidate of candidates) {
+        let credentials: Record<string, unknown> | null
+        try {
+          credentials = await credentialsService.resolve(INTEGRATION_ID, {
+            organizationId: candidate.organizationId,
+            tenantId: candidate.tenantId,
+          })
+        } catch (error: unknown) {
+          if (!isCredentialsEncryptionUnavailable(error)) throw error
+          reportUnreadableCredentialsOnce(error, candidate.tenantId)
+          if (error.reason === 'no-dek') skippedForMissingKey = true
+          continue
+        }
+        if (credentials && isValidReturnSignature(credentials, query)) verified.push(candidate)
+      }
+      if (verified.length === 0 && skippedForMissingKey) return temporarilyUnavailable()
+      if (verified.length !== 1) {
+        const unverifiedLimited = await limitUnverifiedPublicRequest(container, req, 'return', fingerprintParts)
+        if (unverifiedLimited) return unverifiedLimited
+        return unavailable(400)
+      }
+      ;[transaction] = verified
+    } finally {
+      admission.release()
+    }
+>>>>>>> b64303d95a (fix(payment_gateways): isolate webhook rate-limit buckets without a trusted proxy (#13897) (#14411))
 
-    const [transaction] = verified
+    await rewardUntrustedPublicAdmission(container, 'return', admission)
+    const verifiedLimited = await limitVerifiedPublicRequest(container, req, 'return', transaction)
+    if (verifiedLimited) return verifiedLimited
     let status = transaction.unifiedStatus as UnifiedPaymentStatus
     try {
       const service = container.resolve('paymentGatewayService') as PaymentGatewayService
