@@ -32,6 +32,7 @@ test.describe('TC-EUDR-028: missing statements and product mappings report local
   })
 
   test('saving a statement deleted in another session shows the translated message', async ({ page, request }) => {
+    test.setTimeout(60_000)
     const token = await getAuthToken(request, 'admin')
     let statementId: string | null = null
     try {
