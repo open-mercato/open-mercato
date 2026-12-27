@@ -439,7 +439,7 @@ async function upsertExternalEventRow(
 }
 
 class SharingRevokedDuringPromotionError extends Error {
-  constructor(message = 'Automatic promotion aborted because sharing was disabled or event became private/inactive') {
+  constructor(message = '[internal] Automatic promotion aborted because sharing was disabled or event became private/inactive') {
     super(message)
     this.name = 'SharingRevokedDuringPromotionError'
   }

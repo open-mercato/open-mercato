@@ -82,7 +82,7 @@ async function loadLockedConnection(
 }
 
 class AutoPromoteBlockedError extends Error {
-  constructor(message = 'Auto-promotion blocked because sharing was disabled or event became private/inactive') {
+  constructor(message = '[internal] Auto-promotion blocked because sharing was disabled or event became private/inactive') {
     super(message)
     this.name = 'AutoPromoteBlockedError'
   }
@@ -109,7 +109,7 @@ export async function promoteExternalEvent(
 ): Promise<PromoteExternalEventResult> {
   if (isHiddenOrPrivate(input)) {
     if (isAutomaticTrigger(input.trigger)) {
-      throw new Error('Cannot auto-promote hidden or private calendar event')
+      throw new Error('[internal] Cannot auto-promote hidden or private calendar event')
     }
     if (input.actorUserId !== input.connection.userId) {
       throw await createDetailsHiddenError()
@@ -118,7 +118,7 @@ export async function promoteExternalEvent(
   const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, input.personIds)
   const result = await promoteWithPeople(deps, input, people)
   if (!result) {
-    throw new Error('Cannot auto-promote hidden or private calendar event')
+    throw new Error('[internal] Cannot auto-promote hidden or private calendar event')
   }
   return result
 }

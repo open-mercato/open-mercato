@@ -640,7 +640,7 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
           trigger: 'person_created',
           actorUserId: OWNER_ID,
         }),
-      ).rejects.toThrow('Cannot auto-promote hidden or private calendar event')
+      ).rejects.toThrow('[internal] Cannot auto-promote hidden or private calendar event')
 
       await expect(
         promoteExternalEvent(harness.deps, {
