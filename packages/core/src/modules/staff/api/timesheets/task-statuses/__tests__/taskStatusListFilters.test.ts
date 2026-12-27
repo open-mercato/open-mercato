@@ -1,22 +1,27 @@
 /** @jest-environment node */
 // C1 pinned: `staff.timesheets.tasks.view` is granted to every employee, so a column
-// query that is not intersected with `resolveProjectAccess` hands a Team Member the
+// query that is not intersected with `resolveTaskListAccess` hands a Team Member the
 // board configuration — names, colours, done/default policy — of every project in the
 // organization, including the ones they are not a member of.
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 
-jest.mock('../../../../lib/time-tracking/access', () => ({
-  resolveProjectAccess: jest.fn(),
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/encryption/find'),
+  findWithDecryption: (em: { find: (...args: unknown[]) => unknown }, ...args: unknown[]) => em.find(...args),
 }))
 
 import { buildTaskStatusListFilters } from '../route'
-import { resolveProjectAccess } from '../../../../lib/time-tracking/access'
+import { StaffTeamMember, StaffTimeProjectMember } from '../../../../data/entities'
+import { MANAGE_PROJECTS_FEATURE } from '../../../../lib/time-tracking/access'
 
-const mockResolveProjectAccess = resolveProjectAccess as jest.Mock
+const mockGetFeatureDecisions = jest.fn()
+const rbacService = { getFeatureDecisionsForOrganizations: mockGetFeatureDecisions }
+const TASKS_VIEW_FEATURE = 'staff.timesheets.tasks.view'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const USER_ID = '33333333-3333-4333-8333-333333333333'
+const STAFF_MEMBER_ID = '55555555-5555-4555-8555-555555555555'
 const MEMBER_PROJECT_ID = '44444444-4444-4444-8444-444444444444'
 const FOREIGN_PROJECT_ID = '44444444-4444-4444-8444-4444444444ff'
 const STATUS_ID = 'aaaaaaaa-0000-4000-8000-000000000001'
@@ -25,15 +30,30 @@ const IMPOSSIBLE_ID = '00000000-0000-0000-0000-000000000000'
 
 type QueryInput = Record<string, unknown>
 
+let assignedProjectIds: string[]
+
+async function findAssignmentRows(entity: unknown, where: unknown) {
+  const scope = { tenantId: TENANT_ID, organizationId: { $in: [ORG_ID] }, deletedAt: null }
+  if (entity === StaffTeamMember) {
+    expect(where).toEqual({ ...scope, userId: USER_ID })
+    return [{ id: STAFF_MEMBER_ID, organizationId: ORG_ID }]
+  }
+  expect(entity).toBe(StaffTimeProjectMember)
+  expect(where).toEqual({ ...scope, staffMemberId: { $in: [STAFF_MEMBER_ID] }, status: 'active' })
+  return assignedProjectIds.map((timeProjectId) => ({
+    timeProjectId, staffMemberId: STAFF_MEMBER_ID, organizationId: ORG_ID,
+    assignedStartDate: new Date('2020-01-01T00:00:00Z'),
+  }))
+}
+
 function ctxFor(): CrudCtx {
   return {
     auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID },
     selectedOrganizationId: ORG_ID,
     container: {
       resolve: (name: string) => {
-        if (name === 'em') return { fork: () => ({}) }
-        // rbacService and moduleConfigService are intentionally unavailable: both
-        // lookups must degrade rather than throw.
+        if (name === 'em') return { fork: () => ({ find: findAssignmentRows }) }
+        if (name === 'rbacService') return rbacService
         throw new Error(`[internal] unexpected resolve ${name}`)
       },
     },
@@ -41,17 +61,19 @@ function ctxFor(): CrudCtx {
 }
 
 function asMember(projectIds: string[]) {
-  mockResolveProjectAccess.mockResolvedValue({ canManageAll: false, projectIds, staffMemberId: 'member-1' })
+  assignedProjectIds = projectIds
+  mockGetFeatureDecisions.mockResolvedValue(new Map([[ORG_ID, new Set([TASKS_VIEW_FEATURE])]]))
 }
 
 function asManager() {
-  mockResolveProjectAccess.mockResolvedValue({ canManageAll: true, projectIds: [], staffMemberId: 'member-1' })
+  mockGetFeatureDecisions.mockResolvedValue(new Map([[ORG_ID, new Set([TASKS_VIEW_FEATURE, MANAGE_PROJECTS_FEATURE])]]))
 }
 
 const run = (query: QueryInput) => buildTaskStatusListFilters(query as never, ctxFor())
 
 beforeEach(() => {
-  jest.clearAllMocks()
+  mockGetFeatureDecisions.mockReset()
+  assignedProjectIds = []
 })
 
 describe('buildTaskStatusListFilters — project access', () => {
@@ -109,7 +131,7 @@ describe('buildTaskStatusListFilters — project access', () => {
   })
 
   it('fails closed when the access decision cannot be made', async () => {
-    mockResolveProjectAccess.mockRejectedValue(new Error('[internal] rbac down'))
+    mockGetFeatureDecisions.mockRejectedValue(new Error('[internal] rbac down'))
 
     await expect(run({})).resolves.toEqual({ time_project_id: { $in: [IMPOSSIBLE_ID] } })
   })
@@ -119,7 +141,9 @@ describe('buildTaskStatusListFilters — project access', () => {
 
     await run({ timeProjectId: MEMBER_PROJECT_ID })
 
-    expect(mockResolveProjectAccess).toHaveBeenCalledTimes(1)
+    expect(mockGetFeatureDecisions).toHaveBeenCalledTimes(1)
+    expect(mockGetFeatureDecisions).toHaveBeenCalledWith(expect.anything(), USER_ID,
+      [TASKS_VIEW_FEATURE, MANAGE_PROJECTS_FEATURE], { tenantId: TENANT_ID, organizationIds: [ORG_ID] })
   })
 })
 
