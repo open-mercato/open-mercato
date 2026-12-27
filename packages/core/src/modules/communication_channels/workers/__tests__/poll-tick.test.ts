@@ -1,4 +1,5 @@
 import handler, { metadata, type PollTickPayload } from '../poll-tick'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { pollLeaseCacheKey } from '../../lib/poll-lease'
 import type { QueuedJob } from '@open-mercato/queue'
 
@@ -458,5 +459,51 @@ describe('poll-tick worker — enqueue-time dedupe guard (#8713)', () => {
       'c2',
     ])
     expect(errorChannel.lastPolledAt.getTime()).toBeGreaterThan(originalLastPolledAt.getTime())
+  })
+
+  it('skips personal channels of deactivated owners in connected and error pools while keeping active and shared channels polling (#13938)', async () => {
+    const originalErrorPolledAt = new Date(Date.now() - 60 * 60 * 1000)
+    const connected = [
+      { id: 'c-deactivated', userId: 'u-deactivated', pollIntervalSeconds: 60, lastPolledAt: null, tenantId: 't1', organizationId: 'o1' },
+      { id: 'c-active', userId: 'u-active', pollIntervalSeconds: 60, lastPolledAt: null, tenantId: 't1', organizationId: 'o1' },
+      { id: 'c-shared', userId: null, pollIntervalSeconds: 60, lastPolledAt: null, tenantId: 't1', organizationId: 'o1' },
+    ]
+    const errorChannels = [
+      { id: 'c-err-deactivated', userId: 'u-deactivated', pollIntervalSeconds: 60, lastPolledAt: originalErrorPolledAt, status: 'error', tenantId: 't1', organizationId: 'o1' },
+      { id: 'c-err-active', userId: 'u-active', pollIntervalSeconds: 60, lastPolledAt: originalErrorPolledAt, status: 'error', tenantId: 't1', organizationId: 'o1' },
+    ]
+    const cache = createFakeCache()
+    const em = {
+      find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === User) {
+          expect(where).toMatchObject({ isConfirmed: true, deletedAt: null })
+          return [{ id: 'u-active' }]
+        }
+        return where?.status === 'error' ? errorChannels : connected
+      }),
+      flush: jest.fn(async () => undefined),
+    }
+    const ctx = {
+      jobId: 'tick-1',
+      attemptNumber: 1,
+      queueName: 'communication-channels-poll-tick',
+      resolve: ((name: string) => {
+        if (name === 'em') return { fork: () => em }
+        if (name === 'cache') return cache
+        return null
+      }) as <T>(name: string) => T,
+    }
+
+    await handler(makeJob(), ctx)
+
+    expect(enqueueMock.mock.calls.map((call) => call[0].channelId).sort()).toEqual([
+      'c-active',
+      'c-err-active',
+      'c-shared',
+    ])
+    // Deactivated error channel must NOT have its lastPolledAt bumped or lease acquired
+    expect(errorChannels[0].lastPolledAt).toBe(originalErrorPolledAt)
+    expect(cache.entries.has(pollLeaseCacheKey({ tenantId: 't1', channelId: 'c-deactivated' }))).toBe(false)
+    expect(cache.entries.has(pollLeaseCacheKey({ tenantId: 't1', channelId: 'c-err-deactivated' }))).toBe(false)
   })
 })

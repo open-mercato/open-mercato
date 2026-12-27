@@ -20,6 +20,8 @@ import { readCalendarSyncConfig, type CalendarSyncConfig } from './config'
 import {
   buildCalendarProviderAuthContext,
   ensureCalendarPushRegistered,
+  findActiveCalendarOwnerIds,
+  isCalendarOwnerActive,
   markBackingChannelRequiresReauth,
   readChannelRow,
   resolveUserHomeOrganizationId,
@@ -61,6 +63,7 @@ export function deriveDesiredConnectionState(
     lastError?: string | null
     organizationId?: string | null
   },
+  options?: { ownerActive?: boolean },
 ): DesiredConnectionTransition {
   const isOrgLess = !current.organizationId
   const preserveOrgRequiredError = (fallback: string | null) =>
@@ -70,6 +73,13 @@ export function deriveDesiredConnectionState(
     return {
       status: 'paused',
       pausedReason: 'channel_deleted',
+      lastError: preserveOrgRequiredError(null),
+    }
+  }
+  if (options?.ownerActive === false) {
+    return {
+      status: 'paused',
+      pausedReason: 'disconnect',
       lastError: preserveOrgRequiredError(null),
     }
   }
@@ -87,7 +97,7 @@ export function deriveDesiredConnectionState(
       lastError: preserveOrgRequiredError('channel_error'),
     }
   }
-  if (channel.status === 'disconnected') {
+  if (channel.status === 'disconnected' || !channel.isActive) {
     return {
       status: 'paused',
       pausedReason: 'disconnect',
@@ -261,7 +271,9 @@ export async function runFencedConnectionCleanup(
       return { proceed: false as const, capped: false, alreadyDone: true }
     }
     const channel = await readChannelRow(trx, conn.channelId, conn.tenantId, LockMode.PESSIMISTIC_READ)
-    const channelStillPaused = !channel || channel.deletedAt !== null || channel.status === 'disconnected'
+    const ownerActive = conn.userId ? await isCalendarOwnerActive(trx, conn.userId, conn.tenantId) : true
+    const channelStillPaused =
+      !channel || channel.deletedAt !== null || !channel.isActive || channel.status === 'disconnected' || !ownerActive
     if (!channelStillPaused) {
       return { proceed: false as const, capped: false }
     }
@@ -314,7 +326,9 @@ export async function runFencedConnectionCleanup(
       return false
     }
     const channel = await readChannelRow(trx, conn.channelId, conn.tenantId, LockMode.PESSIMISTIC_READ)
-    const channelStillPaused = !channel || channel.deletedAt !== null || channel.status === 'disconnected'
+    const ownerActive = conn.userId ? await isCalendarOwnerActive(trx, conn.userId, conn.tenantId) : true
+    const channelStillPaused =
+      !channel || channel.deletedAt !== null || !channel.isActive || channel.status === 'disconnected' || !ownerActive
     if (!channelStillPaused) {
       return false
     }
@@ -430,7 +444,10 @@ export async function reconcileCalendarChannelLifecycle(
     // (1) Attempt-start transaction (channel FOR SHARE -> guarded setup insert -> setup FOR UPDATE)
     const attemptStart = await runHubReadCommittedTx(deps.em, async (trx) => {
       const channel = await readChannelRow(trx, input.channelId, input.tenantId, LockMode.PESSIMISTIC_READ)
-      if (!channel || channel.deletedAt || channel.status !== 'connected') {
+      if (!channel || channel.deletedAt || !channel.isActive || channel.status !== 'connected') {
+        return { shouldDiscover: false as const }
+      }
+      if (channel.userId && !(await isCalendarOwnerActive(trx, channel.userId, channel.tenantId))) {
         return { shouldDiscover: false as const }
       }
       const adapter = getAdapter(channel.providerKey)
@@ -569,7 +586,9 @@ export async function reconcileCalendarChannelLifecycle(
           if (
             !currentChannel ||
             currentChannel.deletedAt ||
+            !currentChannel.isActive ||
             currentChannel.status !== 'connected' ||
+            (currentChannel.userId && !(await isCalendarOwnerActive(trx, currentChannel.userId, currentChannel.tenantId))) ||
             String(currentChannel.lifecycleGeneration) !== String(attemptGeneration) ||
             !setup ||
             setup.attemptToken !== attemptToken
@@ -630,7 +649,9 @@ export async function reconcileCalendarChannelLifecycle(
           if (
             !currentChannel ||
             currentChannel.deletedAt ||
+            !currentChannel.isActive ||
             currentChannel.status !== 'connected' ||
+            (currentChannel.userId && !(await isCalendarOwnerActive(trx, currentChannel.userId, currentChannel.tenantId))) ||
             String(currentChannel.lifecycleGeneration) !== String(attemptGeneration) ||
             !setup ||
             setup.attemptToken !== attemptToken
@@ -702,9 +723,20 @@ export async function reconcileCalendarChannelLifecycle(
     )
 
     // Backstop: remove stale setup row if connection exists or channel is gone/disconnected
-    if (setup && (connections.length > 0 || !channel || channel.deletedAt || channel.status === 'disconnected')) {
+    const setupOwnerActive =
+      setup && setup.userId ? await isCalendarOwnerActive(trx, setup.userId, setup.tenantId) : true
+    if (
+      setup &&
+      (connections.length > 0 || !channel || channel.deletedAt || !channel.isActive || channel.status === 'disconnected' || !setupOwnerActive)
+    ) {
       trx.remove(setup)
     }
+
+    const activeOwnerIds = await findActiveCalendarOwnerIds(
+      trx,
+      connections.map((conn) => conn.userId),
+      input.tenantId,
+    )
 
     const toSyncInbound: Array<{ connectionId: string; tenantId: string; organizationId: string }> = []
     const toCleanup: Array<{ connectionId: string; tenantId: string }> = []
@@ -723,12 +755,17 @@ export async function reconcileCalendarChannelLifecycle(
         }
       }
 
-      const desired = deriveDesiredConnectionState(channel, {
-        status: conn.status,
-        pausedReason: conn.pausedReason ?? null,
-        lastError: conn.lastError ?? null,
-        organizationId: conn.organizationId ?? null,
-      })
+      const ownerActive = conn.userId ? activeOwnerIds.has(conn.userId) : true
+      const desired = deriveDesiredConnectionState(
+        channel,
+        {
+          status: conn.status,
+          pausedReason: conn.pausedReason ?? null,
+          lastError: conn.lastError ?? null,
+          organizationId: conn.organizationId ?? null,
+        },
+        { ownerActive },
+      )
 
       const statusChanged =
         desired.status !== conn.status ||

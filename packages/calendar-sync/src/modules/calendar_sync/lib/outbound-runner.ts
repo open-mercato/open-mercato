@@ -14,6 +14,7 @@ import {
   type ApplyEventDeps,
 } from './apply-normalized-event'
 import {
+  isCalendarOwnerActive,
   markBackingChannelRequiresReauth,
   readChannelRow,
   readChannelForUpdate,
@@ -162,6 +163,9 @@ export async function runOutboundSync(
 
   const conn = link.connection
   if (!conn || conn.deletedAt != null || conn.status !== 'active' || !conn.organizationId) {
+    return { action: 'noop' }
+  }
+  if (conn.userId && !(await isCalendarOwnerActive(em, conn.userId, conn.tenantId))) {
     return { action: 'noop' }
   }
   const organizationId = conn.organizationId

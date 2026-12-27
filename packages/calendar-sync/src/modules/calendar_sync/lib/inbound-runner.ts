@@ -17,6 +17,7 @@ import {
   type ApplyEventDeps,
 } from './apply-normalized-event'
 import {
+  isCalendarOwnerActive,
   readChannelForShare,
   readChannelForUpdate,
   resolveCalendarProviderCredentials,
@@ -131,10 +132,16 @@ export async function acquireInboundLease(
       return null
     }
 
+    if (conn.userId && !(await isCalendarOwnerActive(trx, conn.userId, input.tenantId))) {
+      needsReconcileChannelId = conn.channelId
+      return null
+    }
+
     const channel = await readChannelForShare(trx, conn.channelId, input.tenantId)
     if (channel) {
       if (
         channel.deletedAt != null ||
+        !channel.isActive ||
         channel.status !== 'connected' ||
         String(channel.lifecycleGeneration) !== String(conn.channelGeneration)
       ) {
@@ -262,12 +269,20 @@ export async function runInboundSync(
   const enqueueWorkFn = deps.enqueueWork ?? enqueueInboundWork
 
   // Pre-check integration enabled state before acquiring lease
-  const preConn = await deps.em.fork().findOne(CalendarConnection, {
+  const preEm = deps.em.fork()
+  const preConn = await preEm.findOne(CalendarConnection, {
     id: input.connectionId,
     tenantId: input.tenantId,
     deletedAt: null,
   })
   if (!preConn || preConn.status !== 'active' || !preConn.organizationId) {
+    return { acquired: false, pagesProcessed: 0, eventsApplied: 0, completedTraversal: false, outcome: 'not_acquired' }
+  }
+  if (preConn.userId && !(await isCalendarOwnerActive(preEm, preConn.userId, preConn.tenantId))) {
+    await (deps.enqueueReconcile ?? enqueueLifecycleReconcile)({
+      channelId: preConn.channelId,
+      tenantId: preConn.tenantId,
+    })
     return { acquired: false, pagesProcessed: 0, eventsApplied: 0, completedTraversal: false, outcome: 'not_acquired' }
   }
   if (deps.integrationStateService) {

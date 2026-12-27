@@ -168,6 +168,7 @@ export async function checkHubFence(
     if (
       !channel ||
       channel.deletedAt != null ||
+      !channel.isActive ||
       channel.status !== 'connected' ||
       String(channel.lifecycleGeneration) !== String(spec.generation)
     ) {

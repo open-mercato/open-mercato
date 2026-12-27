@@ -14,6 +14,7 @@ jest.mock('../../events', () => ({
 }))
 
 import type { JobContext, QueuedJob } from '@open-mercato/queue'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { pushRenew } from '../../commands/push-renew'
 import { emitCommunicationChannelsEvent } from '../../events'
@@ -69,9 +70,19 @@ afterEach(() => {
   delete process.env.OM_PUSH_RENEWAL_GMAIL_LEAD_HOURS
 })
 
+function mockChannelsAndOwners(channels: Array<Record<string, unknown>>, activeUserIds: string[] = ['user-x']) {
+  ;(findWithDecryption as jest.Mock).mockImplementation(async (_em, entity, where) => {
+    if (entity === User) {
+      const requested = (where as { id?: { $in?: string[] } })?.id?.$in ?? []
+      return requested.filter((id) => activeUserIds.includes(id)).map((id) => ({ id }))
+    }
+    return channels
+  })
+}
+
 describe('gmail-renew-watch worker', () => {
   it('filters em.find by scope.tenantId + scope.organizationId from job payload', async () => {
-    ;(findWithDecryption as jest.Mock).mockResolvedValue([])
+    mockChannelsAndOwners([])
     await handle(buildJob({ tenantId: TENANT, organizationId: ORG }), buildCtx())
     const [, , where, , scope] = (findWithDecryption as jest.Mock).mock.calls[0]
     expect(where).toMatchObject({
@@ -83,7 +94,7 @@ describe('gmail-renew-watch worker', () => {
   })
 
   it('renews channels within the lead window and emits push.renewed', async () => {
-    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+    mockChannelsAndOwners([
       buildChannel({
         channelState: { pushStatus: 'active', watchExpirationMs: FUTURE_NEAR },
       }),
@@ -103,8 +114,40 @@ describe('gmail-renew-watch worker', () => {
     )
   })
 
+  it('skips channels whose owner is deactivated while still renewing active and shared channels (#13938)', async () => {
+    mockChannelsAndOwners(
+      [
+        buildChannel({
+          id: 'ch-deactivated',
+          userId: 'user-deactivated',
+          channelState: { pushStatus: 'active', watchExpirationMs: FUTURE_NEAR },
+        }),
+        buildChannel({
+          id: 'ch-active',
+          userId: 'user-active',
+          channelState: { pushStatus: 'active', watchExpirationMs: FUTURE_NEAR },
+        }),
+        buildChannel({
+          id: 'ch-shared',
+          userId: null,
+          channelState: { pushStatus: 'active', watchExpirationMs: FUTURE_NEAR },
+        }),
+      ],
+      ['user-active'],
+    )
+    ;(pushRenew as jest.Mock).mockResolvedValue({ channelId: 'c', pushStatus: 'active' })
+
+    await handle(buildJob({ tenantId: TENANT, organizationId: ORG }), buildCtx())
+
+    expect(pushRenew).toHaveBeenCalledTimes(2)
+    expect((pushRenew as jest.Mock).mock.calls.map((c) => c[0].input.channelId)).toEqual([
+      'ch-active',
+      'ch-shared',
+    ])
+  })
+
   it('skips channels whose expiry is beyond the lead window', async () => {
-    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+    mockChannelsAndOwners([
       buildChannel({
         channelState: { pushStatus: 'active', watchExpirationMs: FUTURE_FAR },
       }),
@@ -115,7 +158,7 @@ describe('gmail-renew-watch worker', () => {
   })
 
   it('skips channels whose pushStatus is not active', async () => {
-    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+    mockChannelsAndOwners([
       buildChannel({
         channelState: { pushStatus: 'failed', watchExpirationMs: FUTURE_NEAR },
       }),
@@ -128,7 +171,7 @@ describe('gmail-renew-watch worker', () => {
   })
 
   it('does NOT emit push.renewed when pushRenew returns failed', async () => {
-    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+    mockChannelsAndOwners([
       buildChannel({
         channelState: { pushStatus: 'active', watchExpirationMs: FUTURE_NEAR },
       }),
@@ -144,7 +187,7 @@ describe('gmail-renew-watch worker', () => {
   })
 
   it('skips channels missing organizationId', async () => {
-    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+    mockChannelsAndOwners([
       buildChannel({
         organizationId: null,
         channelState: { pushStatus: 'active', watchExpirationMs: FUTURE_NEAR },
@@ -155,7 +198,7 @@ describe('gmail-renew-watch worker', () => {
   })
 
   it('does not interleave channels from a different tenant scope', async () => {
-    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+    mockChannelsAndOwners([
       buildChannel({
         tenantId: OTHER_TENANT,
         organizationId: OTHER_ORG,
@@ -176,7 +219,7 @@ describe('gmail-renew-watch worker', () => {
   })
 
   it('legacy unscoped payload falls back to a global sweep', async () => {
-    ;(findWithDecryption as jest.Mock).mockResolvedValue([])
+    mockChannelsAndOwners([])
     await handle(buildJob(undefined as unknown as GmailRenewWatchPayload['scope']), buildCtx())
     const [, , where, , scope] = (findWithDecryption as jest.Mock).mock.calls[0]
     expect(where).not.toHaveProperty('tenantId')
@@ -184,7 +227,7 @@ describe('gmail-renew-watch worker', () => {
   })
 
   it('reconciles a channel marked pushReconcilePending regardless of expiry, keeping the sync cursor', async () => {
-    ;(findWithDecryption as jest.Mock).mockResolvedValue([
+    mockChannelsAndOwners([
       buildChannel({ channelState: { pushStatus: 'active', watchExpirationMs: FUTURE_FAR, pushReconcilePending: true } }),
       buildChannel({ id: '55555555-5555-4555-8555-555555555555', channelState: { pushStatus: 'active', watchExpirationMs: FUTURE_FAR } }),
     ])
