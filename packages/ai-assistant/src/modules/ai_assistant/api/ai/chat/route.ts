@@ -21,6 +21,7 @@ import { AgentPolicyError } from '../../../lib/agent-tools'
 import type { AiAgentRunChannel } from '../../../lib/agent-call-contract'
 import { CORRELATION_ID_HEADER, resolveCorrelationId } from '../../../lib/mcp-audit'
 import { resolveToolPrincipalIds } from '../../../lib/api-key-principal'
+import { resolveAttachmentAllowedOrganizationIds } from '../../../lib/attachment-parts'
 import { AiModerationBlockedError, AiModerationUnavailableError } from '../../../lib/moderation'
 import {
   isBaseurlAllowlisted,
@@ -708,6 +709,17 @@ export async function POST(req: NextRequest): Promise<Response> {
       logger.error('AI Chat Agent — Failed to persist user message', { err: error })
     }
 
+    const principalIds = await resolveToolPrincipalIds(container, auth)
+    const allowedOrganizationIds = await resolveAttachmentAllowedOrganizationIds({
+      container,
+      tenantId: auth.tenantId ?? null,
+      organizationId: auth.orgId ?? null,
+      userId: auth.sub,
+      principalApiKeyId: principalIds?.principalApiKeyId ?? null,
+      isSuperAdmin: acl.isSuperAdmin,
+      requiredFeatures: ['ai_assistant.view', ...(agentDef.requiredFeatures ?? [])],
+    })
+
     const runId = randomUUID()
     const response = await runAiAgentText({
       agentId,
@@ -725,8 +737,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       authContext: {
         tenantId: auth.tenantId ?? null,
         organizationId: auth.orgId ?? null,
+        ...(allowedOrganizationIds !== undefined ? { allowedOrganizationIds } : {}),
         userId: auth.sub,
-        ...(await resolveToolPrincipalIds(container, auth)),
+        ...(principalIds ?? {}),
         features: acl.features,
         isSuperAdmin: acl.isSuperAdmin,
       },
