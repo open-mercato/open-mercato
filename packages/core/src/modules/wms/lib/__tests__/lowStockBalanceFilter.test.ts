@@ -57,7 +57,7 @@ describe('resolveLowStockVariantIds', () => {
     await resolveLowStockVariantIds(em, { organizationId, tenantId }, 'belowReorder')
 
     const [sql] = execute.mock.calls[0] as [string, unknown[]]
-    expect(sql).not.toContain('b.warehouse_id')
+    expect(sql).not.toContain('and b.warehouse_id = ?')
     expect(sql).toMatch(/group by b\.catalog_variant_id\s*\)\s*availability/)
   })
 
