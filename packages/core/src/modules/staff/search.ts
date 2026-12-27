@@ -323,7 +323,7 @@ export const searchConfig: SearchModuleConfig = {
       fieldPolicy: {
         searchable: ['name', 'code', 'description', 'project_type', 'cost_center'],
         excluded: projectRestrictedFields,
-        tokenExcludedFields: projectRestrictedFields,
+        tokenExcluded: projectRestrictedFields,
         nonSearchableMetadataFields: projectRestrictedFields,
       },
     },
@@ -382,7 +382,7 @@ export const searchConfig: SearchModuleConfig = {
       fieldPolicy: {
         searchable: ['reference', 'title'],
         excluded: reportRestrictedFields,
-        tokenExcludedFields: reportRestrictedFields,
+        tokenExcluded: reportRestrictedFields,
         nonSearchableMetadataFields: reportRestrictedFields,
       },
     },
@@ -450,7 +450,7 @@ export const searchConfig: SearchModuleConfig = {
         searchable: ['notes'],
         literalSearchFields: ['notes'],
         excluded: entryRestrictedFields,
-        tokenExcludedFields: entryRestrictedFields,
+        tokenExcluded: entryRestrictedFields,
         nonSearchableMetadataFields: entryRestrictedFields,
       },
     },
