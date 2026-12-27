@@ -12,6 +12,7 @@ import {
 } from '@open-mercato/core/modules/catalog/data/entities'
 import { CustomerEntity } from '@open-mercato/core/modules/customers/data/entities'
 import { SalesOrder } from '@open-mercato/core/modules/sales/data/entities'
+import type { SalesDocumentLookupService } from '@open-mercato/core/modules/sales/services/salesDocumentLookupService'
 import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { normalizeDictionaryValue } from '@open-mercato/core/modules/dictionaries/lib/utils'
 import type { ImportItem } from '@open-mercato/core/modules/data_sync/lib/adapter'
@@ -23,12 +24,12 @@ import {
   sanitizeHandle,
   sanitizeSku,
   shopifyNumericId,
-  shopifyOrderIsFullyPaid,
+  initialShopifyPayment,
   splitPersonName,
   variantPriceAmount,
   type CatalogLink,
 } from './map'
-import { SHOPIFY_INTEGRATION_ID, type ShopifyCustomerNode, type ShopifyOrderNode, type ShopifyProductNode } from './types'
+import { SHOPIFY_INTEGRATION_ID, type ShopifyCustomerNode, type ShopifyMoney, type ShopifyOrderNode, type ShopifyProductNode } from './types'
 
 const PRODUCT_ENTITY = 'catalog_product'
 const VARIANT_ENTITY = 'catalog_product_variant'
@@ -75,7 +76,33 @@ function readResultId(result: unknown, key: string): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
-export async function createShopifyImporter(scope: TenantScope): Promise<ShopifyImporter> {
+function unambiguousMatch<RecordType>(records: RecordType[]): RecordType | null {
+  if (records.length > 1) throw new Error('[internal] Ambiguous Shopify catalog match.')
+  return records[0] ?? null
+}
+
+type InitialPayment = NonNullable<ReturnType<typeof initialShopifyPayment>>
+
+function isShopifyMoney(value: unknown): value is ShopifyMoney {
+  return !!value && typeof value === 'object'
+    && 'amount' in value && typeof value.amount === 'string'
+    && 'currencyCode' in value && typeof value.currencyCode === 'string'
+}
+
+function readInitialPayment(order: SalesOrder, sourceId: string): InitialPayment | null {
+  const snapshot = order.metadata?.shopifyInitialPayment
+  if (snapshot == null) return null
+  const { id, name, createdAt, currencyCode, displayFinancialStatus, received, refunded } = snapshot as Record<string, unknown>
+  if (id !== sourceId || typeof name !== 'string' || typeof createdAt !== 'string'
+    || currencyCode !== order.currencyCode
+    || (displayFinancialStatus !== null && typeof displayFinancialStatus !== 'string')
+    || !isShopifyMoney(received) || (refunded !== null && !isShopifyMoney(refunded))) {
+    throw new Error('[internal] Invalid Shopify initial payment snapshot.')
+  }
+  return { id, name, createdAt, currencyCode, displayFinancialStatus, received, refunded }
+}
+
+export async function createShopifyImporter(scope: TenantScope, signal?: AbortSignal): Promise<ShopifyImporter> {
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
   const mapping = container.resolve('externalIdMappingService') as ExternalIdMappingService
@@ -124,19 +151,30 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
   async function upsertPrice(variantId: string, productId: string, amount: number, currencyCode: string): Promise<void> {
     const kind = await resolvePriceKind()
     if (!kind || !/^[A-Z]{3}$/.test(currencyCode)) return
-    const existing = await findOneWithDecryption(
+    const existing = unambiguousMatch(await findWithDecryption(
       em,
       CatalogProductPrice,
       {
         variant: variantId,
         priceKind: kind.id,
         currencyCode,
+        minQuantity: 1,
+        maxQuantity: null,
+        offer: null,
+        channelId: null,
+        userId: null,
+        userGroupId: null,
+        customerId: null,
+        customerGroupId: null,
+        startsAt: null,
+        endsAt: null,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
       },
-      undefined,
+      { limit: 2 },
       scope,
-    )
+    ))
+    signal?.throwIfAborted()
     if (existing) {
       await commandBus.execute('catalog.prices.update', {
         input: {
@@ -164,26 +202,31 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
     })
   }
 
-  async function recordOrderPayment(orderId: string, order: ShopifyOrderNode): Promise<void> {
-    const received = order.totalReceived
-      ?? (shopifyOrderIsFullyPaid(order.displayFinancialStatus) ? order.total : null)
-    const amount = received ? Number(received.amount) : 0
-    if (!Number.isFinite(amount) || amount <= 0) return
-    const refundedAmount = order.totalRefunded ? Number(order.totalRefunded.amount) : 0
-    if (!Number.isFinite(refundedAmount) || refundedAmount < 0 || refundedAmount > amount) {
-      throw new Error('[internal] Invalid Shopify refunded payment amount.')
+  async function recordOrderPayment(orderId: string, order: InitialPayment, replay: boolean): Promise<boolean> {
+    const operationKey = `sync_shopify:initial:${order.id}`
+    if (replay) {
+      const sales = container.resolve<SalesDocumentLookupService>('salesDocumentLookupService')
+      if (await sales.findPaymentByOperationKey({ ...scope, orderId, operationKey })) return false
     }
+    const amount = Number(order.received.amount)
+    const refundedAmount = order.refunded ? Number(order.refunded.amount) : 0
     const currencyCode = order.currencyCode.trim().toUpperCase()
-    if (!/^[A-Z]{3}$/.test(currencyCode)) return
+    if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(refundedAmount) || refundedAmount < 0
+      || refundedAmount > amount || order.received.currencyCode !== currencyCode
+      || (order.refunded && order.refunded.currencyCode !== currencyCode)) {
+      throw new Error('[internal] Invalid Shopify payment amounts.')
+    }
     const statusEntryId = await resolvePaymentStatusEntryId(
       mapShopifyPaymentStatusValue(order.displayFinancialStatus) ?? 'received',
     )
     const placedAt = order.createdAt ? new Date(order.createdAt) : new Date()
+    signal?.throwIfAborted()
     await commandBus.execute('sales.payments.create', {
       input: {
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
         orderId,
+        operationKey,
         amount,
         capturedAmount: amount,
         refundedAmount,
@@ -191,7 +234,7 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
         ...(statusEntryId ? { statusEntryId } : {}),
         receivedAt: placedAt,
         capturedAt: placedAt,
-        paymentReference: order.name,
+        paymentReference: order.name.slice(0, 191),
         metadata: {
           shopifyOrderId: order.id,
           shopifyFinancialStatus: order.displayFinancialStatus,
@@ -200,12 +243,14 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
       },
       ctx,
     })
+    return true
   }
 
   async function backfillOrderCustomer(
     orderId: string,
     customerEntityId: string,
   ): Promise<boolean> {
+    signal?.throwIfAborted()
     await commandBus.execute('sales.orders.update', {
       input: {
         id: orderId,
@@ -222,14 +267,14 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
     async upsertProduct(product, currencyCode) {
       try {
         const localId = await mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, PRODUCT_ENTITY, product.id, scope)
-        const existing = localId
-          ? await findOneWithDecryption(em, CatalogProduct, {
-              id: localId,
-              tenantId: scope.tenantId,
-              organizationId: scope.organizationId,
-              deletedAt: null,
-            }, undefined, scope)
+        const mappedProduct = localId
+          ? await findOneWithDecryption(em, CatalogProduct, { ...scope, id: localId, deletedAt: null }, undefined, scope)
           : null
+        const existing = mappedProduct ?? unambiguousMatch(await findWithDecryption(em, CatalogProduct, {
+          ...scope,
+          deletedAt: null,
+          metadata: { $contains: { shopifyProductId: product.id } },
+        }, { limit: 2 }, scope))
         const lead = primaryVariant(product)
         const title = product.title.trim() || 'Untitled product'
         const action = existing ? 'update' as const : 'create' as const
@@ -260,8 +305,10 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
           metadata,
         }
 
-        let productId = existing?.id ?? null
+        signal?.throwIfAborted()
+        let productId: string
         if (existing) {
+          productId = existing.id
           await commandBus.execute('catalog.products.update', {
             input: { ...sharedInput, id: existing.id },
             ctx,
@@ -271,24 +318,27 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
             input: sharedInput,
             ctx,
           })
-          productId = readResultId(result, 'productId')
-          if (!productId) throw new Error('Product command did not return an id.')
+          const createdId = readResultId(result, 'productId')
+          if (!createdId) throw new Error('[internal] Product command did not return an id.')
+          productId = createdId
         }
 
+        await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, PRODUCT_ENTITY, productId, product.id, scope)
         for (const [index, variant] of product.variants.entries()) {
+          signal?.throwIfAborted()
           const variantLocalId = await mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, VARIANT_ENTITY, variant.id, scope)
-          const existingVariant = variantLocalId
-            ? await findOneWithDecryption(em, CatalogProductVariant, {
-                id: variantLocalId,
-                tenantId: scope.tenantId,
-                organizationId: scope.organizationId,
-                deletedAt: null,
-              }, undefined, scope)
+          const liveVariant = { ...scope, product: productId, deletedAt: null }
+          const mappedVariant = variantLocalId
+            ? await findOneWithDecryption(em, CatalogProductVariant, { ...liveVariant, id: variantLocalId }, undefined, scope)
             : null
+          const existingVariant = mappedVariant ?? unambiguousMatch(await findWithDecryption(em, CatalogProductVariant, {
+            ...liveVariant,
+            metadata: { $contains: { shopifyVariantId: variant.id } },
+          }, { limit: 2 }, scope))
           const variantInput = {
             organizationId: scope.organizationId,
             tenantId: scope.tenantId,
-            productId: productId!,
+            productId,
             name: variant.title,
             sku: sanitizeSku(variant.sku) ?? undefined,
             barcode: variant.barcode ?? undefined,
@@ -301,6 +351,7 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
               shopifyCompareAtPrice: variant.compareAtPrice,
             },
           }
+          signal?.throwIfAborted()
           let variantId: string
           if (existingVariant) {
             await commandBus.execute('catalog.variants.update', {
@@ -318,11 +369,11 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
             variantId = createdVariantId
           }
           await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, VARIANT_ENTITY, variantId, variant.id, scope)
+          signal?.throwIfAborted()
           const amount = variantPriceAmount(variant)
-          if (amount !== null) await upsertPrice(variantId, productId!, amount, currencyCode)
+          if (amount !== null) await upsertPrice(variantId, productId, amount, currencyCode)
         }
 
-        await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, PRODUCT_ENTITY, productId!, product.id, scope)
         return {
           externalId: product.id,
           action,
@@ -358,6 +409,7 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
           isActive: true,
         }
         const commandId = existing ? 'customers.people.update' : 'customers.people.create'
+        signal?.throwIfAborted()
         const { result } = await commandBus.execute(commandId, {
           input: existing ? { ...input, id: existing.id } : input,
           ctx,
@@ -388,6 +440,9 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
           : null
 
         if (existingOrder) {
+          const payment = readInitialPayment(existingOrder, order.id)
+          const recovered = payment && await recordOrderPayment(existingOrder.id, payment, true)
+          signal?.throwIfAborted()
           // Backfill customer when missing, or when the linked person was deleted (#7398 / #7397).
           if (order.customerId) {
             const linkedPerson = existingOrder.customerEntityId
@@ -425,8 +480,8 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
           }
           return {
             externalId: order.id,
-            action: 'skip',
-            data: { localId: existingOrder.id, reason: 'already_imported' },
+            action: recovered ? 'update' : 'skip',
+            data: { localId: existingOrder.id, reason: recovered ? 'payment_recovered' : 'already_imported' },
           }
         }
 
@@ -444,6 +499,7 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
 
         const catalogByVariantId = new Map<string, CatalogLink>()
         for (const line of order.lines) {
+          signal?.throwIfAborted()
           if (!line.variantId || catalogByVariantId.has(line.variantId)) continue
           const variantId = await mapping.lookupLocalId(SHOPIFY_INTEGRATION_ID, VARIANT_ENTITY, line.variantId, scope)
           if (!variantId) continue
@@ -462,36 +518,22 @@ export async function createShopifyImporter(scope: TenantScope): Promise<Shopify
           ? await resolvePaymentStatusEntryId(paymentStatusValue)
           : null
 
-        const { result } = await commandBus.execute('sales.orders.create', {
-          input: buildOrderCommandInput({
-            scope,
-            order,
-            customerEntityId: liveCustomerId,
-            catalogByVariantId,
-            paymentStatusEntryId,
-          }),
-          ctx,
+        const input = buildOrderCommandInput({
+          scope,
+          order,
+          customerEntityId: liveCustomerId,
+          catalogByVariantId,
+          paymentStatusEntryId,
         })
+        signal?.throwIfAborted()
+        const { result } = await commandBus.execute('sales.orders.create', { input, ctx })
         const orderId = readResultId(result, 'orderId')
         if (!orderId) throw new Error('Order command did not return an id.')
         await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, ORDER_ENTITY, orderId, order.id, scope)
 
-        try {
-          await recordOrderPayment(orderId, order)
-        } catch (paymentError) {
-          // Order is already mapped; surface payment failure without failing the import item.
-          return {
-            externalId: order.id,
-            action: 'create',
-            data: {
-              localId: orderId,
-              name: order.name,
-              lineCount: order.lines.length,
-              shopifyTotal: order.total,
-              paymentWarning: paymentError instanceof Error ? paymentError.message : 'payment_failed',
-            },
-          }
-        }
+        signal?.throwIfAborted()
+        const payment = initialShopifyPayment(order)
+        if (payment) await recordOrderPayment(orderId, payment, false)
 
         return {
           externalId: order.id,

@@ -54,7 +54,7 @@ function storedAttachment(id: string, externalId: string): Attachment {
   } as unknown as Attachment
 }
 
-function createMediaWorld(attachments: Attachment[]) {
+function createMediaWorld(attachments: Attachment[], defaultMediaId = 'attachment-kept') {
   const commandBus = {
     execute: jest.fn(async (commandId: string, { input }: { input: Record<string, unknown> }) => {
       switch (commandId) {
@@ -90,7 +90,10 @@ function createMediaWorld(attachments: Attachment[]) {
     throw new Error(`[internal] unexpected dependency: ${key}`)
   })
   mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
-    if (entity === CatalogProduct && where.id === PRODUCT_ID) return { id: PRODUCT_ID, deletedAt: null }
+    if (entity === CatalogProduct && where.id === PRODUCT_ID) {
+      const filter = where.defaultMediaId as { $in: string[] } | undefined
+      return filter && !filter.$in.includes(defaultMediaId) ? null : { id: PRODUCT_ID, deletedAt: null, defaultMediaId }
+    }
     if (entity === CatalogProductVariant && where.product === PRODUCT_ID) return { id: 'variant-1', product: PRODUCT_ID }
     return null
   })
@@ -112,7 +115,7 @@ function createMediaWorld(attachments: Attachment[]) {
       throw new Error('[internal] no download expected in test')
     }),
   }
-  return { client }
+  return { client, commandBus }
 }
 
 function buildMediaMapping(): AkeneoDataMapping {
@@ -177,6 +180,42 @@ describe('akeneo catalog importer media reconciliation', () => {
     expect(mockDeletePartitionFile).not.toHaveBeenCalled()
     expect(mockEmitCrudSideEffects).toHaveBeenCalledWith(expect.objectContaining({ action: 'deleted', entity: stale }))
   })
+
+  it.each([null, '', []])('releases the last cleared image and clears its default for %j', async (data) => {
+    const stale = storedAttachment('attachment-kept', KEPT_EXTERNAL_ID)
+    const local = storedAttachment('local', 'product:image:main_image:local.png:0')
+    local.storageMetadata = { ...local.storageMetadata, source: 'manual' }
+    const otherField = storedAttachment('other', 'product:image:gallery:other.png:0')
+    const world = createMediaWorld([stale, local, otherField])
+    const importer = await createAkeneoImporter(world.client as never, scope)
+
+    await importer.upsertProduct({ ...product, values: { main_image: [{ data }] } }, buildMediaMapping())
+
+    expect(mockReleaseScoped).toHaveBeenCalledTimes(1)
+    expect(mockReleaseScoped).toHaveBeenCalledWith(expect.objectContaining({ attachmentId: stale.id }))
+    expect(world.commandBus.execute).toHaveBeenCalledWith('catalog.products.update', expect.objectContaining({
+      input: { id: PRODUCT_ID, defaultMediaId: null, defaultMediaUrl: null },
+    }))
+  })
+
+  it('does not clear a local default when releasing the final imported image', async () => {
+    const world = createMediaWorld([storedAttachment('attachment-kept', KEPT_EXTERNAL_ID)], 'manual')
+    const importer = await createAkeneoImporter(world.client as never, scope)
+    await importer.upsertProduct({ ...product, values: { main_image: [] } }, buildMediaMapping())
+    expect(mockReleaseScoped).toHaveBeenCalledTimes(1)
+    expect(world.commandBus.execute).not.toHaveBeenCalledWith('catalog.products.update', expect.objectContaining({
+      input: expect.objectContaining({ defaultMediaId: null }),
+    }))
+  })
+
+  it.each([{}, { main_image: [{ locale: 'de_DE', data: null }] }, { main_image: [{}] }])(
+    'does not treat unavailable media as cleared for %j', async (values) => {
+      const world = createMediaWorld([storedAttachment('attachment-kept', KEPT_EXTERNAL_ID)])
+      const importer = await createAkeneoImporter(world.client as never, scope)
+      await importer.upsertProduct({ ...product, values }, buildMediaMapping())
+      expect(mockReleaseScoped).not.toHaveBeenCalled()
+    },
+  )
 
   it('skips the deleted event without failing the product when a concurrent delete already removed the row', async () => {
     const stale = storedAttachment('attachment-stale', 'product:image:main_image:old.png:0')

@@ -275,6 +275,21 @@ export function shopifyOrderIsFullyPaid(status: string | null | undefined): bool
   return status?.trim().toUpperCase() === 'PAID'
 }
 
+export function initialShopifyPayment(order: ShopifyOrderNode) {
+  const received = order.totalReceived
+    ?? (shopifyOrderIsFullyPaid(order.displayFinancialStatus) ? order.total : null)
+  if (!received || Number(received.amount) === 0) return null
+  return {
+    id: order.id,
+    name: order.name,
+    createdAt: order.createdAt,
+    currencyCode: order.currencyCode.trim().toUpperCase(),
+    displayFinancialStatus: order.displayFinancialStatus,
+    received,
+    refunded: order.totalRefunded ?? null,
+  }
+}
+
 export function buildOrderCommandInput(input: {
   scope: { organizationId: string; tenantId: string }
   order: ShopifyOrderNode
@@ -395,6 +410,7 @@ export function buildOrderCommandInput(input: {
       shopifyTotalTax: input.order.totalTax,
       shopifyTaxesIncluded: input.order.taxesIncluded,
       shopifyFinancialStatus: input.order.displayFinancialStatus,
+      shopifyInitialPayment: initialShopifyPayment(input.order),
     },
     lines,
     adjustments: adjustments.length > 0 ? adjustments : undefined,

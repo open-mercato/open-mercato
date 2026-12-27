@@ -1,4 +1,5 @@
 const getAuthFromRequest = jest.fn()
+const resolveScope = jest.fn()
 const isEnabled = jest.fn()
 const resolveCredentials = jest.fn()
 
@@ -11,6 +12,9 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: (...args: unknown[]) => getAuthFromRequest(...args) }))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) => resolveScope(...args),
+}))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (name: string) => {
@@ -29,6 +33,7 @@ const call = () => GET(new Request('http://localhost/api/gus_regon/status')) as 
 beforeEach(() => {
   jest.clearAllMocks()
   getAuthFromRequest.mockResolvedValue({ sub: 'u1', tenantId: 't1', orgId: 'o1' })
+  resolveScope.mockResolvedValue('o2')
   isEnabled.mockResolvedValue(true)
   resolveCredentials.mockResolvedValue({ environment: 'production', apiKey: 'super-secret', showOnCompanyForms: true })
 })
@@ -41,11 +46,11 @@ describe('GET /api/gus_regon/status', () => {
   it('returns 401 without an authenticated tenant and 400 without an organization', async () => {
     getAuthFromRequest.mockResolvedValueOnce(null)
     await expect(call()).resolves.toMatchObject({ status: 401 })
-    getAuthFromRequest.mockResolvedValueOnce({ sub: 'u1', tenantId: 't1', orgId: null })
+    resolveScope.mockResolvedValueOnce(null)
     await expect(call()).resolves.toMatchObject({ status: 400 })
   })
 
-  it('returns booleans for auth.orgId and never the key', async () => {
+  it('returns booleans for the selected organization and never the key', async () => {
     const result = await call()
     expect(result.status).toBe(200)
     expect(result.body).toEqual({
@@ -57,7 +62,11 @@ describe('GET /api/gus_regon/status', () => {
       companyFormsActive: true,
     })
     expect(JSON.stringify(result.body)).not.toContain('super-secret')
-    expect(resolveCredentials).toHaveBeenCalledWith('gus_regon', { organizationId: 'o1', tenantId: 't1' })
+    expect(isEnabled).toHaveBeenCalledWith('gus_regon', { organizationId: 'o2', tenantId: 't1' })
+    expect(resolveScope).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.any(Request), auth: expect.objectContaining({ orgId: 'o1' }), container: expect.anything(),
+    }))
+    expect(resolveCredentials).toHaveBeenCalledWith('gus_regon', { organizationId: 'o2', tenantId: 't1' })
   })
 
   it('returns 500 without details on unexpected errors', async () => {

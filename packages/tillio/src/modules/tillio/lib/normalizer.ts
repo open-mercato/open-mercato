@@ -12,7 +12,7 @@ import { parseTillioTimestamp } from './tz'
 const stringish = z.union([z.string(), z.number()]).transform((value) => String(value))
 
 const tillioCallSchema = z.object({
-  id: stringish,
+  id: stringish.pipe(z.string().trim().min(1)),
   date: stringish.optional(),
   type: stringish.optional(),
   caller: stringish.optional(),

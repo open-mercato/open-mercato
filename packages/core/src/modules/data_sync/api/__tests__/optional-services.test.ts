@@ -2,6 +2,7 @@
 
 import { asValue, createContainer } from 'awilix'
 import type { createSyncScheduleService } from '../../lib/sync-schedule-service'
+import { withRunInput } from '../../lib/run-input'
 import { registerDataSyncAdapter } from '../../lib/adapter-registry'
 import { SyncRunOverlapError } from '../../lib/sync-run-service'
 import { register } from '../../di'
@@ -42,6 +43,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 beforeAll(() => {
   registerDataSyncAdapter({
     providerKey: 'test', direction: 'import', supportedEntities: [entityType],
+    streamImport: jest.fn(),
     getMapping: async () => ({ entityType, matchStrategy: 'externalId', fields: [] }),
   })
   mockContainer.register({
@@ -74,6 +76,15 @@ it('starts a run without a progress job', async () => {
   }))
   expect(response.status).toBe(201)
   expect(await response.json()).toEqual({ id: runId, progressJobId: null })
+})
+
+it('does not expose the saved provider input in operator-visible parameters', async () => {
+  const parameters = withRunInput({ dryRun: true }, {
+    initialCursor: 'source', mapping: { entityType, fields: [], matchStrategy: 'email' },
+  })
+  runService.getRun.mockResolvedValueOnce({ ...run, parameters } as typeof run)
+  const response = await detail(new Request('http://localhost/'), params)
+  expect((await response.json()).parameters).toEqual({ dryRun: true })
 })
 
 it('returns detail even for a previously linked progress job', async () => {

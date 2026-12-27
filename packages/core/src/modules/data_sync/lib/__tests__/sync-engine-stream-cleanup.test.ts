@@ -13,7 +13,7 @@ import type { SyncRunService } from '../sync-run-service'
 
 const mockGetDataSyncAdapter = jest.fn()
 const mockGetIntegration = jest.fn()
-const mockEmitDataSyncEvent = jest.fn(async () => undefined)
+const mockEmitDataSyncEvent = jest.fn(async (..._args: unknown[]) => undefined)
 
 jest.mock('../adapter-registry', () => ({
   getDataSyncAdapter: (...args: unknown[]) => mockGetDataSyncAdapter(...args),
@@ -35,6 +35,7 @@ jest.mock('../../../query_index/lib/coverage', () => ({
   refreshCoverageSnapshot: jest.fn(async () => undefined),
 }))
 
+import { requireRunInput, withRunInput } from '../run-input'
 import { createSyncEngine } from '../sync-engine'
 import { SyncRunOwnershipConflictError } from '../sync-run-service'
 
@@ -173,5 +174,80 @@ describe('sync engine closes adapter streams on every exit path', () => {
     // A displaced worker stays silent — it must not finalize a run another
     // worker is still advancing.
     expect(syncRunService.markStatus).not.toHaveBeenCalledWith('run-1', 'failed', scope, expect.anything())
+  })
+})
+
+describe('sync run termination and restart', () => {
+  it('lets only the terminal winner publish completion when two workers drain an empty run', async () => {
+    mockGetDataSyncAdapter.mockReturnValue({
+      getMapping: jest.fn(async () => ({ entityType: 'customers', fields: [], matchStrategy: 'externalId' })),
+      streamImport: async function* () {},
+    })
+    let completed = false
+    const markStatus = jest.fn(async (_id: string, status: string) => {
+      if (completed) return null
+      completed = status === 'completed'
+      return { ...baseRun, status }
+    })
+    const { engine, progressService } = createEngine({
+      syncRunService: { markStatus: markStatus as unknown as SyncRunService['markStatus'] },
+    })
+    await Promise.all([engine.runImport(baseRun.id, 100, scope), engine.runImport(baseRun.id, 100, scope)])
+    expect(progressService.completeJob).toHaveBeenCalledTimes(1)
+    expect(mockEmitDataSyncEvent.mock.calls.map(([event]) => event)).toEqual([
+      'data_sync.run.started', 'data_sync.run.started', 'data_sync.run.completed',
+    ])
+  })
+
+  it.each(['import', 'export'] as const)('settles an %s mapping failure exactly once even after redelivery', async (direction) => {
+    const stream = jest.fn()
+    mockGetDataSyncAdapter.mockReturnValue({
+      getMapping: jest.fn(async () => { throw new Error('mapping unavailable') }),
+      streamImport: stream,
+      streamExport: stream,
+    })
+    let failed = false
+    const markStatus = jest.fn(async (_id: string, status: string) => {
+      if (failed) return null
+      failed = status === 'failed'
+      return { ...baseRun, direction, status }
+    })
+    const { engine, progressService } = createEngine({
+      syncRunService: { markStatus: markStatus as unknown as SyncRunService['markStatus'] },
+    })
+    const run = direction === 'import' ? engine.runImport : engine.runExport
+    await run(baseRun.id, 100, scope)
+    await run(baseRun.id, 100, scope)
+    expect(stream).not.toHaveBeenCalled()
+    expect(progressService.failJob).toHaveBeenCalledTimes(1)
+    expect(progressService.failJob).toHaveBeenCalledWith(baseRun.progressJobId, { errorMessage: 'mapping unavailable' }, scope)
+    expect(mockEmitDataSyncEvent.mock.calls.map(([event]) => event)).toEqual(['data_sync.run.started', 'data_sync.run.failed'])
+    expect(mockEmitDataSyncEvent).toHaveBeenCalledWith(
+      'data_sync.run.failed',
+      expect.objectContaining({ runId: baseRun.id, direction, error: 'mapping unavailable' }),
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    )
+  })
+
+  it.each([null, 'offset-1'])('reuses the original mapping when the retry cursor is %s', async (cursor) => {
+    const original = {
+      entityType: 'customers',
+      matchStrategy: 'email' as const,
+      fields: [{ externalField: 'Primary', localField: 'email', externalColumnIndex: 2 }],
+    }
+    const getMapping = jest.fn(async () => ({ ...original, fields: [{ externalField: 'Alternate', localField: 'email' }] }))
+    const streamImport = jest.fn(async function* () {})
+    mockGetDataSyncAdapter.mockReturnValue(requireRunInput({
+      providerKey: 'fixture', direction: 'import', supportedEntities: ['customers'], getMapping, streamImport,
+    }))
+    const parameters = withRunInput({ dryRun: true }, { initialCursor: 'offset-0', mapping: original })
+    const { engine } = createEngine({
+      syncRunService: { getRun: jest.fn().mockResolvedValue({ ...baseRun, parameters, cursor }) },
+    })
+    await engine.runImport(baseRun.id, 100, scope)
+    expect(getMapping).not.toHaveBeenCalled()
+    expect(streamImport).toHaveBeenCalledWith(expect.objectContaining({
+      mapping: original, parameters: { dryRun: true }, cursor: cursor ?? 'offset-0',
+    }))
   })
 })

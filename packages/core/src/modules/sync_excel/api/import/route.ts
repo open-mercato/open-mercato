@@ -11,6 +11,7 @@ import { z } from 'zod'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 import { isSyncRunOverlapError, type SyncRunService } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
 import { startDataSyncRun } from '@open-mercato/core/modules/data_sync/lib/start-run'
+import { withRunInput } from '@open-mercato/core/modules/data_sync/lib/run-input'
 import { SyncMapping } from '@open-mercato/core/modules/data_sync/data/entities'
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import type { IntegrationStateService } from '@open-mercato/core/modules/integrations/lib/state-service'
@@ -159,6 +160,7 @@ export async function POST(request: Request) {
     // acquires the scope lock and confirms no competing sync_excel import won
     // the race. Losing requests roll back / never mutate shared settings and
     // return 409.
+    const initialCursor = createCursor(upload.id, 0)
     const { run, progressJob } = await startDataSyncRun({
       syncRunService,
       progressService,
@@ -201,7 +203,8 @@ export async function POST(request: Request) {
         integrationId: 'sync_excel',
         entityType: input.entityType,
         direction: 'import',
-        cursor: createCursor(upload.id, 0),
+        cursor: initialCursor,
+        parameters: withRunInput(null, { initialCursor, mapping: input.mapping }),
         triggeredBy: auth.sub,
         batchSize: input.batchSize,
         progressJob: {

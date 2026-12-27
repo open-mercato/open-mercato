@@ -3,6 +3,10 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { ProgressJob } from '@open-mercato/core/modules/progress/data/entities'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -63,14 +67,16 @@ function resolveProgressService(container: Awaited<ReturnType<typeof createReque
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  if (!auth?.tenantId) {
     return NextResponse.json({ ok: false, code: 'unauthorized', message: 'Unauthorized' }, { status: 401 })
   }
 
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) return organizationScopeRequiredResponse()
   const credentialsService = container.resolve('integrationCredentialsService') as TillioCredentialsService
   const em = container.resolve('em') as EntityManager
-  const scope: IntegrationScope = { organizationId: auth.orgId, tenantId: auth.tenantId }
+  const scope: IntegrationScope = { organizationId, tenantId: auth.tenantId }
 
   const { readiness, environment, operator } = await resolvePullContext(credentialsService, em, scope)
 
@@ -88,7 +94,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  if (!auth?.tenantId) {
     return NextResponse.json({ ok: false, code: 'unauthorized', message: 'Unauthorized' }, { status: 401 })
   }
 
@@ -99,13 +105,15 @@ export async function POST(req: Request) {
   const body = parsedBody.data
 
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) return organizationScopeRequiredResponse()
   const credentialsService = container.resolve('integrationCredentialsService') as TillioCredentialsService
   const progressService = resolveProgressService(container)
   const em = container.resolve('em') as EntityManager
-  const scope: IntegrationScope = { organizationId: auth.orgId, tenantId: auth.tenantId }
+  const scope: IntegrationScope = { organizationId, tenantId: auth.tenantId }
   const progressContext = {
     tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    organizationId,
     userId: auth.sub ?? null,
   }
 
@@ -134,7 +142,7 @@ export async function POST(req: Request) {
     auth: {
       userId: auth.sub,
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
     },
     input: {
       resourceKind: PHONE_CALL_RESOURCE_KIND,
@@ -166,8 +174,14 @@ export async function POST(req: Request) {
   const withLock = createTillioLock(em, tillioPullLockKey(scope))
 
   return withLock(async () => {
-    const active = await progressService.getActiveJobs(progressContext)
-    if (active.some((job) => job.jobType === TILLIO_PULL_JOB_TYPE)) {
+    const active = await findOneWithDecryption(em, ProgressJob, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      jobType: TILLIO_PULL_JOB_TYPE,
+      status: { $in: ['pending', 'running'] },
+      parentJobId: null,
+    }, { fields: ['id'], disableIdentityMap: true }, scope)
+    if (active) {
       return NextResponse.json(
         { ok: false, code: 'pull_already_running', section: 'operator', message: 'A Tillio pull is already running.' },
         { status: 429 },

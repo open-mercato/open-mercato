@@ -5,6 +5,7 @@
   "tillio.credentials.apiUrl.label": "URL de la API de Tillio",
   "tillio.credentials.apiUrl.placeholder": "https://your-tillio-instance.example.com",
   "tillio.credentials.timeZone.helpText": "Zona IANA que usa la instancia para las horas de las llamadas. Déjalo vacío para usar Europe/Warsaw.",
+  "tillio.credentials.timeZone.invalid": "Introduce una zona horaria válida de Tillio, como Europe/Warsaw.",
   "tillio.credentials.timeZone.label": "Zona horaria de Tillio",
   "tillio.credentials.timeZone.placeholder": "Europe/Warsaw",
   "tillio.description": "Proveedor VoIP Tillio para el hub phone_calls (operador Ringostat).",

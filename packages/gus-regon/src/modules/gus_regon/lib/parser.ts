@@ -1,4 +1,5 @@
 import { XMLParser } from 'fast-xml-parser'
+import { normalizeNip } from './nip'
 import type { GusCompany } from './types'
 
 /**
@@ -115,7 +116,11 @@ export function parseSearchResult(resultXml: string, requestedNip: string): Pars
     return { kind: 'error', code, message: text(errorRecord, 'ErrorMessageEn') ?? text(errorRecord, 'ErrorMessagePl') }
   }
 
-  return { kind: 'found', companies: records.map((record) => mapSearchRecord(record, requestedNip)) }
+  const nip = normalizeNip(requestedNip)
+  const companies = records
+    .map((record) => mapSearchRecord(record, requestedNip))
+    .filter((company) => normalizeNip(company.nip) === nip)
+  return companies.length ? { kind: 'found', companies } : { kind: 'not_found' }
 }
 
 /**

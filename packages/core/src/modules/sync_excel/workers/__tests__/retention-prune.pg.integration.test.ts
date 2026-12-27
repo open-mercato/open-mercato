@@ -22,6 +22,7 @@ import {
 import { DefaultAttachmentService } from '../../../attachments/lib/attachment-service'
 import type { StorageDriver, StorageDriverFactory } from '../../../attachments/lib/drivers'
 import { SyncCursor, SyncRun } from '../../../data_sync/data/entities'
+import { withRunInput } from '../../../data_sync/lib/run-input'
 import { createSyncRunService } from '../../../data_sync/lib/sync-run-service'
 import { SyncExcelUpload, type SyncExcelUploadStatus } from '../../data/entities'
 import {
@@ -30,7 +31,7 @@ import {
   SYNC_EXCEL_RETENTION_SCHEDULE_KEY,
   SYNC_EXCEL_UPLOADS_RETENTION_ENV_VAR,
 } from '../../lib/retention'
-import { SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION } from '../../lib/upload-storage'
+import { createCursor, SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION } from '../../lib/upload-storage'
 import { Migration20260329181120_sync_excel } from '../../migrations/Migration20260329181120_sync_excel'
 import {
   Migration20261214234500_sync_excel_retention_indexes,
@@ -373,14 +374,14 @@ describeWithPostgres('TC-SYNC-EXCEL-RET-001 against disposable real PostgreSQL',
     const oldAPreviewed = await seedUploadWithFile({ ...tenantA, status: 'previewed', createdAt: pastCutoff })
     const oldACompleted = await seedUploadWithFile({ ...tenantA, status: 'completed', createdAt: pastCutoff, syncRunId: runACompleted })
     const oldAFailed = await seedUploadWithFile({ ...tenantA, status: 'failed', createdAt: pastCutoff, syncRunId: runAFailed })
-    const oldACancelledLink = await seedUploadWithFile({ ...tenantA, status: 'failed', createdAt: pastCutoff, syncRunId: runACancelled })
+    const oldACancelledLink = await seedUploadWithFile({ ...tenantA, status: 'importing', createdAt: pastCutoff, syncRunId: runACancelled })
 
     // Tenant A: active & young controls -> PRESERVED
     const youngACompleted = await seedUploadWithFile({ ...tenantA, status: 'completed', createdAt: insideWindow })
     const activeAImporting = await seedUploadWithFile({ ...tenantA, status: 'importing', createdAt: pastCutoff })
     const runARunning = await seedSyncRun({ ...tenantA, status: 'running' })
     const runAPaused = await seedSyncRun({ ...tenantA, status: 'paused' })
-    const oldALinkedRunning = await seedUploadWithFile({ ...tenantA, status: 'failed', createdAt: pastCutoff, syncRunId: runARunning })
+    const oldALinkedRunning = await seedUploadWithFile({ ...tenantA, status: 'importing', createdAt: pastCutoff, syncRunId: runARunning })
     const oldALinkedPaused = await seedUploadWithFile({ ...tenantA, status: 'uploaded', createdAt: pastCutoff, syncRunId: runAPaused })
 
     // Tenant A: source-file / artifact boundaries
@@ -427,6 +428,14 @@ describeWithPostgres('TC-SYNC-EXCEL-RET-001 against disposable real PostgreSQL',
     const activeBImporting = await seedUploadWithFile({ ...tenantB, status: 'importing', createdAt: pastCutoff })
     const runBPending = await seedSyncRun({ ...tenantB, status: 'pending' })
     const oldBLinkedPending = await seedUploadWithFile({ ...tenantB, status: 'previewed', createdAt: pastCutoff, syncRunId: runBPending })
+    const runBCancelled = await seedSyncRun({ ...tenantB, status: 'cancelled' })
+    const oldBResuming = await seedUploadWithFile({ ...tenantB, status: 'importing', createdAt: pastCutoff, syncRunId: runBCancelled })
+    await fork().nativeUpdate(SyncRun, { ...tenantB, id: runBPending }, {
+      parameters: withRunInput(null, {
+        mapping: { entityType: 'customers.person', fields: [], matchStrategy: 'email' },
+        initialCursor: createCursor(oldBResuming.uploadId, 0),
+      }),
+    })
 
     // Run 1 via worker entrypoint
     await syncExcelRetentionHandle(makeJob({ module: SYNC_EXCEL_MODULE_ID }), makeContext())
@@ -473,6 +482,7 @@ describeWithPostgres('TC-SYNC-EXCEL-RET-001 against disposable real PostgreSQL',
       youngBCompleted,
       activeBImporting,
       oldBLinkedPending,
+      oldBResuming,
     ]) {
       expect(remainingUploads.has(preserved.uploadId)).toBe(true)
       expect(remainingAttachments.has(preserved.attachmentId)).toBe(true)

@@ -25,7 +25,7 @@ One data-sync integration, `sync_shopify`, with a Dev Dashboard Client ID and cl
 
 - products, variants, and prices go through `catalog.products.*`, `catalog.variants.*`, and `catalog.prices.*` (mutation guards, CRUD events, and indexing stay on the command path)
 - customers go through `customers.people.create` / `customers.people.update`
-- orders go through `sales.orders.create` once; a second run skips an order that already has an external-id mapping
+- orders go through `sales.orders.create` once. A repeat run can finish an interrupted initial payment on a mapped order.
 - product variant connections and order line-item connections are drained with nested cursors before the parent is imported
 - order lines carry discounts (`discountAmount` / `discountAmountBasis: 'line'`), shipping adjustments, and tax amounts, respecting Shopify `taxesIncluded`
 
@@ -145,6 +145,12 @@ Unit tests cover nested pagination fixtures, order financial mapping (tax-inclus
 - 2026-10-20 — Tax-inclusive `taxRate` mapping (#7395), shipping tax (#7396), recreate after local delete (#7397), customer backfill (#7398), PAID → payment record (#7399). Polish health label `Nieprawidłowy`.
 
 - 2026-11-06 — Correct gross-to-net line discounts and combined item tax rates; import initial partial payments/refunds and current order totals; extend calculator, importer, and fake-API integration regressions; complete Spanish, German, and Korean locales.
+
+- 2026-12-27 — Recover interrupted product and initial payment writes, preserve restricted prices and stop between records on cancellation (#14513).
+
+## Replay compatibility (#14513)
+
+New orders save the initial payment amounts with the order. A retry uses those amounts and the same operation key even if Shopify has since changed the totals. A lost acknowledgement must leave exactly one payment. Older mapped orders without this snapshot stay untouched. This change requires no migration or historical payment reconciliation.
 
 ## Validation — 2026-11-06
 

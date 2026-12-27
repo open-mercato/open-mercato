@@ -5,6 +5,7 @@
   "tillio.credentials.apiUrl.label": "Tillio API 주소",
   "tillio.credentials.apiUrl.placeholder": "https://your-tillio-instance.example.com",
   "tillio.credentials.timeZone.helpText": "인스턴스가 통화 시각을 기록하는 IANA 시간대입니다. 비워 두면 Europe/Warsaw가 적용됩니다.",
+  "tillio.credentials.timeZone.invalid": "올바른 Tillio 시간대를 입력하세요. 예시 Europe/Warsaw",
   "tillio.credentials.timeZone.label": "Tillio 시간대",
   "tillio.credentials.timeZone.placeholder": "Europe/Warsaw",
   "tillio.description": "phone_calls 허브를 위한 Tillio VoIP 공급자(Ringostat 오퍼레이터).",

@@ -132,6 +132,7 @@ describe('data_sync retry route — run parameters', () => {
       providerKey: 'excel',
       direction: 'import',
       supportedEntities: ['customers.person'],
+      streamImport: jest.fn(),
       runParameters: [
         { key: 'startId', label: 'Start id', type: 'number', min: 0 },
         { key: 'dryRun', label: 'Dry run', type: 'boolean' },
@@ -163,6 +164,7 @@ describe('data_sync retry route — run parameters', () => {
       providerKey: 'excel',
       direction: 'import',
       supportedEntities: ['customers.person'],
+      streamImport: jest.fn(),
       runParameters: [{ key: 'dryRun', label: 'Dry run', type: 'boolean' }],
     })
 
@@ -180,6 +182,7 @@ describe('data_sync retry route — run parameters', () => {
       providerKey: 'excel',
       direction: 'import',
       supportedEntities: ['customers.person'],
+      streamImport: jest.fn(),
       runParameters: [
         { key: 'startId', label: 'Start id', type: 'number', min: 1_000_000 },
         { key: 'dryRun', label: 'Dry run', type: 'boolean' },
@@ -201,6 +204,7 @@ describe('data_sync retry route — run parameters', () => {
       providerKey: 'excel',
       direction: 'import',
       supportedEntities: ['customers.person', 'orders'],
+      streamImport: jest.fn(),
       runParameters: [
         { key: 'startId', label: 'Start id', type: 'number', min: 0, entityType: 'orders' },
         { key: 'dryRun', label: 'Dry run', type: 'boolean' },
@@ -220,6 +224,7 @@ describe('data_sync retry route — run parameters', () => {
       providerKey: 'excel',
       direction: 'import',
       supportedEntities: ['customers.person'],
+      streamImport: jest.fn(),
     })
 
     const response = await callRetry()

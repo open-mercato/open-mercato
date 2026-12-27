@@ -23,7 +23,7 @@ import { Switch } from '@open-mercato/ui/primitives/switch'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { PasswordInput } from '@open-mercato/ui/primitives/password-input'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@open-mercato/ui/primitives/tabs'
+import { Tabs, TabsContent, TabsContext, TabsList, TabsTrigger, useTabsContext } from '@open-mercato/ui/primitives/tabs'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -373,6 +373,17 @@ function buildCredentialFields(
       type: 'text' as const,
     }
   })
+}
+
+function CredentialsPanel({ children }: { children: React.ReactNode }) {
+  const tabs = useTabsContext()
+  return (
+    <TabsContext.Provider value={{ ...tabs, value: 'credentials' }}>
+      <TabsContent value="credentials" hidden={tabs.value !== 'credentials'} className="mt-0">
+        {children}
+      </TabsContent>
+    </TabsContext.Provider>
+  )
 }
 
 function isHealthLog(log: LogEntry): boolean {
@@ -730,7 +741,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
           },
         } : prev)
         flash(t('integrations.detail.stateUpdated'), 'success')
-        void refreshDetail()
+        await refreshHealthSnapshot()
       } else {
         flash(t('integrations.detail.stateError'), 'error')
       }
@@ -739,7 +750,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     } finally {
       setIsTogglingState(false)
     }
-  }, [detail?.state.updatedAt, refreshDetail, integrationId, runMutationWithContext, t])
+  }, [detail?.state.updatedAt, refreshHealthSnapshot, integrationId, runMutationWithContext, t])
 
   const handleSaveCredentials = React.useCallback(async (values: Record<string, unknown>) => {
     if (!integrationId) return
@@ -808,14 +819,14 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
       if (call.ok) {
         setDetail((prev) => prev ? { ...prev, state: { ...prev.state, apiVersion: version } } : prev)
         flash(t('integrations.detail.version.saved'), 'success')
-        void refreshDetail()
+        await refreshHealthSnapshot()
       } else {
         flash(t('integrations.detail.version.saveError'), 'error')
       }
     } catch {
       flash(t('integrations.detail.version.saveError'), 'error')
     }
-  }, [detail?.state.updatedAt, refreshDetail, integrationId, runMutationWithContext, t])
+  }, [detail?.state.updatedAt, refreshHealthSnapshot, integrationId, runMutationWithContext, t])
 
   const handleHealthCheck = React.useCallback(async () => {
     if (!integrationId) return
@@ -844,7 +855,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
             lastHealthLatencyMs: result.latencyMs ?? prev.state.lastHealthLatencyMs,
           },
         } : prev)
-        void refreshLogs()
+        await refreshIntegrationRunActivityPanels({ loadLogs, loadDetail })
       } else {
         flash(t('integrations.detail.health.checkError'), 'error')
       }
@@ -853,7 +864,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
     } finally {
       setIsCheckingHealth(false)
     }
-  }, [refreshLogs, integrationId, runMutationWithContext, t])
+  }, [loadLogs, loadDetail, integrationId, runMutationWithContext, t])
 
   const hasVersions = Boolean(detail?.integration.apiVersions?.length)
   const integration = detail?.integration ?? null
@@ -1252,7 +1263,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
           </TabsList>
 
           {showCredentialsTab ? (
-            <TabsContent value="credentials" className="mt-0">
+            <CredentialsPanel>
               <section className="space-y-4 rounded-lg border bg-card p-6">
                 {detail.bundle ? (
                   <div className="rounded-lg border border-status-info-border bg-status-info-bg p-3 text-sm text-status-info-text">
@@ -1292,7 +1303,7 @@ export default function IntegrationDetailPage({ params }: IntegrationDetailPageP
                   </>
                 )}
               </section>
-            </TabsContent>
+            </CredentialsPanel>
           ) : null}
 
           {showVersionTab ? (

@@ -84,6 +84,8 @@
   "data_sync.dashboard.status.running": "En ejecución",
   "data_sync.dashboard.title": "Ejecuciones de sincronización",
   "data_sync.errors.integrationDisabled": "La integración está desactivada",
+  "data_sync.errors.missingRunInput": "Esta ejecución no tiene datos de entrada guardados. Vuelva a abrir la integración y confirme la asignación antes de repetir la importación.",
+  "data_sync.errors.unsupportedDirection": "Esta integración no admite la dirección de sincronización solicitada.",
   "data_sync.integrationTab.columns.actions": "Actions",
   "data_sync.integrationTab.columns.lastRun": "Last run",
   "data_sync.integrationTab.columns.value": "Value",

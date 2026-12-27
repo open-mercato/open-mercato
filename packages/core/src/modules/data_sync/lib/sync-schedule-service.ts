@@ -5,6 +5,9 @@ import { findAndCountWithDecryption, findOneWithDecryption } from '@open-mercato
 import { enforceCommandOptimisticLockWithGuards, enforceRecordGoneIsConflict } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAdapterForIntegration } from './adapter-registry'
+import { supportsSyncDirection, unsupportedDirectionError } from './direction'
 import { SyncSchedule } from '../data/entities'
 
 const logger = createLogger('data_sync').child({ component: 'sync-schedule-service' })
@@ -167,6 +170,11 @@ export function createSyncScheduleService(em: EntityManager, schedulerService?: 
           resourceId: input.id ?? `${input.integrationId}:${input.entityType}:${input.direction}`,
           expected: input.expectedUpdatedAt,
         })
+      }
+
+      const adapter = resolveAdapterForIntegration(input.integrationId)
+      if (adapter && !supportsSyncDirection(adapter, input.direction)) {
+        throw new CrudHttpError(422, await unsupportedDirectionError())
       }
 
       const id = existing?.id ?? randomUUID()

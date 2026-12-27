@@ -245,6 +245,12 @@ Data Sync passes the authenticated subject from the queue scope as the optional 
 
 New uploads use the configured private partition driver and fail before writing when it cannot be resolved. Excel uploads keep skipping attachment text extraction. Existing Excel uploads identified by the old local-path and metadata conventions remain readable from the original disk if the worker can reach it. Existing inline CSV metadata is available only after the same owner, partition, and scope checks. Re-upload a legacy file if its original disk is no longer reachable and its row has no inline copy.
 
+### Retained uploads and identity (#14513)
+
+Each import keeps its own column mapping and starting upload cursor. Reusing the same headers for another file cannot change a retry. If an older run has no verifiable mapping, select the columns again before importing. Cancelled or abandoned uploads become eligible for retention cleanup. Active work and queued retries keep their files.
+
+Rows need a usable email or external ID. Resolve both identities before writing, reject ambiguous or conflicting matches and respect the configured match strategy. When an email changes, the old address must be available to another customer in a later batch.
+
 ## Test Plan
 
 ### Unit / focused tests
@@ -307,6 +313,10 @@ New uploads use the configured private partition driver and fail before writing 
 - Operational logs/health updates are opt-in for this provider and do not add per-batch writes for existing `data_sync` providers unless they explicitly opt in later
 
 ## Changelog
+
+### 2026-12-27
+
+- Covered conflicting identities, mapping changes across uploads, restart from row one and retention during retries (#14513).
 
 ### 2026-03-29
 

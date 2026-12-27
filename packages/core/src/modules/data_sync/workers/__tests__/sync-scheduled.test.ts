@@ -48,6 +48,12 @@ jest.mock('../../lib/start-cursor', () => ({
 type WorkerModule = typeof import('../sync-scheduled')
 let handle: WorkerModule['default']
 
+const adapter = {
+  direction: 'bidirectional',
+  streamImport: jest.fn(),
+  streamExport: jest.fn(),
+}
+
 const scope = { organizationId: 'org-1', tenantId: 'tenant-1' }
 
 function buildContext() {
@@ -89,8 +95,21 @@ describe('data-sync scheduled worker', () => {
     }))
     mockProgressService.createJob.mockResolvedValue({ id: 'progress-1' })
     mockEm.flush.mockResolvedValue(undefined)
-    mockResolveAdapterForIntegration.mockReturnValue(null)
+    mockResolveAdapterForIntegration.mockReturnValue(adapter)
   })
+
+  it.each([null, { direction: 'import', streamImport: jest.fn() }, { direction: 'bidirectional' }])(
+    'does not launch a stale export schedule after the adapter loses export support',
+    async (current) => {
+      mockResolveAdapterForIntegration.mockReturnValueOnce(current)
+      const schedule = { id: 'schedule-1', integrationId: 'test', entityType: 'products', direction: 'export', isEnabled: true }
+      mockFindOneWithDecryption.mockResolvedValue(schedule)
+      await handle(buildJob(), buildContext())
+      expect(mockSyncRunService.createRun).not.toHaveBeenCalled()
+      expect(mockEnqueue).not.toHaveBeenCalled()
+      expect(schedule).not.toHaveProperty('lastRunAt')
+    },
+  )
 
   it('creates a ProgressJob and links it to the scheduled run', async () => {
     mockFindOneWithDecryption.mockResolvedValue({
@@ -195,6 +214,7 @@ describe('data-sync scheduled worker', () => {
       fullSync: false,
     })
     mockResolveAdapterForIntegration.mockReturnValue({
+      ...adapter,
       providerKey: 'excel',
       runParameters: [
         { key: 'dryRun', label: 'Dry run', type: 'boolean', defaultValue: true },
@@ -235,6 +255,7 @@ describe('data-sync scheduled worker', () => {
       fullSync: false,
     })
     mockResolveAdapterForIntegration.mockReturnValue({
+      ...adapter,
       providerKey: 'excel',
       runParameters: [
         { key: 'startId', label: 'Start id', type: 'number', min: 0, defaultValue: -5 },

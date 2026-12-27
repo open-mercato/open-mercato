@@ -20,6 +20,14 @@ test.describe('TC-GUS-001: GUS REGON lookup route guards', () => {
     expect(response.status()).toBe(400)
   })
 
+  test('rejects foreign prefixes and embedded letters before looking up an otherwise valid NIP', async ({ request }) => {
+    const token = await getAuthToken(request)
+    for (const nip of [`DE${VALID_NIP}`, '525x2344078']) {
+      const response = await lookup(request, token, nip)
+      expect(response.status()).toBe(400)
+    }
+  })
+
   test('rejects a NIP with an invalid checksum', async ({ request }) => {
     const token = await getAuthToken(request)
     const response = await lookup(request, token, BAD_NIP)

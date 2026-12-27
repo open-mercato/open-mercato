@@ -83,6 +83,11 @@ const mockEm = {
   find: jest.fn(),
   count: jest.fn(),
   flush: jest.fn(async () => undefined),
+  nativeUpdate: jest.fn(async (_entity: unknown, where: { syncRunId: string }, update: { status: string }) => {
+    if (where.syncRunId !== uploadRecord.syncRunId) return 0
+    uploadRecord.status = update.status
+    return 1
+  }),
 }
 
 const mockContainer = {
@@ -463,11 +468,6 @@ describe('sync_excel customers adapter', () => {
             primaryEmail: 'Ada@Example.com',
             createdAt: new Date('2024-01-01T00:00:00.000Z'),
           } as any,
-          {
-            id: 'newer-person-id',
-            primaryEmail: 'ada@example.com',
-            createdAt: new Date('2024-02-01T00:00:00.000Z'),
-          } as any,
         ]
       }
       if (criteria?.isPrimary) {
@@ -612,64 +612,96 @@ describe('sync_excel customers adapter', () => {
     })
   })
 
-  it('prefers external-id mappings over decrypted email fallback matches', async () => {
-    setUploadCsv([
-      'Record Id,Email,Lead Name',
-      'ext-existing,ada@example.com,Ada Lovelace',
-    ])
+  const personMapping: DataMapping = {
+    entityType: 'customers.person',
+    matchStrategy: 'externalId',
+    fields: [
+      { externalField: 'Record Id', localField: 'person.externalId', mappingKind: 'external_id' },
+      { externalField: 'Email', localField: 'person.primaryEmail', mappingKind: 'core' },
+      { externalField: 'Lead Name', localField: 'person.displayName', mappingKind: 'core' },
+    ],
+  }
+
+  function setEmailCandidates(people: Array<{ id: string; primaryEmail: string }>) {
+    mockFindWithDecryption.mockImplementation(async (_manager, _entity, criteria) => (
+      typeof criteria === 'object' && criteria && 'kind' in criteria && criteria.kind === 'person' ? people : []
+    ))
+  }
+
+  it.each(['externalId', 'email'] as const)('rejects conflicting identities with %s matching before any write', async (matchStrategy) => {
+    setUploadCsv(['Record Id,Email,Lead Name', 'ext-existing,ada@example.com,Ada Lovelace'])
     mockExternalIdMappingService.lookupLocalId.mockResolvedValueOnce('external-existing-id')
     setLivePeople(['external-existing-id'])
-    mockFindWithDecryption.mockImplementation(async (_entityManager: unknown, _entity: unknown, criteria: Record<string, unknown>) => {
-      if (criteria?.entityId) return []
-      if (criteria?.kind === 'person') {
-        return [
-          {
-            id: 'email-existing-id',
-            primaryEmail: 'ada@example.com',
-            createdAt: new Date('2024-01-01T00:00:00.000Z'),
-          } as any,
-        ]
-      }
-      return []
+    setEmailCandidates([{ id: 'email-existing-id', primaryEmail: 'ada@example.com' }])
+    const batches = await runImport({ ...personMapping, matchStrategy })
+    expect(batches[0].items[0]).toMatchObject({
+      action: 'failed',
+      data: { errorCode: 'sync_excel.identity_conflict' },
     })
-    mockCommandBus.execute.mockResolvedValue({ result: { entityId: 'external-existing-id' } })
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    expect(mockExternalIdMappingService.storeExternalIdMapping).not.toHaveBeenCalled()
+  })
 
-    const batches = []
-    for await (const batch of syncExcelCustomersAdapter.streamImport!({
+  it('refuses to choose between multiple people with the same normalized email', async () => {
+    setUploadCsv(['Record Id,Email,Lead Name', ',ada@example.com,Ada Lovelace'])
+    setEmailCandidates([
+      { id: 'person-1', primaryEmail: 'ADA@example.com' },
+      { id: 'person-2', primaryEmail: 'ada@example.com' },
+    ])
+    const batches = await runImport({ ...personMapping, matchStrategy: 'email' })
+    expect(batches[0].items[0]).toMatchObject({ action: 'failed', data: { errorCode: 'sync_excel.ambiguous_email' } })
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('releases a vacated email between batches and keeps both people distinct on replay', async () => {
+    setUploadCsv([
+      'Record Id,Email,Lead Name',
+      'ext-a,new@example.com,Ada Lovelace',
+      'ext-b,old@example.com,Ben Jones',
+    ])
+    setLivePeople(['person-a', 'person-b'])
+    const identities = new Map([['ext-a', 'person-a']])
+    mockExternalIdMappingService.lookupLocalId.mockImplementation(async (_provider, _type, key) => identities.get(key))
+    mockExternalIdMappingService.storeExternalIdMapping.mockImplementation(async (_provider, _type, id, key) => identities.set(key, id))
+    mockCommandBus.execute.mockResolvedValue({ result: { entityId: 'person-b' } })
+    setEmailCandidates([{ id: 'person-a', primaryEmail: 'OLD@example.com' }])
+    const first = await runImport(personMapping, 1)
+    expect(first.map((batch) => batch.items[0].action)).toEqual(['update', 'create'])
+    setEmailCandidates([
+      { id: 'person-a', primaryEmail: 'new@example.com' },
+      { id: 'person-b', primaryEmail: 'old@example.com' },
+    ])
+    const replay = await runImport(personMapping, 1)
+    expect(replay.map((batch) => batch.items[0].data.localId)).toEqual(['person-a', 'person-b'])
+    expect([...identities]).toEqual([['ext-a', 'person-a'], ['ext-b', 'person-b']])
+  })
+
+  it('rejects named rows without a durable identity on every replay', async () => {
+    setUploadCsv(['Record Id,Email,Lead Name', ', ,Ada Lovelace'])
+    for (const matchStrategy of ['externalId', 'email'] as const) {
+      const batches = await runImport({ ...personMapping, matchStrategy })
+      expect(batches[0].items[0]).toMatchObject({ action: 'failed', data: { errorCode: 'sync_excel.missing_identity' } })
+    }
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    expect(mockExternalIdMappingService.storeExternalIdMapping).not.toHaveBeenCalled()
+  })
+
+  it('does not settle a resumed upload when the previous generator closes late', async () => {
+    setUploadCsv(['Record Id,Email,Lead Name', 'ext-a,a@example.com,Ada', 'ext-b,b@example.com,Ben'])
+    const iterator = syncExcelCustomersAdapter.streamImport!({
       entityType: 'customers.person',
-      batchSize: 50,
+      batchSize: 1,
       credentials: {},
-      mapping: {
-        entityType: 'customers.person',
-        matchStrategy: 'externalId',
-        matchField: 'person.externalId',
-        fields: [
-          { externalField: 'Record Id', localField: 'person.externalId', mappingKind: 'external_id', dedupeRole: 'primary' },
-          { externalField: 'Email', localField: 'person.primaryEmail', mappingKind: 'core', dedupeRole: 'secondary' },
-          { externalField: 'Lead Name', localField: 'person.displayName', mappingKind: 'core' },
-        ],
-      },
-      scope: {
-        organizationId: 'org-1',
-        tenantId: 'tenant-1',
-      },
+      mapping: personMapping,
+      scope: { organizationId: 'org-1', tenantId: 'tenant-1' },
       runId: 'run-1',
       requestedBy: 'user-1',
-    })) {
-      batches.push(batch)
-    }
-
-    expect(batches[0].items[0]).toMatchObject({
-      action: 'update',
-      data: expect.objectContaining({
-        localId: 'external-existing-id',
-      }),
-    })
-    expect(mockCommandBus.execute).toHaveBeenCalledWith('customers.people.update', expect.objectContaining({
-      input: expect.objectContaining({
-        id: 'external-existing-id',
-      }),
-    }))
+    })[Symbol.asyncIterator]()
+    expect((await iterator.next()).done).toBe(false)
+    uploadRecord.syncRunId = 'run-2'
+    await iterator.return?.()
+    expect(uploadRecord.status).toBe('importing')
+    expect(uploadRecord.syncRunId).toBe('run-2')
   })
 
   it('coerces typed custom fields before creating people', async () => {
@@ -865,6 +897,12 @@ describe('sync_excel customers adapter', () => {
     // rather than per command, because one row can issue several commands (person, then address).
     const personCreates = mockCommandBus.execute.mock.calls.filter(([command]) => command === 'customers.people.create')
     expect(personCreates).toHaveLength(1)
+    expect(uploadRecord.status).toBe('failed')
+    expect(mockEm.nativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: uploadRecord.id, organizationId: 'org-1', tenantId: 'tenant-1', syncRunId: 'run-1', status: 'importing' },
+      expect.objectContaining({ status: 'failed' }),
+    )
   })
 
   describe('external id pointing at a person that no longer exists', () => {
@@ -1190,13 +1228,14 @@ describe('sync_excel customers adapter', () => {
 
     it('resolves blank generated-label collisions in both directions when selected by position', async () => {
       setUploadCsv([
-        'Lead Name,,Column 2',
-        'Ada Lovelace,from-blank,from-literal',
+        'Lead Name,,Column 2,Id',
+        'Ada Lovelace,from-blank,from-literal,ext-ada',
       ])
       await runImport({
         entityType: 'customers.person',
         matchStrategy: 'custom',
         fields: [
+          { externalField: 'Id', externalColumnIndex: 3, localField: 'person.externalId', mappingKind: 'external_id' },
           { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
           { externalField: 'Column 2', externalColumnIndex: 1, localField: 'person.description', mappingKind: 'core' },
         ],
@@ -1207,13 +1246,14 @@ describe('sync_excel customers adapter', () => {
 
       mockCommandBus.execute.mockClear()
       setUploadCsv([
-        'Lead Name,Column 3,',
-        'Grace Hopper,from-literal,from-blank',
+        'Lead Name,Column 3,,Id',
+        'Grace Hopper,from-literal,from-blank,ext-grace',
       ])
       await runImport({
         entityType: 'customers.person',
         matchStrategy: 'custom',
         fields: [
+          { externalField: 'Id', externalColumnIndex: 3, localField: 'person.externalId', mappingKind: 'external_id' },
           { externalField: 'Lead Name', externalColumnIndex: 0, localField: 'person.displayName', mappingKind: 'core' },
           { externalField: 'Column 3', externalColumnIndex: 2, localField: 'person.description', mappingKind: 'core' },
         ],

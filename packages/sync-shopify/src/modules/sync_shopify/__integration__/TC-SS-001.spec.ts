@@ -396,6 +396,18 @@ test.describe('TC-SS-001: Shopify import via fake Admin API', () => {
       ).toBeGreaterThanOrEqual(4)
       expect(Number(secondSummary.failedCount ?? 0)).toBe(0)
 
+      const refundedId = await findMappedLocalId('sales_order', 'gid://shopify/Order/9007', scope)
+      const client = await getDbClient()
+      const payments = await client.query(
+        `select operation_key, captured_amount, refunded_amount
+         from sales_payments where order_id = $1 and tenant_id = $2 and organization_id = $3 and deleted_at is null`,
+        [refundedId, scope.tenantId, scope.orgId],
+      )
+      expect(payments.rows).toHaveLength(1)
+      expect(payments.rows[0].operation_key).toContain('gid://shopify/Order/9007')
+      expect(Number(payments.rows[0].captured_amount)).toBeCloseTo(123, 2)
+      expect(Number(payments.rows[0].refunded_amount)).toBeCloseTo(61.5, 2)
+
       const linkedOrder = await fetchListItem(request, token, '/api/sales/orders', orderId!)
       expect(String(linkedOrder?.customerEntityId ?? '')).toBe(recreatedPersonId!)
 

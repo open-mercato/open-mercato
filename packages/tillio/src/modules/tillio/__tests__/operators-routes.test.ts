@@ -3,6 +3,10 @@ import { DELETE } from '../api/operators/[id]/route'
 import { TillioApiError } from '../lib/errors'
 import { TillioRevocationFailedError } from '../lib/operators'
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(),
+}))
+const { resolveAuthorizedOrganizationIdForRequest } = jest.requireMock('@open-mercato/core/modules/directory/utils/organizationScope')
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({ runRouteMutationGuards: jest.fn() }))
@@ -32,6 +36,7 @@ beforeEach(() => {
   jest.clearAllMocks()
   process.env.APP_URL = 'https://app.example.com'
   getAuthFromRequest.mockResolvedValue(auth)
+  resolveAuthorizedOrganizationIdForRequest.mockResolvedValue('org')
   createRequestContainer.mockResolvedValue({
     resolve: (name: string) => {
       if (name === 'integrationCredentialsService') return {}
@@ -119,6 +124,7 @@ describe('Tillio operator API diagnostics', () => {
 
   it('passes the stored operator ID to the create guard callback', async () => {
     const operator = { id: 'ringostat-1', plugin: 'Ringostat', tenantDomain: 'tenant.example.test' }
+    resolveAuthorizedOrganizationIdForRequest.mockResolvedValue('selected')
     attachOperator.mockResolvedValue(operator)
 
     const response = await POST(new Request('https://example.test/api/tillio/operators', {
@@ -130,6 +136,8 @@ describe('Tillio operator API diagnostics', () => {
     await expect(response.json()).resolves.toEqual({ ok: true, operator })
     expect(runAfterSuccess).toHaveBeenCalledTimes(1)
     expect(runAfterSuccess).toHaveBeenCalledWith(operator.id)
+    expect(attachOperator.mock.calls[0][0].scope).toEqual({ tenantId: 'tn', organizationId: 'selected' })
+    expect(runRouteMutationGuards.mock.calls[0][0].auth.organizationId).toBe('selected')
   })
 
   it('does not expose provider response text when attach fails', async () => {

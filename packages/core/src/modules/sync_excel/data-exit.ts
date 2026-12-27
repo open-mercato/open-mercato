@@ -5,7 +5,7 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  *
  * Preserves standard Data Exit table-json behavior (no custom strategies,
  * exclusions, denyFields, or tenant-shared opt-in) and leaves operational
- * retention pruning of non-importing `sync_excel_uploads` (and their scoped
+ * retention pruning of inactive `sync_excel_uploads` (and their scoped
  * attachments) untouched.
  *
  * Scoping notes:

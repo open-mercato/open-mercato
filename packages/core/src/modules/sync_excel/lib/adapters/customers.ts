@@ -14,6 +14,7 @@ import type {
   TenantScope,
 } from '../../../data_sync/lib/adapter'
 import type { ExternalIdMappingService } from '../../../data_sync/lib/id-mapping'
+import { requireRunInput } from '../../../data_sync/lib/run-input'
 import { SyncMapping } from '../../../data_sync/data/entities'
 import { CustomerAddress, CustomerEntity } from '../../../customers/data/entities'
 import { CustomFieldDef } from '../../../entities/data/entities'
@@ -31,7 +32,7 @@ import {
   type ResolvedSyncExcelMapping,
   type SyncExcelDataMapping,
 } from '../source-mapping'
-import { scopedSyncExcelUpload } from '../upload-storage'
+import { createCursor, scopedSyncExcelUpload } from '../upload-storage'
 import { E } from '#generated/entities.ids.generated'
 
 type SyncExcelCursor = {
@@ -91,7 +92,10 @@ type ImportCustomFieldDefinition = {
   updatedAt?: Date | string | null
 }
 
-type EmailDedupeIndex = Map<string, string>
+type EmailDedupeIndex = {
+  byEmail: Map<string, Set<string>>
+  byPerson: Map<string, string>
+}
 
 type BuiltPersonPayload = {
   values: PersonFieldValues
@@ -421,12 +425,7 @@ function buildCommandContext(container: Container, scope: TenantScope): CommandR
   }
 }
 
-export function createCursor(uploadId: string, offset: number): string {
-  return JSON.stringify({
-    uploadId,
-    offset,
-  })
-}
+export { createCursor } from '../upload-storage'
 
 export function parseCursor(value: string | null | undefined): SyncExcelCursor | null {
   if (!value) return null
@@ -850,14 +849,47 @@ async function personExists(em: EntityManager, personId: string, scope: TenantSc
   return matches > 0
 }
 
-async function resolveExistingPersonId(params: {
+function rememberEmail(index: EmailDedupeIndex, personId: string, email: string): void {
+  const previous = index.byPerson.get(personId)
+  if (previous === email) return
+  if (previous) {
+    const matches = index.byEmail.get(previous)
+    matches?.delete(personId)
+    if (!matches?.size) index.byEmail.delete(previous)
+  }
+  const matches = index.byEmail.get(email) ?? new Set<string>()
+  matches.add(personId)
+  index.byEmail.set(email, matches)
+  index.byPerson.set(personId, email)
+}
+
+async function resolvePersonIdentity(params: {
   em: EntityManager
   externalIdMappingService: ExternalIdMappingService
   externalId: string | null | undefined
   email: string | null | undefined
   emailDedupeIndex: EmailDedupeIndex
   scope: TenantScope
-}): Promise<string | null> {
+  matchStrategy: DataMapping['matchStrategy']
+}): Promise<{ id: string | null } | { errorCode: string; errorMessage: string }> {
+  if (!params.email && !params.externalId) {
+    const { translate } = await resolveTranslations()
+    return {
+      errorCode: 'sync_excel.missing_identity',
+      errorMessage: translate('sync_excel.import.errors.missingIdentity', 'Provide an email address or source record ID for this row.'),
+    }
+  }
+
+  const emailMatches = params.email ? params.emailDedupeIndex.byEmail.get(params.email) : undefined
+  if (emailMatches && emailMatches.size > 1) {
+    const { translate } = await resolveTranslations()
+    return {
+      errorCode: 'sync_excel.ambiguous_email',
+      errorMessage: translate('sync_excel.import.errors.ambiguousEmail', 'Multiple people use this email address. Resolve the duplicate before retrying.'),
+    }
+  }
+  const emailId = emailMatches?.values().next().value ?? null
+  let externalMatch: string | null = null
   if (params.externalId) {
     const mappedLocalId = await params.externalIdMappingService.lookupLocalId(
       'sync_excel',
@@ -865,11 +897,17 @@ async function resolveExistingPersonId(params: {
       params.externalId,
       params.scope,
     )
-    if (mappedLocalId && await personExists(params.em, mappedLocalId, params.scope)) return mappedLocalId
+    if (mappedLocalId && await personExists(params.em, mappedLocalId, params.scope)) externalMatch = mappedLocalId
   }
 
-  if (!params.email) return null
-  return params.emailDedupeIndex.get(params.email) ?? null
+  if (externalMatch && emailId && externalMatch !== emailId) {
+    const { translate } = await resolveTranslations()
+    return {
+      errorCode: 'sync_excel.identity_conflict',
+      errorMessage: translate('sync_excel.import.errors.identityConflict', 'The source record ID and email address match different people. Correct the row before retrying.'),
+    }
+  }
+  return { id: params.matchStrategy === 'email' ? emailId ?? externalMatch : externalMatch ?? emailId }
 }
 
 function mappingHasEmailField(mapping: DataMapping): boolean {
@@ -881,7 +919,8 @@ async function buildEmailDedupeIndex(params: {
   mapping: DataMapping
   scope: TenantScope
 }): Promise<EmailDedupeIndex> {
-  if (!mappingHasEmailField(params.mapping)) return new Map()
+  const index: EmailDedupeIndex = { byEmail: new Map(), byPerson: new Map() }
+  if (!mappingHasEmailField(params.mapping)) return index
 
   const candidates = await findWithDecryption(
     params.em,
@@ -901,11 +940,9 @@ async function buildEmailDedupeIndex(params: {
     params.scope,
   )
 
-  const index: EmailDedupeIndex = new Map()
   for (const candidate of candidates) {
     const email = normalizeEmail(candidate.primaryEmail)
-    if (!email || index.has(email)) continue
-    index.set(email, candidate.id)
+    if (email) rememberEmail(index, candidate.id, email)
   }
   return index
 }
@@ -958,7 +995,8 @@ async function processRow(params: {
       },
     }
   }
-  const existingId = await resolveExistingPersonId({
+  const identity = await resolvePersonIdentity({
+    matchStrategy: params.mapping.matchStrategy,
     em: params.em,
     externalIdMappingService: params.externalIdMappingService,
     externalId,
@@ -967,6 +1005,14 @@ async function processRow(params: {
     scope: params.scope,
   })
 
+  if ('errorCode' in identity) {
+    return {
+      externalId: externalId ?? sourceIdentifier,
+      action: 'failed',
+      data: { rowNumber: params.rowNumber, sourceIdentifier, ...identity },
+    }
+  }
+  const existingId = identity.id
   if (!existingId && !payload.createInput) {
     return {
       externalId: externalId ?? sourceIdentifier,
@@ -980,6 +1026,7 @@ async function processRow(params: {
   }
 
   const rememberPersonIdentity = async (personId: string): Promise<void> => {
+    if (payload.values.primaryEmail) rememberEmail(params.emailDedupeIndex, personId, payload.values.primaryEmail)
     if (externalId) {
       await params.externalIdMappingService.storeExternalIdMapping(
         'sync_excel',
@@ -988,9 +1035,6 @@ async function processRow(params: {
         externalId,
         params.scope,
       )
-    }
-    if (payload.values.primaryEmail && !params.emailDedupeIndex.has(payload.values.primaryEmail)) {
-      params.emailDedupeIndex.set(payload.values.primaryEmail, personId)
     }
   }
 
@@ -1074,7 +1118,7 @@ async function processRow(params: {
   }
 }
 
-export const syncExcelCustomersAdapter: DataSyncAdapter = {
+export const syncExcelCustomersAdapter: DataSyncAdapter = requireRunInput({
   providerKey: 'excel',
   runMode: 'provider',
   operationalTelemetry: true,
@@ -1114,6 +1158,7 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = {
     upload.status = 'importing'
     await em.flush()
 
+    let completed = false
     let source: OpenedScopedAttachment | undefined
     try {
       const attachmentService = container.resolve<AttachmentService>('attachmentService')
@@ -1173,16 +1218,18 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = {
         batchIndex += 1
       }
 
-      upload.status = 'completed'
-      await em.flush()
-    } catch (error) {
-      upload.status = 'failed'
-      await em.flush()
-      throw error
+      completed = true
     } finally {
       await source?.release().catch((error: unknown) => {
         getTelemetryRuntime()?.reportError(error, { module: 'sync_excel', code: 'sync_excel.upload_cleanup_failed' })
       })
+      await em.nativeUpdate(SyncExcelUpload, {
+        id: upload.id,
+        organizationId: input.scope.organizationId,
+        tenantId: input.scope.tenantId,
+        syncRunId: input.runId ?? upload.syncRunId ?? null,
+        status: 'importing',
+      }, { status: completed ? 'completed' : 'failed', updatedAt: new Date() })
     }
   },
-}
+})

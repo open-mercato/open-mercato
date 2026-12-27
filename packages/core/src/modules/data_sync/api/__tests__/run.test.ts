@@ -85,6 +85,7 @@ describe('data_sync run route', () => {
       runMode: 'generic',
       direction: 'import',
       supportedEntities: ['customers.person'],
+      streamImport: jest.fn(),
     })
     mockIntegrationStateService.isEnabled.mockResolvedValue(true)
     mockSyncRunService.findRunningOverlap.mockResolvedValue(null)
@@ -102,6 +103,7 @@ describe('data_sync run route', () => {
       runMode: 'provider',
       direction: 'import',
       supportedEntities: ['customers.person'],
+      streamImport: jest.fn(),
     })
 
     const response = await postHandler(new Request('http://localhost/api/data_sync/run', {
@@ -119,6 +121,36 @@ describe('data_sync run route', () => {
       settingsPath: '/backend/integrations/sync_excel',
     })
     expect(mockStartDataSyncRun).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { direction: 'import', streamExport: jest.fn() },
+    { direction: 'bidirectional', streamImport: jest.fn() },
+  ])('refuses export when the direction or stream method is unsupported', async (adapter) => {
+    mockGetDataSyncAdapter.mockReturnValueOnce({ ...adapter, supportedEntities: ['customers.person'] })
+    const response = await postHandler(new Request('http://localhost/api/data_sync/run', {
+      method: 'POST',
+      body: JSON.stringify({ integrationId: 'generic_sync', entityType: 'customers.person', direction: 'export' }),
+    }))
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'unsupportedDirection' })
+    expect(mockStartDataSyncRun).not.toHaveBeenCalled()
+  })
+
+  it('does not accept a provider input snapshot from an operator', async () => {
+    mockGetDataSyncAdapter.mockReturnValueOnce({
+      direction: 'import', streamImport: jest.fn(), supportedEntities: ['customers.person'],
+      runParameters: [{ key: '__omRunInput', type: 'string', label: 'Saved input' }],
+    })
+    const response = await postHandler(new Request('http://localhost/api/data_sync/run', {
+      method: 'POST',
+      body: JSON.stringify({
+        integrationId: 'generic_sync', entityType: 'customers.person', direction: 'import',
+        parameters: { __omRunInput: 'operator-supplied' },
+      }),
+    }))
+    expect(response.status).toBe(201)
+    expect(mockStartDataSyncRun.mock.calls[0][0].input.parameters).toBeNull()
   })
 
   it('starts generic adapters normally', async () => {
@@ -171,6 +203,7 @@ describe('data_sync run route', () => {
       runMode: 'generic',
       direction: 'import',
       supportedEntities: ['customers.person'],
+      streamImport: jest.fn(),
       persistsSharedCursor: (entityType: string) => entityType !== 'customers.person',
     })
 
@@ -196,6 +229,7 @@ describe('data_sync run route', () => {
       runMode: 'generic',
       direction: 'import',
       supportedEntities: ['customers.person'],
+      streamImport: jest.fn(),
       persistsSharedCursor: () => false,
     })
 
@@ -227,6 +261,7 @@ describe('data_sync run route', () => {
       runMode: 'generic',
       direction: 'import',
       supportedEntities: ['customers.person'],
+      streamImport: jest.fn(),
       supportsStartControl: () => false,
     })
 
@@ -272,6 +307,7 @@ describe('data_sync run route', () => {
       runMode: 'generic',
       direction: 'import',
       supportedEntities: ['customers.person'],
+      streamImport: jest.fn(),
       runParameters: [
         { key: 'dryRun', label: 'Dry run', type: 'boolean', defaultValue: false },
         { key: 'startId', label: 'Start id', type: 'number', min: 0 },
@@ -302,6 +338,7 @@ describe('data_sync run route', () => {
       runMode: 'generic',
       direction: 'import',
       supportedEntities: ['customers.person'],
+      streamImport: jest.fn(),
       runParameters: [
         { key: 'startId', label: 'Start id', type: 'number', min: 0 },
       ],

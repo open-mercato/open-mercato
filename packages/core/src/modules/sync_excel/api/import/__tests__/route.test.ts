@@ -265,7 +265,9 @@ describe('sync_excel import route', () => {
         cursor: expect.stringContaining(`"uploadId":"${mockUpload.id}"`),
       }),
     }))
-    expect(JSON.parse(mockStartDataSyncRun.mock.calls[0][0].input.cursor)).toEqual({
+    const admitted = mockStartDataSyncRun.mock.calls[0][0].input
+    expect(admitted.parameters).toEqual({ __omRunInput: { initialCursor: admitted.cursor, mapping: mockExistingMapping.mapping } })
+    expect(JSON.parse(admitted.cursor)).toEqual({
       uploadId: mockUpload.id,
       offset: 0,
     })

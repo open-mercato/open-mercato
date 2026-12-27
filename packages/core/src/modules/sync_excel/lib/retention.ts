@@ -30,7 +30,9 @@ import {
   type ReadRetentionWindowOptions,
 } from '@open-mercato/shared/lib/retention/windows'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION } from './upload-storage'
+import { readRunInput } from '@open-mercato/core/modules/data_sync/lib/run-input'
+import type { SyncRunService } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
+import { createCursor, SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION } from './upload-storage'
 
 export const SYNC_EXCEL_MODULE_ID = 'sync_excel'
 export const SYNC_EXCEL_UPLOADS_TABLE = 'sync_excel_uploads'
@@ -59,6 +61,7 @@ const logger = createLogger(SYNC_EXCEL_MODULE_ID).child({ component: 'retention'
 export type SyncExcelAttachmentReleaser = Pick<AttachmentService, 'releaseScoped'>
 
 export interface SyncExcelRunStatusReader {
+  findRunningOverlap?: SyncRunService['findRunningOverlap']
   getRun: (
     runId: string,
     scope: { organizationId: string; tenantId: string },
@@ -143,10 +146,10 @@ function formatCreatedAtCursor(row: RawSyncExcelUploadCandidateRow): string {
 }
 
 /**
- * Selects one keyset-paginated batch of non-importing `sync_excel_uploads` rows
+ * Selects one keyset-paginated batch of expired `sync_excel_uploads` rows
  * whose `created_at` is strictly older than `cutoff`, ordered by `(created_at, id)`.
  *
- * Rows in `importing` status are never selected. Microsecond precision is preserved
+ * An importing upload needs a linked run to verify its status. Microsecond precision is preserved
  * in `created_at_cursor` so keyset pagination never re-reads a skipped row.
  */
 export async function selectPrunableSyncExcelUploadsBatch(
@@ -170,7 +173,8 @@ export async function selectPrunableSyncExcelUploadsBatch(
                 sync_run_id,
                 to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at_cursor
          from sync_excel_uploads
-         where status in ('uploaded', 'previewed', 'completed', 'failed')
+         where (status in ('uploaded', 'previewed', 'completed', 'failed')
+           or (status = 'importing' and sync_run_id is not null))
            and created_at < ?
            and (created_at, id) > (?::timestamptz, ?::uuid)
          order by created_at asc, id asc
@@ -186,7 +190,8 @@ export async function selectPrunableSyncExcelUploadsBatch(
                 sync_run_id,
                 to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at_cursor
          from sync_excel_uploads
-         where status in ('uploaded', 'previewed', 'completed', 'failed')
+         where (status in ('uploaded', 'previewed', 'completed', 'failed')
+           or (status = 'importing' and sync_run_id is not null))
            and created_at < ?
          order by created_at asc, id asc
          limit ?`,
@@ -210,19 +215,18 @@ async function hasActiveLinkedSyncRun(
   syncRunService: SyncExcelRunStatusReader | null | undefined,
   activeLogger: RetentionPruneLogger,
 ): Promise<boolean> {
-  if (!candidate.syncRunId || !syncRunService) {
-    return false
-  }
+  if (!syncRunService) return candidate.status === 'importing' || !!candidate.syncRunId
+  const scope = { tenantId: candidate.tenantId, organizationId: candidate.organizationId }
   try {
-    const run = await syncRunService.getRun(
-      candidate.syncRunId,
-      {
-        tenantId: candidate.tenantId,
-        organizationId: candidate.organizationId,
-      },
-      { disableIdentityMap: true },
-    )
-    return run !== null && ACTIVE_SYNC_RUN_STATUS_SET.has(run.status)
+    if (candidate.syncRunId) {
+      const run = await syncRunService.getRun(candidate.syncRunId, scope, { disableIdentityMap: true })
+      if (run && ACTIVE_SYNC_RUN_STATUS_SET.has(run.status)) return true
+      if (!run && candidate.status === 'importing') return true
+    } else if (candidate.status === 'importing') {
+      return true
+    }
+    const active = await syncRunService.findRunningOverlap?.('sync_excel', 'customers.person', 'import', scope)
+    return !!active && readRunInput(active)?.initialCursor === createCursor(candidate.id, 0)
   } catch (error) {
     // Fail safe: preserve the upload until its linked sync run status can be confirmed.
     activeLogger.error('Failed to verify linked sync run status during sync_excel retention prune', {
@@ -273,9 +277,14 @@ export async function pruneSingleSyncExcelUpload(
     const deleteResult = await txEm.execute(
       `delete from sync_excel_uploads
        where id = ?
-         and status in ('uploaded', 'previewed', 'completed', 'failed')
+         and organization_id = ?
+         and tenant_id = ?
+         and status = ?
+         and sync_run_id is not distinct from ?::uuid
+         and (status in ('uploaded', 'previewed', 'completed', 'failed')
+           or (status = 'importing' and sync_run_id is not null))
          and created_at < ?`,
-      [candidate.id, options.cutoff],
+      [candidate.id, candidate.organizationId, candidate.tenantId, candidate.status, candidate.syncRunId, options.cutoff],
       'run',
     )
     const deletedCount = extractAffectedRowCount(deleteResult as RetentionMutationResult)

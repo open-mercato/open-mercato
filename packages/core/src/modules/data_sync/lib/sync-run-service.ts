@@ -309,9 +309,7 @@ export function createSyncRunService(em: EntityManager) {
     ): Promise<SyncRun | null> {
       const allowedStatuses: SyncRun['status'][] = status === 'running'
         ? ['pending', 'running']
-        : status === 'paused'
-          ? ['pending', 'running', 'paused']
-          : ['pending', 'running', 'paused', status]
+        : ['pending', 'running', 'paused']
       const updated = await em.nativeUpdate(
         SyncRun,
         {
@@ -339,6 +337,7 @@ export function createSyncRunService(em: EntityManager) {
       if (row && typeof em.refresh === 'function') {
         await em.refresh(row)
       }
+      if (updated === 0 && row?.status === status) return null
       return row
     },
 

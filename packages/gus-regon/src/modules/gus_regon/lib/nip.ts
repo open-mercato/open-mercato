@@ -9,7 +9,8 @@ const NIP_WEIGHTS = [6, 5, 7, 2, 3, 4, 5, 6, 7] as const
 
 /** Strips spaces, dashes and an optional `PL` prefix. Returns digits only. */
 export function normalizeNip(raw: string): string {
-  return raw.replace(/^\s*PL/i, '').replace(/[^0-9]/g, '')
+  const value = raw.trim().replace(/^PL/i, '')
+  return /^[0-9 -]+$/.test(value) ? value.replace(/[ -]/g, '') : ''
 }
 
 /**

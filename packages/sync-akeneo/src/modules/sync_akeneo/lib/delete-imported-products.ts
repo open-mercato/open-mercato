@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { ProgressService, ProgressServiceContext } from '@open-mercato/core/modules/progress/lib/progressService'
 import { CatalogProduct } from '@open-mercato/core/modules/catalog/data/entities'
 import { SyncCursor } from '@open-mercato/core/modules/data_sync/data/entities'
@@ -98,16 +99,15 @@ export async function findAkeneoImportedProductIds(
     scope,
   )
 
-  const metadataProducts = await findWithDecryption(
+  const mappedIds = productMappings.map((mapping) => mapping.internalEntityId)
+  const liveProducts = await findWithDecryption(
     em,
     CatalogProduct,
     {
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
       deletedAt: null,
-      metadata: {
-        source: 'akeneo',
-      },
+      $or: [{ metadata: { source: 'akeneo' } }, { id: { $in: mappedIds } }],
     },
     {
       fields: ['id'],
@@ -116,12 +116,7 @@ export async function findAkeneoImportedProductIds(
     scope,
   )
 
-  return Array.from(new Set(
-    [
-      ...(productMappings as Array<{ internalEntityId: string }>).map((entry) => entry.internalEntityId),
-      ...(metadataProducts as Array<{ id: string }>).map((entry) => entry.id),
-    ],
-  ))
+  return liveProducts.map((product) => product.id)
 }
 
 export async function deleteImportedProductsWithProgress(params: {
@@ -158,6 +153,7 @@ export async function deleteImportedProductsWithProgress(params: {
   }
 
   const commandContext = buildCommandContext(scope, container)
+  const failedProductIds: string[] = []
   let deletedProductCount = 0
 
   for (const [index, productId] of productIds.entries()) {
@@ -167,7 +163,9 @@ export async function deleteImportedProductsWithProgress(params: {
         ctx: commandContext,
       })
       deletedProductCount += 1
-    } catch {}
+    } catch {
+      failedProductIds.push(productId)
+    }
 
     await progressService.updateProgress(
       progressJobId,
@@ -177,6 +175,16 @@ export async function deleteImportedProductsWithProgress(params: {
       },
       progressContext,
     )
+  }
+
+  const summary = buildSummary(productIds.length, deletedProductCount)
+  if (failedProductIds.length > 0) {
+    const { t } = await resolveTranslations()
+    await progressService.failJob(progressJobId, {
+      errorMessage: t('sync_akeneo.deleteImportedProducts.failed'),
+      resultSummary: { ...summary, failedProductIds },
+    }, progressContext)
+    return summary
   }
 
   await em.nativeDelete(SyncExternalIdMapping, {
@@ -202,7 +210,6 @@ export async function deleteImportedProductsWithProgress(params: {
     tenantId: scope.tenantId,
   })
 
-  const summary = buildSummary(productIds.length, deletedProductCount)
   await progressService.completeJob(progressJobId, { resultSummary: summary }, progressContext)
 
   return summary

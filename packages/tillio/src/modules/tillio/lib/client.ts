@@ -65,7 +65,7 @@ const counterSchema = z.union([z.string(), z.number()]).transform((value, ctx) =
 // Calls stay raw records here: mapping is the normalizer's job, and `raw_snapshot`
 // must keep every field Tillio sent, including operator-specific `extraFields`.
 const getCallsResponseSchema = z.object({
-  calls: z.array(z.record(z.string(), z.unknown())).default([]),
+  calls: z.array(z.record(z.string(), z.unknown()).catch({})),
   pagination: z.object({
     total: counterSchema,
     page: counterSchema,
@@ -141,7 +141,8 @@ export function createTillioClient(environment: TillioClientEnvironment, deps: T
     method: string,
     url: string,
     init: { headers: Record<string, string>; body?: unknown },
-  ): Promise<Response> {
+    attempt: number,
+  ): Promise<{ response: Response; text: string }> {
     const hasBody = init.body !== undefined
     const controller = new AbortController()
     const timer = setTimeout(
@@ -149,7 +150,7 @@ export function createTillioClient(environment: TillioClientEnvironment, deps: T
       TILLIO_REQUEST_TIMEOUT_MS,
     )
     try {
-      return await safeOutboundFetch(
+      const response = await safeOutboundFetch(
         url,
         {
           method,
@@ -163,11 +164,17 @@ export function createTillioClient(environment: TillioClientEnvironment, deps: T
         },
         { subject: TILLIO_URL_SUBJECT, lookupHost: deps.lookupHost, fetchImpl: deps.fetchImpl },
       )
-    } catch (err) {
-      if ((err as { name?: string } | null)?.name === 'AbortError') {
-        const reason = (controller.signal as AbortSignal & { reason?: unknown }).reason
-        if (reason instanceof Error) throw reason
+      if (REDIRECT_STATUSES.has(response.status) || (RETRYABLE_STATUSES.has(response.status) && attempt < TILLIO_MAX_RETRIES)) {
+        await response.body?.cancel()
+        return { response, text: '' }
       }
+      const deadline = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })
+      })
+      controller.signal.throwIfAborted()
+      return { response, text: await Promise.race([response.text(), deadline]) }
+    } catch (err) {
+      controller.signal.throwIfAborted()
       throw err
     } finally {
       clearTimeout(timer)
@@ -212,15 +219,18 @@ export function createTillioClient(environment: TillioClientEnvironment, deps: T
     url: string,
     init: { headers: Record<string, string>; body?: unknown },
     attempt = 0,
-  ): Promise<Response> {
+  ): Promise<{ response: Response; text: string }> {
     await throttle()
     let currentMethod = method
     let currentUrl = url
     let currentInit = init
     let response: Response
+    let text: string
     for (let hop = 0; ; hop += 1) {
       try {
-        response = await fetchOnce(currentMethod, currentUrl, currentInit)
+        const result = await fetchOnce(currentMethod, currentUrl, currentInit, attempt)
+        response = result.response
+        text = result.text
       } catch (err) {
         if (err instanceof FetchTimeoutError) {
           throw new TillioApiError(
@@ -262,7 +272,7 @@ export function createTillioClient(environment: TillioClientEnvironment, deps: T
       return rawRequest(method, url, init, attempt + 1)
     }
 
-    return response
+    return { response, text }
   }
 
   async function requestJson<T>(
@@ -271,8 +281,7 @@ export function createTillioClient(environment: TillioClientEnvironment, deps: T
     options: { headers: Record<string, string>; body?: unknown; query?: Record<string, string>; schema: z.ZodType<T> },
   ): Promise<T> {
     const url = resolveUrl(path, options.query)
-    const response = await rawRequest(method, url, { headers: options.headers, body: options.body })
-    const text = await response.text()
+    const { response, text } = await rawRequest(method, url, { headers: options.headers, body: options.body })
 
     let parsed: unknown
     try {

@@ -245,6 +245,14 @@ export async function runAkeneoFirstImportSequence(params: {
       )
 
       if (currentRun.status === 'completed') {
+        if (currentRun.failedCount > 0) {
+          const { t } = await resolveTranslations()
+          await progressService.failJob(progressJobId, {
+            errorMessage: t('sync_akeneo.firstImport.errors.failed'),
+            resultSummary: { entityType, runId: currentRun.id, failedCount: currentRun.failedCount },
+          }, progressContext)
+          return
+        }
         break
       }
 

@@ -387,7 +387,7 @@ describe('SyncRunService.markStatus — stalled-job recovery', () => {
     expect(result).toBe(run)
   })
 
-  it('atomically claims a terminal status only from a non-terminal or identical status', async () => {
+  it('atomically claims a terminal status only from an active status', async () => {
     const em = buildFakeEm()
     const run = buildRun({ status: 'running' })
     mockLookups(run, null)
@@ -401,13 +401,21 @@ describe('SyncRunService.markStatus — stalled-job recovery', () => {
         id: 'run-1',
         organizationId: 'org-1',
         tenantId: 'tenant-1',
-        status: { $in: ['pending', 'running', 'paused', 'cancelled'] },
+        status: { $in: ['pending', 'running', 'paused'] },
       }),
       expect.objectContaining({ status: 'cancelled' }),
     )
     expect(em.flush).not.toHaveBeenCalled()
     expect(em.refresh).toHaveBeenCalledWith(run)
     expect(result).toBe(run)
+  })
+
+  it.each(['completed', 'failed', 'cancelled'] as const)('does not claim another worker’s %s transition', async (status) => {
+    const em = buildFakeEm()
+    em.nativeUpdate.mockResolvedValueOnce(0)
+    mockLookups(buildRun({ status }), null)
+    const service = createSyncRunService(em as unknown as EntityManager)
+    await expect(service.markStatus('run-1', status, SCOPE)).resolves.toBeNull()
   })
 
   it('does not fail an already claimed run after an enqueue error', async () => {
@@ -438,7 +446,7 @@ describe('SyncRunService.markStatus — stalled-job recovery', () => {
     expect(em.nativeUpdate).toHaveBeenCalledWith(
       SyncRun,
       expect.objectContaining({
-        status: { $in: ['pending', 'running', 'paused', 'cancelled'] },
+        status: { $in: ['pending', 'running', 'paused'] },
       }),
       expect.objectContaining({ status: 'cancelled' }),
     )

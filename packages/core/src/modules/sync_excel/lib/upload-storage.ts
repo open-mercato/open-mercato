@@ -17,3 +17,10 @@ export function scopedSyncExcelUpload(
     requirePrivatePartition: true,
   }
 }
+
+export function createCursor(uploadId: string, offset: number): string {
+  return JSON.stringify({
+    uploadId,
+    offset,
+  })
+}

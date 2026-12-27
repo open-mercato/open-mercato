@@ -33,6 +33,7 @@ type ProgressJobResponse = {
   status?: string
   organizationId?: string | null
   errorMessage?: string | null
+  resultSummary?: { requestedProductCount: number; deletedProductCount: number; skippedProductCount: number }
 }
 
 const DELETE_PRODUCTS_QUEUE = 'sync-akeneo-delete-products'
@@ -511,7 +512,6 @@ test.describe('TC-AKENEO-001: sync_akeneo delete-products permission & organizat
         superadminToken,
         orgAId,
         `QA Akeneo Ctrl Imported A ${stamp}`,
-        { source: 'akeneo' },
       )
       plainProductAId = await createProductInOrg(
         request,
@@ -537,8 +537,8 @@ test.describe('TC-AKENEO-001: sync_akeneo delete-products permission & organizat
         await insertAkeneoProductMapping({
           tenantId,
           organizationId: orgBId,
-          productId: importedProductBId,
-          externalId: `akeneo-ctrl-b-${stamp}`,
+          productId: randomUUID(),
+          externalId: `akeneo-already-deleted-${stamp}`,
         }),
       )
 
@@ -577,6 +577,9 @@ test.describe('TC-AKENEO-001: sync_akeneo delete-products permission & organizat
       const jobB = await waitForProgressJob(request, superadminToken, orgBId, jobBId)
       expect(jobB.status).toBe('completed')
       expect(jobB.organizationId).toBe(orgBId)
+      expect(jobB.resultSummary, 'retry skips stale mappings and deletes the live metadata-only product').toMatchObject({
+        requestedProductCount: 1, deletedProductCount: 1, skippedProductCount: 0,
+      })
 
       expect(await countProductInOrg(request, superadminToken, orgBId, importedProductBId)).toBe(0)
       expect(await countProductInOrg(request, superadminToken, orgAId, importedProductAId)).toBe(1)

@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { organizationScopeRequiredResponse, resolveActiveOrganizationId } from '@open-mercato/shared/lib/auth/organizationScope'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { CredentialsService } from '@open-mercato/core/modules/integrations/lib/credentials-service'
@@ -26,7 +27,7 @@ export const metadata = {
  *
  * Read-only lookup in a public statutory register; it returns no tenant data.
  * The organization is resolved exactly like the core integration credentials
- * route (`resolveActiveOrganizationId`), so the lookup uses the configuration
+ * route (`resolveAuthorizedOrganizationIdForRequest`), so the lookup uses the configuration
  * the admin sees in Settings → Integrations.
  *
  * Fail-open: an invalid NIP returns 400, everything else returns 200 with
@@ -47,11 +48,10 @@ export async function GET(req: Request) {
       throw new CrudHttpError(400, { error: translate('gus_regon.errors.nipInvalid', 'The NIP is invalid (checksum failed)') })
     }
 
-    const organizationId = resolveActiveOrganizationId(auth)
+    const container = await createRequestContainer()
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
     if (!organizationId) return organizationScopeRequiredResponse()
     const integrationScope = { organizationId, tenantId: auth.tenantId }
-
-    const container = await createRequestContainer()
 
     let credentials: Record<string, unknown> | null
     try {
@@ -69,7 +69,7 @@ export async function GET(req: Request) {
     const result = await lookupCompanyByNip(credentials, normalizeNip(parsed.data.nip))
     return NextResponse.json(result)
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status, headers: err.headers })
     getTelemetryRuntime()?.reportError(err, { module: 'gus_regon', code: 'gus_regon.lookup_failed' })
     logger.error('[internal] gus_regon.lookup errored', { err })
     return NextResponse.json({ error: translate('gus_regon.errors.internal', 'Internal server error') }, { status: 500 })

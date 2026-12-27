@@ -41,9 +41,9 @@ export function GusLookupPanel({ initialNip = '', disabled = false, onCompany, i
     if (!touched && initialNip) setNip(initialNip)
   }, [initialNip, touched])
 
-  const digits = normalizeNip(nip)
-  const nipValid = isValidNip(digits)
-  const showInvalid = touched && digits.length > 0 && !nipValid
+  const nipValid = isValidNip(nip)
+  const digits = nipValid ? normalizeNip(nip) : ''
+  const showInvalid = touched && nip.trim().length > 0 && !nipValid
   const busy = state === 'searching'
 
   const runLookup = React.useCallback(async () => {

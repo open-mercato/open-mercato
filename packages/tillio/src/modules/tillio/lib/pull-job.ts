@@ -10,9 +10,10 @@ import type {
   PhoneCallBatchAnomaly,
 } from '@open-mercato/shared/modules/phone_calls/types'
 import type { PhoneCallProviderAdapter } from '@open-mercato/shared/modules/phone_calls/provider'
-import type {
-  ProgressService,
-  ProgressServiceContext,
+import {
+  HEARTBEAT_INTERVAL_MS,
+  type ProgressService,
+  type ProgressServiceContext,
 } from '@open-mercato/core/modules/progress/lib/progressService'
 import {
   PHONE_CALLS_CALL_INGEST_COMMAND_ID,
@@ -242,6 +243,13 @@ export async function runTillioPullJob(params: {
   }
 
   await progressService.startJob(payload.progressJobId, progressContext)
+  let pendingHeartbeat: Promise<void> | undefined
+  const heartbeat = setInterval(() => {
+    if (pendingHeartbeat || !progressService.touchJobHeartbeat) return
+    pendingHeartbeat = progressService.touchJobHeartbeat(payload.progressJobId, progressContext)
+      .catch(() => undefined)
+      .finally(() => { pendingHeartbeat = undefined })
+  }, HEARTBEAT_INTERVAL_MS)
 
   try {
     const credentialsService = container.resolve('integrationCredentialsService') as TillioCredentialsService
@@ -310,10 +318,11 @@ export async function runTillioPullJob(params: {
       const counts = await ingestBatch(batch.calls, deps)
 
       summary.batches += 1
-      summary.fetched += batch.calls.length
+      const invalid = 'invalidCallCount' in batch && typeof batch.invalidCallCount === 'number' ? batch.invalidCallCount : 0
+      summary.fetched += batch.calls.length + invalid
       summary.created += counts.created
       summary.updated += counts.updated
-      summary.failed += counts.failed
+      summary.failed += counts.failed + invalid
 
       // Tillio reports no range total, so the job carries a processed count without a total
       // and the top bar renders it without a percentage.
@@ -387,5 +396,8 @@ export async function runTillioPullJob(params: {
       })
     }
     throw err
+  } finally {
+    clearInterval(heartbeat)
+    await pendingHeartbeat
   }
 }

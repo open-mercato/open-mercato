@@ -12,6 +12,7 @@ import type { IntegrationStateService } from '../../integrations/lib/state-servi
 import { SYNC_RUN_OVERLAP_MESSAGE, isSyncRunOverlapError, type SyncRunService } from '../lib/sync-run-service'
 import { runSyncRequestSchema } from '../data/validators'
 import { startDataSyncRun } from '../lib/start-run'
+import { supportsSyncDirection, unsupportedDirectionError } from '../lib/direction'
 import { getDataSyncAdapter } from '../lib/adapter-registry'
 import { normalizeRunParameters, type RunParameterError } from '../lib/run-parameters'
 import { persistsSharedCursor } from '../lib/start-cursor'
@@ -89,6 +90,10 @@ export async function POST(req: Request) {
 
     if (!adapter.supportedEntities.includes(parsed.data.entityType)) {
       return NextResponse.json({ error: 'Unsupported entity type for this integration' }, { status: 422 })
+    }
+
+    if (!supportsSyncDirection(adapter, parsed.data.direction)) {
+      return NextResponse.json(await unsupportedDirectionError(), { status: 422 })
     }
 
     let normalizedParameters = normalizeRunParameters(

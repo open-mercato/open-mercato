@@ -30,6 +30,7 @@ import type { ImportBatch } from '@open-mercato/core/modules/data_sync/lib/adapt
 import { akeneoDataSyncAdapter } from '../lib/adapter'
 import { createAkeneoClient } from '../lib/client'
 import { createAkeneoImporter } from '../lib/catalog-importer'
+import { buildProductResumeCursor, parseCursor } from '../lib/cursor'
 
 beforeEach(() => {
   jest.clearAllMocks()
@@ -89,6 +90,7 @@ describe('akeneo adapter product import', () => {
     })
     ;(createAkeneoImporter as jest.Mock).mockResolvedValue({
       upsertProduct,
+      resolvePendingAssociations: jest.fn(),
       reconcileMappedCustomFieldFieldsets: jest.fn(async () => undefined),
       reconcileProducts,
     })
@@ -111,7 +113,7 @@ describe('akeneo adapter product import', () => {
       batches.push(batch)
     }
 
-    expect(batches).toHaveLength(2)
+    expect(batches).toHaveLength(1)
     expect(batches[0]?.items).toEqual([
       {
         externalId: 'product-1',
@@ -136,15 +138,51 @@ describe('akeneo adapter product import', () => {
       },
     ])
     expect(batches[0]?.processedCount).toBe(2)
-    expect(batches[1]).toEqual(expect.objectContaining({
-      items: [],
-      processedCount: 0,
-      message: 'Reconciling imported Akeneo products after the final batch',
-    }))
+    expect(parseCursor(batches[0]?.cursor)).toMatchObject({ updatedAfter: null, nextUrl: null, maxUpdatedAt: null })
+    expect(reconcileProducts).not.toHaveBeenCalled()
     expect(listProducts).toHaveBeenCalledWith(expect.objectContaining({
       batchSize: 10,
     }))
-    expect(reconcileProducts).toHaveBeenCalled()
+    upsertProduct.mockImplementation(async ({ uuid }: { uuid: string }) => [
+      { externalId: uuid, action: 'update', data: { localProductId: uuid } },
+    ])
+    const retried: ImportBatch[] = []
+    for await (const batch of akeneoDataSyncAdapter.streamImport!({
+      entityType: 'products',
+      batchSize: 10,
+      credentials: {},
+      cursor: batches[0]?.cursor,
+      mapping: { entityType: 'products', fields: [], matchStrategy: 'externalId' },
+      scope: { organizationId: 'org-1', tenantId: 'tenant-1' },
+    })) {
+      retried.push(batch)
+    }
+    expect(listProducts).toHaveBeenLastCalledWith(expect.objectContaining({ updatedAfter: null }))
+    expect(reconcileProducts).toHaveBeenCalledWith(new Set(['product-1', 'product-2']), new Set(), expect.anything())
+    expect(parseCursor(retried.at(-1)?.cursor)?.updatedAfter).toBe('2026-03-11 12:01:00')
+  })
+
+  it('pins the original incremental cutoff through later pages when a product fails', async () => {
+    const updatedAfter = '2026-03-10 11:00:00'
+    const listProducts = jest.fn()
+      .mockResolvedValueOnce({ items: [{ uuid: 'first', updated: '2026-03-11 12:00:00' }], nextUrl: '/next' })
+      .mockResolvedValueOnce({ items: [{ uuid: 'second', updated: '2026-03-11 12:01:00' }], nextUrl: null })
+    const upsertProduct = jest.fn().mockRejectedValueOnce(new Error('interrupted')).mockResolvedValueOnce([])
+    jest.mocked(createAkeneoClient).mockReturnValue({ listProducts } as never)
+    jest.mocked(createAkeneoImporter).mockResolvedValue({ upsertProduct, resolvePendingAssociations: jest.fn() } as never)
+    const cursors = []
+    for await (const batch of akeneoDataSyncAdapter.streamImport!({
+      entityType: 'products',
+      batchSize: 1,
+      credentials: {},
+      cursor: buildProductResumeCursor({ updatedAfter }),
+      mapping: { entityType: 'products', fields: [], matchStrategy: 'externalId' },
+      scope: { organizationId: 'org-1', tenantId: 'tenant-1' },
+    })) {
+      cursors.push(batch.cursor)
+    }
+    expect(cursors).toEqual([buildProductResumeCursor({ updatedAfter }), buildProductResumeCursor({ updatedAfter })])
+    expect(upsertProduct).toHaveBeenCalledTimes(2)
   })
 
   it('stops the product walk mid-page when the signal aborts, without yielding or reconciling', async () => {

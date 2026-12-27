@@ -9,7 +9,7 @@ import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/opti
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { emitIntegrationsEvent } from '../../../events'
 import { updateVersionSchema } from '../../../data/validators'
-import type { IntegrationStateService } from '../../../lib/state-service'
+import { upsertCheckedState, type IntegrationStateService } from '../../../lib/state-service'
 import { resolveDefaultApiVersion } from '../../../lib/registry-service'
 import {
   resolveUserFeatures,
@@ -111,13 +111,16 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
   const stateService = container.resolve('integrationStateService') as IntegrationStateService
   const scope = { organizationId: organizationId, tenantId: auth.tenantId }
 
-  const currentState = await stateService.resolveState(integration.id, scope)
+  let before: string | null = null
   try {
-    enforceCommandOptimisticLock({
-      resourceKind: 'integrations.integration',
-      resourceId: integration.id,
-      current: currentState.updatedAt,
-      request: req,
+    await upsertCheckedState(stateService, integration.id, { apiVersion: payloadData.apiVersion }, scope, (current) => {
+      enforceCommandOptimisticLock({
+        resourceKind: 'integrations.integration',
+        resourceId: integration.id,
+        current: current?.updatedAt,
+        request: req,
+      })
+      before = current?.apiVersion ?? null
     })
   } catch (error) {
     if (isCrudHttpError(error)) {
@@ -125,9 +128,6 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     }
     throw error
   }
-
-  const before = currentState.apiVersion
-  await stateService.upsert(integration.id, { apiVersion: payloadData.apiVersion }, scope)
 
   await emitIntegrationsEvent('integrations.version.changed', {
     integrationId: integration.id,

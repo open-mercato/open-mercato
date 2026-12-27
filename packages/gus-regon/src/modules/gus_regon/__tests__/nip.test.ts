@@ -30,6 +30,9 @@ describe('isValidNip', () => {
     expect(isValidNip('525234407')).toBe(false)
     expect(isValidNip('52523440781')).toBe(false)
     expect(isValidNip('')).toBe(false)
+    expect(isValidNip('DE5252344078')).toBe(false)
+    expect(isValidNip('525x2344078')).toBe(false)
+    expect(isValidNip('525.234.40.78')).toBe(false)
     expect(isValidNip('abcdefghij')).toBe(false)
   })
 

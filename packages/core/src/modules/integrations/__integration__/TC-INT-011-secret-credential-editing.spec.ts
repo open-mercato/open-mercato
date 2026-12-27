@@ -139,3 +139,53 @@ test.describe('TC-INT-011: write-only integration secret editing', () => {
     })
   })
 })
+
+test.describe('TC-INT-011: manual probes preserve pending credentials and refresh the edit version', () => {
+  for (const action of ['state', 'version']) {
+    test(`uses the post-probe version for a ${action} edit`, async ({ page }) => {
+      await login(page, 'admin')
+      const checkedAt = '2026-08-21T12:01:00.000Z'
+      const base = '**/api/integrations/gateway_stripe'
+      let checked = false
+      await page.route(base, (route) => route.fulfill({
+        json: {
+          ...integrationDetail,
+          integration: {
+            ...integrationDetail.integration,
+            apiVersions: [{ id: 'v1', status: 'stable' }, { id: 'v2', status: 'stable' }],
+          },
+          state: { ...integrationDetail.state, updatedAt: checked ? checkedAt : integrationDetail.state.updatedAt },
+        },
+      }))
+      await page.route(`${base}/credentials`, (route) => route.fulfill({
+        json: { credentials: { publishableKey: 'original' }, updatedAt: integrationDetail.credentialsUpdatedAt },
+      }))
+      await page.route('**/api/integrations/logs?*', (route) => route.fulfill({ json: { items: [] } }))
+      await page.route(`${base}/health`, (route) => {
+        checked = true
+        return route.fulfill({ json: { status: 'healthy', checkedAt, latencyMs: 20 } })
+      })
+      await page.route(`${base}/${action}`, (route) => route.fulfill({ json: { ok: true } }))
+      await page.goto('/backend/integrations/gateway_stripe')
+      const draft = page.locator('[data-crud-field-id="publishableKey"] input')
+      await expect(draft).toHaveValue('original')
+      await draft.fill('unsaved')
+      await page.getByRole('tab', { name: 'Health', exact: true }).click()
+      const check = page.getByRole('button', { name: 'Run Check', exact: true })
+      const refresh = page.waitForResponse((response) => checked && response.url().endsWith('/api/integrations/gateway_stripe'))
+      await check.click()
+      await refresh
+      await expect(check).toBeEnabled()
+      const write = page.waitForRequest((request) => request.method() === 'PUT' && request.url().endsWith(`/gateway_stripe/${action}`))
+      if (action === 'state') {
+        await page.getByRole('switch').first().click()
+      } else {
+        await page.getByRole('tab', { name: 'Version', exact: true }).click()
+        await page.getByText('v2', { exact: true }).click()
+      }
+      expect(await (await write).headerValue('x-om-ext-optimistic-lock-expected-updated-at')).toBe(checkedAt)
+      await page.getByRole('tab', { name: 'Credentials', exact: true }).click()
+      await expect(draft).toHaveValue('unsaved')
+    })
+  }
+})
