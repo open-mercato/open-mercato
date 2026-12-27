@@ -221,9 +221,14 @@ export class CustomerUserService {
   async softDelete(
     userId: string,
     scope?: { tenantId: string; organizationId: string | null },
+<<<<<<< HEAD
+=======
+    options?: { deletedBy?: string | null; ownerTx?: EntityManager },
+>>>>>>> b2d26e2d56 (fix(customer_accounts): enforce caller privilege ceiling on portal user delete and role updates (#13952) (#14419))
   ): Promise<void> {
     const where: Record<string, unknown> = { id: userId }
     if (scope) {
+<<<<<<< HEAD
       where.tenantId = scope.tenantId
       where.organizationId = scope.organizationId
     }
@@ -231,6 +236,26 @@ export class CustomerUserService {
       deletedAt: new Date(),
       isActive: false,
     })
+=======
+      await this.anonymize(userId, scope, options?.ownerTx, { deletionCleanup })
+      return
+    }
+    const existing = await (options?.ownerTx ?? this.em).findOne(
+      CustomerUser,
+      { id: userId },
+      { fields: ['id', 'tenantId', 'organizationId'] },
+    )
+    if (!existing) return
+    await this.anonymize(
+      userId,
+      {
+        tenantId: existing.tenantId,
+        organizationId: existing.organizationId,
+      },
+      options?.ownerTx,
+      { deletionCleanup },
+    )
+>>>>>>> b2d26e2d56 (fix(customer_accounts): enforce caller privilege ceiling on portal user delete and role updates (#13952) (#14419))
   }
 
   async anonymize(
