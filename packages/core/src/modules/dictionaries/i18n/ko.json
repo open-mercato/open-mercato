@@ -110,6 +110,7 @@
   "dictionaries.entries.audit.update": "사전 항목 수정",
   "dictionaries.entries.create": "사전 항목 추가",
   "dictionaries.entries.delete": "사전 항목 삭제",
+  "dictionaries.entries.errors.defaultConflict": "현재 다른 항목이 기본값입니다. 이 작업을 취소하기 전에 기본값을 변경하세요.",
   "dictionaries.entries.update": "사전 항목 수정",
   "dictionaries.errors.currency_protected": "통화 사전은 필수이며 수정하거나 삭제할 수 없습니다.",
   "dictionaries.errors.duplicate": "이 키를 가진 사전이 이미 존재합니다",

@@ -110,6 +110,7 @@
   "dictionaries.entries.audit.update": "Update dictionary entry",
   "dictionaries.entries.create": "Add dictionary entry",
   "dictionaries.entries.delete": "Delete dictionary entry",
+  "dictionaries.entries.errors.defaultConflict": "Another entry is now the default. Change the default before undoing this action.",
   "dictionaries.entries.update": "Update dictionary entry",
   "dictionaries.errors.currency_protected": "The currency dictionary is required and cannot be modified or deleted.",
   "dictionaries.errors.duplicate": "A dictionary with this key already exists",

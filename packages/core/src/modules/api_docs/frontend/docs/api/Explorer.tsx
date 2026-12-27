@@ -4,7 +4,11 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import Image from 'next/image'
 import Link from 'next/link'
 import { SearchX } from 'lucide-react'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
+import { Textarea } from '@open-mercato/ui/primitives/textarea'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { multipartBody, multipartFields } from '@open-mercato/core/modules/api_docs/lib/multipart'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import {
   Select,
@@ -146,14 +150,6 @@ function stringifyExample(mediaType: string, example: unknown): string {
     }
     return params.toString()
   }
-  if (mediaType === 'multipart/form-data') {
-    if (typeof example === 'object') {
-      return Object.entries(example as Record<string, unknown>)
-        .map(([key, value]) => `${key}=${value ?? ''}`)
-        .join('\n')
-    }
-    return typeof example === 'string' ? example : ''
-  }
   if (typeof example === 'string') return example
   try {
     return JSON.stringify(example, null, 2)
@@ -189,7 +185,7 @@ type RequestPreview = {
   method: string
   url: string
   headers: Array<[string, string]>
-  body?: string
+  body?: string | FormData
   jsonBody?: unknown
   mediaType?: string
   usesPlaceholderBase: boolean
@@ -1005,6 +1001,7 @@ function TesterPanel(props: TesterPanelProps) {
   const [pathValues, setPathValues] = useState<Record<string, string>>({})
   const [queryValues, setQueryValues] = useState<Record<string, string>>({})
   const [bodyContent, setBodyContent] = useState<string>('')
+  const [parts, setParts] = useState(new Map<string, string | File>())
   const [response, setResponse] = useState<TestResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
@@ -1025,6 +1022,11 @@ function TesterPanel(props: TesterPanelProps) {
     () => (operation ? pickContentVariant(operation.operation?.requestBody?.content) : null),
     [operation]
   )
+  const fields = useMemo(() => {
+    if (requestVariant?.mediaType !== 'multipart/form-data') return null
+    const { entry } = requestVariant
+    return multipartFields(entry?.schema, entry?.example ?? entry?.examples?.default?.value)
+  }, [requestVariant])
   const mergedBaseUrls = useMemo(() => {
     if (!baseUrl) return baseUrlOptions
     if (baseUrlOptions.some((server) => server.url === baseUrl)) return baseUrlOptions
@@ -1067,13 +1069,15 @@ function TesterPanel(props: TesterPanelProps) {
       headers.push(['X-Api-Key', trimmedKey])
     }
 
-    let body: string | undefined
+    let body: string | FormData | undefined
     let jsonBody: unknown
     let bodyParseError: string | undefined
 
     if (requestVariant && method !== 'GET' && method !== 'HEAD') {
-      headers.push(['Content-Type', requestVariant.mediaType])
-      if (requestVariant.mediaType === 'application/json') {
+      if (!fields) headers.push(['Content-Type', requestVariant.mediaType])
+      if (fields) {
+        body = multipartBody(fields, parts)
+      } else if (requestVariant.mediaType === 'application/json') {
         if (bodyContent.trim()) {
           try {
             jsonBody = JSON.parse(bodyContent)
@@ -1102,10 +1106,12 @@ function TesterPanel(props: TesterPanelProps) {
       missingPathParam: missingPathParam?.name,
       bodyParseError,
     }
-  }, [operation, baseUrl, pathValues, queryValues, apiKey, requestVariant, bodyContent, pathParams])
+  }, [operation, baseUrl, pathValues, queryValues, apiKey, requestVariant, bodyContent, pathParams, fields, parts])
+
+  const missingPart = fields?.some((field) => field.required && !(parts.get(field.name) ?? field.initial))
 
   const codeSnippets = useMemo<CodeSnippet[]>(() => {
-    if (!requestPreview || requestPreview.baseError) return []
+    if (!requestPreview || requestPreview.baseError || missingPart) return []
 
     const snippets: CodeSnippet[] = []
     const { method, url, headers, body, jsonBody, mediaType } = requestPreview
@@ -1115,7 +1121,15 @@ function TesterPanel(props: TesterPanelProps) {
       for (const [key, value] of headers) {
         curlParts.push(`  -H '${escapeSingleQuotes(`${key}: ${value}`)}'`)
       }
-      if (body) {
+      if (body instanceof FormData) {
+        for (const [name, value] of body) {
+          if (typeof value === 'string') {
+            curlParts.push(`  --form-string '${escapeSingleQuotes(`${name}=${value}`)}'`)
+          } else {
+            curlParts.push(`  -F '${escapeSingleQuotes(`${name}=@${JSON.stringify(value.name)}`)}'`)
+          }
+        }
+      } else if (body) {
         curlParts.push(`  --data '${escapeSingleQuotes(body)}'`)
       }
       snippets.push({
@@ -1134,7 +1148,17 @@ function TesterPanel(props: TesterPanelProps) {
         headerEntries ? `const headers = {\n${headerEntries}\n};` : 'const headers = {};',
       ]
 
-      if (mediaType === 'application/json' && jsonBody !== undefined) {
+      if (body instanceof FormData) {
+        tsLines.unshift('import { readFile } from "node:fs/promises";')
+        tsLines.push('', 'const body = new FormData();')
+        for (const [name, value] of body) {
+          const part = typeof value === 'string'
+            ? JSON.stringify(value)
+            : `new File([await readFile(${JSON.stringify(value.name)})], ${JSON.stringify(value.name)})`
+          tsLines.push(`body.append(${JSON.stringify(name)}, ${part});`)
+        }
+        tsLines.push(`const response = await fetch(url, { method: '${method}', headers, body });`)
+      } else if (mediaType === 'application/json' && jsonBody !== undefined) {
         const payloadLiteral = JSON.stringify(jsonBody, null, 2)
         tsLines.push('', `const payload = ${payloadLiteral};`)
         tsLines.push(
@@ -1183,7 +1207,17 @@ function TesterPanel(props: TesterPanelProps) {
         pythonLines.push('headers = {}')
       }
 
-      if (mediaType === 'application/json' && jsonBody !== undefined) {
+      if (body instanceof FormData) {
+        pythonLines.unshift('from pathlib import Path')
+        pythonLines.push('', 'files = [')
+        for (const [name, value] of body) {
+          const part = typeof value === 'string'
+            ? `(None, ${JSON.stringify(value)})`
+            : `(${JSON.stringify(value.name)}, Path(${JSON.stringify(value.name)}).read_bytes())`
+          pythonLines.push(`    (${JSON.stringify(name)}, ${part}),`)
+        }
+        pythonLines.push(']', `response = requests.request('${method}', url, headers=headers, files=files)`)
+      } else if (mediaType === 'application/json' && jsonBody !== undefined) {
         const pythonPayload = toPythonLiteral(jsonBody)
         pythonLines.push('', `payload = ${pythonPayload}`)
         pythonLines.push(
@@ -1206,7 +1240,7 @@ function TesterPanel(props: TesterPanelProps) {
     }
 
     return snippets
-  }, [requestPreview])
+  }, [requestPreview, missingPart])
 
   useEffect(() => {
     const nextPath: Record<string, string> = {}
@@ -1242,7 +1276,7 @@ function TesterPanel(props: TesterPanelProps) {
   }
 
   const handleSubmit = async () => {
-    if (!operation) return
+    if (!operation || missingPart) return
     if (!baseUrl.trim()) {
       setError('Please provide a base URL for the request.')
       return
@@ -1270,11 +1304,16 @@ function TesterPanel(props: TesterPanelProps) {
 
     try {
       const started = performance.now()
-      const res = await fetch(requestPreview.url, {
+      const headers = Object.fromEntries(requestPreview.headers)
+      if (new URL(requestPreview.url, window.location.href).origin === window.location.origin) {
+        headers['x-om-unauthorized-redirect'] = '0'
+        headers['x-om-forbidden-redirect'] = '0'
+      }
+      const { response: res } = await apiCall(requestPreview.url, {
         method: requestPreview.method,
-        headers: Object.fromEntries(requestPreview.headers),
+        headers,
         body: requestPreview.body,
-      })
+      }, { inheritScopedHeaders: false, parse: async () => null })
       const duration = performance.now() - started
       const text = await res.text()
       let parsed: unknown | undefined
@@ -1414,13 +1453,29 @@ function TesterPanel(props: TesterPanelProps) {
             <span className="font-medium text-foreground">Request body</span>
             <span className="text-xs text-muted-foreground">{requestVariant.mediaType}</span>
           </div>
-          <textarea
-            value={bodyContent}
-            onChange={(event) => setBodyContent(event.target.value)}
-            rows={8}
-            className="w-full rounded-md border border-border bg-background px-3 py-2 text-xs font-mono leading-relaxed focus-visible:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/20"
-            placeholder="Provide request payload"
-          />
+          {fields ? fields.map((field) => (
+            <label key={field.name} className="block space-y-1">
+              <span>{field.name}{field.required && ' *'}</span>
+              <Input
+                type={field.file ? 'file' : 'text'}
+                name={field.name}
+                required={field.required}
+                defaultValue={field.file ? undefined : field.initial}
+                onChange={(event) => {
+                  const value = field.file ? event.target.files?.[0] ?? '' : event.target.value
+                  setParts((previous) => new Map(previous).set(field.name, value))
+                }}
+              />
+            </label>
+          )) : (
+            <Textarea
+              value={bodyContent}
+              onChange={(event) => setBodyContent(event.target.value)}
+              rows={8}
+              className="font-mono text-xs"
+              placeholder="Provide request payload"
+            />
+          )}
         </section>
       ) : null}
 
@@ -1437,14 +1492,9 @@ function TesterPanel(props: TesterPanelProps) {
         </section>
       ) : null}
 
-      <button
-        type="button"
-        onClick={handleSubmit}
-        disabled={isLoading}
-        className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:bg-primary/10"
-      >
+      <Button type="button" onClick={handleSubmit} disabled={isLoading || missingPart}>
         {isLoading ? 'Sending…' : 'Send request'}
-      </button>
+      </Button>
 
       {error ? <div className="rounded border border-status-error-border bg-status-error-bg px-3 py-2 text-xs text-status-error-text">{error}</div> : null}
 

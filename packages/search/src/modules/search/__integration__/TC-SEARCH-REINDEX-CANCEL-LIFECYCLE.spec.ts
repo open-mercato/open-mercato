@@ -16,32 +16,17 @@ import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integr
 
 export const integrationMeta = { dependsOnModules: ['search', 'progress'] }
 
-const FULLTEXT_CANCEL_PATH = '/api/search/reindex/cancel'
-const FULLTEXT_ENTITY_TYPE = 'search:reindex:fulltext'
-const FULLTEXT_PROGRESS_JOB_TYPE = 'search.reindex.fulltext'
-
 type CancelResponse = {
   ok?: boolean
   jobsRemoved?: number
   error?: string
 }
 
-/**
- * TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: QD-09 transactional fulltext reindex cancellation.
- *
- * Verifies against the real running app and PostgreSQL:
- * 1. Cancelling an org-scoped fulltext reindex finalizes ONLY that organization's
- *    generation-fenced lock row (`entity_index_jobs.finished_at IS NOT NULL`) and
- *    transitions ONLY the matching generation's `progress_jobs` row to `'cancelled'`.
- * 2. An unrelated progress job in the same org with a different `reindexGeneration`
- *    stays untouched (proving generation-fenced progress cancellation).
- * 3. Another organization's active fulltext reindex lock and running progress job
- *    remain completely untouched (proving cross-organization isolation).
- * 4. An `indexer_status_logs` entry is recorded for `api:search.reindex.cancel`
- *    in the caller's scope with `details.jobsRemoved` matching the API response.
- */
-test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenced fulltext reindex cancel', () => {
-  test('cancels only the matching generation lock and progress job for the caller org and records status log', async ({ request }) => {
+for (const type of ['fulltext', 'vector'] as const) {
+  const cancelPath = type === 'vector' ? '/api/search/embeddings/reindex/cancel' : '/api/search/reindex/cancel'
+  const feature = type === 'vector' ? 'search.embeddings.manage' : 'search.reindex'
+  const handler = type === 'vector' ? 'api:search.embeddings.reindex.cancel' : 'api:search.reindex.cancel'
+  test(`TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: cancels only the matching ${type} generation and organization and records the outcome`, async ({ request }) => {
     const stamp = Date.now()
     const password = `QaCancel!${randomUUID().slice(0, 8)}`
     const roleName = `qa-search-cancel-${stamp}`
@@ -55,6 +40,8 @@ test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenc
 
     const lockAId = randomUUID()
     const lockBId = randomUUID()
+    const batchAId = randomUUID()
+    const batchBId = randomUUID()
     const progressAMatchingId = randomUUID()
     const progressAOtherGenId = randomUUID()
     const progressBId = randomUUID()
@@ -78,7 +65,7 @@ test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenc
       roleId = await createRoleFixture(request, superToken, { name: roleName, tenantId })
       await setRoleAclFeatures(request, superToken, {
         roleId,
-        features: ['search.reindex'],
+        features: [feature],
         organizations: [orgAId],
       })
 
@@ -92,7 +79,7 @@ test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenc
       await setUserAclVisibility(request, superToken, {
         userId: userAId,
         organizations: [orgAId],
-        features: ['search.reindex'],
+        features: [feature],
       })
 
       const userAToken = await getAuthToken(request, userAEmail, password)
@@ -107,8 +94,10 @@ test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenc
              status, started_at, heartbeat_at, finished_at
            ) values
              ($1::uuid, $2, $3::uuid, $4::uuid, null, null, 1, 10, $5, now(), now(), null),
-             ($6::uuid, $2, $3::uuid, $7::uuid, null, null, 2, 10, $8, now(), now(), null)`,
-          [lockAId, FULLTEXT_ENTITY_TYPE, tenantId, orgAId, genA, lockBId, orgBId, genB],
+             ($6::uuid, $2, $3::uuid, $7::uuid, null, null, 2, 10, $8, now(), now(), null),
+             ($9::uuid, $2, $3::uuid, $4::uuid, 0, null, 1, 1, $5, now(), now(), now()),
+             ($10::uuid, $2, $3::uuid, $7::uuid, 0, null, 2, 2, $8, now(), now(), now())`,
+          [lockAId, `search:reindex:${type}`, tenantId, orgAId, genA, lockBId, orgBId, genB, batchAId, batchBId],
         )
 
         await client.query(
@@ -116,26 +105,26 @@ test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenc
              id, job_type, name, status, progress_percent, processed_count, total_count,
              meta, cancellable, tenant_id, organization_id, created_at, updated_at
            ) values
-             ($1::uuid, $2, 'QA Fulltext Reindex A (current)', 'running', 10, 1, 10, $3::jsonb, true, $4::uuid, $5::uuid, now() - interval '1 minute', now()),
-             ($6::uuid, $2, 'QA Fulltext Reindex A (other gen)', 'running', 0, 0, 10, $7::jsonb, true, $4::uuid, $5::uuid, now(), now()),
-             ($8::uuid, $2, 'QA Fulltext Reindex B', 'running', 20, 2, 10, $9::jsonb, true, $4::uuid, $10::uuid, now(), now())`,
+             ($1::uuid, $2, 'QA Reindex A (current)', 'running', 10, 1, 10, $3::jsonb, true, $4::uuid, $5::uuid, now() - interval '1 minute', now()),
+             ($6::uuid, $2, 'QA Reindex A (other gen)', 'running', 0, 0, 10, $7::jsonb, true, $4::uuid, $5::uuid, now(), now()),
+             ($8::uuid, $2, 'QA Reindex B', 'running', 20, 2, 10, $9::jsonb, true, $4::uuid, $10::uuid, now(), now())`,
           [
             progressAMatchingId,
-            FULLTEXT_PROGRESS_JOB_TYPE,
-            JSON.stringify({ source: 'search', type: 'fulltext', reindexGeneration: genA }),
+            `search.reindex.${type}`,
+            JSON.stringify({ source: 'search', type, reindexGeneration: genA }),
             tenantId,
             orgAId,
             progressAOtherGenId,
-            JSON.stringify({ source: 'search', type: 'fulltext', reindexGeneration: genAStale }),
+            JSON.stringify({ source: 'search', type, reindexGeneration: genAStale }),
             progressBId,
-            JSON.stringify({ source: 'search', type: 'fulltext', reindexGeneration: genB }),
+            JSON.stringify({ source: 'search', type, reindexGeneration: genB }),
             orgBId,
           ],
         )
       })
 
-      const cancelRes = await apiRequest(request, 'POST', FULLTEXT_CANCEL_PATH, { token: userAToken })
-      expect(cancelRes.status(), 'scoped fulltext cancel should return 200').toBe(200)
+      const cancelRes = await apiRequest(request, 'POST', cancelPath, { token: userAToken })
+      expect(cancelRes.status(), `scoped ${type} cancel should return 200`).toBe(200)
       const cancelBody = await readJsonSafe<CancelResponse>(cancelRes)
       expect(cancelBody?.ok).toBe(true)
       expect(typeof cancelBody?.jobsRemoved).toBe('number')
@@ -143,8 +132,8 @@ test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenc
       // Verify lock and progress state in PostgreSQL.
       const dbState = await withClient(async (client) => {
         const locks = await client.query<{ id: string; status: string; finished_at: Date | null }>(
-          `select id, status, finished_at from entity_index_jobs where id in ($1::uuid, $2::uuid)`,
-          [lockAId, lockBId],
+          `select id, status, finished_at from entity_index_jobs where id in ($1::uuid, $2::uuid, $3::uuid, $4::uuid)`,
+          [lockAId, lockBId, batchAId, batchBId],
         )
         const progress = await client.query<{ id: string; status: string; cancelled_by_user_id: string | null }>(
           `select id, status, cancelled_by_user_id from progress_jobs where id in ($1::uuid, $2::uuid, $3::uuid)`,
@@ -153,14 +142,14 @@ test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenc
         const logs = await client.query<{ handler: string; organization_id: string | null; details: { jobsRemoved?: number } | null }>(
           `select handler, organization_id, details
            from indexer_status_logs
-           where source = 'fulltext'
-             and handler = 'api:search.reindex.cancel'
+           where source = $4
+             and handler = $5
              and tenant_id = $1::uuid
              and organization_id = $2::uuid
              and occurred_at >= $3::timestamptz
            order by occurred_at desc
            limit 1`,
-          [tenantId, orgAId, beforeCancelAt.toISOString()],
+          [tenantId, orgAId, beforeCancelAt.toISOString(), type, handler],
         )
         return {
           locks: new Map(locks.rows.map((row) => [row.id, row])),
@@ -170,6 +159,8 @@ test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenc
       })
 
       // Org A's lock was finalized and its matching-generation progress job was marked cancelled.
+      expect(dbState.locks.has(batchAId), 'the cancelled run should release its batch credits').toBe(false)
+      expect(dbState.locks.has(batchBId), 'the other organization should retain its batch credits').toBe(true)
       expect(dbState.locks.get(lockAId), 'orgA lock should remain recorded').toBeDefined()
       expect(dbState.locks.get(lockAId)?.finished_at, 'orgA lock should be finalized').not.toBeNull()
       expect(dbState.progress.get(progressAMatchingId)?.status, 'orgA matching progress job should be cancelled').toBe('cancelled')
@@ -194,11 +185,13 @@ test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenc
             progressAOtherGenId,
             progressBId,
           ])
-          await client.query('delete from entity_index_jobs where id in ($1::uuid, $2::uuid)', [lockAId, lockBId])
+          await client.query('delete from entity_index_jobs where id in ($1::uuid, $2::uuid, $3::uuid, $4::uuid)', [
+            lockAId, lockBId, batchAId, batchBId,
+          ])
           if (orgAId) {
             await client.query(
-              `delete from indexer_status_logs where handler = 'api:search.reindex.cancel' and organization_id = $1::uuid`,
-              [orgAId],
+              `delete from indexer_status_logs where handler = $2 and organization_id = $1::uuid`,
+              [orgAId, handler],
             )
           }
         })
@@ -210,4 +203,4 @@ test.describe('TC-SEARCH-REINDEX-CANCEL-LIFECYCLE: transactional generation-fenc
       }
     }
   })
-})
+}

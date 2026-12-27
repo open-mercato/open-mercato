@@ -3,7 +3,7 @@ import * as semver from 'semver'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
-import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import {
   executeUpgradeAction,
@@ -85,15 +85,21 @@ export function isUpgradeActionsHelpRequest(tokens: readonly string[]): boolean 
 
 export function parseUpgradeActionsCliArgs(tokens: readonly string[]): { args: UpgradeActionsCliArgs } | { error: string } {
   const [subcommand, ...rest] = tokens
-  const options = parseModuleCliOptions(rest, { skipEmptyKeys: true, consumeEmptyValues: true })
-  const read = (key: string) => (typeof options[key] === 'string' ? (options[key] as string) : undefined)
+  const allowed = new Set(['--tenant', '--organization', '--action', '--version', '--allow-tenant-wide'])
+  for (let index = 0; index < rest.length; index += 1) {
+    const token = rest[index]
+    const [flag] = token.split('=', 1)
+    if (!allowed.delete(flag)) return { error: 'Unexpected or repeated argument' }
+    if (!token.includes('=') && rest[index + 1] !== undefined && !rest[index + 1].startsWith('-')) index += 1
+  }
+  const options = parseModuleCliOptions(rest, { consumeEmptyValues: true })
   const parsed = argsSchema.safeParse({
     subcommand,
-    tenantId: read('tenant'),
-    organizationId: read('organization'),
-    actionId: read('action'),
-    actionVersion: read('version'),
-    allowTenantWide: options['allow-tenant-wide'] === true || parseBooleanToken(read('allow-tenant-wide') ?? '') === true,
+    tenantId: options.tenant,
+    organizationId: options.organization,
+    actionId: options.action,
+    actionVersion: options.version,
+    allowTenantWide: parseBooleanFromUnknown(options['allow-tenant-wide'] ?? false),
   })
   if (parsed.success) return { args: parsed.data }
   const issue = parsed.error.issues[0]
@@ -144,7 +150,18 @@ function printList(io: UpgradeActionsCliIo, states: UpgradeActionState[]): void 
   }
 }
 
-type ModuleTally = { total: number; applied: number }
+type ModuleTally = { total: number; attempted: number; applied: number; failed: number; tenantWide: number }
+
+function describeBatch(tally: ModuleTally): string {
+  const skipped = tally.total - tally.attempted + tally.tenantWide
+  const alreadyApplied = tally.attempted - tally.applied - tally.failed
+  const parts: string[] = []
+  if (tally.applied) parts.push(`${pluralize(tally.applied)} applied`)
+  if (alreadyApplied) parts.push(`${pluralize(alreadyApplied)} already applied`)
+  if (tally.failed) parts.push(`${pluralize(tally.failed)} failed`)
+  if (skipped) parts.push(`${pluralize(skipped)} skipped`)
+  return parts.join(', ') || 'no pending upgrade actions'
+}
 
 async function runBatch(
   deps: UpgradeActionsCliDeps,
@@ -160,9 +177,11 @@ async function runBatch(
 
   const tallies = new Map<string, ModuleTally>()
   for (const state of available) {
-    if (!tallies.has(moduleLabel(state))) tallies.set(moduleLabel(state), { total: 0, applied: 0 })
+    const label = moduleLabel(state)
+    if (!tallies.has(label)) tallies.set(label, { total: 0, attempted: 0, applied: 0, failed: 0, tenantWide: 0 })
   }
   for (const state of runnable) tallies.get(moduleLabel(state))!.total += 1
+  for (const state of skipped) tallies.get(moduleLabel(state))!.tenantWide += 1
 
   let failure: { state: UpgradeActionState; reason: string; committed: boolean } | null = null
   let progressModule: string | null = null
@@ -172,8 +191,9 @@ async function runBatch(
     if (io.progress && progressModule !== label) {
       if (progressModule !== null) io.progress('\n')
       progressModule = label
-      io.progress(`   ${label}: ${renderProgress(tally.applied, tally.total)}`)
+      io.progress(`   ${label}: ${renderProgress(tally.attempted, tally.total)}`)
     }
+    tally.attempted += 1
     try {
       const result = await executeUpgradeAction(scope.container, {
         actionId: state.id,
@@ -186,9 +206,10 @@ async function runBatch(
     } catch (error) {
       const committed = error instanceof UpgradeActionPostCommitError
       if (committed) tally.applied += 1
+      else tally.failed += 1
       failure = { state, reason: describeUpgradeActionFailure(error), committed }
     }
-    if (io.progress) io.progress(`\r   ${label}: ${renderProgress(tally.applied, tally.total)}`)
+    if (io.progress) io.progress(`\r   ${label}: ${renderProgress(tally.attempted, tally.total)}`)
     if (failure) break
   }
   if (io.progress && progressModule !== null) io.progress('\n')
@@ -197,7 +218,7 @@ async function runBatch(
     io.line('No pending upgrade actions.')
   } else {
     for (const [label, tally] of tallies) {
-      io.line(tally.applied > 0 ? ` ${label}: ${pluralize(tally.applied)} applied` : ` ${label}: no pending upgrade actions`)
+      io.line(` ${label}: ${describeBatch(tally)}`)
     }
   }
   for (const state of skipped) {

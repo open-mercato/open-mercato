@@ -137,10 +137,6 @@ async function PUT(req: Request, handlerContext: HandlerContext) {
     if (!parsed.success) return invalidSettingsResponse(parsed.error.issues, context.translate)
     assertPatternsRender(parsed.data, context.translate)
 
-    // Read-check-write, not compare-and-swap: two PUTs carrying the same version can both pass the
-    // check and the later one wins. Accepted for this single settings row (the same trade-off as the
-    // other `moduleConfigService` settings routes); the lock still stops every edit made from a
-    // stale page, which is the case it exists for.
     const current = await readTenantDateLocaleSettings(context.container, context.tenantId)
     enforceCommandOptimisticLock({
       resourceKind: DATE_LOCALE_RESOURCE_KIND,

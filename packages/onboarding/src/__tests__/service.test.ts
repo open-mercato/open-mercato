@@ -553,6 +553,25 @@ describe('OnboardingService', () => {
 })
 
 describe('deferred preparation lifecycle binding', () => {
+  it('locks only an unsent, ready request in the same workspace and skips an already claimed row', async () => {
+    const request = makeRequest({ tenantId: 'tenant', organizationId: 'org', status: 'completed', preparationCompletedAt: new Date() })
+    const em = createMockEm()
+    const service = new OnboardingService(em)
+    const deliver = jest.fn().mockResolvedValue(undefined)
+    await expect(service.deliverReadyEmailOnce(request, deliver)).resolves.toBe(false)
+    expect(deliver).not.toHaveBeenCalled()
+    expect(em.findOne).toHaveBeenCalledWith(OnboardingRequest, {
+      id: request.id, tokenHash: request.tokenHash, tenantId: 'tenant', organizationId: 'org',
+      status: 'completed', preparationCompletedAt: { $ne: null }, readyEmailSentAt: null, deletedAt: null,
+    }, expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_PARTIAL_WRITE }))
+    em.findOne.mockResolvedValue(request)
+    deliver.mockRejectedValueOnce(new Error('delivery failed'))
+    await expect(service.deliverReadyEmailOnce(request, deliver)).rejects.toThrow('delivery failed')
+    expect(request.readyEmailSentAt).toBeNull()
+    await expect(service.deliverReadyEmailOnce(request, deliver)).resolves.toBe(true)
+    expect(request.readyEmailSentAt).toBeInstanceOf(Date)
+  })
+
   it('binds claim and heartbeat updates to the persisted request generation and workspace', async () => {
     const nativeUpdate = jest.fn().mockResolvedValue(1)
     const service = new OnboardingService({ nativeUpdate } as unknown as EntityManager)

@@ -2,7 +2,8 @@
 import * as React from 'react'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
-import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { readApiResultOrThrow, readScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import DateLocaleSettingsPage from '../page'
 
@@ -113,6 +114,23 @@ describe('Date locale settings page permissions and errors', () => {
     })
     expect(await screen.findByText('Nie udało się załadować ustawień daty i czasu.')).toBeInTheDocument()
     expect(screen.queryByText('Failed to fetch')).not.toBeInTheDocument()
+  })
+
+  it('sends version zero only until the first successful save', async () => {
+    grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
+    const versions: string[] = []
+    const updatedAt = '2026-11-02T09:00:00.000Z'
+    const save = async () => {
+      versions.push(readScopedApiRequestHeaders()[OPTIMISTIC_LOCK_HEADER_NAME])
+      return { ok: true, result: { ...payload, updatedAt } } as Awaited<ReturnType<typeof updateCrud>>
+    }
+    jest.mocked(updateCrud).mockImplementationOnce(save).mockImplementationOnce(save)
+    renderWithProviders(<DateLocaleSettingsPage />)
+    const submit = (await screen.findAllByRole('button', { name: /Save settings/ }))[0]
+    fireEvent.click(submit)
+    await waitFor(() => expect(submit).not.toBeInTheDocument())
+    fireEvent.click(screen.getAllByRole('button', { name: /Save settings/ })[0])
+    await waitFor(() => expect(versions).toEqual([OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION, updatedAt]))
   })
 
   it('saves on Ctrl+Enter and Meta+Enter from select and time zone fields', async () => {

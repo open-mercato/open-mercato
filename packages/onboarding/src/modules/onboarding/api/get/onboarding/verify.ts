@@ -57,6 +57,7 @@ async function handleGet(req: Request) {
     case 'invalid':
       return redirectWithStatus(baseUrl, 'invalid')
     case 'preparing':
+      if (!resolution.tenantId) return redirectWithStatus(baseUrl, 'error')
       return redirectToPreparing(baseUrl, resolution.tenantId, resolution.requestId)
     case 'login':
       return redirectToLogin(baseUrl, resolution.tenantId)

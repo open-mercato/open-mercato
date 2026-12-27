@@ -3,6 +3,12 @@ export { }
 import { FeatureToggle } from '../../data/entities'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 
+async function transactional<Result>(this: { flush?: () => Promise<void> }, work: (manager: unknown) => Promise<Result>) {
+    const result = await work(this)
+    await this.flush?.()
+    return result
+}
+
 const registerCommand = jest.fn()
 const invalidateIsEnabledCacheByIdentifierTag = jest.fn().mockResolvedValue(undefined)
 const isFeatureToggleCacheDisabled = jest.fn().mockReturnValue(false)
@@ -210,6 +216,7 @@ describe('feature_toggles.global commands', () => {
             const potentialOverrides = [{ id: 'o1', toggle: existingToggle, tenantId: 'tenant-1', value: false }]
 
             const em = {
+                transactional,
                 fork: jest.fn().mockReturnThis(),
                 findOne: jest.fn().mockResolvedValue(existingToggle),
                 find: jest.fn().mockResolvedValue(potentialOverrides),
@@ -280,6 +287,7 @@ describe('feature_toggles.global commands', () => {
 
             const em = {
                 fork: jest.fn().mockReturnThis(),
+                transactional,
                 findOne: jest.fn().mockResolvedValue(null),
                 create: jest.fn((_ctor, data) => ({ ...data })),
                 persist: jest.fn(),
@@ -329,6 +337,7 @@ describe('feature_toggles.global commands', () => {
 
             const em = {
                 fork: jest.fn().mockReturnThis(),
+                transactional,
                 findOne: jest.fn().mockResolvedValue(null),
                 create: jest.fn((_ctor, data) => ({ ...data })),
                 persist: jest.fn(),
@@ -375,10 +384,12 @@ describe('feature_toggles.global commands', () => {
                 id: '123e4567-e89b-12d3-a456-426614174000',
                 identifier: 'test_feature',
                 name: 'Old Name',
+                type: 'boolean',
                 defaultValue: false,
             }
 
             const em = {
+                transactional,
                 fork: jest.fn().mockReturnThis(),
                 findOne: jest.fn().mockResolvedValue(existingToggle),
                 flush: jest.fn().mockResolvedValue(undefined),
@@ -408,7 +419,7 @@ describe('feature_toggles.global commands', () => {
             const result = await updateCommand.execute(input, ctx)
 
             expect(result).toEqual({ toggleId: '123e4567-e89b-12d3-a456-426614174000' })
-            expect(em.findOne).toHaveBeenCalledWith(expect.any(Function), { id: '123e4567-e89b-12d3-a456-426614174000', deletedAt: null })
+            expect(em.findOne).toHaveBeenCalledWith(expect.any(Function), { id: '123e4567-e89b-12d3-a456-426614174000', deletedAt: null }, expect.objectContaining({ refresh: true }))
             expect(existingToggle.name).toBe('New Name')
             expect(existingToggle.defaultValue).toBe(true)
             expect(em.flush).toHaveBeenCalled()
@@ -430,10 +441,11 @@ describe('feature_toggles.global commands', () => {
 
             const existingToggle = {
                 id: '123e4567-e89b-12d3-a456-426614174000',
-                identifier: 'test_feature',
+                identifier: 'test_feature', type: 'boolean',
             }
             const em = {
                 fork: jest.fn().mockReturnThis(),
+                transactional,
                 findOne: jest.fn().mockResolvedValue(existingToggle),
                 flush: jest.fn().mockResolvedValue(undefined),
             }
@@ -483,6 +495,7 @@ describe('feature_toggles.global commands', () => {
             })
 
             const em = {
+                transactional,
                 fork: jest.fn().mockReturnThis(),
                 findOne: jest.fn().mockResolvedValue(null),
             }
@@ -499,7 +512,7 @@ describe('feature_toggles.global commands', () => {
             await expect(updateCommand.execute({ id: '123e4567-e89b-12d3-a456-426614174000' }, ctx)).rejects.toThrow('Toggle not found')
         })
 
-        const runUpdate = async (input: Record<string, unknown>) => {
+        const runUpdate = async (input: Record<string, unknown>, incompatible = 0) => {
             let updateCommand!: CommandHandler<unknown, { toggleId: string }>
             jest.isolateModules(() => {
                 require('../global')
@@ -515,6 +528,8 @@ describe('feature_toggles.global commands', () => {
                 defaultValue: true,
             }
             const em = {
+                transactional,
+                count: jest.fn().mockResolvedValue(incompatible),
                 fork: jest.fn().mockReturnThis(),
                 findOne: jest.fn().mockResolvedValue(existingToggle),
                 flush: jest.fn().mockResolvedValue(undefined),
@@ -532,6 +547,14 @@ describe('feature_toggles.global commands', () => {
             await updateCommand.execute({ id: existingToggle.id, ...input }, ctx)
             return existingToggle
         }
+
+        it('validates retained defaults and all overrides before changing types', async () => {
+            await expect(runUpdate({ type: 'number' })).rejects.toMatchObject({ status: 400 })
+            await expect(runUpdate({ defaultValue: 'false' })).rejects.toMatchObject({ status: 400 })
+            await expect(runUpdate({ type: 'number', defaultValue: 1 }, 1)).rejects.toMatchObject({ status: 400 })
+            expect(invalidateIsEnabledCacheByIdentifierTag).not.toHaveBeenCalled()
+            await expect(runUpdate({ type: 'number', defaultValue: 0 })).resolves.toMatchObject({ type: 'number', defaultValue: 0 })
+        })
 
         it('clears description and category when the caller sends null', async () => {
             const toggle = await runUpdate({ description: null, category: null })
@@ -581,6 +604,7 @@ describe('feature_toggles.global commands', () => {
 
             const em = {
                 fork: jest.fn().mockReturnThis(),
+                transactional,
                 findOne: jest.fn().mockResolvedValue(existingToggle),
                 find: jest.fn().mockResolvedValue(existingOverrides),
                 remove: jest.fn(),
@@ -645,10 +669,11 @@ describe('feature_toggles.global commands', () => {
                             id: '123e4567-e89b-12d3-a456-426614174000',
                             identifier: 'test_feature',
                             name: 'Test Feature',
+                            type: 'boolean',
                             defaultValue: false,
                         },
                         overrides: [
-                            { id: 'override-1', toggleId: '123e4567-e89b-12d3-a456-426614174000', tenantId: 'tenant-1', value: 'enabled' },
+                            { id: 'override-1', toggleId: '123e4567-e89b-12d3-a456-426614174000', tenantId: 'tenant-1', value: true },
                         ]
                     }
                 }
@@ -658,6 +683,11 @@ describe('feature_toggles.global commands', () => {
             em.create.mockImplementation((entity: any, data: any) => ({ ...data }))
             em.persist.mockClear()
             em.flush.mockClear()
+
+            const invalid = structuredClone(logEntry)
+            Object.assign(invalid.payload.undo.overrides[0], { value: 'false' })
+            await expect(deleteCommand.undo({ logEntry: invalid, ctx })).rejects.toMatchObject({ status: 400 })
+            expect(em.persist).not.toHaveBeenCalled()
 
             await deleteCommand.undo({ logEntry, ctx })
 

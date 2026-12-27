@@ -427,7 +427,7 @@ export function buildAggregationQuery(options: BuildAggregationQueryOptions): Ag
 
       const calendarRange = Boolean(options.groupBy.granularity && options.dateRange?.field === options.groupBy.field)
       const limit = resolveWidgetGroupLimit(options.groupBy.limit, calendarRange)
-      limitClause = `LIMIT ${limit + (options.groupBy.limit === undefined ? 1 : 0)}`
+      limitClause = `LIMIT ${limit + 1}`
     }
   }
 

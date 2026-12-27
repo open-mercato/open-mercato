@@ -2,8 +2,10 @@ jest.mock('../modules/onboarding/lib/tenant-continuation', () => ({
   ...jest.requireActual('../modules/onboarding/lib/tenant-continuation'),
   hasPersistedWorkspace: jest.fn(async () => true),
 }))
+import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { OnboardingRequest } from '../modules/onboarding/data/entities'
 
+let locked = false
 const sendEmailMock = jest.fn().mockResolvedValue(undefined)
 const findByIdMock = jest.fn()
 const markReadyEmailSentMock = jest.fn().mockResolvedValue(undefined)
@@ -12,7 +14,28 @@ const workspaceReadyEmailMock = jest.fn().mockReturnValue(null)
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn().mockResolvedValue({
     dispose: jest.fn(async () => {}),
-    resolve: () => ({}),
+    resolve: () => ({
+      findOne: findByIdMock,
+      transactional: async (run: (transaction: EntityManager) => Promise<boolean>) => {
+        let acquired = false
+        const transaction = {
+          findOne: async (_entity: unknown, _where: unknown, options: { lockMode: LockMode }) => {
+            if (options.lockMode === LockMode.PESSIMISTIC_PARTIAL_WRITE) {
+              if (locked) return null
+              locked = true
+              acquired = true
+            }
+            return findByIdMock()
+          },
+          flush: markReadyEmailSentMock,
+        }
+        try {
+          return await run(transaction as unknown as EntityManager)
+        } finally {
+          if (acquired) locked = false
+        }
+      },
+    }),
   }),
 }))
 
@@ -26,13 +49,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/translate', () => ({
   createFallbackTranslator: () => (_key: string, fallback: string) => fallback,
-}))
-
-jest.mock('@open-mercato/onboarding/modules/onboarding/lib/service', () => ({
-  OnboardingService: jest.fn().mockImplementation(() => ({
-    findById: (...args: unknown[]) => findByIdMock(...args),
-    markReadyEmailSent: (...args: unknown[]) => markReadyEmailSentMock(...args),
-  })),
 }))
 
 jest.mock('@open-mercato/onboarding/modules/onboarding/emails/WorkspaceReadyEmail', () => ({
@@ -76,6 +92,29 @@ describe('sendWorkspaceReadyEmail', () => {
 
   afterAll(() => {
     process.env = originalEnv
+  })
+
+  it('does not deliver twice when the runner and a poll overlap', async () => {
+    let release!: () => void
+    let entered!: () => void
+    const started = new Promise<void>((resolve) => { entered = resolve })
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    sendEmailMock.mockImplementationOnce(async () => { entered(); await gate })
+    const args = { requestId: 'req-1', tenantId: 'tenant-uuid' }
+    const first = sendWorkspaceReadyEmail(args)
+    await started
+    await expect(sendWorkspaceReadyEmail(args)).resolves.toBe(false)
+    release()
+    await expect(first).resolves.toBe(true)
+    expect(sendEmailMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('releases the claim for another attempt after a failed delivery', async () => {
+    sendEmailMock.mockRejectedValueOnce(new Error('mailer unavailable'))
+    const args = { requestId: 'req-1', tenantId: 'tenant-uuid' }
+    await expect(sendWorkspaceReadyEmail(args)).rejects.toThrow('mailer unavailable')
+    await expect(sendWorkspaceReadyEmail(args)).resolves.toBe(true)
+    expect(markReadyEmailSentMock).toHaveBeenCalledTimes(1)
   })
 
   it('does not send email for a substituted tenant or unfinished request', async () => {

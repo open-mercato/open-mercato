@@ -126,8 +126,8 @@ describeWithPostgres('ActionLogService stripped_at, stripForResources, and strip
         snapshot_after: input.snapshotAfter === undefined ? { name: 'After Fixture' } : input.snapshotAfter,
         changes_json: input.changesJson === undefined ? { name: { from: 'Before Fixture', to: 'After Fixture' } } : input.changesJson,
         context_json: input.contextJson === undefined ? { source: 'ui' } : input.contextJson,
-        changed_fields: input.changedFields ?? ['name'],
-        primary_changed_field: input.primaryChangedField ?? 'name',
+        changed_fields: input.changedFields === undefined ? ['name'] : input.changedFields,
+        primary_changed_field: input.primaryChangedField === undefined ? 'name' : input.primaryChangedField,
         correlation_keys: input.correlationKeys ?? ['corr-1'],
         source_key: input.sourceKey ?? 'ui',
         stripped_at: input.strippedAt ?? null,
@@ -148,6 +148,29 @@ describeWithPostgres('ActionLogService stripped_at, stripForResources, and strip
     if (typeof value === 'string' && value.trim().length > 0) return Date.parse(value)
     return Number.NaN
   }
+
+  it('matches each action once by any changed field within scope, including legacy projections', async () => {
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const scope = { tenantId, organizationId }
+    const both = await seedRow({ ...scope, primaryChangedField: 'entity.displayName', changedFields: ['entity.displayName', 'status'] })
+    const single = await seedRow({ ...scope, primaryChangedField: 'status', changedFields: ['status'] })
+    const legacy = await seedRow({ ...scope, changedFields: null, primaryChangedField: null, changesJson: { status: { to: 'active' } } })
+    await seedRow({ tenantId, organizationId: randomUUID(), changedFields: ['status'] })
+    const service = new ActionLogService(orm.em.fork())
+    for (const { fieldNames, expected } of [
+      { fieldNames: ['entity.displayName'], expected: [both] },
+      { fieldNames: ['status'], expected: [both, single, legacy] },
+      { fieldNames: ['entity.displayName', 'status'], expected: [both, single, legacy] },
+    ]) {
+      const result = await service.listScoped(
+        { kind: 'tenant', tenantId, organizations: { kind: 'some', ids: [organizationId] } },
+        { fieldNames },
+      )
+      expect(result.items.map((row) => row.id).sort()).toEqual(expected.sort())
+      expect(result.total).toBe(expected.length)
+    }
+  })
 
   it('strips across resource_id, parent_resource_id, and related_resource_id with tenant/org isolation, preserved metadata, undoing retry, and idempotency', async () => {
     const tenantA = randomUUID()

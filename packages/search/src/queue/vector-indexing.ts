@@ -26,6 +26,8 @@ export type VectorIndexJobPayload = {
   recordId?: string
   // For batch-index jobs
   records?: VectorBatchRecord[]
+  reindexGeneration?: string | null
+  batchIndex?: number
 }
 
 /**

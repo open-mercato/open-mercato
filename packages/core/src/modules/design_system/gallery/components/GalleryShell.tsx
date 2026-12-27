@@ -192,6 +192,18 @@ export function GalleryShell() {
     </div>
   )
 
+  const renderLoadFailure = (family: GalleryFamily) => (
+    <ErrorMessage
+      key={family.id}
+      label={`${t(family.labelKey, familyLabelFallback(family.id))} — ${t('design_system.gallery.loadFailed')}`}
+      action={
+        <Button type="button" variant="outline" size="sm" onClick={() => loadFamily(family)}>
+          {t('design_system.gallery.retry')}
+        </Button>
+      }
+    />
+  )
+
   const renderSearchResults = () => {
     const groups = galleryFamilies
       .map((family) => ({
@@ -200,8 +212,9 @@ export function GalleryShell() {
       }))
       .filter((group) => group.entries.length > 0)
     const stillLoading = galleryFamilies.some((family) => !loaded[family.id] && !failed[family.id])
-    if (groups.length === 0 && stillLoading) return renderFamilySkeleton()
-    if (groups.length === 0) {
+    const failures = galleryFamilies.filter((family) => failed[family.id])
+    if (groups.length === 0 && failures.length === 0) {
+      if (stillLoading) return renderFamilySkeleton()
       return (
         <EmptyState
           title={t('design_system.gallery.noResults', 'No components match your search')}
@@ -210,6 +223,7 @@ export function GalleryShell() {
     }
     return (
       <div className="space-y-8">
+        {failures.map(renderLoadFailure)}
         {groups.map(({ family, entries }) => (
           <div key={family.id} className="space-y-4">
             <h2 className="text-sm font-medium uppercase tracking-wider text-muted-foreground">
@@ -227,18 +241,7 @@ export function GalleryShell() {
   const renderActiveFamily = () => {
     if (!activeFamily) return null
     const entries = loaded[activeFamily.id]
-    if (!entries && failed[activeFamily.id]) {
-      return (
-        <ErrorMessage
-          label={t('design_system.gallery.loadFailed', 'Could not load this family')}
-          action={
-            <Button type="button" variant="outline" size="sm" onClick={() => loadFamily(activeFamily)}>
-              {t('design_system.gallery.retry', 'Retry')}
-            </Button>
-          }
-        />
-      )
-    }
+    if (!entries && failed[activeFamily.id]) return renderLoadFailure(activeFamily)
     if (!entries) return renderFamilySkeleton()
     if (activeFamily.id === 'icons') return <IconsBrowser entryId={entryParam ?? undefined} variantId={variantParam ?? undefined} onNavigate={(entryId, variantId) => {
       const href = `${GALLERY_BASE_PATH}?family=icons&entry=${entryId}${variantId ? `&variant=${variantId}` : ''}`

@@ -11,6 +11,9 @@ const assertAllowedAppOrigin = jest.fn()
 const markCompleted = jest.fn()
 const runDeferredProvisioning = jest.fn()
 
+const mockSeedDefaults = jest.fn()
+jest.mock('@open-mercato/shared/lib/modules/registry', () => ({ getModules: () => [{ id: 'test', setup: { seedDefaults: mockSeedDefaults } }] }))
+
 jest.mock('next/server', () => {
   const actual = jest.requireActual('next/server')
   return {
@@ -25,7 +28,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     dispose: jest.fn(async () => undefined),
     resolve: (name: string) => {
-      if (name === 'em') return {}
+      if (name === 'em') return { fork: () => ({}) }
       throw new Error(`unexpected resolve(${name})`)
     },
   })),
@@ -45,6 +48,7 @@ jest.mock('@open-mercato/onboarding/modules/onboarding/lib/service', () => ({
   OnboardingService: jest.fn().mockImplementation(() => ({
     findById,
     findByToken,
+    updateProvisioningIds: async () => new Date(),
     markCompleted,
   })),
 }))
@@ -123,6 +127,7 @@ describe('onboarding status endpoint authorization', () => {
     }))
     sendWorkspaceReadyEmail.mockReset()
     assertAllowedAppOrigin.mockReset()
+    mockSeedDefaults.mockClear()
     markCompleted.mockReset()
     runDeferredProvisioning.mockReset()
     markCompleted.mockImplementation(async (request: OnboardingRequest, data: {
@@ -271,7 +276,9 @@ describe('onboarding status endpoint authorization', () => {
       tenantId: TENANT_ID,
       organizationId: '44444444-4444-4444-8444-444444444444',
       userId: '55555555-5555-4555-8555-555555555555',
-    })
+    }, expect.any(Date))
+    expect(mockSeedDefaults).toHaveBeenCalledTimes(1)
+    expect(mockSeedDefaults.mock.invocationCallOrder[0]).toBeLessThan(markCompleted.mock.invocationCallOrder[0])
   })
 
   it('does not complete a processing request whose verify is still provisioning', async () => {

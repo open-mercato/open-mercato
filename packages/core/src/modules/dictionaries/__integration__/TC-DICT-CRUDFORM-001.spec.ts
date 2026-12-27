@@ -1,3 +1,4 @@
+import { expectOperation, undoOk, undoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
 import {
@@ -125,6 +126,21 @@ test.describe('TC-DICT-CRUDFORM-001: Dictionary entry CrudForm persists every fi
         },
         'after-update',
       );
+
+      const entryPath = `${entriesPath}/${encodeURIComponent(entryId)}`;
+      const capitalized = `QA-CRUDFORM-${stamp}-EDITED`;
+      const casingEdit = await apiRequest(request, 'PATCH', entryPath, { token, data: { value: capitalized } });
+      expect(casingEdit.status()).toBe(200);
+      const expected = { value: capitalized, label: 'QA CRUDFORM Entry EDITED', position: 7, isDefault: true };
+      expect(await readEntryById(entryId)).toMatchObject(expected);
+
+      if (!undoTestsDisabled()) {
+        const removed = await apiRequest(request, 'DELETE', entryPath, { token });
+        expect(removed.status()).toBe(200);
+        const operation = expectOperation(removed, 'dictionaries.entries.delete');
+        await undoOk(request, token, operation.undoToken, 'restore deleted default entry');
+        expect(await readEntryById(entryId)).toMatchObject(expected);
+      }
     } finally {
       await deleteEntityByPathIfExists(
         request,

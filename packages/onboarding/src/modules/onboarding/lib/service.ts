@@ -264,6 +264,25 @@ export class OnboardingService {
     request.lastEmailSentAt = null
   }
 
+  async deliverReadyEmailOnce(request: OnboardingRequest, deliver: (current: OnboardingRequest) => Promise<void>) {
+    return this.em.transactional(async (transaction) => {
+      const current = await findOneWithDecryption(transaction, OnboardingRequest, {
+        id: request.id,
+        tokenHash: request.tokenHash,
+        tenantId: request.tenantId,
+        organizationId: request.organizationId,
+        status: 'completed',
+        preparationCompletedAt: { $ne: null },
+        readyEmailSentAt: null,
+        deletedAt: null,
+      }, { lockMode: LockMode.PESSIMISTIC_PARTIAL_WRITE, refresh: true })
+      if (!current) return false
+      await deliver(current)
+      await new OnboardingService(transaction).markReadyEmailSent(current, new Date())
+      return true
+    })
+  }
+
   async markReadyEmailSent(request: OnboardingRequest, sentAt: Date) {
     request.readyEmailSentAt = sentAt
     await this.em.flush()
@@ -302,6 +321,20 @@ export class OnboardingService {
     return renewedRows > 0
   }
 
+  async startIndexProcessing(request: OnboardingRequest) {
+    const updated = await this.em.nativeUpdate(OnboardingRequest, {
+      id: request.id,
+      tokenHash: request.tokenHash,
+      tenantId: request.tenantId,
+      organizationId: request.organizationId,
+      status: 'completed',
+      preparationCompletedAt: null,
+      preparationStartedAt: { $ne: null },
+      deletedAt: null,
+    }, { processingStartedAt: new Date(), updatedAt: new Date() })
+    return updated > 0
+  }
+
   async markPreparationCompleted(request: OnboardingRequest, completedAt: Date) {
     const updated = await this.em.nativeUpdate(OnboardingRequest, {
       id: request.id,
@@ -311,8 +344,9 @@ export class OnboardingService {
       status: 'completed',
       preparationCompletedAt: null,
       deletedAt: null,
-    }, { preparationCompletedAt: completedAt, preparationStartedAt: null, updatedAt: new Date() })
+    }, { preparationCompletedAt: completedAt, preparationStartedAt: null, processingStartedAt: null, updatedAt: new Date() })
     if (updated === 0) return
+    request.processingStartedAt = null
     request.preparationCompletedAt = completedAt
     request.preparationStartedAt = null
   }

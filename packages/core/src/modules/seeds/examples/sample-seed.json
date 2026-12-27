@@ -15,7 +15,10 @@
     },
     {
       "entity": "customers:customer_address",
+      "match": ["id"],
       "data": {
+        "id": "00000000-0000-0000-0000-0000000000a2",
+        "entity": "00000000-0000-0000-0000-0000000000a1",
         "name": "Jane Doe",
         "addressLine1": "ul. Przykładowa 1",
         "city": "Warszawa",

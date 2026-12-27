@@ -11,6 +11,8 @@
   "feature_toggles.detail.fields.failMode": "Fehlermodus",
   "feature_toggles.detail.fields.identifier": "Kennung",
   "feature_toggles.detail.fields.name": "Name",
+  "feature_toggles.errors.incompatibleOverrides": "Entfernen oder ändern Sie inkompatible Mandantenüberschreibungen, bevor Sie den Typ ändern.",
+  "feature_toggles.errors.invalidValue": "Geben Sie einen Wert ein, der zum Typ des Funktionsschalters passt.",
   "feature_toggles.errors.overrideRedoConflict": "Für diesen Funktionsschalter existiert bereits eine Überschreibung. Die Wiederherstellung wurde abgelehnt.",
   "feature_toggles.errors.overrideUndoConflict": "Diese Überschreibung hat sich seit der Aktion geändert, die Sie rückgängig machen möchten. Das Rückgängigmachen wurde abgelehnt.",
   "feature_toggles.form.action.save": "Speichern",

@@ -5,19 +5,15 @@ import { conflict, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 let mockRecordUpdatedAt: string | null = null
 
-function makeKyselyStub() {
-  const builder: any = {
-    select: () => builder,
-    where: () => builder,
-    executeTakeFirst: async () => (mockRecordUpdatedAt == null ? undefined : { updated_at: mockRecordUpdatedAt }),
-  }
-  return { selectFrom: () => builder }
+const mockWrite = jest.fn()
+async function mockVersionedWrite({ beforeWrite }: { beforeWrite: (version: Date | null) => Promise<void> }) {
+  await beforeWrite(mockRecordUpdatedAt ? new Date(mockRecordUpdatedAt) : null)
+  mockWrite()
 }
 
 const mockEm = {
   find: jest.fn(async () => [] as Array<Record<string, unknown>>),
   findOne: jest.fn(async () => null),
-  getKysely: jest.fn(() => makeKyselyStub()),
 }
 
 function mockActiveCustomFieldDefs(keys: string[]) {
@@ -39,8 +35,8 @@ function mockCustomFieldDefsLookup(keys: string[]) {
 
 const mockDataEngine = {
   createCustomEntityRecord: jest.fn(async () => ({ id: 'rec-001' })),
-  updateCustomEntityRecord: jest.fn(async () => undefined),
-  deleteCustomEntityRecord: jest.fn(async () => undefined),
+  updateCustomEntityRecord: jest.fn(mockVersionedWrite),
+  deleteCustomEntityRecord: jest.fn(mockVersionedWrite),
 }
 
 const mockQueryEngine = {
@@ -367,7 +363,7 @@ describe('Records API CRUD operations', () => {
       const json = await res.json()
       expect(json.code).toBe('optimistic_lock_conflict')
       expect(json.currentUpdatedAt).toBe('2026-05-01T00:00:00.000Z')
-      expect(mockDataEngine.deleteCustomEntityRecord).not.toHaveBeenCalled()
+      expect(mockWrite).not.toHaveBeenCalled()
     })
 
     it('allows the delete when the expected version matches the current version (#3227)', async () => {

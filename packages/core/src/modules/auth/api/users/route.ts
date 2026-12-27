@@ -3,6 +3,8 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { logCrudAccess, makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { defaultExportFilename, ensureColumns, normalizeExportFormat, serializeExport } from '@open-mercato/shared/lib/crud/exporters'
+import { logDataExport } from '@open-mercato/shared/lib/crud/export-audit'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -55,6 +57,9 @@ const querySchema = z.object({
   organizationId: z.string().uuid().optional(),
   scopeToActiveOrganization: z.boolean().optional(),
   roleIds: z.array(z.string().uuid()).optional(),
+  format: z.enum(['csv', 'json', 'xml', 'markdown']).optional(),
+  exportScope: z.enum(['view', 'full']).optional().describe('Download the current page or every matching user'),
+  all: z.boolean().optional().describe('Request all matching users for an export'),
 }).passthrough()
 
 const rawBodySchema = z.object({}).passthrough()
@@ -272,6 +277,9 @@ export async function GET(req: Request) {
     organizationId: url.searchParams.get('organizationId') || undefined,
     scopeToActiveOrganization: parseBooleanFlag(url.searchParams.get('scopeToActiveOrganization') || undefined),
     roleIds: rawRoleIds.length ? rawRoleIds : undefined,
+    format: normalizeExportFormat(url.searchParams.get('format')) ?? undefined,
+    exportScope: url.searchParams.get('exportScope') || undefined,
+    all: parseBooleanFlag(url.searchParams.get('all') || undefined),
   })
   if (!parsed.success) return NextResponse.json({ items: [], total: 0, totalPages: 1 })
   const container = await createRequestContainer()
@@ -287,18 +295,45 @@ export async function GET(req: Request) {
     logger.error('Failed to resolve rbac', { err })
   }
   const { id, page, pageSize, search, name, organizationId, scopeToActiveOrganization, roleIds } = parsed.data
-  if (userIdFilter.kind === 'none') {
-    return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
-  }
   const filters: any[] = [{ deletedAt: null }]
   const actorTenantId = auth.tenantId ? String(auth.tenantId) : null
   let effectiveTenantId: string | null = null
   let effectiveOrganizationIds: string[] | null = null
   let effectiveSelectedOrganizationId: string | null = null
+  const { format, exportScope, all } = parsed.data
+  const exportFormat = format === 'json' && !exportScope && !all ? undefined : format
+  const fullExport = !!exportFormat && (exportScope === 'full' || (!exportScope && all === true))
+  const respond = async (items: Record<string, unknown>[] = [], total = 0) => {
+    if (!exportFormat) {
+      return NextResponse.json({ items, total, totalPages: Math.max(1, Math.ceil(total / pageSize)), isSuperAdmin })
+    }
+    const columns = ensureColumns(items.length ? items : [userListItemSchema.omit({ hasPassword: true }).shape])
+    const serialized = serializeExport({ columns, rows: items }, exportFormat)
+    const filename = defaultExportFilename(fullExport ? 'users_full' : 'users', exportFormat)
+    await logDataExport({
+      container,
+      auth,
+      tenantId: effectiveTenantId ?? actorTenantId,
+      organizationId: effectiveSelectedOrganizationId,
+      resourceKind: 'auth.user',
+      format: exportFormat,
+      scope: fullExport ? 'full' : 'page',
+      rowCount: items.length,
+      filtered: Boolean(id || rawIds || search || name || organizationId || scopeToActiveOrganization || roleIds?.length),
+    })
+    return new Response(serialized.body, {
+      headers: {
+        'content-type': serialized.contentType,
+        'content-disposition': `attachment; filename="${filename}"`,
+        'cache-control': 'private, no-store',
+      },
+    })
+  }
+  if (userIdFilter.kind === 'none') return respond()
   let usesSelectedTenantScope = false
   if (!isSuperAdmin) {
     if (!actorTenantId) {
-      return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+      return respond()
     }
     effectiveTenantId = actorTenantId
     const superAdminUserIds = await listSuperAdminUserIds(em, actorTenantId)
@@ -317,7 +352,7 @@ export async function GET(req: Request) {
       effectiveSelectedOrganizationId = scope.selectedId
       if (Array.isArray(scope.filterIds)) {
         if (scope.filterIds.length === 0) {
-          return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+          return respond()
         }
         effectiveOrganizationIds = scope.filterIds
       }
@@ -332,14 +367,14 @@ export async function GET(req: Request) {
         tenantId: selectedTenantId.trim(),
       })
       if (!scope.tenantId) {
-        return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+        return respond()
       }
       effectiveTenantId = scope.tenantId
       effectiveSelectedOrganizationId = scope.selectedId
       usesSelectedTenantScope = true
       if (Array.isArray(scope.filterIds)) {
         if (scope.filterIds.length === 0) {
-          return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+          return respond()
         }
         effectiveOrganizationIds = scope.filterIds
       }
@@ -398,7 +433,7 @@ export async function GET(req: Request) {
       const uid = String((link as any).user?.id || (link as any).user || '')
       if (uid) roleUserIds.add(uid)
     }
-    if (roleUserIds.size === 0) return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+    if (roleUserIds.size === 0) return respond()
     if (idFilter) {
       // buildRoleLinkFilter already constrains the lookup to `user.id IN idFilter`, so this
       // intersection is enforced database-side; the loop stays as an application-level backstop
@@ -409,7 +444,7 @@ export async function GET(req: Request) {
     } else {
       idFilter = roleUserIds
     }
-    if (!idFilter || idFilter.size === 0) return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+    if (!idFilter || idFilter.size === 0) return respond()
   }
   const trimmedSearch = typeof search === 'string' ? search.trim() : ''
   if (trimmedSearch) {
@@ -482,7 +517,7 @@ export async function GET(req: Request) {
     }
 
     if (!searchFilters.length) {
-      return NextResponse.json({ items: [], total: 0, totalPages: 1, isSuperAdmin })
+      return respond()
     }
 
     filters.push(searchFilters.length > 1 ? { $or: searchFilters } : searchFilters[0])
@@ -493,113 +528,30 @@ export async function GET(req: Request) {
     filters.push(buildUserIdListPredicate(Array.from(idFilter)))
   }
   const where = filters.length > 1 ? { $and: filters } : filters[0]
+  const scope = { tenantId: effectiveTenantId, organizationId: scopeOrganizationId }
+  const limit = fullExport ? 100 : pageSize
   const [rows, count] = await findAndCountWithDecryption(
     em,
     User,
     where,
-    { limit: pageSize, offset: (page - 1) * pageSize, orderBy: { id: 'ASC' } },
-    { tenantId: effectiveTenantId, organizationId: scopeOrganizationId },
+    { limit, offset: fullExport ? 0 : (page - 1) * pageSize, orderBy: { id: 'ASC' } },
+    scope,
   )
-  const userIds = rows.map((u: any) => u.id)
-  const links = userIds.length
-    ? await findWithDecryption(
-        em,
-        UserRole,
-        { user: { $in: userIds as any }, deletedAt: null } as any,
-        { populate: ['role'] },
-        {
-          tenantId: effectiveTenantId,
-          organizationId: scopeOrganizationId,
-        },
-      )
-    : []
-  const roleMap: Record<string, string[]> = {}
-  const roleIdMap: Record<string, string[]> = {}
-  for (const l of links) {
-    const uid = String((l as any).user?.id || (l as any).user)
-    const rname = String((l as any).role?.name || '')
-    const rid = String((l as any).role?.id ?? '')
-    if (!roleMap[uid]) roleMap[uid] = []
-    if (!roleIdMap[uid]) roleIdMap[uid] = []
-    if (rname) roleMap[uid].push(rname)
-    if (rid) roleIdMap[uid].push(rid)
-  }
-  const orgIds = rows
-    .map((u: any) => (u.organizationId ? String(u.organizationId) : null))
-    .filter((id): id is string => !!id)
-  const uniqueOrgIds = Array.from(new Set(orgIds))
-  let orgMap: Record<string, string> = {}
-  if (uniqueOrgIds.length) {
-    const organizations = await em.find(
-      Organization,
-      { id: { $in: uniqueOrgIds as any }, deletedAt: null },
+  const options = { actorTenantId, effectiveTenantId, scopeOrganizationId, includePasswordStatus: !!id && !exportFormat }
+  const items = await buildUserListItems(em, rows, options)
+  let cursor = rows.at(-1)?.id
+  while (fullExport && cursor && items.length < count) {
+    const next = await findWithDecryption(
+      em,
+      User,
+      { $and: [where, { id: { $gt: cursor } }] },
+      { limit: Math.min(limit, count - items.length), orderBy: { id: 'ASC' } },
+      scope,
     )
-    orgMap = organizations.reduce<Record<string, string>>((acc, org) => {
-      const orgId = org?.id ? String(org.id) : null
-      if (!orgId) return acc
-      const rawName = (org as any)?.name
-      const orgName = typeof rawName === 'string' && rawName.length > 0 ? rawName : orgId
-      acc[orgId] = orgName
-      return acc
-    }, {})
+    if (!next.length) break
+    items.push(...await buildUserListItems(em, next, options))
+    cursor = next.at(-1)?.id
   }
-  const tenantIds = rows
-    .map((u: any) => (u.tenantId ? String(u.tenantId) : null))
-    .filter((id): id is string => !!id)
-  const uniqueTenantIds = Array.from(new Set(tenantIds))
-  let tenantMap: Record<string, string> = {}
-  if (uniqueTenantIds.length) {
-    const tenants = await em.find(
-      Tenant,
-      { id: { $in: uniqueTenantIds as any }, deletedAt: null },
-    )
-    tenantMap = tenants.reduce<Record<string, string>>((acc, tenant) => {
-      const tenantId = tenant?.id ? String(tenant.id) : null
-      if (!tenantId) return acc
-      const rawName = (tenant as any)?.name
-      const tenantName = typeof rawName === 'string' && rawName.length > 0 ? rawName : tenantId
-      acc[tenantId] = tenantName
-      return acc
-    }, {})
-  }
-  const tenantByUser: Record<string, string | null> = {}
-  const organizationByUser: Record<string, string | null> = {}
-  for (const u of rows) {
-    const uid = String(u.id)
-    tenantByUser[uid] = u.tenantId ? String(u.tenantId) : null
-    organizationByUser[uid] = u.organizationId ? String(u.organizationId) : null
-  }
-  const cfByUser = userIds.length
-    ? await loadCustomFieldValues({
-        em,
-        entityId: E.auth.user,
-        recordIds: userIds.map(String),
-        tenantIdByRecord: tenantByUser,
-        organizationIdByRecord: organizationByUser,
-        tenantFallbacks: effectiveTenantId ? [effectiveTenantId] : auth.tenantId ? [auth.tenantId] : [],
-      })
-    : {}
-
-  const items = rows.map((u: any) => {
-    const uid = String(u.id)
-    const orgId = u.organizationId ? String(u.organizationId) : null
-    return {
-      id: uid,
-      email: String(u.email),
-      name: u.name ? String(u.name) : null,
-      organizationId: orgId,
-      organizationName: orgId ? orgMap[orgId] ?? orgId : null,
-      tenantId: u.tenantId ? String(u.tenantId) : null,
-      tenantName: u.tenantId ? tenantMap[String(u.tenantId)] ?? String(u.tenantId) : null,
-      roles: roleMap[uid] || [],
-      roleIds: roleIdMap[uid] || [],
-      ...(id ? { hasPassword: !!u.passwordHash } : {}),
-      isConfirmed: u.isConfirmed !== false,
-      updatedAt: u.updatedAt instanceof Date ? u.updatedAt.toISOString() : null,
-      ...(cfByUser[uid] || {}),
-    }
-  })
-  const totalPages = Math.max(1, Math.ceil(count / pageSize))
   await logCrudAccess({
     container,
     auth,
@@ -612,7 +564,118 @@ export async function GET(req: Request) {
     query: parsed.data,
     accessType: id ? 'read:item' : undefined,
   })
-  return NextResponse.json({ items, total: count, totalPages, isSuperAdmin })
+  return respond(items, count)
+}
+
+async function buildUserListItems(
+  em: EntityManager,
+  rows: User[],
+  { actorTenantId, effectiveTenantId, scopeOrganizationId, includePasswordStatus }: {
+    actorTenantId: string | null
+    effectiveTenantId: string | null
+    scopeOrganizationId: string | null
+    includePasswordStatus: boolean
+  },
+) {
+  const userIds = rows.map((user) => user.id)
+  const links = userIds.length
+    ? await findWithDecryption(
+        em,
+        UserRole,
+        { user: { $in: userIds }, deletedAt: null },
+        { populate: ['role'] },
+        {
+          tenantId: effectiveTenantId,
+          organizationId: scopeOrganizationId,
+        },
+      )
+    : []
+  const roleMap: Record<string, string[]> = {}
+  const roleIdMap: Record<string, string[]> = {}
+  for (const link of links) {
+    const uid = String(link.user?.id || link.user)
+    const rname = String(link.role?.name || '')
+    const rid = String(link.role?.id ?? '')
+    if (!roleMap[uid]) roleMap[uid] = []
+    if (!roleIdMap[uid]) roleIdMap[uid] = []
+    if (rname) roleMap[uid].push(rname)
+    if (rid) roleIdMap[uid].push(rid)
+  }
+  const orgIds = rows
+    .map((user) => (user.organizationId ? String(user.organizationId) : null))
+    .filter((id): id is string => !!id)
+  const uniqueOrgIds = Array.from(new Set(orgIds))
+  let orgMap: Record<string, string> = {}
+  if (uniqueOrgIds.length) {
+    const organizations = await em.find(
+      Organization,
+      { id: { $in: uniqueOrgIds }, deletedAt: null },
+    )
+    orgMap = organizations.reduce<Record<string, string>>((acc, org) => {
+      const orgId = org?.id ? String(org.id) : null
+      if (!orgId) return acc
+      const rawName = org?.name
+      const orgName = typeof rawName === 'string' && rawName.length > 0 ? rawName : orgId
+      acc[orgId] = orgName
+      return acc
+    }, {})
+  }
+  const tenantIds = rows
+    .map((user) => (user.tenantId ? String(user.tenantId) : null))
+    .filter((id): id is string => !!id)
+  const uniqueTenantIds = Array.from(new Set(tenantIds))
+  let tenantMap: Record<string, string> = {}
+  if (uniqueTenantIds.length) {
+    const tenants = await em.find(
+      Tenant,
+      { id: { $in: uniqueTenantIds }, deletedAt: null },
+    )
+    tenantMap = tenants.reduce<Record<string, string>>((acc, tenant) => {
+      const tenantId = tenant?.id ? String(tenant.id) : null
+      if (!tenantId) return acc
+      const rawName = tenant?.name
+      const tenantName = typeof rawName === 'string' && rawName.length > 0 ? rawName : tenantId
+      acc[tenantId] = tenantName
+      return acc
+    }, {})
+  }
+  const tenantByUser: Record<string, string | null> = {}
+  const organizationByUser: Record<string, string | null> = {}
+  for (const user of rows) {
+    const uid = String(user.id)
+    tenantByUser[uid] = user.tenantId ? String(user.tenantId) : null
+    organizationByUser[uid] = user.organizationId ? String(user.organizationId) : null
+  }
+  const cfByUser = userIds.length
+    ? await loadCustomFieldValues({
+        em,
+        entityId: E.auth.user,
+        recordIds: userIds.map(String),
+        tenantIdByRecord: tenantByUser,
+        organizationIdByRecord: organizationByUser,
+        tenantFallbacks: effectiveTenantId ? [effectiveTenantId] : actorTenantId ? [actorTenantId] : [],
+      })
+    : {}
+
+  return rows.map((user) => {
+    const uid = String(user.id)
+    const orgId = user.organizationId ? String(user.organizationId) : null
+    return {
+      id: uid,
+      email: String(user.email),
+      name: user.name ? String(user.name) : null,
+      organizationId: orgId,
+      organizationName: orgId ? orgMap[orgId] ?? orgId : null,
+      tenantId: user.tenantId ? String(user.tenantId) : null,
+      tenantName: user.tenantId ? tenantMap[String(user.tenantId)] ?? String(user.tenantId) : null,
+      roles: roleMap[uid] || [],
+      roleIds: roleIdMap[uid] || [],
+      ...(includePasswordStatus ? { hasPassword: !!user.passwordHash } : {}),
+      isConfirmed: user.isConfirmed !== false,
+      updatedAt: user.updatedAt instanceof Date ? user.updatedAt.toISOString() : null,
+      ...(cfByUser[uid] || {}),
+    }
+  })
 }
 
 export const POST = async (req: Request) => {

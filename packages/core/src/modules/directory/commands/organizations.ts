@@ -962,7 +962,7 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
       }
     }
     const combinedChildIds = new Set<string>([...currentChildIds.map(String), ...requestedChildIds.map(String)])
-    const childParentsBefore = tenantId
+    const childParentsBefore = tenantId && parsed.childIds !== undefined
       ? await loadChildParentSnapshots(em, tenantId, combinedChildIds)
       : []
     const custom = await loadCustomFieldSnapshot(em, {
@@ -1045,7 +1045,11 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
           ...normalizedChildIds.map(String),
           ...(Array.isArray(existing.childIds) ? existing.childIds.map(String) : []),
         ])
-        const childParentsBefore = await loadChildParentSnapshots(em, tenantId, combinedChildIds)
+        const childParentsBefore = childrenProvided ? await loadChildParentSnapshots(em, tenantId, combinedChildIds) : []
+        const customScope = { entityId: E.directory.organization, recordId: parsed.id, tenantId, organizationId: parsed.id }
+        const editsCustomFields = Object.keys(custom).length > 0
+        const updateBefore = captureOrganizationSnapshots(existing, childParentsBefore,
+          editsCustomFields ? await loadCustomFieldSnapshot(em, customScope) : undefined)
 
         let resolvedSlug: string | null | undefined
         if (parsed.slug !== undefined) {
@@ -1073,8 +1077,7 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
           await clearRemovedChildren(em, tenantId, recordId, desiredChildIds)
           await assignChildren(em, tenantId, recordId, desiredChildIds)
         }
-        const childParentsAfter = await loadChildParentSnapshots(em, tenantId, combinedChildIds)
-        setUndoMeta(organization, { childParentsBefore, childParentsAfter })
+        const childParentsAfter = childrenProvided ? await loadChildParentSnapshots(em, tenantId, combinedChildIds) : []
 
         await setCustomFieldsIfAny({
           dataEngine: de,
@@ -1084,6 +1087,9 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
           organizationId: recordId,
           values: custom,
         })
+        const updateAfter = captureOrganizationSnapshots(organization, childParentsAfter,
+          editsCustomFields ? await loadCustomFieldSnapshot(em, customScope) : undefined)
+        setUndoMeta(organization, { updateBefore, updateAfter })
 
         await rebuildHierarchyForTenant(em, tenantId)
         resolvedOrganization = organization
@@ -1115,20 +1121,14 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
     })
     return serializeOrganization(result, custom)
   },
-  buildLog: async ({ snapshots, result, ctx }) => {
+  buildLog: async ({ snapshots, result }) => {
     const { translate } = await resolveTranslations()
     const meta = getUndoMeta(result)
-    const beforeSnapshots = snapshots.before as OrganizationSnapshots | undefined
+    const beforeSnapshots = meta.updateBefore ?? snapshots.before as OrganizationSnapshots | undefined
     const beforeRecord = beforeSnapshots?.view ?? null
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tenantId = resolveTenantIdFromEntity(result)
-    const custom = await loadCustomFieldSnapshot(em, {
-      entityId: E.directory.organization,
-      recordId: String(result.id),
-      tenantId,
-      organizationId: String(result.id),
-    })
-    const after = serializeOrganization(result, custom)
+    const afterSnapshots = meta.updateAfter ?? captureOrganizationSnapshots(result, [], (snapshots.after as SerializedOrganization | undefined)?.custom)
+    const after = afterSnapshots.view
+    const custom = after.custom
     const changes = buildChanges(beforeRecord, after as Record<string, unknown>, ['name', 'slug', 'logoUrl', 'logoPreserveAspectRatio', 'isActive', 'parentId'])
     const customDiff = diffCustomFieldChanges(beforeRecord?.custom, custom)
     for (const [key, diff] of Object.entries(customDiff)) {
@@ -1143,7 +1143,7 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
       payload: {
         undo: {
           before: beforeSnapshots?.undo ?? null,
-          after: captureOrganizationSnapshots(result, meta.childParentsAfter ?? [], custom).undo,
+          after: afterSnapshots.undo,
         },
       },
     }
@@ -1161,23 +1161,47 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
     let updated: Organization | null = null
     await withAtomicFlush(em, [
       async () => {
-        await lockOrganizationHierarchyForTenant(em, tenantId)
-        await assertOrganizationReplayAccess(em, ctx, before, tenantId, before.parentId, before.childParents)
+        const locked = await lockOrganizationHierarchyForTenant(em, tenantId)
+        const expectedParents = after?.childParents && new Map(after.childParents.map(({ childId, parentId }) => [childId, parentId]))
+        const childSnapshots = (before.childParents ?? []).filter(({ childId, parentId }) =>
+          !expectedParents || (expectedParents.has(childId) && expectedParents.get(childId) !== parentId),
+        )
+        await assertOrganizationReplayAccess(em, ctx, before, tenantId, before.parentId, childSnapshots)
+        const { translate } = await resolveTranslations()
+        const stale = () => conflict(translate('directory.organizations.errors.replayStale'))
+        const reset = buildCustomFieldResetMap(before.custom, after?.custom)
+        if (after && Object.keys(reset).length) {
+          const changed = diffCustomFieldChanges(before.custom, after.custom)
+          for (const key of Object.keys(reset)) {
+            if (!Object.hasOwn(changed, key)) delete reset[key]
+          }
+          if (Object.keys(reset).length) {
+            const current = await loadCustomFieldSnapshot(em, {
+              entityId: E.directory.organization, recordId: before.id, tenantId, organizationId: before.id,
+            })
+            const later = diffCustomFieldChanges(after.custom, current)
+            if (Object.keys(reset).some((key) => Object.hasOwn(later, key))) throw stale()
+          }
+        }
+        const fields = ['name', 'slug', 'logoUrl', 'logoPreserveAspectRatio', 'isActive', 'parentId'] as const
+        const changedFields = fields.filter((field) => before[field] !== undefined && before[field] !== after?.[field])
         updated = await de.updateOrmEntity({
           entity: Organization,
           where: buildOrganizationUndoTargetFilter(before.id, tenantId),
           apply: (entity) => {
-            entity.name = before.name
-            if (before.slug !== undefined) entity.slug = before.slug
-            if (before.logoUrl !== undefined) entity.logoUrl = before.logoUrl ?? null
-            if (before.logoPreserveAspectRatio !== undefined) entity.logoPreserveAspectRatio = !!before.logoPreserveAspectRatio
-            entity.isActive = before.isActive
-            entity.parentId = before.parentId
+            if (entity.deletedAt) throw notFound()
+            if (expectedParents && childSnapshots.length) {
+              const current = new Map(locked.map((child) => [child.id, child.parentId]))
+              if (childSnapshots.some(({ childId }) => current.get(childId) !== expectedParents.get(childId))) throw stale()
+            }
+            if (after && changedFields.some((field) => after[field] !== undefined && (entity[field] ?? null) !== after[field])) {
+              throw stale()
+            }
+            Object.assign(entity, Object.fromEntries(changedFields.map((field) => [field, before[field]])))
           },
         })
-        if (!updated) throw new CrudHttpError(404, { error: 'Not found' })
+        if (!updated) throw notFound()
         setInternalTenantId(updated, tenantId)
-        const reset = buildCustomFieldResetMap(before.custom, after?.custom)
         if (Object.keys(reset).length) {
           const resetValues = reset as Parameters<DataEngine['setCustomFields']>[0]['values']
           await de.setCustomFields({
@@ -1189,7 +1213,6 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
             notify: false,
           })
         }
-        const childSnapshots = before.childParents
         await restoreChildParents(em, tenantId, childSnapshots)
         await assertReplayKeepsHierarchyAcyclic(em, tenantId, [
           before.id,
@@ -1406,6 +1429,8 @@ type OrganizationUndoPayload = {
 }
 
 type OrganizationUndoMeta = {
+  updateBefore?: OrganizationSnapshots
+  updateAfter?: OrganizationSnapshots
   childParentsBefore?: ChildParentSnapshot[]
   childParentsAfter?: ChildParentSnapshot[]
 }

@@ -16,18 +16,20 @@ const mockValidate = jest.fn(async (..._args: unknown[]) => runWithDatabaseExecu
 
 jest.mock('@open-mercato/shared/lib/db/declarations', () => ({ validateDeclaredDatabaseBinding: (...args: unknown[]) => mockValidate(...args) }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => ({
-  resolve: () => ({}),
+  resolve: () => ({ fork: () => ({}) }),
   dispose: async () => {
     await Promise.resolve()
     const scope = scopeStorage.getStore()!
     mockDisposals.push({ kind: scope.context.kind, active: scope.active })
   },
 }) }))
+jest.mock('@open-mercato/shared/lib/modules/registry', () => ({ getModules: () => [] }))
 jest.mock('next/server', () => ({
   after: (...args: unknown[]) => mockAfter(...args),
   NextResponse: { json: (body: unknown, options?: ResponseInit) => Response.json(body, options) },
 }))
 jest.mock('../modules/onboarding/lib/service', () => ({ OnboardingService: jest.fn().mockImplementation(() => ({
+  updateProvisioningIds: async () => new Date(),
   findByToken: async () => ({ ...mockRequest }), findById: () => mockFindById(), markCompleted: mockMarkCompleted,
 })) }))
 jest.mock('../modules/onboarding/lib/verify-base-url', () => ({ resolveVerifyRedirectBaseUrl: () => ({ ok: true, baseUrl: 'https://app.example.test' }) }))

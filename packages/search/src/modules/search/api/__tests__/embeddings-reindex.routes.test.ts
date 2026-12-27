@@ -23,21 +23,29 @@ jest.mock('@open-mercato/shared/lib/indexers/status-log', () => ({
   recordIndexerLog: (...args: unknown[]) => mockRecordIndexerLog(...args),
 }))
 
+let activeGeneration = 'reindexing:active'
+const mockSetReindexLockTotal = jest.fn(async (_db, _tenantId, _type, totalCount) => ({ totalCount, processedCount: 0 }))
 const mockGetReindexLockStatus = jest.fn().mockResolvedValue(null)
 const mockAcquireReindexLock = jest.fn().mockResolvedValue({ acquired: true })
 const mockClearReindexLock = jest.fn().mockResolvedValue(undefined)
 jest.mock('../../lib/reindex-lock', () => ({
+  ...jest.requireActual('../../lib/reindex-lock'),
+  withReindexTransaction: async (em, _tenantId, _type, callback) => callback(em),
+  getActiveReindexLock: async () => activeGeneration,
+  setReindexLockTotal: (...args: unknown[]) => mockSetReindexLockTotal(...args),
+  updateReindexProgress: async () => ({ processedCount: 0, totalCount: null }),
   getReindexLockStatus: (...args: unknown[]) => mockGetReindexLockStatus(...args),
   acquireReindexLock: (...args: unknown[]) => mockAcquireReindexLock(...args),
   clearReindexLock: (...args: unknown[]) => mockClearReindexLock(...args),
 }))
 
-const mockEnsureReindexProgressJob = jest.fn().mockResolvedValue('progress-1')
+const mockStartReindexProgressJob = jest.fn().mockResolvedValue('progress-1')
 const mockCompleteReindexProgress = jest.fn().mockResolvedValue(undefined)
 const mockFailReindexProgress = jest.fn().mockResolvedValue(undefined)
 const mockCancelReindexProgress = jest.fn().mockResolvedValue(undefined)
 jest.mock('../../lib/reindex-progress', () => ({
-  ensureReindexProgressJob: (...args: unknown[]) => mockEnsureReindexProgressJob(...args),
+  findActiveReindexProgressJob: async () => ({ id: 'progress-1' }),
+  startReindexProgressJob: (...args: unknown[]) => mockStartReindexProgressJob(...args),
   completeReindexProgress: (...args: unknown[]) => mockCompleteReindexProgress(...args),
   failReindexProgress: (...args: unknown[]) => mockFailReindexProgress(...args),
   cancelReindexProgress: (...args: unknown[]) => mockCancelReindexProgress(...args),
@@ -52,7 +60,30 @@ describe('POST /api/search/embeddings/reindex', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockGetReindexLockStatus.mockResolvedValue(null)
-    mockAcquireReindexLock.mockResolvedValue({ acquired: true })
+    mockAcquireReindexLock.mockImplementation(async (_db, { generation }) => { activeGeneration = generation; return { acquired: true } })
+  })
+
+  test.each([1, 2])('reconciles an early worker with %i total batches and waits only for remaining work', async (totalCount) => {
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: 'tenant', orgId: 'org', sub: 'user' })
+    const updateProgress = jest.fn()
+    const reindexAllToVector = jest.fn(async ({ run }) => {
+      expect(mockStartReindexProgressJob).toHaveBeenCalledWith(expect.objectContaining({ generation: run.generation }))
+      await run.enqueue(async (batchIndex: number) => {
+        expect(batchIndex).toBe(0)
+        mockSetReindexLockTotal.mockResolvedValueOnce({ processedCount: 1, totalCount })
+      })
+      expect(mockClearReindexLock).not.toHaveBeenCalled()
+      return { success: true, entitiesProcessed: 1, recordsIndexed: totalCount, jobsEnqueued: totalCount, errors: [] }
+    })
+    const dependencies: Record<string, unknown> = {
+      progressService: { updateProgress }, em: { getKysely: () => ({}) }, searchIndexer: { reindexAllToVector },
+    }
+    mockCreateRequestContainer.mockResolvedValue({ resolve: (name: string) => dependencies[name] })
+    const response = await vectorReindexPost(new Request('http://localhost/api/search/embeddings/reindex', { method: 'POST' }))
+    expect(response.status).toBe(200)
+    expect(updateProgress).toHaveBeenCalledWith('progress-1', { processedCount: 1, totalCount }, expect.anything())
+    expect(mockCompleteReindexProgress).toHaveBeenCalledTimes(totalCount === 1 ? 1 : 0)
+    expect(mockClearReindexLock).toHaveBeenCalledTimes(totalCount === 1 ? 1 : 0)
   })
 
   test('finishes progress and clears the lock when no vector jobs are queued', async () => {
@@ -64,7 +95,7 @@ describe('POST /api/search/embeddings/reindex', () => {
 
     const mockDb = { db: true }
     const mockEm = { getKysely: jest.fn(() => mockDb) }
-    const mockProgressService = { progress: true }
+    const mockProgressService = { updateProgress: jest.fn() }
     const mockSearchIndexer = {
       reindexEntityToVector: jest.fn().mockResolvedValue({
         success: true,
@@ -110,9 +141,9 @@ describe('POST /api/search/embeddings/reindex', () => {
         useQueue: true,
       }),
     )
-    expect(mockEnsureReindexProgressJob).toHaveBeenCalledWith(
+    expect(mockStartReindexProgressJob).toHaveBeenCalledWith(
       expect.objectContaining({
-        totalCount: 0,
+        generation: activeGeneration,
         tenantId: 'tenant-123',
         organizationId: 'org-456',
       }),
@@ -130,7 +161,7 @@ describe('POST /api/search/embeddings/reindex', () => {
       }),
     )
     expect(mockFailReindexProgress).not.toHaveBeenCalled()
-    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456')
+    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456', activeGeneration)
     expect(mockContainer.dispose).toHaveBeenCalled()
   })
 
@@ -173,7 +204,7 @@ describe('POST /api/search/embeddings/reindex', () => {
 
     const mockDb = { db: true }
     const mockEm = { getKysely: jest.fn(() => mockDb) }
-    const mockProgressService = { progress: true }
+    const mockProgressService = { updateProgress: jest.fn() }
     const mockQueue = {
       getJobCounts: jest.fn().mockResolvedValue({ waiting: 3, active: 1, completed: 0, failed: 0 }),
       clear: jest.fn().mockResolvedValue({ removed: 4 }),
@@ -204,7 +235,7 @@ describe('POST /api/search/embeddings/reindex', () => {
       jobTypes: ['batch-index'],
     })
     expect(mockQueue.clear).not.toHaveBeenCalled()
-    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456')
+    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456', activeGeneration)
     expect(mockCancelReindexProgress).toHaveBeenCalledWith(expect.objectContaining({
       em: mockEm,
       progressService: mockProgressService,
@@ -223,6 +254,31 @@ describe('POST /api/search/embeddings/reindex', () => {
       }),
     )
     expect(mockContainer.dispose).toHaveBeenCalled()
+  })
+
+  test('cancels the queued run and starts the next generation with a fresh zero count', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: 'tenant', orgId: 'org', sub: 'user' })
+    const updateProgress = jest.fn()
+    const services: Record<string, unknown> = {
+      progressService: { updateProgress },
+      em: { getKysely: () => ({}) },
+      vectorIndexQueue: { removeQueuedJobsByScope: async () => ({ removed: 1 }) },
+      searchIndexer: { reindexAllToVector: async () => ({
+        success: true, entitiesProcessed: 1, recordsIndexed: 4, jobsEnqueued: 2, errors: [],
+      }) },
+    }
+    mockCreateRequestContainer.mockResolvedValue({ resolve: (name: string) => services[name] })
+    mockStartReindexProgressJob.mockResolvedValueOnce('progress-1').mockResolvedValueOnce('progress-2')
+    mockSetReindexLockTotal.mockResolvedValueOnce({ processedCount: 2, totalCount: 4 })
+    const start = () => vectorReindexPost(new Request('http://localhost/api/search/embeddings/reindex', { method: 'POST' }))
+    expect((await start()).status).toBe(200)
+    const cancelledGeneration = activeGeneration
+    const cancelled = await vectorReindexCancelPost(new Request('http://localhost/api/search/embeddings/reindex/cancel', { method: 'POST' }))
+    expect(cancelled.status).toBe(200)
+    expect(mockCancelReindexProgress).toHaveBeenCalledWith(expect.objectContaining({ progressJobId: 'progress-1' }))
+    expect((await start()).status).toBe(200)
+    expect(activeGeneration).not.toBe(cancelledGeneration)
+    expect(updateProgress).toHaveBeenLastCalledWith('progress-2', { processedCount: 0, totalCount: 4 }, expect.anything())
   })
 
   test('cancel fails closed when scoped vector queue removal fails', async () => {
@@ -280,7 +336,7 @@ describe('vector reindex routes when the progress module is disabled', () => {
       sub: 'user-789',
     })
     mockGetReindexLockStatus.mockResolvedValue(null)
-    mockAcquireReindexLock.mockResolvedValue({ acquired: true })
+    mockAcquireReindexLock.mockImplementation(async (_db, { generation }) => { activeGeneration = generation; return { acquired: true } })
   })
 
   function makeContainer(services: Record<string, unknown>) {
@@ -320,9 +376,9 @@ describe('vector reindex routes when the progress module is disabled', () => {
     expect(body).toEqual(expect.objectContaining({ ok: true, entitiesProcessed: 1 }))
     expect(mockAcquireReindexLock).toHaveBeenCalled()
     expect(mockSearchIndexer.reindexEntityToVector).toHaveBeenCalled()
-    expect(mockEnsureReindexProgressJob).toHaveBeenCalledWith(expect.objectContaining({ progressService: null }))
+    expect(mockStartReindexProgressJob).toHaveBeenCalledWith(expect.objectContaining({ progressService: null }))
     expect(mockCompleteReindexProgress).toHaveBeenCalledWith(expect.objectContaining({ progressService: null }))
-    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456')
+    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456', activeGeneration)
     expect(mockContainer.dispose).toHaveBeenCalled()
   })
 
@@ -350,7 +406,7 @@ describe('vector reindex routes when the progress module is disabled', () => {
     expect(res.status).toBe(200)
     expect(mockAcquireReindexLock).toHaveBeenCalled()
     expect(mockSearchIndexer.reindexEntityToVector).toHaveBeenCalled()
-    expect(mockEnsureReindexProgressJob).toHaveBeenCalledWith(expect.objectContaining({ progressService: null }))
+    expect(mockStartReindexProgressJob).toHaveBeenCalledWith(expect.objectContaining({ progressService: null }))
     expect(mockCompleteReindexProgress).not.toHaveBeenCalled()
     expect(mockFailReindexProgress).not.toHaveBeenCalled()
     expect(mockClearReindexLock).not.toHaveBeenCalled()
@@ -380,7 +436,7 @@ describe('vector reindex routes when the progress module is disabled', () => {
       organizationId: 'org-456',
       jobTypes: ['batch-index'],
     })
-    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456')
+    expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456', activeGeneration)
     expect(mockCancelReindexProgress).toHaveBeenCalledWith(expect.objectContaining({ progressService: null }))
     expect(mockContainer.dispose).toHaveBeenCalled()
   })

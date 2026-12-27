@@ -38,7 +38,7 @@ jest.mock('@open-mercato/onboarding/modules/onboarding/lib/service', () => ({
   OnboardingService: jest.fn(() => ({
     findById: () => findRequest(),
     claimPreparation: () => claimPreparation(),
-    markReadyEmailSent: jest.fn(),
+    deliverReadyEmailOnce: async (request: unknown, deliver: (request: unknown) => Promise<void>) => deliver(request),
   })),
 }))
 jest.mock('@open-mercato/shared/lib/email/send', () => ({ sendEmail: () => sendEmail() }))

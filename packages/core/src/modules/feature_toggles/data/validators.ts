@@ -11,7 +11,13 @@ export const IDENTIFIER_PATTERN_MESSAGE =
 
 export const toggleTypeSchema = z.enum(['boolean', 'string', 'number', 'json'])
 
-export const toggleCreateSchema = z.object({
+const valueSchemas = { boolean: z.boolean(), number: z.number(), string: z.string(), json: z.json() }
+
+export function matchesToggleType(type: z.infer<typeof toggleTypeSchema>, value: unknown): boolean {
+  return value !== null && Object.hasOwn(valueSchemas, type) && valueSchemas[type].safeParse(value).success
+}
+
+const toggleCreateFields = z.object({
   identifier: z.string().min(1).regex(
     IDENTIFIER_PATTERN,
     IDENTIFIER_PATTERN_MESSAGE,
@@ -29,13 +35,18 @@ export const toggleCreateSchema = z.object({
   }),
 })
 
+export const toggleCreateSchema = toggleCreateFields.refine(
+  ({ type, defaultValue }) => defaultValue == null || matchesToggleType(type, defaultValue),
+  { path: ['defaultValue'], message: 'feature_toggles.errors.invalidValue' },
+)
+
 export const toggleCreateSchemaList = z.array(toggleCreateSchema)
 
 export const toggleUpdateSchema = z
   .object({
     id: z.string().uuid(),
   })
-  .merge(toggleCreateSchema.partial())
+  .merge(toggleCreateFields.partial())
   .extend({ defaultValue: z.any().nullable().optional() })
 
 export const changeOverrideStateBaseSchema = z.object({

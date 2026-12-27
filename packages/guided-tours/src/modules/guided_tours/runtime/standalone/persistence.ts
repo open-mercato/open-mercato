@@ -39,6 +39,7 @@ const MAX_ATTEMPTS = 2
 
 export function createTourPersistence(deps: TourPersistenceDeps): TourPersistence {
   const versions = new Map<string, string>()
+  const conflicts = new Map<string, { state: TourStateResponse | null }>()
   let queue: Promise<unknown> = Promise.resolve()
 
   const remember = (state: TourStateResponse | null, tourId: string) => {
@@ -80,21 +81,43 @@ export function createTourPersistence(deps: TourPersistenceDeps): TourPersistenc
         return { kind: 'saved', state: result.state }
       }
       if (result.kind === 'failed') return { kind: 'failed' }
-      const tours = await deps.fetchTours()
-      const server = tours.find((tour) => tour.id === intent.tourId)?.state ?? null
+      let tour: GuidedTourListItem | undefined
+      try {
+        tour = (await deps.fetchTours()).find((item) => item.id === intent.tourId)
+      } catch (error) {
+        deps.onError?.(error)
+      }
+      if (!tour?.state) {
+        conflicts.set(intent.tourId, { state: null })
+        return { kind: 'failed' }
+      }
+      const server = tour.state
       remember(server, intent.tourId)
       const decision = resolveTourConflict(
         { status: intent.status, stepIndex: intent.stepIndex },
         server,
         deps.steps(intent.tourId),
       )
-      if (decision === 'adopt') return { kind: 'adopt', state: server }
+      if (decision === 'adopt') {
+        conflicts.set(intent.tourId, { state: server })
+        return { kind: 'adopt', state: server }
+      }
     }
     return { kind: 'failed' }
   }
 
   const save = (intent: SaveIntent): Promise<PersistOutcome> => {
-    const next = queue.then(() => run(intent))
+    const previous = conflicts.get(intent.tourId)
+    const next = queue.then(async (): Promise<PersistOutcome> => {
+      const conflict = conflicts.get(intent.tourId)
+      if (conflict && conflict !== previous) {
+        if (!conflict.state) return { kind: 'failed' }
+        if (resolveTourConflict(intent, conflict.state, deps.steps(intent.tourId)) === 'adopt') {
+          return { kind: 'adopt', state: conflict.state }
+        }
+      }
+      return run(intent)
+    })
     queue = next.catch(() => undefined)
     return next
   }

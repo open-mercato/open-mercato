@@ -34,7 +34,7 @@ import {
  *   - /backend/entities/user/:entityId/records/:recordId — opening a deleted or unknown record renders RecordNotFoundState without an editable form
  */
 
-type RecordRow = { id?: string; title?: unknown; updated_at?: string; updatedAt?: string };
+type RecordRow = { id?: string; title?: unknown; note?: unknown; updated_at?: string; updatedAt?: string };
 
 async function readRecords(
   request: APIRequestContext,
@@ -53,6 +53,7 @@ async function setUpEntity(request: APIRequestContext, token: string, entityId: 
   expect(
     (await saveFieldDefinitions(request, token, entityId, [
       { key: 'title', kind: 'text', configJson: { label: 'Title', formEditable: true } },
+      { key: 'note', kind: 'text', configJson: { label: 'Note', formEditable: true } },
     ])).status(),
     'field definitions saved',
   ).toBe(200);
@@ -84,6 +85,43 @@ function putRecord(
 }
 
 test.describe('TC-ENTITIES-011: record PUT updates existing, non-deleted records only', () => {
+  test('API: same-version updates and deletes serialize, and retry merges the winning edit', async ({ request }) => {
+    test.slow();
+    const token = await getAuthToken(request, 'admin');
+    const entityId = uniqueEntityId('put_concurrent');
+    let recordId: string | null = null;
+    try {
+      await setUpEntity(request, token, entityId);
+      recordId = await createTitledRecord(request, token, entityId, 'initial');
+      const read = async () => (await readRecords(request, token, entityId, false)).find((row) => row.id === recordId);
+      const original = await read();
+      expect(original?.updatedAt).toBeTruthy();
+      const edits = [{ title: 'renamed' }, { note: 'new note' }];
+      const results = await Promise.all(edits.map((values) => putRecord(
+        request, token, { entityId, recordId: recordId!, values }, original?.updatedAt,
+      )));
+      expect(results.map((result) => result.status()).sort()).toEqual([200, 409]);
+      const winner = await read();
+      expect(winner?.updatedAt).not.toBe(original?.updatedAt);
+      const retry = edits[results.findIndex((result) => result.status() === 409)];
+      expect((await putRecord(request, token, { entityId, recordId, values: retry }, winner?.updatedAt)).status()).toBe(200);
+      const merged = await read();
+      expect(merged).toMatchObject({ title: 'renamed', note: 'new note' });
+      const race = await Promise.all([
+        putRecord(request, token, { entityId, recordId, values: { title: 'edited' } }, merged?.updatedAt),
+        apiRequest(request, 'DELETE', `/api/entities/records?entityId=${encodeURIComponent(entityId)}&recordId=${recordId}`, {
+          token, headers: { 'x-om-ext-optimistic-lock-expected-updated-at': merged!.updatedAt! },
+        }),
+      ]);
+      expect(race.map((result) => result.status()).sort()).toEqual([200, 409]);
+      if (race[0].ok()) expect(await read()).toMatchObject({ title: 'edited', note: 'new note' });
+      else expect(await read()).toBeUndefined();
+    } finally {
+      await deleteRecordIfExists(request, token, entityId, recordId);
+      await deleteCustomEntityIfExists(request, token, entityId);
+    }
+  });
+
   test('API: unknown and soft-deleted ids answer 404 and write nothing; live records still update', async ({ request }) => {
     const token = await getAuthToken(request, 'admin');
     const { tenantId, organizationId } = getTokenContext(token);

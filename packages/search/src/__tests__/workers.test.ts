@@ -48,6 +48,9 @@ jest.mock('../modules/search/lib/embedding-config', () => ({
 
 jest.mock('../modules/search/lib/reindex-lock', () => ({
   ...jest.requireActual('../modules/search/lib/reindex-lock'),
+  claimReindexBatch: jest.fn(),
+  getActiveReindexLock: jest.fn(),
+  withReindexTransaction: jest.fn(async (em, _tenantId, _type, callback) => callback(em)),
   getActiveFulltextReindexLock: jest.fn(),
   getActiveVectorReindexGeneration: jest.fn(),
   updateReindexProgress: jest.fn().mockResolvedValue(undefined),
@@ -71,12 +74,11 @@ import {
   handleFulltextIndexJob,
 } from '../modules/search/workers/fulltext-index.worker'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
-import { updateReindexProgress, clearReindexLock, getActiveFulltextReindexLock, getActiveVectorReindexGeneration } from '../modules/search/lib/reindex-lock'
+import { claimReindexBatch, getActiveReindexLock, updateReindexProgress, clearReindexLock, getActiveFulltextReindexLock, getActiveVectorReindexGeneration } from '../modules/search/lib/reindex-lock'
 import {
   completeReindexProgress,
   findActiveReindexProgressJob,
   failReindexProgress,
-  hasActiveReindexProgress,
   incrementReindexProgress,
 } from '../modules/search/lib/reindex-progress'
 import { refreshCoverageSnapshot } from '@open-mercato/core/modules/query_index/lib/coverage'
@@ -142,11 +144,56 @@ describe('Vector Index Worker', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
-    ;(hasActiveReindexProgress as jest.Mock).mockResolvedValue(true)
+    jest.mocked(getActiveVectorReindexGeneration).mockResolvedValue('2026-01-01T10:00:00Z')
+    jest.mocked(findActiveReindexProgressJob).mockResolvedValue({ id: 'legacy', createdAt: new Date('2026-01-01T10:00:00Z') })
+    jest.mocked(updateReindexProgress).mockResolvedValue({ processedCount: 2, totalCount: 2 })
     mockEmbeddingService.available = true
     mockEmbeddingService.dimension = 1536
     mockEmbeddingService.createEmbedding.mockResolvedValue([0.1, 0.2, 0.3])
     mockTableDimension = null
+  })
+
+  it('ignores a vector delivery that was cancelled and replaced during indexing', async () => {
+    const generation = 'reindexing:old'
+    jest.mocked(getActiveReindexLock).mockResolvedValueOnce(generation).mockResolvedValueOnce('reindexing:replacement')
+    const em = { getKysely: () => ({}) }
+    const job = createMockJob<VectorIndexJobPayload>({
+      jobType: 'batch-index', tenantId: 'tenant-123', organizationId: 'org-456', reindexGeneration: generation,
+      batchIndex: 0, records: [{ entityId: 'test:entity', recordId: 'rec-1' }],
+    })
+    await handleVectorIndexJob(job, createMockJobContext(), {
+      resolve: (name) => name === 'em' ? em as never : mockContainer.resolve(name),
+    })
+    expect(mockSearchIndexer.indexRecordById).toHaveBeenCalledTimes(1)
+    expect(updateReindexProgress).not.toHaveBeenCalled()
+    expect(clearReindexLock).not.toHaveBeenCalled()
+  })
+
+  it('stops a long-running vector batch when its heartbeat finds the run cancelled', async () => {
+    const generation = 'reindexing:cancelled'
+    jest.mocked(getActiveReindexLock).mockResolvedValueOnce(generation).mockResolvedValueOnce(null)
+    jest.mocked(updateReindexProgress).mockResolvedValueOnce(null)
+    const em = { getKysely: () => ({}) }
+    const job = createMockJob<VectorIndexJobPayload>({
+      jobType: 'batch-index', tenantId: 'tenant-123', organizationId: 'org-456', reindexGeneration: generation,
+      batchIndex: 0, records: ['first', 'second'].map((recordId) => ({ entityId: 'test:entity', recordId })),
+    })
+    const now = Date.now()
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    mockSearchIndexer.indexRecordById.mockImplementationOnce(async () => {
+      clock.mockReturnValue(now + 15_000)
+      return { action: 'indexed' }
+    })
+    try {
+      await handleVectorIndexJob(job, createMockJobContext(), {
+        resolve: (name) => name === 'em' ? em as never : mockContainer.resolve(name),
+      })
+      expect(mockSearchIndexer.indexRecordById).toHaveBeenCalledTimes(1)
+      expect(updateReindexProgress).toHaveBeenCalledWith(expect.anything(), 'tenant-123', 'vector', 0, 'org-456', generation)
+      expect(claimReindexBatch).not.toHaveBeenCalled()
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   it('should skip job with missing required fields', async () => {
@@ -368,11 +415,11 @@ describe('Vector Index Worker', () => {
 
     expect(mockSearchIndexer.indexRecordById).not.toHaveBeenCalled()
     // Skipped records are counted as processed so the reindex run still completes.
-    expect(updateReindexProgress).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 2, 'org-456')
+    expect(updateReindexProgress).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 2, 'org-456', '2026-01-01T10:00:00Z')
     expect(incrementReindexProgress).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'vector', tenantId: 'tenant-123', delta: 2 }),
     )
-    expect(clearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456')
+    expect(clearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456', '2026-01-01T10:00:00Z')
   })
 
   it('counts handled-but-skipped batch records as processed so progress can complete', async () => {
@@ -404,11 +451,11 @@ describe('Vector Index Worker', () => {
     await handleVectorIndexJob(job, createMockJobContext(), containerWithProgress)
 
     expect(mockSearchIndexer.indexRecordById).toHaveBeenCalledTimes(2)
-    expect(updateReindexProgress).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 2, 'org-456')
+    expect(updateReindexProgress).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 2, 'org-456', '2026-01-01T10:00:00Z')
     expect(incrementReindexProgress).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'vector', tenantId: 'tenant-123', delta: 2 }),
     )
-    expect(clearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456')
+    expect(clearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456', '2026-01-01T10:00:00Z')
     expect(refreshCoverageSnapshot).toHaveBeenCalledWith(mockBatchEm, expect.objectContaining({
       entityType: 'test:entity',
       tenantId: 'tenant-123',
@@ -417,7 +464,7 @@ describe('Vector Index Worker', () => {
   })
 
   it('clears an orphaned reindex lock instead of recreating it when no progress job is active', async () => {
-    ;(hasActiveReindexProgress as jest.Mock).mockResolvedValueOnce(false)
+    jest.mocked(findActiveReindexProgressJob).mockResolvedValueOnce(null)
     const mockDb = { kysely: true }
     const containerWithProgress: HandlerContext = {
       resolve: jest.fn((name: string) => {
@@ -441,7 +488,7 @@ describe('Vector Index Worker', () => {
     expect(mockSearchIndexer.indexRecordById).toHaveBeenCalledTimes(1)
     expect(updateReindexProgress).not.toHaveBeenCalled()
     expect(incrementReindexProgress).not.toHaveBeenCalled()
-    expect(clearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456')
+    expect(clearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'vector', 'org-456', '2026-01-01T10:00:00Z')
   })
 
   it('should skip a single-record index on dimension mismatch without indexing or embedding', async () => {
@@ -536,6 +583,7 @@ describe('Fulltext Index Worker', () => {
     jest.clearAllMocks()
     // The skip report is memoised per process, so it must be cleared between cases.
     __resetSkippedWithoutIndexingMemo()
+    jest.mocked(getActiveReindexLock).mockResolvedValue(generation)
     jest.mocked(getActiveFulltextReindexLock).mockResolvedValue(generation)
     jest.mocked(findActiveReindexProgressJob).mockResolvedValue({ id: 'original', createdAt: new Date('2026-01-01T10:00:00.123Z') })
     jest.mocked(updateReindexProgress).mockResolvedValue({ processedCount: 2, totalCount: null })
@@ -783,9 +831,36 @@ describe('Fulltext Index Worker', () => {
     expect(clearReindexLock).not.toHaveBeenCalled()
   })
 
+  it('credits A, A, B once per distinct managed batch and keeps the lock until B', async () => {
+    const generation = 'reindexing:run'
+    jest.mocked(getActiveReindexLock).mockResolvedValue(generation)
+    const credited = new Set<number>()
+    jest.mocked(claimReindexBatch).mockImplementation(async (_db, _tenant, _type, _org, _generation, index) => {
+      if (credited.has(index)) return false
+      credited.add(index)
+      return true
+    })
+    jest.mocked(updateReindexProgress).mockImplementation(async () => ({ processedCount: credited.size, totalCount: 2 }))
+    const progress = { updateProgress: jest.fn() }
+    const deliver = (batchIndex: number) => handleFulltextIndexJob(createMockJob<FulltextIndexJobPayload>({
+      jobType: 'batch-index', tenantId: 'tenant-123', organizationId: 'org-456', reindexGeneration: generation,
+      batchIndex, records: [{ entityId: 'test:entity', recordId: `rec-${batchIndex}` }],
+    }), createMockJobContext(), {
+      resolve: (name) => name === 'progressService' ? progress as never : mockContainer.resolve(name),
+    })
+    await deliver(0)
+    await deliver(0)
+    expect(updateReindexProgress).toHaveBeenCalledTimes(1)
+    expect(clearReindexLock).not.toHaveBeenCalled()
+    await deliver(1)
+    expect(progress.updateProgress).toHaveBeenCalledTimes(2)
+    expect(completeReindexProgress).toHaveBeenCalledTimes(1)
+    expect(clearReindexLock).toHaveBeenCalledTimes(1)
+  })
+
   it('settles a managed batch against only its tagged generation after the final record is handled', async () => {
     const reindexGeneration = 'reindexing:matching'
-    jest.mocked(getActiveFulltextReindexLock).mockResolvedValue(reindexGeneration)
+    jest.mocked(getActiveReindexLock).mockResolvedValue(reindexGeneration)
     jest.mocked(updateReindexProgress).mockResolvedValue({ processedCount: 1, totalCount: 1 })
     const job = createMockJob<FulltextIndexJobPayload>({
       jobType: 'batch-index',

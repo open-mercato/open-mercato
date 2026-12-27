@@ -295,7 +295,7 @@ export function LeaderBlock({ title, settings, context, refreshToken }: QueryBlo
     () => [...state.rows].filter((row) => isKnownRow(row, unknownLabel)).sort((left, right) => right.value - left.value),
     [state.rows, unknownLabel],
   )
-  const total = state.rows.reduce((sum, row) => sum + row.value, 0)
+  const total = state.value ?? 0
   const leader = sorted[0]
   const segments = sorted.slice(0, LEADER_SEGMENTS)
   const restValue = Math.max(0, total - segments.reduce((sum, row) => sum + row.value, 0))
@@ -348,7 +348,7 @@ export function StatusStripBlock({ title, settings, context, refreshToken }: Que
   const locale = useLocale()
   const state = useQueryBlockData(settings, context, refreshToken)
   const rows = React.useMemo(() => [...state.rows].sort((left, right) => right.value - left.value), [state.rows])
-  const total = rows.reduce((sum, row) => sum + row.value, 0)
+  const total = state.value ?? 0
   return (
     <BlockFrame title={title} icon={<CircleDot />} state={state} hideTitle>
       <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">

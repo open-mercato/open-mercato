@@ -25,6 +25,21 @@ describe('ResetPage (staff password reset request)', () => {
     global.fetch = originalFetch
   })
 
+  it.each(['offline', '503'])('allows a deliberate retry after %s', async (failure) => {
+    if (failure === 'offline') fetchMock.mockRejectedValueOnce(new TypeError('Network failure'))
+    else fetchMock.mockResolvedValueOnce({ ok: false, status: 503, text: async () => JSON.stringify({ error: 'Unavailable' }) })
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true }) })
+    const { container, findByRole, findByText } = renderWithProviders(<ResetPage />, {
+      dict: { 'auth.reset.errors.transport': 'Unable to confirm' },
+    })
+    const form = container.querySelector('form') as HTMLFormElement
+    fireEvent.submit(form)
+    expect(await findByRole('alert')).toHaveTextContent(failure === 'offline' ? 'Unable to confirm' : 'Unavailable')
+    expect(container.querySelector('button[type="submit"]')).toBeEnabled()
+    fireEvent.submit(form)
+    await findByText(/if an account with that email exists/i)
+  })
+
   it('server-renders a disabled POST form so a pre-hydration submit cannot leak the email into a GET URL', () => {
     const html = renderToString(
       <I18nProvider locale="en" dict={{}}>

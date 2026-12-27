@@ -316,20 +316,20 @@ describe('aggregations', () => {
       expect(result?.sql).toContain(`GROUP BY ${bucket}`)
     })
 
-    it('includes LIMIT when groupBy has limit', () => {
+    it('probes for a hidden group after the requested limit', () => {
       const result = buildAggregationQuery({
         ...baseOptions,
         groupBy: { field: 'status', limit: 10 },
       })
-      expect(result?.sql).toContain('LIMIT 10')
+      expect(result?.sql).toContain('LIMIT 11')
     })
 
-    it('caps LIMIT at 100', () => {
+    it('caps the visible groups at 100 plus one overflow probe', () => {
       const result = buildAggregationQuery({
         ...baseOptions,
         groupBy: { field: 'status', limit: 200 },
       })
-      expect(result?.sql).toContain('LIMIT 100')
+      expect(result?.sql).toContain('LIMIT 101')
     })
 
     it('includes deleted_at IS NULL filter', () => {
@@ -1036,7 +1036,7 @@ describe('declared conditions and group sort', () => {
       registry: testRegistry,
     })
 
-    expect(query?.sql).toContain('ORDER BY value ASC NULLS LAST LIMIT 5')
+    expect(query?.sql).toContain('ORDER BY value ASC NULLS LAST LIMIT 6')
   })
 
   it('keeps value descending in SQL for label sort and never reorders a time series', () => {

@@ -74,7 +74,10 @@ function makeRoleEm(existing: Array<ReturnType<typeof existingRoleEntity>> = [])
     create: jest.fn((_ctor: unknown, data: Record<string, unknown>) => ({ ...data, id: `id-${data.roleId}` })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
-    nativeUpdate: jest.fn(async () => undefined),
+    begin: jest.fn(async () => {}),
+    commit: jest.fn(async () => {}),
+    rollback: jest.fn(async () => {}),
+    nativeUpdate: jest.fn(async () => existing.length),
   }
 }
 
@@ -277,7 +280,29 @@ describe('perspectives delete and role defaults optimistic locking (#3275)', () 
       },
     } as never)
 
-    expect(em.nativeUpdate).toHaveBeenCalled()
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        $or: [{ id: first.id, updatedAt: first.updatedAt }, { id: second.id, updatedAt: second.updatedAt }],
+      }),
+      expect.anything(),
+    )
+    expect(em.commit).toHaveBeenCalledTimes(1)
+  })
+
+  it('rolls back the entire clear if a checked view changed before the write', async () => {
+    const em = makeRoleEm([existingRoleEntity(), existingRoleEntity({ id: 'another' })])
+    em.nativeUpdate.mockResolvedValueOnce(1)
+    const cache = { deleteByTags: jest.fn() }
+    await expect(clearRolePerspectives(em as never, cache as never, {
+      tableId: 'customers',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      roleIds: [ROLE_ID],
+    })).rejects.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(em.commit).not.toHaveBeenCalled()
+    expect(cache.deleteByTags).not.toHaveBeenCalled()
   })
 
   it('throws a 409 when a per-row role clear omits an existing row version', async () => {

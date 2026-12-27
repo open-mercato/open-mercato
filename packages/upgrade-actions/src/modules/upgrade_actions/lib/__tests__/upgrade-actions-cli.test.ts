@@ -119,6 +119,16 @@ describe('describeUpgradeActionFailure', () => {
 })
 
 describe('runUpgradeActionsCli', () => {
+  it.each([
+    ['--action'], ['--version'], ['--action', '--version'], ['--dry-run'], ['extra'],
+    ['--action='], ['--version='], ['--allow-tenant-wide=maybe'], ['--tenant', TENANT],
+  ])('does not open a batch for malformed input %s', async (...tokens) => {
+    const { deps, openScope } = harness()
+    await expect(runUpgradeActionsCli(['up', ...SCOPE, ...tokens], deps)).resolves.toBe(1)
+    expect(openScope).not.toHaveBeenCalled()
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
   it('prints help without a scope or a database', async () => {
     const { deps, lines, openScope } = harness()
     await expect(runUpgradeActionsCli(['--help'], deps)).resolves.toBe(0)
@@ -186,7 +196,7 @@ describe('runUpgradeActionsCli', () => {
     ])
     expect(lines).toEqual([
       ' customers: 2 upgrade actions applied',
-      ' attachments: no pending upgrade actions',
+      ' attachments: 1 upgrade action skipped',
       ' payment_gateways: no pending upgrade actions',
       ' attachments: skipped tenant-wide attachments.reconcile-organization@0.6.6 (run it with --action attachments.reconcile-organization --version 0.6.6 --allow-tenant-wide)',
     ])
@@ -223,11 +233,28 @@ describe('runUpgradeActionsCli', () => {
     const { deps, lines, errors } = harness()
     await expect(runUpgradeActionsCli(['up', ...SCOPE], deps)).resolves.toBe(1)
     expect(executeMock).toHaveBeenCalledTimes(2)
-    expect(lines).toEqual([' customers: 1 upgrade action applied', ' devices: no pending upgrade actions'])
+    expect(lines).toEqual([' customers: 1 upgrade action applied, 1 upgrade action skipped', ' devices: 1 upgrade action failed'])
     expect(errors).toEqual([
       ' devices: devices.seed-push-token-encryption-map@0.6.6 failed: handler failed (TypeError). Later actions were not run.',
     ])
     expect(errors.join('\n')).not.toContain('secret-token')
+  })
+
+  it('distinguishes unattempted modules from up-to-date modules after a failure', async () => {
+    statesMock.mockResolvedValue([
+      state({ id: 'customers.first', version: '0.6.5' }),
+      state({ id: 'devices.next', version: '0.6.6' }),
+      state({ id: 'shop.done', version: '0.6.5', applied: true }),
+    ])
+    executeMock.mockRejectedValueOnce(new Error('failed'))
+    const { deps, lines } = harness()
+    await expect(runUpgradeActionsCli(['up', ...SCOPE], deps)).resolves.toBe(1)
+    expect(executeMock).toHaveBeenCalledTimes(1)
+    expect(lines).toEqual([
+      ' customers: 1 upgrade action failed',
+      ' devices: 1 upgrade action skipped',
+      ' shop: no pending upgrade actions',
+    ])
   })
 
   it('reports a post-commit failure as applied and exits nonzero', async () => {

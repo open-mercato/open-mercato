@@ -11,6 +11,16 @@ const request = (aggregate: 'count' | 'sum' | 'avg'): WidgetDataRequest => ({
 const now = new Date('2026-11-10T12:00:00.000Z')
 
 describe('fillTimeSeriesGaps', () => {
+  it('keeps April expiry points when the March window applies to creation dates', () => {
+    const points = [{ groupKey: '2026-04-01', value: 1 }]
+    const filled = fillTimeSeriesGaps(points, {
+      ...request('count'),
+      groupBy: { field: 'expiresAt', granularity: 'day' },
+      dateRange: { field: 'createdAt', from: '2026-03-01', to: '2026-03-02' },
+    }, { now })
+    expect(filled ?? points).toEqual(points)
+  })
+
   it('fills only missing Sundays for a tenant whose week begins on Sunday', () => {
     const filled = fillTimeSeriesGaps([
       { groupKey: '2026-10-11', value: 4 },

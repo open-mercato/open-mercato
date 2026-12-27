@@ -90,6 +90,8 @@ export default function ResetWithTokenPage({ params }: { params: { token: string
         return
       }
       router.replace(result?.redirect || '/login')
+    } catch {
+      setError(t('auth.reset.errors.transport'))
     } finally {
       setSubmitting(false)
     }
@@ -149,7 +151,7 @@ export default function ResetWithTokenPage({ params }: { params: { token: string
         </CardHeader>
         <CardContent>
           <form className="grid gap-3" onSubmit={onSubmit} data-auth-ready={clientReady ? '1' : '0'}>
-            {error && <div className="text-sm text-status-error-text">{error}</div>}
+            {error && <div role="alert" className="text-sm text-status-error-text">{error}</div>}
             <div className="grid gap-1">
               <Label htmlFor="password">{t('auth.reset.form.password', 'New password')}</Label>
               <PasswordInput id="password" name="password" required minLength={passwordPolicy.minLength} autoComplete="new-password" />

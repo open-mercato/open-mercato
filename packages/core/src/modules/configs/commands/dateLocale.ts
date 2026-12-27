@@ -9,6 +9,7 @@ import {
   type CommandRuntimeContext,
 } from '@open-mercato/shared/lib/commands'
 import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { conflict, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
@@ -73,9 +74,21 @@ async function writeSettings(
   const em = ctx.transactionalEm
   if (!em) {
     const service = ctx.container.resolve('moduleConfigService') as ModuleConfigService
-    await runWithCacheTenant(tenantId, () =>
-      service.setValue(DATE_LOCALE_CONFIG_MODULE, DATE_LOCALE_CONFIG_NAME, settings, { tenantId }),
-    )
+    if (service.mutateScopedRecord) {
+      await service.mutateScopedRecord(DATE_LOCALE_CONFIG_MODULE, DATE_LOCALE_CONFIG_NAME, { tenantId }, async (current) => {
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: DATE_LOCALE_RESOURCE_KIND,
+          resourceId: tenantId,
+          current: current?.updatedAt,
+          request: ctx.request,
+        })
+        return { action: 'write', value: settings }
+      })
+    } else {
+      await runWithCacheTenant(tenantId, () =>
+        service.setValue(DATE_LOCALE_CONFIG_MODULE, DATE_LOCALE_CONFIG_NAME, settings, { tenantId }),
+      )
+    }
     return
   }
   const row = await findSettingsRow(em, tenantId, true)

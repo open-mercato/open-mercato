@@ -1291,7 +1291,7 @@ describe('ActionLogService markRedone', () => {
   })
 })
 
-describe('ActionLogService correlation key filter', () => {
+describe('ActionLogService array filters', () => {
   const tenantId = '11111111-1111-4111-8111-111111111111'
   const organizationId = '22222222-2222-4222-8222-222222222222'
   const runKey = 'agentRunId:33333333-3333-4333-8333-333333333333'
@@ -1325,6 +1325,14 @@ describe('ActionLogService correlation key filter', () => {
       return arg
     })))
   }
+
+  it.each([['status'], ['entity.displayName', 'status']])('matches any projected field including %s', (...fieldNames) => {
+    const serialized = serializeWheres(captureWheres({ tenantId, organizationId, fieldNames }))
+    expect(serialized).toContain('action_logs.changed_fields && ')
+    expect(serialized).toContain('action_logs.changed_fields is null')
+    expect(serialized).toContain('jsonb_exists_any')
+    for (const field of fieldNames) expect(serialized).toContain(field)
+  })
 
   it('adds an array-overlap predicate over correlation_keys with every requested key', () => {
     const serialized = serializeWheres(captureWheres({ tenantId, organizationId, correlationKeys: [runKey, proposalKey, runKey] }))

@@ -21,7 +21,7 @@ export type SaveTourStateResult =
 
 export async function fetchGuidedTours(): Promise<GuidedTourListItem[]> {
   const call = await apiCall<unknown>(GUIDED_TOURS_LIST_PATH, { cache: 'no-store' })
-  if (!call.ok) return []
+  if (!call.ok) throw new Error(`[internal] Guided tours list request failed (${call.status})`)
   const parsed = guidedTourListResponseSchema.safeParse(call.result)
   if (!parsed.success) throw new Error('[internal] Invalid guided tours list response')
   return parsed.data.items

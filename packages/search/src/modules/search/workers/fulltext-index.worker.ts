@@ -13,6 +13,7 @@ import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
+import { creditReindexBatch } from '../lib/reindex-batch'
 import { searchDebug, searchDebugWarn, searchError, searchWarn } from '../../../lib/debug'
 import {
   clearReindexLock,
@@ -20,7 +21,6 @@ import {
   isManagedFulltextReindex,
   isReindexLockDrained,
   updateReindexProgress,
-  withFulltextReindexTransaction,
 } from '../lib/reindex-lock'
 import {
   completeReindexProgress,
@@ -300,7 +300,7 @@ export async function handleFulltextIndexJob(
 
     // ========== BATCH-INDEX: Load fresh data, write the whole batch in one call ==========
     if (jobType === 'batch-index') {
-      const { records, organizationId, reindexGeneration } = job.payload
+      const { records, organizationId, reindexGeneration, batchIndex } = job.payload
       if (!records || records.length === 0) {
         searchDebugWarn('fulltext-index.worker', 'Skipping batch-index with no records', {
           jobId: jobCtx.jobId,
@@ -330,23 +330,9 @@ export async function handleFulltextIndexJob(
       })
 
       if (reindexGeneration && isManagedFulltextReindex(reindexGeneration) && em) {
-        await withFulltextReindexTransaction(em, tenantId, async (transaction) => {
-          const transactionDb = transaction.getKysely()
-          const active = await getActiveFulltextReindexLock(transactionDb, tenantId, payloadOrganizationId, { forUpdate: true })
-          if (active !== reindexGeneration) return
-          const progressJob = progressService
-            ? await findActiveReindexProgressJob(transaction, 'fulltext', tenantId, payloadOrganizationId, reindexGeneration)
-            : null
-          await advanceFulltextReindexProgress({
-            db: transactionDb,
-            em: transaction,
-            progressService,
-            tenantId,
-            organizationId: payloadOrganizationId,
-            delta: records.length,
-            generation: reindexGeneration,
-            progressJobId: progressJob?.id ?? null,
-          })
+        await creditReindexBatch({
+          em, progressService, type: 'fulltext', tenantId, organizationId: payloadOrganizationId,
+          generation: reindexGeneration, batchIndex, count: records.length,
         })
       } else if (db && legacyGeneration && (legacyProgressJob?.createdAt.getTime() ?? Date.parse(legacyGeneration)) <= Date.parse(job.createdAt)) {
         await advanceFulltextReindexProgress({

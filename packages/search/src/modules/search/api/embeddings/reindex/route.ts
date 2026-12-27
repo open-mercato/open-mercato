@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -7,17 +8,27 @@ import type { VectorStoreResolver } from '../../../../../vector/provider'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { Kysely } from 'kysely'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveEmbeddingRuntimeConfig } from '../../../lib/embedding-config'
 import { UnsafeOllamaBaseUrlError } from '../../../../../vector/lib/ollama-url-safety'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { searchDebug, searchDebugWarn, searchError } from '../../../../../lib/debug'
-import { acquireReindexLock, clearReindexLock, getReindexLockStatus } from '../../../lib/reindex-lock'
+import {
+  acquireReindexLock,
+  clearReindexLock,
+  REINDEX_HEARTBEAT_MS,
+  reindexGeneration,
+  getActiveReindexLock,
+  getReindexLockStatus,
+  isReindexLockDrained,
+  setReindexLockTotal,
+  updateReindexProgress,
+  withReindexTransaction,
+} from '../../../lib/reindex-lock'
 import {
   completeReindexProgress,
-  ensureReindexProgressJob,
+  startReindexProgressJob,
   failReindexProgress,
 } from '../../../lib/reindex-progress'
 import { tryResolve } from '../../../lib/tryResolve'
@@ -75,7 +86,10 @@ export async function POST(req: Request) {
 
   const em = container.resolve('em') as EntityManager
   const progressService = tryResolve<ProgressService>(container, 'progressService')
-  const db = (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
+  const db = em.getKysely()
+  const tenantId = auth.tenantId
+  const organizationId = auth.orgId ?? null
+  const userId = auth.sub ?? null
 
   // Check if another vector reindex operation is already in progress
   const existingLock = await getReindexLockStatus(db, auth.tenantId, { type: 'vector' })
@@ -142,12 +156,16 @@ export async function POST(req: Request) {
   }
 
   // Acquire lock before starting the operation
-  const { acquired: lockAcquired } = await acquireReindexLock(db, {
-    type: 'vector',
-    action: entityId ? `reindex:${entityId}` : 'reindex:all',
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
-  })
+  const generation = reindexGeneration(randomUUID())
+  const { acquired: lockAcquired } = await withReindexTransaction(em, tenantId, 'vector', (transaction) =>
+    acquireReindexLock(transaction.getKysely(), {
+      type: 'vector',
+      action: entityId ? `reindex:${entityId}` : 'reindex:all',
+      tenantId,
+      organizationId,
+      generation,
+    }),
+  )
 
   if (!lockAcquired) {
     await disposeContainer()
@@ -156,6 +174,21 @@ export async function POST(req: Request) {
       { status: 409 }
     )
   }
+
+  const withinRun = <Result>(write: (transaction: EntityManager) => Promise<Result>) =>
+    withReindexTransaction(em, tenantId, 'vector', async (transaction) => {
+      const current = await getActiveReindexLock(transaction.getKysely(), tenantId, 'vector', organizationId, { forUpdate: true })
+      return current === generation ? write(transaction) : undefined
+    })
+  let progressJobId: string | null = null
+  let draining = false
+  let pendingHeartbeat: ReturnType<typeof updateReindexProgress> | null = null
+  const heartbeat = setInterval(() => {
+    if (pendingHeartbeat) return
+    pendingHeartbeat = updateReindexProgress(db, tenantId, 'vector', 0, organizationId, generation)
+      .finally(() => { pendingHeartbeat = null })
+  }, REINDEX_HEARTBEAT_MS)
+  heartbeat.unref()
 
   try {
     await recordIndexerLog(
@@ -173,66 +206,70 @@ export async function POST(req: Request) {
       },
     ).catch(() => undefined)
 
-    // Use queue-based vector reindexing (similar to fulltext)
-    // This enqueues batches for background processing by workers
-    let result
-    if (entityId) {
-      result = await searchIndexer.reindexEntityToVector({
-        entityId: entityId as EntityId,
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
-        purgeFirst,
-        useQueue: true,
-      })
-    } else {
-      result = await searchIndexer.reindexAllToVector({
-        tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
-        purgeFirst,
-        useQueue: true,
-      })
-    }
-
-    await ensureReindexProgressJob({
-      em,
+    const scope = { tenantId, organizationId, userId }
+    const progressId = await withinRun((transaction) => startReindexProgressJob({
+      em: transaction,
       progressService,
       type: 'vector',
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId ?? null,
-      userId: auth.sub ?? null,
-      totalCount: result.recordsIndexed,
-      description: entityId
-        ? `Vector reindex ${entityId} (queued)`
-        : 'Vector reindex all entities (queued)',
-    })
+      ...scope,
+      generation,
+      description: entityId ? `Vector reindex ${entityId} (queued)` : 'Vector reindex all entities (queued)',
+      supersededMessage: t('search.api.errors.reindexSuperseded', 'Superseded by a newer reindex.'),
+    }))
+    if (progressId === undefined) {
+      return NextResponse.json({ error: t('search.api.errors.reindexSuperseded', 'Superseded by a newer reindex.') }, { status: 409 })
+    }
+    progressJobId = progressId
 
-    if ((result.jobsEnqueued ?? 0) === 0) {
-      if (result.success) {
+    let nextBatchIndex = 0
+    const run = {
+      generation,
+      isActive: async () => (await getActiveReindexLock(db, tenantId, 'vector', organizationId)) === generation,
+      enqueue: async (publish: (batchIndex?: number) => Promise<unknown>) => (await withinRun(async (transaction) => {
+        const active = await updateReindexProgress(transaction.getKysely(), tenantId, 'vector', 0, organizationId, generation)
+        if (!active) return false
+        await publish(nextBatchIndex++)
+        return true
+      })) ?? false,
+    }
+    const options = { tenantId, organizationId, purgeFirst, useQueue: true, run }
+    const result = entityId
+      ? await searchIndexer.reindexEntityToVector({ ...options, entityId: entityId as EntityId })
+      : await searchIndexer.reindexAllToVector(options)
+
+    draining = await withinRun(async (transaction) => {
+      const jobsEnqueued = result.jobsEnqueued ?? 0
+      const counts = jobsEnqueued > 0
+        ? await setReindexLockTotal(transaction.getKysely(), tenantId, 'vector', result.recordsIndexed, organizationId, generation)
+        : null
+      if (jobsEnqueued > 0 && !counts) throw new Error('[internal] Vector reindex total unavailable')
+      if (progressService && progressJobId) {
+        await progressService.updateProgress(progressJobId, {
+          totalCount: result.recordsIndexed,
+          processedCount: counts?.processedCount ?? 0,
+        }, scope)
+      }
+
+      const queued = jobsEnqueued > 0 && !isReindexLockDrained(counts)
+      const progress = { em: transaction, progressService, type: 'vector' as const, tenantId, organizationId, progressJobId }
+      if (!result.success) {
+        await failReindexProgress({
+          ...progress,
+          errorMessage: result.errors[0]?.error ?? t('search.api.errors.reindexFailed', 'Vector reindex failed. Please try again or contact support.'),
+        })
+      } else if (!queued) {
         await completeReindexProgress({
-          em,
-          progressService,
-          type: 'vector',
-          tenantId: auth.tenantId,
-          organizationId: auth.orgId ?? null,
+          ...progress,
           resultSummary: {
             entitiesProcessed: result.entitiesProcessed,
             recordsIndexed: result.recordsIndexed,
-            jobsEnqueued: result.jobsEnqueued ?? 0,
+            jobsEnqueued,
             errors: result.errors.length,
           },
         })
-      } else {
-        await failReindexProgress({
-          em,
-          progressService,
-          type: 'vector',
-          tenantId: auth.tenantId,
-          organizationId: auth.orgId ?? null,
-          errorMessage: result.errors[0]?.error ?? 'Vector reindex failed before queueing work',
-        })
       }
-      await clearReindexLock(db, auth.tenantId, 'vector', auth.orgId ?? null)
-    }
+      return queued
+    }) ?? false
 
     await recordIndexerLog(
       { em: em ?? undefined },
@@ -275,8 +312,9 @@ export async function POST(req: Request) {
       em,
       progressService,
       type: 'vector',
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId ?? null,
+      tenantId,
+      organizationId,
+      progressJobId,
       errorMessage: error instanceof Error ? error.message : 'Vector reindex failed',
     })
     return NextResponse.json(
@@ -284,8 +322,13 @@ export async function POST(req: Request) {
       { status: status >= 400 ? status : 500 }
     )
   } finally {
-    // Queued workers own the lock until completion.
-    await disposeContainer()
+    clearInterval(heartbeat)
+    try {
+      await pendingHeartbeat
+      if (!draining) await clearReindexLock(db, tenantId, 'vector', organizationId, generation)
+    } finally {
+      await disposeContainer()
+    }
   }
 }
 

@@ -37,6 +37,7 @@ export type FulltextBatchIndexPayload = {
   organizationId?: string | null
   /** null for standalone batches. An absent field indicates a legacy payload. */
   reindexGeneration?: string | null
+  batchIndex?: number
   records: FulltextBatchRecord[]
 }
 

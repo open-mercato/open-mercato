@@ -76,6 +76,7 @@
   "directory.organizations.errors.nameTooLong": "El nombre debe contener como máximo 200 caracteres",
   "directory.organizations.errors.orgIdRequired": "Se requiere el identificador de la organización",
   "directory.organizations.errors.replayCycle": "La jerarquía de organizaciones ha cambiado desde esta acción, por lo que no se puede revertir sin que una organización pase a ser su propio ancestro.",
+  "directory.organizations.errors.replayStale": "La organización o una de sus relaciones jerárquicas cambió después de esta acción. Deshacerla sobrescribiría una edición posterior.",
   "directory.organizations.errors.slugUnavailable": "El identificador de esta organización ya está en uso.",
   "directory.organizations.errors.tenantRequired": "La selección de inquilino es obligatoria para los superadministradores",
   "directory.organizations.flash.created": "Organización creada",

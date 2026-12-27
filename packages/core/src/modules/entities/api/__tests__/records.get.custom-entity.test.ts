@@ -5,7 +5,7 @@ import { CustomFieldDef } from '@open-mercato/core/modules/entities/data/entitie
 const mockQE = {
   query: jest.fn(async (_entityId: string, _options: { filters?: Record<string, unknown> }) => ({
     items: [
-      { id: 'rec-1', cf_date: '1', cf_how_long: 2, created_at: '2024-10-03T00:00:00Z' },
+      { id: 'rec-1', cf_date: '1', cf_how_long: 2, updated_at: new Date('2026-03-01T00:00:00Z'), created_at: '2024-10-03T00:00:00Z' },
     ],
     total: 1,
     page: 1,
@@ -48,7 +48,12 @@ describe('GET /api/entities/records for custom entities', () => {
     expect(res.status).toBe(200)
     const json = await res.json()
     expect(Array.isArray(json.items)).toBe(true)
-    expect(json.items[0]).toMatchObject({ id: 'rec-1', date: true, how_long: 2 })
+    expect(json.items[0]).toMatchObject({
+      id: 'rec-1', date: true, how_long: 2,
+      updated_at: '2026-03-01T00:00:00.000Z',
+      updatedAt: '2026-03-01T00:00:00.000Z',
+    })
+    expect(mockQE.query).toHaveBeenCalledWith('example:custom', expect.objectContaining({ fields: ['id', 'updated_at'] }))
 
     // QE called with filters containing bare keys when custom entity
     expect(mockQE.query).toHaveBeenCalled()

@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { restoreDateLocaleSettingsAfterEach } from '@open-mercato/core/helpers/integration/dateLocaleFixtures'
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 
 /**
  * TC-CONF-012: Tenant date & locale settings API
@@ -34,6 +35,26 @@ test.describe('TC-CONF-012: Date & locale settings API', () => {
   // renders dates if the suite's single worker is ever raised.
   test.describe.configure({ mode: 'serial' })
   restoreDateLocaleSettingsAfterEach()
+
+  test('only one of two editors can replace the same version, including an absent settings row', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const original = await readSettings(request, token)
+    const headers = { [OPTIMISTIC_LOCK_HEADER_NAME]: original.updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION }
+    const edits = [
+      { ...original.settings, timeZone: original.settings.timeZone === 'Asia/Tokyo' ? 'UTC' : 'Asia/Tokyo' },
+      { ...original.settings, dateFormat: original.settings.dateFormat === 'dd.MM.yyyy' ? 'yyyy-MM-dd' : 'dd.MM.yyyy' },
+    ]
+    try {
+      const responses = await Promise.all(edits.map((data) => apiRequest(request, 'PUT', PATH, { token, data, headers })))
+      expect(responses.map((response) => response.status()).sort()).toEqual([200, 409])
+      const winner = edits[responses.findIndex((response) => response.status() === 200)]
+      const saved = await readSettings(request, token)
+      expect(saved.settings).toMatchObject(winner)
+      expect(saved.updatedAt).not.toEqual(original.updatedAt)
+    } finally {
+      await apiRequest(request, 'PUT', PATH, { token, data: original.settings })
+    }
+  })
 
   test('reads, updates and restores tenant settings', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')

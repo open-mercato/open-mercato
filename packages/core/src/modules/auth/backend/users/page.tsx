@@ -434,12 +434,15 @@ export default function UsersListPage() {
     <Page>
       <PageBody>
         <DataTable
-        title={t('auth.users.list.title', 'Users')}
-        titleHeadingLevel={1}
+          title={t('auth.users.list.title', 'Users')}
+          titleHeadingLevel={1}
           actions={(
-            <Button asChild>
-              <Link href="/backend/users/create">{t('common.create', 'Create')}</Link>
-            </Button>
+            <>
+              {totalPages > 1 && <span className="text-xs text-muted-foreground">{t('auth.lists.pageSort')}</span>}
+              <Button asChild>
+                <Link href="/backend/users/create">{t('common.create', 'Create')}</Link>
+              </Button>
+            </>
           )}
           columns={columns}
           data={rowsWithOrgNames}

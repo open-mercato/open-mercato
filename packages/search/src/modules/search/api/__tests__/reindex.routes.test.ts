@@ -444,7 +444,7 @@ describe('POST /api/search/reindex', () => {
     expect(queryEngine.query).not.toHaveBeenCalled()
   })
 
-  test('keeps the lock and progress with queued workers when one entity fails its scoped clear, so a retry stays excluded', async () => {
+  test('fails progress on a partial rebuild and keeps the lock while queued workers drain', async () => {
     const mockDb = { db: true }
     const mockEm = { getKysely: jest.fn(() => mockDb) }
     let lockHeld = false
@@ -510,9 +510,11 @@ describe('POST /api/search/reindex', () => {
       records: [{ entityId: 'test:customer', recordId: 'c-1' }],
     }))
     expect(mockStartReindexProgressJob.mock.invocationCallOrder[0]).toBeLessThan(enqueue.mock.invocationCallOrder[0])
-    expect(mockProgressService.updateProgress).toHaveBeenCalledWith('progress-1', { totalCount: 1 }, expect.anything())
+    expect(mockProgressService.updateProgress).toHaveBeenCalledWith('progress-1', { totalCount: 1, processedCount: 0 }, expect.anything())
     expect(mockSetReindexLockTotal).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 1, 'org-456', managedGeneration)
-    expect(mockFailReindexProgress).not.toHaveBeenCalled()
+    expect(mockFailReindexProgress).toHaveBeenCalledWith(expect.objectContaining({
+      progressJobId: 'progress-1', errorMessage: 'purge unavailable',
+    }))
     expect(mockCompleteReindexProgress).not.toHaveBeenCalled()
     expect(mockClearReindexLock).not.toHaveBeenCalled()
     expect(mockRecordIndexerError).toHaveBeenCalledWith(
@@ -696,7 +698,7 @@ describe('POST /api/search/reindex', () => {
       expect(mockSetReindexLockTotal).toHaveBeenCalledTimes(1)
       expect(mockSetReindexLockTotal).toHaveBeenCalledWith(expect.anything(), 'tenant-123', 'fulltext', 1, 'org-456', replacementGeneration)
       expect(mockProgressService.updateProgress).toHaveBeenCalledTimes(1)
-      expect(mockProgressService.updateProgress).toHaveBeenCalledWith('replacement-progress', { totalCount: 1 }, expect.anything())
+      expect(mockProgressService.updateProgress).toHaveBeenCalledWith('replacement-progress', { totalCount: 1, processedCount: 0 }, expect.anything())
       expect(mockCompleteReindexProgress).not.toHaveBeenCalled()
       expect(mockFailReindexProgress).not.toHaveBeenCalled()
     } finally {

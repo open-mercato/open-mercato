@@ -82,6 +82,19 @@ test.describe('TC-AUTH-046: user search and filtering (#2464)', () => {
       expect(ids(bySharedRole), 'role search should include the first user').toContain(alphaId);
       expect(ids(bySharedRole), 'role search should include the second user').toContain(betaId);
 
+      const sortedIds = [alphaId, betaId].sort();
+      for (const exportScope of ['view', 'full']) {
+        const params = new URLSearchParams({ roleId, page: '2', pageSize: '1', format: 'csv', exportScope });
+        if (exportScope === 'full') params.set('all', 'true');
+        const response = await apiRequest(request, 'GET', `/api/auth/users?${params}`, { token: superadminToken });
+        expect(response.status()).toBe(200);
+        expect(response.headers()['content-type']).toContain('text/csv');
+        expect(response.headers()['content-disposition']).toContain('attachment;');
+        const [header, ...rows] = (await response.text()).trim().split(/\r?\n/);
+        expect(header).toMatch(/^Id,Email,Name,/);
+        expect(rows.map((line) => line.split(',')[0])).toEqual(exportScope === 'full' ? sortedIds : sortedIds.slice(1));
+      }
+
       // Response items expose the documented shape.
       const alphaItem = (byAlpha.items ?? []).find((item) => item.id === alphaId);
       expect(alphaItem, 'matched item should be present').toBeTruthy();
