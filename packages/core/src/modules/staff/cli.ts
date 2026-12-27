@@ -315,13 +315,17 @@ const recalculateCommand: ModuleCli = {
     let resolvedHookIds: string[]
     try {
       // The shared option parser keeps only the last value for each flag.
-      const hookIds = rest.flatMap((token, index) => {
-        if (token !== '--hook' && !token.startsWith('--hook=')) return []
+      const hookIds: string[] = []
+      for (const [index, token] of rest.entries()) {
+        if (token !== '--hook' && !token.startsWith('--hook=')) continue
         const value = token === '--hook' ? rest[index + 1] : token.slice('--hook='.length)
         const hooks = value?.split(',').map((id) => id.trim()).filter(Boolean)
-        if (!hooks?.length || value?.startsWith('--')) throw new Error('Expected an id after --hook.')
-        return hooks
-      })
+        if (!hooks?.length || value?.startsWith('--')) {
+          const { translate } = await resolveTranslations()
+          throw new Error(translate('staff.time_tracking.recalculate.missingHookId', 'Expected an id after --hook.'))
+        }
+        hookIds.push(...hooks)
+      }
       resolvedHookIds = resolveTimeTrackingRecalculations(hookIds.length ? hookIds : null).map((hook) => hook.id)
     } catch (err) {
       console.error(err instanceof Error ? err.message : String(err))

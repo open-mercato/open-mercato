@@ -33,6 +33,7 @@ import type {
 } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import type { AiToolDefinition } from '@open-mercato/shared/lib/ai/tool-types'
 import { emitCitations, toRecordCitation } from '@open-mercato/shared/lib/ai/citations'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   STAFF_TIME_PROJECT_ENTITY_ID,
   buildStaffTimeProjectCitationLabel,
@@ -247,7 +248,10 @@ async function loadRunningTimer(input: StopTimerInput, ctx: AiToolExecutionConte
     query: { ids: input.timeEntryId, running: true, staffMemberId, pageSize: 1 },
   })
   const timer = response.data?.items?.find((row) => row.id === input.timeEntryId)
-  if (!response.success || !timer) throw new Error('No matching running timer was found for this staff member.')
+  if (!response.success || !timer) {
+    const { translate } = await resolveTranslations()
+    throw new Error(translate('staff.timesheets.errors.runningTimerNotFound', 'No matching running timer was found for this staff member.'))
+  }
   return timer.updatedAt ?? timer.updated_at ?? null
 }
 
@@ -313,7 +317,10 @@ async function collectEntryPages(
       query: { from: range.from, to: range.to, staffMemberId, page, pageSize: 100 },
     })
     const rows = next.data?.items
-    if (!next.success || !rows?.length) throw new Error('The time entry list changed. Retry the request.')
+    if (!next.success || !rows?.length) {
+      const { translate } = await resolveTranslations()
+      throw new Error(translate('staff.timesheets.errors.entryListChanged', 'The time entry list changed. Retry the request.'))
+    }
     items.push(...rows)
     remaining -= rows.length
   }

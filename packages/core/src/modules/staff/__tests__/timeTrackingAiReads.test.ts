@@ -1,6 +1,14 @@
 /** @jest-environment node */
 import type { McpToolContext } from '@open-mercato/shared/lib/ai/tool-types'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import pl from '../i18n/pl.json'
 import { timeTrackingAiTools } from '../ai-tools/time-tracking-pack'
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/i18n/server'),
+  resolveTranslations: jest.fn(jest.requireActual('@open-mercato/shared/lib/i18n/server').resolveTranslations),
+}))
 
 const mockRun = jest.fn()
 jest.mock('@open-mercato/shared/lib/ai/api-operation-runner', () => ({
@@ -75,4 +83,17 @@ it('does not send a stop request for a different or unavailable timer', async ()
   mockRun.mockResolvedValueOnce({ success: true, data: { items: [{ id: 'other' }] } })
   await expect(tool('staff.stop_timer').handler({ timeEntryId }, context)).rejects.toThrow('No matching running timer')
   expect(mockRun).toHaveBeenCalledTimes(1)
+})
+
+it('localizes a missing timer and an incomplete entry list without performing a write', async () => {
+  const polish = { locale: 'pl' as const, dict: pl, t: createTranslator(pl), translate: createFallbackTranslator(pl) }
+  jest.mocked(resolveTranslations).mockResolvedValueOnce(polish).mockResolvedValueOnce(polish)
+  mockRun.mockResolvedValueOnce({ success: true, data: { items: [] } })
+    .mockResolvedValueOnce({ success: true, data: { items: [{}], total: 2 } })
+    .mockResolvedValueOnce({ success: true, data: { items: [] } })
+  await expect(tool('staff.stop_timer').handler({ timeEntryId }, context))
+    .rejects.toThrow(pl['staff.timesheets.errors.runningTimerNotFound'])
+  await expect(tool('staff.summarize_week').handler(range, context))
+    .rejects.toThrow(pl['staff.timesheets.errors.entryListChanged'])
+  expect(mockRun.mock.calls.map(([request]) => request.method)).toEqual(['GET', 'GET', 'GET'])
 })

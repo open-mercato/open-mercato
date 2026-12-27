@@ -26,6 +26,9 @@ jest.mock('../lib/time-tracking/reapplyRounding', () => {
   return { ...actual, getStaffQueue: jest.fn(() => ({ enqueue })) }
 })
 
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator, createTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import pl from '../i18n/pl.json'
 import commands from '../cli'
 import {
   BUILT_IN_RECALCULATION_ID,
@@ -70,6 +73,19 @@ describe('mercato staff timesheets:recalculate', () => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined)
     jest.spyOn(process, 'exit').mockImplementation(() => { throw new Error('CLI aborted') })
     await expect(recalculate.run(args)).rejects.toThrow('CLI aborted')
+    expect(createJob).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('prints the localized missing hook error and stops before enqueueing', async () => {
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({
+      locale: 'pl', dict: pl, t: createTranslator(pl), translate: createFallbackTranslator(pl),
+    })
+    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    const exit = jest.spyOn(process, 'exit').mockImplementation(() => { throw new Error('CLI aborted') })
+    await expect(recalculate.run(['--tenant', tenantId, '--hook', '--org', tenantId])).rejects.toThrow('CLI aborted')
+    expect(error).toHaveBeenCalledWith(pl['staff.time_tracking.recalculate.missingHookId'])
+    expect(exit).toHaveBeenCalledWith(1)
     expect(createJob).not.toHaveBeenCalled()
     expect(enqueue).not.toHaveBeenCalled()
   })
