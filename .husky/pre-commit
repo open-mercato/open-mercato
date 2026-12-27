@@ -1,3 +1,0 @@
-node scripts/i18n-check-staged.mjs || exit 1
-yarn template:sync:fix
-git add packages/create-app/template/src/app packages/create-app/template/src/modules

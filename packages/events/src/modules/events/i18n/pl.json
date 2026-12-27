@@ -1,5 +1,0 @@
-{
-  "events.errors.invalidQuery": "Nieprawidłowe parametry zapytania",
-  "events.optionalRequires.workflows": "Katalog zdarzeń dla wyzwalaczy przepływów pracy",
-  "events.stream.transportUnavailable": "Transport zdarzeń jest niedostępny"
-}
