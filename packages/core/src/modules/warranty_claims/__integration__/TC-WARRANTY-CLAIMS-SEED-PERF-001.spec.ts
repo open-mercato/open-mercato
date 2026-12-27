@@ -254,6 +254,38 @@ test.describe('warranty_claims seed-perf CLI/DB integration', () => {
         salesOutDir,
       ])
 
+      // sales seed-perf creates synthetic customer_entity_id UUIDs (it does not support --link-existing).
+      // Bind the seeded sales_orders to the real encrypted customer_entities in linkedOrgId so
+      // warranty_claims --link-existing can verify order-owner consistency and decrypt customer PII.
+      const boundOrders = await withClient(async (client) => {
+        const result = await client.query<{ id: string; customer_entity_id: string }>(
+          `with ordered_customers as (
+             select id, row_number() over (order by id) as rn
+             from customer_entities
+             where tenant_id = $1 and organization_id = $2 and deleted_at is null
+           ),
+           customer_count as (
+             select count(*)::int as total from ordered_customers having count(*) > 0
+           ),
+           ordered_orders as (
+             select id, row_number() over (order by id) as rn
+             from sales_orders
+             where tenant_id = $1 and organization_id = $2 and deleted_at is null
+           )
+           update sales_orders so
+           set customer_entity_id = oc.id
+           from ordered_orders oo
+           cross join customer_count cc
+           join ordered_customers oc on oc.rn = ((oo.rn - 1) % cc.total) + 1
+           where so.id = oo.id
+           returning so.id, so.customer_entity_id`,
+          [tenantId, linkedOrgId],
+        )
+        return result.rows
+      })
+      expect(boundOrders.length).toBeGreaterThan(0)
+      const expectedCustomerByOrderId = new Map(boundOrders.map((row) => [row.id, row.customer_entity_id]))
+
       const linkedOutput = runMercato([
         'warranty_claims',
         'seed-perf',
@@ -302,6 +334,7 @@ test.describe('warranty_claims seed-perf CLI/DB integration', () => {
           (row) =>
             row.order_id !== null
             && row.customer_id !== null
+            && expectedCustomerByOrderId.get(row.order_id) === row.customer_id
             && row.customer_name !== null
             && !isEncryptedPayloadShape(row.customer_name)
             && (row.contact_email === null || isEncryptedPayloadShape(row.contact_email)),

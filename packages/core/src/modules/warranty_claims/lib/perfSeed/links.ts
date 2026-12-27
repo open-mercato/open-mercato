@@ -140,7 +140,7 @@ export function extractSalesOrderIdsFromCatalog(catalog: Record<string, unknown>
     }
     if (record.byStatus) collectUuidStrings(record.byStatus, ids)
   }
-  return Array.from(ids).sort()
+  return Array.from(ids).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 }
 
 export function extractCustomerIdsFromCatalog(catalog: Record<string, unknown>): string[] {
@@ -149,7 +149,7 @@ export function extractCustomerIdsFromCatalog(catalog: Record<string, unknown>):
   if (catalog.companies) collectUuidStrings(catalog.companies, ids)
   if (catalog.hotSet) collectUuidStrings(catalog.hotSet, ids)
   if (catalog.customers) collectUuidStrings(catalog.customers, ids)
-  return Array.from(ids).sort()
+  return Array.from(ids).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 }
 
 /**
@@ -291,7 +291,7 @@ export async function loadLinkedUpstreamData(input: {
         .map((row) => readString(row.customer_entity_id))
         .filter((id): id is string => Boolean(id)),
     ),
-  ).sort()
+  ).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 
   const customerRowById = new Map<string, RawCustomerRow>()
   if (orderCustomerIds.length > 0) {
