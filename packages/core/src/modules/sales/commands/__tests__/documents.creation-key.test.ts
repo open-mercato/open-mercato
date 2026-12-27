@@ -118,12 +118,13 @@ function buildHarness() {
     getReference: (_entity: unknown, id: unknown) => ({ id }),
   })
   const numberGenerator = { generate: jest.fn(async () => ({ number: 'DOC-1' })) }
+  const emit = jest.fn(async () => undefined)
   const emitEvent = jest.fn(async () => undefined)
   const container = createContainer({ injectionMode: InjectionMode.PROXY })
   container.register({
     em: asValue(em),
     dataEngine: asValue({}),
-    eventBus: asValue({ emit: async () => undefined, emitEvent }),
+    eventBus: asValue({ emit, emitEvent }),
     salesCalculationService: asValue(new DefaultSalesCalculationService(null)),
     salesDocumentNumberGenerator: asValue(numberGenerator),
   })
@@ -134,7 +135,7 @@ function buildHarness() {
     selectedOrganizationId: TEST_ORG_ID,
     organizationIds: [TEST_ORG_ID],
   }
-  return { ctx, numberGenerator, emitEvent }
+  return { ctx, numberGenerator, emit, emitEvent }
 }
 
 const line = {
@@ -182,13 +183,19 @@ describe('sales document creation key', () => {
   })
 
   it('leaves an unkeyed order create unchanged and never touches the ledger', async () => {
-    const { ctx } = buildHarness()
+    const { ctx, emit } = buildHarness()
     const result = await getHandler('sales.orders.create').execute(buildInput() as never, ctx)
     expect(result.orderId).toBeTruthy()
     expect(result.duplicate).toBeUndefined()
     expect(mockedFind).not.toHaveBeenCalled()
     expect(mockedRecord).not.toHaveBeenCalled()
-    expect(mockCreateForFeature).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith(
+      'sales.order.staff_notification.requested',
+      expect.objectContaining({ orderId: result.orderId, tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID }),
+      { persistent: true, tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID },
+    )
+    expect(mockCreateForFeature).not.toHaveBeenCalled()
   })
 
   it('treats creationKey null as no key', async () => {
@@ -236,7 +243,7 @@ describe('sales document creation key', () => {
   })
 
   it('answers a replay with the recorded id and writes, notifies and logs nothing', async () => {
-    const { ctx, numberGenerator, emitEvent } = buildHarness()
+    const { ctx, numberGenerator, emit, emitEvent } = buildHarness()
     mockedFind.mockResolvedValueOnce(ledgerRow())
     const handler = getHandler('sales.orders.create')
     const input = buildInput({ creationKey: 'checkout:attempt-1' })
@@ -244,6 +251,7 @@ describe('sales document creation key', () => {
     expect(result).toEqual({ orderId: RECORDED_ID, duplicate: true })
     expect(numberGenerator.generate).not.toHaveBeenCalled()
     expect(mockedRecord).not.toHaveBeenCalled()
+    expect(emit).not.toHaveBeenCalled()
     expect(mockCreateForFeature).not.toHaveBeenCalled()
     expect(mockedSideEffects).not.toHaveBeenCalled()
     expect(emitEvent).not.toHaveBeenCalled()
@@ -252,23 +260,25 @@ describe('sales document creation key', () => {
   })
 
   it('answers a quote replay the same way', async () => {
-    const { ctx } = buildHarness()
+    const { ctx, emit } = buildHarness()
     mockedFind.mockResolvedValueOnce(ledgerRow({ documentKind: 'quote' }))
     const handler = getHandler('sales.quotes.create')
     const input = buildInput({ creationKey: 'checkout:attempt-1' })
     const result = await handler.execute(input as never, ctx)
     expect(result).toEqual({ quoteId: RECORDED_ID, duplicate: true })
+    expect(emit).not.toHaveBeenCalled()
     expect(mockCreateForFeature).not.toHaveBeenCalled()
     await expect(handler.buildLog?.({ input: input as never, result, ctx, snapshots: {} })).resolves.toEqual({ skipLog: true })
   })
 
   it.each(['removed', 'retired'] as const)('refuses a %s key with 409 document_creation_key_retired', async (state) => {
-    const { ctx } = buildHarness()
+    const { ctx, emit } = buildHarness()
     mockedFind.mockResolvedValueOnce(ledgerRow({ state, documentId: state === 'retired' ? null : RECORDED_ID }))
     await expect(
       getHandler('sales.orders.create').execute(buildInput({ creationKey: 'checkout:attempt-1' }) as never, ctx),
     ).rejects.toMatchObject({ status: 409, body: { code: 'document_creation_key_retired' } })
     expect(mockedRecord).not.toHaveBeenCalled()
+    expect(emit).not.toHaveBeenCalled()
     expect(mockCreateForFeature).not.toHaveBeenCalled()
   })
 
@@ -289,7 +299,7 @@ describe('sales document creation key', () => {
   })
 
   it('answers a lost ledger insert from a fresh ledger read, with no notification', async () => {
-    const { ctx } = buildHarness()
+    const { ctx, emit } = buildHarness()
     mockedFind.mockResolvedValueOnce(null).mockResolvedValueOnce(ledgerRow())
     mockedRecord.mockRejectedValueOnce(uniqueViolation('sales_document_creation_keys_scope_key_unique'))
     const result = await getHandler('sales.orders.create').execute(
@@ -298,6 +308,7 @@ describe('sales document creation key', () => {
     )
     expect(result).toEqual({ orderId: RECORDED_ID, duplicate: true })
     expect(mockedFind).toHaveBeenCalledTimes(2)
+    expect(emit).not.toHaveBeenCalled()
     expect(mockCreateForFeature).not.toHaveBeenCalled()
     expect(mockedSideEffects).not.toHaveBeenCalled()
   })
