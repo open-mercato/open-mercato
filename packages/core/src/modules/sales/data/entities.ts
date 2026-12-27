@@ -338,6 +338,16 @@ export class SalesTaxRate {
 @Index({ name: 'sales_orders_status_idx', properties: ['organizationId', 'tenantId', 'status'] })
 @Index({ name: 'sales_orders_fulfillment_status_idx', properties: ['organizationId', 'tenantId', 'fulfillmentStatus'] })
 @Index({ name: 'sales_orders_payment_status_idx', properties: ['organizationId', 'tenantId', 'paymentStatus'] })
+@Index({
+  name: 'sales_orders_channel_scope_idx',
+  expression:
+    'create index "sales_orders_channel_scope_idx" on "sales_orders" ("organization_id", "tenant_id", "channel_id") where "channel_id" is not null and "deleted_at" is null',
+})
+// Note: `sales_orders_order_number_trgm_idx` (partial GIN index with `gin_trgm_ops`) is managed
+// solely by `Migration20261223000000_sales_orders_channel_and_order_number_idx.ts`, matching
+// `catalog_products_search_trgm_idx` in `catalog/migrations/Migration20260914120100.ts`. Keeping
+// extension-dependent `gin_trgm_ops` indexes out of `@Index` lets `orm.schema.create()` succeed
+// on fresh PostgreSQL test databases where `pg_trgm` has not been installed yet.
 // Staff and support read orders by (tenant_id, external_reference); checkout's idempotency is
 // the document creation key (sales_document_creation_keys), never this column. Hash, not B-tree:
 // external_reference is unbounded text and a B-tree entry has a size limit; the lookup is equality-only.
@@ -345,7 +355,7 @@ export class SalesTaxRate {
 @Unique({ name: 'sales_orders_number_unique', properties: ['organizationId', 'tenantId', 'orderNumber'] })
 export class SalesOrder {
   // Optional so existing `em.create(SalesOrder, ...)` callers keep compiling.
-  [OptionalProps]?: 'totalsMode'
+  [OptionalProps]?: 'totalsMode' | 'staffNotificationDeferred'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -491,6 +501,14 @@ export class SalesOrder {
 
   @Property({ name: 'line_item_count', type: 'integer', default: 0 })
   lineItemCount: number = 0
+
+  /** Identity of the latest cancellation, carried as `transitionId` by `sales.order.cancelled` and its replays. */
+  @Property({ name: 'cancellation_transition_id', type: 'uuid', nullable: true })
+  cancellationTransitionId?: string | null
+
+  /** Set by a create with `suppressStaffNotification`; the first confirmation clears it and sends the notification. */
+  @Property({ name: 'staff_notification_deferred', type: 'boolean', default: false })
+  staffNotificationDeferred: boolean = false
 
   @Property({ name: 'metadata', type: 'jsonb', nullable: true })
   metadata?: Record<string, unknown> | null
@@ -1040,6 +1058,9 @@ export class SalesQuote {
 
   @Property({ name: 'acceptance_token', type: 'text', nullable: true })
   acceptanceToken?: string | null
+
+  @Property({ name: 'approval_requirement', type: 'jsonb', nullable: true })
+  approvalRequirement?: Record<string, unknown> | null
 
   @Property({ name: 'sent_at', type: Date, nullable: true })
   sentAt?: Date | null

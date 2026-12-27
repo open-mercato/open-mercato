@@ -832,7 +832,7 @@ Body: the full rule tree as a nested JSON structure, plus the promotion's `updat
 Body: `{ items: Array<{ id: uuid, order: number, updatedAt: string }> }` — batch update for drag-sort save; a stale `updatedAt` on any item 409s that item only (rev — optimistic lock, above).
 
 #### `GET /api/promotions/codes`
-Paginated list. Query: `page`, `pageSize`, `search`, `type`, `active`.
+Paginated list. Query: `page`, `pageSize`, `search`, `type`, `active`. When `search` matches a complete normalized `GeneratedCode.code` within the caller's tenant and organization scope (single organization, multi-organization "All organizations", or superadmin "All organizations"; empty scope fails closed), its parent `Code` row is included in the results and carries an additive `matchedGeneratedCode: { id, code, active }` field (omitted on exports).
 
 #### `POST /api/promotions/codes`
 Body: code creation payload. Creates `Code` record; for dynamic type, triggers generation worker.
@@ -847,7 +847,7 @@ Soft-delete; deactivates generated codes.
 Triggers background generation of remaining dynamic codes to reach `amount`. Returns `{ jobId }`.
 
 #### `GET /api/promotions/codes/[id]/generated`
-Paginated list of `GeneratedCode` records. Query: `page`, `pageSize`, `active`.
+Paginated list of `GeneratedCode` records. Query: `page`, `pageSize`, `active`, `search` (optional case-insensitive substring filter on `GeneratedCode.code`, escaped for ILIKE).
 
 ### Cart-Facing Endpoints
 
@@ -1101,10 +1101,19 @@ Response:
 
 - Server-side paginated list (default page size 50, max 100); server-side filter bar: name search, date range, active state, cumulative state, tag filter
 - Card layout: header (drag handle + name + date badges + tag chips), footer (Active toggle, Cumulative toggle, Edit, Delete)
-- Drag-and-drop reorder via dnd-kit operates on the current filtered/paginated set; keyboard Up/Down arrow buttons as accessible alternative
-- Pending changes (order or toggle) highlighted — Save button shows accent border; changes not persisted until explicit Save
+- Drag-and-drop reorder via dnd-kit operates on the current filtered/paginated set. A named handle supports keyboard and pointer sorting and appears when at least two rows can be reordered.
+- Pending changes still require an explicit save. The list shows a save control only when there is a staged change and names the operation as saving order, settings, or both.
+- Cards show the rule, benefit and linked-code counts and current promotion uses. The detail page shows current uses and a per-code breakdown where the caller has code-management access.
+
+- When a save includes both order and settings changes for the same row, its settings write uses that row's version returned by the reorder. A stale reorder still blocks that row without blocking others.
 - Warning banner when saving with active filter: *"Saving while filtered may reorder promotions outside the current page"*
 - Delete: confirm dialog if promotion has a non-empty rule tree
+
+### Admin promotion summaries
+
+`GET /api/promotions/summaries?ids=<comma-separated UUIDs>` accepts at most 100 IDs and requires `promotions.view`. It returns an item per visible promotion with the rule, benefit, and linked-code counts and the number of active usage ledger entries. Each item's optional `codes` array is scoped to organizations where the principal also has `promotions.codes.manage`; it lists linked code names and counts current uses from the code-usage ledger. A generated pool is listed under its admin name with the pool’s use count. The read omits coupon values and order or customer data. A cancelled order stops counting when its usage reversal commits. A revived order counts again when its usage is reinstated. Read the current scoped rows without a summary cache.
+
+TC-PROM-076 exercises accessible keyboard reorder, the contextual Save action and persisted ordering. TC-PROM-092 verifies the summary on list and detail, one-use registration, cancellation and reinstatement. The summary route tests cover input limits and organization and feature scoping.
 
 ### Promotion Form (`/backend/promotions/[id]`)
 
@@ -1123,7 +1132,7 @@ Four panels in a single page (not tabs):
 - Nesting depth communicated via the DS surface-elevation scale (a left border token that steps per level) — never a computed `color-mix`/arbitrary-value background
 - Group header: **AND/OR** pill toggle (left), action buttons (right) using DS `Button` semantic variants: Add Rule (`secondary`), Add Sub-group (`outline`), Add Benefit (`accent`/promotional-status token — never a hardcoded orange), Duplicate (`ghost`, sub-groups only), Delete (`destructive`, sub-groups only)
 - Rules rendered as inline cards: type dropdown (filterable combobox), type-specific inline fields, delete (`destructive`-variant icon button)
-- Benefits rendered in a visually distinct zone at group bottom: a divider using the DS's accent/benefit token with a `BENEFITS` badge, each benefit is an inline card identical in layout to a rule card but using that same accent token for its border, never a raw color; includes collapsible Labels section (locale → string inputs)
+- Benefits rendered in a visually distinct zone at group bottom: a divider using the DS's accent/benefit token with a `BENEFITS` badge, each benefit is an inline card identical in layout to a rule card but using that same accent token for its border, never a raw color; includes collapsible Labels section (`Promotion name shown to the buyer` input immediately visible in the current supported interface locale when empty without mutating a saved benefit on mount, buyer-facing hint, inline required-field error next to the input, and `+ Add locale` for additional translations)
 - Every benefit card carries an **Applies to** segmented control (Whole order / Order line / Each piece) restricted to the values the selected benefit type allows, and a **Limits** row (`max_quantity`, `max_lines`, `quantity_step`, `max_discount`). Choosing `Whole order` hides the quantity limits, which are meaningless there. Entering a quantity limit reveals the **Which pieces** selector (`cart_order` labelled *First added*, `cheapest`, `most_expensive`) and makes it required — the write path rejects a cap without a selector, so the form must not let the operator reach that state
 - The benefit card renders a one-line plain-language echo of the configured combination (*"20% off — the first 5 pieces across the cart, max $50"*), because `applies_to` + selector + three caps is precisely the combination operators mis-read
 - Drag-and-drop within tree is type-scoped (rules→rule containers, sub-groups→sub-group containers, benefits→benefit containers); cross-type drops disabled
@@ -1133,9 +1142,9 @@ Four panels in a single page (not tabs):
 
 ### Promotional Codes (`/backend/codes`)
 
-- Paginated `DataTable` (server-side) with filters: search, type, active
+- Paginated `DataTable` (server-side) with filters: search (matching name, static code, or a complete normalized generated code with the matched generated code and its active status highlighted on the pool row), type, active
 - Dynamic code rows: progress bar `generated / amount`, Generate action button
-- Code detail (`/backend/codes/[id]`): full form + generated codes panel (modal with paginated list of individual codes, active status, copy-to-clipboard)
+- Code detail (`/backend/codes/[id]`): full form + generated codes panel (modal with searchable paginated list of individual codes, active status, copy-to-clipboard)
 
 ---
 
@@ -2283,6 +2292,7 @@ Qualify §B.6 rule 4: the displayed rate follows the independently rounded effec
 | 2026-12-16 | — | **Release 5 re-landing step PR2 implemented** (#12766, run `.ai/runs/2026-12-16-r5-pr2-delivery-promotions/`). `delivery_method` and `delivery_discount` move to the shipped variants (`RELEASE_4_SHIPPED_RULE_TYPES` nine, `RELEASE_4_SHIPPED_BENEFIT_TYPES` six, `PROMOTIONS_HIDDEN_BENEFIT_TYPES` an empty `readonly string[]`); a fixed `delivery_discount` needs exactly one eligible currency, and `selector`/`nthPosition` on it are rejected with the quantity caps. `GET /api/promotions/dynamic-labels` exposes `delivery_method` with `deliveryMethodCode` (not buyer segmentation). `evaluateDeliveryMethod` fails closed without delivery context. `resolveDeliveryDiscount` implements the gross basis (`basis: 'gross'`, `amountNet = amountGross`, clamped to `deliveryCost`; the reference returned `'net'`) and parses the cost fail-closed: a malformed, negative or other-currency `deliveryCost` resolves no effect rather than throwing. `deliveryCost` is `Money` per RL-23 (row above), so no exception to the Money rule is needed. The benefit echo reads "… off — the delivery charge" (new `promotions.benefits.echo.scope.delivery`); the `deliveryMethodCode` field of both cards carries a hint naming the `sales` shipping-method code (audit G10, first half; a picker is a follow-up). Proofs: RD1–RD4 unit suites, `TC-PROM-094` (RD3 cap, RD5), `TC-PROM-095` (RD6). |
 | 2026-12-16 | — | **Voucher replay identity (#11499).** Both `useCode` replay checks include the specific `generatedCodeId` (null for static codes), so a second voucher from the same batch/cart/order is consumed subject to normal eligibility. Existing static and same-voucher retries remain idempotent. No HTTP, type, schema or DI contract changes. Focused `code-service.test.ts` cases cover two vouchers with/without an order, normalized retries, interleaved uses at the parent lock, and per-customer limits. |
 | 2026-12-17 | — | **Release 5 re-landing step PR1d implemented** (#12951, run `.ai/runs/2026-12-17-r5-pr1d-reinstate-refusal-follow-up/`). Owner decisions RL-20 and RL-21 (re-landing plan §7.3, 2026-12-17). (1) RL-20: the refusal fence supersedes a refusal only when the order is gone or no longer live; `RefusalSupersededError` reasons are `order_not_live` and `usage_backed`. A move between two live statuses after the reinstate pass no longer drops the refusal: the system re-cancel proceeds and the handler notifies with its outcome. Before, a `confirmed` → `on_hold` change in that window left the order live with an unbacked discount and no notification (#12564 review). (2) RL-21: `promotions.usage.reinstate_blocked` groups on `promotions.usage.reinstate_blocked:<orderId>` for both outcomes, so a later outcome replaces an earlier one; no data step, since no release contains PR1c and rows with the old key expire after 168 h. (3) The PR1c gap "the undo of a delete re-emits `sales.order.confirmed` only for a restored `confirmed` order" was closed by #12644 (`sales.order.revived` for every restored live status); §Usage reinstatement updated. (4) `promotion_usages_order_idx` on `promotion_usages (order_id)` (migration; plan §7.6). Proofs: RC6 and RC7 unit cases; real-Postgres cases "the refusal still cancels when the order moved to another live status before the cancel could commit", "the refusal is superseded when the order was cancelled before the cancel could commit", "a move to another live status that sales refuses to cancel leaves the order live and notifies \"not cancelled\"". |
+| 2026-12-23 | — | **Benefit label discoverability (#7704) and generated-code search (#7712).** `BenefitCard`'s `LabelsEditor` now renders an immediately editable virtual row in the current supported interface locale when `labels` is empty (without dirtying or mutating a saved benefit on mount), with an accessible buyer-facing label (`Promotion name shown to the buyer`), hint, and inline required-field error; `+ Add locale` adds additional translations and `toServerTree` omits blank-only secondary locale entries. `GET /api/promotions/codes` adds tenant/organization-scoped exact normalized generated-code discovery via `lib/code-service.ts#resolveGeneratedCodesForSearch` (reusing `resolveCodeByString` for single-org scope and failing closed on empty scopes) and returns additive `matchedGeneratedCode: { id, code, active }` on matched rows, highlighted on `/backend/codes`. `GET /api/promotions/codes/[id]/generated` gains optional `search` substring filtering (`$ilike` with `buildIlikeTerm` + `normalizeCodeString`), wired into `GeneratedCodesModal`'s `DataTable` with pagination reset and abort/stale-response protection. Proofs: `BenefitCard.test.tsx`, `GeneratedCodesModal.test.tsx`, `codes-list-search.route.test.ts`, `generated-codes-list.route.test.ts`, and `TC-PROM-096-benefit-labels-and-generated-code-search.spec.ts`. |
 
 #### 2.5.x owner decisions (D-R5-PR1…9)
 

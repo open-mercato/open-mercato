@@ -112,6 +112,7 @@ describePostgres('subscriber scope lookup against real PostgreSQL records', () =
     const ctx = {
       resolve: <Result,>(name: string): Result => {
         if (name === 'em') return requestEm as Result
+        if (name === 'searchStrategies') return [{ id: 'fulltext' }] as Result
         if (name === queueName) return { enqueue } as Result
         throw new Error(`[internal] Unexpected service: ${name}`)
       },
@@ -155,6 +156,7 @@ describePostgres('subscriber scope lookup against real PostgreSQL records', () =
       const ctx = {
         resolve: <Result,>(name: string): Result => {
           if (name === 'em') return { fork: () => ({ getKysely: () => transaction }) } as Result
+          if (name === 'searchStrategies') return [{ id: 'fulltext' }] as Result
           if (name === queueName) return { enqueue } as Result
           throw new Error(`[internal] Unexpected service: ${name}`)
         },

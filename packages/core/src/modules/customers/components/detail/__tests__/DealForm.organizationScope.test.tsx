@@ -30,7 +30,7 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   },
 }))
 
-import { DealForm, resetDealPipelineMetadataCacheForTests } from '../DealForm'
+import { DealForm } from '../DealForm'
 
 function getFieldOrganizationId(id: string): string | null | undefined {
   const field = captured.props?.fields.find((entry) => entry.id === id)
@@ -40,7 +40,6 @@ function getFieldOrganizationId(id: string): string | null | undefined {
 
 describe('DealForm dictionary organization scoping', () => {
   beforeEach(() => {
-    resetDealPipelineMetadataCacheForTests()
     captured.props = null
     apiCallMock.mockReset()
     readApiResultOrThrowMock.mockReset()

@@ -108,6 +108,7 @@ describe('activities merged GET pagination', () => {
       title: 'encrypted-subject:v1',
       body: 'encrypted-body:v1',
       createdAt: new Date('2026-11-01T12:00:00Z'),
+      updatedAt: new Date('2026-11-02T15:30:00Z'),
       deletedAt: null,
     }
     mockEm.findAndCount.mockImplementation(async (entity: unknown) => entity === source ? [[storedRow], 1] : [[], 0])
@@ -119,12 +120,13 @@ describe('activities merged GET pagination', () => {
     jest.requireMock('../../../lib/interactionReadModel').hydrateCanonicalInteractions
       .mockImplementation(async ({ interactions }: { interactions: unknown[] }) => interactions)
     jest.requireMock('../../../lib/interactionCompatibility').mapInteractionRecordToActivitySummary
-      .mockImplementation((row: { id: string; title: string; body: string; createdAt: Date }) => ({
+      .mockImplementation((row: { id: string; title: string; body: string; createdAt: Date; updatedAt: Date }) => ({
         id: row.id,
         activityType: 'note',
         subject: row.title,
         body: row.body,
         createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
       }))
 
     const response = await GET(new Request('http://localhost/api/customers/activities?page=1&pageSize=20'))
@@ -132,7 +134,12 @@ describe('activities merged GET pagination', () => {
 
     expect(response.status).toBe(200)
     expect(body.items).toHaveLength(1)
-    expect(body.items[0]).toMatchObject({ subject: 'Readable subject', body: 'Readable body' })
+    expect(body.items[0]).toMatchObject({
+      subject: 'Readable subject',
+      body: 'Readable body',
+      createdAt: '2026-11-01T12:00:00.000Z',
+      updatedAt: '2026-11-02T15:30:00.000Z',
+    })
     expect(findAndCountWithDecryption).toHaveBeenCalledWith(
       mockEm,
       source,

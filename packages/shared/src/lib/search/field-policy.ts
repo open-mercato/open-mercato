@@ -17,6 +17,74 @@ export type FieldExtractionConfig = {
   encryptedFields?: EncryptionMapEntry[]
   /** Additional field policy from entity search config */
   fieldPolicy?: SearchFieldPolicy
+  /**
+   * When true, `fields` is a map of unprefixed custom-field keys (such as
+   * `buildCustomFields`), so bare keys also match `cf:` / `cf_` policy entries.
+   */
+  customFieldKeys?: boolean
+}
+
+function camelToSnakeCase(value: string): string {
+  return value.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+}
+
+function snakeToCamelCase(value: string): string {
+  return value.replace(/_([a-z0-9])/g, (_, char: string) => char.toUpperCase())
+}
+
+function addCaseVariants(target: Set<string>, prefix: string, base: string): void {
+  target.add(`${prefix}${base}`)
+  const snake = camelToSnakeCase(base)
+  const camel = snakeToCamelCase(base)
+  target.add(`${prefix}${snake}`)
+  target.add(`${prefix}${camel}`)
+}
+
+function expandFieldAliases(field: string, includeUnprefixedCustomFieldAliases = false): string[] {
+  const aliases = new Set<string>([field])
+  const hasCustomPrefix = field.startsWith('cf:') || field.startsWith('cf_')
+  if (hasCustomPrefix) {
+    const raw = field.slice(3)
+    addCaseVariants(aliases, 'cf:', raw)
+    addCaseVariants(aliases, 'cf_', raw)
+    if (includeUnprefixedCustomFieldAliases) {
+      addCaseVariants(aliases, '', raw)
+    }
+  } else {
+    addCaseVariants(aliases, '', field)
+    if (includeUnprefixedCustomFieldAliases) {
+      addCaseVariants(aliases, 'cf:', field)
+      addCaseVariants(aliases, 'cf_', field)
+    }
+  }
+  return Array.from(aliases)
+}
+
+function buildPolicyAliasSet(
+  fields: readonly string[] | undefined,
+  includeUnprefixedCustomFieldAliases = false,
+): Set<string> {
+  const set = new Set<string>()
+  if (!fields) return set
+  for (const field of fields) {
+    for (const alias of expandFieldAliases(field, includeUnprefixedCustomFieldAliases)) {
+      set.add(alias)
+    }
+  }
+  return set
+}
+
+function matchesAliasSet(
+  field: string,
+  aliasSet: Set<string>,
+  includeUnprefixedCustomFieldAliases = false,
+): boolean {
+  if (aliasSet.size === 0) return false
+  if (aliasSet.has(field)) return true
+  for (const alias of expandFieldAliases(field, includeUnprefixedCustomFieldAliases)) {
+    if (aliasSet.has(alias)) return true
+  }
+  return false
 }
 
 /**
@@ -29,6 +97,10 @@ export type FieldExtractionConfig = {
  * 3. Exclude fields in fieldPolicy.hashOnly (should only use hash-based search)
  * 4. If fieldPolicy.searchable is defined, only include those fields (whitelist mode)
  *
+ * Supported aliases (`snake_case` ↔ `camelCase`, `cf:` ↔ `cf_`, and bare custom-field
+ * keys when `config.customFieldKeys` is true) are normalized consistently across all
+ * four checks while preserving deny-before-allow precedence.
+ *
  * @param fields - All fields from the record
  * @param config - Extraction configuration with encryption map and field policy
  * @returns Object containing only safe-to-index fields
@@ -37,16 +109,20 @@ export function extractSearchableFields(
   fields: Record<string, unknown>,
   config?: FieldExtractionConfig,
 ): Record<string, unknown> {
-  const encryptedFieldSet = new Set<string>(
-    config?.encryptedFields?.map((e) => e.field) ?? [],
+  const cfMode = Boolean(config?.customFieldKeys)
+  const encryptedFieldSet = buildPolicyAliasSet(
+    config?.encryptedFields?.map((e) => e.field),
+    cfMode,
   )
 
   const policy = config?.fieldPolicy
-  const searchableWhitelist = policy?.searchable ? new Set(policy.searchable) : null
-  const excludedBlacklist = new Set([
-    ...(policy?.excluded ?? []),
-    ...(policy?.hashOnly ?? []),
-  ])
+  const searchableWhitelist = policy?.searchable
+    ? buildPolicyAliasSet(policy.searchable, cfMode)
+    : null
+  const excludedBlacklist = buildPolicyAliasSet(
+    [...(policy?.excluded ?? []), ...(policy?.hashOnly ?? [])],
+    cfMode,
+  )
 
   const result: Record<string, unknown> = {}
 
@@ -55,13 +131,13 @@ export function extractSearchableFields(
     if (value == null) continue
 
     // Skip encrypted fields
-    if (encryptedFieldSet.has(field)) continue
+    if (matchesAliasSet(field, encryptedFieldSet, cfMode)) continue
 
-    // Skip explicitly excluded fields
-    if (excludedBlacklist.has(field)) continue
+    // Skip explicitly excluded and hash-only fields
+    if (matchesAliasSet(field, excludedBlacklist, cfMode)) continue
 
     // If whitelist is defined, only include whitelisted fields
-    if (searchableWhitelist && !searchableWhitelist.has(field)) continue
+    if (searchableWhitelist && !matchesAliasSet(field, searchableWhitelist, cfMode)) continue
 
     result[field] = value
   }
@@ -81,13 +157,13 @@ export function extractHashOnlyFields(
   fields: Record<string, unknown>,
   config?: FieldExtractionConfig,
 ): Record<string, unknown> {
-  const hashOnlyFromPolicy = new Set(config?.fieldPolicy?.hashOnly ?? [])
+  const cfMode = Boolean(config?.customFieldKeys)
+  const hashOnlyFromPolicy = buildPolicyAliasSet(config?.fieldPolicy?.hashOnly, cfMode)
 
   // Fields with hashField in encryption map are also hash-searchable
-  const hashFieldsFromEncryption = new Set<string>(
-    config?.encryptedFields
-      ?.filter((e) => e.hashField)
-      .map((e) => e.field) ?? [],
+  const hashFieldsFromEncryption = buildPolicyAliasSet(
+    config?.encryptedFields?.filter((e) => e.hashField).map((e) => e.field),
+    cfMode,
   )
 
   const result: Record<string, unknown> = {}
@@ -95,7 +171,10 @@ export function extractHashOnlyFields(
   for (const [field, value] of Object.entries(fields)) {
     if (value == null) continue
 
-    if (hashOnlyFromPolicy.has(field) || hashFieldsFromEncryption.has(field)) {
+    if (
+      matchesAliasSet(field, hashOnlyFromPolicy, cfMode)
+      || matchesAliasSet(field, hashFieldsFromEncryption, cfMode)
+    ) {
       result[field] = value
     }
   }
@@ -119,45 +198,54 @@ export function classifyFields(
   hashOnly: string[]
   excluded: string[]
 } {
+  const cfMode = Boolean(config?.customFieldKeys)
   const searchable: string[] = []
   const hashOnly: string[] = []
   const excluded: string[] = []
 
-  const encryptedFieldSet = new Set<string>(
-    config?.encryptedFields?.map((e) => e.field) ?? [],
+  const encryptedFieldSet = buildPolicyAliasSet(
+    config?.encryptedFields?.map((e) => e.field),
+    cfMode,
   )
-  const hashFieldsFromEncryption = new Set<string>(
-    config?.encryptedFields
-      ?.filter((e) => e.hashField)
-      .map((e) => e.field) ?? [],
+  const hashFieldsFromEncryption = buildPolicyAliasSet(
+    config?.encryptedFields?.filter((e) => e.hashField).map((e) => e.field),
+    cfMode,
   )
 
   const policy = config?.fieldPolicy
-  const searchableWhitelist = policy?.searchable ? new Set(policy.searchable) : null
-  const hashOnlyFromPolicy = new Set(policy?.hashOnly ?? [])
-  const excludedFromPolicy = new Set(policy?.excluded ?? [])
+  const searchableWhitelist = policy?.searchable
+    ? buildPolicyAliasSet(policy.searchable, cfMode)
+    : null
+  const hashOnlyFromPolicy = buildPolicyAliasSet(policy?.hashOnly, cfMode)
+  const excludedFromPolicy = buildPolicyAliasSet(policy?.excluded, cfMode)
 
   for (const field of Object.keys(fields)) {
     // Check explicit exclusions
-    if (excludedFromPolicy.has(field)) {
+    if (matchesAliasSet(field, excludedFromPolicy, cfMode)) {
       excluded.push(field)
       continue
     }
 
     // Check hash-only
-    if (hashOnlyFromPolicy.has(field) || hashFieldsFromEncryption.has(field)) {
+    if (
+      matchesAliasSet(field, hashOnlyFromPolicy, cfMode)
+      || matchesAliasSet(field, hashFieldsFromEncryption, cfMode)
+    ) {
       hashOnly.push(field)
       continue
     }
 
     // Check encrypted (without hash)
-    if (encryptedFieldSet.has(field) && !hashFieldsFromEncryption.has(field)) {
+    if (
+      matchesAliasSet(field, encryptedFieldSet, cfMode)
+      && !matchesAliasSet(field, hashFieldsFromEncryption, cfMode)
+    ) {
       excluded.push(field)
       continue
     }
 
     // Check whitelist if defined
-    if (searchableWhitelist && !searchableWhitelist.has(field)) {
+    if (searchableWhitelist && !matchesAliasSet(field, searchableWhitelist, cfMode)) {
       excluded.push(field)
       continue
     }

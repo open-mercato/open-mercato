@@ -1,4 +1,3 @@
-import { LockMode } from '@mikro-orm/core'
 import { NextResponse } from 'next/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
@@ -6,15 +5,15 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import { CustomerUser, CustomerUserRole, CustomerRole } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveFeatureScopedOrganizationIds,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { adminCreateUserSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
-import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { findAndCountWithDecryption, findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { isOwnedCompanyEntity } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
 import { resolveAdminTargetOrganization } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { E } from '#generated/entities.ids.generated'
@@ -23,6 +22,7 @@ import {
   findEntityIdsBySearchTokens,
   type SearchTokenDatabase,
 } from '@open-mercato/shared/lib/search/tokenLookup'
+import { runAdminMutation } from '@open-mercato/core/modules/customer_accounts/lib/adminMutation'
 
 const EMAIL_LIKE_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -53,12 +53,47 @@ export async function GET(req: Request) {
   const search = url.searchParams.get('search')
 
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const effectiveTenantId = organizationScope.tenantId ?? auth.tenantId
+  if (
+    organizationScope.selectedId
+    && organizationScope.selectedId !== auth.orgId
+    && !await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.view'], {
+      tenantId: effectiveTenantId,
+      organizationId: organizationScope.selectedId,
+    })
+  ) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { ok: false, error: translate('customer_accounts.admin.errors.insufficientPermissions', 'Insufficient permissions') },
+      { status: 403 },
+    )
+  }
+  let scopedFilterIds = organizationScope.filterIds
+  if (
+    effectiveTenantId
+    && typeof rbacService.resolveFeatureOrganizationAccess === 'function'
+    && !(Array.isArray(scopedFilterIds) && scopedFilterIds.length === 0)
+  ) {
+    const approvedIds = await resolveFeatureScopedOrganizationIds({
+      em,
+      rbac: rbacService,
+      subject: auth.sub,
+      tenantId: effectiveTenantId,
+      organizationIds: scopedFilterIds ?? null,
+      requiredFeatures: ['customer_accounts.view'],
+    })
+    if (approvedIds) {
+      scopedFilterIds = Array.isArray(scopedFilterIds)
+        ? scopedFilterIds.filter((id) => approvedIds.includes(id))
+        : approvedIds
+    }
+  }
   const where: Record<string, unknown> = {
     tenantId: auth.tenantId,
     deletedAt: null,
   }
-  if (Array.isArray(organizationScope.filterIds)) {
-    if (organizationScope.filterIds.length === 0) {
+  if (Array.isArray(scopedFilterIds)) {
+    if (scopedFilterIds.length === 0) {
       return NextResponse.json({
         ok: true,
         items: [],
@@ -67,7 +102,7 @@ export async function GET(req: Request) {
         page,
       })
     }
-    where.organizationId = { $in: organizationScope.filterIds }
+    where.organizationId = { $in: scopedFilterIds }
   }
 
   if (status === 'active') {
@@ -101,7 +136,7 @@ export async function GET(req: Request) {
       query: trimmedSearch,
       scope: {
         tenantId: auth.tenantId,
-        organizationIds: Array.isArray(organizationScope.filterIds) ? organizationScope.filterIds : undefined,
+        organizationIds: Array.isArray(scopedFilterIds) ? scopedFilterIds : undefined,
       },
       keyDeps: resolveSearchTokenKeyDepsFromContainer(container),
     })
@@ -232,7 +267,7 @@ export async function GET(req: Request) {
       organizationId,
       organizationName: organizationId ? organizationNameById.get(organizationId) ?? null : null,
       createdAt: user.createdAt,
-      updatedAt: user.updatedAt || null,
+      updatedAt: user.updatedAt ?? user.createdAt ?? null,
       roles: rolesByUserId.get(user.id) ?? [],
     }
   })
@@ -290,88 +325,11 @@ export async function POST(req: Request) {
     }
   }
 
-  const em = container.resolve('em') as EntityManager
-  const customerUserService = container.resolve('customerUserService') as CustomerUserService
-
-  const existing = await customerUserService.findByEmail(parsed.data.email, auth.tenantId!)
-  if (existing) {
-    return NextResponse.json({ ok: false, error: 'A user with this email already exists' }, { status: 409 })
-  }
-
-  // Reject a customerEntityId the caller does not own. Without this check a
-  // mislinked company FK persists indefinitely and cross-links the user into
-  // another org/company's portal context (#2693).
-  if (parsed.data.customerEntityId) {
-    const owned = await isOwnedCompanyEntity(em, parsed.data.customerEntityId, {
-      tenantId: auth.tenantId,
-      organizationId,
-    })
-    if (!owned) {
-      return NextResponse.json({ ok: false, error: 'Company not found' }, { status: 400 })
-    }
-  }
-
-  // Persist the user, its company association, and its role links in one
-  // transaction so a flush failure on the role loop cannot leave a roleless
-  // user committed (privilege gap).
-  const scope = { tenantId: auth.tenantId!, organizationId }
-  const creationResult = await em.transactional(async (tx) => {
-    let resolvedRoles: CustomerRole[] = []
-    if (parsed.data.roleIds && parsed.data.roleIds.length > 0) {
-      const requestedRoleIds = parsed.data.roleIds
-      const validRoles = await findWithDecryption(
-        tx,
-        CustomerRole,
-        {
-          ...scope,
-          id: { $in: requestedRoleIds },
-          deletedAt: null,
-        },
-        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
-        scope,
-      )
-      if (validRoles.length !== requestedRoleIds.length) {
-        const foundIds = new Set(validRoles.map((role) => role.id))
-        const missingId = requestedRoleIds.find((roleId) => !foundIds.has(roleId))
-        return NextResponse.json({ ok: false, error: `Role ${missingId} not found` }, { status: 400 })
-      }
-      resolvedRoles = validRoles
-    }
-
-    const user = await customerUserService.createUser(
-      parsed.data.email,
-      parsed.data.password,
-      parsed.data.displayName,
-      scope,
-    )
-    user.emailVerifiedAt = new Date()
-    if (parsed.data.customerEntityId) user.customerEntityId = parsed.data.customerEntityId
-
-    tx.persist(user)
-    for (const role of resolvedRoles) {
-      tx.persist(tx.create(CustomerUserRole, {
-        user,
-        role,
-        createdAt: new Date(),
-      }))
-    }
-    return { user }
+  return runAdminMutation({
+    req, container, auth, organizationId,
+    resourceKind: 'customer_accounts.user', operation: 'create',
+    data: parsed.data, schema: adminCreateUserSchema,
   })
-  if (creationResult instanceof Response) return creationResult
-  const { user } = creationResult
-
-  void emitCustomerAccountsEvent('customer_accounts.user.created', {
-    id: user.id,
-    email: user.email,
-    tenantId: auth.tenantId,
-    organizationId,
-    createdBy: auth.sub,
-  }).catch(() => undefined)
-
-  return NextResponse.json({
-    ok: true,
-    user: { id: user.id, email: user.email, displayName: user.displayName },
-  }, { status: 201 })
 }
 
 const roleSchema = z.object({ id: z.string().uuid(), name: z.string(), slug: z.string() })

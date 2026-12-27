@@ -17,6 +17,21 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 
 const logger = createLogger('sales')
 
+type AcceptError =
+  | { kind: 'started' }
+  | { kind: 'changed'; message: string }
+  | { kind: 'failed'; message: string }
+
+function readRefusalMessage(err: unknown): string | null {
+  if (!(err instanceof Error)) return null
+  const status = 'status' in err ? (err as { status?: unknown }).status : undefined
+  if (typeof status !== 'number' || status < 400 || status >= 500) return null
+  const message = err.message.trim()
+  if (!message || message.startsWith('[internal]')) return null
+  if (message === `Request failed (${status})`) return null
+  return message
+}
+
 type PublicQuoteResponse = {
   quote: {
     quoteNumber: string
@@ -24,6 +39,7 @@ type PublicQuoteResponse = {
     validFrom: string | null
     validUntil: string | null
     status: string | null
+    updatedAt?: string | null
     subtotalNetAmount: string
     subtotalGrossAmount: string
     discountTotalAmount: string
@@ -81,65 +97,89 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
   const [accepting, setAccepting] = React.useState(false)
   const [data, setData] = React.useState<PublicQuoteResponse | null>(null)
   const [error, setError] = React.useState<string | null>(null)
-  const [acceptError, setAcceptError] = React.useState<'started' | 'failed' | null>(null)
+  const [acceptError, setAcceptError] = React.useState<AcceptError | null>(null)
   const [acceptedOrder, setAcceptedOrder] = React.useState<{ orderId: string; orderNumber: string } | null>(null)
+  const mountedRef = React.useRef(true)
+  const tRef = React.useRef(t)
+  tRef.current = t
 
   React.useEffect(() => {
-    let mounted = true
-    async function run() {
-      if (!token) return
-      setLoading(true)
-      setError(null)
-      setAcceptError(null)
-      try {
-        const call = await apiCallOrThrow<PublicQuoteResponse>(`/api/sales/quotes/public/${token}`, {
-          method: 'GET',
-        })
-        if (!mounted) return
-        setData(call.result ?? null)
-      } catch (err) {
-        const status = err && typeof err === 'object' && 'status' in err ? (err as { status?: unknown }).status : undefined
-        if (status === 404) {
-          if (!mounted) return
-          setError(t('sales.quotes.public.unavailable', 'This quote is no longer available.'))
-          return
-        }
-        logger.error('sales.quotes.public.load', { err })
-        if (!mounted) return
-        setError(t('sales.quotes.public.failed'))
-      } finally {
-        if (mounted) setLoading(false)
-      }
-    }
-    void run()
+    mountedRef.current = true
     return () => {
-      mounted = false
+      mountedRef.current = false
     }
-  }, [token, t])
+  }, [])
+
+  const loadQuote = React.useCallback(async () => {
+    if (!token) return
+    setLoading(true)
+    setError(null)
+    setAcceptError(null)
+    try {
+      const call = await apiCallOrThrow<PublicQuoteResponse>(`/api/sales/quotes/public/${token}`, {
+        method: 'GET',
+      })
+      if (!mountedRef.current) return
+      setData(call.result ?? null)
+    } catch (err) {
+      const status = err && typeof err === 'object' && 'status' in err ? (err as { status?: unknown }).status : undefined
+      if (status === 404) {
+        if (!mountedRef.current) return
+        setError(tRef.current('sales.quotes.public.unavailable', 'This quote is no longer available.'))
+        return
+      }
+      logger.error('sales.quotes.public.load', { err })
+      if (!mountedRef.current) return
+      setError(tRef.current('sales.quotes.public.failed'))
+    } finally {
+      if (mountedRef.current) setLoading(false)
+    }
+  }, [token])
+
+  React.useEffect(() => {
+    void loadQuote()
+  }, [loadQuote])
 
   const handleAccept = React.useCallback(async () => {
     if (!token) return
     setAccepting(true)
     setAcceptError(null)
     try {
+      const payload: { token: string; expectedUpdatedAt?: string } = { token }
+      if (data?.quote.updatedAt) {
+        payload.expectedUpdatedAt = data.quote.updatedAt
+      }
       const call = await apiCallOrThrow<{ orderId: string; orderNumber: string }>(`/api/sales/quotes/accept`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }),
+        body: JSON.stringify(payload),
       })
       setAcceptedOrder(call.result ?? null)
     } catch (err) {
       if (err instanceof Error && 'code' in err && err.code === 'recurring_quote_started') {
-        setAcceptError('started')
-      } else {
-        logger.error('sales.quotes.accept', { err })
-        reportTelemetryError(err, { module: 'sales', code: 'sales.public_quote_accept_failed' })
-        setAcceptError('failed')
+        setAcceptError({ kind: 'started' })
+        return
       }
+      if (err instanceof Error && 'code' in err && err.code === 'quote_changed') {
+        const refusal = readRefusalMessage(err) ?? t(
+          'sales.quotes.accept.changed',
+          'This quote has been updated since you opened it. Please reload the page to review the latest terms before accepting.',
+        )
+        setAcceptError({ kind: 'changed', message: refusal })
+        return
+      }
+      const refusal = readRefusalMessage(err)
+      if (refusal) {
+        setAcceptError({ kind: 'failed', message: refusal })
+        return
+      }
+      logger.error('sales.quotes.accept', { err })
+      reportTelemetryError(err, { module: 'sales', code: 'sales.public_quote_accept_failed' })
+      setAcceptError({ kind: 'failed', message: t('sales.quotes.public.acceptFailed') })
     } finally {
       setAccepting(false)
     }
-  }, [token])
+  }, [token, data?.quote.updatedAt, t])
 
   if (loading) {
     return (
@@ -175,7 +215,7 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
     )
   }
 
-  const recurrenceStarted = data.isRecurrenceStarted || acceptError === 'started'
+  const recurrenceStarted = data.isRecurrenceStarted || acceptError?.kind === 'started'
 
   return (
     <main className="mx-auto max-w-3xl p-6 space-y-6">
@@ -270,17 +310,23 @@ export default function QuotePublicPage({ params }: { params: { token: string } 
         </div>
       </section>
 
-      {acceptError === 'failed' ? (
+      {acceptError?.kind === 'failed' || acceptError?.kind === 'changed' ? (
         <Alert status="error">
-          <AlertDescription>{t('sales.quotes.public.acceptFailed')}</AlertDescription>
+          <AlertDescription>{acceptError.message}</AlertDescription>
         </Alert>
       ) : null}
       {!data.isExpired && !recurrenceStarted ? (
         <div className="space-y-2">
-          <Button type="button" onClick={() => void handleAccept()} disabled={accepting}>
-            {accepting ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
-            {t('sales.quotes.public.acceptButton')}
-          </Button>
+          {acceptError?.kind === 'changed' ? (
+            <Button type="button" variant="outline" onClick={() => void loadQuote()} disabled={loading}>
+              {t('sales.quotes.public.reloadButton', 'Reload quote')}
+            </Button>
+          ) : (
+            <Button type="button" onClick={() => void handleAccept()} disabled={accepting}>
+              {accepting ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
+              {t('sales.quotes.public.acceptButton')}
+            </Button>
+          )}
         </div>
       ) : null}
     </main>

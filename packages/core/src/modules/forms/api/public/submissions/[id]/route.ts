@@ -16,6 +16,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { executeSubmissionCommand, submissionContext } from '../../../../lib/submission-commands'
 import type { SubmissionService } from '../../../../services/submission-service'
 import type { DistributionService } from '../../../../services/distribution-service'
 import { submissionSaveInputSchema } from '../../../../data/validators'
@@ -102,13 +103,13 @@ export async function PATCH(
 
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
-  const service = container.resolve('formsSubmissionService') as SubmissionService
 
   const principal = await resolveRuntimePrincipal({ req, submissionId, em })
   if (!principal) return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
 
   try {
-    const outcome = await service.save({
+    const ctx = submissionContext(container, req, principal)
+    const outcome = await executeSubmissionCommand(ctx, 'save', {
       organizationId: principal.organizationId,
       tenantId: principal.tenantId,
       submissionId,

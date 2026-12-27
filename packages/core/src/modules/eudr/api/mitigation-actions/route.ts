@@ -107,6 +107,7 @@ const listFields = [
   'action_type',
   'title',
   'description',
+  'notes',
   'status',
   'due_date',
   'completed_at',

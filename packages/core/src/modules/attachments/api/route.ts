@@ -50,6 +50,7 @@ import { attachmentCrudEvents, attachmentCrudIndexer } from '../lib/crud'
 import { E } from '#generated/entities.ids.generated'
 import { resolveDefaultAttachmentOcrEnabled } from '../lib/ocrConfig'
 import {
+  canRenderInlineAttachment,
   detectAttachmentMimeType,
   hasDangerousExecutableUploadName,
   isActiveContentAttachment,
@@ -308,11 +309,13 @@ async function listRecordAttachments(req: Request) {
         mimeType: a.mimeType ?? null,
         partitionCode: a.partitionCode,
         content: a.content ?? null,
-        thumbnailUrl: buildAttachmentImageUrl(a.id, {
-          width: 320,
-          height: 320,
-          slug: slugifyAttachmentFileName(a.fileName),
-        }),
+        thumbnailUrl: canRenderInlineAttachment(a.mimeType)
+          ? buildAttachmentImageUrl(a.id, {
+              width: 320,
+              height: 320,
+              slug: slugifyAttachmentFileName(a.fileName),
+            })
+          : undefined,
         tags: metadata.tags ?? [],
         assignments: metadata.assignments ?? [],
       }
@@ -735,6 +738,7 @@ async function uploadAttachment(req: Request) {
         attachment: att,
         action: 'create',
         commitBoundary: true,
+        requireAllParentEntities: true,
       })
       await tx.persist(att).flush()
       if (dataEngine) {
@@ -805,11 +809,13 @@ async function uploadAttachment(req: Request) {
       fileName: displayName,
       fileSize: buf.length,
       partitionCode: partition.code,
-      thumbnailUrl: buildAttachmentImageUrl(attachmentId, {
-        width: 320,
-        height: 320,
-        slug: slugifyAttachmentFileName(safeName),
-      }),
+      thumbnailUrl: canRenderInlineAttachment(fileMimeType)
+        ? buildAttachmentImageUrl(attachmentId, {
+            width: 320,
+            height: 320,
+            slug: slugifyAttachmentFileName(safeName),
+          })
+        : undefined,
       content: extractedContent ?? null,
       tags: metadata.tags ?? [],
       assignments: metadata.assignments ?? [],

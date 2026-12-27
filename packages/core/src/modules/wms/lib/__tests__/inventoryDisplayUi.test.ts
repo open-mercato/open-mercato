@@ -12,6 +12,7 @@ import {
   inventoryReferenceTypeLabel,
   inventoryReservationSourceTypeLabel,
   inventoryReservationStatusLabel,
+  resolveInventoryReservationDisplayStatus,
 } from '../inventoryDisplayUi'
 
 describe('inventoryDisplayUi', () => {
@@ -22,6 +23,16 @@ describe('inventoryDisplayUi', () => {
     expect(formatInventoryQuantity(5, formatter)).toBe('5')
     expect(formatInventoryQuantity('5.0000', formatter)).toBe('5')
     expect(formatInventoryQuantity('5.25', formatter)).toBe('5.25')
+  })
+
+  it.each([
+    ['en-US', '0.0001', '1.2346'],
+    ['pl-PL', '0,0001', '1,2346'],
+  ])('preserves the ledger scale in %s quantity displays', (locale, smallest, receipt) => {
+    const formatter = createInventoryQuantityFormatter(locale)
+    expect(formatInventoryQuantity('0.0001', formatter)).toBe(smallest)
+    expect(formatInventoryQuantity('1.2346', formatter)).toBe(receipt)
+    expect(formatInventoryQuantity('5.0000', formatter)).toBe('5')
   })
 
   it('formats inventory date-times and rejects invalid values', () => {
@@ -131,5 +142,14 @@ describe('inventoryDisplayUi', () => {
       referenceType: 'manual',
       referenceId: '88888888-8888-4888-8888-888888888888',
     }, t)).toBe('Manual')
+  })
+
+  it('shows an active allocated reservation as allocated', () => {
+    expect(resolveInventoryReservationDisplayStatus({ status: 'active', allocation_state: 'allocated' })).toBe('allocated')
+    expect(resolveInventoryReservationDisplayStatus({ status: 'active', allocation_state: 'reserved' })).toBe('active')
+    expect(resolveInventoryReservationDisplayStatus({ status: 'active' })).toBe('active')
+    expect(resolveInventoryReservationDisplayStatus({ status: 'released', allocation_state: 'allocated' })).toBe('released')
+    expect(resolveInventoryReservationDisplayStatus({ status: null })).toBe('')
+    expect(inventoryReservationStatusLabel('allocated', t)).toBe('Allocated')
   })
 })

@@ -346,6 +346,8 @@ All list routes:
 
 #### Release reservation
 - `POST /api/wms/inventory/release`
+- A caller releasing a quantity can supply the optional `Idempotency-Key` header. Keep it stable for retries of that release and use a new key for each independent release. A matching replay returns success without changing stock again. Reusing the key on that reservation for different release details returns 409. Unkeyed partial releases remain independent operations.
+- Allocation saves the event identity and quantity in the same transaction as the balance change. If publication fails, retrying allocation on the active reservation publishes the pending event without moving the stock a second time. A claim expires after 60 seconds. After queue acceptance, persistent subscribers can retry with the same delivery ID.
 - Request: `{ "reservationId": "uuid", "reason": "order_cancelled" }`
 - Response: `{ "ok": true }`
 - A reservation with no non-cancelled pick task releases as before. `allocationState = allocated` decrements `quantity_allocated`. Every other state decrements `quantity_reserved`. A non-cancelled pick task returns `409 release_blocked_by_wave` and writes nothing. The phase 3 order-cancel subscriber handles that reservation.
@@ -512,6 +514,7 @@ UI patterns:
 - Existing warehouse-assignment URLs and requests without `organizationId` continue to use the request organization. Explicit organization requests use the order organization for data and permissions. A scoped GET can return the optional `canManageAssignment` capability. Creating an assignment requires a live order that the `wms_sales` lookup can verify.
 - Targeted reservations can replay matching legacy reservations. During rollout or rollback, route targeted reservation writes through a consistent application version until outstanding requests with targeted keys complete. Older instances cannot replay those keys.
 - All foreign-module enrichments remain additive under `_wms`.
+- `GET /api/wms/inventory/reservations` adds optional `allocation_state` values `reserved` and `allocated`. Interpret this field for active reservations. Use the existing `status` field for released and fulfilled reservations and for API sorting. Legacy records without allocation metadata resolve to `reserved`. When the scoped lookup cannot resolve a record, the response omits the field and the UI withholds Allocate. The internal metadata stays outside the response and public filter policy. This change requires no data migration or client upgrade.
 - Event IDs introduced here become frozen contracts; naming must remain singular and stable.
 - `DELETE /api/wms/warehouses` and the undo of a warehouse create can return `409 warehouse_has_stock` (added 2026-11-28); warehouses already archived with stock are not repaired.
 - `DELETE /api/wms/locations` and the undo of a location create can return `409 location_has_children` or `409 location_moved`, and `PUT /api/wms/locations` can return `409 location_moved` (added 2026-12-12); existing orphaned child pointers are not repaired.
@@ -601,6 +604,7 @@ Apply requests with a repeated row number receive HTTP 400 before any adjustment
 | WMS-P1-INT-02 | API | Create inventory profile for a tracked variant | profile stores FEFO/lot/serial configuration and rejects invalid combinations |
 | WMS-P1-INT-03 | API | Reserve inventory successfully from available balance | reservation row created, balance buckets updated, `_wms.reservationSummary` eligible for enrichment |
 | WMS-P1-INT-04 | API | Release reservation | reservation status becomes `released`, reserved quantity returns to availability |
+| TC-WMS-019 | UI/API | Allocate a fixture from Reservations and confirm its state in Inventory | the row refreshes to Allocated and offers Release; the API retains `status: active`, exposes `allocation_state: allocated`, and omits internal metadata; reserved and allocated balances reconcile |
 | WMS-P1-INT-05 | API | Adjust and cycle-count inventory | movement rows appended, balances updated, no historical movement mutation |
 | WMS-P1-INT-06 | API | Reject reservation when stock is insufficient | route returns `409 insufficient_stock` and balances remain unchanged |
 | WMS-P1-INT-07 | API | Enrich opted-in sales order response with `_wms.*` payload | additive namespace only, no sales-owned field mutation |
@@ -712,6 +716,14 @@ None.
 
 ## Changelog
 
+### 2026-12-26
+
+- #14395 protects stocked lots on reassignment and undo, serializes receipts by lot number, checks lot eligibility at allocation, suppresses replayed allocation events and uses receipt age to break FEFO ties. Quantity releases accept a retry key.
+
+### 2026-12-18
+
+- Show active allocated reservations as Allocated and refresh the WMS lists after allocation. Read the derived state through a scoped batch lookup and preserve the existing public filter and sort contracts. The Status column displays the derived label without offering a sort on the stored value.
+
 ### 2026-12-16
 - The cycle count wizard requires confirmation against the reviewed on-hand. `TC-WMS-INVENTORY-UI-001` covers the stale refusal, ledger and balance checks, explicit re-review, and idempotent retry.
 - Product-level inventory profiles require a non-deleted catalog product in the profile's tenant and organization when a reference is first assigned or restored. `TC-WMS-11605` covers creation and update under a selected organization other than the actor's home organization.
@@ -724,6 +736,7 @@ None.
 
 ### 2026-12-13
 - Inventory CSV imports reject repeated row numbers before writing stock and accept semicolon-delimited files with quoted values. Partial retries retain their batch identity across revalidation. Replay compares the submitted row, including its reconcile target, even when a command interceptor rewrites the adjustment. Coverage includes legacy movements, concurrent applies, the English partial-retry flow, and the Polish import dialog.
+- The inventory import dialog queues batches of 100 or more rows and displays their durable progress and final per-row results. `POST /api/wms/inventory/import/apply?async=1` returns `202` with `progressJobId` for staff in the selected organization. The synchronous `200` contract stays available and is used by installations without the optional Progress module. `GET /api/wms/inventory/import/apply?progressJobId=...` returns the requesting actor's status and results. Identical active jobs and recent successful jobs can be reused. Per-row movement identities protect stock when the original job falls out of the progress listing or a partial import is retried. An edited payload cannot replace a running job.
 
 ### 2026-12-12
 - Hardened WMS location integrity across configuration commands, CSV import preview, and inventory dialogs (#11902, #11903, #11985, #11989, #12066, #12067):

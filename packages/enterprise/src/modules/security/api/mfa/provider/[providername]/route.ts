@@ -135,6 +135,7 @@ export const openApi = buildSecurityOpenApi({
         { status: 403, description: 'MFA enrollment is not permitted or requires sudo', schema: securityErrorSchema },
         { status: 404, description: 'MFA setup session not found', schema: securityErrorSchema },
         { status: 409, description: 'MFA method or setup verification conflicts with another operation', schema: securityErrorSchema },
+        { status: 429, description: 'Too many failed MFA setup verification attempts', schema: securityErrorSchema },
       ],
     },
   },

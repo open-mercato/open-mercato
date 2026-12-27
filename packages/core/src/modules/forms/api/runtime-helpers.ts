@@ -7,7 +7,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SubmissionServiceError, isSubmissionServiceError } from '../services/submission-service'
 import { DistributionServiceError, isDistributionServiceError } from '../services/distribution-service'
 import { readEmbedSettings } from '../lib/embed-frame-policy'
-import type { CompiledFormVersion } from '../services/form-version-compiler'
+import { isFormCompilationError, type CompiledFormVersion } from '../services/form-version-compiler'
 import type {
   Form,
   FormDistribution,
@@ -16,15 +16,29 @@ import type {
   FormSubmissionRevision,
   FormVersion,
 } from '../data/entities'
+import { getCommandInterceptorHttpRejection, isCommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
+import { isCommandWriteRecoveryError } from '@open-mercato/shared/lib/commands/operation-recovery'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 export async function mapSubmissionError(error: unknown): Promise<NextResponse> {
   if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
+  const rejection = getCommandInterceptorHttpRejection(error)
+  if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })
+  if (isCommandWriteRecoveryError(error) || isCommandInterceptorError(error)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: 'INTERNAL_ERROR', message: translate('forms.errors.internal') }, { status: 500 })
+  }
   if (isSubmissionServiceError(error)) {
     return NextResponse.json(
       { error: error.code, message: error.message, details: error.details ?? null },
       { status: error.httpStatus },
+    )
+  }
+  if (isFormCompilationError(error)) {
+    return NextResponse.json(
+      { error: 'INVALID_FORM_SCHEMA', code: error.code, message: error.message },
+      { status: 422 },
     )
   }
   const message = error instanceof Error ? error.message : 'Unknown error'
@@ -54,11 +68,7 @@ export async function mapDistributionError(error: unknown): Promise<NextResponse
       { status: error.httpStatus },
     )
   }
-  if (isSubmissionServiceError(error)) {
-    return mapSubmissionError(error)
-  }
-  const message = error instanceof Error ? error.message : 'Unknown error'
-  return NextResponse.json({ error: 'INTERNAL_ERROR', message }, { status: 500 })
+  return mapSubmissionError(error)
 }
 
 /**

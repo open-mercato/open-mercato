@@ -1,6 +1,6 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { AttachmentAccessAction, AttachmentAccessInput } from '@open-mercato/core/modules/attachments'
 import {
   SYNC_EXCEL_ATTACHMENT_ENTITY_ID,
@@ -9,7 +9,7 @@ import {
 } from '../attachment-access'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn(),
+  findWithDecryption: jest.fn(),
 }))
 
 const UPLOAD_ID = '11111111-1111-4111-8111-111111111111'
@@ -94,42 +94,42 @@ describe('sync_excel attachment access resolver', () => {
         makeInput({ action, userFeatures: ['attachments.view'] }),
       )
       expect(result).toEqual({ ok: false, status: 403, reason: 'sync_excel_access_denied' })
-      expect(findOneWithDecryption).not.toHaveBeenCalled()
+      expect(findWithDecryption).not.toHaveBeenCalled()
     },
   )
 
-  it.each(['delete', 'reassign'] as const)(
+  it.each(['create', 'delete', 'reassign'] as const)(
     'requires sync_excel.run for %s and denies callers with only sync_excel.view',
     async (action) => {
       const result = await resolver.resolve(
         makeInput({ action, userFeatures: ['attachments.manage', 'sync_excel.view'] }),
       )
       expect(result).toEqual({ ok: false, status: 403, reason: 'sync_excel_access_denied' })
-      expect(findOneWithDecryption).not.toHaveBeenCalled()
+      expect(findWithDecryption).not.toHaveBeenCalled()
     },
   )
 
   it('allows read when caller holds sync_excel.view and parent upload exists in scope', async () => {
-    jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ id: UPLOAD_ID } as never)
+    jest.mocked(findWithDecryption).mockResolvedValueOnce([{ id: UPLOAD_ID }])
     const result = await resolver.resolve(makeInput({ action: 'read', userFeatures: ['sync_excel.view'] }))
     expect(result).toEqual({ ok: true })
-    expect(findOneWithDecryption).toHaveBeenCalledWith(
+    expect(findWithDecryption).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
-      { id: UPLOAD_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
+      { id: { $in: [UPLOAD_ID] }, tenantId: TENANT_ID, organizationId: ORG_ID },
       { fields: ['id'] },
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
   })
 
   it('allows superadmin when parent upload exists in scope', async () => {
-    jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ id: UPLOAD_ID } as never)
+    jest.mocked(findWithDecryption).mockResolvedValueOnce([{ id: UPLOAD_ID }])
     const result = await resolver.resolve(makeInput({ action: 'delete', userFeatures: [], isSuperAdmin: true }))
     expect(result).toEqual({ ok: true })
   })
 
   it('returns 404 when parent upload does not exist in caller scope', async () => {
-    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(null)
+    jest.mocked(findWithDecryption).mockResolvedValueOnce([])
     const result = await resolver.resolve(makeInput({ action: 'read', userFeatures: ['sync_excel.view'] }))
     expect(result).toEqual({ ok: false, status: 404, reason: 'upload_not_found' })
   })
@@ -137,6 +137,24 @@ describe('sync_excel attachment access resolver', () => {
   it('returns 404 for malformed non-UUID upload ids without hitting the database', async () => {
     const result = await resolver.resolve(makeInput({ recordId: 'not-a-uuid', userFeatures: ['sync_excel.view'] }))
     expect(result).toEqual({ ok: false, status: 404, reason: 'upload_not_found' })
-    expect(findOneWithDecryption).not.toHaveBeenCalled()
+    expect(findWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('batches scoped owners and reuses their results across actions without caching the decision', async () => {
+    const missingId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const input = makeInput({ userFeatures: ['sync_excel.*'] })
+    const targets = [
+      ...input.targets,
+      { entityId: SYNC_EXCEL_ATTACHMENT_ENTITY_ID, recordId: missingId, origin: 'assignment' as const },
+    ]
+    jest.mocked(findWithDecryption).mockResolvedValueOnce([{ id: UPLOAD_ID }])
+
+    await expect(resolver.resolve({ ...input, targets })).resolves.toEqual({ ok: true })
+    await expect(resolver.resolve({ ...input, targets, action: 'reassign' })).resolves.toMatchObject({ ok: false, status: 404 })
+    expect(findWithDecryption).toHaveBeenCalledTimes(1)
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      input.em, expect.anything(), { id: { $in: [UPLOAD_ID, missingId] }, tenantId: TENANT_ID, organizationId: ORG_ID },
+      { fields: ['id'] }, { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
   })
 })

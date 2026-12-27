@@ -263,6 +263,28 @@ describe('catalog.services commands', () => {
     expect(setCustomFieldsIfAny).not.toHaveBeenCalled()
   })
 
+  it('preserves an archived category reference when categoryId is omitted and clears it when categoryId is null', async () => {
+    const command = loadCommand('catalog.services.update')
+    const archivedCategory = { id: CATEGORY_ID }
+    const record = buildRecord({ category: archivedCategory })
+    const { ctx } = buildCtx()
+    findOneWithDecryption.mockImplementation(async (_em: unknown, entity: { name: string }) => {
+      if (entity.name === 'CatalogService') return record
+      return null
+    })
+
+    await command.execute({ id: SERVICE_ID, title: 'Updated without touching category' }, ctx)
+
+    expect(record.title).toBe('Updated without touching category')
+    expect(record.category).toBe(archivedCategory)
+    expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
+
+    await command.execute({ id: SERVICE_ID, title: 'Updated clearing category', categoryId: null }, ctx)
+
+    expect(record.title).toBe('Updated clearing category')
+    expect(record.category).toBeNull()
+  })
+
   it('restores the previous snapshot, children and custom fields on update undo', async () => {
     const command = loadCommand('catalog.services.update')
     const record = buildRecord({ title: 'Renamed', isActive: false })

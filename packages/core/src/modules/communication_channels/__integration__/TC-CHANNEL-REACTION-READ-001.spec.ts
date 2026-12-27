@@ -50,6 +50,8 @@ test('TC-CHANNEL-REACTION-READ-001: reactions require canonical message read acc
     }
     await withClient(async (client) => {
       await client.query('update communication_channels set user_id = null where id = $1 and tenant_id = $2', [channelId, tenantId])
+      await client.query('update channel_thread_mappings set assigned_user_id = null where channel_id = $1 and tenant_id = $2', [channelId, tenantId])
+      await client.query('update external_conversations set assigned_user_id = null where channel_id = $1 and tenant_id = $2', [channelId, tenantId])
     })
 
     const reactionPath = `/api/communication_channels/messages/${messageId}/reactions`

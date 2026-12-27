@@ -802,6 +802,47 @@ native('native PostgreSQL persisted verification', () => {
     try { await expect(dataset()).rejects.toThrow('ROTATION_WRITER_PRIVILEGES_PRESENT') }
     finally { await client.query(`DROP OWNED BY "${role}"; DROP ROLE "${role}"`) }
   })
+  test('allows another superuser login role without tripping the writer fence', async () => {
+    const superRole = `super_${randomUUID().replaceAll('-', '')}`
+    const groupRole = `writer_group_${randomUUID().replaceAll('-', '')}`
+    await client.query(`CREATE ROLE "${superRole}" LOGIN SUPERUSER; CREATE ROLE "${groupRole}" NOLOGIN; GRANT UPDATE ON fixture_records TO "${groupRole}"`)
+    try {
+      const checks = await client.query<{ group_member: boolean; write_all_exists: boolean; write_all_member: boolean }>(`
+        SELECT
+          pg_has_role($1, $2, 'MEMBER') AS group_member,
+          EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pg_write_all_data') AS write_all_exists,
+          CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pg_write_all_data')
+            THEN pg_has_role($1, 'pg_write_all_data', 'MEMBER')
+            ELSE false
+          END AS write_all_member
+      `, [superRole, groupRole])
+      expect(checks.rows[0]?.group_member).toBe(true)
+      if (checks.rows[0]?.write_all_exists) expect(checks.rows[0]?.write_all_member).toBe(true)
+      await expect(dataset()).resolves.toBeDefined()
+    } finally {
+      await client.query(`DROP OWNED BY "${groupRole}"; DROP ROLE "${groupRole}"; DROP OWNED BY "${superRole}"; DROP ROLE "${superRole}"`)
+    }
+  })
+  test('rejects a non-superuser login role inheriting writer privileges via a non-login role', async () => {
+    const groupRole = `writer_group_${randomUUID().replaceAll('-', '')}`
+    const memberRole = `writer_member_${randomUUID().replaceAll('-', '')}`
+    await client.query(`CREATE ROLE "${groupRole}" NOLOGIN; GRANT UPDATE ON fixture_records TO "${groupRole}"; CREATE ROLE "${memberRole}" LOGIN; GRANT "${groupRole}" TO "${memberRole}"`)
+    try {
+      await expect(dataset()).rejects.toThrow('ROTATION_WRITER_PRIVILEGES_PRESENT')
+    } finally {
+      await client.query(`DROP OWNED BY "${memberRole}"; DROP ROLE "${memberRole}"; DROP OWNED BY "${groupRole}"; DROP ROLE "${groupRole}"`)
+    }
+    const writeAll = await client.query("SELECT 1 FROM pg_roles WHERE rolname = 'pg_write_all_data'")
+    if (writeAll.rows.length) {
+      const allDataMember = `all_data_member_${randomUUID().replaceAll('-', '')}`
+      await client.query(`CREATE ROLE "${allDataMember}" LOGIN; GRANT pg_write_all_data TO "${allDataMember}"`)
+      try {
+        await expect(dataset()).rejects.toThrow('ROTATION_WRITER_PRIVILEGES_PRESENT')
+      } finally {
+        await client.query(`DROP OWNED BY "${allDataMember}"; DROP ROLE "${allDataMember}"`)
+      }
+    }
+  })
   test('RLS and FORCE RLS hidden rows cannot certify an identical empty subset', async () => {
     const role = `reader_${randomUUID().replaceAll('-', '')}`
     const password = randomBytes(24).toString('hex')
@@ -1040,4 +1081,63 @@ native('native PostgreSQL persisted verification', () => {
 test('timestamp canonicalization preserves microseconds and timezone equivalence', () => {
   expect(canonicalRotationTimestamp('2026-01-02 03:04:05.123456+01')).toBe('2026-01-02T02:04:05.123456Z')
   expect(canonicalRotationTimestamp(new Date('2026-01-02T03:04:05.123Z'))).toBe('2026-01-02T03:04:05.123000Z')
+})
+
+describe('assertFence SQL superuser exclusion', () => {
+  const runFenceWithMock = async (writerRows: Array<{ rolname: string }>) => {
+    registerEntityIds({ fixture: { FixtureRecord: 'test:record' } })
+    const ddlQueries: string[] = []
+    const writerQueries: string[] = []
+    const execute = async (sql: string) => {
+      if (sql.includes('pg_catalog.current_schemas(true)')) return [{ first: true, utf8: true }]
+      if (sql.includes("current_setting('DateStyle')")) return [{ date_style: 'ISO, MDY', extra_float_digits: '1' }]
+      if (sql.includes('SELECT rolsuper AS superuser')) return [{ visible: true, superuser: true }]
+      if (sql.includes('datconnlimit::text')) return [{ connection_limit: '0' }]
+      if (sql.includes("name='statement_timeout'")) return [{ statement_ms: '900000', lock_ms: '30000' }]
+      if (sql.includes('FROM encryption_maps m')) return [{ count: '1', bytes: '100' }]
+      if (sql.includes('to_regclass(?)::text AS present')) return [{ present: null }]
+      if (sql.includes("has_database_privilege(r.oid,current_database(),'CREATE')")) {
+        ddlQueries.push(sql)
+        return []
+      }
+      if (sql.includes('to_regclass(?)::text AS name')) return [{ name: 'public.fixture_records' }]
+      if (sql.includes("has_table_privilege(r.oid, ?::regclass")) {
+        writerQueries.push(sql)
+        return writerRows
+      }
+      if (sql.includes("relkind='r'")) return [{ supported: false }]
+      return []
+    }
+    const entityManager = {
+      execute,
+      find: async () => [{ id: 'map-1', entityId: 'test:record', tenantId, organizationId: null, fieldsJson: [{ field: 'secret' }], isActive: true, deletedAt: null }],
+      getMetadata: () => ({ getAll: () => [{ className: 'FixtureRecord', tableName: 'fixture_records', schema: 'public', primaryKeys: ['id'], properties: { id: { name: 'id', fieldNames: ['id'] }, secret: { name: 'secret', fieldNames: ['secret'] } } }] }),
+      getConnection: () => ({ execute }),
+    } as unknown as EntityManager
+    const result = await createPostgresRotationDataset({
+      context: { entityManager, tenantId, organizationId: null, systemScopedEntityIds: [] },
+      providers: { kms: createDerivedKeyKmsService(targetSecret), previousKms: createDerivedKeyKmsService(sourceSecret) },
+      backupDigest: 'digest',
+      provider: 'test',
+    }).catch((error: unknown) => error)
+    return { result, ddlQueries, writerQueries }
+  }
+
+  test('excludes superuser login roles from the writer-privilege membership subquery just like the DDL fence', async () => {
+    const { result, ddlQueries, writerQueries } = await runFenceWithMock([])
+    expect(ddlQueries).toHaveLength(1)
+    expect(writerQueries).toHaveLength(3)
+    const superuserFilter = /EXISTS\s*\(\s*SELECT 1 FROM pg_roles l WHERE l\.rolcanlogin AND NOT l\.rolsuper AND l\.rolname <> current_user AND pg_has_role\(l\.oid,\s*r\.oid,\s*'MEMBER'\)\s*\)/
+    expect(ddlQueries[0]).toMatch(superuserFilter)
+    for (const writerQuery of writerQueries) expect(writerQuery).toMatch(superuserFilter)
+    expect(result).toBeInstanceOf(Error)
+    expect((result as Error).message).toContain('ROTATION_RELATION_UNSUPPORTED')
+  })
+
+  test('still throws ROTATION_WRITER_PRIVILEGES_PRESENT when the writer fence finds a matching role', async () => {
+    const { result, writerQueries } = await runFenceWithMock([{ rolname: 'writer_role' }])
+    expect(writerQueries).toHaveLength(1)
+    expect(result).toBeInstanceOf(Error)
+    expect((result as Error).message).toContain('ROTATION_WRITER_PRIVILEGES_PRESENT')
+  })
 })

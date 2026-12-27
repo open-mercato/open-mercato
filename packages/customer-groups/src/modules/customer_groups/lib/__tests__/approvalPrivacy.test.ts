@@ -1,5 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { CustomerPurchaseApproval } from '../../data/entities'
+import { CustomerPurchaseApproval, CustomerPurchaseApprovalEmailDelivery } from '../../data/entities'
 import { createPurchaseApprovalPrivacyHandler } from '../approvalPrivacy'
 
 const scope = {
@@ -9,13 +9,15 @@ const scope = {
 const PORTAL_USER_ID = '55555555-5555-4555-8555-555555555555'
 const STAFF_ID = '66666666-6666-4666-8666-666666666666'
 
-function fakeEm(counts: { rows: number; notes: number }) {
-  const count = jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
+function fakeEm(counts: { rows: number; notes: number; deliveries?: number }) {
+  const count = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+    if (entity === CustomerPurchaseApprovalEmailDelivery) return counts.deliveries ?? 0
     if ('$or' in where) return counts.rows
     return counts.notes
   })
   const nativeUpdate = jest.fn(async () => counts.notes)
-  return { em: { count, nativeUpdate } as unknown as EntityManager, count, nativeUpdate }
+  const nativeDelete = jest.fn(async () => counts.deliveries ?? 0)
+  return { em: { count, nativeUpdate, nativeDelete } as unknown as EntityManager, count, nativeUpdate, nativeDelete }
 }
 
 describe('createPurchaseApprovalPrivacyHandler', () => {
@@ -105,5 +107,64 @@ describe('createPurchaseApprovalPrivacyHandler', () => {
     const handler = createPurchaseApprovalPrivacyHandler(em)
     await expect(handler.countSubject!({ scope, subject: { kind: 'auth:user', id: STAFF_ID }, lookup: {} }))
       .resolves.toEqual({ sections: [], files: 0 })
+  })
+
+  it('counts and deletes the e-mail delivery rows of an erased portal user, scoped to tenant and organization', async () => {
+    const { em, count, nativeDelete } = fakeEm({ rows: 1, notes: 0, deliveries: 2 })
+    const handler = createPurchaseApprovalPrivacyHandler(em)
+    const request = { scope, subject: { kind: 'customer_accounts:user', id: PORTAL_USER_ID }, lookup: {} }
+    const ledgerWhere = { tenantId: scope.tenantId, organizationId: scope.organizationId, recipientKey: PORTAL_USER_ID }
+
+    await expect(handler.countSubject!(request)).resolves.toEqual({
+      sections: [
+        { key: 'customer_purchase_approvals', records: 1 },
+        { key: 'customer_purchase_approval_email_deliveries', records: 2 },
+      ],
+      files: 0,
+    })
+    expect(count).toHaveBeenCalledWith(CustomerPurchaseApprovalEmailDelivery, ledgerWhere)
+
+    const dry = await handler.eraseSubject!(request, { dryRun: true, mode: 'anonymize' })
+    expect(dry).toMatchObject({ deleted: 2, blockers: [] })
+    expect(nativeDelete).not.toHaveBeenCalled()
+
+    const erased = await handler.eraseSubject!(request, { dryRun: false, mode: 'anonymize' })
+    expect(erased.deleted).toBe(2)
+    expect(erased.tableBreakdown).toContainEqual({ table: 'customer_purchase_approval_email_deliveries', count: 2, action: 'delete' })
+    expect(nativeDelete).toHaveBeenCalledWith(CustomerPurchaseApprovalEmailDelivery, ledgerWhere)
+  })
+
+  it('finds and erases a portal user who only received approval e-mails', async () => {
+    const { em, nativeDelete } = fakeEm({ rows: 0, notes: 0, deliveries: 1 })
+    const handler = createPurchaseApprovalPrivacyHandler(em)
+    const tenantScope = { tenantId: scope.tenantId }
+
+    await expect(handler.findSubjects!(tenantScope, { identifiers: [{ kind: 'portal_user_id', value: PORTAL_USER_ID }] }))
+      .resolves.toEqual([{ kind: 'customer_accounts:user', id: PORTAL_USER_ID }])
+
+    const erased = await handler.eraseSubject!(
+      { scope: tenantScope, subject: { kind: 'customer_accounts:user', id: PORTAL_USER_ID }, lookup: {} },
+      { dryRun: false, mode: 'hard_delete' },
+    )
+    expect(erased).toMatchObject({ deleted: 1, blockers: [] })
+    expect(nativeDelete).toHaveBeenCalledWith(CustomerPurchaseApprovalEmailDelivery, {
+      tenantId: scope.tenantId,
+      recipientKey: PORTAL_USER_ID,
+    })
+  })
+
+  it('never touches the delivery ledger for a staff user or while a strict hard delete is blocked', async () => {
+    const { em, count, nativeDelete } = fakeEm({ rows: 1, notes: 0, deliveries: 4 })
+    const handler = createPurchaseApprovalPrivacyHandler(em)
+
+    await handler.eraseSubject!({ scope, subject: { kind: 'auth:user', id: STAFF_ID }, lookup: {} }, { dryRun: false, mode: 'anonymize' })
+    expect(count).not.toHaveBeenCalledWith(CustomerPurchaseApprovalEmailDelivery, expect.anything())
+
+    const blocked = await handler.eraseSubject!(
+      { scope, subject: { kind: 'customer_accounts:user', id: PORTAL_USER_ID }, lookup: {} },
+      { dryRun: false, mode: 'hard_delete' },
+    )
+    expect(blocked.blockers?.length).toBe(1)
+    expect(nativeDelete).not.toHaveBeenCalled()
   })
 })

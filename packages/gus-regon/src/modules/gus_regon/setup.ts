@@ -15,7 +15,7 @@ export const setup: ModuleSetupConfig = {
     employee: ['gus_regon.lookup'],
   },
 
-  async onTenantCreated({ em, organizationId, tenantId }) {
+  async applyIntegrationPresets({ em, organizationId, tenantId }) {
     try {
       await applyGusRegonEnvPreset({
         credentialsService: createCredentialsService(em),

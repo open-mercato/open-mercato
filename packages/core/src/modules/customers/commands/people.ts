@@ -30,10 +30,10 @@ import {
   CustomerPersonProfile,
 } from '../data/entities'
 import {
-  captureInteractionRestoreDetails,
+  loadInteractionSnapshots,
   omitInteractionRestoreDetails,
   restoreInteractionRestoreDetails,
-  type InteractionRestoreDetails,
+  type InteractionSnapshot,
 } from './interactionRestoreDetails'
 import {
   labelAssignmentIndexEntries,
@@ -87,6 +87,8 @@ import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/l
 import { E } from '#generated/entities.ids.generated'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { deriveDisplayName, isDerivedDisplayName } from '../lib/displayName'
+import { applyRelationshipHealth } from '../lib/relationshipHealth'
+import { normalizeRelationshipHealth } from '../lib/relationshipHealthConstants'
 import {
   loadPersonCompanyLinks,
   summarizePersonCompanies,
@@ -152,28 +154,6 @@ type PersonTodoSnapshot = {
   createdByUserId: string | null
 }
 
-type PersonInteractionSnapshot = {
-  id: string
-  interactionType: string
-  title: string | null
-  body: string | null
-  status: string
-  scheduledAt: Date | null
-  timezone?: string | null
-  occurredAt: Date | null
-  priority: number | null
-  authorUserId: string | null
-  ownerUserId: string | null
-  appearanceIcon: string | null
-  appearanceColor: string | null
-  source: string | null
-  dealId: string | null
-  createdAt: Date
-  updatedAt: Date
-  deletedAt: Date | null
-  custom?: Record<string, unknown>
-} & InteractionRestoreDetails
-
 type PersonEmailConversationShareSnapshot = {
   id: string
   ownerUserId: string
@@ -192,10 +172,12 @@ type PersonUpdateSnapshot = {
     description: string | null
     ownerUserId: string | null
     createdByUserId: string | null
+    createdAt?: Date
     primaryEmail: string | null
     primaryPhone: string | null
     status: string | null
     lifecycleStage: string | null
+    relationshipHealth?: string | null
     source: string | null
     nextInteractionAt: Date | null
     nextInteractionName: string | null
@@ -249,7 +231,7 @@ type PersonSnapshot = PersonUpdateSnapshot & {
   }>
   activities: PersonActivitySnapshot[]
   todos: PersonTodoSnapshot[]
-  interactions: PersonInteractionSnapshot[]
+  interactions: InteractionSnapshot[]
   emailConversationShares?: PersonEmailConversationShareSnapshot[]
 }
 
@@ -269,7 +251,7 @@ const personCrudIndexer: CrudIndexerConfig<CustomerEntity> = {
   entityType: E.customers.customer_person_profile,
 }
 
-const personCrudEvents: CrudEventsConfig<CustomerEntity> = {
+const personCrudEvents = {
   module: 'customers',
   entity: 'person',
   persistent: true,
@@ -280,6 +262,17 @@ const personCrudEvents: CrudEventsConfig<CustomerEntity> = {
     tenantId: ctx.identifiers.tenantId,
     ...(ctx.syncOrigin ? { syncOrigin: ctx.syncOrigin } : {}),
   }),
+} satisfies CrudEventsConfig<CustomerEntity>
+
+function personDeleteEvents(entity: CustomerEntity, entries: QueryIndexEventEntry[]): CrudEventsConfig<CustomerEntity> {
+  const deletedAddressIds = entries
+    .filter((entry) => entry.entityType === E.customers.customer_address
+      && entry.tenantId === entity.tenantId && entry.organizationId === entity.organizationId)
+    .map((entry) => entry.recordId)
+  return {
+    ...personCrudEvents,
+    buildPayload: (ctx) => ({ ...personCrudEvents.buildPayload(ctx), deletedAddressIds }),
+  }
 }
 
 function personEntityIndexEntry(entity: CustomerEntity): QueryIndexEventEntry {
@@ -364,6 +357,7 @@ function serializePersonUpdateSnapshot(
       primaryPhone: entity.primaryPhone ?? null,
       status: entity.status ?? null,
       lifecycleStage: entity.lifecycleStage ?? null,
+      relationshipHealth: entity.relationshipHealth ?? null,
       source: entity.source ?? null,
       nextInteractionAt: entity.nextInteractionAt ?? null,
       nextInteractionName: entity.nextInteractionName ?? null,
@@ -405,7 +399,7 @@ function serializePersonSnapshot(
   deals: CustomerDealPersonLink[],
   activities: CustomerActivity[],
   todoLinks: CustomerTodoLink[],
-  interactions: PersonInteractionSnapshot[],
+  interactions: InteractionSnapshot[],
   includeRestoreDetails = false,
 ): PersonSnapshot {
   return {
@@ -493,6 +487,16 @@ async function lockPersonRow(em: EntityManager, entity: CustomerEntity): Promise
   )
 }
 
+const committedPersonHealth = new WeakMap<object, string | null>()
+
+function applyCommittedPersonHealth<Snapshot extends { entity: { relationshipHealth?: string | null } }>(
+  snapshot: Snapshot | null,
+  result: object,
+): Snapshot | null {
+  if (!snapshot || !committedPersonHealth.has(result)) return snapshot
+  return { ...snapshot, entity: { ...snapshot.entity, relationshipHealth: committedPersonHealth.get(result) ?? null } }
+}
+
 async function loadPersonSnapshot(
   em: EntityManager,
   entityId: string,
@@ -554,6 +558,7 @@ async function loadPersonSnapshot(
   const companyEmploymentLinks = capturePersonEmploymentLinks(companyLinks)
   const snapshot = serializePersonUpdateSnapshot(entity, profile, tagIds, custom, companyEmploymentLinks)
   if (options.updateOnly) return snapshot
+  if (options.includeRestoreDetails) snapshot.entity.createdAt = entity.createdAt
 
   const addresses = await findWithDecryption(
     em,
@@ -587,42 +592,7 @@ async function loadPersonSnapshot(
     scope,
   )
   const todoLinks = await em.find(CustomerTodoLink, { entity, ...scope }, { orderBy: { createdAt: 'asc' } })
-  const interactions = await findWithDecryption(
-    em,
-    CustomerInteraction,
-    { entity, ...scope },
-    { orderBy: { createdAt: 'asc' } },
-    scope,
-  )
-  const interactionSnapshots = await Promise.all(
-    interactions.map(async (interaction) => ({
-      id: interaction.id,
-      interactionType: interaction.interactionType,
-      title: interaction.title ?? null,
-      body: interaction.body ?? null,
-      status: interaction.status,
-      scheduledAt: interaction.scheduledAt ?? null,
-      timezone: interaction.timezone ?? null,
-      occurredAt: interaction.occurredAt ?? null,
-      priority: interaction.priority ?? null,
-      authorUserId: interaction.authorUserId ?? null,
-      ownerUserId: interaction.ownerUserId ?? null,
-      appearanceIcon: interaction.appearanceIcon ?? null,
-      appearanceColor: interaction.appearanceColor ?? null,
-      source: interaction.source ?? null,
-      dealId: interaction.dealId ?? null,
-      createdAt: interaction.createdAt,
-      updatedAt: interaction.updatedAt,
-      deletedAt: interaction.deletedAt ?? null,
-      ...(options.includeRestoreDetails ? captureInteractionRestoreDetails(interaction) : {}),
-      custom: await loadCustomFieldSnapshot(em, {
-        entityId: INTERACTION_ENTITY_ID,
-        recordId: interaction.id,
-        tenantId: entity.tenantId,
-        organizationId: entity.organizationId,
-      }),
-    })),
-  )
+  const interactionSnapshots = await loadInteractionSnapshots(em, entity, options.includeRestoreDetails)
   const companies = summarizePersonCompanies(profile, filterActivePersonCompanyLinks(companyLinks))
   return serializePersonSnapshot(snapshot, companies, addresses, comments, deals, activities, todoLinks, interactionSnapshots, options.includeRestoreDetails)
 }
@@ -814,6 +784,7 @@ type PersonGraphValues = {
   primaryPhone: string | null
   status: string | null
   lifecycleStage: string | null
+  relationshipHealth: string | null | undefined
   source: string | null
   nextInteractionAt: Date | null
   nextInteractionName: string | null
@@ -864,6 +835,7 @@ function buildPersonGraph(
     nextInteractionColor: values.nextInteractionColor,
     isActive: values.isActive,
   })
+  if (values.relationshipHealth !== undefined) applyRelationshipHealth(entity, values.relationshipHealth)
   const profile = em.create(CustomerPersonProfile, {
     ...(values.profileId ? { id: values.profileId } : {}),
     organizationId: values.organizationId,
@@ -947,6 +919,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
           primaryPhone,
           status,
           lifecycleStage,
+          relationshipHealth: parsed.relationshipHealth,
           source,
           nextInteractionAt: parsed.nextInteraction?.at ?? null,
           nextInteractionName,
@@ -1021,11 +994,13 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
     })
     await emitQueryIndexUpsertEvents(ctx, [personEntityIndexEntry(entity)])
 
-    return { entityId: entity.id, personId: profile.id }
+    const result = { entityId: entity.id, personId: profile.id }
+    committedPersonHealth.set(result, normalizeRelationshipHealth(parsed.relationshipHealth))
+    return result
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadPersonSnapshot(em, result.entityId, ctx)
+    return applyCommittedPersonHealth(await loadPersonSnapshot(em, result.entityId, ctx), result)
   },
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
@@ -1088,7 +1063,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
       syncOrigin: ctx.syncOrigin,
       actorUserId: ctx.auth?.sub ?? null,
       indexer: personCrudIndexer,
-      events: personCrudEvents,
+      events: personDeleteEvents(entity, indexDeletes),
     })
     await emitQueryIndexDeleteEvents(ctx, [personEntityIndexEntry(entity)])
     await emitEntityChildDeleteEffects(ctx, entity, indexDeletes)
@@ -1126,6 +1101,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
             primaryPhone: after.entity.primaryPhone,
             status: after.entity.status,
             lifecycleStage: after.entity.lifecycleStage,
+            relationshipHealth: after.entity.relationshipHealth,
             source: after.entity.source,
             nextInteractionAt: after.entity.nextInteractionAt,
             nextInteractionName: after.entity.nextInteractionName,
@@ -1175,6 +1151,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
           survivingEntity.primaryPhone = after.entity.primaryPhone
           survivingEntity.status = after.entity.status
           survivingEntity.lifecycleStage = after.entity.lifecycleStage
+          if (after.entity.relationshipHealth !== undefined) applyRelationshipHealth(survivingEntity, after.entity.relationshipHealth)
           survivingEntity.source = after.entity.source
           survivingEntity.nextInteractionAt = after.entity.nextInteractionAt
           survivingEntity.nextInteractionName = after.entity.nextInteractionName
@@ -1275,6 +1252,9 @@ const updatePersonCommand = {
       if (derived.length > 0) parsed.displayName = derived
     }
 
+    const committedHealth = parsed.relationshipHealth !== undefined
+      ? normalizeRelationshipHealth(parsed.relationshipHealth)
+      : record.relationshipHealth ?? null
     const createdDictionaryKinds = new Set<string>()
     await withAtomicFlush(em, [
       async () => {
@@ -1289,6 +1269,7 @@ const updatePersonCommand = {
           record.status = normalizeOptionalString(parsed.status)
         }
         if (parsed.lifecycleStage !== undefined) record.lifecycleStage = normalizeOptionalString(parsed.lifecycleStage)
+        if (parsed.relationshipHealth !== undefined) applyRelationshipHealth(record, parsed.relationshipHealth)
         if (parsed.source !== undefined) {
           record.source = normalizeOptionalString(parsed.source)
         }
@@ -1398,11 +1379,13 @@ const updatePersonCommand = {
     await emitQueryIndexUpsertEvents(ctx, [personEntityIndexEntry(record)])
 
     // Expose the freshly-bumped updatedAt for inline-edit sequential-save lock refresh (#2055).
-    return { entityId: record.id, updatedAt: record.updatedAt }
+    const result = { entityId: record.id, updatedAt: record.updatedAt }
+    committedPersonHealth.set(result, committedHealth)
+    return result
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return await loadPersonSnapshot(em, result.entityId, ctx, { updateOnly: true })
+    return applyCommittedPersonHealth(await loadPersonSnapshot(em, result.entityId, ctx, { updateOnly: true }), result)
   },
   buildLog: async ({ snapshots }) => {
     const { translate } = await resolveTranslations()
@@ -1465,6 +1448,7 @@ const updatePersonCommand = {
             nextInteractionColor: before.entity.nextInteractionColor,
             isActive: before.entity.isActive,
           })
+          if (before.entity.relationshipHealth !== undefined) applyRelationshipHealth(newEntity, before.entity.relationshipHealth)
           em.persist(newEntity)
           newProfile = em.create(CustomerPersonProfile, {
             id: before.profile.id,
@@ -1520,6 +1504,7 @@ const updatePersonCommand = {
           entity.primaryPhone = before.entity.primaryPhone
           entity.status = before.entity.status
           entity.lifecycleStage = before.entity.lifecycleStage
+          if (before.entity.relationshipHealth !== undefined) applyRelationshipHealth(entity, before.entity.relationshipHealth)
           entity.source = before.entity.source
           entity.nextInteractionAt = before.entity.nextInteractionAt
           entity.nextInteractionName = before.entity.nextInteractionName
@@ -1775,7 +1760,7 @@ const deletePersonCommand: CommandHandler<
         syncOrigin: ctx.syncOrigin,
         actorUserId: ctx.auth?.sub ?? null,
         indexer: personCrudIndexer,
-        events: personCrudEvents,
+        events: personDeleteEvents(record, indexDeletes),
       })
 
       await emitQueryIndexDeleteEvents(ctx, [personEntityIndexEntry(record)])
@@ -1863,7 +1848,7 @@ const deletePersonCommand: CommandHandler<
       let txResult: {
         entity: CustomerEntity
         profile: CustomerPersonProfile
-        beforeInteractions: PersonInteractionSnapshot[]
+        beforeInteractions: InteractionSnapshot[]
         beforeTodos: PersonTodoSnapshot[]
         restoredLabelAssignments: LabelAssignmentRestoreSnapshot[]
       }
@@ -1893,6 +1878,7 @@ const deletePersonCommand: CommandHandler<
           description: before.entity.description,
           ownerUserId: before.entity.ownerUserId,
           createdByUserId: before.entity.createdByUserId ?? null,
+          ...(before.entity.createdAt && { createdAt: before.entity.createdAt }),
           primaryEmail: before.entity.primaryEmail,
           primaryPhone: before.entity.primaryPhone,
           status: before.entity.status,
@@ -1915,6 +1901,7 @@ const deletePersonCommand: CommandHandler<
       entity.primaryPhone = before.entity.primaryPhone
       entity.status = before.entity.status
       entity.lifecycleStage = before.entity.lifecycleStage
+      if (before.entity.relationshipHealth !== undefined) applyRelationshipHealth(entity, before.entity.relationshipHealth)
       entity.source = before.entity.source
       entity.nextInteractionAt = before.entity.nextInteractionAt
       entity.nextInteractionName = before.entity.nextInteractionName
@@ -2009,7 +1996,7 @@ const deletePersonCommand: CommandHandler<
 
       const beforeActivities = (before as { activities?: PersonActivitySnapshot[] }).activities ?? []
       const beforeTodos = (before as { todos?: PersonTodoSnapshot[] }).todos ?? []
-      const beforeInteractions = (before as { interactions?: PersonInteractionSnapshot[] }).interactions ?? []
+      const beforeInteractions = (before as { interactions?: InteractionSnapshot[] }).interactions ?? []
 
       const relatedDealIds = new Set<string>()
       for (const link of before.deals) relatedDealIds.add(link.dealId)

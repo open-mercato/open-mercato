@@ -1,6 +1,6 @@
 ---
 title: "Organization-scoped routes must resolve request selection and reject invalid explicit writes"
-modules: ["entities","directory","auth","customer_accounts","notifications","customer_groups"]
+modules: ["entities","directory","auth","customer_accounts","notifications","customer_groups","sales","dashboards"]
 areas: ["module-data","integration","debugging","testing"]
 topics: ["data-scoping","access-control","route-coverage","backward-compatibility","integration-fixtures","http-status-controls"]
 ---
@@ -26,3 +26,5 @@ topics: ["data-scoping","access-control","route-coverage","backward-compatibilit
 **Resource scope comes first (2026-12-17, readable-form design review)**: Before applying an organization-isolation oracle, inspect the entity, CRUD orgField/tenantField and the accepted domain spec. Customer Groups intentionally use orgField: null with tenantField: tenantId; their nullable organization column is provenance, not a visibility filter. Preserve authorized same-tenant visibility across organization selections, test cross-tenant denial separately, and test viewer writes against the actual manage feature. Never change a tenant-wide API contract just to satisfy an overgeneralized negative test in a presentation spec.
 
 **Label write positive controls (2026-12-17, PR #13000)**: Read the actual command result and HTTP mapping before asserting a successful fixture write. A first label assignment returns 201 (`created: true`); a repeated assignment returns 200. Pin the fresh-control status exactly so the test reaches its invalid-selection assertions, then prove a valid unassign still succeeds after those refusals.
+
+**Selected scope versus resolver expansion (2026-12-18, Sales widgets)**: Where a route uses `resolveOrganizationScopeFilter`, a concrete `selectedId` becomes a singleton even when the raw resolver's `filterIds` include descendants. A unit stub forwarding those raw IDs bypasses that adapter: it can prove an internal authorization invariant, but does not establish native public reachability. Observe that route's selected and broad All-organizations positive controls through the real dispatcher before claiming an isolation defect; do not generalize one route's All-organizations or home-selection behavior, or broaden a helper to satisfy a mock oracle. Use unique document numbers because per-organization counters can repeat. Repeated fixture tests can use a valid per-test time window covering their persisted records, reused across permission checks; a cache-revocation test must keep query parameters constant across grant changes.

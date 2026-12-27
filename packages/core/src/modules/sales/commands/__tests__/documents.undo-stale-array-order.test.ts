@@ -51,7 +51,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
     if (name === 'SalesPayment') return state.current?.payment ?? null
     return null
   }),
-  findWithDecryption: jest.fn(async () => []),
+  findWithDecryption: jest.fn(async (em: { find: (entity: unknown) => Promise<unknown[]> }, entity: unknown) => em.find(entity)),
 }))
 
 const ORG_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -227,9 +227,9 @@ function makeEm() {
       if (!stored) return []
       switch (entityName(entity)) {
         case 'SalesShipment':
-          return [{ id: stored.shipment.id }]
+          return [stored.shipment]
         case 'SalesPayment':
-          return [{ id: stored.payment.id }]
+          return [stored.payment]
         case 'CustomFieldValue':
           return stored.customFieldRows
         case 'CustomFieldDef':

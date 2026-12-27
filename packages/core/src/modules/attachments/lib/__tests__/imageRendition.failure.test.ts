@@ -21,7 +21,9 @@ jest.mock('fs', () => {
       ...actual.promises,
       readFile: (...args: unknown[]) => mockReadFile(...args),
       mkdir: jest.fn(async () => undefined),
+      readdir: jest.fn(async () => []),
       writeFile: (...args: unknown[]) => mockWriteFile(...args),
+      rm: jest.fn(async () => undefined),
     },
   }
 })

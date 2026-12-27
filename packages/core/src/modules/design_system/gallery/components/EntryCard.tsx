@@ -6,6 +6,7 @@ import { ArrowRight, Check, ExternalLink, X } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { LinkButton } from '@open-mercato/ui/primitives/link-button'
 import type { GalleryEntry } from '../types'
+import { galleryEntryTitle } from '../presentation'
 import { DS_DOCS_URL } from '../registry'
 import { VariantPreview } from './VariantPreview'
 import { CodeSnippet } from './CodeSnippet'
@@ -24,23 +25,24 @@ type EntryCardProps = {
 
 export function EntryCard({ entry, href, summary = false, summaryPreview = false, onNavigate, hideTitle = false, fullWidth = false }: EntryCardProps) {
   const t = useT()
+  const title = galleryEntryTitle(entry, t)
   const availableVariants = React.useMemo(() => entry.id === 'file-upload' ? entry.variants.filter(variant => variant.id !== 'drag-and-drop') : entry.variants, [entry.id, entry.variants])
 
 
   return (
     <section
       id={`gallery-entry-${entry.id}`}
-      aria-label={hideTitle ? entry.title : undefined}
+      aria-label={hideTitle ? title : undefined}
       aria-labelledby={hideTitle ? undefined : `gallery-entry-${entry.id}-title`}
       className={summary ? `relative min-w-0 rounded-lg border border-border bg-card p-4 sm:p-5 ${summaryPreview ? `flex flex-col gap-4 ${fullWidth ? '@3xl:col-span-2' : ''}` : 'space-y-4'}` : 'min-w-0 space-y-6'}
     >
       {!hideTitle ? <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1 space-y-1">
           <h3 id={`gallery-entry-${entry.id}-title`} className="text-base font-semibold leading-tight">
-            {href ? <Link href={href} onNavigate={onNavigate} className="flex items-center justify-between gap-3 rounded-sm after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:shadow-focus">{entry.title}{summaryPreview ? <ArrowRight className="size-4 shrink-0 text-muted-foreground" aria-hidden /> : null}</Link> : entry.title}
+            {href ? <Link href={href} onNavigate={onNavigate} className="flex items-center justify-between gap-3 rounded-sm after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:shadow-focus">{title}{summaryPreview ? <ArrowRight className="size-4 shrink-0 text-muted-foreground" aria-hidden /> : null}</Link> : title}
           </h3>
           {entry.descriptionKey && !summaryPreview ? (
-            <p className="text-sm text-muted-foreground">{t(entry.descriptionKey, entry.title)}</p>
+            <p className="text-sm text-muted-foreground">{t(entry.descriptionKey, title)}</p>
           ) : null}
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-3">

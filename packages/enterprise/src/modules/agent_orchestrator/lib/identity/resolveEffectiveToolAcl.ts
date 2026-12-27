@@ -57,7 +57,7 @@ export function resolveToolAclMode(entry: Pick<AgentRegistryEntry, 'principal'> 
   return entry?.principal?.toolAcl ?? readEnvToolAclMode()
 }
 
-async function loadPrincipalAcl(
+export async function loadPrincipalAcl(
   container: AwilixContainer,
   agentId: string,
   principalUserId: string,

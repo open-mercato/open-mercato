@@ -72,6 +72,33 @@ export async function readCartCheckoutView(
   return (await cartService.getCheckoutView(input)) ?? null
 }
 
+/** The storefront cart token header `POST /sessions` resolves to a cart (§9.0). */
+export const CHECKOUT_CART_TOKEN_HEADER = 'X-Cart-Token'
+
+export type CheckoutCartRef = {
+  cartId: string
+  tenantId: string
+  organizationId: string
+}
+
+type CartCheckoutTokenService = {
+  resolveCheckoutCartByToken?: (input: { token: string }) => Promise<CheckoutCartRef | null>
+}
+
+/**
+ * The cart a cart token names, with its scope, through `cartService.resolveCheckoutCartByToken`.
+ * Without `cartService`, or without that method, every session operation answers
+ * `503 checkout_sessions_unavailable` (§3.4); `null` is an unknown token.
+ */
+export async function readCheckoutCartRef(container: SoftResolver, token: string): Promise<CheckoutCartRef | null> {
+  const cartService = tryResolve<CartCheckoutTokenService>(container, 'cartService')
+  if (!cartService) throw checkoutSessionsUnavailableError('the cart module is not available')
+  if (typeof cartService.resolveCheckoutCartByToken !== 'function') {
+    throw checkoutSessionsUnavailableError('cartService does not provide resolveCheckoutCartByToken')
+  }
+  return (await cartService.resolveCheckoutCartByToken({ token })) ?? null
+}
+
 export type CheckoutBuyerAuth = {
   sub: string
   tenantId: string

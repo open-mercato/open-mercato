@@ -13,6 +13,8 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import type { MessagesClearChannelInboxStatesService } from '../../messages/lib/channelInboxRecipient'
 
 const logger = createLogger('communication_channels').child({ component: 'reassign-conversation' })
 
@@ -380,6 +382,13 @@ async function executeReassignment(
       conversation.assignedUserId = nextAssignedUserId
     }
     await tem.flush()
+    if (nextAssignedUserId !== null) {
+      const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
+        ctx.container,
+        'messagesClearChannelInboxStates',
+      )
+      await clearChannelInboxStates?.clearForThread(tem, dscope, input.threadId)
+    }
     return { status: 'applied' as const, undo }
   })
   if (applied.status !== 'applied') return applied
@@ -539,6 +548,17 @@ const reassignConversationCommand: CommandHandler<
           conversation.assignedUserId = previous.previousConversationAssignedUserId
         }
         await tem.flush()
+        if (restore.some(({ previous }) => previous.previousMappingAssignedUserId != null)) {
+          const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
+            ctx.container,
+            'messagesClearChannelInboxStates',
+          )
+          await clearChannelInboxStates?.clearForThread(
+            tem,
+            { tenantId, organizationId: mailbox.organizationId },
+            mailbox.messageThreadId,
+          )
+        }
         return false
       }
 
@@ -579,6 +599,17 @@ const reassignConversationCommand: CommandHandler<
       lockedMapping.assignedUserId = snapshot.previousAssignedUserId
       if (conversation) conversation.assignedUserId = snapshot.previousAssignedUserId
       await tem.flush()
+      if (snapshot.previousAssignedUserId != null) {
+        const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
+          ctx.container,
+          'messagesClearChannelInboxStates',
+        )
+        await clearChannelInboxStates?.clearForThread(
+          tem,
+          { tenantId, organizationId: mapping.organizationId ?? null },
+          lockedMapping.messageThreadId,
+        )
+      }
       return false
     })
     if (superseded) {

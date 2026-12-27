@@ -5,8 +5,12 @@ import path from 'node:path'
 import { createQueue } from '../factory'
 import { registerLoggerExtension } from '@open-mercato/shared/lib/logger'
 import {
+  registerTelemetryJobObserver,
+  registerTelemetryMetricObserver,
   registerTelemetryRuntime,
+  resetTelemetryObserversForTests,
   resetTelemetryRuntime,
+  type TelemetryJobEvent,
   type TelemetryMetricPoint,
   type TelemetryRuntime,
 } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -95,6 +99,7 @@ function runtimeStub() {
 describe('queue execution metrics', () => {
   afterEach(() => {
     resetTelemetryRuntime()
+    resetTelemetryObserversForTests()
     capturedProcessors.length = 0
   })
 
@@ -926,6 +931,173 @@ describe('queue execution metrics', () => {
       } satisfies QueueDriverEnvelope<{ id: number }>)
       await expect(driver.dispatch.options!.deliver(envelope, 1)).resolves.toBe('ack')
       expect(seen).toEqual([99])
+    })
+
+    it('forwards metadata._tenant to jobObserver without leaking tenantId into OTel queue metrics', async () => {
+      const { runtime, metrics } = runtimeStub()
+      const jobEvents: TelemetryJobEvent[] = []
+      registerTelemetryRuntime(runtime)
+      registerTelemetryJobObserver((event) => jobEvents.push(event))
+
+      const driver = buildDriverFixture()
+      await runtimeModule.initializeQueueProviders([driver.registration])
+      const tenantId = '11111111-1111-4111-8111-111111111111'
+
+      await runtimeModule.startExternalQueueWorker<{ id: number }>(
+        queueName,
+        async () => {},
+        { concurrency: 1 },
+      )
+
+      const envelope = JSON.stringify({
+        version: QUEUE_DRIVER_CONTRACT_VERSION,
+        queueName,
+        id: 'ext-tenant-1',
+        createdAt: new Date().toISOString(),
+        payload: { id: 7 },
+        metadata: { _tenant: tenantId },
+      } satisfies QueueDriverEnvelope<{ id: number }>)
+      await expect(driver.dispatch.options!.deliver(envelope, 1)).resolves.toBe('ack')
+
+      expect(jobEvents).toEqual([
+        expect.objectContaining({
+          queueName,
+          attemptNumber: 1,
+          outcome: 'ok',
+          tenantId,
+        }),
+      ])
+      expect(metrics.length).toBeGreaterThan(0)
+      for (const point of metrics) {
+        expect(JSON.stringify(point.labels ?? {})).not.toContain(tenantId)
+        expect(point.labels).not.toHaveProperty('tenantId')
+        expect(point.labels).not.toHaveProperty('tenant_id')
+      }
+    })
+  })
+
+  describe('APM metricObserver & jobObserver seams', () => {
+    it('delivers queue metrics to metricObserver in APM-only mode and tenantId exclusively to jobObserver', () => {
+      const observedMetrics: TelemetryMetricPoint[] = []
+      const observedJobs: TelemetryJobEvent[] = []
+      const tenantId = '22222222-2222-4222-8222-222222222222'
+
+      registerTelemetryMetricObserver((point) => observedMetrics.push(point))
+      registerTelemetryJobObserver((event) => observedJobs.push(event))
+
+      recordJobExecution({
+        queueName: 'orders',
+        attemptNumber: 2,
+        availableAtMs: 1_000,
+        startedAtMs: 1_500,
+        durationMs: 125,
+        outcome: 'failed',
+        tenantId,
+      })
+
+      expect(observedMetrics).toEqual([
+        { kind: 'histogram', name: 'om.queue.wait_time', value: 0.5, labels: { 'queue.name': 'orders' }, unit: 's' },
+        { kind: 'histogram', name: 'om.queue.job.duration', value: 0.125, labels: { 'queue.name': 'orders', outcome: 'failed' }, unit: 's' },
+        { kind: 'counter', name: 'om.queue.job.retries', value: 1, labels: { 'queue.name': 'orders' }, unit: '{job}' },
+      ])
+      expect(observedJobs).toEqual([{
+        queueName: 'orders',
+        attemptNumber: 2,
+        durationMs: 125,
+        outcome: 'failed',
+        tenantId,
+      }])
+    })
+
+    it('delivers TelemetryJobEvent when only jobObserver is registered and isolates throwing jobObserver', () => {
+      const observedJobs: TelemetryJobEvent[] = []
+      const tenantId = '33333333-3333-4333-8333-333333333333'
+      registerTelemetryJobObserver((event) => observedJobs.push(event))
+
+      recordJobExecution({
+        queueName: 'events',
+        attemptNumber: 1,
+        durationMs: 40,
+        outcome: 'ok',
+        tenantId,
+      })
+
+      expect(observedJobs).toEqual([{
+        queueName: 'events',
+        attemptNumber: 1,
+        durationMs: 40,
+        outcome: 'ok',
+        tenantId,
+      }])
+
+      // Throwing jobObserver never breaks execution or OTel metric delivery
+      const { runtime, metrics } = runtimeStub()
+      registerTelemetryRuntime(runtime)
+      registerTelemetryJobObserver(() => {
+        throw new Error('job observer boom')
+      })
+
+      expect(() => recordJobExecution({
+        queueName: 'events',
+        attemptNumber: 1,
+        durationMs: 20,
+        outcome: 'ok',
+        tenantId,
+      })).not.toThrow()
+      expect(metrics).toHaveLength(1)
+      expect(metrics[0]?.labels).toEqual({ 'queue.name': 'events', outcome: 'ok' })
+    })
+
+    it('forwards metadata._tenant from local strategy (ok and failed) and BullMQ strategy to jobObserver without leaking into OTel', async () => {
+      const { runtime, metrics } = runtimeStub()
+      const jobEvents: TelemetryJobEvent[] = []
+      registerTelemetryRuntime(runtime)
+      registerTelemetryJobObserver((event) => jobEvents.push(event))
+      const tenantId = '44444444-4444-4444-8444-444444444444'
+
+      // Local strategy — ok + failed
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-queue-job-obs-'))
+      try {
+        const localQueue = createQueue<{ tenantId: string; fail?: boolean }>('local-tenant-obs', 'local', { baseDir: tmpDir })
+        await localQueue.enqueue({ tenantId })
+        await localQueue.enqueue({ tenantId, fail: true })
+        await localQueue.process(async (job) => {
+          if (job.payload.fail) throw new Error('local fail')
+        }, { limit: 2 })
+        await localQueue.close()
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true })
+      }
+
+      // BullMQ strategy — ok
+      const bullQueue = createQueue<{ tenantId: string }>('bull-tenant-obs', 'async')
+      await bullQueue.process(async () => {})
+      const processor = capturedProcessors[capturedProcessors.length - 1]
+      await processor({
+        id: 'bull-1',
+        data: {
+          id: 'bull-1',
+          payload: { tenantId },
+          createdAt: new Date().toISOString(),
+          metadata: { _tenant: tenantId },
+        } satisfies QueuedJob<{ tenantId: string }>,
+        attemptsMade: 0,
+        timestamp: Date.now() - 50,
+        processedOn: Date.now(),
+        moveToDelayed: jest.fn(async () => {}),
+      })
+      await bullQueue.close()
+
+      expect(jobEvents).toEqual([
+        expect.objectContaining({ queueName: 'local-tenant-obs', outcome: 'ok', tenantId }),
+        expect.objectContaining({ queueName: 'local-tenant-obs', outcome: 'failed', tenantId }),
+        expect.objectContaining({ queueName: 'bull-tenant-obs', outcome: 'ok', tenantId }),
+      ])
+      expect(metrics.length).toBeGreaterThan(0)
+      for (const point of metrics) {
+        expect(JSON.stringify(point.labels ?? {})).not.toContain(tenantId)
+        expect(point.labels).not.toHaveProperty('tenantId')
+      }
     })
   })
 })

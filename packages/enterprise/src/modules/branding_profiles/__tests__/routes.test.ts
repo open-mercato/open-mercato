@@ -71,6 +71,9 @@ function makeContainer(overrides?: { commandExecute?: jest.Mock }) {
       resolve: jest.fn((key: string) => {
         if (key === 'em') return em
         if (key === 'commandBus') return { execute: commandExecute }
+        if (key === 'rbacService') {
+          return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+        }
         throw new Error(`Unexpected resolve: ${key}`)
       }),
     },

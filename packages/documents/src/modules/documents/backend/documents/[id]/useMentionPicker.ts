@@ -80,7 +80,7 @@ export function nextMentionIndex(current: number, direction: 1 | -1, itemCount: 
 export function useMentionPicker(input: {
   documentId: string
   fallbackLabel: string
-  onPick: (user: { id: string; name: string }) => void
+  onPick: (user: { id: string; name: string; secondary?: string }) => void
   disabled: boolean
 }) {
   const [query, setQuery] = React.useState('')
@@ -212,7 +212,7 @@ export function useMentionPicker(input: {
       || resultQueryRef.current !== boundQuery
       || currentQueryRef.current !== boundQuery
     ) return
-    input.onPick({ id: user.id, name: user.label })
+    input.onPick({ id: user.id, name: user.label, ...(user.secondary ? { secondary: user.secondary } : {}) })
     activeRequestRef.current?.abort()
     activeRequestRef.current = null
     currentQueryRef.current = ''

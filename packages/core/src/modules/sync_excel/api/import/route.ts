@@ -1,3 +1,5 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { translateMappingConflicts } from '../../lib/mapping-errors'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -16,6 +18,7 @@ import { SyncExcelUpload } from '../../data/entities'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import { scopedSyncExcelUpload } from '../../lib/upload-storage'
 import { createCursor } from '../../lib/adapters/customers'
+import { resolveSyncExcelMapping } from '../../lib/source-mapping'
 import {
   syncExcelImportRequestSchema,
   syncExcelImportResponseSchema,
@@ -33,6 +36,13 @@ export const metadata = {
 
 const errorSchema = z.object({
   error: z.string(),
+  conflicts: z.array(z.object({
+    externalField: z.string(),
+    localField: z.string(),
+    columnIndices: z.array(z.number().int()),
+    positions: z.array(z.number().int()),
+    reason: z.enum(['ambiguous_header', 'duplicate_column_index', 'invalid_column_index', 'header_mismatch', 'duplicate_target_field']),
+  })).optional(),
 })
 
 export const openApi = {
@@ -129,6 +139,15 @@ export async function POST(request: Request) {
 
     if (input.mapping.entityType !== input.entityType) {
       return NextResponse.json({ error: 'Mapping entity type does not match requested import target.' }, { status: 422 })
+    }
+
+    const resolvedMapping = resolveSyncExcelMapping(upload.headers, input.mapping)
+    if (!resolvedMapping.ok) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { error: translateMappingConflicts(resolvedMapping.conflicts, translate), conflicts: resolvedMapping.conflicts },
+        { status: 422 },
+      )
     }
 
     const overlap = await syncRunService.findRunningOverlap('sync_excel', input.entityType, 'import', scope)

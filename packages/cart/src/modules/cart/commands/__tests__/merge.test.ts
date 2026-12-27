@@ -21,6 +21,9 @@ function matchesWhere(row: FakeRow, where: Record<string, unknown>): boolean {
     if (value && typeof value === 'object' && !(value instanceof Date) && '$in' in (value as object)) {
       return ((value as { $in: unknown[] }).$in).includes(row[key])
     }
+    if (value && typeof value === 'object' && !(value instanceof Date) && '$ne' in (value as object)) {
+      return (row[key] ?? null) !== (value as { $ne: unknown }).$ne
+    }
     return row[key] === value
   })
 }
@@ -29,6 +32,7 @@ let seededCarts: FakeRow[] = []
 let seededCartLines: FakeRow[] = []
 let seededMergeLogs: FakeRow[] = []
 let seededProducts: FakeRow[] = []
+let seededApplications: FakeRow[] = []
 
 const mockFindOneWithDecryption = jest.fn(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
   if (entity === Cart) return seededCarts.find((row) => matchesWhere(row, where)) ?? null
@@ -42,6 +46,7 @@ const mockFindWithDecryption = jest.fn(async (_em: unknown, entity: unknown, whe
   if (entity === CartLine) return seededCartLines.filter((row) => matchesWhere(row, where))
   if (entity === CartMergeLog) return seededMergeLogs.filter((row) => matchesWhere(row, where))
   if (entity === CatalogProduct) return seededProducts.filter((row) => matchesWhere(row, where))
+  if (entity === CartPromotionApplication) return seededApplications.filter((row) => matchesWhere(row, where))
   return []
 })
 
@@ -54,7 +59,8 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { CatalogProduct } from '@open-mercato/core/modules/catalog/data/entities'
-import { Cart, CartLine, CartMergeLog } from '../../data/entities'
+import { registerTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { Cart, CartLine, CartMergeLog, CartPromotionApplication } from '../../data/entities'
 import { hashCartToken } from '../../lib/token'
 import type { ResolvedCartRouteContext } from '../../lib/routeContext'
 import { emitCartEvent as mockedEmitCartEvent } from '../../events'
@@ -334,7 +340,15 @@ function makeDefaultCatalogScopedProductService() {
   }
 }
 
-function makeCtx(opts: { em: unknown; catalogScopedProductService?: unknown; promotionsService?: unknown }): CommandRuntimeContext {
+const THROW_ON_RESOLVE = Symbol('throw-on-resolve')
+
+function makeCtx(opts: {
+  em: unknown
+  catalogScopedProductService?: unknown
+  promotionsService?: unknown
+  promotionCodeService?: unknown
+  approvalService?: unknown
+}): CommandRuntimeContext {
   const dataEngine = makeDataEngine()
   const salesCalculationService = makeSalesCalculationService()
   return {
@@ -352,6 +366,12 @@ function makeCtx(opts: { em: unknown; catalogScopedProductService?: unknown; pro
         if (token === 'promotionsService') return { evaluate: jest.fn(async () => ({ appliedPromotions: [] })), extendReservation: jest.fn(), releaseCode: jest.fn() }
         if (token === 'policyResolutionService') throw new Error('no policy resolver registered in this test')
         if (token === 'catalogScopedProductService') return opts.catalogScopedProductService ?? makeDefaultCatalogScopedProductService()
+        if (token === 'promotionCodeService') {
+          if (opts.promotionCodeService === THROW_ON_RESOLVE) throw new Error('promotionCodeService construction failed')
+          return opts.promotionCodeService
+        }
+        if (token === 'customerGroupsService') return undefined
+        if (token === 'customerPurchaseApprovalService') return opts.approvalService
         throw new Error(`Unexpected DI token: ${token}`)
       },
       register: jest.fn(),
@@ -384,6 +404,7 @@ beforeEach(() => {
   seededCartLines = []
   seededMergeLogs = []
   seededProducts = [makeProductFixture()]
+  seededApplications = []
 })
 
 describe('cart.merge — §7.1 policy rows', () => {
@@ -422,8 +443,8 @@ describe('cart.merge — §7.1 policy rows', () => {
 
     expect(seededMergeLogs).toHaveLength(1)
     expect(seededMergeLogs[0]).toMatchObject({ sourceCartId: 'cart-target', targetCartId: 'cart-guest', strategy: 'replace' })
-    expect(emitCartEventMock).toHaveBeenCalledWith('cart.cart.adopted', expect.objectContaining({ cartId: 'cart-guest' }))
-    expect(emitCartEventMock).toHaveBeenCalledWith('cart.cart.merged', expect.objectContaining({ sourceCartId: 'cart-target', targetCartId: 'cart-guest', strategy: 'replace' }))
+    expect(emitCartEventMock).toHaveBeenCalledWith('cart.cart.adopted', expect.objectContaining({ cartId: 'cart-guest' }), expect.objectContaining({ persistent: true }))
+    expect(emitCartEventMock).toHaveBeenCalledWith('cart.cart.merged', expect.objectContaining({ sourceCartId: 'cart-target', targetCartId: 'cart-guest', strategy: 'replace' }), expect.objectContaining({ persistent: true }))
   })
 
   it('row 2: keeps the target cart unchanged when the guest (source) cart is empty', async () => {
@@ -490,7 +511,8 @@ describe('cart.merge — §7.1 policy rows', () => {
     const unionLine = seededCartLines.find((row) => row.cartId === 'cart-target' && row.productId === 'product-2')
     expect(unionLine).toBeDefined()
     expect(unionLine!.quantity).toBe('5')
-    expect(unionLine!.addedByActorType).toBe('merge')
+    expect(unionLine!.addedByActorType).toBe('buyer')
+    expect(unionLine!.addedByActorId).toBeNull()
     expect(result.mergeSummary.lines).toContainEqual({
       sourceLineId: 'line-guest-2',
       targetLineId: unionLine!.id,
@@ -508,6 +530,95 @@ describe('cart.merge — §7.1 policy rows', () => {
     expect(configs.sort()).toEqual(['A', 'B'])
 
     expect(seededMergeLogs[0].outcome).toHaveLength(3)
+  })
+
+  it('preserves source actor attribution on merged union and conflict lines, leaves summed/capped target actors unchanged, and keeps original actors across undo (#8554)', async () => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token') }),
+    ]
+    seededCartLines = [
+      makeLineFixture({ id: 'line-target-sum', cartId: 'cart-target', productId: 'product-1', quantity: '2', lineNumber: 1, addedByActorType: 'buyer', addedByActorId: 'buyer-user-1' }),
+      makeLineFixture({ id: 'line-target-cap', cartId: 'cart-target', productId: 'product-4', quantity: '8', lineNumber: 2, addedByActorType: 'buyer', addedByActorId: 'buyer-user-1' }),
+      makeLineFixture({ id: 'line-target-conflict', cartId: 'cart-target', productId: 'product-3', configuration: { engraving: 'A' }, quantity: '1', lineNumber: 3, addedByActorType: 'buyer', addedByActorId: 'buyer-user-1' }),
+      makeLineFixture({ id: 'line-source-sum', cartId: 'cart-guest', productId: 'product-1', quantity: '3', lineNumber: 1, addedByActorType: 'rep', addedByActorId: 'rep-user-1' }),
+      makeLineFixture({ id: 'line-source-cap', cartId: 'cart-guest', productId: 'product-4', quantity: '5', lineNumber: 2, addedByActorType: 'rep', addedByActorId: 'rep-user-1' }),
+      makeLineFixture({ id: 'line-source-union', cartId: 'cart-guest', productId: 'product-2', quantity: '1', lineNumber: 3, addedByActorType: 'rep', addedByActorId: 'rep-user-1' }),
+      makeLineFixture({ id: 'line-source-conflict', cartId: 'cart-guest', productId: 'product-3', configuration: { engraving: 'B' }, quantity: '1', lineNumber: 4, addedByActorType: 'ai_agent', addedByActorId: 'agent-user-1' }),
+    ]
+    seededProducts = [
+      makeProductFixture({ id: 'product-1' }),
+      makeProductFixture({ id: 'product-2' }),
+      makeProductFixture({ id: 'product-3' }),
+      makeProductFixture({ id: 'product-4', maxOrderQty: 10 }),
+    ]
+
+    const em = makeEm()
+    const ctx = makeCtx({ em })
+    await getMergeHandler().execute(
+      { targetCartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, sourceToken: 'guest-plain-token', routeContext: makeRouteContext() },
+      ctx,
+    )
+
+    const unionLine = seededCartLines.find((row) => row.cartId === 'cart-target' && row.productId === 'product-2')!
+    expect(unionLine.addedByActorType).toBe('rep')
+    expect(unionLine.addedByActorId).toBe('rep-user-1')
+
+    const conflictLine = seededCartLines.find((row) => row.cartId === 'cart-target' && row.productId === 'product-3' && row.configuration?.engraving === 'B')!
+    expect(conflictLine.addedByActorType).toBe('ai_agent')
+    expect(conflictLine.addedByActorId).toBe('agent-user-1')
+
+    const summedTarget = seededCartLines.find((row) => row.id === 'line-target-sum')!
+    expect(summedTarget.quantity).toBe('5')
+    expect(summedTarget.addedByActorType).toBe('buyer')
+    expect(summedTarget.addedByActorId).toBe('buyer-user-1')
+
+    const cappedTarget = seededCartLines.find((row) => row.id === 'line-target-cap')!
+    expect(cappedTarget.quantity).toBe('10')
+    expect(cappedTarget.addedByActorType).toBe('buyer')
+    expect(cappedTarget.addedByActorId).toBe('buyer-user-1')
+
+    seededMergeLogs[0].createdAt = new Date()
+    await getUndoHandler().execute({ cartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, routeContext: makeRouteContext() }, ctx)
+
+    expect(unionLine.deletedAt).not.toBeNull()
+    expect(unionLine.addedByActorType).toBe('rep')
+    expect(unionLine.addedByActorId).toBe('rep-user-1')
+    expect(conflictLine.deletedAt).not.toBeNull()
+    expect(conflictLine.addedByActorType).toBe('ai_agent')
+    expect(conflictLine.addedByActorId).toBe('agent-user-1')
+    expect(summedTarget.quantity).toBe('2')
+    expect(summedTarget.addedByActorType).toBe('buyer')
+    expect(summedTarget.addedByActorId).toBe('buyer-user-1')
+    expect(cappedTarget.quantity).toBe('8')
+    expect(cappedTarget.addedByActorType).toBe('buyer')
+    expect(cappedTarget.addedByActorId).toBe('buyer-user-1')
+
+    const sourceUnion = seededCartLines.find((row) => row.id === 'line-source-union')!
+    expect(sourceUnion.addedByActorType).toBe('rep')
+    expect(sourceUnion.addedByActorId).toBe('rep-user-1')
+  })
+
+  it('preserves source actor attribution when adopting a non-empty guest cart into an empty target (#8554)', async () => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token') }),
+    ]
+    seededCartLines = [
+      makeLineFixture({ id: 'line-source-rep', cartId: 'cart-guest', productId: 'product-1', quantity: '1', lineNumber: 1, addedByActorType: 'rep', addedByActorId: 'rep-user-1' }),
+    ]
+    seededProducts = [makeProductFixture({ id: 'product-1' })]
+
+    const result = await getMergeHandler().execute(
+      { targetCartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, sourceToken: 'guest-plain-token', routeContext: makeRouteContext() },
+      makeCtx({ em: makeEm() }),
+    )
+
+    expect(result.mergeSummary.strategy).toBe('replace')
+    expect(result.mergeSummary.adopted).toBe(true)
+    const adoptedLine = seededCartLines.find((row) => row.id === 'line-source-rep')!
+    expect(adoptedLine.addedByActorType).toBe('rep')
+    expect(adoptedLine.addedByActorId).toBe('rep-user-1')
   })
 
   it.each([
@@ -988,6 +1099,350 @@ describe('cart.merge — §6a.5 merge-time re-visibility pass (Step 7.4)', () =>
 
     const visibilityRejectedCalls = emitCartEventMock.mock.calls.filter(([eventId]) => eventId === 'cart.line.visibility_rejected')
     expect(visibilityRejectedCalls.some(([, payload]) => (payload as FakeRow).triggeredBy === 'reprice')).toBe(true)
+  })
+})
+
+function makeApplicationFixture(overrides: FakeRow = {}): FakeRow {
+  return {
+    id: `application-${Math.random().toString(36).slice(2)}`,
+    tenantId: TENANT_ID,
+    organizationId: ORG_ID,
+    cartId: 'cart-guest',
+    promotionId: 'promotion-1',
+    codeId: null,
+    cartLineId: null,
+    effect: {},
+    ...overrides,
+  }
+}
+
+function withTelemetryReporter(): { reportError: jest.Mock; unregister: () => void } {
+  const reportError = jest.fn()
+  const unregister = registerTelemetryRuntime({
+    canUseGlobalTracePropagation: () => false,
+    captureTraceContext: () => ({}),
+    continueTrace: (_carrier, _name, operation) => operation(),
+    recordHttpDuration: () => undefined,
+    reportError,
+    shutdown: async () => undefined,
+  })
+  return { reportError, unregister }
+}
+
+describe('cart.merge — absorbed-cart code reservation release', () => {
+  function seedSumMerge(): void {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token') }),
+    ]
+    seededCartLines = [
+      makeLineFixture({ id: 'line-target-1', cartId: 'cart-target', productId: 'product-1', quantity: '2', lineNumber: 1 }),
+      makeLineFixture({ id: 'line-guest-1', cartId: 'cart-guest', productId: 'product-1', quantity: '1', lineNumber: 1 }),
+    ]
+  }
+
+  function runMerge(ctx: CommandRuntimeContext) {
+    return getMergeHandler().execute(
+      { targetCartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, sourceToken: 'guest-plain-token', routeContext: makeRouteContext() },
+      ctx,
+    )
+  }
+
+  it('releases every distinct codeId the absorbed (source) cart still holds', async () => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token') }),
+    ]
+    seededCartLines = [makeLineFixture({ id: 'line-target-1', cartId: 'cart-target', productId: 'product-1', quantity: '2' })]
+    seededApplications = [
+      makeApplicationFixture({ codeId: 'code-1' }),
+      makeApplicationFixture({ codeId: 'code-1', promotionId: 'promotion-2' }),
+      makeApplicationFixture({ codeId: 'code-2' }),
+    ]
+    const em = makeEm()
+    const releaseCode = jest.fn(async () => undefined)
+
+    const result = await runMerge(makeCtx({ em, promotionCodeService: { releaseCode } }))
+
+    expect(result.mergeSummary.strategy).toBe('keep_target')
+    expect(releaseCode).toHaveBeenCalledTimes(2)
+    expect(releaseCode).toHaveBeenCalledWith(em, 'code-1', 'cart-guest', { tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(releaseCode).toHaveBeenCalledWith(em, 'code-2', 'cart-guest', { tenantId: TENANT_ID, organizationId: ORG_ID })
+  })
+
+  it('does nothing when the absorbed cart holds no code reservations', async () => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token') }),
+    ]
+    seededCartLines = [makeLineFixture({ id: 'line-target-1', cartId: 'cart-target', productId: 'product-1', quantity: '2' })]
+    const releaseCode = jest.fn(async () => undefined)
+
+    await runMerge(makeCtx({ em: makeEm(), promotionCodeService: { releaseCode } }))
+
+    expect(releaseCode).not.toHaveBeenCalled()
+  })
+
+  it('releases the guest cart for a sum merge, never the survivor, after commit and before cart.cart.merged', async () => {
+    seedSumMerge()
+    seededApplications = [makeApplicationFixture({ codeId: 'code-guest' }), makeApplicationFixture({ cartId: 'cart-target', codeId: 'code-target' })]
+    const em = makeEm()
+    const releaseCode = jest.fn(async () => undefined)
+
+    const result = await runMerge(makeCtx({ em, promotionCodeService: { releaseCode } }))
+
+    expect(result.mergeSummary.strategy).toBe('sum')
+    expect(releaseCode.mock.calls).toEqual([[em, 'code-guest', 'cart-guest', { tenantId: TENANT_ID, organizationId: ORG_ID }]])
+    expect(releaseCode.mock.invocationCallOrder[0]).toBeGreaterThan(em.commit.mock.invocationCallOrder[em.commit.mock.invocationCallOrder.length - 1])
+    const mergedCallIndex = emitCartEventMock.mock.calls.findIndex(([eventId]) => eventId === 'cart.cart.merged')
+    expect(releaseCode.mock.invocationCallOrder[0]).toBeLessThan(emitCartEventMock.mock.invocationCallOrder[mergedCallIndex])
+  })
+
+  it('releases the session cart when the guest cart is adopted (replace)', async () => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash', customerId: null, customerUserId: null }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token'), customerId: null, customerUserId: null }),
+    ]
+    seededCartLines = [makeLineFixture({ id: 'line-guest-1', cartId: 'cart-guest', productId: 'product-1', quantity: '1' })]
+    seededApplications = [makeApplicationFixture({ cartId: 'cart-target', codeId: 'code-session' })]
+    const releaseCode = jest.fn(async () => undefined)
+    const em = makeEm()
+
+    const result = await runMerge(makeCtx({ em, promotionCodeService: { releaseCode } }))
+
+    expect(result.mergeSummary.strategy).toBe('replace')
+    expect(releaseCode.mock.calls).toEqual([[em, 'code-session', 'cart-target', { tenantId: TENANT_ID, organizationId: ORG_ID }]])
+  })
+
+  it('never releases when a locked phase refuses the merge', async () => {
+    seedSumMerge()
+    seededApplications = [makeApplicationFixture({ codeId: 'code-guest' })]
+    const em = makeEm()
+    em.refresh.mockImplementation(async (row: FakeRow) => (row.id === 'cart-guest' ? null : row))
+    const releaseCode = jest.fn(async () => undefined)
+
+    await expect(runMerge(makeCtx({ em, promotionCodeService: { releaseCode } }))).rejects.toMatchObject({ status: 404 })
+
+    expect(releaseCode).not.toHaveBeenCalled()
+    expect(seededCarts.find((row) => row.id === 'cart-guest')!.status).toBe('active')
+  })
+
+  it('skips the release silently when promotionCodeService is not registered', async () => {
+    seedSumMerge()
+    seededApplications = [makeApplicationFixture({ codeId: 'code-guest' })]
+    const telemetry = withTelemetryReporter()
+
+    try {
+      const result = await runMerge(makeCtx({ em: makeEm() }))
+      expect(result.mergeSummary.strategy).toBe('sum')
+      expect(telemetry.reportError).not.toHaveBeenCalled()
+    } finally {
+      telemetry.unregister()
+    }
+  })
+
+  it('still returns the merge when releaseCode fails, and reports the failure', async () => {
+    seedSumMerge()
+    seededApplications = [makeApplicationFixture({ codeId: 'code-guest' })]
+    const releaseError = new Error('promotions unavailable')
+    const releaseCode = jest.fn(async () => {
+      throw releaseError
+    })
+    const telemetry = withTelemetryReporter()
+
+    try {
+      const result = await runMerge(makeCtx({ em: makeEm(), promotionCodeService: { releaseCode } }))
+      expect(result.mergeSummary.strategy).toBe('sum')
+      expect(emitCartEventMock).toHaveBeenCalledWith('cart.cart.merged', expect.objectContaining({ sourceCartId: 'cart-guest' }), expect.objectContaining({ persistent: true }))
+      expect(telemetry.reportError).toHaveBeenCalledWith(releaseError, { module: 'cart', code: 'cart.code_reservation_release_failed' })
+    } finally {
+      telemetry.unregister()
+    }
+  })
+
+  it('still returns the merge when resolving promotionCodeService throws, and reports it', async () => {
+    seedSumMerge()
+    seededApplications = [makeApplicationFixture({ codeId: 'code-guest' })]
+    const telemetry = withTelemetryReporter()
+
+    try {
+      const result = await runMerge(makeCtx({ em: makeEm(), promotionCodeService: THROW_ON_RESOLVE }))
+      expect(result.mergeSummary.strategy).toBe('sum')
+      expect(telemetry.reportError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'promotionCodeService construction failed' }),
+        { module: 'cart', code: 'cart.code_reservation_release_failed' },
+      )
+    } finally {
+      telemetry.unregister()
+    }
+  })
+})
+
+describe('cart.merge — the absorbed basket\'s pending approval (§7.4, K3, I9)', () => {
+  function seedApprovalMerge(): void {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({
+        id: 'cart-guest',
+        tokenHash: hashCartToken('guest-plain-token'),
+        approvalId: 'approval-guest',
+        awaitingApprovalSince: new Date('2026-12-20T00:00:00.000Z'),
+      }),
+    ]
+    seededCartLines = [
+      makeLineFixture({ id: 'line-target-1', cartId: 'cart-target', productId: 'product-1', quantity: '2', lineNumber: 1 }),
+      makeLineFixture({ id: 'line-guest-1', cartId: 'cart-guest', productId: 'product-1', quantity: '1', lineNumber: 1 }),
+    ]
+  }
+
+  function runMerge(ctx: CommandRuntimeContext) {
+    return getMergeHandler().execute(
+      { targetCartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, sourceToken: 'guest-plain-token', routeContext: makeRouteContext() },
+      ctx,
+    )
+  }
+
+  it('withdraws it with cart_merged after commit, then clears the flag', async () => {
+    seedApprovalMerge()
+    const em = makeEm()
+    const withdrawApproval = jest.fn(async () => ({}))
+
+    await runMerge(makeCtx({ em, approvalService: { withdrawApproval } }))
+
+    expect(withdrawApproval).toHaveBeenCalledWith({
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      approvalId: 'approval-guest',
+      actor: { actorType: 'system', reason: 'cart_merged' },
+    })
+    const lastCommit = em.commit.mock.invocationCallOrder[em.commit.mock.invocationCallOrder.length - 1]
+    expect(withdrawApproval.mock.invocationCallOrder[0]).toBeGreaterThan(lastCommit)
+    const guest = seededCarts.find((row) => row.id === 'cart-guest')!
+    expect(guest.status).toBe('merged')
+    expect(guest.awaitingApprovalSince).toBeNull()
+    expect(guest.approvalId).toBe('approval-guest')
+  })
+
+  it('keeps the flag when the withdrawal fails, and still returns the merge', async () => {
+    seedApprovalMerge()
+    const withdrawApproval = jest.fn(async () => Promise.reject(new Error('approval store down')))
+
+    const result = await runMerge(makeCtx({ em: makeEm(), approvalService: { withdrawApproval } }))
+
+    expect(result.mergeSummary.strategy).toBe('sum')
+    expect(seededCarts.find((row) => row.id === 'cart-guest')!.awaitingApprovalSince).toEqual(new Date('2026-12-20T00:00:00.000Z'))
+  })
+
+  it('withdraws nothing when the merge is refused before commit', async () => {
+    seedApprovalMerge()
+    const em = makeEm()
+    em.refresh.mockImplementation(async (row: FakeRow) => (row.id === 'cart-guest' ? null : row))
+    const withdrawApproval = jest.fn(async () => ({}))
+
+    await expect(runMerge(makeCtx({ em, approvalService: { withdrawApproval } }))).rejects.toMatchObject({ status: 404 })
+
+    expect(withdrawApproval).not.toHaveBeenCalled()
+  })
+
+  it('does not resolve the approval service for a source without an approval', async () => {
+    seedApprovalMerge()
+    seededCarts[1].approvalId = null
+    seededCarts[1].awaitingApprovalSince = null
+    const withdrawApproval = jest.fn(async () => ({}))
+
+    await runMerge(makeCtx({ em: makeEm(), approvalService: { withdrawApproval } }))
+
+    expect(withdrawApproval).not.toHaveBeenCalled()
+  })
+
+  it('undo does not restore a withdrawn approval', async () => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash' }),
+      makeCartFixture({
+        id: 'cart-guest',
+        tokenHash: hashCartToken('guest-plain-token'),
+        status: 'merged',
+        mergedIntoCartId: 'cart-target',
+        approvalId: 'approval-guest',
+        awaitingApprovalSince: null,
+      }),
+    ]
+    seededCartLines = [makeLineFixture({ id: 'line-target-1', cartId: 'cart-target', productId: 'product-1', quantity: '5' })]
+    seededMergeLogs = [
+      makeMergeLogFixture({
+        id: 'merge-log-apr',
+        sourceCartId: 'cart-guest',
+        targetCartId: 'cart-target',
+        strategy: 'sum',
+        outcome: [{ sourceLineId: 'line-guest-1', targetLineId: 'line-target-1', disposition: 'summed', previousTargetQuantity: '2' }],
+        createdAt: new Date(Date.now() - 60 * 1000),
+      }),
+    ]
+    const approvalService = { withdrawApproval: jest.fn(), requestApproval: jest.fn() }
+
+    await getUndoHandler().execute(
+      { cartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, routeContext: makeRouteContext() },
+      makeCtx({ em: makeEm(), approvalService }),
+    )
+
+    const guest = seededCarts.find((row) => row.id === 'cart-guest')!
+    expect(guest.status).toBe('active')
+    expect(guest.awaitingApprovalSince).toBeNull()
+    expect(approvalService.withdrawApproval).not.toHaveBeenCalled()
+    expect(approvalService.requestApproval).not.toHaveBeenCalled()
+  })
+})
+
+describe('cart.merge — scope on lifecycle payloads (S3, TC-CART-SWP-05)', () => {
+  it('cart.cart.merged and cart.cart.adopted carry tenantId and organizationId', async () => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash', customerId: null, customerUserId: null }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token'), customerId: null, customerUserId: null }),
+    ]
+    seededCartLines = [makeLineFixture({ id: 'line-guest-1', cartId: 'cart-guest', productId: 'product-1', quantity: '1' })]
+
+    await getMergeHandler().execute(
+      { targetCartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, sourceToken: 'guest-plain-token', routeContext: makeRouteContext() },
+      makeCtx({ em: makeEm() }),
+    )
+
+    const merged = emitCartEventMock.mock.calls.find(([eventId]) => eventId === 'cart.cart.merged')![1]
+    const adopted = emitCartEventMock.mock.calls.find(([eventId]) => eventId === 'cart.cart.adopted')![1]
+    expect(merged).toEqual({
+      sourceCartId: 'cart-target',
+      targetCartId: 'cart-guest',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      kind: 'basket',
+      mergeLogId: expect.any(String),
+      strategy: 'replace',
+      proposalCartId: null,
+      customerId: 'customer-1',
+      customerUserId: 'customer-user-1',
+    })
+    expect(adopted).toEqual({
+      cartId: 'cart-guest',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      customerId: 'customer-1',
+      customerUserId: 'customer-user-1',
+    })
+  })
+
+  it('emits cart.cart.merged and cart.cart.adopted as persistent events with the survivor organization scope (rev 10.17)', async () => {
+    seededCarts = [
+      makeCartFixture({ id: 'cart-target', tokenHash: 'target-token-hash', customerId: null, customerUserId: null }),
+      makeCartFixture({ id: 'cart-guest', tokenHash: hashCartToken('guest-plain-token'), customerId: null, customerUserId: null }),
+    ]
+    seededCartLines = [makeLineFixture({ id: 'line-guest-1', cartId: 'cart-guest', productId: 'product-1', quantity: '1' })]
+
+    await getMergeHandler().execute(
+      { targetCartId: 'cart-target', tenantId: TENANT_ID, organizationId: ORG_ID, sourceToken: 'guest-plain-token', routeContext: makeRouteContext() },
+      makeCtx({ em: makeEm() }),
+    )
+
+    const expectedOptions = { persistent: true, tenantId: TENANT_ID, organizationId: ORG_ID }
+    expect(emitCartEventMock.mock.calls.find(([eventId]) => eventId === 'cart.cart.merged')![2]).toEqual(expectedOptions)
+    expect(emitCartEventMock.mock.calls.find(([eventId]) => eventId === 'cart.cart.adopted')![2]).toEqual(expectedOptions)
   })
 })
 

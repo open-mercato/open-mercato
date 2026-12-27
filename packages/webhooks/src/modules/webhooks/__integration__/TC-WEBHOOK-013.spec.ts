@@ -10,11 +10,11 @@ import {
 } from './helpers/fixtures';
 
 /**
- * TC-WEBHOOK-013: credential-like custom header values are hidden from callers without webhooks.secrets
+ * TC-WEBHOOK-013: all custom header values are hidden from callers without webhooks.secrets
  * Source: https://github.com/open-mercato/open-mercato/issues/7237
  *
  * A viewer (webhooks.view) and a manager without webhooks.secrets receive `••••••••` for
- * credential-like custom headers, while ordinary headers stay readable and an admin
+ * all custom headers, while an admin
  * (webhooks.*) still receives the stored values. Echoing the marker back keeps the stored
  * value, a marker without a stored value is refused, and a manager without webhooks.secrets
  * cannot keep hidden values while changing the webhook URL.
@@ -47,7 +47,7 @@ async function loginWithCredentials(page: Page, email: string, password: string)
   await expect(page).toHaveURL(/\/backend(?:\/.*)?$/, { timeout: 30_000 });
 }
 
-test.describe('TC-WEBHOOK-013: credential custom headers are hidden without webhooks.secrets', () => {
+test.describe('TC-WEBHOOK-013: all custom headers are hidden without webhooks.secrets', () => {
   test('redacts on read, keeps stored values on write, and refuses unsafe writes', async ({ request }) => {
     test.setTimeout(60_000);
     const adminToken = await getAuthToken(request);
@@ -80,7 +80,7 @@ test.describe('TC-WEBHOOK-013: credential custom headers are hidden without webh
       webhookId = created.id;
 
       const viewerDetail = await readDetail(request, viewer.token, created.id);
-      expect(viewerDetail.customHeaders).toEqual({ Authorization: REDACTED, 'x-api-key': REDACTED, 'x-source': 'qa' });
+      expect(viewerDetail.customHeaders).toEqual({ Authorization: REDACTED, 'x-api-key': REDACTED, 'x-source': REDACTED });
 
       const aliasResponse = await apiRequest(request, 'GET', `/api/webhooks/webhooks/${created.id}`, { token: viewer.token });
       expect(aliasResponse.status()).toBe(200);
@@ -98,7 +98,7 @@ test.describe('TC-WEBHOOK-013: credential custom headers are hidden without webh
         data: { name: renamed, customHeaders: { ...managerDetail.customHeaders, 'x-source': 'erp' } },
       });
       expect(echoUpdate.status()).toBe(200);
-      expect(((await echoUpdate.json()) as WebhookDetail).customHeaders?.Authorization).toBe(REDACTED);
+      expect(((await echoUpdate.json()) as WebhookDetail).customHeaders).toEqual(viewerDetail.customHeaders);
 
       const afterEcho = await readDetail(request, adminToken, created.id);
       expect(afterEcho.name).toBe(renamed);
@@ -119,7 +119,7 @@ test.describe('TC-WEBHOOK-013: credential custom headers are hidden without webh
 
       const moveEchoingMarker = await apiRequest(request, 'PUT', `/api/webhooks/webhooks/${created.id}`, {
         token: manager.token,
-        data: { url: 'https://other.example.net/tc-webhook-013', customHeaders: managerDetail.customHeaders },
+        data: { url: 'https://other.example.net/tc-webhook-013', customHeaders: { 'x-source': REDACTED } },
       });
       expect(moveEchoingMarker.status()).toBe(400);
 
@@ -148,6 +148,13 @@ test.describe('TC-WEBHOOK-013: credential custom headers are hidden without webh
       });
       expect(adminMove.status()).toBe(200);
       expect(((await adminMove.json()) as WebhookDetail).customHeaders).toEqual({ Authorization: 'Bearer re-entered', 'x-source': 'erp' });
+
+      const moveRemovingHeaders = await apiRequest(request, 'PUT', `/api/webhooks/${created.id}`, {
+        token: manager.token,
+        data: { url: 'https://other.example.net/tc-webhook-013', customHeaders: null },
+      });
+      expect(moveRemovingHeaders.status()).toBe(200);
+      expect((await readDetail(request, adminToken, created.id)).customHeaders).toBeNull();
     } finally {
       await deleteWebhookIfExists(request, adminToken, webhookId);
       await cleanupWebhooksUser(request, adminToken, viewer);
@@ -191,7 +198,7 @@ test.describe('TC-WEBHOOK-013: credential custom headers are hidden without webh
         const viewerPage = await viewerContext.newPage();
         await loginWithCredentials(viewerPage, viewer.email, viewer.password);
         await viewerPage.goto(`/backend/webhooks/${created.id}`);
-        const headersCard = viewerPage.locator('pre').filter({ hasText: '"x-source": "qa"' });
+        const headersCard = viewerPage.locator('pre').filter({ hasText: `"x-source": "${REDACTED}"` });
         await expect(headersCard).toContainText(`"Authorization": "${REDACTED}"`);
         await expect(viewerPage.getByText(DESTINATION_TOKEN)).toHaveCount(0);
       } finally {
@@ -204,17 +211,18 @@ test.describe('TC-WEBHOOK-013: credential custom headers are hidden without webh
         const managerPage = await managerContext.newPage();
         await loginWithCredentials(managerPage, manager.email, manager.password);
         await managerPage.goto(`/backend/webhooks/${created.id}`);
-        await expect(managerPage.locator('pre').filter({ hasText: '"x-source": "qa"' })).toContainText(REDACTED);
+        await expect(managerPage.locator('pre').filter({ hasText: `"x-source": "${REDACTED}"` })).toContainText(REDACTED);
         await managerPage.getByRole('button', { name: 'Actions' }).hover();
         await managerPage.getByRole('menuitem', { name: 'Edit' }).click();
         await expect(managerPage.getByText(`Hidden values (${REDACTED}) are kept when you save`)).toBeVisible();
         await expect(managerPage.getByText(DESTINATION_TOKEN)).toHaveCount(0);
         await expect(managerPage.getByPlaceholder('{"key": "value"}')).toHaveValue(new RegExp(`"Authorization": "${REDACTED}"`));
+        await expect(managerPage.getByPlaceholder('{"key": "value"}')).toHaveValue(new RegExp(`"x-source": "${REDACTED}"`));
         const nameInput = managerPage.getByPlaceholder('My Webhook');
         await nameInput.fill(renamed);
         await expect(nameInput).toHaveValue(renamed);
         await managerPage.getByRole('button', { name: 'Save' }).first().click();
-        await expect(managerPage.locator('pre').filter({ hasText: '"x-source": "qa"' })).toBeVisible({ timeout: 15_000 });
+        await expect(managerPage.locator('pre').filter({ hasText: `"x-source": "${REDACTED}"` })).toBeVisible({ timeout: 15_000 });
       } finally {
         await managerContext.close();
       }

@@ -155,6 +155,7 @@
   "portal.verify.submit": "E-Mail-Adresse bestätigen und Passwort festlegen",
   "portal.verify.success.description": "Ihre E-Mail-Adresse wurde bestätigt. Sie können sich jetzt im Portal anmelden.",
   "portal.verify.success.loginLink": "Anmelden",
+  "portal.verify.success.passwordNotSet": "Es wurde kein neues Passwort festgelegt. Verwenden Sie Ihre bisherige Anmeldemethode oder setzen Sie Ihr Passwort zurück.",
   "portal.verify.success.title": "E-Mail bestätigt",
   "portal.verify.title": "E-Mail-Adresse bestätigen"
 }

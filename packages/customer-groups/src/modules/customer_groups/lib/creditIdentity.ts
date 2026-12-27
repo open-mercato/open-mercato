@@ -3,13 +3,15 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 // Credit and approvals belong to the company (spec §6.5, G11). A buyer arrives as person
 // first, then company (§6.0); the credit account holder is the first company among those
 // ids, or the first live id when none is a company. An approval requires a company and has
-// no person fallback. `customers` owns `customer_entities` and `customer_accounts` owns
-// `customer_users`: this module reads them by FK id with SQL through the caller's `em`
-// (never an import of those modules and never `getConnection()`, which would take a second
-// pooled connection outside the caller's transaction), scoped to the tenant and
-// organization of the call.
+// no person fallback. `customers` owns `customer_entities` and `customer_entity_roles`,
+// and `customer_accounts` owns `customer_users`: this module reads them by FK id with SQL
+// through the caller's `em` (never an import of those modules and never `getConnection()`,
+// which would take a second pooled connection outside the caller's transaction), scoped to
+// the tenant and organization of the call.
 export const CUSTOMER_TABLE = 'customer_entities'
 export const CUSTOMER_USERS_TABLE = 'customer_users'
+export const CUSTOMER_ENTITY_ROLES_TABLE = 'customer_entity_roles'
+export const ACCOUNT_MANAGER_ROLE_TYPE = 'account_manager'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -72,4 +74,36 @@ export async function resolveCustomerUserCompanyId(
   )
   const companyId = rows[0]?.customer_entity_id
   return typeof companyId === 'string' && companyId.length > 0 ? companyId : null
+}
+
+export async function resolveAccountManagerUserId(
+  em: EntityManager,
+  customerId: string,
+  scope: CreditIdentityScope,
+): Promise<string | null> {
+  const rows = await em.execute<Array<{ user_id: string | null }>>(
+    `select user_id from ${CUSTOMER_ENTITY_ROLES_TABLE}
+       where tenant_id = ? and organization_id = ? and entity_id = ?
+         and entity_type = 'company' and role_type = '${ACCOUNT_MANAGER_ROLE_TYPE}' and deleted_at is null
+       limit 1`,
+    [scope.tenantId, scope.organizationId, customerId],
+  )
+  const userId = rows[0]?.user_id
+  return typeof userId === 'string' && userId.length > 0 ? userId : null
+}
+
+export async function resolveCustomerEntityKind(
+  em: EntityManager,
+  customerId: string,
+  scope: CreditIdentityScope,
+): Promise<'company' | 'person' | null> {
+  if (!isCustomerIdShape(customerId)) return null
+  const rows = await em.execute<Array<{ kind: string | null }>>(
+    `select kind from ${CUSTOMER_TABLE}
+      where id = ? and tenant_id = ? and organization_id = ? and deleted_at is null
+      limit 1`,
+    [customerId, scope.tenantId, scope.organizationId],
+  )
+  const kind = rows[0]?.kind
+  return kind === 'company' || kind === 'person' ? kind : null
 }

@@ -209,7 +209,7 @@ export class CheckoutLinkTemplate {
 
 @Entity({ tableName: 'checkout_links' })
 @Index({ properties: ['organizationId', 'tenantId', 'status', 'deletedAt'] })
-@Index({ properties: ['slug'], options: { unique: true, where: 'deleted_at is null' } })
+@Unique({ name: 'checkout_links_slug_index', properties: ['slug'], where: 'deleted_at is null' })
 export class CheckoutLink extends CheckoutLinkTemplate {
   @Property({ name: 'template_id', type: 'uuid', nullable: true })
   templateId?: string | null
@@ -246,9 +246,9 @@ export class CheckoutLinkSlugOwner {
 @Index({ properties: ['organizationId', 'tenantId', 'linkId', 'status'] })
 @Index({ properties: ['organizationId', 'tenantId', 'createdAt'] })
 @Index({ properties: ['gatewayTransactionId'] })
-@Index({
+@Unique({
+  name: 'checkout_transactions_organization_id_tenant_id_li_7548d_index',
   properties: ['organizationId', 'tenantId', 'linkId', 'idempotencyKey'],
-  options: { unique: true },
 })
 export class CheckoutTransaction {
   [OptionalProps]?:
@@ -342,6 +342,7 @@ export type CheckoutSessionStatus =
   | 'expired'
 
 export type CheckoutSessionStep = 'contact' | 'addresses' | 'delivery' | 'payment' | 'review'
+export type CheckoutSessionInvalidationReason = 'address_changed' | 'cart_changed'
 
 export type CheckoutSessionChannel = 'storefront' | 'pos' | 'pay_link' | 'agent' | 'api'
 
@@ -380,6 +381,7 @@ export class CheckoutSession {
     | 'billingSameAsShipping'
     | 'shippingMethod'
     | 'quotedTotals'
+    | 'invalidationReason'
     | 'deliveryWindowId'
     | 'paymentMethodCode'
     | 'paymentIntentRef'
@@ -469,6 +471,10 @@ export class CheckoutSession {
 
   @Property({ name: 'quoted_totals', type: 'jsonb', nullable: true })
   quotedTotals?: Record<string, unknown> | null
+
+  /** §5.2: why `shipping_method` or `quoted_totals` was last cleared; reset by the next write that stores `quoted_totals`. */
+  @Property({ name: 'invalidation_reason', type: 'text', nullable: true })
+  invalidationReason?: CheckoutSessionInvalidationReason | null
 
   @Property({ name: 'delivery_window_id', type: 'uuid', nullable: true })
   deliveryWindowId?: string | null

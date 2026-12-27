@@ -55,6 +55,12 @@ import { readMaintenanceBatches, writeMaintenanceRow, verifyMaintenanceBatch, qu
 import { accessLogRotationEntityId, isStaleSalesRotationField, resolveAccessLogOrganizationAggregate, rotationMapExclusion } from './lib/rotation-stock-maps'
 import { rotateIntegrationCredentialEnvelope } from './lib/rotate-integration-credentials'
 import { rotateUnmappedStores } from './lib/rotate-unmapped-stores'
+import {
+  discoverKmsReadinessSourcesFromContainer,
+  formatKmsReadinessReport,
+  runKmsReadinessCheck,
+  type EntityTableMetadata,
+} from './lib/kmsReadiness'
 
 function parseArgs(rest: string[]) {
   return parseModuleCliOptions(rest)
@@ -310,13 +316,19 @@ async function getSystemScopedEntityIds(): Promise<Set<string>> {
   )
 }
 
+function readEntityEncryptionScope(args: ReturnType<typeof parseArgs>) {
+  return {
+    tenantId: (args.tenant as string) || (args.tenantId as string) || null,
+    organizationId: (args.org as string) || (args.organization as string) || (args.organizationId as string) || null,
+  }
+}
+
 const seedEncryptionMaps: ModuleCli = {
   databaseAccess: 'tenant-or-maintenance' as const,
   command: 'seed-encryption',
   async run(rest) {
     const args = parseArgs(rest)
-    const tenantId = (args.tenant as string) || (args.tenantId as string)
-    const organizationId = (args.org as string) || (args.organization as string) || (args.organizationId as string) || null
+    const { tenantId, organizationId } = readEntityEncryptionScope(args)
 
     if (!tenantId) {
       console.error('tenant id is required (use --tenant <uuid>)')
@@ -677,49 +689,54 @@ function parseRotationScopeId(value: unknown, flag: string, translate: Awaited<R
   return [digits.slice(0, 8), digits.slice(8, 12), digits.slice(12, 16), digits.slice(16, 20), digits.slice(20)].join('-')
 }
 
+async function prepareRotationOptions(rest: string[]) {
+  const args = parseArgs(rest)
+  const { translate } = await resolveTranslations()
+  const tenantIdArg = parseRotationScopeId(args.tenant ?? args.tenantId, '--tenant', translate)
+  const organizationIdArg = parseRotationScopeId(args.org ?? args.organization ?? args.organizationId, '--org', translate)
+  const oldKeyArgument = (args['old-key'] as string) || (args.oldKey as string) || null
+  const oldKeyEnvironment = process.env[OLD_ENCRYPTION_KEY_ENV]
+    ? normalizeKeyInput(process.env[OLD_ENCRYPTION_KEY_ENV]!)
+    : null
+  if (
+    oldKeyArgument
+    && oldKeyEnvironment
+    && normalizeKeyInput(oldKeyArgument) !== oldKeyEnvironment
+  ) {
+    failCli(`--old-key and ${OLD_ENCRYPTION_KEY_ENV} contain different values. Remove --old-key and retry.`)
+  }
+  if (oldKeyArgument && parseBooleanToken(String(args['allow-unsafe-old-key'])) !== true) {
+    failCli(`--old-key is deprecated because process listings expose it. Use ${OLD_ENCRYPTION_KEY_ENV}; the compatibility bridge requires --allow-unsafe-old-key.`)
+  }
+  if (oldKeyArgument) {
+    rotationNotice(
+      `Passing key material through --old-key can expose it in shell history and process listings. Set ${OLD_ENCRYPTION_KEY_ENV} through your secret manager instead.`,
+    )
+  }
+  const oldKey = oldKeyEnvironment || oldKeyArgument
+  const dryRun = Boolean(args['dry-run'] || args.dry)
+  const debug = Boolean(args.debug)
+  const includeSystem = parseBooleanToken(String(args['include-system'] ?? args.includeSystem ?? '')) === true
+  if (includeSystem && (tenantIdArg || organizationIdArg)) {
+    failCli('--include-system cannot be combined with --tenant or --org because system-scoped records are deployment-wide.')
+  }
+  if (oldKey && !tenantIdArg) {
+    rotationNotice(
+      '⚠️  ' + translate('entities.rotation.allTenantsDerivedRootWarning', 'All selected tenants must share the declared previous derived root. Use --tenant when previous roots differ.'),
+    )
+  }
+  if (!isTenantDataEncryptionEnabled()) {
+    failCli('TENANT_DATA_ENCRYPTION is disabled; aborting.')
+  }
+
+  return { args, translate, tenantIdArg, organizationIdArg, oldKey, dryRun, debug, includeSystem }
+}
+
 const rotateEncryptionKey: ModuleCli = {
   databaseAccess: 'tenant-or-maintenance' as const,
   command: 'rotate-encryption-key',
   async run(rest) {
-    const args = parseArgs(rest)
-    const { translate } = await resolveTranslations()
-    const tenantIdArg = parseRotationScopeId(args.tenant ?? args.tenantId, '--tenant', translate)
-    const organizationIdArg = parseRotationScopeId(args.org ?? args.organization ?? args.organizationId, '--org', translate)
-    const oldKeyArgument = (args['old-key'] as string) || (args.oldKey as string) || null
-    const oldKeyEnvironment = process.env[OLD_ENCRYPTION_KEY_ENV]
-      ? normalizeKeyInput(process.env[OLD_ENCRYPTION_KEY_ENV]!)
-      : null
-    if (
-      oldKeyArgument
-      && oldKeyEnvironment
-      && normalizeKeyInput(oldKeyArgument) !== oldKeyEnvironment
-    ) {
-      failCli(`--old-key and ${OLD_ENCRYPTION_KEY_ENV} contain different values. Remove --old-key and retry.`)
-    }
-    if (oldKeyArgument && parseBooleanToken(String(args['allow-unsafe-old-key'])) !== true) {
-      failCli(`--old-key is deprecated because process listings expose it. Use ${OLD_ENCRYPTION_KEY_ENV}; the compatibility bridge requires --allow-unsafe-old-key.`)
-    }
-    if (oldKeyArgument) {
-      rotationNotice(
-        `Passing key material through --old-key can expose it in shell history and process listings. Set ${OLD_ENCRYPTION_KEY_ENV} through your secret manager instead.`,
-      )
-    }
-    const oldKey = oldKeyEnvironment || oldKeyArgument
-    const dryRun = Boolean(args['dry-run'] || args.dry)
-    const debug = Boolean(args.debug)
-    const includeSystem = parseBooleanToken(String(args['include-system'] ?? args.includeSystem ?? '')) === true
-    if (includeSystem && (tenantIdArg || organizationIdArg)) {
-      failCli('--include-system cannot be combined with --tenant or --org because system-scoped records are deployment-wide.')
-    }
-    if (oldKey && !tenantIdArg) {
-      rotationNotice(
-        '⚠️  ' + translate('entities.rotation.allTenantsDerivedRootWarning', 'All selected tenants must share the declared previous derived root. Use --tenant when previous roots differ.'),
-      )
-    }
-    if (!isTenantDataEncryptionEnabled()) {
-      failCli('TENANT_DATA_ENCRYPTION is disabled; aborting.')
-    }
-
+    const { args, translate, tenantIdArg, organizationIdArg, oldKey, dryRun, debug, includeSystem } = await prepareRotationOptions(rest)
     const container = await createRequestContainer()
     const { resolve } = container
     const em = resolve('em') as any
@@ -1311,39 +1328,176 @@ function noticeRotationReindex(
   rotationNotice(`${dryRun ? '[dry-run] ' : ''}${notice}`)
 }
 
+function prepareDecryptionOptions(rest: string[]) {
+  const args = parseArgs(rest)
+  const { tenantId: tenantIdArg, organizationId: organizationIdArg } = readEntityEncryptionScope(args)
+  const entityIdArg = (args.entity as string) || null
+  const checkMode = Boolean(args.check)
+  const dryRun = Boolean(args['dry-run'] || args.dry) || checkMode
+  const deactivateMaps = Boolean(args['deactivate-maps'])
+  const confirm = (args.confirm as string) || null
+  const batchSize = Math.max(1, parseInt(String(args['batch-size'] || args.batchSize || '500'), 10) || 500)
+  const sleepMs = Math.max(0, parseInt(String(args['sleep-ms'] || args.sleepMs || '0'), 10) || 0)
+  const debug = Boolean(args.debug)
+
+  if (!tenantIdArg) {
+    failCli('--tenant <uuid> is required.')
+  }
+
+  if (!checkMode) {
+    if (!confirm) {
+      failCli('--confirm <tenantUuid> is required (safety gate). Pass the exact tenant UUID to confirm the operation.')
+    }
+    if (confirm !== tenantIdArg) {
+      failCli(`--confirm value "${confirm}" does not match --tenant "${tenantIdArg}". Aborting.`)
+    }
+  }
+
+  if (deactivateMaps && !dryRun && args['confirm-offline-maintenance'] !== tenantIdArg) {
+    failCli('--deactivate-maps requires all application and worker writers stopped. Confirm offline maintenance with --confirm-offline-maintenance <tenantUuid>; restart every replica before resuming writes.')
+  }
+
+  return { args, tenantIdArg, organizationIdArg, entityIdArg, checkMode, dryRun, deactivateMaps, batchSize, sleepMs, debug }
+}
+
+type DecryptProcessingMap = {
+  mapMeta: EncryptionMapMeta
+  scope: { tenantId: string; organizationId: string | null }
+}
+
+async function resolveDecryptProcessingMaps(
+  resolvedMaps: ReturnType<typeof resolveMapsOrFail>,
+  allMaps: readonly EncryptionMap[],
+  organizationIdArg: string | null,
+  executeQuery: MaintenanceConnection['execute'],
+): Promise<DecryptProcessingMap[]> {
+  const groups = new Map<string, typeof resolvedMaps>()
+  for (const entry of resolvedMaps) {
+    const key = JSON.stringify([entry.mapMeta.tenantId, entry.mapMeta.entityId])
+    groups.set(key, [...(groups.get(key) ?? []), entry])
+  }
+  const result: DecryptProcessingMap[] = []
+  for (const entries of groups.values()) {
+    const template = entries[0]!
+    const { entityId, tenantId, meta } = template.mapMeta
+    const table = meta.schema ? `"${meta.schema}"."${meta.tableName}"` : `"${meta.tableName}"`
+    const scopes = new Set<string | null>(organizationIdArg ? [organizationIdArg] : [null])
+    if (!organizationIdArg) {
+      const rows = await executeQuery(`SELECT DISTINCT organization_id FROM ${table} WHERE tenant_id = ?`, [tenantId])
+      for (const row of Array.isArray(rows) ? rows : []) scopes.add(row.organization_id ?? null)
+    }
+    for (const organizationId of scopes) {
+      const hasExactPolicy = organizationId !== null && allMaps.some((map: EncryptionMap) => map.entityId === entityId && map.tenantId === tenantId && map.organizationId === organizationId)
+      const applicable = organizationId === null ? [...entries].sort((left, right) => Number(Boolean(left.map.organizationId)) - Number(Boolean(right.map.organizationId))) : entries.filter(({ map }) => hasExactPolicy ? map.organizationId === organizationId : !map.organizationId)
+      const fields = new Map<string, EncryptionMapMeta['fields'][number]>()
+      for (const entry of applicable) {
+        for (const field of entry.mapMeta.fields) {
+          const existing = fields.get(field.field)
+          fields.set(field.field, existing ? { ...existing, hashField: existing.hashField ?? field.hashField } : field)
+        }
+      }
+      if (fields.size) result.push({ mapMeta: { ...template.mapMeta, fields: [...fields.values()] }, scope: { tenantId, organizationId } })
+    }
+  }
+  return result
+}
+
+async function runDecryptCheck(
+  conn: MaintenanceConnection,
+  processingMaps: DecryptProcessingMap[],
+  activeMapCount: number,
+  getReadDeks: (tenantId: string) => Promise<TenantDek[]>,
+): Promise<void> {
+  const envValue = process.env.TENANT_DATA_ENCRYPTION ?? '(not set)'
+  console.log(`TENANT_DATA_ENCRYPTION = ${envValue}`)
+  console.log(`Active EncryptionMap records for scope: ${activeMapCount}`)
+  let encryptedCandidatesSampled = 0
+  let malformedPayloadCountSampled = 0
+  // --check writes nothing, so an unreachable DEK is the diagnosis the operator came for,
+  // not a reason to abort mid-inspection. Report every uninspectable entity, inspect the
+  // rest, and let the closing gate below make the incomplete run exit non-zero.
+  const uninspectableEntityIds: string[] = []
+  const failedSampleScopes: string[] = []
+  for (const { mapMeta, scope } of processingMaps) {
+    const { entityId, meta, fields, tenantId } = mapMeta
+    const deks = await getReadDeks(tenantId).catch((): TenantDek[] => [])
+    if (!deks.length) {
+      console.warn(`⚠ No DEK available for tenant ${tenantId}; cannot inspect ${entityId}.`)
+      uninspectableEntityIds.push(entityId)
+      continue
+    }
+    const pk = Array.isArray(meta?.primaryKeys) && meta.primaryKeys.length ? meta.primaryKeys[0] : 'id'
+    const tableName = meta.tableName
+    const schema = meta?.schema
+    const qualifiedTable = schema ? `"${schema}"."${tableName}"` : `"${tableName}"`
+    const scopes = [scope]
+    const fieldCols = fields.flatMap((field) => [
+      resolveProperty(meta, field.field).columnName,
+      field.hashField ? resolveProperty(meta, field.hashField).columnName : null,
+    ].filter((column): column is string => Boolean(column)))
+    const colList = Array.from(new Set([pk, ...fieldCols]))
+    for (const scope of scopes) {
+      let sampleRows: unknown
+      try {
+        sampleRows = await conn.execute(
+          `SELECT ${colList.map((c: string) => `"${c}"`).join(', ')} FROM ${qualifiedTable} WHERE tenant_id = ? AND organization_id IS NOT DISTINCT FROM ? LIMIT 100`,
+          [scope.tenantId, scope.organizationId],
+        )
+      } catch (error: unknown) {
+        const scopeLabel = scope.organizationId ?? 'global'
+        const errorMessage = error instanceof Error ? error.message : String(error)
+        console.warn(`⚠ Could not sample ${entityId} for organization ${scopeLabel}: ${errorMessage}`)
+        failedSampleScopes.push(`${entityId} (organization_id=${scopeLabel})`)
+        continue
+      }
+      for (const row of Array.isArray(sampleRows) ? sampleRows : []) {
+        let rowHasEncrypted = false
+        for (const fieldRule of fields) {
+          const resolved = resolveProperty(meta, fieldRule.field)
+          const col = resolved?.columnName
+          if (!col) continue
+          const rawValue = row[col]
+          if (rawValue === null || rawValue === undefined) continue
+          try {
+            decryptStrictWithReadDeks(String(rawValue), deks)
+            rowHasEncrypted = true
+          } catch (error: unknown) {
+            if (isEncryptedPayloadShape(rawValue)) throw error
+            if (error instanceof TenantDataEncryptionError && error.code === TenantDataEncryptionErrorCode.MALFORMED_PAYLOAD) {
+              malformedPayloadCountSampled++
+            }
+          }
+        }
+        if (rowHasEncrypted) encryptedCandidatesSampled++
+      }
+    }
+  }
+  console.log(`estimated encrypted candidates (sampled): ${encryptedCandidatesSampled}`)
+  if (malformedPayloadCountSampled > 0) {
+    console.warn(`⚠ malformed payloads (sampled): ${malformedPayloadCountSampled} — may indicate corruption`)
+  } else {
+    console.log(`malformed payloads (sampled): ${malformedPayloadCountSampled}`)
+  }
+  console.log('not a proof of absence — run full command + rerun --check to confirm')
+  if (uninspectableEntityIds.length || failedSampleScopes.length) {
+    const unavailableDekSummary = uninspectableEntityIds.length
+      ? ` No DEK was available for ${uninspectableEntityIds.join(', ')}.`
+      : ''
+    const failedSampleSummary = failedSampleScopes.length
+      ? ` Sample queries failed for ${failedSampleScopes.join(', ')}.`
+      : ''
+    failCli(
+      `Encryption check incomplete.${unavailableDekSummary}${failedSampleSummary} `
+        + 'The counts above cover only successfully inspected scopes.',
+    )
+  }
+}
+
 const decryptDatabase: ModuleCli = {
   databaseAccess: 'tenant-or-maintenance' as const,
   command: 'decrypt-database',
   async run(rest) {
-    const args = parseArgs(rest)
-    const tenantIdArg = (args.tenant as string) || (args.tenantId as string) || null
-    const organizationIdArg = (args.org as string) || (args.organization as string) || (args.organizationId as string) || null
-    const entityIdArg = (args.entity as string) || null
-    const checkMode = Boolean(args.check)
-    const dryRun = Boolean(args['dry-run'] || args.dry) || checkMode
-    const deactivateMaps = Boolean(args['deactivate-maps'])
-    const confirm = (args.confirm as string) || null
-    const batchSize = Math.max(1, parseInt(String(args['batch-size'] || args.batchSize || '500'), 10) || 500)
-    const sleepMs = Math.max(0, parseInt(String(args['sleep-ms'] || args.sleepMs || '0'), 10) || 0)
-    const debug = Boolean(args.debug)
-
-    if (!tenantIdArg) {
-      failCli('--tenant <uuid> is required.')
-    }
-
-    if (!checkMode) {
-      if (!confirm) {
-        failCli('--confirm <tenantUuid> is required (safety gate). Pass the exact tenant UUID to confirm the operation.')
-      }
-      if (confirm !== tenantIdArg) {
-        failCli(`--confirm value "${confirm}" does not match --tenant "${tenantIdArg}". Aborting.`)
-      }
-    }
-
-    if (deactivateMaps && !dryRun && args['confirm-offline-maintenance'] !== tenantIdArg) {
-      failCli('--deactivate-maps requires all application and worker writers stopped. Confirm offline maintenance with --confirm-offline-maintenance <tenantUuid>; restart every replica before resuming writes.')
-    }
-
+    const { args, tenantIdArg, organizationIdArg, entityIdArg, checkMode, dryRun, deactivateMaps, batchSize, sleepMs, debug } = prepareDecryptionOptions(rest)
     const container = await createRequestContainer()
     const { resolve } = container
     const em = resolve('em') as any
@@ -1385,39 +1539,9 @@ const decryptDatabase: ModuleCli = {
       return
     }
     const resolvedMaps = resolveMapsOrFail(maps, metaByEntityId)
-    const resolveProcessingMaps = async (
-      executeQuery: (query: string, parameters: unknown[]) => Promise<unknown> = (query, parameters) => conn.execute(query, parameters),
-    ) => {
-      const groups = new Map<string, typeof resolvedMaps>()
-      for (const entry of resolvedMaps) {
-        const key = JSON.stringify([entry.mapMeta.tenantId, entry.mapMeta.entityId])
-        groups.set(key, [...(groups.get(key) ?? []), entry])
-      }
-      const result: Array<{ mapMeta: EncryptionMapMeta; scope: { tenantId: string; organizationId: string | null } }> = []
-      for (const entries of groups.values()) {
-        const template = entries[0]!
-        const { entityId, tenantId, meta } = template.mapMeta
-        const table = meta.schema ? `"${meta.schema}"."${meta.tableName}"` : `"${meta.tableName}"`
-        const scopes = new Set<string | null>(organizationIdArg ? [organizationIdArg] : [null])
-        if (!organizationIdArg) {
-          const rows = await executeQuery(`SELECT DISTINCT organization_id FROM ${table} WHERE tenant_id = ?`, [tenantId])
-          for (const row of Array.isArray(rows) ? rows : []) scopes.add(row.organization_id ?? null)
-        }
-        for (const organizationId of scopes) {
-          const hasExactPolicy = organizationId !== null && allMaps.some((map: EncryptionMap) => map.entityId === entityId && map.tenantId === tenantId && map.organizationId === organizationId)
-          const applicable = organizationId === null ? [...entries].sort((left, right) => Number(Boolean(left.map.organizationId)) - Number(Boolean(right.map.organizationId))) : entries.filter(({ map }) => hasExactPolicy ? map.organizationId === organizationId : !map.organizationId)
-          const fields = new Map<string, EncryptionMapMeta['fields'][number]>()
-          for (const entry of applicable) {
-            for (const field of entry.mapMeta.fields) {
-              const existing = fields.get(field.field)
-              fields.set(field.field, existing ? { ...existing, hashField: existing.hashField ?? field.hashField } : field)
-            }
-          }
-          if (fields.size) result.push({ mapMeta: { ...template.mapMeta, fields: [...fields.values()] }, scope: { tenantId, organizationId } })
-        }
-      }
-      return result
-    }
+    const resolveProcessingMaps = (
+      executeQuery: MaintenanceConnection['execute'] = (query, parameters) => conn.execute(query, parameters),
+    ) => resolveDecryptProcessingMaps(resolvedMaps, allMaps, organizationIdArg, executeQuery)
     const processingMaps = await resolveProcessingMaps()
 
 
@@ -1432,89 +1556,7 @@ const decryptDatabase: ModuleCli = {
     }
 
     if (checkMode) {
-      const envValue = process.env.TENANT_DATA_ENCRYPTION ?? '(not set)'
-      console.log(`TENANT_DATA_ENCRYPTION = ${envValue}`)
-      console.log(`Active EncryptionMap records for scope: ${maps.length}`)
-      let encryptedCandidatesSampled = 0
-      let malformedPayloadCountSampled = 0
-      // --check writes nothing, so an unreachable DEK is the diagnosis the operator came for,
-      // not a reason to abort mid-inspection. Report every uninspectable entity, inspect the
-      // rest, and let the closing gate below make the incomplete run exit non-zero.
-      const uninspectableEntityIds: string[] = []
-      const failedSampleScopes: string[] = []
-      for (const { mapMeta, scope } of processingMaps) {
-        const { entityId, meta, fields, tenantId } = mapMeta
-        const deks = await getReadDeks(tenantId).catch((): TenantDek[] => [])
-        if (!deks.length) {
-          console.warn(`⚠ No DEK available for tenant ${tenantId}; cannot inspect ${entityId}.`)
-          uninspectableEntityIds.push(entityId)
-          continue
-        }
-        const pk = Array.isArray(meta?.primaryKeys) && meta.primaryKeys.length ? meta.primaryKeys[0] : 'id'
-        const tableName = meta.tableName
-        const schema = meta?.schema
-        const qualifiedTable = schema ? `"${schema}"."${tableName}"` : `"${tableName}"`
-        const scopes = [scope]
-        const fieldCols = fields.flatMap((field) => [
-          resolveProperty(meta, field.field).columnName,
-          field.hashField ? resolveProperty(meta, field.hashField).columnName : null,
-        ].filter((column): column is string => Boolean(column)))
-        const colList = Array.from(new Set([pk, ...fieldCols]))
-        for (const scope of scopes) {
-          let sampleRows: unknown
-          try {
-            sampleRows = await conn.execute(
-              `SELECT ${colList.map((c: string) => `"${c}"`).join(', ')} FROM ${qualifiedTable} WHERE tenant_id = ? AND organization_id IS NOT DISTINCT FROM ? LIMIT 100`,
-              [scope.tenantId, scope.organizationId],
-            )
-          } catch (error: unknown) {
-            const scopeLabel = scope.organizationId ?? 'global'
-            const errorMessage = error instanceof Error ? error.message : String(error)
-            console.warn(`⚠ Could not sample ${entityId} for organization ${scopeLabel}: ${errorMessage}`)
-            failedSampleScopes.push(`${entityId} (organization_id=${scopeLabel})`)
-            continue
-          }
-          for (const row of Array.isArray(sampleRows) ? sampleRows : []) {
-            let rowHasEncrypted = false
-            for (const fieldRule of fields) {
-              const resolved = resolveProperty(meta, fieldRule.field)
-              const col = resolved?.columnName
-              if (!col) continue
-              const rawValue = row[col]
-              if (rawValue === null || rawValue === undefined) continue
-              try {
-                decryptStrictWithReadDeks(String(rawValue), deks)
-                rowHasEncrypted = true
-              } catch (error: unknown) {
-                if (isEncryptedPayloadShape(rawValue)) throw error
-                if (error instanceof TenantDataEncryptionError && error.code === TenantDataEncryptionErrorCode.MALFORMED_PAYLOAD) {
-                  malformedPayloadCountSampled++
-                }
-              }
-            }
-            if (rowHasEncrypted) encryptedCandidatesSampled++
-          }
-        }
-      }
-      console.log(`estimated encrypted candidates (sampled): ${encryptedCandidatesSampled}`)
-      if (malformedPayloadCountSampled > 0) {
-        console.warn(`⚠ malformed payloads (sampled): ${malformedPayloadCountSampled} — may indicate corruption`)
-      } else {
-        console.log(`malformed payloads (sampled): ${malformedPayloadCountSampled}`)
-      }
-      console.log('not a proof of absence — run full command + rerun --check to confirm')
-      if (uninspectableEntityIds.length || failedSampleScopes.length) {
-        const unavailableDekSummary = uninspectableEntityIds.length
-          ? ` No DEK was available for ${uninspectableEntityIds.join(', ')}.`
-          : ''
-        const failedSampleSummary = failedSampleScopes.length
-          ? ` Sample queries failed for ${failedSampleScopes.join(', ')}.`
-          : ''
-        failCli(
-          `Encryption check incomplete.${unavailableDekSummary}${failedSampleSummary} `
-            + 'The counts above cover only successfully inspected scopes.',
-        )
-      }
+      await runDecryptCheck(conn, processingMaps, maps.length, getReadDeks)
       return
     }
 
@@ -2063,5 +2105,93 @@ const backfillSystemEncryption: ModuleCli = {
   },
 }
 
+const checkKmsReadiness: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
+  command: 'check-kms-readiness',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const tenantIdRaw = (args.tenant as string) || (args.tenantId as string) || null
+    const tenantId = tenantIdRaw ? tenantIdRaw.trim() : null
+    if (tenantId && !z.uuid().safeParse(tenantId).success) {
+      failCli(`--tenant "${tenantId}" is not a valid UUID.`)
+    }
+    const batchSizeRaw = args['batch-size'] ?? args.batchSize
+    const batchSize = batchSizeRaw !== undefined
+      ? Math.max(1, Number.parseInt(String(batchSizeRaw), 10) || 500)
+      : 500
+
+    const container = await createRequestContainer()
+    try {
+      const { resolve } = container
+      const em = resolve('em') as EntityManager
+      const conn = em?.getConnection?.() as { execute?: (sql: string, params?: unknown[]) => Promise<unknown> } | undefined
+      if (!conn || typeof conn.execute !== 'function') {
+        failCli('Unable to access raw database connection; aborting.')
+      }
+
+      const modules = getCliModules()
+      const loadedModuleIds = modules.map((mod) => mod.id)
+      const declaredMaps = getDefaultEncryptionMaps(await resolveEncryptionMapModules())
+      const systemScopedEntityIds = new Set(
+        declaredMaps.filter((map) => map.keyScope === 'system').map((map) => map.entityId),
+      )
+      const declaredFieldsByEntityId = new Map<string, Set<string>>()
+      for (const map of declaredMaps) {
+        const set = declaredFieldsByEntityId.get(map.entityId) ?? new Set<string>()
+        for (const f of map.fields) set.add(f.field)
+        declaredFieldsByEntityId.set(map.entityId, set)
+      }
+
+      const entityMetadata: EntityTableMetadata[] = []
+      for (const meta of listEntityMetadata(em)) {
+        if (!meta.tableName) continue
+        const entityId = resolveEntityIdFromMetadata(meta)
+        if (!entityId) continue
+        const declaredFields = declaredFieldsByEntityId.get(entityId)
+        const encryptedColumns = new Set<string>()
+        if (declaredFields) {
+          for (const field of declaredFields) {
+            const prop = meta.properties?.[field]
+            if (prop?.fieldNames?.[0]) encryptedColumns.add(prop.fieldNames[0])
+            else encryptedColumns.add(field)
+          }
+        }
+        entityMetadata.push({
+          schemaName: meta.schema ?? 'public',
+          tableName: meta.tableName,
+          entityId,
+          encryptedColumns,
+        })
+      }
+
+      const sources = discoverKmsReadinessSourcesFromContainer(container as unknown as {
+        registrations?: Record<string, unknown>
+        resolve?: (name: string, opts?: { allowUnregistered?: boolean }) => unknown
+      })
+
+      const result = await runKmsReadinessCheck({
+        query: async (sql, params) => {
+          const rows = await conn.execute!(sql, params ? [...params] : [])
+          return Array.isArray(rows) ? rows as ReadonlyArray<Record<string, unknown>> : []
+        },
+        tenantId,
+        batchSize,
+        loadedModuleIds,
+        entityMetadata,
+        systemScopedEntityIds,
+        sources,
+        onProgress: (msg) => console.log(msg),
+      })
+
+      console.log(formatKmsReadinessReport(result))
+      if (result.exitCode !== 0) {
+        process.exitCode = result.exitCode
+      }
+    } finally {
+      await (container as { dispose?: () => Promise<void> }).dispose?.()
+    }
+  },
+}
+
 // Keep default export stable (install first for help listing)
-export default [seedDefs, reinstallDefs, addField, seedEncryptionMaps, rotateEncryptionKey, decryptDatabase, backfillSystemEncryption, rehashLookups]
+export default [seedDefs, reinstallDefs, addField, seedEncryptionMaps, rotateEncryptionKey, decryptDatabase, backfillSystemEncryption, rehashLookups, checkKmsReadiness]

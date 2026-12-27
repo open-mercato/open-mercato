@@ -46,6 +46,77 @@ The resolver decorates each item with:
 
 **Mutations** — `POST` and `PUT` accept exactly the shapes validated by `productCreateSchema`/`productUpdateSchema`. `DELETE` requires a payload with `{ id }` and delegates to `catalog.products.delete`, performing a soft delete.
 
+#### Map a module's product kinds to catalog behavior
+
+Suppose a shop sells a fixed-value gift card and a subscription with a choice of plans. Give staff a **preset** on the product create and edit forms. Selecting a preset changes the native product type and the variant setting together.
+
+| Shop preset | `productType` | Form `hasVariants` and API `isConfigurable` |
+| --- | --- | --- |
+| Gift card | `simple` | `false` |
+| Subscription | `configurable` | `true` |
+
+These are shop-specific choices. A subscription still needs plan variants. The preset does not implement billing, redemption or bundle processing. The native type menu stays unchanged. Catalog also treats `virtual` and `downloadable` as configurable. The form reserves `bundle` and `grouped` for future use.
+
+In your `shop` module, create `widgets/injection/kind/widget.ts`. Put `mapKind` in a shared module-local file if your API client also uses it.
+
+```ts
+import type { InjectionFieldWidget } from '@open-mercato/shared/modules/widgets/injection'
+
+export function mapKind(kind: unknown) {
+  if (kind === 'gift_card') return { productType: 'simple', isConfigurable: false } as const
+  if (kind === 'subscription') return { productType: 'configurable', isConfigurable: true } as const
+}
+
+const widget: InjectionFieldWidget = {
+  metadata: { id: 'shop.injection.kind' },
+  fields: [{
+    id: 'shop.kind', type: 'select', group: 'shop.presets',
+    labelKey: 'shop.preset', label: 'shop.preset',
+    options: [
+      { value: 'gift_card', labelKey: 'shop.card', label: 'shop.card' },
+      { value: 'subscription', labelKey: 'shop.plan', label: 'shop.plan' },
+    ],
+  }],
+  eventHandlers: {
+    async onFieldChange(fieldId, value) {
+      if (fieldId === 'productType' || fieldId === 'hasVariants') {
+        return { sideEffects: { 'shop.kind': '' } }
+      }
+      if (fieldId !== 'shop.kind') return
+      const mapped = mapKind(value)
+      if (!mapped) return
+      return { sideEffects: { productType: mapped.productType, hasVariants: mapped.isConfigurable } }
+    },
+  },
+}
+export default widget
+```
+
+Register the field in `widgets/injection-table.ts`. Give it its own group so it renders alongside the catalog's custom form sections.
+
+```ts
+import type { ModuleInjectionTable } from '@open-mercato/shared/modules/widgets/injection'
+
+export const injectionTable: ModuleInjectionTable = {
+  'crud-form:catalog.product:fields': [{
+    widgetId: 'shop.injection.kind',
+    kind: 'group',
+    groupLabel: 'shop.presets',
+    column: 2,
+  }],
+}
+
+export default injectionTable
+```
+
+Add translations for `shop.presets` (Product presets), `shop.preset` (Apply preset), `shop.card` (Gift card) and `shop.plan` (Subscription). Enable the module and run `yarn generate`. Keep extended CrudForm events enabled (the default). Setting `NEXT_PUBLIC_OM_CRUDFORM_EXTENDED_EVENTS_ENABLED=false` disables the field-change handler.
+
+On create, select Subscription and check that the variant builder opens. Select Gift card to return to Simple. A manual type or variant toggle clears the preset. On edit, the same handler changes the flags. Changing a preset does not create or remove existing variant records.
+
+**What persists?** The forms derive `isConfigurable` from the native type on save. Reopening the product restores that behavior. The preset itself is transient because several kinds can map to the same type. If you also need a durable business identifier, store it separately, for example in a product custom field.
+
+For a direct `POST` or `PUT`, resolve the preset before sending the request. Reject unknown kinds in the caller. Merge the returned pair into the usual payload, preserving the product ID and concurrency headers on updates. For example, a subscription update sends `{ id, productType: 'configurable', isConfigurable: true }`. Sending `productType: 'subscription'` fails validation. Read back `product_type` and `is_configurable` on the product list endpoint.
+
 ### `/api/catalog/products/bulk-create`
 
 **Permissions** — `POST` requires `catalog.products.manage`. Registered mutation guards run for `catalog.product`/`create` before the batch is enqueued, so a guard that blocks a single product create blocks the bulk one too; the guarded unit is the batch envelope (`{ bulk: true, itemCount }`), not the individual rows, because the rows are created later by a queue worker that has no request to offer a guard.
@@ -75,7 +146,7 @@ Responses include option values, dimensions, metadata, and flattened custom fiel
 
 ### `/api/catalog/prices`
 
-**Permissions** — `GET` requires `catalog.products.view`; mutations require `catalog.pricing.manage`.
+**Permissions** — `GET` requires `catalog.pricing.view` (deprecated bridge accepts `catalog.pricing.manage` until `0.13.0`); mutations require `catalog.pricing.manage`.
 
 **Filters**
 
@@ -383,7 +454,7 @@ RBAC gates for REST/UX surfaces are declared in `packages/core/src/modules/catal
 
 - `catalog.products.view` / `catalog.products.manage`
 - `catalog.variants.manage`
-- `catalog.pricing.manage`
+- `catalog.pricing.view` / `catalog.pricing.manage`
 - `catalog.settings.manage`
 
 Grant these to API keys or roles you intend to use with wrapper endpoints so future upgrades continue to respect access boundaries.

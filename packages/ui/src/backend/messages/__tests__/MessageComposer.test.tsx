@@ -35,7 +35,20 @@ jest.mock('../../confirm-dialog', () => ({
 }))
 
 jest.mock('../../detail/AttachmentsSection', () => ({
-  AttachmentsSection: ({ title }: { title: string }) => <div>{title}</div>,
+  AttachmentsSection: ({
+    title,
+    readOnly,
+    readOnlyNotice,
+  }: {
+    title: string
+    readOnly?: boolean
+    readOnlyNotice?: React.ReactNode
+  }) => (
+    <div data-testid="mock-attachments-section" data-read-only={String(Boolean(readOnly))}>
+      <div>{title}</div>
+      {readOnly ? readOnlyNotice : <button type="button">Choose files</button>}
+    </div>
+  ),
 }))
 
 jest.mock('../../injection/useInjectionDataWidgets', () => ({
@@ -820,5 +833,128 @@ describe('MessageComposer draft flow', () => {
     fireEvent.keyDown(priorityGroup, { key: 'ArrowRight' })
 
     expect(await screen.findByRole('radio', { name: 'High' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('shows a read-only permission notice instead of file upload when user lacks attachments.manage (#11809)', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({
+      state: 'ready',
+      features: ['messages.compose', 'attachments.view'],
+    })
+
+    renderWithProviders(
+      <MessageComposer inline variant="compose" />,
+      { dict: {} },
+    )
+
+    const section = await screen.findByTestId('mock-attachments-section')
+    expect(section).toHaveAttribute('data-read-only', 'true')
+    expect(screen.queryByRole('button', { name: 'Choose files' })).not.toBeInTheDocument()
+    expect(screen.getByTestId('messages-attachments-no-permission')).toHaveTextContent(
+      'You do not have permission to attach files.',
+    )
+  })
+
+  it('shows the permission notice without calling /api/attachments when user lacks both attachments.view and attachments.manage (#11809)', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({
+      state: 'ready',
+      features: ['messages.compose'],
+    })
+
+    renderWithProviders(
+      <MessageComposer
+        inline
+        variant="compose"
+        defaultValues={{
+          subject: 'Hello',
+          body: 'World',
+          recipients: ['11111111-1111-4111-8111-111111111111'],
+        }}
+      />,
+      { dict: {} },
+    )
+
+    expect(await screen.findByTestId('messages-attachments-no-permission')).toHaveTextContent(
+      'You do not have permission to attach files.',
+    )
+    expect(screen.queryByTestId('mock-attachments-section')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Choose files' })).not.toBeInTheDocument()
+
+    await waitFor(() => {
+      expect(apiCall).toHaveBeenCalledWith('/api/messages/types')
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    await waitFor(() => {
+      expect(apiCall).toHaveBeenCalledWith(
+        '/api/messages',
+        expect.objectContaining({ method: 'POST' }),
+      )
+    })
+    expect(jest.mocked(apiCall).mock.calls.filter(([url]) => String(url).startsWith('/api/attachments'))).toEqual([])
+  })
+
+  it('defers attachment section and /api/attachments calls while chrome policy is pending on compose (#11809)', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({ state: 'pending' })
+
+    renderWithProviders(
+      <MessageComposer inline variant="compose" />,
+      { dict: {} },
+    )
+
+    await waitFor(() => {
+      expect(apiCall).toHaveBeenCalledWith('/api/messages/types')
+    })
+
+    expect(screen.queryByTestId('mock-attachments-section')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('messages-attachments-no-permission')).not.toBeInTheDocument()
+    expect(jest.mocked(apiCall).mock.calls.filter(([url]) => String(url).startsWith('/api/attachments'))).toEqual([])
+  })
+
+  it('shows the permission notice when user has attachments.manage without attachments.view (#11809)', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({
+      state: 'ready',
+      features: ['messages.compose', 'attachments.manage'],
+    })
+
+    renderWithProviders(
+      <MessageComposer inline variant="compose" />,
+      { dict: {} },
+    )
+
+    expect(await screen.findByTestId('messages-attachments-no-permission')).toHaveTextContent(
+      'You do not have permission to attach files.',
+    )
+    expect(screen.queryByTestId('mock-attachments-section')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Choose files' })).not.toBeInTheDocument()
+  })
+
+  it('allows uploading attachments when user has attachments.manage (#11809)', async () => {
+    jest.mocked(useBackendChromePolicy).mockReturnValue({
+      state: 'ready',
+      features: ['messages.compose', 'attachments.view', 'attachments.manage'],
+    })
+
+    renderWithProviders(
+      <MessageComposer inline variant="compose" />,
+      { dict: {} },
+    )
+
+    const section = await screen.findByTestId('mock-attachments-section')
+    expect(section).toHaveAttribute('data-read-only', 'false')
+    expect(screen.getByRole('button', { name: 'Choose files' })).toBeInTheDocument()
+    expect(screen.queryByTestId('messages-attachments-no-permission')).not.toBeInTheDocument()
+  })
+
+  it('left-aligns Send separately when there is no sender selector', async () => {
+    renderWithProviders(
+      <MessageComposer inline variant="compose" defaultValues={{ visibility: 'public' }} />,
+      { dict: {} },
+    )
+
+    const sendSeparately = await screen.findByRole('switch', { name: 'Send separately' })
+    const row = sendSeparately.closest('.sm\\:flex-row')
+    expect(row).not.toBeNull()
+    expect(row?.querySelector('.flex-1')).toBeNull()
   })
 })

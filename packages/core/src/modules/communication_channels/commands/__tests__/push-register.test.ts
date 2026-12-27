@@ -232,6 +232,23 @@ describe('pushRegister', () => {
   })
 })
 
+it.each([
+  { historyId: '100', pendingHistoryPageToken: 'page-2' },
+  { pendingMessagesHistoryIdSnapshot: '100', pendingMessagesPageToken: 'fallback-2' },
+])('retains in-progress Gmail pagination during a watch registration %j', async (cursor) => {
+  const channel = buildChannel({ channelState: { ...cursor, pushStatus: 'active' } })
+  ;(findOneWithDecryption as jest.Mock).mockResolvedValue(channel)
+  const registerPush = jest.fn().mockResolvedValue({
+    status: 'active',
+    channelStatePatch: { historyId: '120', pushStatus: 'active', watchExpirationMs: 9000 },
+  })
+  ;(getChannelAdapterRegistry as jest.Mock).mockReturnValue({ get: () => ({ registerPush }) })
+  ;(refreshCredentialsIfNeeded as jest.Mock).mockResolvedValue({ refreshed: false, credentials: {} })
+  const { container } = buildContainer()
+  const result = await pushRegister({ container, scope: { tenantId: TENANT, organizationId: ORG }, input: { channelId: CHANNEL } })
+  expect(result.channelState).toEqual({ ...cursor, pushStatus: 'active', watchExpirationMs: 9000 })
+})
+
 it('preserves a cursor committed while registration was in flight and merges push keys into the locked row', async () => {
   const initial = buildChannel({ channelState: { historyId: '100' } })
   const current = buildChannel({ channelState: { historyId: '300', pendingHistoryPageToken: 'page-2', pushStatus: 'inactive' } })

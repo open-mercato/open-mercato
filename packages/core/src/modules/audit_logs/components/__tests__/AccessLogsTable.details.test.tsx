@@ -6,6 +6,7 @@ import '@testing-library/jest-dom'
 import * as React from 'react'
 import { cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { registerCoreInjectionTables, registerCoreInjectionWidgets, registerEnabledModuleIds } from '@open-mercato/shared/modules/widgets/injection-loader'
 
 class MockResizeObserver {
@@ -144,5 +145,13 @@ describe('AccessLogsTable MCP outcome and details', () => {
     renderWithProviders(<AccessLogsTable items={[mcpItem]} />, { dict: english })
     await screen.findByText(/customers\.list_deals/)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('formats the details dialog timestamp using the active viewer locale (#11909)', async () => {
+    renderWithProviders(<AccessLogsTable items={[mcpItem]} />, { locale: 'pl', dict: english })
+    fireEvent.click(await screen.findByText(/customers\.list_deals/))
+    const dialog = await screen.findByRole('dialog')
+    const expectedPlDate = formatDisplayDateTime(mcpItem.createdAt, 'pl')!
+    expect(within(dialog).getByText(expectedPlDate)).toBeInTheDocument()
   })
 })

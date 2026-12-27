@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { normalizeReferencedStatements } from '../references'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -10,7 +11,8 @@ import { collectPaginatedPages } from '@open-mercato/shared/lib/crud/pagination'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import {
   OrderSelectField,
   ReferencedStatementsField,
@@ -165,22 +167,22 @@ function optionalText(value: unknown): string | null {
   return trimmed.length ? trimmed : null
 }
 
-function optionalNumber(value: unknown, translate: ReturnType<typeof useT>): number | null {
+function optionalNumber(value: unknown, translate: ReturnType<typeof useT>, locale: string): number | null {
   const text = optionalText(value)
   if (!text) return null
-  const parsedNumber = Number(text)
-  if (!Number.isFinite(parsedNumber)) {
+  const parsedNumber = parseLocaleNumber(text, locale)
+  if (parsedNumber === null) {
     const message = translate('eudr.statements.form.quantityKgInvalid')
     throw createCrudFormError(message, { quantityKg: message })
   }
   return parsedNumber
 }
 
-function optionalSupplementaryNumber(value: unknown, translate: ReturnType<typeof useT>): number | null {
+function optionalSupplementaryNumber(value: unknown, translate: ReturnType<typeof useT>, locale: string): number | null {
   const text = optionalText(value)
   if (!text) return null
-  const parsedNumber = Number(text)
-  if (!Number.isFinite(parsedNumber)) {
+  const parsedNumber = parseLocaleNumber(text, locale)
+  if (parsedNumber === null) {
     const message = translate('eudr.statements.form.supplementaryQuantityInvalid')
     throw createCrudFormError(message, { supplementaryQuantity: message })
   }
@@ -191,22 +193,9 @@ function isOrderSnapshot(value: unknown): value is OrderSnapshot {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function normalizeReferencedStatements(value: unknown): ReferencedStatementValue[] {
-  if (!Array.isArray(value)) return []
-  return value
-    .map((entry) => {
-      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null
-      const record = entry as Record<string, unknown>
-      const referenceNumber = optionalText(record.referenceNumber)
-      if (!referenceNumber) return null
-      const verificationNumber = optionalText(record.verificationNumber)
-      return verificationNumber ? { referenceNumber, verificationNumber } : { referenceNumber }
-    })
-    .filter((entry): entry is ReferencedStatementValue => entry !== null)
-}
-
 export default function CreateEudrStatementPage() {
   const translate = useT()
+  const locale = useLocale()
   const router = useRouter()
   const searchParams = useSearchParams()
   const seedingParams = resolveSeedingParams(searchParams)
@@ -474,6 +463,7 @@ export default function CreateEudrStatementPage() {
           fields={fields}
           groups={groups}
           initialValues={initialValues}
+          collapsibleGroups={{ pageType: 'eudr.statements.create' }}
           onSubmit={async (values) => {
             const title = optionalText(values.title)
             if (!title) {
@@ -493,12 +483,12 @@ export default function CreateEudrStatementPage() {
               status: 'draft',
               activityType: optionalText(values.activityType),
               actorRole: optionalText(values.actorRole),
-              quantityKg: optionalNumber(values.quantityKg, translate),
+              quantityKg: optionalNumber(values.quantityKg, translate, locale),
               supplementaryUnit: optionalText(values.supplementaryUnit),
-              supplementaryQuantity: optionalSupplementaryNumber(values.supplementaryQuantity, translate),
+              supplementaryQuantity: optionalSupplementaryNumber(values.supplementaryQuantity, translate, locale),
               orderId: optionalText(values.orderId),
               orderSnapshot: isOrderSnapshot(values.orderSnapshot) ? values.orderSnapshot : null,
-              referencedStatements: normalizeReferencedStatements(values.referencedStatements),
+              referencedStatements: normalizeReferencedStatements(values.referencedStatements, translate('eudr.statements.form.referencedStatementsValidation')),
               notes: optionalText(values.notes),
             }, {
               errorMessage: translate('eudr.statements.form.createError'),

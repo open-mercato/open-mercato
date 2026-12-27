@@ -75,6 +75,7 @@ import {
   type AiChatToolCallSnapshot,
 } from './useAiChat'
 import { useAiChatUpload } from './useAiChatUpload'
+import { useAiChatSessions } from './AiChatSessions'
 import { useAiShortcuts } from './useAiShortcuts'
 import { LoopTracePanel, type LoopTracePanelTrace } from './LoopTracePanel'
 import { buildAiRunTraceHref, useCanViewAiRunTrace } from './run-trace-link'
@@ -377,6 +378,11 @@ function resolveChatErrorMessage(
       return translate(
         'ai_assistant.errors.moderationUnavailable',
         'The content safety check is temporarily unavailable. Please try again in a moment.',
+      )
+    case 'conversation_read_only':
+      return translate(
+        'ai_assistant.chat.readOnlyNotice',
+        'This is a shared conversation. You can read but not reply.',
       )
     default:
       return fallback
@@ -1241,23 +1247,14 @@ export function AiChat({
   const footerRef = React.useRef<HTMLDivElement | null>(null)
   const [isCompactFooter, setIsCompactFooter] = React.useState(defaultCompactFooter)
 
-  React.useEffect(() => {
-    const element = footerRef.current
-    if (!element || typeof ResizeObserver === 'undefined') return
-
-    const updateCompactState = (width: number) => {
-      setIsCompactFooter(width < COMPACT_FOOTER_MAX_WIDTH)
-    }
-
-    updateCompactState(element.getBoundingClientRect().width)
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0]
-      if (!entry) return
-      updateCompactState(entry.contentRect.width)
-    })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [])
+  const sessionsApi = useAiChatSessions()
+  const sessionIsOwner = React.useMemo(() => {
+    if (!conversationId) return null
+    const matched = sessionsApi.state.sessions.find(
+      (session) => session.conversationId === conversationId,
+    )
+    return typeof matched?.isOwner === 'boolean' ? matched.isOwner : null
+  }, [conversationId, sessionsApi.state.sessions])
 
   const uploadedAttachmentIds = React.useMemo(
     () =>
@@ -1347,6 +1344,7 @@ export function AiChat({
     initialMessages,
     onError,
     conversationId,
+    initialIsOwner: sessionIsOwner,
     providerOverride: effectiveModelPickerValue?.providerId ?? null,
     modelOverride: effectiveModelPickerValue?.modelId ?? null,
     onConversationNotFound,
@@ -1355,6 +1353,25 @@ export function AiChat({
   const isStreaming = chat.status === 'streaming'
   const isSubmitting = chat.status === 'submitting'
   const isBusy = isStreaming || isSubmitting
+  const isComposerHidden = chat.isOwner === false || chat.isHydratingOwnership
+
+  React.useEffect(() => {
+    const element = footerRef.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+
+    const updateCompactState = (width: number) => {
+      setIsCompactFooter(width < COMPACT_FOOTER_MAX_WIDTH)
+    }
+
+    updateCompactState(element.getBoundingClientRect().width)
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      updateCompactState(entry.contentRect.width)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [isComposerHidden])
 
   React.useEffect(() => {
     onConversationIdChangeRef.current?.(chat.conversationId)
@@ -1451,7 +1468,7 @@ export function AiChat({
 
   const handleSendMessage = React.useCallback(
     (text: string) => {
-      if (!text.trim() || isBusy) return
+      if (!text.trim() || isBusy || isComposerHidden) return
       // Block send while any attachment is still uploading. Without this guard
       // the message would ship with an empty attachmentIds list (the chip is
       // visible but the server hasn't returned an id yet), the model would
@@ -1473,7 +1490,7 @@ export function AiChat({
       setPendingFiles([])
       void chat.sendMessage(text, filesToAttach.length > 0 ? filesToAttach : undefined)
     },
-    [chat, hasUploadingFiles, isBusy, isUploading, pendingFiles],
+    [chat, hasUploadingFiles, isBusy, isComposerHidden, isUploading, pendingFiles],
   )
 
   const handleSubmit = React.useCallback(() => {
@@ -1582,8 +1599,9 @@ export function AiChat({
   })
 
   React.useEffect(() => {
+    if (isComposerHidden) return
     textareaRef.current?.focus()
-  }, [])
+  }, [isComposerHidden])
 
   // Sticky-bottom autoscroll: only re-pin to the bottom when the user is
   // already there (or within a small tolerance). If they have scrolled up to
@@ -1634,8 +1652,10 @@ export function AiChat({
     setInput('')
     setPendingFiles([])
     upload.reset()
-    setTimeout(() => textareaRef.current?.focus(), 0)
-  }, [chat, upload])
+    if (!isComposerHidden) {
+      setTimeout(() => textareaRef.current?.focus(), 0)
+    }
+  }, [chat, isComposerHidden, upload])
 
   const resolvedPlaceholder =
     placeholder ?? t('ai_assistant.chat.composerPlaceholder', 'Message the AI agent...')
@@ -1687,7 +1707,7 @@ export function AiChat({
           <WelcomeState
             title={welcomeTitle}
             description={welcomeDescription}
-            suggestions={suggestions}
+            suggestions={isComposerHidden ? undefined : suggestions}
             onSuggestionClick={handleSendMessage}
           />
         ) : (
@@ -1742,8 +1762,9 @@ export function AiChat({
           {t('ai_assistant.chat.readOnlyNotice', 'This is a shared conversation. You can read but not reply.')}
         </div>
       ) : null}
+      {!isComposerHidden ? (
       <form
-        className={cn('flex min-w-0 flex-col gap-2', chat.isOwner === false && 'hidden')}
+        className="flex min-w-0 flex-col gap-2"
         onSubmit={(event) => {
           event.preventDefault()
           handleSubmit()
@@ -1886,6 +1907,7 @@ export function AiChat({
           </div>
         </div>
       </form>
+      ) : null}
 
       {debug ? (
         <AiChatDebugPanel

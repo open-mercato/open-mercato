@@ -266,17 +266,21 @@ TC-CRM-GUARD-11491 verifies that denied dictionary creates, upserts, updates and
 ### Custom route rewrite boundaries (#11490, #12884)
 
 Custom writes revalidate the merged guard payload before persistence. A purge's
-`entityType` is also its guard resource identity: a rewrite to another target
-returns localized HTTP 400 before logging, queueing or callbacks. Unchanged
-payloads keep the original target and authenticated scope through success.
+`entityType` is also its guard resource identity. A validated rewrite to another
+entity type runs the complete guard pipeline again with that target and the same
+authenticated scope. Only callbacks and metadata from the final validation pass
+run after the purge is queued. A denied target is never queued; an invalid rewrite
+or a second target change returns HTTP 400 without logging or callbacks. This
+bounds reauthorization to one extra pass and rejects cycles. Unchanged payloads
+keep the existing single validation pass. Shared guard signatures are unchanged.
 
 `custom-route-guard-payloads.test.ts` exercises registered guards through the real
 route wrapper, including purge event/callback identity and invalid rewrites.
 `entities/__integration__/TC-API-ENT-11490-registered-guard-boundaries.spec.ts`
 bootstraps the app runtime and registers guards without replacing persistence or
 scope services. It checks rewritten reply parents against another Person's real
-email anchor, committed custom-entity restrictions, and purge rejection plus a
-successful same-target control. Fixtures are scoped and cleaned up. Live execution
+email anchor, committed custom-entity restrictions, and denial of a rewritten
+purge target plus a successful reauthorized-target control. Fixtures are scoped and cleaned up. Live execution
 requires the approved integration environment; unit passes do not establish it.
 
 ## Files Touched

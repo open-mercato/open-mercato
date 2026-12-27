@@ -11,7 +11,6 @@ export const searchResultPresenterSchema = z.object({
   title: z.string(),
   subtitle: z.string().optional(),
   icon: z.string().optional(),
-  badge: z.string().optional(),
 })
 
 export const searchResultLinkSchema = z.object({
@@ -583,14 +582,17 @@ export const indexOpenApi: OpenApiRouteDoc = {
   },
 }
 
+const fulltextSettingsDescription =
+  'Returns full-text provider configuration status, capabilities, and diagnostics. SEARCH_EXCLUDE_ENCRYPTED_FIELDS defaults to the tenant data encryption setting. Its value reflects any explicit override. Setting it to false permits decrypted fields in the index.'
+
 export const fulltextSettingsOpenApi: OpenApiRouteDoc = {
   tag: 'Search',
   summary: 'Get fulltext search configuration',
-  description: 'Returns full-text provider configuration status, capabilities, and diagnostics.',
+  description: fulltextSettingsDescription,
   methods: {
     GET: {
       summary: 'Get fulltext search configuration',
-      description: 'Returns full-text provider configuration status, capabilities, and diagnostics.',
+      description: fulltextSettingsDescription,
       tags: ['Search'],
       responses: [
         { status: 200, description: 'Fulltext settings', schema: fulltextSettingsResponseSchema },

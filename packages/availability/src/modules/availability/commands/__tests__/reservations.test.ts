@@ -4,13 +4,15 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 const reserveAvailability = jest.fn()
 const releaseAvailability = jest.fn()
+const commitAvailability = jest.fn()
 jest.mock('../../lib/reservationCommands', () => ({
   reserveAvailability: (...args: unknown[]) => reserveAvailability(...args),
   releaseAvailability: (...args: unknown[]) => releaseAvailability(...args),
+  commitAvailability: (...args: unknown[]) => commitAvailability(...args),
 }))
 
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { releaseAvailabilityCommand, reserveAvailabilityCommand } from '../reservations'
+import { commitAvailabilityCommand, releaseAvailabilityCommand, reserveAvailabilityCommand } from '../reservations'
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const ORG = '22222222-2222-4222-8222-222222222222'
@@ -54,6 +56,30 @@ describe('availability reservation commands', () => {
       actionLabel: 'availability.audit.reservations.release|Release checkout stock hold',
       resourceId: 'hold-1',
       context: { reason: 'quote', status: 'released', released: true },
+    })
+  })
+
+  it('runs availability.commit through the lib, not undoable, with a translated audit label', async () => {
+    expect(commitAvailabilityCommand.id).toBe('availability.commit')
+    expect(commitAvailabilityCommand.isUndoable).toBe(false)
+    commitAvailability.mockResolvedValueOnce({ reservationId: 'hold-1', status: 'committed', shortfall: [] })
+
+    await commitAvailabilityCommand.execute({ tenantId: TENANT }, ctx)
+    expect(commitAvailability).toHaveBeenCalledWith(ctx.container, { tenantId: TENANT }, ctx)
+
+    const commitLog = await commitAvailabilityCommand.buildLog!({
+      input: { tenantId: TENANT, organizationId: ORG, orderId: 'order-1' },
+      result: { reservationId: 'hold-1', status: 'stock_lost', shortfall: [{ catalogProductId: 'p', catalogVariantId: 'v', requested: 1, available: 0 }] },
+      ctx,
+    } as never)
+    expect(commitLog).toMatchObject({
+      actionLabel: 'availability.audit.reservations.commit|Commit checkout stock hold',
+      resourceKind: 'availability.reservation',
+      resourceId: 'hold-1',
+      parentResourceId: 'order-1',
+      tenantId: TENANT,
+      organizationId: ORG,
+      context: { status: 'stock_lost', shortfallLines: 1 },
     })
   })
 })

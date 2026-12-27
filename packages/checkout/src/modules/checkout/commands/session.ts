@@ -3,20 +3,24 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import {
+  buildOptimisticLockConflictBody,
+  enforceCommandOptimisticLockWithGuards,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   CheckoutSession,
   type CheckoutSessionChannel,
   type CheckoutSessionStatus,
+  type CheckoutSessionStep,
 } from '../data/entities'
 import type { CheckoutSessionUpdateInput } from '../data/validators'
-import { emitCheckoutEvent } from '../events'
 import { assertCartCheckoutViewAvailable, canBuyerAccessCart, readCartCheckoutView } from '../lib/cartCheckoutView'
 import { assertCartReadyForCheckout } from '../lib/cartSessionConsistency'
-import { writeSessionEvent } from '../lib/sessionEvents'
+import { emitAfterCommit, writeSessionEvent, type PendingCheckoutEvent } from '../lib/sessionEvents'
 import { assertValidCheckoutSessionTransition } from '../lib/session-status-machine'
+import type { StoredQuotedTotals, StoredShippingMethod } from '../lib/sessionView'
+import { CHECKOUT_SESSION_STEPS, validateStepMove } from '../lib/sessionSteps'
 import { generateCheckoutSessionToken } from '../lib/sessionToken'
 
 /** Optimistic-lock resource kind every mutating session command pairs with the session id (C20). */
@@ -31,11 +35,6 @@ const PROCEEDING_CART_STATUSES = new Set<string>(['active', 'abandoned', 'locked
 
 type SessionScope = { tenantId: string; organizationId: string }
 type CartSessionScope = SessionScope & { cartId: string }
-
-type PendingCheckoutEvent = {
-  eventId: 'checkout.session.created' | 'checkout.session.cancelled'
-  payload: Record<string, unknown> & { sessionId: string }
-}
 
 /** §3.4 soft-dependency gate: no `cartService`, or none offering `getCheckoutView`, is `503`. */
 export function assertCartPeerAvailable(ctx: CommandRuntimeContext): void {
@@ -67,20 +66,6 @@ function isUniqueViolation(error: unknown): boolean {
   return candidate.code === '23505'
     || candidate.cause?.code === '23505'
     || candidate.name === 'UniqueConstraintViolationException'
-}
-
-async function emitAfterCommit(events: PendingCheckoutEvent[]): Promise<void> {
-  for (const event of events) {
-    try {
-      await emitCheckoutEvent(event.eventId, event.payload)
-    } catch (error) {
-      reportTelemetryError(error, {
-        module: 'checkout',
-        code: 'checkout.session_event_emit_failed',
-        attributes: { eventId: event.eventId, sessionId: event.payload.sessionId },
-      })
-    }
-  }
 }
 
 /** The cart's sessions that §9.0 decides on: the live ones, the unresolved cancellation, the pending conversion. */
@@ -318,9 +303,25 @@ const createSessionCommand: CommandHandler<CheckoutSessionCreateCommandInput, Ch
   },
 }
 
+/** A delivery selection priced by the route before the row lock (§5.3, §5.4). */
+export type CheckoutSessionDeliverySelection = {
+  shippingMethod: StoredShippingMethod
+  quotedTotals: StoredQuotedTotals | null
+  /** The session `updatedAt` the route priced against; another write in between answers `409`. */
+  pricedAgainstUpdatedAt: string
+}
+
 export type CheckoutSessionUpdateCommandInput = SessionScope & {
   sessionId: string
   patch: CheckoutSessionUpdateInput
+  /** Navigation of `POST /sessions/current/step` (§5.2); not part of the PATCH body. */
+  step?: CheckoutSessionStep
+  /** `POST /sessions/current/delivery`: the selected method and its quoted totals. */
+  delivery?: CheckoutSessionDeliverySelection
+  /** `POST /sessions/current/step` to `review`: totals re-priced from the stored method (§5.2). */
+  quotedTotals?: { value: StoredQuotedTotals; pricedAgainstUpdatedAt: string }
+  /** `POST /sessions/current/payment`: a code the route found in the session's listing (§5.5). */
+  paymentMethodCode?: string
 }
 
 export type CheckoutSessionUpdateResult = { session: CheckoutSession }
@@ -362,9 +363,82 @@ function applySessionPatch(session: CheckoutSession, patch: CheckoutSessionUpdat
   return changedKeys
 }
 
+function toIsoVersion(value: Date | string | null | undefined): string | null {
+  if (!value) return null
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
+/** A figure computed outside the row lock is stored only when no write landed since (§5.4, C20). */
+function assertPricedAgainstCurrent(row: CheckoutSession, pricedAgainstUpdatedAt: string | undefined): void {
+  if (pricedAgainstUpdatedAt === undefined) return
+  const current = toIsoVersion(row.updatedAt)
+  const expected = toIsoVersion(pricedAgainstUpdatedAt)
+  if (current === null || current === expected) return
+  throw new CrudHttpError(409, buildOptimisticLockConflictBody(current, expected ?? pricedAgainstUpdatedAt))
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right))
+    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(',')}}`
+  }
+  return JSON.stringify(value ?? null)
+}
+
 /**
- * Contact, addresses, consent and terms of an `open` session (§9.3 `PATCH /sessions/current`).
- * Token resolution and the live-cart binding (§9.0) run in the route before this command.
+ * §5.2 address change: a different shipping address drops the method and the totals priced for
+ * the old one, and a session past `delivery` goes back to it. Billing changes do not count.
+ */
+function invalidateDeliveryOnAddressChange(
+  row: CheckoutSession,
+  patch: CheckoutSessionUpdateInput,
+  previousShippingAddress: unknown,
+): string[] {
+  if (patch.shippingAddress === undefined || !row.shippingMethod) return []
+  if (canonicalJson(previousShippingAddress) === canonicalJson(row.shippingAddress)) return []
+  row.shippingMethod = null
+  row.quotedTotals = null
+  row.invalidationReason = 'address_changed'
+  return ['shippingMethod', 'quotedTotals']
+}
+
+function stepAfterAddressChange(row: CheckoutSession): CheckoutSessionStep | undefined {
+  const deliveryIndex = CHECKOUT_SESSION_STEPS.indexOf('delivery')
+  return CHECKOUT_SESSION_STEPS.indexOf(row.step) > deliveryIndex ? 'delivery' : undefined
+}
+
+/** §5.2 payment method change: a different code clears the totals; the same code is a no-op. */
+function applyPaymentMethod(row: CheckoutSession, code: string | undefined): string[] {
+  if (code === undefined || code === row.paymentMethodCode) return []
+  row.paymentMethodCode = code
+  if (!row.quotedTotals) return ['paymentMethodCode']
+  row.quotedTotals = null
+  return ['paymentMethodCode', 'quotedTotals']
+}
+
+function applyDeliverySelection(row: CheckoutSession, delivery: CheckoutSessionDeliverySelection): void {
+  row.shippingMethod = delivery.shippingMethod
+  row.quotedTotals = delivery.quotedTotals
+  row.invalidationReason = null
+}
+
+function stepsIncompleteError(steps: CheckoutSessionStep[]): CrudHttpError {
+  return new CrudHttpError(422, {
+    error: '[internal] a checkout step before the target is incomplete',
+    code: 'steps_incomplete',
+    details: { steps },
+  })
+}
+
+/**
+ * Contact, addresses, consent and terms of an `open` session (§9.3 `PATCH /sessions/current`),
+ * step navigation (`POST /sessions/current/step`, §5.2), the delivery selection
+ * (`POST /sessions/current/delivery`, §5.3) and the payment method (`POST …/payment`, §5.5). Token resolution and the live-cart
+ * binding (§9.0) run in the route before this command.
  */
 const updateSessionCommand: CommandHandler<CheckoutSessionUpdateCommandInput, CheckoutSessionUpdateResult> = {
   id: 'checkout.session.update',
@@ -373,6 +447,7 @@ const updateSessionCommand: CommandHandler<CheckoutSessionUpdateCommandInput, Ch
     const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
     // A clean identity map: the row is read under its row lock inside this transaction only.
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const events: PendingCheckoutEvent[] = []
     const session = await em.transactional(async (tx) => {
       const row = await findOneWithDecryption(
         tx,
@@ -389,18 +464,85 @@ const updateSessionCommand: CommandHandler<CheckoutSessionUpdateCommandInput, Ch
         current: row.updatedAt ?? null,
         request: ctx.request ?? null,
       })
+      assertPricedAgainstCurrent(row, input.delivery?.pricedAgainstUpdatedAt)
+      assertPricedAgainstCurrent(row, input.quotedTotals?.pricedAgainstUpdatedAt)
+      const previousShippingAddress = row.shippingAddress ?? null
       const changedKeys = applySessionPatch(row, input.patch)
-      if (changedKeys.length === 0) return row
+      const invalidatedKeys = invalidateDeliveryOnAddressChange(row, input.patch, previousShippingAddress)
+      changedKeys.push(...invalidatedKeys)
+      changedKeys.push(...applyPaymentMethod(row, input.paymentMethodCode))
+      if (input.delivery) applyDeliverySelection(row, input.delivery)
+      const fromStep = row.step
+      const toStep = input.step ?? (invalidatedKeys.length > 0 ? stepAfterAddressChange(row) : undefined)
+      if (toStep !== undefined) {
+        const { incomplete } = validateStepMove(row, toStep)
+        if (incomplete.length > 0) throw stepsIncompleteError(incomplete)
+      }
+      const stepChanged = toStep !== undefined && toStep !== fromStep
+      if (stepChanged) row.step = toStep
+      if (input.quotedTotals) {
+        row.quotedTotals = input.quotedTotals.value
+        row.invalidationReason = null
+      }
+      if (changedKeys.length === 0 && !stepChanged && !input.delivery && !input.quotedTotals) return row
       await tx.flush()
-      await writeSessionEvent(tx, {
-        ...scope,
-        sessionId: row.id,
-        kind: 'field_updated',
-        actor: 'buyer',
-        payload: { changedKeys },
-      })
+      const repricedPromotionIds = input.quotedTotals?.value.appliedPromotionIds ?? []
+      if (repricedPromotionIds.length > 0) {
+        await writeSessionEvent(tx, {
+          ...scope,
+          sessionId: row.id,
+          kind: 'promotions_evaluated',
+          actor: 'system',
+          payload: { promotionIds: repricedPromotionIds },
+        })
+      }
+      if (input.delivery) {
+        await writeSessionEvent(tx, {
+          ...scope,
+          sessionId: row.id,
+          kind: 'rate_quoted',
+          actor: 'buyer',
+          payload: {
+            deliveryMethodCode: input.delivery.shippingMethod.deliveryMethodCode,
+            source: input.delivery.shippingMethod.source,
+          },
+        })
+        const promotionIds = input.delivery.quotedTotals?.appliedPromotionIds ?? []
+        if (promotionIds.length > 0) {
+          await writeSessionEvent(tx, {
+            ...scope,
+            sessionId: row.id,
+            kind: 'promotions_evaluated',
+            actor: 'system',
+            payload: { promotionIds },
+          })
+        }
+      }
+      if (changedKeys.length > 0) {
+        await writeSessionEvent(tx, {
+          ...scope,
+          sessionId: row.id,
+          kind: 'field_updated',
+          actor: 'buyer',
+          payload: { changedKeys },
+        })
+      }
+      if (stepChanged) {
+        await writeSessionEvent(tx, {
+          ...scope,
+          sessionId: row.id,
+          kind: 'step_entered',
+          actor: 'buyer',
+          payload: { fromStep, toStep },
+        })
+        events.push({
+          eventId: 'checkout.session.stepChanged',
+          payload: { sessionId: row.id, ...scope, fromStep, toStep },
+        })
+      }
       return row
     })
+    await emitAfterCommit(events)
     return { session }
   },
 }

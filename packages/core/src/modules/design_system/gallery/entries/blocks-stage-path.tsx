@@ -4,6 +4,7 @@ import { stagePathFixtures } from '@open-mercato/ui/blocks/stage-path/fixtures'
 import { stagePathPropsSchema, type StagePathProps } from '@open-mercato/ui/blocks/contracts/stage-path'
 import { Button } from '@open-mercato/ui/primitives/button'
 import type { GalleryEntry } from '../types'
+import { useLocalizeBlockExample } from '../demos/localize-block-example'
 
 const MOVE_DELAY_MS = 700
 
@@ -13,6 +14,7 @@ const WON_OUTCOME: DealOutcome = { label: 'Won', tone: 'success', description: '
 const LOST_OUTCOME: DealOutcome = { label: 'Lost', tone: 'error', description: 'Closed today, buyer chose to wait' }
 
 function InteractiveExample() {
+  const localize = useLocalizeBlockExample()
   const base = stagePathFixtures.selectable
   const lastStageId = base.stages[base.stages.length - 1]?.id ?? base.currentStageId
   const [currentStageId, setCurrentStageId] = React.useState(base.currentStageId)
@@ -47,7 +49,7 @@ function InteractiveExample() {
     setOutcome(WON_OUTCOME)
   }
 
-  return (
+  return localize(
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 flex-col">

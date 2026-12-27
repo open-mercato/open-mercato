@@ -40,13 +40,37 @@ function buildContext(options: HarnessOptions = {}) {
   }
   const rbacService = {
     loadAcl: jest.fn(async () => ({
-      organizations: options.aclOrganizations === undefined ? null : options.aclOrganizations,
+      organizations: null,
     })),
+    resolveFeatureOrganizationAccess: jest.fn(async () => {
+      const organizations = options.aclOrganizations === undefined ? null : options.aclOrganizations
+      if (organizations === null || organizations.includes('__all__')) {
+        return {
+          unrestricted: true,
+          filterOrganizationIds: (candidates: readonly { id: string }[]) => candidates.map((candidate) => candidate.id),
+        }
+      }
+      return {
+        unrestricted: false,
+        filterOrganizationIds: (candidates: readonly { id: string; ancestorIds?: readonly string[] | null }[]) =>
+          candidates
+            .filter((candidate) => [candidate.id, ...(candidate.ancestorIds ?? [])].some((id) => organizations.includes(id)))
+            .map((candidate) => candidate.id),
+      }
+    }),
+  }
+  const em = {
+    findOne: jest.fn(async (_entity: unknown, where: { id?: string; tenant?: string }) => {
+      if (where.tenant && where.tenant !== TENANT_ID) return null
+      if (!where.id) return null
+      return { id: where.id, ancestorIds: [] }
+    }),
   }
   const services: Record<string, unknown> = {
     customerMfaPrincipalResolver: resolver,
     mfaAdminService,
     rbacService,
+    em,
   }
   const ctx = {
     auth: { sub: 'admin-1', tenantId: TENANT_ID, orgId: ORG_ID },
@@ -95,14 +119,19 @@ describe('security.admin.portal_mfa.reset command', () => {
     expect(harness.sessionService.revokeAllUserSessions).not.toHaveBeenCalled()
   })
 
-  test('rejects a customer user outside the actor organization scope with 404', async () => {
+  test('rejects a customer user outside the actor organization scope with 404 even when combined ACL is unrestricted', async () => {
     const harness = buildContext({ customerOrganizationId: OTHER_ORG_ID, aclOrganizations: [ORG_ID] })
 
     await expect(handler!.execute(
       { customerUserId: CUSTOMER_ID, reason: 'Lost device' },
       harness.ctx as never,
     )).rejects.toMatchObject({ status: 404 })
-    expect(harness.rbacService.loadAcl).toHaveBeenCalledWith('admin-1', { tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(harness.rbacService.resolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+      'admin-1',
+      ['security.portal_mfa.reset'],
+      { tenantId: TENANT_ID },
+    )
+    expect(harness.rbacService.loadAcl).not.toHaveBeenCalled()
     expect(harness.mfaAdminService.resetPrincipalMfa).not.toHaveBeenCalled()
     expect(harness.sessionService.revokeAllUserSessions).not.toHaveBeenCalled()
   })

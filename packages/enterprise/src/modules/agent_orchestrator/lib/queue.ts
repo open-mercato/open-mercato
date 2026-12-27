@@ -14,6 +14,12 @@ export const AGENT_ORCHESTRATOR_PROCESS_EXECUTION_QUEUE = 'agent-process-executi
  */
 export const AGENT_ORCHESTRATOR_EVAL_SUITE_QUEUE = 'agent-orchestrator-eval-suite'
 
+/**
+ * Every-minute system sweep that fails external runs left in `waiting_external`
+ * past their deadline (`external_timeout`) and cancels them at the provider.
+ */
+export const AGENT_ORCHESTRATOR_EXTERNAL_RUN_EXPIRY_QUEUE = 'agent-external-run-expiry'
+
 /** Daily global model price-catalog sync (LiteLLM + models.dev). One system-scope job. */
 export const AGENT_ORCHESTRATOR_PRICING_SYNC_QUEUE = 'agent-orchestrator-pricing-sync'
 

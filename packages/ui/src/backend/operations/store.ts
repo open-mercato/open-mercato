@@ -1,6 +1,8 @@
 "use client"
 import * as React from 'react'
 import type { OperationMetadataPayload } from '@open-mercato/shared/lib/commands/operationMetadata'
+import { getCurrentOrganizationScope, readRequestOrganizationScope } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { workspaceStorageKey } from '../utils/workspaceStorage'
 
 export type OperationEntry = OperationMetadataPayload & {
   receivedAt: number
@@ -15,11 +17,12 @@ export type UndoneEntry = OperationEntry & {
 type OperationStoreState = {
   stack: OperationEntry[]
   undone: UndoneEntry[]
+  refusedUndoTokens: string[]
 }
 
-const DEFAULT_STATE: OperationStoreState = { stack: [], undone: [] }
+const DEFAULT_STATE: OperationStoreState = { stack: [], undone: [], refusedUndoTokens: [] }
 
-const STORAGE_KEY = 'om:last-operations:v1'
+const STORAGE_NAMESPACE = 'last-operations:v1'
 const STACK_LIMIT = 20
 const LAST_OPERATION_TTL_MS = 60_000
 const DEFAULT_LAST_OPERATION_AUTO_DISMISS_MS = 10_000
@@ -39,9 +42,35 @@ const LAST_OPERATION_AUTO_DISMISS_MS = resolveAutoDismissMs(
 const STACK_RETENTION_MS = 10 * 60_000
 
 let internalState: OperationStoreState = DEFAULT_STATE
+let storageKey: string | null = null
 
-if (typeof window !== 'undefined') {
-  internalState = loadState()
+let operationUserId: string | null = null
+let pending: { key: string; stack: OperationEntry[] } | null = null
+
+export function getOperationStorageKey() {
+  if (storageKey || !operationUserId) return storageKey
+  const scope = readRequestOrganizationScope()
+  return scope ? workspaceStorageKey(STORAGE_NAMESPACE, operationUserId, scope) : null
+}
+
+export function useOperationStorageKey() {
+  return React.useSyncExternalStore(subscribe, () => storageKey, () => null)
+}
+
+export function setOperationOwner(userId: string | null, scope = getCurrentOrganizationScope()) {
+  if (typeof window === 'undefined') return
+  const nextKey = workspaceStorageKey(STORAGE_NAMESPACE, userId, scope)
+  if (nextKey && nextKey === storageKey) return
+  operationUserId = userId
+  storageKey = nextKey
+  internalState = nextKey ? loadState(nextKey) : DEFAULT_STATE
+  const early = pending
+  pending = null
+  if (early && early.key === nextKey) {
+    updateState((prev) => ({ ...prev, stack: [...prev.stack, ...early.stack], undone: [] }))
+    return
+  }
+  emit()
 }
 
 const emitter = new EventTarget()
@@ -52,9 +81,9 @@ function now() {
     : Date.now()
 }
 
-function loadState(): OperationStoreState {
+function loadState(key: string): OperationStoreState {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
+    const raw = window.localStorage.getItem(key)
     if (!raw) return DEFAULT_STATE
     const parsed = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object') return DEFAULT_STATE
@@ -67,7 +96,10 @@ function loadState(): OperationStoreState {
           return { ...hydrated, undoneAt }
         })
       : []
-    return pruneState({ stack, undone })
+    const refusedUndoTokens = Array.isArray(parsed.refusedUndoTokens)
+      ? parsed.refusedUndoTokens.filter((token: unknown): token is string => typeof token === 'string').slice(-STACK_LIMIT)
+      : []
+    return pruneState({ stack, undone, refusedUndoTokens })
   } catch {
     return DEFAULT_STATE
   }
@@ -107,10 +139,10 @@ function hydrateEntry(entry: unknown): OperationEntry {
   }
 }
 
-function persist(state: OperationStoreState) {
-  if (typeof window === 'undefined') return
+function persist(state: OperationStoreState, key = storageKey) {
+  if (typeof window === 'undefined' || !key) return
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+    window.localStorage.setItem(key, JSON.stringify(state))
   } catch {
     // ignore storage quota errors
   }
@@ -131,7 +163,7 @@ function pruneState(state: OperationStoreState): OperationStoreState {
     .filter((entry) => timestamp - entry.undoneAt <= STACK_RETENTION_MS)
     .sort((a, b) => a.undoneAt - b.undoneAt)
     .slice(-STACK_LIMIT)
-  const next = { stack, undone }
+  const next = { stack, undone, refusedUndoTokens: state.refusedUndoTokens }
   return next
 }
 
@@ -167,14 +199,18 @@ export function useOperationStore<T>(selector: (state: OperationStoreState) => T
 
 export function pushOperation(meta: OperationMetadataPayload) {
   if (typeof window === 'undefined') return
+  const entry: OperationEntry = { ...meta, receivedAt: now() }
+  if (!storageKey) {
+    const key = getOperationStorageKey()
+    if (!key) return
+    const stack = pending?.key === key ? pending.stack : []
+    pending = { key, stack: [...stack, entry].slice(-STACK_LIMIT) }
+    return
+  }
   updateState((prev) => {
-    const entry: OperationEntry = {
-      ...meta,
-      receivedAt: now(),
-    }
     const stack = prev.stack.filter((item) => item.id !== entry.id && item.undoToken !== entry.undoToken)
     stack.push(entry)
-    return { stack, undone: [] }
+    return { ...prev, stack, undone: [] }
   })
 }
 
@@ -210,36 +246,58 @@ export function markUndoSuccess(undoTokens: string | string[]) {
     const undone = removed.length
       ? [...prev.undone, ...removed.map((entry) => ({ ...entry, undoneAt: now() }))]
       : prev.undone
-    return { stack: nextStack, undone }
+    return { ...prev, stack: nextStack, undone }
   })
+}
+
+function removeUndoTokens(stack: OperationEntry[], tokens: ReadonlySet<string>): OperationEntry[] {
+  const remainingStack: OperationEntry[] = []
+  for (const entry of stack) {
+    if (tokens.has(entry.undoToken)) continue
+    const bulk = entry.bulkUndoTokens
+    if (!bulk?.length) {
+      remainingStack.push(entry)
+      continue
+    }
+    const remaining = bulk.filter((token) => !tokens.has(token))
+    if (remaining.length === bulk.length) {
+      remainingStack.push(entry)
+    } else if (remaining.length > 0) {
+      remainingStack.push({ ...entry, bulkUndoTokens: remaining, bulkCount: remaining.length })
+    }
+  }
+  return remainingStack
 }
 
 export function dismissOperation(undoTokens: string | string[], options: { includeEarlier?: boolean } = {}) {
   if (typeof window === 'undefined') return
-  const tokenSet = new Set(Array.isArray(undoTokens) ? undoTokens : [undoTokens])
-  if (tokenSet.size === 0) return
+  const tokens = new Set(Array.isArray(undoTokens) ? undoTokens : [undoTokens])
+  if (tokens.size === 0) return
   updateState((prev) => {
     if (options.includeEarlier) {
-      const boundary = prev.stack.findLastIndex((entry) => tokenSet.has(entry.undoToken))
-      return { stack: prev.stack.slice(boundary + 1), undone: prev.undone }
+      const boundary = prev.stack.findLastIndex((entry) => tokens.has(entry.undoToken))
+      return { ...prev, stack: prev.stack.slice(boundary + 1) }
     }
-    const nextStack: OperationEntry[] = []
-    for (const entry of prev.stack) {
-      if (tokenSet.has(entry.undoToken)) continue
-      const bulk = entry.bulkUndoTokens && entry.bulkUndoTokens.length > 0 ? entry.bulkUndoTokens : null
-      if (!bulk) {
-        nextStack.push(entry)
-        continue
-      }
-      const remaining = bulk.filter((token) => !tokenSet.has(token))
-      if (remaining.length === bulk.length) {
-        nextStack.push(entry)
-      } else if (remaining.length > 0) {
-        nextStack.push({ ...entry, bulkUndoTokens: remaining, bulkCount: remaining.length })
-      }
-    }
-    return { stack: nextStack, undone: prev.undone }
+    return { ...prev, stack: removeUndoTokens(prev.stack, tokens) }
   })
+}
+
+export function markUndoRefused(undoToken: string, operationOwner: string | null) {
+  if (typeof window === 'undefined' || !operationOwner) return
+  const retire = (prev: OperationStoreState): OperationStoreState => ({
+    ...prev,
+    stack: removeUndoTokens(prev.stack, new Set([undoToken])),
+    refusedUndoTokens: [...prev.refusedUndoTokens.filter((token) => token !== undoToken), undoToken].slice(-STACK_LIMIT),
+  })
+  if (operationOwner === storageKey) {
+    updateState(retire)
+  } else {
+    persist(pruneState(retire(loadState(operationOwner))), operationOwner)
+  }
+}
+
+export function useRefusedUndoTokens(): string[] {
+  return useOperationStore((state) => state.refusedUndoTokens)
 }
 
 export type CoalesceOptions = {
@@ -279,27 +337,20 @@ export function coalesceLastOperations(count: number, options: CoalesceOptions =
       bulkCount: tail.length,
       receivedAt: now(),
     }
-    return { stack: [...head, synthetic], undone: prev.undone }
+    return { ...prev, stack: [...head, synthetic] }
   })
 }
 
 export function markRedoConsumed(logId: string) {
   if (typeof window === 'undefined') return
   updateState((prev) => ({
-    stack: prev.stack,
+    ...prev,
     undone: prev.undone.filter((entry) => entry.id !== logId),
   }))
 }
 
 export function getLastOperation(): OperationEntry | null {
-  const state = getClientSnapshot()
-  if (!state.stack.length) return null
-  const last = state.stack[state.stack.length - 1]
-  const lastExecuted = Date.parse(last.executedAt)
-  const cutoff = now() - LAST_OPERATION_TTL_MS
-  if (Number.isFinite(lastExecuted) && lastExecuted < cutoff) return null
-  if (!Number.isFinite(lastExecuted) && last.receivedAt < cutoff) return null
-  return last
+  return getLastOperationFromState(getClientSnapshot())
 }
 
 export function useLastOperation(): OperationEntry | null {
@@ -307,7 +358,7 @@ export function useLastOperation(): OperationEntry | null {
 }
 
 function getLastOperationFromState(state: OperationStoreState): OperationEntry | null {
-  if (!state.stack.length) return null
+  if (!storageKey || !state.stack.length) return null
   const last = state.stack[state.stack.length - 1]
   const timestamp = now()
   const executedAt = Date.parse(last.executedAt)
@@ -319,18 +370,19 @@ function getLastOperationFromState(state: OperationStoreState): OperationEntry |
 }
 
 export function useRedoCandidate(): UndoneEntry | null {
-  return useOperationStore((state) => (state.undone.length ? state.undone[state.undone.length - 1] : null))
+  return useOperationStore((state) => (storageKey && state.undone.length ? state.undone[state.undone.length - 1] : null))
 }
 
 export function hasRedoCandidate(logId: string): boolean {
   const state = getClientSnapshot()
-  if (!state.undone.length) return false
+  if (!storageKey || !state.undone.length) return false
   const top = state.undone[state.undone.length - 1]
   return top.id === logId
 }
 
 export function clearAllOperations() {
   if (typeof window === 'undefined') return
+  pending = null
   internalState = DEFAULT_STATE
   persist(internalState)
   emit()
@@ -339,4 +391,5 @@ export function clearAllOperations() {
 export const operationStackConstants = {
   LAST_OPERATION_TTL_MS,
   LAST_OPERATION_AUTO_DISMISS_MS,
+  STACK_RETENTION_MS,
 }

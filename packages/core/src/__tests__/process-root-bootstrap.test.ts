@@ -59,6 +59,25 @@ beforeEach(() => {
   modulesMock.mockReturnValue([])
 })
 
+it('can replay the legacy encryption registration after disposing the first caller', async () => {
+  const first = createContainer().register({ em: asValue({ id: 'first' }) })
+  await bootstrap(first)
+  const service = first.resolve('tenantEncryptionService')
+  const registration = first.registrations.tenantEncryptionService
+  await first.dispose()
+  const second = createContainer().register({
+    em: asValue({ id: 'second' }),
+    cache: asValue({}),
+    tenantEncryptionService: registration,
+  })
+  try {
+    expect(second.resolve('tenantEncryptionService')).not.toBe(service)
+    expect(second.resolve('tenantEncryptionService').em).toBe(second.resolve('em'))
+  } finally {
+    await second.dispose()
+  }
+})
+
 it('keeps process infrastructure across generations and encryption bound to the resolving caller', async () => {
   const firstRoot = createContainer()
   const secondRoot = createContainer()

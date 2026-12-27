@@ -105,13 +105,89 @@ describe('Date locale settings page permissions and errors', () => {
     expect(within(preview).getByText(expected)).toBeVisible()
   })
 
-  it('translates transport failures instead of showing browser error text', async () => {
-    jest.mocked(readApiResultOrThrow).mockRejectedValue(new TypeError('Failed to fetch'))
+  it('translates transport failures instead of showing browser error text and recovers on retry', async () => {
+    const plDict = await import('../../../../i18n/pl.json')
+    jest.mocked(readApiResultOrThrow)
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(payload)
     renderWithProviders(<DateLocaleSettingsPage />, {
       locale: 'pl',
-      dict: { 'configs.dateLocale.errors.load': 'Nie udało się załadować ustawień daty i czasu.' },
+      dict: plDict.default,
     })
-    expect(await screen.findByText('Nie udało się załadować ustawień daty i czasu.')).toBeInTheDocument()
+    expect(await screen.findByText('Nie udało się wczytać ustawień daty i godziny.')).toBeInTheDocument()
     expect(screen.queryByText('Failed to fetch')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+    expect(await screen.findByTestId('date-locale-preview')).toBeVisible()
+    expect(readApiResultOrThrow).toHaveBeenCalledTimes(2)
+  })
+
+  it('translates 5xx server failures instead of showing raw server text and recovers on retry', async () => {
+    const plDict = await import('../../../../i18n/pl.json')
+    jest.mocked(readApiResultOrThrow)
+      .mockRejectedValueOnce(new Error('Internal Server Error'))
+      .mockResolvedValueOnce(payload)
+    renderWithProviders(<DateLocaleSettingsPage />, {
+      locale: 'pl',
+      dict: plDict.default,
+    })
+    expect(await screen.findByText('Nie udało się wczytać ustawień daty i godziny.')).toBeInTheDocument()
+    expect(screen.queryByText('Internal Server Error')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Spróbuj ponownie' }))
+    expect(await screen.findByTestId('date-locale-preview')).toBeVisible()
+    expect(readApiResultOrThrow).toHaveBeenCalledTimes(2)
+  })
+
+  it('saves on Ctrl+Enter and Meta+Enter from select and time zone fields', async () => {
+    grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
+    jest.mocked(updateCrud).mockClear().mockResolvedValue({ ok: true, result: payload } as Awaited<ReturnType<typeof updateCrud>>)
+    renderWithProviders(<DateLocaleSettingsPage />)
+
+    const localeField = await screen.findByRole('combobox', { name: (name) => name.replace(/ \*$/, '') === 'Formatting locale' })
+    fireEvent.keyDown(localeField, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(updateCrud).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Save settings/ })[0]).not.toBeDisabled())
+
+    const timeZoneField = screen.getByRole('combobox', { name: (name) => name.replace(/ \*$/, '') === 'Time zone' })
+    fireEvent.focus(timeZoneField)
+    fireEvent.change(timeZoneField, { target: { value: 'New York' } })
+    fireEvent.keyDown(timeZoneField, { key: 'ArrowDown' })
+    fireEvent.keyDown(timeZoneField, { key: 'Enter', metaKey: true })
+    await waitFor(() => expect(updateCrud).toHaveBeenCalledTimes(2))
+    expect(updateCrud).toHaveBeenLastCalledWith(
+      'configs/date-locale',
+      expect.objectContaining({ timeZone: 'America/New_York' }),
+      expect.any(Object),
+    )
+  })
+
+  it('explains a missing env default clearly even when a tenant time zone is configured', async () => {
+    grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
+    jest.mocked(readApiResultOrThrow).mockResolvedValue({
+      ...payload,
+      settings: { ...payload.settings, timeZone: 'Europe/Warsaw' },
+    })
+    renderWithProviders(<DateLocaleSettingsPage />)
+
+    expect(await screen.findByText(/no environment default/)).toBeInTheDocument()
+    expect(screen.queryByText(/nothing configured/)).not.toBeInTheDocument()
+  })
+
+  it('renders grammatical Polish inheritance hint without colon or accusative slip', async () => {
+    grantedFeatures = ['configs.date_locale.view', 'configs.date_locale.manage']
+    const plDict = await import('../../../../i18n/pl.json')
+    renderWithProviders(<DateLocaleSettingsPage />, {
+      locale: 'pl',
+      dict: plDict.default,
+    })
+
+    expect(
+      await screen.findByText(
+        'Tryb automatyczny używa strefy czasowej urządzenia każdego użytkownika (brak domyślnego ustawienia środowiska).',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/używa:/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/strefę czasową urządzenia/)).not.toBeInTheDocument()
   })
 })

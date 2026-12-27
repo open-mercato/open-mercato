@@ -172,4 +172,37 @@ describe('Meilisearch driver clearIndex completion acknowledgement', () => {
     expect(indexFn).not.toHaveBeenCalled()
     expect(deleteAllDocuments).not.toHaveBeenCalled()
   })
+
+  it('awaits Meilisearch task completion in purge and clearOrganization and throws when deletion fails (#9074)', async () => {
+    const deleteDocuments = jest
+      .fn()
+      .mockResolvedValueOnce({ taskUid: 401, status: 'enqueued' })
+      .mockResolvedValueOnce({ taskUid: 402, status: 'enqueued' })
+      .mockResolvedValueOnce({ taskUid: 403, status: 'enqueued' })
+    const waitForTask = jest
+      .fn()
+      .mockResolvedValueOnce({ uid: 401, status: 'failed', error: { code: 'invalid_search_filter' } })
+      .mockResolvedValueOnce({ uid: 402, status: 'succeeded' })
+      .mockResolvedValueOnce({ uid: 403, status: 'failed', error: { code: 'index_not_found' } })
+
+    jest.mocked(Meilisearch).mockImplementation(
+      () =>
+        ({
+          index: jest.fn(() => ({ deleteDocuments })),
+          tasks: { waitForTask },
+        }) as unknown as Meilisearch,
+    )
+
+    const driver = createMeilisearchDriver({ host: 'http://meilisearch.test', timeoutMs: 8_000 })
+
+    await expect(driver.purge!('customers:customer_entity', TENANT_TARGET, 'org-1')).rejects.toThrow(
+      '[internal] Meilisearch deleteByFilter task 401 ended with status failed (invalid_search_filter)',
+    )
+    await expect(driver.clearOrganization!(TENANT_TARGET, 'org-1')).resolves.toBeUndefined()
+    await expect(driver.purge!('customers:customer_entity', TENANT_TARGET, 'org-1')).resolves.toBeUndefined()
+
+    expect(waitForTask).toHaveBeenNthCalledWith(1, 401, { timeout: 8_000 })
+    expect(waitForTask).toHaveBeenNthCalledWith(2, 402, { timeout: 8_000 })
+    expect(waitForTask).toHaveBeenNthCalledWith(3, 403, { timeout: 8_000 })
+  })
 })

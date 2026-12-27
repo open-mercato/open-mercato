@@ -47,7 +47,7 @@ const ORDERED_QUANTITY = 4
 type ShipmentItem = { shipment: { id: string }; orderLine: { id: string }; quantity: string }
 
 function setWorld(options: {
-  shipments: Array<{ id: string }>
+  shipments: Array<{ id: string; status?: string | null }>
   shipmentItems: ShipmentItem[]
   quantityUnit?: string | null
   references?: Record<string, string | null>
@@ -401,6 +401,32 @@ describe('sales.orders.lines.upsert shipment guard (issue #3993)', () => {
     const { caught } = await runUpsert(editInput({ quantity: 1, unitPriceNet: 5, unitPriceGross: 6 }))
     expect(isCrudHttpError(caught) && (caught as CrudHttpError).status === 409).toBe(false)
   })
+
+  it.each(['canceled', 'cancelled'])(
+    'allows lowering the quantity and editing prices when the only shipment is %s (issue #3530)',
+    async (status) => {
+      setWorld({
+        shipments: [{ id: SHIPMENT_ID, status }],
+        shipmentItems: [{ shipment: { id: SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '4' }],
+      })
+      const { caught } = await runUpsert(editInput({ quantity: 1, unitPriceNet: 50, unitPriceGross: 61.5 }))
+      expect(isCrudHttpError(caught) && (caught as CrudHttpError).status === 409).toBe(false)
+    },
+  )
+
+  it.each(['pending', 'packed'])(
+    'still rejects lowering quantity or changing price when a %s shipment exists (issue #3530)',
+    async (status) => {
+      setWorld({
+        shipments: [{ id: SHIPMENT_ID, status }],
+        shipmentItems: [{ shipment: { id: SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '2' }],
+      })
+      const { caught, em } = await runUpsert(editInput({ quantity: 1 }))
+      expect(isCrudHttpError(caught)).toBe(true)
+      expect((caught as CrudHttpError).status).toBe(409)
+      expect(em.flush).not.toHaveBeenCalled()
+    },
+  )
 
   it.each([
     ['service reference', { serviceId: SERVICE_ID }],

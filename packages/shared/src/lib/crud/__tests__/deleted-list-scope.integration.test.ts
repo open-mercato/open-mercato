@@ -3,8 +3,10 @@ import { EntitySchema } from '@mikro-orm/core'
 import { MikroORM } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { z } from 'zod'
+import { CustomFieldDef } from '@open-mercato/core/modules/entities/data/entities'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 
 const mockGetAuth = jest.fn<Promise<AuthContext>, []>()
 const mockResolve = jest.fn<unknown, [string]>()
@@ -102,7 +104,7 @@ describePostgres('persisted deleted-record list scope', () => {
       dbName: databaseName,
       user: 'postgres',
       password,
-      entities: [recoveryRecordSchema],
+      entities: [recoveryRecordSchema, CustomFieldDef],
     })
     await orm.schema.create()
     const entityManager = orm.em.fork()
@@ -144,6 +146,61 @@ describePostgres('persisted deleted-record list scope', () => {
     expect(result.status).toBe(200)
     const records = exportResult.parse(await result.json())
     expect(records.map(({ Id }) => Id).sort()).toEqual([liveId, deletedId].sort())
+  })
+
+  it('projects scoped list and export continuation rows with the validated request context', async () => {
+    if (!orm) throw new Error('[internal] Integration database was not initialized')
+    const batchSize = 100
+    const selectedOrganizationId = randomUUID()
+    const userId = randomUUID()
+    const visibleIds = Array.from({ length: batchSize + 1 }, () => randomUUID()).sort()
+    const entityManager = orm.em.fork()
+    const records = [
+      ...visibleIds.map((id) => ({ id, tenantId, organizationId: selectedOrganizationId, deletedAt: null })),
+      { id: randomUUID(), tenantId: randomUUID(), organizationId: selectedOrganizationId, deletedAt: null },
+    ]
+    entityManager.persist(records.map((record) => entityManager.create(RecoveryRecord, record)))
+    await entityManager.flush()
+
+    const requestManager = orm.em.fork()
+    const queryEngine = new BasicQueryEngine(requestManager)
+    mockResolve.mockImplementation((name) => {
+      if (name === 'queryEngine') return queryEngine
+      if (name === 'em') return requestManager
+      return undefined
+    })
+    mockGetAuth.mockResolvedValue({ sub: userId, tenantId, orgId: selectedOrganizationId })
+
+    const route = makeCrudRoute({
+      metadata: { GET: { requireAuth: true } },
+      orm: { entity: RecoveryRecord },
+      list: {
+        schema: z.object({ pageSize: z.coerce.number(), format: z.literal('json').optional() }),
+        entityId: 'example:recovery_list_record',
+        fields: ['id'],
+        disableListCache: true,
+        transformItem: (item: { id: string }, ctx) => ({
+          id: item.id,
+          viewer: ctx?.auth?.sub,
+          selectedOrganization: ctx?.selectedOrganizationId,
+          requestedPageSize: ctx?.query.pageSize,
+        }),
+        export: {
+          formats: ['json'],
+          batchSize,
+          columns: ['id', 'viewer', 'selectedOrganization', 'requestedPageSize'].map((field) => ({ field, header: field })),
+        },
+      },
+    })
+    const expectedRow = (id: string) => ({ id, viewer: userId, selectedOrganization: selectedOrganizationId, requestedPageSize: 1 })
+    const listUrl = 'http://localhost/api/example/recovery-list?pageSize=1'
+    const list = await route.GET(new Request(listUrl))
+    expect(list.status).toBe(200)
+    expect(await list.json()).toMatchObject({ items: [expectedRow(visibleIds[0])], total: visibleIds.length })
+
+    const exported = await route.GET(new Request(`${listUrl}&format=json`))
+    expect(exported.status).toBe(200)
+    expect(await exported.json()).toEqual(visibleIds.map(expectedRow))
   })
 
   it('requires authentication for a recovery list', async () => {

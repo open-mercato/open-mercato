@@ -256,6 +256,8 @@ Keep `TokenSearchStrategy`, the `tokens` strategy ID, existing facade imports an
 
 ## 📝 Migration & Backward Compatibility
 
+The deal board can supply an internal ID reader for a scoped single-source lookup. The built-in provider hands the existing parameterized select to that reader for use in a bounded batch on the same executor and visibility scope. Each reader falls back to its original execution if a batch fails, preserving its own retry behavior. The deal board reuses search definitions within the request and keeps stage filters and candidate limits separate. Regression coverage verifies a single statement for three scoped candidate reads and preserves tenant and organization bindings in the token select.
+
 The package extraction adds no schema migrations or backfill beyond `#11916` and preserves all public facade imports, CLI commands, and events. Preserve `#11916`'s Emergency Security Exception decisions (no raw `token` writes on `compact_v2`; `@deprecated earliest-removal=0.13.0` on `OM_SEARCH_STORE_RAW_TOKENS`, `OM_SEARCH_HASH_ALGO`, and `buildAggregateSearchFilter` while keeping `'search_text'` wildcard read compatibility during the deprecation window). Existing apps and standalone templates upgrade through normal workspace/package versions across `legacy_v1`, `legacy_v1_with_shadow`, and `compact_v2`; deploy web, workers, and CLI with matching package versions and qualify a mixed-version rolling upgrade against the same database. Changes to hashing, runtime provider selection, or alternate physical backends (such as a `GIN int8[]` driver) remain separate designs.
 
 When the implementation PR ships, document the additive public contract surfaces (`@open-mercato/search-token-provider-postgres`, the new `src/providers/<token-family>.ts` app registration family and generated manifest, the new `@open-mercato/shared/lib/search/tokenProvider` export subpath, and the additive `SearchTokenProvider` / `SearchTokenPostgresSupport` interfaces) in `UPGRADE_NOTES.md` and record their stability classification in `BACKWARD_COMPATIBILITY.md` (Change Records index plus §2, §4, and §14 entries).
@@ -392,6 +394,8 @@ None.
 - **Fully compliant**: Approved — ready for implementation once `#11893` lands.
 
 ## Changelog
+
+- 2026-12-19 — Batch scoped deal board candidate ID reads and single-source token lookups through the existing query engines and PostgreSQL token provider.
 
 - 2026-12-09 — Post-merge alignment with shipped `#12074` (`9bdf06b12f`): updated `kysely` packaging guidance from pinned `dependencies` to optional `peerDependencies` (`>=0.29.5 <1.0.0`) on `@open-mercato/search-token-provider-postgres` (no direct `kysely` pin on `shared`) and noted `CROSS_WORKSPACE_PACKED_TESTS` selection for `packed.smoke.test.ts`.
 

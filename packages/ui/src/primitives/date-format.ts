@@ -698,9 +698,13 @@ export function todayInZone(timeZone: string | null | undefined = getActiveDateL
  * midnight: reading that back locally names the PREVIOUS day west of UTC, which is the mirror image
  * of the bug above. Use `toUtcDateInputValue` for those; see its note for how to tell them apart.
  */
-export function toDateInputValue(value: string | Date | null | undefined): string | null {
+export function toDateInputValue(value: string | Date | null | undefined, timeZone?: string | null): string | null {
   const parsed = parseDisplayValue(value)
-  return parsed ? formatWithPublicDateFormat(parsed, 'yyyy-MM-dd') : null
+  if (!parsed) return null
+  if (timeZone && !isFloatingValue(value)) {
+    return todayInZone(timeZone, parsed)
+  }
+  return formatWithPublicDateFormat(parsed, 'yyyy-MM-dd')
 }
 
 /**

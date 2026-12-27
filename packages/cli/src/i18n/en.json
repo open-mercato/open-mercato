@@ -1,4 +1,5 @@
 {
+  "cli.init.complete": "App initialization complete!",
   "cli.init.errors.concurrentInitialization": "Another initialization already started for this database. Check its result before retrying.",
   "cli.init.errors.incompleteInitialization": "Initialization has started but has not completed for {database}. Check the prior initialization logs. Use --reinstall only if you intend to erase the database and start over.",
   "cli.init.errors.initializationStateMissing": "Could not record completion for this initialization attempt. Check the database and initialization logs before retrying.",

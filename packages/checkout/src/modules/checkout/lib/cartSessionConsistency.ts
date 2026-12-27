@@ -7,8 +7,10 @@ export const SALES_CHANNEL_UNRESOLVED_CODE = 'sales_channel_unresolved'
 
 /** The part of the `ecommerce` store context checkout reads (SPEC-029), declared locally (D-R5-18). */
 export type CheckoutStoreContext = {
-  store: { id: string }
+  store: { id: string; settings?: unknown }
   channel: { salesChannelId: string } | null
+  tenantId?: string
+  organizationId?: string
 }
 
 type StoreContextResolver = {
@@ -98,6 +100,40 @@ export async function resolveCheckoutStoreContext(
   }
 }
 
+export type RequestStoreContext = CheckoutStoreContext & { tenantId: string; organizationId: string }
+
+/**
+ * The store context the request's host resolves to, or null when no storefront answers for it
+ * (no `ecommerce`, an API host, a refused host, a context without tenant or organization). A store
+ * context that fails server-side answers `503 checkout_sessions_unavailable`.
+ */
+export async function resolveRequestStoreContext(
+  container: SoftResolver,
+  request: Request,
+): Promise<RequestStoreContext | null> {
+  const storeContextService = tryResolve<StoreContextResolver>(container, 'storeContextService')
+  if (!storeContextService || typeof storeContextService.resolve !== 'function') return null
+  try {
+    const context = await storeContextService.resolve(request)
+    if (!context?.tenantId || !context.organizationId) return null
+    return { ...context, tenantId: context.tenantId, organizationId: context.organizationId }
+  } catch (error) {
+    const status = storeResolutionStatus(error)
+    if (status === null) throw error
+    if (status >= 500) throw checkoutSessionsUnavailableError('the store context could not be resolved')
+    return null
+  }
+}
+
+/** The tenant and organization of the store the request's host resolves to (see `resolveRequestStoreContext`). */
+export async function resolveRequestStoreScope(
+  container: SoftResolver,
+  request: Request,
+): Promise<{ tenantId: string; organizationId: string } | null> {
+  const context = await resolveRequestStoreContext(container, request)
+  return context ? { tenantId: context.tenantId, organizationId: context.organizationId } : null
+}
+
 /**
  * §7.1 check 5 (D-R5-CH9): the cart's own sales channel, else for a storefront cart the store's
  * default channel binding. The pay-link fallback (the link's `sales_channel_id`) joins with link
@@ -113,6 +149,19 @@ export function resolveCheckoutSalesChannelId(
 }
 
 /**
+ * R10/C21: a cart token presented on a store of another tenant or organization answers the same
+ * `404` as an unknown token, so the storefront never confirms that the token exists elsewhere.
+ */
+function assertStoreContextOwnsCart(
+  storeContext: CheckoutStoreContext | null,
+  cart: Pick<CartConsistencyCartSnapshot, 'tenantId' | 'organizationId'>,
+): void {
+  if (!storeContext?.tenantId) return
+  if (storeContext.tenantId === cart.tenantId && storeContext.organizationId === cart.organizationId) return
+  throw new CrudHttpError(404, { error: '[internal] cart not found' })
+}
+
+/**
  * Runs §7.1 checks 4 and 5 against one fresh store-context resolution and returns the resolved
  * sales channel.
  */
@@ -123,6 +172,7 @@ export async function assertCartReadyForCheckout(input: {
   request: Request | null | undefined
 }): Promise<{ salesChannelId: string }> {
   const storeContext = await resolveCheckoutStoreContext(input.container, input.cart, input.request)
+  assertStoreContextOwnsCart(storeContext, input.cart)
   assertCartMatchesCheckoutScope({
     cart: input.cart,
     session: input.session,

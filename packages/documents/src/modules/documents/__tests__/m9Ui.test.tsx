@@ -50,7 +50,8 @@ jest.mock('@open-mercato/ui/backend/RowActions', () => ({
 }))
 
 import { DocumentsTable } from '../backend/documents/DocumentsTable'
-import type { DocumentRow } from '../backend/documents/documentsListTypes'
+import { normalizeDocuments, type DocumentRow } from '../backend/documents/documentsListTypes'
+import { formatDateTime } from '../backend/documents/documentUi'
 
 const baseCapabilities = {
   canView: true,
@@ -123,6 +124,16 @@ function renderTable(rows: DocumentRow[], overrides: Partial<React.ComponentProp
 }
 
 describe('M9 documents table', () => {
+  it('displays the latest body activity and sends the metadata version to row actions', () => {
+    const updatedAt = '2026-07-10T10:00:00.000Z'
+    const lastActivityAt = '2026-07-14T11:00:00.000Z'
+    const rows = normalizeDocuments({ items: [makeRow({ updatedAt, lastActivityAt })] }, [], 'Unknown')
+    const handlers = renderTable(rows)
+    expect(screen.getByText(formatDateTime(lastActivityAt, '', 'en'))).toBeTruthy()
+    fireEvent.click(screen.getByText('documents.actions.archive'))
+    expect(handlers.onArchiveToggle).toHaveBeenCalledWith(expect.objectContaining({ updatedAt }))
+  })
+
   it('renders an accessible star toggle that reports the favorite state and fires the handler', () => {
     const handlers = renderTable([makeRow({ isFavorite: true })])
     const star = screen.getByRole('button', { name: 'documents.actions.unfavorite' })

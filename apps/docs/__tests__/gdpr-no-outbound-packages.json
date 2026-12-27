@@ -8,6 +8,9 @@
   "apps/mercato": {
     "reason": "Host Next.js application that wires installed modules and provider packages; direct calls are loopback-only, and external flows belong to the enabled provider packages."
   },
+  "apps/storefront": {
+    "reason": "Reference storefront that calls only the deployment's own Open Mercato API (STOREFRONT_API_URL) from its server; fonts and assets are bundled, and it has no third-party clients."
+  },
   "assisted-selling": {
     "reason": "Business module backed strictly by local PostgreSQL/MikroORM with no outbound network clients."
   },
@@ -74,6 +77,9 @@
   "onboarding": {
     "reason": "Workspace onboarding module backed by local PostgreSQL/MikroORM; delegates email delivery to the registered channel transport (demo feedback goes to ADMIN_EMAIL)."
   },
+  "product-configurator": {
+    "reason": "Opt-in product configuration model engine backed strictly by local PostgreSQL/MikroORM with no outbound network calls."
+  },
   "promotions": {
     "reason": "Promotions and discount rules engine backed strictly by local PostgreSQL/MikroORM with no outbound network calls."
   },
@@ -97,9 +103,6 @@
   },
   "scheduler-provider-postgres": {
     "reason": "PostgreSQL advisory-lock and polling scheduler trigger provider using local PostgreSQL only."
-  },
-  "scheduler-trigger-postgres": {
-    "reason": "Deprecated compatibility re-export of scheduler-provider-postgres using local PostgreSQL only."
   },
   "search-token-provider-postgres": {
     "reason": "PostgreSQL HMAC search token index provider using the local application database only."

@@ -96,7 +96,7 @@ describe('customer_groups data-exit GDPR return declaration', () => {
       }),
       expect.objectContaining({
         id: 'customer_groups.purchase_approvals',
-        tables: ['customer_purchase_approvals'],
+        tables: ['customer_purchase_approvals', 'customer_purchase_approval_email_deliveries'],
         handler: 'customerPurchaseApprovalPrivacyHandler',
       }),
     ])
@@ -126,12 +126,14 @@ describe('customer_groups data-exit GDPR return declaration', () => {
       'customer_groups:customer_group_membership',
       'customer_groups:customer_group_terms',
       'customer_groups:customer_purchase_approval',
+      'customer_groups:customer_purchase_approval_email_delivery',
     ])
 
     const strictOrgTables = new Set([
       'customer_credit_accounts',
       'customer_credit_ledger_entries',
       'customer_purchase_approvals',
+      'customer_purchase_approval_email_deliveries',
     ])
     const tenantSharedOrgTables = new Set([
       'customer_groups',
@@ -203,6 +205,28 @@ describe('customer_groups data-exit GDPR return declaration', () => {
       amount_gross_currency_code: 'USD',
       amount_gross_currency_decimal_places: 2,
     })
+  })
+
+  it('exports e-mail delivery rows without the recipient id', () => {
+    const policy = customerGroupsDataExit.gdprReturn!.entities!['customer_groups:customer_purchase_approval_email_delivery']
+    const result = projectGdprReturnRecord({
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9',
+      organization_id: ORG_ID,
+      tenant_id: TENANT_ID,
+      approval_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9',
+      kind: 'approved',
+      recipient_key: 'OMIT_RECIPIENT',
+      created_at: '2026-12-18T10:00:00.000Z',
+    }, policy)
+
+    expect(result.projected).toEqual({
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9',
+      organization_id: ORG_ID,
+      approval_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9',
+      kind: 'approved',
+      created_at: '2026-12-18T10:00:00.000Z',
+    })
+    expect(result.omittedFields).toEqual(['recipient_key', 'tenant_id'])
   })
 
   it('projects customer_group and customer_group_membership while omitting tenant_id and opaque metadata', () => {

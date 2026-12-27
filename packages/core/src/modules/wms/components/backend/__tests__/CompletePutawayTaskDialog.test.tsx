@@ -205,12 +205,15 @@ describe('CompletePutawayTaskDialog', () => {
       />,
     )
 
-    fireEvent.click(screen.getByTestId('complete-putaway-submit'))
+    const submitButton = screen.getByTestId('complete-putaway-submit')
+    fireEvent.click(submitButton)
 
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
     expect(mockApiCall.mock.calls[0][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(task.updatedAt)
+    // Wait for handleSubmit's finally block to clear `submitting` and re-enable the button before clicking again.
+    await waitFor(() => expect(submitButton).not.toBeDisabled())
 
-    fireEvent.click(screen.getByTestId('complete-putaway-submit'))
+    fireEvent.click(submitButton)
 
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(2))
     expect(mockApiCall.mock.calls[1][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(freshUpdatedAt)
@@ -251,11 +254,15 @@ describe('CompletePutawayTaskDialog', () => {
       />,
     )
 
-    fireEvent.click(screen.getByTestId('complete-putaway-submit'))
+    const submitButton = screen.getByTestId('complete-putaway-submit')
+    fireEvent.click(submitButton)
     await waitFor(() => expect(capturedOperation).toBeTruthy())
+    await waitFor(() => expect(submitButton).not.toBeDisabled())
     expect(mockApiCall.mock.calls[0][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(task.updatedAt)
 
-    await capturedOperation!()
+    await act(async () => {
+      await capturedOperation!()
+    })
     expect(mockApiCall).toHaveBeenCalledTimes(2)
     expect(mockApiCall.mock.calls[1][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(freshUpdatedAt)
   })

@@ -49,10 +49,56 @@ async function listCompanyCustomerUserIds(em: EntityManager, facts: ApprovalAudi
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
 }
 
+// Within one batch run (the hourly expiry tick) many events share a company, so the
+// company's deciders are resolved once per `(tenant, organization, customer)` and reused.
+// Only a lookup that fully succeeded is cached; a failed one is retried by the next event.
+export type ApprovalAudienceCache = Map<string, string[]>
+
+export function createApprovalAudienceCache(): ApprovalAudienceCache {
+  return new Map()
+}
+
+function audienceCacheKey(facts: ApprovalAudienceFacts): string {
+  return `${facts.tenantId}:${facts.organizationId}:${facts.customerId}`
+}
+
+async function resolveCompanyDeciderIds(
+  em: EntityManager,
+  rbac: PortalApprovalRbac,
+  approval: ApprovalAudienceFacts,
+  cache: ApprovalAudienceCache | null,
+): Promise<string[]> {
+  const cacheKey = audienceCacheKey(approval)
+  const cached = cache?.get(cacheKey)
+  if (cached) return cached
+
+  const scope = { tenantId: approval.tenantId, organizationId: approval.organizationId }
+  let complete = true
+  let companyUserIds: string[] = []
+  try {
+    companyUserIds = await listCompanyCustomerUserIds(em, approval)
+  } catch (error) {
+    complete = false
+    reportAudienceFailure(error, 'customer_groups.approval_audience.company_users_failed', approval)
+  }
+  const deciderIds: string[] = []
+  for (const userId of companyUserIds) {
+    try {
+      if (await rbac.userHasAllFeatures(userId, [PORTAL_APPROVAL_DECIDE_FEATURE], scope)) deciderIds.push(userId)
+    } catch (error) {
+      complete = false
+      reportAudienceFailure(error, 'customer_groups.approval_audience.rbac_failed', approval)
+    }
+  }
+  if (complete) cache?.set(cacheKey, deciderIds)
+  return deciderIds
+}
+
 export async function resolveApprovalPortalRecipientIds(input: {
   em: EntityManager
   rbac: PortalApprovalRbac | null
   approval: ApprovalAudienceFacts
+  cache?: ApprovalAudienceCache | null
 }): Promise<string[]> {
   const { em, rbac, approval } = input
   const recipients = new Set<string>()
@@ -68,20 +114,7 @@ export async function resolveApprovalPortalRecipientIds(input: {
   }
 
   if (rbac) {
-    let companyUserIds: string[] = []
-    try {
-      companyUserIds = await listCompanyCustomerUserIds(em, approval)
-    } catch (error) {
-      reportAudienceFailure(error, 'customer_groups.approval_audience.company_users_failed', approval)
-    }
-    for (const userId of companyUserIds) {
-      if (recipients.has(userId)) continue
-      try {
-        if (await rbac.userHasAllFeatures(userId, [PORTAL_APPROVAL_DECIDE_FEATURE], scope)) recipients.add(userId)
-      } catch (error) {
-        reportAudienceFailure(error, 'customer_groups.approval_audience.rbac_failed', approval)
-      }
-    }
+    for (const userId of await resolveCompanyDeciderIds(em, rbac, approval, input.cache ?? null)) recipients.add(userId)
   }
 
   return recipients.size > 0 ? Array.from(recipients) : [NO_PORTAL_RECIPIENT_ID]

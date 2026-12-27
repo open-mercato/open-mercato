@@ -9,9 +9,13 @@
  * every subscribed webhook silently stopped firing.
  */
 
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createQueue } from '@open-mercato/queue'
 import { registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
+import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/di/container'),
@@ -24,6 +28,15 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () => ({
   getCustomerAuthFromRequest: jest.fn(),
   requireCustomerFeature: jest.fn(),
+}))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  ...jest.requireActual('@open-mercato/core/modules/directory/utils/organizationScope'),
+  resolveOrganizationScopeForRequest: jest.fn(async ({ auth }: { auth: { tenantId?: string | null; orgId?: string | null } }) => ({
+    selectedId: auth.orgId ?? null,
+    filterIds: auth.orgId ? [auth.orgId] : null,
+    allowedIds: auth.orgId ? [auth.orgId] : null,
+    tenantId: auth.tenantId ?? null,
+  })),
 }))
 jest.mock('@open-mercato/checkout/modules/checkout/lib/rateLimiter', () => ({
   enforceCheckoutRateLimit: jest.fn(async () => null),
@@ -48,12 +61,14 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 jest.mock('../../lib/delivery', () => ({
   createWebhookDelivery: jest.fn(),
+  emitWebhookDeliveryEnqueued: jest.fn(async () => undefined),
 }))
 jest.mock('../../lib/queue', () => ({
   enqueueWebhookDelivery: jest.fn(),
 }))
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationRecipients', () => ({
   getScopedNotificationRecipientUserIds: jest.fn(),
+  resolveNotificationRecipientScope: jest.fn(),
 }))
 jest.mock('../../lib/integration-state', () => ({
   isWebhookIntegrationEnabled: jest.fn(),
@@ -61,9 +76,12 @@ jest.mock('../../lib/integration-state', () => ({
 
 import handler, { metadata as dispatchMetadata } from '../outbound-dispatch'
 import { createEventBus, registerGlobalEventTap } from '@open-mercato/events/bus'
-import handleQueuedEvent from '@open-mercato/events/modules/events/workers/events.worker'
+import handleQueuedEvent, { EVENTS_QUEUE_NAME } from '@open-mercato/events/modules/events/workers/events.worker'
 import { createNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
-import { getScopedNotificationRecipientUserIds } from '@open-mercato/core/modules/notifications/lib/notificationRecipients'
+import {
+  getScopedNotificationRecipientUserIds,
+  resolveNotificationRecipientScope,
+} from '@open-mercato/core/modules/notifications/lib/notificationRecipients'
 import { NOTIFICATION_SSE_EVENTS } from '@open-mercato/core/modules/notifications/lib/events'
 import type { Notification } from '@open-mercato/core/modules/notifications/data/entities'
 import { DELETE as deleteAdminUser } from '@open-mercato/core/modules/customer_accounts/api/admin/users/[id]'
@@ -73,6 +91,7 @@ import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_
 import { eventScopeProvenanceVersion, organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { POST as submitPayLink } from '@open-mercato/checkout/modules/checkout/api/pay/[slug]/submit/route'
 import '@open-mercato/checkout/modules/checkout/commands/transactions'
+import '@open-mercato/core/modules/customer_accounts/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { emitOrderLifecycleEventsForTransition } from '@open-mercato/core/modules/sales/lib/orderLifecycleEvents'
@@ -227,7 +246,35 @@ function setUpIsolatedSubscriptions(scope: { tenantId: string; organizationId: s
   return bus
 }
 
-const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve))
+async function withWebhookEventWorker(
+  bus: ReturnType<typeof setUpIsolatedSubscriptions>,
+  run: (processNext: () => Promise<void>) => Promise<void>,
+) {
+  const queueDirectory = await mkdtemp(join(tmpdir(), 'outbound-webhook-'))
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    QUEUE_BASE_DIR: queueDirectory,
+    OM_EVENTS_SINGLE_DELIVERY: 'true',
+  })
+  try {
+    const queue = createQueue<Parameters<typeof handleQueuedEvent>[0]['payload']>(EVENTS_QUEUE_NAME, 'local')
+    try {
+      const workerServices: Record<string, unknown> = { eventBus: bus, em: createDispatchEntityManagers().rootEm }
+      await run(async () => {
+        const result = await queue.process((job, context) => handleQueuedEvent(job, {
+          ...context,
+          resolve: <T,>(name: string): T => workerServices[name] as T,
+        }), { limit: 2 })
+        expect(result).toMatchObject({ processed: 1, failed: 0 })
+      })
+    } finally {
+      await queue.close()
+    }
+  } finally {
+    env.restore()
+    await rm(queueDirectory, { recursive: true, force: true })
+  }
+}
 
 describe('outbound dispatch through a real producer', () => {
   afterEach(() => {
@@ -433,6 +480,10 @@ describe('outbound dispatch through a real producer', () => {
     }
     const service = createNotificationService({ em: em as unknown as EntityManager, eventBus: bus })
     jest.mocked(getScopedNotificationRecipientUserIds).mockResolvedValue([recipientUserId])
+    jest.mocked(resolveNotificationRecipientScope).mockResolvedValue({
+      scopedUserIds: [recipientUserId],
+      activeUserIds: [recipientUserId],
+    })
     const input = { type: 'test.notification', title: 'Notice', recipientUserId }
     try {
       if (tenantRuntime) {
@@ -444,21 +495,23 @@ describe('outbound dispatch through a real producer', () => {
           run: (_context, callback) => callback(),
         })
       }
-      await service.create(input, { tenantId: scope.tenantId, organizationId: null })
-      expect(tap).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.CREATED, expect.objectContaining({
-        tenantId: scope.tenantId, organizationId: null, recipientUserId,
-      }), tenantRuntime ? { tenantId: scope.tenantId } : undefined)
-      expect(transaction.flush).toHaveBeenCalled()
-      expect(createWebhookDelivery).not.toHaveBeenCalled()
+      await withWebhookEventWorker(bus, async (processNext) => {
+        await service.create(input, { tenantId: scope.tenantId, organizationId: null })
+        expect(tap).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.CREATED, expect.objectContaining({
+          tenantId: scope.tenantId, organizationId: null, recipientUserId,
+        }), undefined)
+        expect(transaction.flush).toHaveBeenCalled()
+        await processNext()
+        expect(createWebhookDelivery).not.toHaveBeenCalled()
 
-      await service.create(input, scope)
-      expect(tap).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.CREATED, expect.objectContaining({
-        ...scope, recipientUserId,
-      }), scope)
-      const deliveries = jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => [
-        delivery.eventId, delivery.webhook.id,
-      ])
-      expect(deliveries).toEqual([['notifications.created', 'matching'], [NOTIFICATION_SSE_EVENTS.CREATED, 'matching']])
+        await service.create(input, scope)
+        expect(tap).toHaveBeenCalledWith(NOTIFICATION_SSE_EVENTS.CREATED, expect.objectContaining({
+          ...scope, recipientUserId,
+        }), scope)
+        expect(createWebhookDelivery).not.toHaveBeenCalled()
+        await processNext()
+      })
+      expect(createWebhookDelivery).not.toHaveBeenCalled()
 
       await bus.emit('test.tenant.announced', {}, { tenantId: scope.tenantId })
       const tenantWide = jest.mocked(createWebhookDelivery).mock.calls
@@ -491,14 +544,24 @@ describe('outbound dispatch through a real producer', () => {
     ['portal', deletePortalUser],
   ] as const)('delivers customer deletion from the %s route only in the deleted account scope', async (_role, remove) => {
     const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
-    const user = { ...scope, id: 'user', email: 'user@example.test' }
+    const user = { ...scope, id: '33333333-3333-4333-8333-333333333333', email: 'user@example.test' }
     const identity = { tenantId: scope.tenantId, orgId: scope.organizationId, sub: 'admin', customerEntityId: 'company' }
     ;(getAuthFromRequest as jest.Mock).mockResolvedValue(identity)
     ;(getCustomerAuthFromRequest as jest.Mock).mockResolvedValue(identity)
     ;(findOneWithDecryption as jest.Mock).mockResolvedValue(user)
+    const routeEm: { findOne: jest.Mock; transactional: jest.Mock } = {
+      findOne: jest.fn(async () => user),
+      transactional: jest.fn(),
+    }
+    routeEm.transactional.mockImplementation(async (work: (tx: typeof routeEm) => Promise<unknown>) => work(routeEm))
     const services = {
-      em: { findOne: jest.fn(async () => user) },
-      rbacService: { userHasAllFeatures: jest.fn(async () => true) },
+      commandBus: new CommandBus(),
+      actionLogService: { log: jest.fn(async () => null) },
+      em: routeEm,
+      rbacService: {
+        userHasAllFeatures: jest.fn(async () => true),
+        getGrantedFeatures: jest.fn(async () => ['customer_accounts.*']),
+      },
       customerRbacService: {
         loadAcl: jest.fn(async () => ({ isPortalAdmin: true })),
         invalidateUserCache: jest.fn(),
@@ -506,13 +569,24 @@ describe('outbound dispatch through a real producer', () => {
       customerUserService: { softDelete: jest.fn() },
       customerSessionService: { revokeAllUserSessions: jest.fn() },
     }
-    ;(createRequestContainer as jest.Mock).mockResolvedValue({ resolve: (name: keyof typeof services) => services[name] })
-    setUpIsolatedSubscriptions(scope)
-
-    const response = await remove(new Request('https://merchant.example', { method: 'DELETE' }), { params: { id: user.id } })
-    await flushMicrotasks()
-    expect(response.status).toBe(200)
-    if (_role === 'portal') expect(services.customerRbacService.loadAcl).toHaveBeenCalledWith(identity.sub, scope)
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      hasRegistration: (name: string) => Object.prototype.hasOwnProperty.call(services, name),
+      resolve: (name: keyof typeof services) => services[name],
+    })
+    const bus = setUpIsolatedSubscriptions(scope)
+    await withWebhookEventWorker(bus, async (processNext) => {
+      const response = await remove(new Request('https://merchant.example', { method: 'DELETE' }), { params: { id: user.id } })
+      expect(response.status).toBe(200)
+      expect(createWebhookDelivery).not.toHaveBeenCalled()
+      await processNext()
+    })
+    if (_role === 'portal') {
+      expect(services.customerRbacService.loadAcl).toHaveBeenCalledWith(
+        identity.sub,
+        scope,
+        { bypassCache: true, em: routeEm },
+      )
+    }
     expect(services.customerUserService.softDelete).toHaveBeenCalled()
     expect(jest.mocked(createWebhookDelivery).mock.calls.map(([delivery]) => [
       delivery.eventId, delivery.webhook.id, delivery.payload.id,
@@ -594,7 +668,10 @@ describe('outbound dispatch through a real producer', () => {
         },
       },
     }
-    ;(createRequestContainer as jest.Mock).mockResolvedValue({ resolve: (name: keyof typeof services) => services[name] })
+    ;(createRequestContainer as jest.Mock).mockResolvedValue({
+      hasRegistration: (name: string) => Object.prototype.hasOwnProperty.call(services, name),
+      resolve: (name: keyof typeof services) => services[name],
+    })
 
     const previousOrigin = process.env.APP_URL
     process.env.APP_URL = 'https://merchant.example'

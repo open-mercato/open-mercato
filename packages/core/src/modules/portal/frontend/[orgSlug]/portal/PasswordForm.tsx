@@ -29,7 +29,7 @@ export function PortalPasswordForm({ params, verify = false, beforeForm, afterFo
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState(false)
+  const [success, setSuccess] = useState<{ passwordSet?: boolean } | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const token = searchParams.get('token')
   const emailChangeConfirmOnly = verify && searchParams.get('mode') === 'email-change'
@@ -67,14 +67,14 @@ export function PortalPasswordForm({ params, verify = false, beforeForm, afterFo
       try {
         const endpoint = verify ? '/api/customer_accounts/email/verify' : '/api/customer_accounts/password/reset-confirm'
         const payload = emailChangeConfirmOnly ? { token } : { token, password }
-        const result = await apiCall<{ ok: boolean; error?: string }>(endpoint, {
+        const result = await apiCall<{ ok: boolean; error?: string; passwordSet?: boolean }>(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         })
 
         if (result.ok && result.result?.ok) {
-          setSuccess(true)
+          setSuccess({ passwordSet: verify ? result.result.passwordSet : true })
           return
         }
 
@@ -116,6 +116,14 @@ export function PortalPasswordForm({ params, verify = false, beforeForm, afterFo
   }
 
   if (success) {
+    const successMessage = success.passwordSet === true
+      ? t('portal.resetPassword.success.message', 'You can now sign in with your new password.')
+      : emailChangeConfirmOnly
+        ? t('portal.verify.emailChange.success.message', 'Your existing password has not changed. You can now sign in with your updated email address.')
+        : success.passwordSet === false
+          ? t('portal.verify.success.passwordNotSet', 'No new password was set. Use your existing sign-in method or reset your password.')
+          : null
+
     return (
       <div className="mx-auto w-full max-w-sm">
         <div className="mb-8 text-center">
@@ -127,11 +135,11 @@ export function PortalPasswordForm({ params, verify = false, beforeForm, afterFo
             : t('portal.resetPassword.success.description', 'Your password has been successfully reset.')}</p>
         </div>
 
-        <Alert>
-          <AlertDescription>{emailChangeConfirmOnly
-            ? t('portal.verify.emailChange.success.message', 'Your existing password has not changed. You can now sign in with your updated email address.')
-            : t('portal.resetPassword.success.message', 'You can now sign in with your new password.')}</AlertDescription>
-        </Alert>
+        {successMessage && (
+          <Alert>
+            <AlertDescription>{successMessage}</AlertDescription>
+          </Alert>
+        )}
 
         <div className="mt-6 text-center">
           <Link href={`/${orgSlug}/portal/login`} className="font-medium text-foreground underline underline-offset-4 hover:opacity-80">

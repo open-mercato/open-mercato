@@ -22,6 +22,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import {
   deleteGeneralEntityIfExists,
   expectId,
+  getTokenScope,
   readJsonSafe,
 } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withNextRuntime } from '@open-mercato/core/helpers/integration/nextRuntime'
@@ -51,6 +52,18 @@ export const integrationMeta = {
 }
 
 test.describe.configure({ timeout: 120_000 })
+
+function buildSuperAdminCommandAuth(superToken: string) {
+  const scope = getTokenScope(superToken)
+  expect(scope.userId).toBeTruthy()
+  expect(scope.tenantId).toBeTruthy()
+  return {
+    sub: scope.userId,
+    tenantId: scope.tenantId,
+    orgId: scope.organizationId || null,
+    isSuperAdmin: true,
+  }
+}
 
 async function withContainer<T>(run: (container: AwilixContainer) => Promise<T>): Promise<T> {
   return withNextRuntime(async () => {
@@ -577,7 +590,7 @@ test('TC-PRIVACY-011: authorization, live/restored/wrong tenant, stale token, mi
           input: { id: target.tenantId },
           ctx: {
             container,
-            auth: { sub: randomUUID(), tenantId: control.tenantId, orgId: null, isSuperAdmin: true },
+            auth: buildSuperAdminCommandAuth(superToken),
             organizationScope: null,
             selectedOrganizationId: null,
             organizationIds: null,
@@ -749,7 +762,7 @@ test('TC-PRIVACY-011: partial storage outage fails closed as incomplete, blocks 
           input: { id: target.tenantId },
           ctx: {
             container,
-            auth: { sub: randomUUID(), tenantId: control.tenantId, orgId: null, isSuperAdmin: true },
+            auth: buildSuperAdminCommandAuth(superToken),
             organizationScope: null,
             selectedOrganizationId: null,
             organizationIds: null,
@@ -1278,7 +1291,7 @@ test('TC-PRIVACY-011: tenant-scoped S3 object removal, 503 acknowledged-cleanup 
           input: { id: target.tenantId },
           ctx: {
             container,
-            auth: { sub: randomUUID(), tenantId: control.tenantId, orgId: null, isSuperAdmin: true },
+            auth: buildSuperAdminCommandAuth(superToken),
             organizationScope: null,
             selectedOrganizationId: null,
             organizationIds: null,
@@ -1564,7 +1577,7 @@ test('TC-PRIVACY-011: real search provider purge removes target tenant tokens an
           async () =>
             withContainer(async (container) => {
               const searchService = container.resolve<SearchServiceRuntime>('searchService')
-              const hits = await searchService.search(targetMarker, {
+              const hits = await searchService.search(targetProfileId, {
                 tenantId: target.tenantId,
                 organizationId: target.orgIds[0],
                 strategies: ['fulltext'],
@@ -1580,7 +1593,7 @@ test('TC-PRIVACY-011: real search provider purge removes target tenant tokens an
           async () =>
             withContainer(async (container) => {
               const searchService = container.resolve<SearchServiceRuntime>('searchService')
-              const hits = await searchService.search(controlMarker, {
+              const hits = await searchService.search(controlProfileId, {
                 tenantId: control.tenantId,
                 organizationId: control.orgIds[0],
                 strategies: ['fulltext'],
@@ -1674,7 +1687,7 @@ test('TC-PRIVACY-011: real search provider purge removes target tenant tokens an
     if (fulltextActive) {
       const targetFulltextHits = await withContainer(async (container) => {
         const searchService = container.resolve<SearchServiceRuntime>('searchService')
-        return searchService.search(targetMarker, {
+        return searchService.search(targetProfileId, {
           tenantId: target.tenantId,
           strategies: ['fulltext'],
         })
@@ -1683,7 +1696,7 @@ test('TC-PRIVACY-011: real search provider purge removes target tenant tokens an
 
       const controlFulltextHits = await withContainer(async (container) => {
         const searchService = container.resolve<SearchServiceRuntime>('searchService')
-        return searchService.search(controlMarker, {
+        return searchService.search(controlProfileId, {
           tenantId: control.tenantId,
           organizationId: control.orgIds[0],
           strategies: ['fulltext'],

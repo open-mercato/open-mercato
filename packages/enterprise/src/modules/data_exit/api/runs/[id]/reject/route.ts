@@ -6,6 +6,7 @@ import { dataExitErasureRejectSchema, dataExitRunIdSchema } from '../../../../da
 import {
   apiError,
   hasScopeFeatures,
+  isApiKeyAuth,
   loadAccessibleRun,
   requiredFeaturesForErasureMode,
   resolveDataExitRequest,
@@ -28,6 +29,9 @@ export async function POST(req: Request, route: RouteContext) {
   const resolved = await resolveDataExitRequest(req)
   if (!resolved.ok) return resolved.response
   const { ctx } = resolved
+  if (isApiKeyAuth(ctx.auth)) {
+    return apiError('api_key_approval_forbidden', 403, { errorCode: 'data_exit.erasure.api_key_approval_forbidden' })
+  }
 
   const parsed = dataExitErasureRejectSchema.safeParse(await readJsonSafe(req, {}))
   if (!parsed.success) {
@@ -63,7 +67,7 @@ export async function POST(req: Request, route: RouteContext) {
     const result = await service.rejectErasure(
       {
         actorUserId: ctx.auth.sub,
-        isApiKey: ctx.auth.isApiKey,
+        isApiKey: false,
         tenantId: run.tenantId,
         organizationId: run.organizationId ?? null,
         via: 'api',
@@ -75,6 +79,9 @@ export async function POST(req: Request, route: RouteContext) {
     return NextResponse.json(result, { status: 200 })
   } catch (error) {
     if (error instanceof DataExitError) {
+      if (error.code === 'api_key_approval_forbidden') {
+        return apiError('api_key_approval_forbidden', 403, { errorCode: 'data_exit.erasure.api_key_approval_forbidden' })
+      }
       if (error.code === 'self_approval_forbidden') {
         return apiError('self_approval_forbidden', 403, { errorCode: 'data_exit.erasure.self_approval_forbidden' })
       }
@@ -101,7 +108,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid input', schema: dataExitErrorSchema },
         { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
-        { status: 403, description: 'Self-rejection forbidden or missing permissions', schema: dataExitErrorSchema },
+        { status: 403, description: 'Self-rejection forbidden, API-key rejection forbidden, or missing permissions', schema: dataExitErrorSchema },
         { status: 404, description: 'Run not found', schema: dataExitErrorSchema },
         { status: 409, description: 'Run not pending approval', schema: dataExitErrorSchema },
       ],

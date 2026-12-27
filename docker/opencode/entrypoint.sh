@@ -24,6 +24,15 @@ json_escape() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
+# A native Linux bind mount can require a numeric uid without a passwd entry.
+if [ -z "${OPENCODE_CONFIG_DIR:-}" ] && [ ! -w /home/opencode/.config/opencode ]; then
+  HOME=$(mktemp -d) || exit 1
+  export HOME
+  export OPENCODE_CONFIG_DIR="$HOME/.config/opencode"
+  mkdir -p "$OPENCODE_CONFIG_DIR" || exit 1
+  ln -s /home/opencode/.config/opencode/{agents,skills} "$OPENCODE_CONFIG_DIR/" || exit 1
+fi
+
 CONFIG_DIR="${OPENCODE_CONFIG_DIR:-/home/opencode/.config/opencode}"
 CONFIG_FILE="${CONFIG_DIR}/opencode.jsonc"
 

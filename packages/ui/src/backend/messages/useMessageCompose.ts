@@ -4,10 +4,12 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { MESSAGE_COMPOSER_UPLOAD_PREFIX } from '@open-mercato/shared/modules/messages/compose-payload'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChromePolicy } from '../BackendChromeProvider'
+import { useModuleEnabled } from '../modules/useModuleEnabled'
 import { flash } from '../FlashMessages'
 import { apiCall, withScopedApiRequestHeaders } from '../utils/apiCall'
 import { buildOptimisticLockHeader } from '../utils/optimisticLock'
 import { surfaceRecordConflict } from '../conflicts'
+import { formatDisplayDateTime } from '../../primitives/date-format'
 import type {
   AttachmentListResponse,
   MessageComposerProps,
@@ -18,6 +20,8 @@ import type {
 import type { MessagePriority } from './message-priority'
 import type { TagsInputOption } from '../inputs/TagsInput'
 import {
+  buildReplyAllExternalEmails,
+  type ReplyAllSource,
   useComposeDraftOperation,
   useComposeSendOperation,
   useForwardSubmitOperation,
@@ -92,6 +96,10 @@ export type UseMessageComposeResult = {
   attachmentEntityId: string
   attachmentRecordId: string
   showAttachmentSection: boolean
+  canManageAttachments: boolean
+  attachmentUploadDenied: boolean
+  attachmentViewDenied: boolean
+  attachmentsModuleEnabled: boolean | null
   recipientIds: string[]
   setRecipientIds: React.Dispatch<React.SetStateAction<string[]>>
   messageType: string
@@ -108,6 +116,10 @@ export type UseMessageComposeResult = {
   setVisibility: React.Dispatch<React.SetStateAction<'public' | 'internal'>>
   externalEmail: string
   setExternalEmail: React.Dispatch<React.SetStateAction<string>>
+  externalEmails: string[]
+  setExternalEmails: React.Dispatch<React.SetStateAction<string[]>>
+  sendSeparately: boolean
+  setSendSeparately: React.Dispatch<React.SetStateAction<boolean>>
   senderOptions: MessageSenderOption[]
   senderChannelId: string
   setSenderChannelId: React.Dispatch<React.SetStateAction<string>>
@@ -133,7 +145,11 @@ export type UseMessageComposeResult = {
   loadAttachmentIds: () => Promise<string[]>
   handleSaveDraft: () => void
   handleBack: () => void
-  handleSubmit: ({ saveAsDraft }?: { saveAsDraft?: boolean }) => Promise<boolean>
+  handleSubmit: ({ saveAsDraft, scheduledAt }?: { saveAsDraft?: boolean; scheduledAt?: string }) => Promise<boolean>
+  canSchedule: boolean
+  scheduleMaxDays: number
+  handleSchedule: (scheduledAt: string) => Promise<boolean>
+  validateBeforeSchedule: () => boolean
   handleDialogOpenChange: (nextOpen: boolean) => void
   handleKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void
 }
@@ -156,6 +172,7 @@ export function useMessageCompose({
   senderOptions,
   defaultValues,
   expectedUpdatedAt = null,
+  scheduling = null,
   onSuccess,
   onCancel,
 }: UseMessageComposeParams): UseMessageComposeResult {
@@ -173,7 +190,15 @@ export function useMessageCompose({
   const [bodyFormat, setBodyFormat] = React.useState<'text' | 'markdown'>('text')
   const [priority, setPriority] = React.useState<MessagePriority>('normal')
   const [visibility, setVisibility] = React.useState<'public' | 'internal'>('internal')
-  const [externalEmail, setExternalEmail] = React.useState('')
+  const [externalEmails, setExternalEmails] = React.useState<string[]>([])
+  const [sendSeparately, setSendSeparately] = React.useState(false)
+  const externalEmail = externalEmails[0] ?? ''
+  const setExternalEmail = React.useCallback<React.Dispatch<React.SetStateAction<string>>>((value) => {
+    setExternalEmails((current) => {
+      const next = (typeof value === 'function' ? value(current[0] ?? '') : value).trim()
+      return next ? [next] : []
+    })
+  }, [])
   const [attachmentIds, setAttachmentIds] = React.useState<string[]>([])
   const [sendViaEmail, setSendViaEmail] = React.useState(false)
   const [contextActionRequired, setContextActionRequired] = React.useState(false)
@@ -189,6 +214,15 @@ export function useMessageCompose({
   const [submitFieldErrors, setSubmitFieldErrors] = React.useState<Record<string, string> | null>(null)
   // Empty means the platform sender: the default the composer has always used.
   const [selectedSender, setSelectedSender] = React.useState<MessageSenderOption | null>(null)
+  const setSenderChannelId = React.useCallback<React.Dispatch<React.SetStateAction<string>>>((action) => {
+    setSelectedSender((current) => {
+      const id = typeof action === 'function' ? action(current?.id ?? '') : action
+      if (id === current?.id) return current
+      if (!id) return null
+      return senderOptions?.find((option) => option.id === id)
+        ?? { id, label: t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.') }
+    })
+  }, [senderOptions, t])
   // Tracks whether the composer is currently in the "open" lifecycle so the init
   // effect below only runs on the closed → open transition, not on every parent
   // re-render that produces a new `defaultValues` / `contextObject` reference
@@ -240,20 +274,26 @@ export function useMessageCompose({
 
   const isComposePublicVisibility = variant === 'compose' && visibility === 'public'
 
+  const attachmentsModuleEnabled = useModuleEnabled('attachments')
   const attachmentEntityId = variant === 'compose' && messageId ? 'messages:message' : 'attachments:library'
   const attachmentRecordId = variant === 'compose' && messageId ? messageId : temporaryAttachmentRecordId
-  const replyAttachmentAccessDenied = variant === 'reply'
-    && chromePolicy.features !== undefined
+  const attachmentPolicyPending = chromePolicy.state === 'pending'
+  const attachmentViewDenied = chromePolicy.features !== undefined
     && !hasFeature(chromePolicy.features, 'attachments.view')
-  const showAttachmentSection = variant !== 'reply'
-    || (chromePolicy.state !== 'pending' && !replyAttachmentAccessDenied)
-  const exposedReplyAttachmentRecordRef = React.useRef<string | null>(null)
+  const attachmentManageDenied = chromePolicy.features !== undefined
+    && !hasFeature(chromePolicy.features, 'attachments.manage')
+  const attachmentUploadDenied = attachmentViewDenied || attachmentManageDenied
+  const canManageAttachments = !attachmentPolicyPending && !attachmentUploadDenied
+  const replyAttachmentAccessDenied = variant === 'reply' && attachmentViewDenied
+  const showAttachmentSection = !attachmentPolicyPending
+    && (variant !== 'reply' || !replyAttachmentAccessDenied)
+  const exposedAttachmentRecordRef = React.useRef<string | null>(null)
 
   React.useLayoutEffect(() => {
-    if (isOpen && variant === 'reply' && showAttachmentSection) {
-      exposedReplyAttachmentRecordRef.current = attachmentRecordId
+    if (isOpen && (variant === 'reply' || variant === 'compose') && showAttachmentSection && !attachmentViewDenied) {
+      exposedAttachmentRecordRef.current = attachmentRecordId
     }
-  }, [attachmentRecordId, isOpen, showAttachmentSection, variant])
+  }, [attachmentRecordId, attachmentViewDenied, isOpen, showAttachmentSection, variant])
 
   const loadAttachmentIds = React.useCallback(async (): Promise<string[]> => {
     const collectedIds = new Set<string>()
@@ -322,13 +362,19 @@ export function useMessageCompose({
     setBodyFormat(defaultValues?.bodyFormat ?? 'text')
     setPriority(defaultValues?.priority ?? 'normal')
     setVisibility(defaultValues?.visibility ?? 'internal')
-    setExternalEmail(defaultValues?.externalEmail ?? '')
+    setExternalEmails(
+      defaultValues?.externalEmails?.length
+        ? defaultValues.externalEmails
+        : defaultValues?.externalEmail ? [defaultValues.externalEmail] : [],
+    )
+    setSendSeparately(Boolean(defaultValues?.sendSeparately))
     setAttachmentIds(
       Array.isArray(defaultValues?.attachmentIds)
         ? defaultValues.attachmentIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
         : [],
     )
     setSendViaEmail(Boolean(defaultValues?.sendViaEmail))
+    setSenderChannelId(defaultValues?.senderChannelId ?? '')
     if (contextObject) {
       const defaultContextActionType = requiredActionConfig?.defaultActionType?.trim() ?? ''
       const fallbackContextActionType = contextObject.actionType?.trim() ?? ''
@@ -359,6 +405,7 @@ export function useMessageCompose({
     lockedType,
     normalizedRequiredActionMode,
     requiredActionConfig?.defaultActionType,
+    setSenderChannelId,
   ])
 
   React.useEffect(() => {
@@ -382,6 +429,32 @@ export function useMessageCompose({
     submitLockReleaseRef.current?.()
     submitLockReleaseRef.current = null
   }, [])
+
+  const [replyAllSource, setReplyAllSource] = React.useState<ReplyAllSource | null>(null)
+
+  React.useEffect(() => {
+    setReplyAllSource(null)
+    if (!isOpen || variant !== 'reply' || !messageId) return
+    let isActive = true
+    void apiCall<ReplyAllSource & { visibility?: string | null }>(`/api/messages/${encodeURIComponent(messageId)}`)
+      .then((call) => {
+        if (isActive && call.ok && call.result?.visibility === 'public') setReplyAllSource(call.result)
+      })
+      .catch(() => null)
+    return () => {
+      isActive = false
+    }
+  }, [isOpen, messageId, variant])
+
+  const ownMailboxAddresses = React.useMemo(
+    () => (senderOptions ?? []).map((option) => option.description ?? '').filter(Boolean),
+    [senderOptions],
+  )
+
+  React.useEffect(() => {
+    if (variant !== 'reply') return
+    setExternalEmails(replyAll && replyAllSource ? buildReplyAllExternalEmails(replyAllSource, ownMailboxAddresses) : [])
+  }, [ownMailboxAddresses, replyAll, replyAllSource, variant])
 
   React.useEffect(() => {
     if (!isOpen) return
@@ -424,10 +497,10 @@ export function useMessageCompose({
   }, [isOpen, messageId, t, variant])
 
   React.useEffect(() => {
-    if (!isOpen || !showAttachmentSection) return
+    if (!isOpen || !showAttachmentSection || attachmentPolicyPending || attachmentViewDenied) return
     if (variant !== 'compose' && variant !== 'reply') return
     void loadAttachmentIds().catch(() => null)
-  }, [isOpen, loadAttachmentIds, showAttachmentSection, variant])
+  }, [attachmentPolicyPending, attachmentViewDenied, isOpen, loadAttachmentIds, showAttachmentSection, variant])
 
   React.useEffect(() => {
     if (variant !== 'compose') return
@@ -538,13 +611,6 @@ export function useMessageCompose({
     onCancel?.()
   }, [inline, onCancel, onOpenChange, submitting])
 
-  const setSenderChannelId = React.useCallback<React.Dispatch<React.SetStateAction<string>>>((action) => {
-    setSelectedSender((current) => {
-      const id = typeof action === 'function' ? action(current?.id ?? '') : action
-      if (id === current?.id) return current
-      return senderOptions?.find((option) => option.id === id) ?? null
-    })
-  }, [senderOptions])
   const resolvedSenderOptions = React.useMemo(() => {
     if (!isComposePublicVisibility) return []
     const available = senderOptions ?? []
@@ -563,6 +629,8 @@ export function useMessageCompose({
     priority,
     visibility,
     externalEmail,
+    externalEmails,
+    sendSeparately,
     recipientIds,
     subject,
     body,
@@ -585,6 +653,8 @@ export function useMessageCompose({
     priority,
     visibility,
     externalEmail,
+    externalEmails,
+    sendSeparately,
     recipientIds,
     subject,
     body,
@@ -607,6 +677,8 @@ export function useMessageCompose({
     replyAll,
     recipientIds,
     sendViaEmail,
+    externalEmails,
+    sendSeparately,
   })
 
   const forwardOperation = useForwardSubmitOperation({
@@ -626,6 +698,8 @@ export function useMessageCompose({
     priority,
     visibility,
     externalEmail,
+    externalEmails,
+    sendSeparately,
     recipientIds,
     subject,
     body,
@@ -648,6 +722,8 @@ export function useMessageCompose({
     priority,
     visibility,
     externalEmail,
+    externalEmails,
+    sendSeparately,
     recipientIds,
     subject,
     body,
@@ -662,7 +738,7 @@ export function useMessageCompose({
     contextActionType,
   })
 
-  const handleSubmit = React.useCallback(async ({ saveAsDraft = false }: { saveAsDraft?: boolean } = {}) => {
+  const handleSubmit = React.useCallback(async ({ saveAsDraft = false, scheduledAt }: { saveAsDraft?: boolean; scheduledAt?: string } = {}) => {
     if (submitting) return false
 
     setSubmitError(null)
@@ -695,8 +771,12 @@ export function useMessageCompose({
       const replyWithoutAttachmentAccess = variant === 'reply'
         && !showAttachmentSection
         && attachmentIds.length === 0
-        && exposedReplyAttachmentRecordRef.current !== attachmentRecordId
-      if (operation.requiresAttachmentRefresh && !replyWithoutAttachmentAccess) {
+        && exposedAttachmentRecordRef.current !== attachmentRecordId
+      const composeWithoutAttachmentView = variant === 'compose'
+        && (attachmentPolicyPending || attachmentViewDenied)
+        && attachmentIds.length === 0
+        && exposedAttachmentRecordRef.current !== attachmentRecordId
+      if (operation.requiresAttachmentRefresh && !replyWithoutAttachmentAccess && !composeWithoutAttachmentView) {
         try {
           nextAttachmentIds = await loadAttachmentIds()
         } catch (error) {
@@ -710,7 +790,10 @@ export function useMessageCompose({
       }
 
       if (!shouldReturnFalse) {
-        const { endpoint, method, payload } = operation.buildRequest({ attachmentIds: nextAttachmentIds })
+        const { endpoint, method, payload: operationPayload } = operation.buildRequest({ attachmentIds: nextAttachmentIds })
+        const payload = scheduledAt ? { ...operationPayload, scheduledAt } : operationPayload
+        // Scheduling keeps the message a draft until release: PATCH must not also ask to send now.
+        if (scheduledAt && method === 'PATCH') delete payload.isDraft
 
         // Editing an existing draft is a PATCH on the message aggregate, so carry
         // the OSS optimistic-lock header to reject a stale overwrite. New
@@ -750,7 +833,9 @@ export function useMessageCompose({
           if (deliveryEnqueueStatus === 'unconfirmed') {
             flash(t('messages.flash.deliveryUnconfirmed', 'Message saved. Delivery could not be confirmed.'), 'warning')
           } else {
-            flash(operation.successMessage, 'success')
+            flash(scheduledAt
+              ? t('messages.flash.scheduledInFolder', 'Message scheduled for {date}. You will find it in Messages → Scheduled.', { date: formatDisplayDateTime(scheduledAt) ?? scheduledAt })
+              : operation.successMessage, 'success')
           }
           keepSubmitLock = true
 
@@ -791,7 +876,9 @@ export function useMessageCompose({
     return true
   }, [
     attachmentIds,
+    attachmentPolicyPending,
     attachmentRecordId,
+    attachmentViewDenied,
     composeDraftOperation,
     composeSendOperation,
     expectedUpdatedAt,
@@ -809,6 +896,23 @@ export function useMessageCompose({
     updateDraftOperation,
     variant,
   ])
+
+  const canSchedule = variant === 'compose' && scheduling?.available === true
+  const scheduleMaxDays = scheduling?.maxDays ?? 0
+
+  const handleSchedule = React.useCallback(
+    (scheduledAt: string) => handleSubmit({ scheduledAt }),
+    [handleSubmit],
+  )
+
+  const validateBeforeSchedule = React.useCallback(() => {
+    const operation = messageId ? sendDraftOperation : composeSendOperation
+    const validationMessage = operation.validate()
+    if (!validationMessage) return true
+    setSubmitError(validationMessage)
+    flash(validationMessage, 'error')
+    return false
+  }, [messageId, sendDraftOperation, composeSendOperation])
 
   const handleSaveDraft = React.useCallback(() => {
     if (variant !== 'compose') return
@@ -876,6 +980,10 @@ export function useMessageCompose({
     attachmentEntityId,
     attachmentRecordId,
     showAttachmentSection,
+    canManageAttachments,
+    attachmentUploadDenied,
+    attachmentViewDenied,
+    attachmentsModuleEnabled,
     recipientIds,
     setRecipientIds,
     messageType,
@@ -892,6 +1000,10 @@ export function useMessageCompose({
     setVisibility,
     externalEmail,
     setExternalEmail,
+    externalEmails,
+    setExternalEmails,
+    sendSeparately,
+    setSendSeparately,
     senderOptions: resolvedSenderOptions,
     senderChannelId: effectiveSenderChannelId,
     setSenderChannelId,
@@ -918,6 +1030,10 @@ export function useMessageCompose({
     handleSaveDraft,
     handleBack,
     handleSubmit,
+    canSchedule,
+    scheduleMaxDays,
+    handleSchedule,
+    validateBeforeSchedule,
     handleDialogOpenChange,
     handleKeyDown,
   }

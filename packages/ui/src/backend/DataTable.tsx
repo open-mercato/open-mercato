@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation'
 import { flexRender, type RowData, type SortingState, type ColumnVisibilityState as VisibilityState, type RowSelectionState, type ExpandedState, type OnChangeFn } from '@tanstack/react-table'
 import { useLegacyTable, getCoreRowModel, getSortedRowModel, getExpandedRowModel, type LegacyColumnDef as ColumnDef, type LegacyColumn as TableColumn } from '@tanstack/react-table/legacy'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw, Loader2, SlidersHorizontal, MoreHorizontal, Circle, Filter, Columns3, ChevronUp, ChevronDown, ChevronRight, ChevronsUpDown, Check, Inbox, Save } from 'lucide-react'
+import { RefreshCw, Loader2, SlidersHorizontal, Circle, Filter, Columns3, ChevronUp, ChevronDown, ChevronRight, ChevronsUpDown, Check, Inbox, Save } from 'lucide-react'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../primitives/table'
 import { Button } from '../primitives/button'
 import { IconButton } from '../primitives/icon-button'
@@ -53,7 +53,7 @@ import { serializeExport, defaultExportFilename, type PreparedExport } from '@op
 import { apiCall, withScopedApiRequestHeaders } from './utils/apiCall'
 import { buildOptimisticLockHeader } from './utils/optimisticLock'
 import { useGuardedMutation } from './injection/useGuardedMutation'
-import { raiseCrudError } from './utils/serverErrors'
+import { raiseCrudError, readJsonSafe } from './utils/serverErrors'
 import { computeMenuViewportShiftX } from './utils/viewport'
 import { PerspectiveSidebar } from './PerspectiveSidebar'
 import { Popover, PopoverTrigger, PopoverContent } from '../primitives/popover'
@@ -118,6 +118,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { clearAllPerspectiveState, PERSPECTIVE_COOKIE_PREFIX, PERSPECTIVE_STORAGE_PREFIX } from './perspectiveState'
 import { diffPerspectiveSettings } from './perspectiveDirty'
 import type { DataTableViewDirtyState, DataTableViewSettingKey } from './perspectiveDirty'
@@ -441,10 +442,10 @@ export type DataTableExportConfig = {
 export type DataTablePerspectiveConfig = {
   tableId: string
   /**
-   * Where to render the "Views" perspective switcher. Defaults to 'left'
-   * (inside the filter toolbar). When 'right', the switcher moves to the
-   * right-hand actions area and the redundant standalone "Customize columns"
-   * (•••) button is suppressed — the "Views" control already opens that panel.
+   * Where to render the single "Views" perspective switcher. Defaults to 'left'
+   * (inside the filter toolbar when using the default toolbar, or in the
+   * right-hand actions area when a custom `toolbar` prop replaces it). When
+   * 'right', the switcher renders in the right-hand actions area.
    */
   align?: 'left' | 'right'
   initialState?: {
@@ -1119,7 +1120,7 @@ function hasExplicitCellRenderer(columnDef: unknown): boolean {
   return Boolean((columnDef as { cell?: unknown } | undefined)?.cell)
 }
 
-function getColumnTruncateConfig(columnId: string, accessorKey?: string, columnMeta?: ColumnTruncateMeta): ColumnTruncateConfig {
+function getColumnTruncateConfig(columnId: string, accessorKey?: string, columnMeta?: ColumnTruncateMeta, booleanLabel = false): ColumnTruncateConfig {
   const key = accessorKey || columnId
   const rawMaxWidth = columnMeta?.maxWidth
   const metaMaxWidth =
@@ -1165,7 +1166,7 @@ function getColumnTruncateConfig(columnId: string, accessorKey?: string, columnM
 
   // Default for other columns
   return {
-    maxWidth: metaMaxWidth || '150px',
+    maxWidth: metaMaxWidth || (booleanLabel ? '250px' : '150px'),
     truncate: typeof columnMeta?.truncate === 'boolean' ? columnMeta.truncate : true,
   }
 }
@@ -1188,6 +1189,20 @@ function shouldSkipTruncation(columnId: string): boolean {
   return skipColumns.includes(columnId.toLowerCase())
 }
 
+function downloadExport(blob: Blob, filename: string) {
+  const href = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = href
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  try {
+    anchor.click()
+  } finally {
+    anchor.remove()
+    URL.revokeObjectURL(href)
+  }
+}
+
 function ExportMenu({ config, sections }: { config: DataTableExportConfig; sections: ResolvedExportSection[] }) {
   const t = useT()
   const { label } = config
@@ -1195,6 +1210,7 @@ function ExportMenu({ config, sections }: { config: DataTableExportConfig; secti
   const disabled = Boolean(config.disabled)
   const hasSections = sections.length > 0
   const [open, setOpen] = React.useState(false)
+  const [exporting, setExporting] = React.useState(false)
   const [menuOffsetX, setMenuOffsetX] = React.useState(0)
   const buttonRef = React.useRef<HTMLButtonElement>(null)
   const menuRef = React.useRef<HTMLDivElement>(null)
@@ -1247,6 +1263,10 @@ function ExportMenu({ config, sections }: { config: DataTableExportConfig; secti
   if (!hasSections) return null
 
   const handleSelect = async (section: ResolvedExportSection, format: DataTableExportFormat) => {
+    if (exporting) return
+    setOpen(false)
+    setExporting(true)
+    const failureMessage = t('ui.dataTable.export.failed', 'Could not export the data. Please try again.')
     try {
       if (section.prepare) {
         const preparedResult = await section.prepare(format)
@@ -1260,25 +1280,51 @@ function ExportMenu({ config, sections }: { config: DataTableExportConfig; secti
           ?? defaultExportFilename(section.filenameBase, format)
         if (typeof window !== 'undefined') {
           const blob = new Blob([serialized.body], { type: serialized.contentType })
-          const href = URL.createObjectURL(blob)
-          const a = document.createElement('a')
-          a.href = href
-          a.download = filename
-          document.body.appendChild(a)
-          a.click()
-          document.body.removeChild(a)
-          URL.revokeObjectURL(href)
+          downloadExport(blob, filename)
         }
       } else if (section.getUrl) {
-        const url = section.getUrl(format)
-        if (url && typeof window !== 'undefined') {
-          window.open(url, '_blank', 'noopener,noreferrer')
+        const href = section.getUrl(format)
+        if (!href || typeof window === 'undefined') return
+        const url = new URL(href, window.location.href)
+        const isFullCrudExport = url.origin === window.location.origin
+          && url.pathname.startsWith('/api/')
+          && url.searchParams.get('exportScope') === 'full'
+          && url.searchParams.get('all') === 'true'
+          && url.searchParams.get('format') === format
+        if (!isFullCrudExport) {
+          window.open(href, '_blank', 'noopener,noreferrer')
+          return
         }
+        const { ok, status, result, response } = await apiCall<{ code?: string }>(url, { mode: 'same-origin', redirect: 'manual' }, {
+          parse: async (source) => {
+            if (source.status === 422) return readJsonSafe<{ code?: string }>(source, null)
+            void source.body?.cancel().catch(() => undefined)
+            return null
+          },
+        })
+        if (response.type === 'opaqueredirect') {
+          window.open(href, '_blank', 'noopener,noreferrer')
+          return
+        }
+        if (!ok) {
+          const message = status === 422 && result?.code === 'EXPORT_SORT_ROW_CAP_EXCEEDED'
+            ? t('ui.dataTable.export.sortCapExceeded', 'Too many rows to export with this sort. Narrow your filters or sort by a non-encrypted column, such as ID.')
+            : failureMessage
+          flash(message, 'error')
+          return
+        }
+        const disposition = response.headers.get('content-disposition') ?? ''
+        const filename = /(?:^|;)\s*filename="([^"]+)"/i.exec(disposition)?.[1]
+          ?? section.filename?.(format)
+          ?? config.filename?.(format)
+          ?? defaultExportFilename(section.filenameBase, format)
+        downloadExport(await response.blob(), filename)
       }
-    } catch {
-      // ignore export errors
+    } catch (error) {
+      reportTelemetryError(error, { module: 'ui', code: 'ui.data_table_export_failed' })
+      flash(failureMessage, 'error')
     } finally {
-      setOpen(false)
+      setExporting(false)
     }
   }
 
@@ -1289,12 +1335,13 @@ function ExportMenu({ config, sections }: { config: DataTableExportConfig; secti
         variant="outline"
         type="button"
         onClick={() => {
-          if (disabled) return
+          if (disabled || exporting) return
           setOpen((prev) => !prev)
         }}
+        aria-busy={exporting}
         aria-haspopup="menu"
         aria-expanded={open}
-        disabled={disabled}
+        disabled={disabled || exporting}
       >
         {defaultLabel}
       </Button>
@@ -1771,6 +1818,15 @@ function DataTableImpl<T extends RowData>({
   // fresh `Date.now()`, which would make every server row look older than it is.
   const hydratedSnapshotRef = React.useRef<PerspectiveSnapshot | null>(null)
   const hydratedAdvancedFilterRestoredRef = React.useRef(false)
+  const hydratedSearchRestoredRef = React.useRef(false)
+  // The host receives search changes after a debounce. An edit already visible
+  // in the toolbar takes priority over both automatic view restores.
+  const editedSearchTableRef = React.useRef<string | null>(null)
+  const markSearchEdited = React.useCallback(() => {
+    editedSearchTableRef.current = perspectiveTableId
+  }, [perspectiveTableId])
+  const searchValuePropRef = React.useRef<string | undefined>(searchValue)
+  searchValuePropRef.current = searchValue
   const pendingPerspectiveFiltersRef = React.useRef<{ filters: PerspectiveSettings['filters'] } | null>(null)
   React.useLayoutEffect(() => {
     pendingPerspectiveFiltersRef.current = null
@@ -2506,6 +2562,8 @@ function DataTableImpl<T extends RowData>({
       preserveAdvancedFilter?: boolean
       /** When true, keep the host's controlled sorting intact (e.g., URL-restored sort). */
       preserveSorting?: boolean
+      /** When true, keep the host's non-empty search query intact (e.g., URL-restored search). */
+      preserveSearch?: boolean
     },
   ) => {
     const normalized = sanitizePerspectiveSettings(settings) ?? {}
@@ -2515,21 +2573,31 @@ function DataTableImpl<T extends RowData>({
         filters: isPersistedFilterTree(normalized.filters) ? normalized.filters : undefined,
       }
     }
+    if (!options?.preserveSearch) {
+      editedSearchTableRef.current = null
+      hydratedSearchRestoredRef.current = false
+    }
     // The applied settings replace the baseline outright, so the defaults hidden under
     // the *previous* view must not leak into it. The pass below re-runs and re-folds
     // whatever this view leaves undecided.
     autoHiddenVisibilityRef.current = {}
-    // `preserveAdvancedFilter` leaves the host's filter state untouched, so the
-    // applied settings' `filters` never become the live ones — keeping the live
-    // payload here is what stops the mount-time restore from reporting a
-    // filter change the user never made.
+    // `preserveAdvancedFilter` / `preserveSearch` leave the host's URL-owned state
+    // untouched, so keeping the live payload in the baseline stops mount-time
+    // restore/reconciliation from reporting changes the user never made.
     setViewBaseline(
-      options?.preserveAdvancedFilter
+      options?.preserveAdvancedFilter || options?.preserveSearch
         ? {
             ...normalized,
-            filters: pendingPerspectiveFiltersRef.current
-              ? pendingPerspectiveFiltersRef.current.filters
-              : getCurrentSettings().filters,
+            ...(options?.preserveAdvancedFilter
+              ? {
+                  filters: pendingPerspectiveFiltersRef.current
+                    ? pendingPerspectiveFiltersRef.current.filters
+                    : getCurrentSettings().filters,
+                }
+              : {}),
+            ...(options?.preserveSearch
+              ? { searchValue: searchValuePropRef.current }
+              : {}),
           }
         : normalized,
     )
@@ -2594,7 +2662,7 @@ function DataTableImpl<T extends RowData>({
         onFiltersApply(legacy as FilterValues)
       }
     }
-    if (onSearchChange) {
+    if (onSearchChange && !options?.preserveSearch) {
       onSearchChange(normalized.searchValue ?? '')
     }
     setActivePerspectiveId(nextId)
@@ -2672,8 +2740,10 @@ function DataTableImpl<T extends RowData>({
   React.useLayoutEffect(() => {
     if (!perspectiveTableId) return
     if (snapshotHydratedTableRef.current === perspectiveTableId) return
+    if (editedSearchTableRef.current !== perspectiveTableId) editedSearchTableRef.current = null
     snapshotHydratedTableRef.current = perspectiveTableId
     hydratedAdvancedFilterRestoredRef.current = false
+    hydratedSearchRestoredRef.current = false
     const snapshot = readPerspectiveSnapshot(perspectiveTableId)
     if (!snapshot) return
     initialSnapshotRef.current = snapshot
@@ -2684,12 +2754,18 @@ function DataTableImpl<T extends RowData>({
     const preserveAdvancedFilter = !!advancedFilter?.onApplyTree && (
       advancedFilter.value.root.children.length > 0 || !restoredTree?.root.children.length
     )
+    const preserveSearch = editedSearchTableRef.current === perspectiveTableId || Boolean(searchValuePropRef.current?.trim())
     applyPerspectiveSettings(
       snapshot.settings,
       snapshot.perspectiveId ?? null,
-      { preserveAdvancedFilter, preserveSorting: Boolean(sortingPropRef.current && sortingPropRef.current.length > 0) },
+      {
+        preserveAdvancedFilter,
+        preserveSorting: Boolean(sortingPropRef.current && sortingPropRef.current.length > 0),
+        preserveSearch,
+      },
     )
     hydratedAdvancedFilterRestoredRef.current = !!advancedFilter?.onApplyTree && !preserveAdvancedFilter
+    hydratedSearchRestoredRef.current = !preserveSearch && Boolean(snapshot.settings.searchValue?.trim())
     initialPerspectiveAppliedRef.current = true
   }, [perspectiveTableId, applyPerspectiveSettings, advancedFilter])
 
@@ -2816,6 +2892,35 @@ function DataTableImpl<T extends RowData>({
     },
     onSuccess: (data) => {
       if (perspectiveTableId) {
+        if (data.perspective) {
+          const saved = data.perspective
+          queryClient.setQueryData<PerspectivesIndexResponse>(perspectiveQueryKey, (previous) => {
+            if (!previous) return previous
+            const exists = previous.perspectives.some((p) => p.id === saved.id)
+            const updateSibling = (p: PerspectiveDto): PerspectiveDto => (
+              saved.isDefault
+                ? {
+                    ...p,
+                    isDefault: false,
+                    ...(saved.updatedAt ? { updatedAt: saved.updatedAt } : {}),
+                  }
+                : p
+            )
+            const nextPerspectives = exists
+              ? previous.perspectives.map((p) => (p.id === saved.id ? saved : updateSibling(p)))
+              : [saved, ...previous.perspectives.map(updateSibling)]
+            const nextDefaultId = saved.isDefault
+              ? saved.id
+              : previous.defaultPerspectiveId === saved.id
+                ? null
+                : previous.defaultPerspectiveId
+            return {
+              ...previous,
+              perspectives: nextPerspectives,
+              defaultPerspectiveId: nextDefaultId,
+            }
+          })
+        }
         void queryClient.invalidateQueries({ queryKey: perspectiveQueryKey })
       }
       if (data.perspective) {
@@ -3259,6 +3364,15 @@ function DataTableImpl<T extends RowData>({
         ?? source.rolePerspectives.find((p) => p.id === id)
     }
 
+    const serverDefault = source.defaultPerspectiveId
+      ? tryResolve(source.defaultPerspectiveId)
+      : undefined
+    const hasControlledSorting = Boolean(sortingPropRef.current && sortingPropRef.current.length > 0)
+    const restoredSearchStillActive = hydratedSearchRestoredRef.current
+      && (searchValuePropRef.current ?? '') === (hydratedSnapshotRef.current?.settings.searchValue ?? '')
+    const preserveSearch = editedSearchTableRef.current === perspectiveTableId
+      || (Boolean(searchValuePropRef.current?.trim()) && !restoredSearchStillActive)
+
     // Whatever was painted at mount — the server's initial settings or the
     // localStorage snapshot — is a paint-flash optimisation, not a source of
     // truth. Reconcile it against the server response exactly once per table:
@@ -3281,6 +3395,25 @@ function DataTableImpl<T extends RowData>({
       if (!localId) return
       const local = tryResolve(localId)
       if (local) {
+        // A personal default view wins over a different last-selected view's
+        // local snapshot on return/reload (#2036), unless the user already
+        // switched views in this session (`hydrated` exists while `snapshot` is null).
+        if (serverDefault && serverDefault.id !== local.id && (snapshot != null || hydrated == null)) {
+          const hasActiveHostFilter = Boolean(currentFilters)
+          const defaultHasFilter = isPersistedFilterTree(serverDefault.settings.filters)
+            && serverDefault.settings.filters.root.children.length > 0
+          const preserveFilterForDefaultSwitch = !!advancedFilter?.onApplyTree && (
+            (hasActiveHostFilter && !restoredFilterStillActive)
+            || (!hasActiveHostFilter && !defaultHasFilter)
+          )
+          applyPerspectiveSettings(serverDefault.settings, serverDefault.id, {
+            preserveAdvancedFilter: preserveFilterForDefaultSwitch,
+            preserveSorting: hasControlledSorting,
+            preserveSearch,
+          })
+          initialPerspectiveAppliedRef.current = true
+          return
+        }
         const serverUpdatedAt = local.updatedAt ? Date.parse(local.updatedAt) : NaN
         const serverIsNewer = snapshot != null
           && Number.isFinite(serverUpdatedAt)
@@ -3299,7 +3432,8 @@ function DataTableImpl<T extends RowData>({
           // it must not overwrite the filter currently on screen.
           applyPerspectiveSettings(local.settings, local.id, {
             preserveAdvancedFilter,
-            preserveSorting: Boolean(sortingPropRef.current && sortingPropRef.current.length > 0),
+            preserveSorting: hasControlledSorting,
+            preserveSearch,
           })
           initialPerspectiveAppliedRef.current = true
         }
@@ -3319,11 +3453,11 @@ function DataTableImpl<T extends RowData>({
     if (activePerspectiveId) {
       target = tryResolve(activePerspectiveId)
     }
+    if (!target && serverDefault) {
+      target = serverDefault
+    }
     const cookieId = readPerspectiveCookie(perspectiveTableId)
     if (!target && cookieId) target = tryResolve(cookieId)
-    if (!target && source.defaultPerspectiveId) {
-      target = tryResolve(source.defaultPerspectiveId)
-    }
     if (!target) {
       target = source.rolePerspectives.find((p) => p.isDefault)
     }
@@ -3336,23 +3470,25 @@ function DataTableImpl<T extends RowData>({
       // at all — the active view was deleted, unshared, or reassigned in
       // another session — so it must not clobber a host-owned advanced filter
       // either. A fresh mount with no snapshot keeps applying normally.
-      const hasControlledSorting = Boolean(sortingPropRef.current && sortingPropRef.current.length > 0)
       applyPerspectiveSettings(
         target.settings,
         target.id,
-        orphanedSnapshotDropped || hasControlledSorting
+        orphanedSnapshotDropped || hasControlledSorting || preserveSearch
           ? {
               preserveAdvancedFilter: orphanedSnapshotDropped ? preserveAdvancedFilter : false,
               preserveSorting: hasControlledSorting,
+              preserveSearch,
             }
           : undefined,
       )
     } else if (orphanedSnapshotDropped) {
       applyPerspectiveSettings({}, null, {
         preserveAdvancedFilter,
-        preserveSorting: Boolean(sortingPropRef.current && sortingPropRef.current.length > 0),
+        preserveSorting: hasControlledSorting,
+        preserveSearch,
       })
     }
+    serverReconciledTableRef.current = perspectiveTableId
     initialPerspectiveAppliedRef.current = true
   }, [canUsePerspectives, perspectiveData, perspectiveTableId, perspectiveConfig, applyPerspectiveSettings, activePerspectiveId, advancedFilter?.onApplyTree, getCurrentSettings])
 
@@ -4213,6 +4349,7 @@ function DataTableImpl<T extends RowData>({
       <FilterBar
         searchValue={searchValue}
         onSearchChange={onSearchChange}
+        onSearchEdit={markSearchEdited}
         searchPlaceholder={searchPlaceholder}
         searchAlign={searchAlign}
         filters={combined}
@@ -4232,6 +4369,7 @@ function DataTableImpl<T extends RowData>({
     toolbar,
     searchValue,
     onSearchChange,
+    markSearchEdited,
     searchPlaceholder,
     searchAlign,
     baseFilters,
@@ -4306,8 +4444,9 @@ function DataTableImpl<T extends RowData>({
   const hasRefreshButton = Boolean(refreshButtonConfig)
   const hasToolbar = builtToolbar != null
   const hasToolbarInjection = Boolean(toolbarInjectionSpotId)
-  const shouldRenderActionsWrapper = hasActions || hasRefreshButton || shouldReserveActionsSpace || hasExport || hasToolbarInjection
-  const renderToolbarInline = embedded && hasToolbar
+  const shouldRenderRightPerspectiveControl = canUsePerspectives && (perspectiveAlign === 'right' || Boolean(toolbar))
+  const shouldRenderActionsWrapper = hasActions || hasRefreshButton || shouldReserveActionsSpace || hasExport || hasToolbarInjection || shouldRenderRightPerspectiveControl
+  const renderToolbarInline = (embedded || !hasTitle) && hasToolbar
   const shouldRenderToolbarBelow = hasToolbar && !renderToolbarInline
   const shouldRenderHeader = hasTitle || renderToolbarInline || shouldRenderActionsWrapper || shouldRenderToolbarBelow
   const containerClassName = embedded ? '' : 'rounded-lg border bg-card mx-1 sm:mx-2'
@@ -4507,30 +4646,16 @@ function DataTableImpl<T extends RowData>({
                       <span className="sr-only">{refreshButtonConfig.label}</span>
                     </Button>
                   ) : null}
-                  {canUsePerspectives ? (
-                    perspectiveAlign === 'right' ? (
-                      <ViewSwitcherDropdown
-                        activePerspectiveId={activePerspectiveId}
-                        perspectives={perspectiveData?.perspectives ?? []}
-                        rolePerspectives={perspectiveData?.rolePerspectives ?? []}
-                        onClear={() => applyPerspectiveSettings({}, null)}
-                        onActivate={handlePerspectiveActivate}
-                        onOpenSidebar={() => setPerspectiveOpen(true)}
-                        t={t}
-                      />
-                    ) : (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => setPerspectiveOpen(true)}
-                        aria-label={t('ui.dataTable.customizeColumns.ariaLabel', 'Customize columns')}
-                        title={t('ui.dataTable.customizeColumns.title', 'Customize columns')}
-                      >
-                        <MoreHorizontal className="h-4 w-4" />
-                        <span className="sr-only">{t('ui.dataTable.customizeColumns.srOnly', 'Customize columns')}</span>
-                      </Button>
-                    )
+                  {shouldRenderRightPerspectiveControl ? (
+                    <ViewSwitcherDropdown
+                      activePerspectiveId={activePerspectiveId}
+                      perspectives={perspectiveData?.perspectives ?? []}
+                      rolePerspectives={perspectiveData?.rolePerspectives ?? []}
+                      onClear={() => applyPerspectiveSettings({}, null)}
+                      onActivate={handlePerspectiveActivate}
+                      onOpenSidebar={() => setPerspectiveOpen(true)}
+                      t={t}
+                    />
                   ) : null}
                   {exportConfig && hasExport ? <ExportMenu config={exportConfig} sections={resolvedExportSections} /> : null}
                   {toolbarInjectionSpotId ? (
@@ -4819,7 +4944,9 @@ function DataTableImpl<T extends RowData>({
                       // Get truncation configuration for this column
                       const skipTruncation = shouldSkipTruncation(columnId)
                       // Get truncation configuration for this column
-                      const truncateConfig = getColumnTruncateConfig(columnId, accessorKey, columnMeta)
+                      const cellValue = cell.getValue()
+                      const booleanLabel = typeof cellValue === 'boolean'
+                      const truncateConfig = getColumnTruncateConfig(columnId, accessorKey, columnMeta, booleanLabel)
                       const shouldTruncate = truncateConfig.truncate && !skipTruncation
                       const maxWidth = truncateConfig.maxWidth
 
@@ -4827,7 +4954,6 @@ function DataTableImpl<T extends RowData>({
                       // Get raw cell value for tooltip - flexRender returns React elements
                       // that cannot have their text extracted, so we pass the raw value directly
                       // Check for custom tooltip content function in column meta for complex cells
-                      const cellValue = cell.getValue()
                       const metaTooltipContent = columnMeta?.tooltipContent as ((row: unknown) => string | undefined) | undefined
                       let tooltipText: string | undefined
                       if (metaTooltipContent) {
@@ -4853,7 +4979,11 @@ function DataTableImpl<T extends RowData>({
                           value={cellValue}
                         />
                       ) : shouldTruncate ? (
-                        <TruncatedCell maxWidth={effectiveMaxWidth} tooltipContent={tooltipText}>
+                        <TruncatedCell
+                          maxWidth={effectiveMaxWidth}
+                          tooltipContent={tooltipText}
+                          preferRenderedText={booleanLabel && !metaTooltipContent}
+                        >
                           {content}
                         </TruncatedCell>
                       ) : content

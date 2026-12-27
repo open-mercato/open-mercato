@@ -9,6 +9,7 @@
   "api_keys.errors.organizationOutOfScope": "Organisation außerhalb des Geltungsbereichs",
   "api_keys.errors.roleNotFound": "Rolle {identifier} nicht gefunden",
   "api_keys.errors.roleWrongTenant": "Rolle {role} gehört zu einem anderen Mandanten",
+  "api_keys.errors.tenantMustMatchCreator": "Ein API-Schlüssel muss den Mandanten Ihres Kontos verwenden. Wechseln Sie zu einem Konto in diesem Mandanten, um einen nutzbaren Schlüssel zu erstellen.",
   "api_keys.errors.tenantRequired": "Mandantenkontext erforderlich",
   "api_keys.form.description": "Beschreibung",
   "api_keys.form.descriptionHint": "Optionale Notiz, um dem Team zu helfen zu verstehen, wo dieser Schlüssel verwendet wird.",

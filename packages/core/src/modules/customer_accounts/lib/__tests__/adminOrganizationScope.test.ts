@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import type { AwilixContainer } from 'awilix'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { bindRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 
 const mockResolveAuthorizedOrganizationIdForRequest = jest.fn()
@@ -173,5 +174,85 @@ describe('resolveAdminTargetOrganization', () => {
       tenantId: TENANT_ID,
     })
     expect(result).toEqual({ ok: true, organizationId: OTHER_ORG_ID })
+  })
+
+  it('validates requestedOrganizationId matching home org through resolveOrganizationScopeForRequest when route feature scope is bound (#13872)', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [OTHER_ORG_ID],
+      selectionRejected: true,
+    })
+    const request = new Request('http://localhost/api/customer_accounts/admin/users', { method: 'POST' })
+    bindRouteFeatureContext(request, {
+      requireFeatures: ['customer_accounts.manage'],
+      effectiveOrganizationId: OTHER_ORG_ID,
+    })
+
+    const result = await resolveAdminTargetOrganization({
+      container,
+      auth: baseAuth,
+      request,
+      requestedOrganizationId: HOME_ORG_ID,
+    })
+
+    expect(mockResolveOrganizationScopeForRequest).toHaveBeenCalledWith({
+      container,
+      auth: baseAuth,
+      request,
+      selectedId: HOME_ORG_ID,
+      tenantId: TENANT_ID,
+    })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.response.status).toBe(400)
+    }
+  })
+
+  it('checks requiredFeatures in findAdminScopedCustomerUser even for home-org users when route feature scope is bound (#13872)', async () => {
+    const { findAdminScopedCustomerUser } = await import('../adminOrganizationScope')
+    const userHasAllFeatures = jest.fn(async () => false)
+    const targetUser = { id: '44444444-4444-4444-8444-444444444444', tenantId: TENANT_ID, organizationId: HOME_ORG_ID }
+    const em = {
+      findOne: jest.fn(async () => targetUser),
+    } as unknown as import('@mikro-orm/postgresql').EntityManager
+    const testContainer = {
+      resolve: (token: string) => {
+        if (token === 'rbacService') return { userHasAllFeatures }
+        throw new Error(`Unexpected token: ${token}`)
+      },
+    } as unknown as AwilixContainer
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      tenantId: TENANT_ID,
+      selectedId: OTHER_ORG_ID,
+      filterIds: [HOME_ORG_ID, OTHER_ORG_ID],
+      allowedIds: [HOME_ORG_ID, OTHER_ORG_ID],
+    })
+    const request = new Request('http://localhost/api/customer_accounts/admin/users/44444444-4444-4444-8444-444444444444', { method: 'PUT' })
+    bindRouteFeatureContext(request, {
+      requireFeatures: ['customer_accounts.manage'],
+      effectiveOrganizationId: OTHER_ORG_ID,
+    })
+
+    const result = await findAdminScopedCustomerUser({
+      container: testContainer,
+      auth: baseAuth,
+      request,
+      em,
+      userId: targetUser.id,
+      requiredFeatures: ['customer_accounts.manage'],
+      mutation: true,
+    })
+
+    expect(userHasAllFeatures).toHaveBeenCalledWith(
+      baseAuth.sub,
+      ['customer_accounts.manage'],
+      { tenantId: TENANT_ID, organizationId: HOME_ORG_ID },
+    )
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.response.status).toBe(403)
+    }
   })
 })

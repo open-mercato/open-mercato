@@ -4,6 +4,9 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 import DealDetailPage from '../page'
 import { metadata } from '../page.meta'
 import { DEFAULT_DEAL_STATUS_VOCABULARY } from '../../../../../lib/dealStatus'
@@ -21,6 +24,7 @@ const inlineActivityComposerMock = jest.fn(
   }: {
     entityType: string
     entityId: string
+    onActivityCreated?: () => void
   }) => (
     <div data-testid="inline-activity-composer">
       {entityType}:{entityId}
@@ -39,7 +43,9 @@ const plannedActivitiesSectionMock = jest.fn(
     </div>
   ),
 )
-const dealFormMock = jest.fn(() => <div>form</div>)
+type DealHeaderProps = React.ComponentProps<typeof import('../../../../../components/detail/DealDetailHeader')['DealDetailHeader']>
+const dealHeaderMock = jest.fn(({ deal, secondaryActions }: DealHeaderProps) => <div>{deal.title}{secondaryActions}</div>)
+const dealFormMock = jest.fn((_props: Record<string, unknown>) => <div>form</div>)
 const customFieldDisplayMock = jest.fn(
   (_entityId: string, _options: { includeDictionaryEntries: boolean }) => ({ definitions: [], dictionaryMapsByKey: {} }),
 )
@@ -169,13 +175,13 @@ jest.mock('#generated/entities.ids.generated', () => ({
 }), { virtual: true })
 
 jest.mock('../../../../../components/detail/DealDetailHeader', () => ({
-  DealDetailHeader: ({ deal, secondaryActions }: { deal: { title: string }; secondaryActions?: React.ReactNode }) => <div>{deal.title}{secondaryActions}</div>,
+  DealDetailHeader: (props: DealHeaderProps) => dealHeaderMock(props),
 }))
 
 jest.mock('../../../../../components/detail/DealDetailTabs', () => ({
-  DEAL_DETAIL_TAB_IDS: ['activities', 'people', 'companies', 'notes', 'files', 'changelog'],
+  DEAL_DETAIL_TAB_IDS: ['activities', 'people', 'companies', 'lines', 'notes', 'files', 'changelog'],
   resolveLegacyTab: (tab?: string | null, knownTabIds?: Iterable<string>) => {
-    if (tab === 'activities' || tab === 'people' || tab === 'companies' || tab === 'notes' || tab === 'files' || tab === 'changelog') {
+    if (tab === 'activities' || tab === 'people' || tab === 'companies' || tab === 'lines' || tab === 'notes' || tab === 'files' || tab === 'changelog') {
       return tab
     }
     if (tab && knownTabIds && new Set(knownTabIds).has(tab)) return tab
@@ -207,6 +213,11 @@ jest.mock('../../../../../components/detail/DealDetailTabs', () => ({
       </div>
     )
   },
+}))
+
+jest.mock('../../../../../components/dealLines/DealLineItemsSection', () => ({
+  __esModule: true,
+  default: ({ canManage }: { canManage: boolean }) => <div data-testid="lines-section" data-can-manage={canManage} />,
 }))
 
 jest.mock('../../../../../components/detail/DealForm', () => ({
@@ -427,8 +438,29 @@ function createDealPayload(closureOutcome: 'won' | 'lost' | null = null) {
   }
 }
 
+function undoInteractionOperation(id: string) {
+  act(() => {
+    setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
+    pushOperation({
+      id,
+      undoToken: `token-${id}`,
+      commandId: 'customers.interactions.complete',
+      actionLabel: null,
+      resourceKind: 'customers.interaction',
+      resourceId: 'interaction-1',
+      executedAt: new Date().toISOString(),
+    })
+  })
+  act(() => {
+    markUndoSuccess(`token-${id}`)
+  })
+}
+
 describe('DealDetailPage', () => {
   beforeEach(() => {
+    act(() => {
+      clearAllOperations()
+    })
     grantedFeatures = ['customers.deals.view', 'customers.deals.manage', 'customers.interactions.view', 'customers.interactions.manage']
     activeTabParam = 'activities'
     detailRequestCount = 0
@@ -447,6 +479,9 @@ describe('DealDetailPage', () => {
     inlineActivityComposerMock.mockClear()
     activitiesSectionMock.mockClear()
     plannedActivitiesSectionMock.mockClear()
+    dealHeaderMock.mockClear()
+    jest.mocked(flash).mockClear()
+    jest.mocked(apiCallOrThrow).mockClear()
     dealFormMock.mockClear()
     customFieldDisplayMock.mockClear()
     collapsibleZoneLayoutMock.mockClear()
@@ -654,6 +689,29 @@ describe('DealDetailPage', () => {
     expect(await screen.findByTestId('attachments-section')).toHaveAttribute('data-read-only', 'true')
   })
 
+  it.each([
+    { name: 'editable to a manager', features: ['customers.deals.view', 'customers.deals.manage'], access: undefined, manage: 'true' },
+    { name: 'read-only to a viewer', features: ['customers.deals.view'], access: undefined, manage: 'false' },
+    { name: 'hidden when the deal value is masked', features: ['customers.deals.view'], access: 'masked', manage: null },
+    { name: 'hidden when the deal value is hidden', features: ['customers.deals.view'], access: 'hidden', manage: null },
+  ])('keeps deal lines $name', async ({ features, access, manage }) => {
+    activeTabParam = 'lines'
+    grantedFeatures = features
+    const payload = createDealPayload()
+    const readDefaultResponse = readApiResultOrThrowMock.getMockImplementation()
+    readApiResultOrThrowMock.mockImplementation(async (url: string) => url.startsWith('/api/customers/deals/deal-123')
+      ? { ...payload, deal: { ...payload.deal, ...(access ? { _access: { fields: { valueAmount: access } } } : {}) } }
+      : readDefaultResponse?.(url))
+
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    if (manage) expect(await screen.findByTestId('lines-section')).toHaveAttribute('data-can-manage', manage)
+    else {
+      expect(await screen.findByText('The renewal includes an expanded rollout.')).toBeVisible()
+      expect(screen.queryByTestId('lines-section')).not.toBeInTheDocument()
+    }
+  })
+
   it('does not mount attachments from a direct tab URL without attachment view access', async () => {
     activeTabParam = 'files'
     grantedFeatures = ['customers.deals.view']
@@ -813,6 +871,7 @@ describe('DealDetailPage', () => {
 
   it('refreshes the deal after a people change so its lock token stays current', async () => {
     activeTabParam = 'people'
+    grantedFeatures = [...grantedFeatures, 'customers.people.view']
 
     renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
 
@@ -949,6 +1008,96 @@ describe('DealDetailPage', () => {
     }))
   })
 
+  it('refreshes only the header date after creation and keeps it out of the deal form', async () => {
+    const readDefaultResponse = readApiResultOrThrowMock.getMockImplementation()
+    const latestContact = '2026-04-15T12:00:00.000Z'
+    readApiResultOrThrowMock.mockImplementation(async (url: string) => {
+      const payload = await readDefaultResponse?.(url)
+      if (!url.startsWith('/api/customers/deals/deal-123')) return payload
+      return { ...payload, deal: { ...payload.deal, lastContactedAt: detailRequestCount === 1 ? null : latestContact } }
+    })
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+    await waitFor(() => expect(inlineActivityComposerMock).toHaveBeenCalled())
+    const initialValues = dealFormMock.mock.calls.at(-1)?.[0].initialValues
+    expect(initialValues).not.toHaveProperty('lastContactedAt')
+    expect(dealHeaderMock.mock.calls.at(-1)?.[0].deal.lastContactedAt).toBeNull()
+    await act(async () => { await inlineActivityComposerMock.mock.calls.at(-1)?.[0].onActivityCreated?.() })
+    expect(detailRequestCount).toBe(2)
+    expect(dealHeaderMock.mock.calls.at(-1)?.[0].deal.lastContactedAt).toBe(latestContact)
+    expect(dealFormMock.mock.calls.at(-1)?.[0].initialValues).toStrictEqual(initialValues)
+  })
+
+  it('retries a failed read after completion without repeating the guarded write', async () => {
+    const readDefaultResponse = readApiResultOrThrowMock.getMockImplementation()
+    readApiResultOrThrowMock.mockImplementation(async (url: string) => {
+      const payload = await readDefaultResponse?.(url)
+      if (url.startsWith('/api/customers/deals/deal-123') && detailRequestCount === 2) throw new Error('offline')
+      return payload
+    })
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+    await waitFor(() => expect(plannedActivitiesSectionMock).toHaveBeenCalled())
+    await act(async () => { plannedActivitiesSectionMock.mock.calls.at(-1)?.[0].onComplete?.('interaction-1') })
+    await waitFor(() => expect(dealHeaderMock.mock.calls.at(-1)?.[0].lastContactedUnavailable).toBe(true))
+    expect(flash).toHaveBeenLastCalledWith('Could not refresh the last contacted date', 'error')
+    expect(detailRequestCount).toBe(2)
+    expect(apiCallOrThrow).toHaveBeenCalledTimes(1)
+    await act(async () => { await dealHeaderMock.mock.calls.at(-1)?.[0].onRetry?.() })
+    expect(dealHeaderMock.mock.calls.at(-1)?.[0].lastContactedUnavailable).toBe(false)
+    expect(detailRequestCount).toBe(3)
+    expect(apiCallOrThrow).toHaveBeenCalledTimes(1)
+  })
+
+  describe('interaction undo', () => {
+    const latestContact = '2026-04-15T12:00:00.000Z'
+
+    function serveLastContact(payloadOverride?: (payload: ReturnType<typeof createDealPayload>) => ReturnType<typeof createDealPayload>) {
+      const readDefaultResponse = readApiResultOrThrowMock.getMockImplementation()
+      readApiResultOrThrowMock.mockImplementation(async (url: string) => {
+        const payload = await readDefaultResponse?.(url)
+        if (!url.startsWith('/api/customers/deals/deal-123')) return payload
+        const withContact = { ...payload, deal: { ...payload.deal, lastContactedAt: detailRequestCount === 1 ? latestContact : null } }
+        return payloadOverride ? payloadOverride(withContact) : withContact
+      })
+    }
+
+    it('refreshes the header date when an activity is undone while another tab is open', async () => {
+      activeTabParam = 'people'
+      serveLastContact()
+      renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+      await waitFor(() => expect(dealHeaderMock.mock.calls.at(-1)?.[0].deal.lastContactedAt).toBe(latestContact))
+      expect(activitiesSectionMock).not.toHaveBeenCalled()
+      undoInteractionOperation('undo-other-tab')
+      await waitFor(() => expect(dealHeaderMock.mock.calls.at(-1)?.[0].deal.lastContactedAt).toBeNull())
+      expect(detailRequestCount).toBe(2)
+    })
+
+    it('refreshes the header date when an activity is undone on a deal without a linked customer record', async () => {
+      serveLastContact((payload) => ({
+        ...payload, people: [], companies: [], linkedPersonIds: [], linkedCompanyIds: [], counts: { people: 0, companies: 0 },
+      }))
+      renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+      await waitFor(() => expect(plannedActivitiesSectionMock).toHaveBeenCalled())
+      expect(activitiesSectionMock).not.toHaveBeenCalled()
+      const plannedReads = () => readApiResultOrThrowMock.mock.calls.filter(([url]) => String(url).startsWith('/api/customers/interactions')).length
+      const plannedReadsBeforeUndo = plannedReads()
+      undoInteractionOperation('undo-unlinked')
+      await waitFor(() => expect(dealHeaderMock.mock.calls.at(-1)?.[0].deal.lastContactedAt).toBeNull())
+      expect(detailRequestCount).toBe(2)
+      expect(plannedReads()).toBe(plannedReadsBeforeUndo + 1)
+    })
+
+    it('leaves the undo refresh to the mounted activity history', async () => {
+      serveLastContact()
+      renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+      await waitFor(() => expect(activitiesSectionMock).toHaveBeenCalled())
+      const readsBeforeUndo = readApiResultOrThrowMock.mock.calls.length
+      undoInteractionOperation('undo-history-mounted')
+      await act(async () => { await Promise.resolve() })
+      expect(detailRequestCount).toBe(1)
+      expect(readApiResultOrThrowMock.mock.calls.length).toBe(readsBeforeUndo)
+    })
+  })
+
   it('refreshes the composer week strip with the timeline after an activity is deleted (#9487)', async () => {
     renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
 
@@ -965,5 +1114,6 @@ describe('DealDetailPage', () => {
 
     await waitFor(() => expect(readComposerRefreshKey()).toBe((refreshKeyBeforeDelete ?? 0) + 1))
     expect(activitiesSectionMock.mock.calls.at(-1)?.[0].refreshKey).toBe(readComposerRefreshKey())
+    expect(detailRequestCount).toBe(2)
   })
 })

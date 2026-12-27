@@ -183,6 +183,7 @@ const sidebars: SidebarsConfig = {
             "user-guide/customers/people",
             "user-guide/customers/companies",
             "user-guide/customers/deals",
+            "user-guide/customers/purchase-approvals",
           ],
         },
         {
@@ -247,6 +248,7 @@ const sidebars: SidebarsConfig = {
         "enterprise/data-exit",
         "enterprise/gdpr-subject-export",
         "enterprise/privacy-request-inbox",
+        "enterprise/elevenlabs-voice-agents",
         {
           type: "category",
           label: "Security",

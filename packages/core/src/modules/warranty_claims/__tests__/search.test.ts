@@ -56,7 +56,7 @@ describe('warranty claims search indexing', () => {
     })
 
     expect(source?.presenter?.subtitle).toBe('Ada Lovelace — repair — W trakcie przeglądu')
-    expect(source?.presenter?.badge).toBeUndefined()
+    expect(source?.presenter).not.toHaveProperty('badge')
     expect(source?.links).toEqual([{ href: '/backend/warranty_claims/claim-1', label: 'WTY-1', kind: 'primary' }])
   })
 
@@ -86,7 +86,7 @@ describe('warranty claims search indexing', () => {
     })
 
     expect(presenter?.subtitle).toBe('Ada Lovelace — repair — W trakcie przeglądu')
-    expect(presenter?.badge).toBeUndefined()
+    expect(presenter).not.toHaveProperty('badge')
   })
 
   it('omits the status segment when a claim has no status', async () => {

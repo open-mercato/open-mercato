@@ -1,0 +1,54 @@
+---
+title: Purchase approvals
+description: Who decides a purchase approval, who is told about it and how, and the settings that control expiry, e-mail and e-mail language.
+sidebar_label: Purchase approvals
+---
+
+A purchase approval holds a purchase until someone decides it. The customer group terms of the buying company set the approval policy: the buyer's company decides (`buyer`), the merchant's staff decides (`merchant`), or both must approve (`both`).
+
+:::info Nothing is requested yet
+In this release no storefront or cart step requests an approval, so no "approval requested" notification or e-mail is sent. Approvals created by other means, for example an integration, are decided through the routes below, and the requester's e-mail is sent for those decisions.
+:::
+
+## Who decides
+
+- **Buyer side:** portal users of the approval's company who hold `customer_groups.portal.approvals.decide`. The portal `portal_admin` role has it by default.
+- **Merchant side:** staff who hold `customer_groups.approvals.decide` in the approval's organization. `admin` and `superadmin` have it by default.
+- Nobody can decide their own request. The first decision on a side closes that side.
+
+## Who is told, and how
+
+| Event | Who | How |
+|---|---|---|
+| A request is created with policy `merchant` or `both` | Staff who hold `customer_groups.approvals.decide` in the organization | In-app notification **Purchase approval requested** |
+| A request is created with policy `buyer` or `both` | Portal users of the company who hold `customer_groups.portal.approvals.decide`, except the requester (at most 100) | E-mail |
+| A request is approved, rejected or expires | The requester, when a portal user | E-mail |
+
+A request that is withdrawn, decided or expired before the notification goes out sends nothing. A withdrawn request sends no e-mail.
+
+The staff notification links to the company's page while the `customers` module is enabled. The e-mails link to the root of the customer portal, where portal users read the request and both decision notes. The e-mails do not include the decision note.
+
+Each e-mail is sent once per recipient. If a send fails, the system reports the error and retries the event; recipients who already received the e-mail are skipped.
+
+## Settings
+
+The settings have no screen. They are module configuration values of `customer_groups`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `approval_expiry_days` | `14` | Days until a pending request expires. |
+| `approval_emails_enabled` | `true` | Set to `false` to stop the approval e-mails, for example when your storefront sends its own. The staff notification still goes out. |
+| `approval_email_locale` | none | Language of the approval e-mails, for example `de`. Portal users have no language of their own, so without this key the e-mails use the platform language (`OM_FORCE_LOCALE`, else the default). A value the platform does not serve is ignored. |
+
+Set a value from a module, a script or an upgrade action through the module configuration service:
+
+```ts
+const moduleConfigService = container.resolve('moduleConfigService')
+await moduleConfigService.setValue('customer_groups', 'approval_emails_enabled', false, { tenantId })
+```
+
+A value set with a `tenantId` applies to that tenant. A value set without one is the default for every tenant that has no value of its own. Changes can take up to a minute to apply.
+
+## Portal links in production
+
+The e-mails build their portal link from `PLATFORM_PORTAL_BASE_URL`. In production the variable is required: without it the e-mail is not sent, the error is reported, and the event is retried. Set the variable, and the next retry sends the e-mail.
