@@ -135,10 +135,14 @@ test.describe('TC-STAFF-13960: leave-request row locking and session-derived act
   test('ignores spoofed decidedByUserId and submittedByUserId and stores the signed-in user', async ({ request }) => {
     test.setTimeout(60_000)
     const adminToken = await getAuthToken(request, 'admin')
+    const employeeToken = await getAuthToken(request, 'employee')
     const { userId: adminUserId } = getTokenScope(adminToken)
+    const { userId: employeeUserId } = getTokenScope(employeeToken)
     expect(adminUserId.length > 0, 'admin token must contain sub user id').toBeTruthy()
+    expect(employeeUserId.length > 0 && employeeUserId !== adminUserId, 'employee token must identify another user').toBeTruthy()
 
-    const spoofedUserId = randomUUID()
+    const spoofedUserId = employeeUserId
+    const randomSpoofedUserId = randomUUID()
     let memberId: string | null = null
     let acceptRequestId: string | null = null
     let acceptUndoToken: string | null = null
@@ -212,7 +216,7 @@ test.describe('TC-STAFF-13960: leave-request row locking and session-derived act
         data: {
           id: rejectRequestId,
           decisionComment: 'QA spoof test reject',
-          decidedByUserId: spoofedUserId,
+          decidedByUserId: randomSpoofedUserId,
         },
       })
       expect(rejectRes.status(), 'reject with spoofed decidedByUserId should return 200').toBe(200)
@@ -222,7 +226,7 @@ test.describe('TC-STAFF-13960: leave-request row locking and session-derived act
       expect(rejectedRow?.status).toBe('rejected')
       expect(rejectedRow?.submitted_by_user_id ?? rejectedRow?.submittedByUserId).toBe(adminUserId)
       expect(rejectedRow?.decided_by_user_id ?? rejectedRow?.decidedByUserId).toBe(adminUserId)
-      expect(rejectedRow?.decided_by_user_id ?? rejectedRow?.decidedByUserId).not.toBe(spoofedUserId)
+      expect(rejectedRow?.decided_by_user_id ?? rejectedRow?.decidedByUserId).not.toBe(randomSpoofedUserId)
     } finally {
       await cleanupLeaveRequest(request, adminToken, acceptRequestId, acceptUndoToken)
       await cleanupLeaveRequest(request, adminToken, rejectRequestId, rejectUndoToken)
