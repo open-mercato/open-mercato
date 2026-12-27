@@ -49,4 +49,42 @@ describe('event handler error propagation', () => {
 
     await expect(bus.emit('demo.failed', {}, { rethrowHandlerErrors: true })).rejects.toThrow('boom')
   })
+
+  it('EVT-12: reports telemetry errors for swallowed inline handler and global tap errors, but not when rethrowing', async () => {
+    const { registerTelemetryErrorReporter } = await import('@open-mercato/shared/lib/telemetry/runtime')
+    const { registerGlobalEventTap } = require('../bus')
+    const report = jest.fn()
+    const unregisterTelemetry = registerTelemetryErrorReporter(report)
+    const tapErr = new Error('tap boom')
+    const handlerErr = new Error('handler boom')
+    const unregisterTap = registerGlobalEventTap(() => {
+      throw tapErr
+    })
+    try {
+      const bus = createEventBus({ resolve: () => undefined })
+      bus.on('demo.telemetry', async () => {
+        throw handlerErr
+      })
+
+      await bus.emit('demo.telemetry', {})
+      expect(report).toHaveBeenCalledWith(tapErr, {
+        module: 'events',
+        code: 'events.global_tap_failed',
+        attributes: { event: 'demo.telemetry' },
+      })
+      expect(report).toHaveBeenCalledWith(handlerErr, {
+        module: 'events',
+        code: 'events.inline_handler_failed',
+        attributes: { event: 'demo.telemetry', pattern: 'demo.telemetry' },
+      })
+
+      report.mockClear()
+      unregisterTap()
+      await expect(bus.emit('demo.telemetry', {}, { rethrowHandlerErrors: true })).rejects.toThrow('handler boom')
+      expect(report).not.toHaveBeenCalled()
+    } finally {
+      unregisterTap()
+      unregisterTelemetry()
+    }
+  })
 })

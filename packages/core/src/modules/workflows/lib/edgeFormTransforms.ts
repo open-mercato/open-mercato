@@ -89,7 +89,7 @@ export function edgeToFormValues(edge: Edge): EdgeFormValues {
   return {
     transitionName,
     trigger: edgeData?.trigger || 'auto',
-    priority: (edgeData?.priority || 100).toString(),
+    priority: (edgeData?.priority ?? 100).toString(),
     continueOnActivityFailure: edgeData?.continueOnActivityFailure !== undefined
       ? edgeData.continueOnActivityFailure
       : false,
@@ -114,7 +114,7 @@ export function formValuesToEdgeUpdates(
     transitionName: values.transitionName,
     label: values.transitionName, // Keep label for backward compatibility
     trigger: values.trigger,
-    priority: parseInt(values.priority) || 100,
+    priority: Number.isFinite(Number.parseInt(values.priority, 10)) ? Number.parseInt(values.priority, 10) : 100,
     continueOnActivityFailure: values.continueOnActivityFailure,
     preConditions: values.preConditions.length > 0 ? values.preConditions : undefined,
     postConditions: values.postConditions.length > 0 ? values.postConditions : undefined,

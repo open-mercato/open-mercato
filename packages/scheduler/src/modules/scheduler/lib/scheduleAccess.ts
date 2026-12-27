@@ -49,6 +49,8 @@ export type ScheduleScopeSubject = {
 export type ScheduleAccessDecision = 'allowed' | 'not_found' | 'forbidden'
 
 export type ScheduleAccessOptions = {
+  /** Write and trigger actions require access to all organizations for tenant schedules. */
+  action?: 'read' | 'write' | 'trigger'
   /**
    * When true (used by mutating/manual-trigger paths such as `scheduler.jobs.trigger`),
    * tenant-wide schedules (`organizationId == null`, `scopeType === 'tenant'`) require
@@ -252,7 +254,7 @@ export function resolveScheduleAccess(
   if (scheduleOrganizationId === null) {
     if (schedule.scopeType !== 'tenant') return 'not_found'
     if (
-      options?.requireAllOrganizationsForTenantScope === true
+      (options?.requireAllOrganizationsForTenantScope === true || options?.action === 'write' || options?.action === 'trigger')
       && !hasAllOrganizationsAccess(actor, scope, options.organizationIds)
     ) {
       return 'forbidden'

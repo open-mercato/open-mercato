@@ -379,7 +379,7 @@ describe('executePendingActionCancel', () => {
 
     const result = await executePendingActionCancel({
       action: makeAction({ channel: 'mcp' as never }),
-      ctx: makeCtx(),
+      ctx: { ...makeCtx(), canApproveAny: true },
       repo: repo as unknown as never,
       emitEvent,
       now: clock,

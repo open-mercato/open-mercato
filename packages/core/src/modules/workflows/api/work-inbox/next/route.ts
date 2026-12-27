@@ -19,14 +19,14 @@
  * their own endpoints, which the row's `actions` already advertise.
  */
 
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
-import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { USER_TASK_INBOX_KIND } from '../../tasks/serialize'
 import { serializeWorkInboxRow } from '../../../lib/work-inbox/provider'
@@ -37,12 +37,14 @@ import type { WorkInboxService } from '../../../lib/work-inbox/service'
 import type { TaskHandlerService } from '../../../lib/task-handler'
 import {
   collectScopedTaskEntityTypes,
+  decideTaskAccess,
   resolveTaskVisibilityForRequest,
 } from '../../../lib/task-visibility-request'
 import { UserTask } from '../../../data/entities'
 import {
   workflowsTag,
   workInboxClaimNextResponseSchema,
+  workInboxListQuerySchema,
   workflowErrorSchema,
 } from '../../openapi'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -63,11 +65,11 @@ function isRaceLost(error: unknown): boolean {
   return typeof code === 'string' && RACE_LOST_CODES.has(code)
 }
 
-export async function POST(request: NextRequest) {
+export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
     const em = container.resolve<EntityManager>('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -75,7 +77,7 @@ export async function POST(request: NextRequest) {
 
     const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(organizationScope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json(
@@ -85,6 +87,7 @@ export async function POST(request: NextRequest) {
     }
 
     const roles = auth.roles ?? []
+    if (!roles.length) return NextResponse.json({ data: null, message: 'No claimable work available' })
     const query = parseWorkInboxQuery(new URL(request.url).searchParams, new Date())
     if (query.offset > WORKFLOW_LIST_MAX_OFFSET) {
       return NextResponse.json({ error: WORKFLOW_LIST_OFFSET_ERROR }, { status: 400 })
@@ -121,6 +124,8 @@ export async function POST(request: NextRequest) {
     const taskHandler = container.resolve<TaskHandlerService>('taskHandler')
 
     for (const candidate of candidates) {
+      const current = await findOneWithDecryption(em, UserTask, { id: candidate.id, tenantId, organizationId }, undefined, { tenantId, organizationId })
+      if (!current || !decideTaskAccess(visibility, current).claimable) continue
       try {
         await taskHandler.claimUserTask(
           em,
@@ -134,8 +139,14 @@ export async function POST(request: NextRequest) {
         throw error
       }
 
-      const task = await em.findOne(UserTask, { id: candidate.id, tenantId, organizationId })
-      const claimed = task ? toUserTaskWorkInboxRow(task, query.now) : candidate
+      const task = await findOneWithDecryption(
+        em,
+        UserTask,
+        { id: candidate.id, tenantId, organizationId },
+        { refresh: true },
+        { tenantId, organizationId },
+      )
+      const claimed = task ? toUserTaskWorkInboxRow(task, query.now, visibility) : candidate
 
       return NextResponse.json({
         data: serializeWorkInboxRow(claimed),
@@ -161,6 +172,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Claim the next work item',
   methods: {
     POST: {
+      query: workInboxListQuerySchema.omit({ kind: true, role: true, status: true, myWork: true }),
       summary: 'Claim the top claimable item from the work inbox',
       description:
         'Walks the caller\'s claimable queue in inbox order and claims the first item it wins. The claim is a conditional update, so concurrent callers never receive the same item — a caller that loses the race moves on to the next candidate. Returns null data when nothing is claimable.',
