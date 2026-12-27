@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { inventoryCycleCountSchema } from '../../../data/validators'
+import { inventoryCycleCountSchema, inventoryCycleCountWriteSchema } from '../../../data/validators'
 import { executeWmsCustomPostRoute } from '../helpers'
 
 export const metadata = {
@@ -11,7 +11,7 @@ export async function POST(request: Request) {
   return executeWmsCustomPostRoute({
     request,
     routePath: 'wms/inventory/cycle-count',
-    inputSchema: inventoryCycleCountSchema,
+    inputSchema: inventoryCycleCountWriteSchema,
     commandId: 'wms.inventory.cycleCount',
     requiredFeatureSets: [['wms.cycle_count']],
     bindPerformedByToActor: true,

@@ -278,8 +278,8 @@ describe('customers deals summary route', () => {
 
     expect(response.status).toBe(200)
     expect(String(executeMock.mock.calls[1][0])).toContain('LOWER(BTRIM(status,')
-    expect(String(executeMock.mock.calls[1][0])).toContain("IN (?,?) OR closure_outcome = 'won'")
-    expect(String(executeMock.mock.calls[1][0])).toContain("IN (?,?) OR closure_outcome = 'lost'")
+    expect(String(executeMock.mock.calls[1][0])).toContain("closure_outcome = 'won' OR (closure_outcome IS NULL AND")
+    expect(String(executeMock.mock.calls[1][0])).toContain("closure_outcome = 'lost' OR (closure_outcome IS NULL AND")
     expect(executeMock.mock.calls[1][1]).toEqual(expect.arrayContaining(['win', 'won']))
     expect(executeMock.mock.calls[2][1]).toEqual(['win', 'won', 'lost', 'loose', tenantId, organizationId, '2025-09-01T00:00:00.000Z'])
   })
