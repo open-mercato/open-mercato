@@ -2,7 +2,7 @@
 pr: 14483
 surface: "SCIM user creation API POST /api/sso/scim/v2/Users (STABLE §7)"
 classification: STABLE
-waiver_by: pending
+waiver_by: "@kmrosiek"
 spec: .ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md
 ---
 
@@ -14,4 +14,4 @@ STABLE §7: `POST /api/sso/scim/v2/Users` now refuses with HTTP `403` (localized
 
 **Migration & audit.** SCIM clients keep the same endpoint and payload shape, scoped to configured `allowedDomains`, and handle HTTP `403` refusals. Operators verify `allowed_domains` and `auto_link_by_email` on all active SCIM-enabled `sso_configs` before rollout and audit historical `sso_identities` (`provisioning_method = 'scim'`), `sso_user_deactivations`, and active `sessions` for unauthorized links outside policy.
 
-Named human core-team waiver of deprecation steps 1–3 is pending. See the [upgrade guide](../unreleased/2026-12-27-scim-autolink-and-allowed-domains-guard.md) and [compatibility rationale](../../.ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md#migration--backward-compatibility).
+Deprecation steps 1–3 were waived by core-team maintainer `@kmrosiek` on 2026-12-27 under the Emergency Security Exception ([acknowledgment](https://github.com/open-mercato/open-mercato/pull/14483#issuecomment-8126380656)). See the [upgrade guide](../unreleased/2026-12-27-scim-autolink-and-allowed-domains-guard.md) and [compatibility rationale](../../.ai/specs/enterprise/2026-11-15-sso-authority-ceiling.md#migration--backward-compatibility).
