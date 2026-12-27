@@ -117,4 +117,48 @@ describe('htmlToPlainText', () => {
     expect(text).toBe('recovered')
     expect(elapsedMs).toBeLessThan(500)
   })
+
+  it('triggers linear fallback for slash-terminated non-void tags that still nest in HTML mode', () => {
+    const html = `<p>lead</p>${'<b/>'.repeat(130_000)}trailing visible`
+    const startMs = performance.now()
+
+    const text = htmlToPlainText(html)
+    const elapsedMs = performance.now() - startMs
+
+    expect(text).toContain('lead')
+    expect(text).toContain('trailing visible')
+    expect(elapsedMs).toBeLessThan(500)
+  })
+
+  it('triggers linear fallback when punctuation-suffixed closing tags do not close open tags in HTML mode', () => {
+    const html = `<p>lead</p>${'<b></b!>'.repeat(65_000)}trailing visible`
+    const startMs = performance.now()
+
+    const text = htmlToPlainText(html)
+    const elapsedMs = performance.now() - startMs
+
+    expect(text).toContain('lead')
+    expect(text).toContain('trailing visible')
+    expect(elapsedMs).toBeLessThan(500)
+  })
+
+  it('triggers linear fallback after short comments, slash-terminated script tags, and double-equals attributes', () => {
+    const payloads = [
+      `<!-->${'<b>'.repeat(130_000)}after short comment-->`,
+      `<!--->${'<b>'.repeat(130_000)}after three-dash comment-->`,
+      `<script/>${'<b>'.repeat(130_000)}after self-closing script`,
+      `<a x==">${'<b>'.repeat(130_000)}after unquoted attr"`,
+      `${'<svg/>'.repeat(85_000)}after repeated self-closing svg`,
+      `<svg></math>${'<b/>'.repeat(130_000)}after exited foreign context`,
+    ]
+
+    for (const html of payloads) {
+      const startMs = performance.now()
+      const text = htmlToPlainText(html)
+      const elapsedMs = performance.now() - startMs
+
+      expect(text).toContain('after ')
+      expect(elapsedMs).toBeLessThan(500)
+    }
+  })
 })

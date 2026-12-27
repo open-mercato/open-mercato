@@ -5,18 +5,110 @@ const MAX_HTML_NESTING_DEPTH = 200
 const VOID_HTML_TAGS = new Set([
   'area',
   'base',
+  'basefont',
   'br',
   'col',
+  'command',
   'embed',
+  'frame',
   'hr',
   'img',
   'input',
+  'isindex',
+  'keygen',
   'link',
   'meta',
   'param',
   'source',
   'track',
   'wbr',
+])
+
+const SPECIAL_RAW_TEXT_TAGS = new Set([
+  'script',
+  'style',
+  'title',
+  'textarea',
+  'xmp',
+])
+
+const FOREIGN_CONTEXT_ELEMENTS = new Set(['math', 'svg'])
+const HTML_INTEGRATION_ELEMENTS = new Set([
+  'mi',
+  'mo',
+  'mn',
+  'ms',
+  'mtext',
+  'annotation-xml',
+  'foreignobject',
+  'desc',
+  'title',
+])
+
+const FORM_HTML_TAGS = new Set([
+  'input',
+  'option',
+  'optgroup',
+  'select',
+  'button',
+  'datalist',
+  'textarea',
+])
+const P_HTML_TAG = new Set(['p'])
+const TABLE_SECTION_HTML_TAGS = new Set(['thead', 'tbody'])
+const DDT_HTML_TAGS = new Set(['dd', 'dt'])
+const RTP_HTML_TAGS = new Set(['rt', 'rp'])
+
+// Mirrors htmlparser2's HTML-mode openImpliesClose table so the depth pre-scan
+// matches the downstream parser's stack unwinding.
+const OPEN_IMPLIES_CLOSE = new Map<string, ReadonlySet<string>>([
+  ['tr', new Set(['tr', 'th', 'td'])],
+  ['th', new Set(['th'])],
+  ['td', new Set(['thead', 'th', 'td'])],
+  ['body', new Set(['head', 'link', 'script'])],
+  ['li', new Set(['li'])],
+  ['p', P_HTML_TAG],
+  ['h1', P_HTML_TAG],
+  ['h2', P_HTML_TAG],
+  ['h3', P_HTML_TAG],
+  ['h4', P_HTML_TAG],
+  ['h5', P_HTML_TAG],
+  ['h6', P_HTML_TAG],
+  ['select', FORM_HTML_TAGS],
+  ['input', FORM_HTML_TAGS],
+  ['output', FORM_HTML_TAGS],
+  ['button', FORM_HTML_TAGS],
+  ['datalist', FORM_HTML_TAGS],
+  ['textarea', FORM_HTML_TAGS],
+  ['option', new Set(['option'])],
+  ['optgroup', new Set(['optgroup', 'option'])],
+  ['dd', DDT_HTML_TAGS],
+  ['dt', DDT_HTML_TAGS],
+  ['address', P_HTML_TAG],
+  ['article', P_HTML_TAG],
+  ['aside', P_HTML_TAG],
+  ['blockquote', P_HTML_TAG],
+  ['details', P_HTML_TAG],
+  ['div', P_HTML_TAG],
+  ['dl', P_HTML_TAG],
+  ['fieldset', P_HTML_TAG],
+  ['figcaption', P_HTML_TAG],
+  ['figure', P_HTML_TAG],
+  ['footer', P_HTML_TAG],
+  ['form', P_HTML_TAG],
+  ['header', P_HTML_TAG],
+  ['hr', P_HTML_TAG],
+  ['main', P_HTML_TAG],
+  ['nav', P_HTML_TAG],
+  ['ol', P_HTML_TAG],
+  ['pre', P_HTML_TAG],
+  ['section', P_HTML_TAG],
+  ['table', P_HTML_TAG],
+  ['ul', P_HTML_TAG],
+  ['rt', RTP_HTML_TAGS],
+  ['rp', RTP_HTML_TAGS],
+  ['tbody', TABLE_SECTION_HTML_TAGS],
+  ['tfoot', TABLE_SECTION_HTML_TAGS],
 ])
 
 const BLOCK_HTML_TAGS = new Set([
@@ -66,17 +158,29 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
   nbsp: '\u00a0',
 }
 
+const ATTR_BEFORE_NAME = 0
+const ATTR_IN_SELF_CLOSING = 1
+const ATTR_IN_NAME = 2
+const ATTR_AFTER_NAME = 3
+const ATTR_BEFORE_VALUE = 4
+const ATTR_IN_VALUE_DQ = 5
+const ATTR_IN_VALUE_SQ = 6
+const ATTR_IN_VALUE_NQ = 7
+
 function isAsciiLetter(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
 }
 
-function isTagNameChar(code: number): boolean {
-  return (
-    isAsciiLetter(code) ||
-    (code >= 48 && code <= 57) ||
-    code === 45 || // -
-    code === 58 // :
-  )
+function isHtmlWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 12 || code === 13
+}
+
+function isEndOfTagSection(code: number): boolean {
+  return code === 47 || code === 62 || isHtmlWhitespace(code)
+}
+
+function isClosingTagNameEnd(code: number): boolean {
+  return code === 62 || isHtmlWhitespace(code)
 }
 
 function matchesAsciiIgnoreCase(source: string, index: number, lowerNeedle: string): boolean {
@@ -89,89 +193,154 @@ function matchesAsciiIgnoreCase(source: string, index: number, lowerNeedle: stri
   return true
 }
 
-function findTagClose(html: string, start: number): number {
-  let quote = 0
-  let expectAttrValue = false
-  for (let i = start; i < html.length; i++) {
-    const code = html.charCodeAt(i)
-    if (quote !== 0) {
-      if (code === quote) quote = 0
-      continue
-    }
-    if (code === 62) {
-      return i
-    }
-    if (code === 61) {
-      expectAttrValue = true
-      continue
-    }
-    if (code === 32 || code === 9 || code === 10 || code === 12 || code === 13) {
-      continue
-    }
-    if (expectAttrValue && (code === 34 || code === 39)) {
-      quote = code
-      expectAttrValue = false
-      continue
-    }
-    expectAttrValue = false
+function findCommentEnd(html: string, commentStart: number): number {
+  const bodyStart = commentStart + 4
+  if (bodyStart < html.length && html.charCodeAt(bodyStart) === 62) {
+    return bodyStart + 1
   }
-  return -1
-}
-
-function findRawTextCloseTagEnd(html: string, start: number, lowerTagName: string): number {
-  const closeNeedle = `</${lowerTagName}`
-  let scan = start
-  while (scan < html.length) {
-    const candidate = html.indexOf('<', scan)
-    if (candidate === -1) return html.length
-    const afterName = candidate + closeNeedle.length
-    if (
-      matchesAsciiIgnoreCase(html, candidate, closeNeedle) &&
-      (afterName >= html.length || !isTagNameChar(html.charCodeAt(afterName)))
-    ) {
-      const closeEnd = html.indexOf('>', afterName)
-      return closeEnd === -1 ? html.length : closeEnd + 1
-    }
-    scan = candidate + 1
-  }
-  return html.length
-}
-
-function popAutoClosedSibling(stack: string[], tagName: string): void {
-  const top = stack[stack.length - 1]
-  if (!top) return
   if (
-    (tagName === 'p' && top === 'p') ||
-    (tagName === 'li' && top === 'li') ||
-    (tagName === 'option' && top === 'option') ||
-    ((tagName === 'dt' || tagName === 'dd') && (top === 'dt' || top === 'dd')) ||
-    ((tagName === 'td' || tagName === 'th') && (top === 'td' || top === 'th'))
+    bodyStart + 1 < html.length &&
+    html.charCodeAt(bodyStart) === 45 &&
+    html.charCodeAt(bodyStart + 1) === 62
   ) {
-    stack.pop()
-    return
+    return bodyStart + 2
   }
-  if (tagName === 'tr') {
-    while (stack.length > 0) {
-      const current = stack[stack.length - 1]
-      if (current === 'td' || current === 'th') {
-        stack.pop()
-      } else if (current === 'tr') {
-        stack.pop()
+  const end = html.indexOf('-->', bodyStart)
+  return end === -1 ? html.length : end + 3
+}
+
+function findCdataEnd(html: string, cdataStart: number): number {
+  const end = html.indexOf(']]>', cdataStart + 9)
+  return end === -1 ? html.length : end + 3
+}
+
+function scanOpeningTagEnd(
+  html: string,
+  start: number,
+): { tagEnd: number; isSelfClosing: boolean } {
+  let state = ATTR_BEFORE_NAME
+  for (let index = start; index < html.length; index++) {
+    const code = html.charCodeAt(index)
+    switch (state) {
+      case ATTR_BEFORE_NAME: {
+        if (code === 62) {
+          return { tagEnd: index, isSelfClosing: false }
+        }
+        if (code === 47) {
+          state = ATTR_IN_SELF_CLOSING
+        } else if (!isHtmlWhitespace(code)) {
+          state = ATTR_IN_NAME
+        }
         break
-      } else {
+      }
+      case ATTR_IN_SELF_CLOSING: {
+        if (code === 62) {
+          return { tagEnd: index, isSelfClosing: true }
+        }
+        if (!isHtmlWhitespace(code)) {
+          state = ATTR_BEFORE_NAME
+          index--
+        }
+        break
+      }
+      case ATTR_IN_NAME: {
+        if (code === 61 || isEndOfTagSection(code)) {
+          state = ATTR_AFTER_NAME
+          index--
+        }
+        break
+      }
+      case ATTR_AFTER_NAME: {
+        if (code === 61) {
+          state = ATTR_BEFORE_VALUE
+        } else if (code === 47 || code === 62) {
+          state = ATTR_BEFORE_NAME
+          index--
+        } else if (!isHtmlWhitespace(code)) {
+          state = ATTR_IN_NAME
+        }
+        break
+      }
+      case ATTR_BEFORE_VALUE: {
+        if (code === 34) {
+          state = ATTR_IN_VALUE_DQ
+        } else if (code === 39) {
+          state = ATTR_IN_VALUE_SQ
+        } else if (!isHtmlWhitespace(code)) {
+          state = ATTR_IN_VALUE_NQ
+          index--
+        }
+        break
+      }
+      case ATTR_IN_VALUE_DQ: {
+        if (code === 34) {
+          state = ATTR_BEFORE_NAME
+        }
+        break
+      }
+      case ATTR_IN_VALUE_SQ: {
+        if (code === 39) {
+          state = ATTR_BEFORE_NAME
+        }
+        break
+      }
+      case ATTR_IN_VALUE_NQ: {
+        if (code === 62 || isHtmlWhitespace(code)) {
+          state = ATTR_BEFORE_NAME
+          index--
+        }
         break
       }
     }
   }
+  return { tagEnd: -1, isSelfClosing: false }
+}
+
+function findSpecialCloseTagEnd(
+  html: string,
+  start: number,
+  lowerTagName: string,
+): { found: boolean; nextIndex: number } {
+  const closeNeedle = `</${lowerTagName}`
+  let scan = start
+  while (scan < html.length) {
+    const candidate = html.indexOf('<', scan)
+    if (candidate === -1) return { found: false, nextIndex: html.length }
+    const afterName = candidate + closeNeedle.length
+    if (
+      matchesAsciiIgnoreCase(html, candidate, closeNeedle) &&
+      afterName < html.length &&
+      isClosingTagNameEnd(html.charCodeAt(afterName))
+    ) {
+      const closeEnd = html.charCodeAt(afterName) === 62 ? afterName : html.indexOf('>', afterName)
+      return { found: true, nextIndex: closeEnd === -1 ? html.length : closeEnd + 1 }
+    }
+    scan = candidate + 1
+  }
+  return { found: false, nextIndex: html.length }
+}
+
+function popMatchingTag(stack: string[], tagName: string): boolean {
+  for (let index = stack.length - 1; index >= 0; index--) {
+    if (stack[index] === tagName) {
+      stack.length = index
+      return true
+    }
+  }
+  return false
 }
 
 /**
  * Single-pass O(n) pre-scan that detects pathological HTML nesting before
- * handing untrusted input to `htmlparser2` / `html-to-text`. Because the open
+ * handing untrusted input to `htmlparser2` / `html-to-text`. Tokenization
+ * follows `htmlparser2`'s HTML-mode rules (`recognizeSelfClosing: false`,
+ * whitespace/`>`-delimited closing names, short comments, and attribute states)
+ * so the pre-scan cannot underestimate downstream stack depth. Because the open
  * tag stack is strictly capped at `maxDepth`, every close-tag lookup is O(1).
  */
 function exceedsMaxHtmlNestingDepth(html: string, maxDepth: number): boolean {
   const stack: string[] = []
+  const foreignContext: boolean[] = [false]
   let scan = 0
 
   while (scan < html.length) {
@@ -180,12 +349,13 @@ function exceedsMaxHtmlNestingDepth(html: string, maxDepth: number): boolean {
 
     const next = html.charCodeAt(lt + 1)
 
-    // Comment or declaration (<!-- ... -->, <!DOCTYPE ...>)
     if (next === 33) {
       if (html.startsWith('<!--', lt)) {
-        const end = html.indexOf('-->', lt + 4)
-        if (end === -1) return false
-        scan = end + 3
+        scan = findCommentEnd(html, lt)
+        continue
+      }
+      if (html.startsWith('<![CDATA[', lt)) {
+        scan = findCdataEnd(html, lt)
         continue
       }
       const end = html.indexOf('>', lt + 2)
@@ -194,7 +364,6 @@ function exceedsMaxHtmlNestingDepth(html: string, maxDepth: number): boolean {
       continue
     }
 
-    // Processing instruction (<? ... ?>)
     if (next === 63) {
       const end = html.indexOf('>', lt + 2)
       if (end === -1) return false
@@ -202,49 +371,92 @@ function exceedsMaxHtmlNestingDepth(html: string, maxDepth: number): boolean {
       continue
     }
 
-    // Closing tag (</tag>)
     if (next === 47) {
-      let nameEnd = lt + 2
-      if (nameEnd < html.length && isAsciiLetter(html.charCodeAt(nameEnd))) {
-        while (nameEnd < html.length && isTagNameChar(html.charCodeAt(nameEnd))) {
+      let nameStart = lt + 2
+      while (nameStart < html.length && isHtmlWhitespace(html.charCodeAt(nameStart))) {
+        nameStart++
+      }
+      if (nameStart >= html.length) return false
+      const first = html.charCodeAt(nameStart)
+      if (first === 62) {
+        scan = nameStart + 1
+        continue
+      }
+      if (isAsciiLetter(first)) {
+        let nameEnd = nameStart + 1
+        while (nameEnd < html.length && !isClosingTagNameEnd(html.charCodeAt(nameEnd))) {
           nameEnd++
         }
-        const tagName = html.slice(lt + 2, nameEnd).toLowerCase()
-        const tagEnd = html.indexOf('>', nameEnd)
-        if (tagEnd === -1) return false
-        for (let i = stack.length - 1; i >= 0; i--) {
-          if (stack[i] === tagName) {
-            stack.length = i
-            break
+        if (nameEnd >= html.length) return false
+        const tagName = html.slice(nameStart, nameEnd).toLowerCase()
+        if (FOREIGN_CONTEXT_ELEMENTS.has(tagName) || HTML_INTEGRATION_ELEMENTS.has(tagName)) {
+          foreignContext.pop()
+        }
+        if (!VOID_HTML_TAGS.has(tagName)) {
+          const closed = popMatchingTag(stack, tagName)
+          if (!closed && tagName === 'p' && stack.length + 1 > maxDepth) {
+            return true
           }
+        }
+        const tagEnd = html.charCodeAt(nameEnd) === 62 ? nameEnd : html.indexOf('>', nameEnd)
+        if (tagEnd === -1) return false
+        scan = tagEnd + 1
+        continue
+      }
+      const end = html.indexOf('>', nameStart)
+      if (end === -1) return false
+      scan = end + 1
+      continue
+    }
+
+    if (isAsciiLetter(next)) {
+      let nameEnd = lt + 2
+      while (nameEnd < html.length && !isEndOfTagSection(html.charCodeAt(nameEnd))) {
+        nameEnd++
+      }
+      if (nameEnd >= html.length) return false
+      const tagName = html.slice(lt + 1, nameEnd).toLowerCase()
+
+      const impliesClose = OPEN_IMPLIES_CLOSE.get(tagName)
+      if (impliesClose) {
+        while (stack.length > 0 && impliesClose.has(stack[stack.length - 1])) {
+          stack.pop()
+        }
+      }
+
+      if (!VOID_HTML_TAGS.has(tagName)) {
+        stack.push(tagName)
+        if (stack.length > maxDepth) return true
+        if (FOREIGN_CONTEXT_ELEMENTS.has(tagName)) {
+          foreignContext.push(true)
+          if (foreignContext.length > maxDepth) return true
+        } else if (HTML_INTEGRATION_ELEMENTS.has(tagName)) {
+          foreignContext.push(false)
+          if (foreignContext.length > maxDepth) return true
+        }
+      }
+
+      const { tagEnd, isSelfClosing } = scanOpeningTagEnd(html, nameEnd)
+      if (tagEnd === -1) return false
+
+      if (isSelfClosing) {
+        if (foreignContext[foreignContext.length - 1] && stack[stack.length - 1] === tagName) {
+          stack.pop()
         }
         scan = tagEnd + 1
         continue
       }
-      scan = lt + 2
-      continue
-    }
 
-    // Opening tag (<tag ...>)
-    if (isAsciiLetter(next)) {
-      let nameEnd = lt + 1
-      while (nameEnd < html.length && isTagNameChar(html.charCodeAt(nameEnd))) {
-        nameEnd++
-      }
-      const tagName = html.slice(lt + 1, nameEnd).toLowerCase()
-      const tagEnd = findTagClose(html, nameEnd)
-      if (tagEnd === -1) return false
-
-      if (tagName === 'script' || tagName === 'style') {
-        scan = findRawTextCloseTagEnd(html, tagEnd + 1, tagName)
+      if (SPECIAL_RAW_TEXT_TAGS.has(tagName)) {
+        const closeResult = findSpecialCloseTagEnd(html, tagEnd + 1, tagName)
+        if (closeResult.found) {
+          if (FOREIGN_CONTEXT_ELEMENTS.has(tagName) || HTML_INTEGRATION_ELEMENTS.has(tagName)) {
+            foreignContext.pop()
+          }
+          popMatchingTag(stack, tagName)
+        }
+        scan = closeResult.nextIndex
         continue
-      }
-
-      const isSelfClosing = html.charCodeAt(tagEnd - 1) === 47
-      if (!isSelfClosing && !VOID_HTML_TAGS.has(tagName)) {
-        popAutoClosedSibling(stack, tagName)
-        stack.push(tagName)
-        if (stack.length > maxDepth) return true
       }
 
       scan = tagEnd + 1
@@ -314,8 +526,11 @@ function extractPlainTextLinear(html: string): string {
 
     if (next === 33) {
       if (html.startsWith('<!--', lt)) {
-        const end = html.indexOf('-->', lt + 4)
-        cursor = end === -1 ? html.length : end + 3
+        cursor = findCommentEnd(html, lt)
+        continue
+      }
+      if (html.startsWith('<![CDATA[', lt)) {
+        cursor = findCdataEnd(html, lt)
         continue
       }
       const end = html.indexOf('>', lt + 2)
@@ -330,38 +545,57 @@ function extractPlainTextLinear(html: string): string {
     }
 
     if (next === 47) {
-      let nameEnd = lt + 2
-      if (nameEnd < html.length && isAsciiLetter(html.charCodeAt(nameEnd))) {
-        while (nameEnd < html.length && isTagNameChar(html.charCodeAt(nameEnd))) {
+      let nameStart = lt + 2
+      while (nameStart < html.length && isHtmlWhitespace(html.charCodeAt(nameStart))) {
+        nameStart++
+      }
+      if (nameStart >= html.length) {
+        cursor = html.length
+        break
+      }
+      const first = html.charCodeAt(nameStart)
+      if (first === 62) {
+        cursor = nameStart + 1
+        continue
+      }
+      if (isAsciiLetter(first)) {
+        let nameEnd = nameStart + 1
+        while (nameEnd < html.length && !isClosingTagNameEnd(html.charCodeAt(nameEnd))) {
           nameEnd++
         }
-        const tagName = html.slice(lt + 2, nameEnd).toLowerCase()
-        const tagEnd = html.indexOf('>', nameEnd)
+        const tagName = html.slice(nameStart, nameEnd).toLowerCase()
+        const tagEnd = nameEnd < html.length && html.charCodeAt(nameEnd) === 62
+          ? nameEnd
+          : html.indexOf('>', nameEnd)
         if (BLOCK_HTML_TAGS.has(tagName)) {
           chunks.push('\n')
         }
         cursor = tagEnd === -1 ? html.length : tagEnd + 1
         continue
       }
-      chunks.push('<')
-      cursor = lt + 1
+      const end = html.indexOf('>', nameStart)
+      cursor = end === -1 ? html.length : end + 1
       continue
     }
 
     if (isAsciiLetter(next)) {
-      let nameEnd = lt + 1
-      while (nameEnd < html.length && isTagNameChar(html.charCodeAt(nameEnd))) {
+      let nameEnd = lt + 2
+      while (nameEnd < html.length && !isEndOfTagSection(html.charCodeAt(nameEnd))) {
         nameEnd++
       }
+      if (nameEnd >= html.length) {
+        cursor = html.length
+        break
+      }
       const tagName = html.slice(lt + 1, nameEnd).toLowerCase()
-      const tagEnd = findTagClose(html, nameEnd)
+      const { tagEnd, isSelfClosing } = scanOpeningTagEnd(html, nameEnd)
       if (tagEnd === -1) {
         cursor = html.length
         break
       }
 
-      if (tagName === 'script' || tagName === 'style') {
-        cursor = findRawTextCloseTagEnd(html, tagEnd + 1, tagName)
+      if (!isSelfClosing && (tagName === 'script' || tagName === 'style')) {
+        cursor = findSpecialCloseTagEnd(html, tagEnd + 1, tagName).nextIndex
         continue
       }
 
