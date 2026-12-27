@@ -1274,7 +1274,7 @@ export async function applyInventoryMoveInTransaction(
   // (`createdAt ASC, id ASC`) so concurrent opposite-direction moves and
   // concurrent reserve/putaway transactions never AB-BA deadlock once
   // warehouse-row locks are shared (`PESSIMISTIC_READ`).
-  const existingBalances = await findWithDecryption(
+  const existingBalances = await findWithDecryption<InventoryBalance>(
     trx,
     InventoryBalance,
     {
