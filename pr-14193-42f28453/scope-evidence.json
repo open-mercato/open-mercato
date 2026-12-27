@@ -1,0 +1,190 @@
+{
+  "runtimeHead": "42f28453e0c69ece7f2eb654c6c9a4f9f92a7cf0",
+  "actors": "Own tenant-bound editors A/B, viewer, multi-organization actor, and foreign-tenant actor; no seeded/global actor used for negative controls.",
+  "setup": {
+    "organizations": 3,
+    "foreignTenants": 1,
+    "roles": 4,
+    "users": 5,
+    "ungrantedAdministrationFeatureCheck": {
+      "editorA": false,
+      "foreignTenantActor": false
+    }
+  },
+  "cases": [
+    {
+      "name": "Multi-organization actor: permitted non-home B read",
+      "method": "GET",
+      "selection": "selected B",
+      "expectedStatus": 200,
+      "observedStatus": 200,
+      "result": "PASS"
+    },
+    {
+      "name": "Same multi actor: B record from home A",
+      "method": "GET",
+      "selection": "home A",
+      "expectedStatus": 404,
+      "observedStatus": 404,
+      "error": "Link not found",
+      "result": "PASS"
+    },
+    {
+      "name": "Home-only editor: foreign-organization real record",
+      "method": "GET",
+      "selection": "home A",
+      "expectedStatus": 404,
+      "observedStatus": 404,
+      "error": "Link not found",
+      "result": "PASS"
+    },
+    {
+      "name": "Home-only editor: unknown record",
+      "method": "GET",
+      "selection": "home A",
+      "expectedStatus": 404,
+      "observedStatus": 404,
+      "error": "Link not found",
+      "result": "PASS"
+    },
+    {
+      "name": "Home-only editor: foreign-organization real mutation",
+      "method": "PUT",
+      "selection": "home A",
+      "expectedStatus": 404,
+      "observedStatus": 404,
+      "error": "Link not found",
+      "result": "PASS"
+    },
+    {
+      "name": "Home-only editor: unknown mutation",
+      "method": "PUT",
+      "selection": "home A",
+      "expectedStatus": 404,
+      "observedStatus": 404,
+      "error": "Link not found",
+      "result": "PASS"
+    },
+    {
+      "name": "Foreign-tenant actor: own-record read positive",
+      "method": "GET",
+      "selection": "own tenant C",
+      "expectedStatus": 200,
+      "observedStatus": 200,
+      "result": "PASS"
+    },
+    {
+      "name": "Foreign-tenant actor: own-record write positive",
+      "method": "PUT",
+      "selection": "own tenant C",
+      "expectedStatus": 200,
+      "observedStatus": 200,
+      "result": "PASS"
+    },
+    {
+      "name": "Foreign-tenant actor: other-tenant real record",
+      "method": "GET",
+      "selection": "own tenant C",
+      "expectedStatus": 404,
+      "observedStatus": 404,
+      "error": "Link not found",
+      "result": "PASS"
+    },
+    {
+      "name": "Foreign-tenant actor: unknown record",
+      "method": "GET",
+      "selection": "own tenant C",
+      "expectedStatus": 404,
+      "observedStatus": 404,
+      "error": "Link not found",
+      "result": "PASS"
+    },
+    {
+      "name": "Foreign-tenant actor: other-tenant real mutation",
+      "method": "PUT",
+      "selection": "own tenant C",
+      "expectedStatus": 404,
+      "observedStatus": 404,
+      "error": "Link not found",
+      "result": "PASS"
+    },
+    {
+      "name": "Foreign-tenant actor: unknown mutation",
+      "method": "PUT",
+      "selection": "own tenant C",
+      "expectedStatus": 404,
+      "observedStatus": 404,
+      "error": "Link not found",
+      "result": "PASS"
+    },
+    {
+      "name": "Viewer: own-record read positive",
+      "method": "GET",
+      "selection": "home A",
+      "expectedStatus": 200,
+      "observedStatus": 200,
+      "result": "PASS"
+    },
+    {
+      "name": "Viewer: real mutation",
+      "method": "PUT",
+      "selection": "home A",
+      "expectedStatus": 403,
+      "observedStatus": 403,
+      "error": "Forbidden",
+      "requiredFeatures": [
+        "checkout.edit"
+      ],
+      "result": "PASS"
+    },
+    {
+      "name": "Viewer: unknown mutation",
+      "method": "PUT",
+      "selection": "home A",
+      "expectedStatus": 403,
+      "observedStatus": 403,
+      "error": "Forbidden",
+      "requiredFeatures": [
+        "checkout.edit"
+      ],
+      "result": "PASS"
+    },
+    {
+      "name": "All-organizations selection: foreign B mutation does not retarget",
+      "method": "PUT",
+      "selection": "All organizations",
+      "expectedStatus": 404,
+      "observedStatus": 404,
+      "error": "Link not found",
+      "result": "PASS"
+    },
+    {
+      "name": "Restricted editor: rejected foreign concrete selection read",
+      "method": "GET",
+      "selection": "forbidden B selection",
+      "expectedStatus": 422,
+      "observedStatus": 422,
+      "error": "Your selected organization is no longer available. Please re-select an organization and try again.",
+      "code": "organization_selection_invalid",
+      "result": "PASS"
+    },
+    {
+      "name": "Restricted editor: rejected foreign concrete selection mutation",
+      "method": "PUT",
+      "selection": "forbidden B selection",
+      "expectedStatus": 422,
+      "observedStatus": 422,
+      "error": "Your selected organization is no longer available. Please re-select an organization and try again.",
+      "code": "organization_selection_invalid",
+      "result": "PASS"
+    }
+  ],
+  "additionalAllRead": {
+    "method": "GET",
+    "selection": "All organizations",
+    "observedStatus": 200,
+    "observed": "Read resolved the permitted home-organization A record; the foreign B mutation still returned404.",
+    "result": "PASS"
+  }
+}
+
