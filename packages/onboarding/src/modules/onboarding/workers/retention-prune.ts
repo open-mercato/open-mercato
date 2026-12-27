@@ -127,8 +127,11 @@ export default async function handle(
       em,
       continuationQueue: lazyContinuationQueue,
     })
-  } catch {
-    // pruneInBatches already logged and reported the telemetry error.
-    // Isolate failures so other module handlers on the shared retention-prune queue are not blocked.
+  } catch (error) {
+    logger.error('Onboarding operational retention prune handler failed', { err: error })
+    reportTelemetryError(error, {
+      module: ONBOARDING_MODULE_ID,
+      code: 'retention.prune_failed',
+    })
   }
 }

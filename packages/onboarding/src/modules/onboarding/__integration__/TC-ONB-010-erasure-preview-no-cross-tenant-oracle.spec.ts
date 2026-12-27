@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { config as loadEnv } from 'dotenv'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
@@ -13,20 +16,32 @@ import {
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { deleteGeneralEntityIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
-import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 
 export const integrationMeta = {
   description: 'Erasure preview does not reveal cross-tenant accounts via onboarding_existing_account_notices while tenant-scoped onboarding_requests erasure continues working',
-  dependsOnModules: ['onboarding', 'data_exit', 'auth'],
+  dependsOnModules: ['onboarding', 'data_exit', 'auth', 'directory'],
   requiredEnvVars: ['OM_ENABLE_ENTERPRISE_MODULES'],
 }
 
+const currentDir = path.dirname(fileURLToPath(import.meta.url))
+const repoRoot = path.resolve(currentDir, '..', '..', '..', '..', '..', '..')
+const defaultAppDir = path.join(repoRoot, 'apps', 'mercato')
+const runtimeAppRoot = process.env.OM_TEST_APP_ROOT?.trim()
+  ? path.resolve(process.env.OM_TEST_APP_ROOT.trim())
+  : defaultAppDir
+
+loadEnv({ path: path.resolve(runtimeAppRoot, '.env') })
+
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000'
+const TERMINAL_RUN_STATUS_RE = /^(completed|incomplete|failed|cancelled|expired|refused)$/
 
 type ErasurePreviewResponse = {
   canApply: boolean
   planHash: string
   confirmationPhrase: string
+  blockers?: unknown[]
   totals: {
     deleted: number
     anonymized: number
@@ -41,6 +56,43 @@ type ErasurePreviewResponse = {
     anonymized: number
     tableBreakdown: Array<{ table: string; action: string; count: number }>
   }>
+}
+
+async function waitForRunCompleted(
+  request: APIRequestContext,
+  token: string,
+  runId: string,
+): Promise<void> {
+  let lastStatus = 'missing'
+  await expect
+    .poll(
+      async () => {
+        const res = await apiRequest(request, 'GET', `/api/data_exit/runs/${runId}`, { token })
+        if (res.status() !== 200) return `http-${res.status()}`
+        const body = await readJsonSafe<{ run?: { status?: string } }>(res)
+        lastStatus = body?.run?.status ?? 'missing'
+        return lastStatus
+      },
+      { intervals: [100, 250, 500], timeout: 15_000 },
+    )
+    .toMatch(TERMINAL_RUN_STATUS_RE)
+  expect(lastStatus, `data_exit run ${runId} should complete`).toBe('completed')
+}
+
+async function cleanupDataExitRun(runId: string): Promise<void> {
+  await withClient(async (client) => {
+    await client.query('delete from data_exit_part_files where run_id = $1', [runId]).catch(() => undefined)
+    await client.query('delete from data_exit_parts where run_id = $1', [runId]).catch(() => undefined)
+    await client.query('delete from data_exit_run_items where run_id = $1', [runId])
+    const deleted = await client.query<{ progress_job_id: string | null }>(
+      'delete from data_exit_runs where id = $1 returning progress_job_id',
+      [runId],
+    )
+    const progressJobId = deleted.rows[0]?.progress_job_id
+    if (progressJobId) {
+      await client.query('delete from progress_jobs where id = $1', [progressJobId]).catch(() => undefined)
+    }
+  })
 }
 
 async function createIsolatedTenantOrg(
@@ -137,6 +189,7 @@ test.describe('TC-ONB-010: onboarding erasure preview cross-tenant isolation', (
     request,
     baseURL,
   }) => {
+    test.setTimeout(90_000)
     expect(process.env.DATABASE_URL?.trim(), 'DATABASE_URL is required').toBeTruthy()
     const resolvedBaseUrl = baseURL ?? BASE_URL
     const superToken = await getAuthToken(request, 'superadmin')
@@ -147,6 +200,7 @@ test.describe('TC-ONB-010: onboarding erasure preview cross-tenant isolation', (
     const unregisteredEmail = `qa-onb-010-fresh-${suffix}@example.test`
     const tenantAEmail = `qa-onb-010-local-${suffix}@example.test`
     const otherTenantEmailHash = hashForLookup(otherTenantEmail)
+    const otherTenantHashCandidates = lookupHashCandidates(otherTenantEmail)
 
     try {
       const tenantA = await createIsolatedTenantOrg(request, superToken, `QA ONB-010 A ${suffix}`, cleanup)
@@ -165,7 +219,7 @@ test.describe('TC-ONB-010: onboarding erasure preview cross-tenant isolation', (
 
       // Seed the instance-wide existing-account notice throttle row for the Tenant B email.
       // When self-service onboarding is enabled, trigger it via the real public endpoint first.
-      if (process.env.SELF_SERVICE_ONBOARDING_ENABLED === 'true') {
+      if (parseBooleanToken(process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? '') === true) {
         const signupRes = await request.post(`${resolvedBaseUrl}/api/onboarding/onboarding`, {
           headers: { 'content-type': 'application/json' },
           data: {
@@ -183,8 +237,8 @@ test.describe('TC-ONB-010: onboarding erasure preview cross-tenant isolation', (
       // Guarantee the notice row exists even when SELF_SERVICE_ONBOARDING_ENABLED is not enabled.
       const noticeRowId = await withClient(async (client) => {
         const existing = await client.query<{ id: string }>(
-          'select id from onboarding_existing_account_notices where email_hash = $1',
-          [otherTenantEmailHash],
+          'select id from onboarding_existing_account_notices where email_hash = any($1::text[])',
+          [otherTenantHashCandidates],
         )
         if (existing.rows[0]?.id) {
           return existing.rows[0].id
@@ -200,9 +254,10 @@ test.describe('TC-ONB-010: onboarding erasure preview cross-tenant isolation', (
       })
       cleanup.unshift(() =>
         withClient((client) =>
-          client.query('delete from onboarding_existing_account_notices where email_hash = $1', [
-            otherTenantEmailHash,
-          ]),
+          client.query(
+            'delete from onboarding_existing_account_notices where id = $1 or email_hash = any($2::text[])',
+            [noticeRowId, otherTenantHashCandidates],
+          ),
         ),
       )
 
@@ -254,8 +309,15 @@ test.describe('TC-ONB-010: onboarding erasure preview cross-tenant isolation', (
 
       expect(previewRegistered).toBeTruthy()
       expect(previewUnregistered).toBeTruthy()
+      expect(previewRegistered!.canApply).toBe(previewUnregistered!.canApply)
+      expect(previewRegistered!.blockers).toEqual(previewUnregistered!.blockers)
       expect(previewRegistered!.totals).toEqual(previewUnregistered!.totals)
+      expect(previewRegistered!.totals.deleted).toBe(0)
+      expect(previewRegistered!.totals.blockers).toBe(0)
       expect(previewRegistered!.classes).toEqual(previewUnregistered!.classes)
+      expect(previewRegistered!.classes).toContainEqual(
+        expect.objectContaining({ classId: 'onboarding.requests', deleted: 0 }),
+      )
       expect(
         previewRegistered!.classes.some((entry) => entry.classId === 'onboarding.existing_account_notices'),
         'onboarding.existing_account_notices must not be part of tenant erasure preview',
@@ -267,7 +329,7 @@ test.describe('TC-ONB-010: onboarding erasure preview cross-tenant isolation', (
         'onboarding_existing_account_notices must not appear in tableBreakdown',
       ).toBe(false)
 
-      // Even executing an erasure in Tenant A for otherTenantEmail must leave the notice throttle row and Tenant B request untouched.
+      // Even executing an erasure in Tenant A for otherTenantEmail must complete without touching the notice throttle row or Tenant B request.
       if (previewRegistered!.canApply) {
         const submitOtherRes = await apiRequest(request, 'POST', '/api/data_exit/subjects/erasure', {
           token: operatorAToken,
@@ -285,13 +347,9 @@ test.describe('TC-ONB-010: onboarding erasure preview cross-tenant isolation', (
         })
         expect(submitOtherRes.status()).toBe(202)
         const otherRunId = (await readJsonSafe<{ runId: string }>(submitOtherRes))!.runId
-        cleanup.unshift(() =>
-          withClient(async (client) => {
-            await client.query('delete from data_exit_run_items where run_id = $1', [otherRunId])
-            await client.query('delete from data_exit_runs where id = $1', [otherRunId])
-          }),
-        )
+        cleanup.unshift(() => cleanupDataExitRun(otherRunId))
         await drainIntegrationQueue('data-exit-run')
+        await waitForRunCompleted(request, operatorAToken, otherRunId)
       }
 
       await withClient(async (client) => {
@@ -346,20 +404,10 @@ test.describe('TC-ONB-010: onboarding erasure preview cross-tenant isolation', (
       })
       expect(submitLocalRes.status()).toBe(202)
       const localRunId = (await readJsonSafe<{ runId: string }>(submitLocalRes))!.runId
-      cleanup.unshift(() =>
-        withClient(async (client) => {
-          await client.query('delete from data_exit_run_items where run_id = $1', [localRunId])
-          await client.query('delete from data_exit_runs where id = $1', [localRunId])
-        }),
-      )
+      cleanup.unshift(() => cleanupDataExitRun(localRunId))
 
       await drainIntegrationQueue('data-exit-run')
-
-      const runDetailRes = await apiRequest(request, 'GET', `/api/data_exit/runs/${localRunId}`, {
-        token: operatorAToken,
-      })
-      expect(runDetailRes.status()).toBe(200)
-      expect((await readJsonSafe<{ run?: { status?: string } }>(runDetailRes))?.run?.status).toBe('completed')
+      await waitForRunCompleted(request, operatorAToken, localRunId)
 
       await withClient(async (client) => {
         const tenantAReqAfter = await client.query<{ id: string }>(

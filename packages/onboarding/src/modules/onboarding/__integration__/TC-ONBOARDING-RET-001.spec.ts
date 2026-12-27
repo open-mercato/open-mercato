@@ -452,50 +452,52 @@ test.describe('TC-ONBOARDING-RET-001: operational onboarding_requests retention 
       )
 
       await withEnvVar(ENV_VAR, '7', async () => {
-        const container = await appRuntime()
-        const ctx = makeWorkerContext(container)
-        const enqueued: Array<{ payload: RetentionPrunePayload; options?: unknown }> = []
-        const continuationQueue = {
-          enqueue: async (payload: RetentionPrunePayload, options?: unknown) => {
-            enqueued.push({ payload, options })
-          },
-        }
+        await withEnvVar(NOTICES_ENV_VAR, '0', async () => {
+          const container = await appRuntime()
+          const ctx = makeWorkerContext(container)
+          const enqueued: Array<{ payload: RetentionPrunePayload; options?: unknown }> = []
+          const continuationQueue = {
+            enqueue: async (payload: RetentionPrunePayload, options?: unknown) => {
+              enqueued.push({ payload, options })
+            },
+          }
 
-        const first = await workerModule.handleOnboardingRetentionPruneJob(
-          makeWorkerJob({ module: 'onboarding' }),
-          ctx,
-          {
-            batchSize: 2,
-            maxBatches: 1,
-            continuationQueue,
-            logReport: false,
-          },
-        )
-        expect(first).not.toBeNull()
-        expect(first?.affected).toBe(2)
-        expect(first?.hasMore).toBe(true)
-        expect(first?.continuationQueued).toBe(true)
-        expect(enqueued).toHaveLength(1)
-        expect(enqueued[0]).toEqual({
-          payload: { module: 'onboarding' },
-          options: { coalesce: { key: 'retention-prune:onboarding' } },
-        })
-
-        let rounds = 1
-        while (enqueued.length > 0 && rounds < 10) {
-          const next = enqueued.shift()!
-          rounds += 1
-          await workerModule.handleOnboardingRetentionPruneJob(makeWorkerJob(next.payload), ctx, {
-            batchSize: 2,
-            maxBatches: 1,
-            continuationQueue,
-            logReport: false,
+          const first = await workerModule.handleOnboardingRetentionPruneJob(
+            makeWorkerJob({ module: 'onboarding' }),
+            ctx,
+            {
+              batchSize: 2,
+              maxBatches: 1,
+              continuationQueue,
+              logReport: false,
+            },
+          )
+          expect(first).not.toBeNull()
+          expect(first?.affected).toBe(2)
+          expect(first?.hasMore).toBe(true)
+          expect(first?.continuationQueued).toBe(true)
+          expect(enqueued).toHaveLength(1)
+          expect(enqueued[0]).toEqual({
+            payload: { module: 'onboarding' },
+            options: { coalesce: { key: 'retention-prune:onboarding' } },
           })
-        }
 
-        expect(enqueued).toHaveLength(0)
-        const remaining = await readRemainingFixtureRows(createdIds)
-        expect(remaining.map((row) => row.id).sort()).toEqual(preserved)
+          let rounds = 1
+          while (enqueued.length > 0 && rounds < 10) {
+            const next = enqueued.shift()!
+            rounds += 1
+            await workerModule.handleOnboardingRetentionPruneJob(makeWorkerJob(next.payload), ctx, {
+              batchSize: 2,
+              maxBatches: 1,
+              continuationQueue,
+              logReport: false,
+            })
+          }
+
+          expect(enqueued).toHaveLength(0)
+          const remaining = await readRemainingFixtureRows(createdIds)
+          expect(remaining.map((row) => row.id).sort()).toEqual(preserved)
+        })
       })
     } finally {
       await cleanupFixtureRows(createdIds)
@@ -654,6 +656,11 @@ test.describe('TC-ONBOARDING-RET-001: operational onboarding_requests retention 
           updatedAt: fiveMinutesAgo,
           lastNoticeSentAt: fiveMinutesAgo,
         }),
+        reclaimedAndReleased: await insertNotice(client, {
+          createdAt: fiveDaysAgo,
+          updatedAt: fiveMinutesAgo,
+          lastNoticeSentAt: null,
+        }),
         freshSent: await insertNotice(client, {
           createdAt: oneHourAgo,
           updatedAt: oneHourAgo,
@@ -671,7 +678,11 @@ test.describe('TC-ONBOARDING-RET-001: operational onboarding_requests retention 
         expect((await readRemainingNoticeIds()).sort()).toEqual([...createdNoticeIds].sort())
       })
 
-      const expectedPreserved = [fixtures.reclaimedActive, fixtures.freshSent].sort()
+      const expectedPreserved = [
+        fixtures.reclaimedActive,
+        fixtures.reclaimedAndReleased,
+        fixtures.freshSent,
+      ].sort()
       await withEnvVar(NOTICES_ENV_VAR, undefined, async () => {
         await workerModule.default(makeWorkerJob({ module: 'onboarding' }), makeWorkerContext(container))
         expect((await readRemainingNoticeIds()).sort()).toEqual(expectedPreserved)

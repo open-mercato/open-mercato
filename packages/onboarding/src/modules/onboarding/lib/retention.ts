@@ -246,8 +246,10 @@ export async function pruneOnboardingExistingAccountNotices(
   )
 }
 
+export type PruneOnboardingOperationalDataOptions = PruneOnboardingRequestsOptions
+
 export async function pruneOnboardingOperationalData(
-  options: PruneOnboardingRequestsOptions,
+  options: PruneOnboardingOperationalDataOptions,
 ): Promise<RunRetentionModulePruneResult> {
   const now = options.now ?? new Date()
   const activeLogger = options.logger ?? logger

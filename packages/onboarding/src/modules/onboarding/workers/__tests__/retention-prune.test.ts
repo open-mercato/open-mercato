@@ -181,4 +181,56 @@ describe('onboarding retention-prune worker', () => {
       attributes: { table: ONBOARDING_EXISTING_ACCOUNT_NOTICES_TABLE },
     })
   })
+
+  it('returns partial results when one rule fails and throws when all rules fail in handleOnboardingRetentionPruneJob', async () => {
+    const partialError = new Error('requests batch failed')
+    const noticesExecute = jest.fn(async () => ({ affectedRows: 3 }))
+    const partialEm = {
+      transactional: jest
+        .fn()
+        .mockRejectedValueOnce(partialError)
+        .mockImplementationOnce(async <T>(cb: (em: EntityManager) => Promise<T>) =>
+          cb({ execute: noticesExecute } as unknown as EntityManager)),
+    } as unknown as EntityManager
+    const partialCtx = {
+      jobId: 'job-partial',
+      attemptNumber: 1,
+      queueName: ONBOARDING_RETENTION_QUEUE,
+      resolve: () => ({ fork: () => partialEm }),
+    }
+
+    const partialResult = await handleOnboardingRetentionPruneJob(
+      makeJob({ module: ONBOARDING_MODULE_ID }),
+      partialCtx,
+      { env: {}, continuationQueue: null, logReport: false },
+    )
+    expect(partialResult).toMatchObject({
+      moduleId: ONBOARDING_MODULE_ID,
+      table: ONBOARDING_EXISTING_ACCOUNT_NOTICES_TABLE,
+      affected: 3,
+      totalAffected: 3,
+      errors: [{ table: ONBOARDING_REQUESTS_TABLE, error: partialError }],
+    })
+
+    const totalError = new Error('all rules failed')
+    const failingEm = {
+      transactional: jest.fn(async () => {
+        throw totalError
+      }),
+    } as unknown as EntityManager
+    const failingCtx = {
+      jobId: 'job-all-fail',
+      attemptNumber: 1,
+      queueName: ONBOARDING_RETENTION_QUEUE,
+      resolve: () => ({ fork: () => failingEm }),
+    }
+
+    await expect(
+      handleOnboardingRetentionPruneJob(makeJob({ module: ONBOARDING_MODULE_ID }), failingCtx, {
+        env: {},
+        continuationQueue: null,
+        logReport: false,
+      }),
+    ).rejects.toThrow('all rules failed')
+  })
 })
