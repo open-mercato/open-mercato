@@ -27,6 +27,7 @@ import {
   asnCloseSchema,
   asnCreateSchema,
   asnReceiveLineSchema,
+  positiveStockWriteQuantity,
   asnUpdateSchema,
   receivingLineCreateSchema,
   receivingLineUpdateSchema,
@@ -56,6 +57,10 @@ import {
   computeUncommittedPutawaySourceQuantity,
   selectCoveringOpenPutawayTask,
 } from '../lib/putaway'
+<<<<<<< HEAD
+=======
+import { assertNoActiveSerialBalance, lockInventorySerials } from '../lib/inventoryTrackingValidation'
+>>>>>>> 839a6eb8a5 (fix(wms): preserve stock counts, serial identity and sales order reservations (#14378) (#14380))
 import {
   applyInventoryReceiveInTransaction,
   emitInventoryReceiveSideEffects,
@@ -72,6 +77,7 @@ import {
   receivingLineCrudEvents,
   receivingLineCrudIndexer,
   requireId,
+  requireWarehouse as lockInventoryWarehouse,
   toNumericString,
   WMS_ASN_RESOURCE,
   WMS_INVENTORY_BALANCE_RESOURCE,
@@ -1561,6 +1567,8 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
   isUndoable: false,
   async execute(rawInput, ctx) {
     const input = asnReceiveLineSchema.parse(rawInput ?? {})
+    input.receivedQty = positiveStockWriteQuantity.parse(input.receivedQty)
+    if (input.targetReceivedQty !== undefined) input.targetReceivedQty = positiveStockWriteQuantity.parse(input.targetReceivedQty)
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const rootEm = resolveEm(ctx)
@@ -1671,7 +1679,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           asnId: locked.asn.id,
           lineId: locked.line.id,
           catalogVariantId: locked.line.catalogVariantId,
-          receivedQty: toNumericString(input.receivedQty),
+          receivedQty: toNumericString(locked.applyQty),
           rejectionReason: locked.line.rejectionReason,
           tenantId: scope.tenantId,
           organizationId: scope.organizationId,
@@ -1875,6 +1883,19 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       if (serialNumbers.length > 0 && serialNumbers.length !== attempt.applyQty) {
         throw new CrudHttpError(422, { error: 'tracking_required' })
       }
+<<<<<<< HEAD
+=======
+      const batch = serialNumbers.length > 0 ? {
+        trx,
+        warehouse: await lockInventoryWarehouse(trx, ctx, warehouseId, scope),
+        catalogVariantId: line.catalogVariantId,
+        serials: new Set(serialNumbers),
+      } : undefined
+      if (batch) {
+        await lockInventorySerials(trx, scope, line.catalogVariantId, serialNumbers)
+        await assertNoActiveSerialBalance(trx, scope, line.catalogVariantId, serialNumbers)
+      }
+>>>>>>> 839a6eb8a5 (fix(wms): preserve stock counts, serial identity and sales order reservations (#14378) (#14380))
 
       const movementResults: InventoryReceiveMutationResult[] = []
       const receiveOnce = async (quantity: number, serialNumber?: string) => {
@@ -1909,7 +1930,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
             source: 'asn_receive',
           },
         }
-        movementResults.push(await applyInventoryReceiveInTransaction(trx, ctx, receiveInput))
+        movementResults.push(await applyInventoryReceiveInTransaction(trx, ctx, receiveInput, batch))
       }
 
       if (serialNumbers.length > 0) {

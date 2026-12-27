@@ -78,6 +78,15 @@ describe('flashMutationError', () => {
   })
 
   it.each([
+<<<<<<< HEAD
+=======
+    ['duplicate_balance', 'wms.errors.codes.duplicateBalance'],
+    ['duplicate_serial', 'wms.errors.codes.duplicateSerial'],
+    ['invalid_serial_quantity', 'wms.errors.codes.invalidSerialQuantity'],
+    ['invalid_qc_transition', 'wms.errors.invalidQcTransition'],
+    ['location_capacity_exceeded', 'wms.errors.codes.locationCapacityExceeded'],
+    ['putaway_lot_mismatch', 'wms.errors.codes.putawayLotMismatch'],
+>>>>>>> 839a6eb8a5 (fix(wms): preserve stock counts, serial identity and sales order reservations (#14378) (#14380))
     ['putaway_quantity_exceeds_task', 'wms.errors.codes.putawayQuantityExceedsTask'],
     ['invalid_putaway_quantity', 'wms.errors.codes.invalidPutawayQuantity'],
     ['invalid_putaway_state', 'wms.errors.invalidPutawayState'],

@@ -44,6 +44,17 @@ export function isLotEligible(lot: LotEligibilityInput, now: Date = new Date()):
   return true
 }
 
+export function isBalanceReservable(balance: {
+  location?: { type?: string | null; deletedAt?: Date | string | null } | string | null
+  warehouse?: { isActive?: boolean | null; deletedAt?: Date | string | null } | string | null
+  lot?: LotEligibilityInput | string
+}, now: Date): boolean {
+  const { location, warehouse, lot } = balance
+  if (warehouse && typeof warehouse !== 'string' && (warehouse.deletedAt || warehouse.isActive === false)) return false
+  if (location && typeof location !== 'string' && location.deletedAt) return false
+  return isBalanceLocationReservable(balance) && typeof lot !== 'string' && isLotEligible(lot, now)
+}
+
 type NumericLike = string | number | null | undefined
 
 type StrategyProfile = {
@@ -74,13 +85,13 @@ function toNumber(value: NumericLike): number {
   return 0
 }
 
-function buildBucketKey(bucket: InventoryStrategyBucket): string {
+export function buildBucketKey(bucket: Omit<InventoryStrategyBucket, 'createdAt'>): string {
   return [
     bucket.warehouseId,
     bucket.locationId,
     bucket.catalogVariantId,
     bucket.lotId ?? '',
-    bucket.serialNumber ?? '',
+    bucket.serialNumber?.trim() ?? '',
   ].join('::')
 }
 

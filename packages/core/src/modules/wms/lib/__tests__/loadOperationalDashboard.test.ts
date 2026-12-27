@@ -606,8 +606,47 @@ describe('loadOperationalDashboard helpers', () => {
         expect.objectContaining({ id: 'reorderCritical', count: 1 }),
       ]),
     )
+<<<<<<< HEAD
     const variantLookup = execute.mock.calls.find((call) =>
       String(call[0]).includes('select id, product_id from catalog_product_variants'),
+=======
+
+    const lowStockCall = execute.mock.calls.find((call) => String(call[0]).includes('as low_stock_count'))
+    const lowStockSql = String(lowStockCall?.[0])
+    expect(lowStockSql).toContain('from wms_inventory_balances b')
+    expect(lowStockSql).toContain('left join wms_warehouse_locations l')
+    expect(lowStockSql).toContain('l.deleted_at is not null')
+    expect(lowStockSql).toContain('left join wms_warehouses w')
+    expect(lowStockSql).toContain('w.is_active is false')
+    expect(lowStockSql).toContain('w.deleted_at is not null')
+    expect(lowStockSql).toContain('left join wms_inventory_lots lot')
+    expect(lowStockSql).toContain("lot.status is distinct from 'available'")
+    expect(lowStockSql).toContain('lot.deleted_at is not null')
+    expect(lowStockSql).toContain('lot.expires_at <= ?')
+    expect(lowStockSql).toContain('left join wms_product_inventory_profiles vp')
+    expect(lowStockSql).toContain('left join catalog_product_variants v')
+    expect(lowStockSql).toContain('left join wms_product_inventory_profiles pp')
+    expect(lowStockSql).toContain('and b.warehouse_id = ?')
+    expect(lowStockCall?.[1]).toEqual([
+      'staging',
+      'dock',
+      now,
+      orgId,
+      tenantId,
+      warehouseId,
+      orgId,
+      tenantId,
+      orgId,
+      tenantId,
+      orgId,
+      tenantId,
+    ])
+
+    const agingCall = execute.mock.calls.find(
+      (call) =>
+        String(call[0]).includes('from wms_inventory_reservations') &&
+        !String(call[0]).includes('generate_series'),
+>>>>>>> 839a6eb8a5 (fix(wms): preserve stock counts, serial identity and sales order reservations (#14378) (#14380))
     )
     expect(variantLookup?.[1]).toEqual([
       'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',

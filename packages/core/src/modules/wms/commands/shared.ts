@@ -1,3 +1,11 @@
+<<<<<<< HEAD
+=======
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { emitWmsEvent } from '../events'
+import { evaluateLowStock, isBalanceReservable } from '../lib/inventoryPolicy'
+>>>>>>> 839a6eb8a5 (fix(wms): preserve stock counts, serial identity and sales order reservations (#14378) (#14380))
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -92,18 +100,28 @@ export function isUniqueConstraintError(error: unknown): boolean {
   return name === 'UniqueConstraintViolationException'
 }
 
-export async function findExactBalanceForUpdate(
+type BalanceBucket = {
+  warehouseId: string
+  locationId: string
+  catalogVariantId: string
+  lotId?: string
+  serialNumber?: string
+}
+
+export function inventorySerialFilter(serialNumber?: string | null) {
+  const serial = serialNumber?.trim()
+  return serial
+    ? { serialNumber: serial }
+    : { $or: [{ serialNumber: null }, { serialNumber: { $re: '^[[:space:]]*$' } }] }
+}
+
+export async function findBalanceBucket(
   em: EntityManager,
   scope: Scope,
-  input: {
-    warehouseId: string
-    locationId: string
-    catalogVariantId: string
-    lotId?: string
-    serialNumber?: string
-  },
-): Promise<InventoryBalance | null> {
-  return findOneWithDecryption(
+  input: BalanceBucket,
+  forUpdate = false,
+): Promise<InventoryBalance | null | 'duplicate_balance'> {
+  const matches = await findWithDecryption<InventoryBalance>(
     em,
     InventoryBalance,
     {
@@ -113,12 +131,23 @@ export async function findExactBalanceForUpdate(
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
       lot: input.lotId ?? null,
-      serialNumber: input.serialNumber ?? null,
+      ...inventorySerialFilter(input.serialNumber),
       deletedAt: null,
     },
-    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    { limit: 2, ...(forUpdate && { lockMode: LockMode.PESSIMISTIC_WRITE }) },
     scope,
   )
+  return matches.length > 1 ? 'duplicate_balance' : matches[0] ?? null
+}
+
+export async function findExactBalanceForUpdate(
+  em: EntityManager,
+  scope: Scope,
+  input: BalanceBucket,
+): Promise<InventoryBalance | null> {
+  const balance = await findBalanceBucket(em, scope, input, true)
+  if (balance === 'duplicate_balance') throw new CrudHttpError(409, { error: balance })
+  return balance
 }
 
 /** Locks the warehouse row: every caller here mutates inventory balances in the same transaction, and archiving a warehouse (configuration.ts) takes this same PESSIMISTIC_WRITE lock before checking for live stock, so the two serialize instead of racing. */
@@ -346,3 +375,96 @@ export const WMS_RECEIVING_LINE_RESOURCE = 'wms.receivingLine'
 export const WMS_PUTAWAY_TASK_RESOURCE = 'wms.putawayTask'
 
 export { ensureOrganizationScope }
+<<<<<<< HEAD
+=======
+
+const lowStockLogger = createLogger('wms').child({ component: 'inventory-actions' })
+
+export async function loadScopedCatalogProductId(
+  em: EntityManager,
+  catalogVariantId: string,
+  scope: Scope,
+): Promise<string | null> {
+  const sql = `select product_id from catalog_product_variants
+     where id = ? and organization_id = ? and tenant_id = ? and deleted_at is null
+     limit 1`
+  const params = [catalogVariantId, scope.organizationId, scope.tenantId]
+  const rows = typeof em.execute === 'function'
+    ? await em.execute<Array<{ product_id: string }>>(sql, params)
+    : await em.getConnection().execute<Array<{ product_id: string }>>(sql, params)
+  return rows[0]?.product_id ?? null
+}
+
+async function listLowStockBalancesForVariant(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  catalogVariantId: string,
+  scope: Scope,
+) {
+  const balances = await findWithDecryption(
+    em,
+    InventoryBalance,
+    {
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+      catalogVariantId,
+      deletedAt: null,
+    },
+    { populate: ['lot', 'location', 'warehouse'] },
+    scope,
+  )
+  const now = new Date()
+  const reservable: InventoryBalance[] = []
+  for (const balance of balances) {
+    ensureTenantScope(ctx, balance.tenantId)
+    ensureOrganizationScope(ctx, balance.organizationId)
+    if (isBalanceReservable(balance, now)) reservable.push(balance)
+  }
+  return reservable
+}
+
+export async function emitLowStockEventIfNeeded(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: Scope,
+  catalogVariantId: string,
+) {
+  const profile = await loadEffectiveProfileForVariant(em, ctx, catalogVariantId, scope)
+  if (!profile) return
+
+  const balances = await listLowStockBalancesForVariant(em, ctx, catalogVariantId, scope)
+  const availableQuantity = balances.reduce((total, balance) => total + getAvailableQuantity(balance), 0)
+  const lowStock = evaluateLowStock(profile, availableQuantity)
+  if (!lowStock) return
+
+  await emitWmsEvent('wms.inventory.low_stock', {
+    id: catalogVariantId,
+    catalogVariantId,
+    availableQuantity: lowStock.availableQuantity,
+    reorderPoint: lowStock.reorderPoint,
+    safetyStock: lowStock.safetyStock,
+    state: lowStock.state,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  }, organizationEventScope(scope))
+}
+
+export async function emitLowStockEventSafely(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  scope: Scope,
+  catalogVariantId: string,
+): Promise<void> {
+  try {
+    await emitLowStockEventIfNeeded(em, ctx, scope, catalogVariantId)
+  } catch (err) {
+    lowStockLogger.warn('low-stock check failed', {
+      catalogVariantId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      err,
+    })
+    getTelemetryRuntime()?.reportError(err, { module: 'wms', code: 'wms.low_stock_check_failed' })
+  }
+}
+>>>>>>> 839a6eb8a5 (fix(wms): preserve stock counts, serial identity and sales order reservations (#14378) (#14380))

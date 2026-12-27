@@ -9,7 +9,11 @@ import {
   ProductInventoryProfile,
   Warehouse,
 } from '../data/entities'
+<<<<<<< HEAD
 import { evaluateLowStock, isBalanceLocationReservable } from './inventoryPolicy'
+=======
+import { evaluateLowStock, isBalanceReservable, NON_RESERVABLE_LOCATION_TYPES } from './inventoryPolicy'
+>>>>>>> 839a6eb8a5 (fix(wms): preserve stock counts, serial identity and sales order reservations (#14378) (#14380))
 import { addUtcDays, EXPIRING_SOON_DAYS, startOfUtcDay } from './expiry'
 
 const AGING_RESERVATION_DAYS = 7
@@ -296,8 +300,9 @@ export function computeLowStockCounts(
   variantIdsByProduct?: Map<string, string[]>,
 ): { lowStockCount: number; reorderCriticalCount: number } {
   const availableByVariantWarehouse = new Map<string, number>()
+  const now = new Date()
   for (const balance of balances) {
-    const available = isBalanceLocationReservable(balance)
+    const available = isBalanceReservable(balance, now)
       ? toOperationalDashboardNumber(balance.quantityOnHand)
         - toOperationalDashboardNumber(balance.quantityReserved)
         - toOperationalDashboardNumber(balance.quantityAllocated)
@@ -455,6 +460,7 @@ async function loadAsnReferenceNumbers(
 async function loadVariantIdsForProductLevelProfiles(
   em: EntityManager,
   scope: OperationalDashboardScope,
+<<<<<<< HEAD
   profiles: ProductInventoryProfile[],
 ): Promise<Map<string, string[]>> {
   const productIds = Array.from(
@@ -477,6 +483,139 @@ async function loadVariantIdsForProductLevelProfiles(
     const variantIds = map.get(row.product_id) ?? []
     variantIds.push(row.id)
     map.set(row.product_id, variantIds)
+=======
+  agingCutoff: Date,
+): Promise<number> {
+  const params: unknown[] = [scope.organizationId, scope.tenantId, agingCutoff]
+  let sql = `
+    select count(*)::int as count
+    from wms_inventory_reservations
+    where organization_id = ?
+      and tenant_id = ?
+      and deleted_at is null
+      and status = 'active'
+      and created_at <= ?
+  `
+  sql = appendWarehouseFilter(sql, params, scope.warehouseId)
+  const rows = await em.getConnection().execute<Array<{ count: string | number }>>(sql, params)
+  return toOperationalDashboardNumber(rows[0]?.count)
+}
+
+async function loadLowStockCounts(
+  em: EntityManager,
+  scope: OperationalDashboardScope,
+  now: Date,
+): Promise<{ lowStockCount: number; reorderCriticalCount: number }> {
+  const nonReservableTypes = Array.from(NON_RESERVABLE_LOCATION_TYPES)
+  const nonReservablePlaceholders = nonReservableTypes.map(() => '?').join(', ')
+  const params: unknown[] = [
+    ...nonReservableTypes,
+    now,
+    scope.organizationId,
+    scope.tenantId,
+  ]
+  let warehouseClause = ''
+  if (scope.warehouseId) {
+    warehouseClause = 'and b.warehouse_id = ?'
+    params.push(scope.warehouseId)
+  }
+  params.push(
+    scope.organizationId,
+    scope.tenantId,
+    scope.organizationId,
+    scope.tenantId,
+    scope.organizationId,
+    scope.tenantId,
+  )
+
+  const sql = `
+    select
+      count(*) filter (
+        where availability.available <= coalesce(
+          case when vp.id is not null then vp.reorder_point else pp.reorder_point end,
+          0
+        )
+      )::int as low_stock_count,
+      count(*) filter (
+        where coalesce(
+          case when vp.id is not null then vp.safety_stock else pp.safety_stock end,
+          0
+        ) > 0
+          and availability.available <= coalesce(
+            case when vp.id is not null then vp.safety_stock else pp.safety_stock end,
+            0
+          )
+      )::int as reorder_critical_count
+    from (
+      select
+        b.catalog_variant_id,
+        b.warehouse_id,
+        sum(
+          case when l.type in (${nonReservablePlaceholders})
+            or l.deleted_at is not null
+            or w.is_active is false
+            or w.deleted_at is not null
+            or (
+              b.lot_id is not null and (
+                lot.status is distinct from 'available'
+                or lot.deleted_at is not null
+                or lot.expires_at <= ?
+              )
+            ) then 0
+          else
+            coalesce(b.quantity_on_hand, 0)
+            - coalesce(b.quantity_reserved, 0)
+            - coalesce(b.quantity_allocated, 0)
+          end
+        ) as available
+      from wms_inventory_balances b
+      left join wms_warehouse_locations l
+        on l.id = b.location_id
+       and l.organization_id = b.organization_id
+       and l.tenant_id = b.tenant_id
+      left join wms_warehouses w
+        on w.id = b.warehouse_id
+       and w.organization_id = b.organization_id
+       and w.tenant_id = b.tenant_id
+      left join wms_inventory_lots lot
+        on lot.id = b.lot_id
+       and lot.organization_id = b.organization_id
+       and lot.tenant_id = b.tenant_id
+      where b.organization_id = ?
+        and b.tenant_id = ?
+        and b.deleted_at is null
+        ${warehouseClause}
+      group by b.catalog_variant_id, b.warehouse_id
+    ) availability
+    left join wms_product_inventory_profiles vp
+      on vp.organization_id = ?
+     and vp.tenant_id = ?
+     and vp.deleted_at is null
+     and vp.catalog_variant_id = availability.catalog_variant_id
+    left join catalog_product_variants v
+      on v.id = availability.catalog_variant_id
+     and v.organization_id = ?
+     and v.tenant_id = ?
+     and v.is_active = true
+     and v.deleted_at is null
+    left join wms_product_inventory_profiles pp
+      on pp.organization_id = ?
+     and pp.tenant_id = ?
+     and pp.deleted_at is null
+     and pp.catalog_variant_id is null
+     and pp.catalog_product_id = v.product_id
+    where (vp.id is not null or pp.id is not null)
+      and (
+        coalesce(case when vp.id is not null then vp.reorder_point else pp.reorder_point end, 0) > 0
+        or coalesce(case when vp.id is not null then vp.safety_stock else pp.safety_stock end, 0) > 0
+      )
+  `
+
+  const rows = await em.getConnection().execute<LowStockCountRow[]>(sql, params)
+  return {
+    lowStockCount: toOperationalDashboardNumber(rows[0]?.low_stock_count),
+    reorderCriticalCount: toOperationalDashboardNumber(rows[0]?.reorder_critical_count),
+>>>>>>> 839a6eb8a5 (fix(wms): preserve stock counts, serial identity and sales order reservations (#14378) (#14380))
   }
   return map
 }
@@ -856,6 +995,7 @@ export async function loadOperationalDashboard(
       },
       decryptionScope,
     ),
+<<<<<<< HEAD
   ])
 
   const variantIdsByProduct = await loadVariantIdsForProductLevelProfiles(em, scope, profiles)
@@ -881,6 +1021,10 @@ export async function loadOperationalDashboard(
     todaysMovesSparklineRows,
     monthlyTrends,
   ] = await Promise.all([
+=======
+    loadLowStockCounts(em, scope, now),
+    loadAgingReservationsCount(em, scope, agingCutoff),
+>>>>>>> 839a6eb8a5 (fix(wms): preserve stock counts, serial identity and sales order reservations (#14378) (#14380))
     countMovementsBetween(em, scope, todayStart, tomorrowStart),
     countMovementsBetween(em, scope, yesterdayStart, todayStart),
     loadPastDueLotCount(em, scope, todayStart),
