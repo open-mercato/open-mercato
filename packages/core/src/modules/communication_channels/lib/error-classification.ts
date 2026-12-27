@@ -83,6 +83,32 @@ const TRANSIENT_CODE_PATTERNS = [
   /\b(421|450|451|452)\b/,
 ]
 
+export function outboundStatusHints(status: unknown): { transient?: boolean } {
+  if (typeof status !== 'number' || status < 400 || status > 599) return {}
+  return { transient: TRANSIENT_STATUS_CODES.has(status) }
+}
+
+export function smtpRecipientFailure(error: unknown) {
+  if (!error || typeof error !== 'object' || !('rejectedErrors' in error) || !Array.isArray(error.rejectedErrors)) return null
+  const rejected: string[] = []
+  const rejectedTransient: string[] = []
+  for (const entry of error.rejectedErrors as unknown[]) {
+    if (!entry || typeof entry !== 'object' || !('recipient' in entry) || typeof entry.recipient !== 'string') return null
+    if (!entry.recipient.trim() || !('responseCode' in entry) || typeof entry.responseCode !== 'number') return null
+    if (!Number.isInteger(entry.responseCode) || entry.responseCode < 400 || entry.responseCode >= 600) return null
+    rejected.push(entry.recipient)
+    if (entry.responseCode < 500) rejectedTransient.push(entry.recipient)
+  }
+  if (rejected.length === 0) return null
+  return {
+    status: 'failed' as const,
+    externalMessageId: '',
+    error: 'SMTP_SEND_FAILED: relay rejected all recipients',
+    transient: rejectedTransient.length === rejected.length,
+    metadata: { accepted: [], rejected, rejectedTransient },
+  }
+}
+
 export function classifyOutboundError(error: unknown): ErrorClassification {
   if (!error) {
     return { transient: false, message: 'Unknown error' }

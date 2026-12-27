@@ -1,3 +1,4 @@
+import { NBP_TABLE_C_SOURCE } from './publicationDay'
 import { RateProvider, RateProviderResult, invertProviderRate, toProviderRate } from './base'
 import { fromZonedTime } from 'date-fns-tz'
 import { fetchWithTimeout, resolveTimeoutMs } from '@open-mercato/shared/lib/http/fetchWithTimeout'
@@ -28,7 +29,7 @@ interface NBPTableCResponse {
 
 export class NBPProvider implements RateProvider {
   readonly name = 'NBP (National Bank of Poland)'
-  readonly source = 'NBP'
+  readonly source = NBP_TABLE_C_SOURCE
   readonly providerBaseCurrency = 'PLN'
 
   private readonly baseUrl = 'https://api.nbp.pl/api'
