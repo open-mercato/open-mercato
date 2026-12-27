@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp, Plus, ShoppingCart, Trash2, WalletCards } from 'luc
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatLocaleDecimalInput, parseLocaleDecimal } from '@open-mercato/shared/lib/number'
 import { ComboboxInput, type ComboboxOption } from '@open-mercato/ui/backend/inputs'
+import { useModuleEnabled } from '@open-mercato/ui/backend/modules/useModuleEnabled'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -146,14 +147,18 @@ export function CheckoutTypeSection({
   const t = useT()
   const checkoutType = values.checkoutType === 'simple_checkout' ? 'simple_checkout' : 'pay_link'
   const salesChannelId = typeof values.salesChannelId === 'string' ? values.salesChannelId : ''
+  const salesEnabled = useModuleEnabled('sales') !== false
   const loadChannels = React.useCallback(
-    (query?: string) => loadRemoteOptions('/api/sales/channels', { search: query?.trim() ?? '', pageSize: '50' }, (item) => toNamedOption(item, ['name'], 'code')),
-    [],
+    async (query?: string) => salesEnabled
+      ? loadRemoteOptions('/api/sales/channels', { search: query?.trim() ?? '', pageSize: '50' }, (item) => toNamedOption(item, ['name'], 'code'))
+      : [],
+    [salesEnabled],
   )
   const resolveChannelLabel = React.useCallback(async (id: string) => {
+    if (!salesEnabled) return id
     const [option] = await loadRemoteOptions('/api/sales/channels', { id, pageSize: '1' }, (item) => toNamedOption(item, ['name'], 'code'))
     return option?.label ?? id
-  }, [])
+  }, [salesEnabled])
   const flatRateError = readFieldError(errors, 'flatRateShipping', 'flatRateShippingAmount')
 
   return (
@@ -275,21 +280,24 @@ function CartTemplateLineRow({
   const path = `cartTemplateLines.${index}`
   const productOptions = React.useRef(new Map<string, ComboboxOption>())
   const variantOptions = React.useRef(new Map<string, ComboboxOption>())
+  const catalogEnabled = useModuleEnabled('catalog') !== false
   const loadProducts = React.useCallback(async (query?: string) => {
+    if (!catalogEnabled) return []
     const options = await loadRemoteOptions('/api/catalog/products', { search: query?.trim() ?? '', pageSize: '20' }, (item) => toNamedOption(item, ['title', 'name'], 'sku'))
     options.forEach((option) => productOptions.current.set(option.value, option))
     return options
-  }, [])
+  }, [catalogEnabled])
   const loadVariants = React.useCallback(async (query?: string) => {
-    if (!line.productId) return []
+    if (!catalogEnabled || !line.productId) return []
     const options = await loadRemoteOptions('/api/catalog/variants', { productId: line.productId, search: query?.trim() ?? '', pageSize: '20' }, (item) => toNamedOption(item, ['name', 'title'], 'sku'))
     options.forEach((option) => variantOptions.current.set(option.value, option))
     return options
-  }, [line.productId])
+  }, [catalogEnabled, line.productId])
   const resolveVariantLabel = React.useCallback(async (id: string) => {
+    if (!catalogEnabled) return id
     const [option] = await loadRemoteOptions('/api/catalog/variants', { id, pageSize: '1' }, (item) => toNamedOption(item, ['name', 'title'], 'sku'))
     return option?.label ?? id
-  }, [])
+  }, [catalogEnabled])
   const productError = readFieldError(errors, `${path}.productId`, `${path}.name`, `${path}.id`)
   const priceError = readFieldError(errors, `${path}.unitPriceOverride`)
   const quantityError = readFieldError(errors, `${path}.quantity`)
