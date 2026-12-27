@@ -39,6 +39,7 @@
         {
           "key": "bucket",
           "type": "text",
+          "superAdminOrAllowlistedOnly": true,
           "labelKey": "attachments.partitions.form.bucketLabel",
           "defaultLabel": "Bucket",
           "placeholderKey": "attachments.partitions.form.bucketPlaceholder",
