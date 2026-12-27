@@ -59,8 +59,12 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
     else process.env.ADMIN_EMAIL = originalAdminEmail
   })
 
-  test('prefers the active, authorized sender stored in quote metadata', async () => {
-    const filterUsersByOrganizationFeatures = jest.fn(async (ids: string[]) => ids)
+  test('prefers the active, authorized sender stored in quote metadata using a single loadAcl lookup', async () => {
+    const loadAcl = jest.fn(async () => ({
+      isSuperAdmin: false,
+      features: ['sales.*'],
+      organizations: [ORG_ID],
+    }))
     const em = {
       findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
         if (entity === User) {
@@ -70,6 +74,7 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
             kind: 'human',
             isConfirmed: true,
             deletedAt: null,
+            anonymizedAt: null,
           })
           return { id: SENDER_ID, email: 'seller@tenant-a.test', organizationId: ORG_ID }
         }
@@ -77,7 +82,7 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
       }),
     }
     const container = {
-      resolve: (name: string) => (name === 'rbacService' ? { filterUsersByOrganizationFeatures } : null),
+      resolve: (name: string) => (name === 'rbacService' ? { loadAcl } : null),
     }
 
     const email = await resolveQuoteAcceptanceRecipientEmail({
@@ -87,23 +92,24 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
     })
 
     expect(email).toBe('seller@tenant-a.test')
-    expect(filterUsersByOrganizationFeatures).toHaveBeenCalledWith(
-      [SENDER_ID],
-      { tenantId: TENANT_ID, organizationId: ORG_ID },
-      ['sales.quotes.manage'],
-    )
+    expect(loadAcl).toHaveBeenCalledTimes(1)
+    expect(loadAcl).toHaveBeenCalledWith(SENDER_ID, { tenantId: TENANT_ID, organizationId: ORG_ID })
   })
 
-  test('falls back from unauthorized sender to quote creator (preferring onBehalfOfUserId) and then channel contactEmail', async () => {
-    const filterUsersByOrganizationFeatures = jest.fn(async (ids: string[], _scope: unknown, features: string[]) => {
-      if (ids[0] === SENDER_ID) return []
-      if (ids[0] === OBO_ID && features[0] === 'sales.orders.view') return [OBO_ID]
-      return []
+  test('rejects a sender whose ACL excludes the quote organization and falls back to quote creator (preferring onBehalfOfUserId)', async () => {
+    const loadAcl = jest.fn(async (userId: string) => {
+      if (userId === SENDER_ID) {
+        return { isSuperAdmin: false, features: ['sales.quotes.manage'], organizations: [OTHER_ORG_ID] }
+      }
+      if (userId === OBO_ID) {
+        return { isSuperAdmin: false, features: ['sales.orders.view'], organizations: [ORG_ID] }
+      }
+      return { isSuperAdmin: false, features: [], organizations: [] }
     })
     const em = {
       findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
         if (entity === User && where.id === SENDER_ID) {
-          return { id: SENDER_ID, email: 'revoked@tenant-a.test', organizationId: ORG_ID }
+          return { id: SENDER_ID, email: 'other-org@tenant-a.test', organizationId: OTHER_ORG_ID }
         }
         if (entity === ActionLog) {
           expect(where).toEqual({
@@ -123,7 +129,7 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
       }),
     }
     const container = {
-      resolve: (name: string) => (name === 'rbacService' ? { filterUsersByOrganizationFeatures } : null),
+      resolve: (name: string) => (name === 'rbacService' ? { loadAcl } : null),
     }
 
     const email = await resolveQuoteAcceptanceRecipientEmail({
@@ -133,6 +139,7 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
     })
 
     expect(email).toBe('owner@tenant-a.test')
+    expect(loadAcl).toHaveBeenCalledTimes(2)
   })
 
   test('falls back to tenant/org-scoped SalesChannel contactEmail when no human sender or creator is eligible', async () => {
@@ -174,7 +181,7 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
     const container = {
       resolve: (name: string) => (
         name === 'rbacService'
-          ? { filterUsersByOrganizationFeatures: jest.fn().mockRejectedValue(rbacError) }
+          ? { loadAcl: jest.fn().mockRejectedValue(rbacError) }
           : null
       ),
     }

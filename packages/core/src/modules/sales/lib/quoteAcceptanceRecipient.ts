@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -84,16 +85,24 @@ export function resolveQuoteSenderUserId(
 
 function resolveRbacService(
   container: RecipientResolverContainer,
-): Pick<RbacService, 'filterUsersByOrganizationFeatures'> | null {
+): Pick<RbacService, 'loadAcl'> | null {
   if (!container || typeof container.resolve !== 'function') return null
   try {
     const candidate = container.resolve('rbacService') as Partial<RbacService> | null | undefined
-    return candidate && typeof candidate.filterUsersByOrganizationFeatures === 'function'
-      ? (candidate as Pick<RbacService, 'filterUsersByOrganizationFeatures'>)
+    return candidate && typeof candidate.loadAcl === 'function'
+      ? (candidate as Pick<RbacService, 'loadAcl'>)
       : null
   } catch {
     return null
   }
+}
+
+function aclAllowsQuoteOrganization(
+  acl: { isSuperAdmin: boolean; organizations: string[] | null },
+  organizationId: string,
+): boolean {
+  if (acl.isSuperAdmin || !acl.organizations) return true
+  return acl.organizations.includes('__all__') || acl.organizations.includes(organizationId)
 }
 
 async function resolveAuthorizedUserEmail(input: {
@@ -114,6 +123,7 @@ async function resolveAuthorizedUserEmail(input: {
       kind: 'human',
       isConfirmed: true,
       deletedAt: null,
+      anonymizedAt: null,
     },
     undefined,
     scope,
@@ -126,11 +136,16 @@ async function resolveAuthorizedUserEmail(input: {
   const rbacService = resolveRbacService(container)
   if (rbacService) {
     try {
-      for (const feature of QUOTE_ACCEPTANCE_RECIPIENT_FEATURES) {
-        const allowed = await rbacService.filterUsersByOrganizationFeatures([user.id], scope, [feature])
-        if (allowed.includes(user.id)) return email
-      }
-      return null
+      const acl = await rbacService.loadAcl(user.id, scope)
+      const scopeAllowed = aclAllowsQuoteOrganization(acl, quote.organizationId)
+      const authorized = QUOTE_ACCEPTANCE_RECIPIENT_FEATURES.some((feature) =>
+        authorizeFeatures([feature], {
+          grantedFeatures: acl.features,
+          unrestricted: acl.isSuperAdmin,
+          scopeAllowed,
+        }),
+      )
+      return authorized ? email : null
     } catch (err) {
       logger.warn('sales.quotes.accept recipient authorization check failed', {
         err,
