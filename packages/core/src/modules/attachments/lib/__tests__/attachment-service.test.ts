@@ -1853,6 +1853,82 @@ describe('DefaultAttachmentService owner policy boundary', () => {
     expect(resolveOwner).toHaveBeenCalledWith(expect.objectContaining({ action: 'reassign' }))
   })
 
+  it('denies reassignment when the resolver allows the draft source but denies the destination owner', async () => {
+    const row = attachment({ recordId: 'draft-1' })
+    const { service, em } = harness(true, [row])
+    resolveOwner.mockImplementation(async ({ attachment: candidate }) => (
+      candidate.recordId === 'draft-1'
+        ? { ok: true }
+        : { ok: false, status: 403, reason: 'destination_denied' }
+    ))
+
+    await expectStatus(withAtomicFlush(em, [async () => {
+      await service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [row.id],
+        expectedOwner: { entityId: row.entityId },
+        destination: { entityId: row.entityId, recordId: 'persisted-reg-1' },
+        moveAssignments: true,
+        requireAllParentEntities: true,
+      }, em)
+    }], { transaction: true }), 403)
+
+    expect(row.recordId).toBe('draft-1')
+  })
+
+  it('enforces upload provenance and locked invariant checks when reassigning by entityId without a fixed source recordId', async () => {
+    const draftRow = attachment({
+      recordId: 'draft-2',
+      storageMetadata: {
+        __openMercatoUpload: {
+          principalId: 'other-user',
+          tenantId: auth.tenantId,
+          organizationId: auth.orgId,
+        },
+      },
+    })
+    const { service, em } = harness(true, [draftRow])
+    resolveOwner.mockResolvedValue({ ok: true })
+
+    await expectStatus(withAtomicFlush(em, [async () => {
+      await service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [draftRow.id],
+        expectedOwner: { entityId: draftRow.entityId },
+        destination: { entityId: draftRow.entityId, recordId: 'persisted-reg-2' },
+        requireUploadProvenance: true,
+      }, em)
+    }], { transaction: true }), 403)
+    expect(draftRow.recordId).toBe('draft-2')
+
+    const ownedRow = attachment({
+      recordId: 'persisted-reg-2',
+      storageMetadata: {
+        __openMercatoUpload: {
+          principalId: 'other-user',
+          tenantId: auth.tenantId,
+          organizationId: auth.orgId,
+        },
+      },
+    })
+    const ownedHarness = harness(true, [ownedRow])
+    const assertLockedAttachment = jest.fn()
+    await withAtomicFlush(ownedHarness.em, [async () => {
+      await expect(ownedHarness.service.reassignScopedAttachments({
+        auth,
+        attachmentIds: [ownedRow.id],
+        expectedOwner: { entityId: ownedRow.entityId },
+        destination: { entityId: ownedRow.entityId, recordId: 'persisted-reg-2' },
+        requireUploadProvenance: true,
+        assertLockedAttachment,
+      }, ownedHarness.em)).resolves.toBe(true)
+    }], { transaction: true })
+    expect(assertLockedAttachment).toHaveBeenCalledWith(
+      { id: ownedRow.id, entityId: ownedRow.entityId, recordId: 'persisted-reg-2' },
+      ownedHarness.em,
+    )
+  })
+
   it('uses the protected organization partition when another partition has the same code', async () => {
     registerAttachmentAccessResolvers([])
     const row = attachment()

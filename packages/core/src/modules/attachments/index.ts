@@ -23,6 +23,8 @@ export {
   type OpenedScopedAttachment,
   type ReadScopedAttachmentInput,
   type ReadScopedAttachmentResult,
+  type ReassignScopedAttachmentsInput,
+  type ReassignScopedAttachmentsLockedAttachment,
   type ReleaseOwnedScopedAttachmentsInput,
   type ReleaseOwnedScopedAttachmentsResult,
   type ReleaseScopedAttachmentInput,

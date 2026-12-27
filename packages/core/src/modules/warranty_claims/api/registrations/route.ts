@@ -3,8 +3,6 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -12,7 +10,7 @@ import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/warranty_claim_registration'
 import { WarrantyClaimRegistration } from '../../data/entities'
 import { assertOrderBelongsToCustomer } from '../../lib/orderOwnership'
-import { assertProofAttachmentAuthorized, rebindDraftProofAttachment } from '../../lib/proofAttachmentAccess'
+import { claimProofAttachmentForRegistration } from '../../lib/proofAttachmentAccess'
 import { emitWarrantyClaimsEvent } from '../../events'
 import {
   registrationCreateSchema,
@@ -31,7 +29,7 @@ import {
 
 const rawBodySchema = z.object({}).passthrough()
 const uuid = z.string().uuid()
-const logger = createLogger('warranty_claims')
+const previousProofByEntity = new WeakMap<object, string | null>()
 
 const expiryWindowSchema = z.enum(['expired', 'expiring_30d', 'active'])
 
@@ -331,7 +329,19 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
       const { translate } = await resolveTranslations()
       await assertOrderBelongsToCustomer(em, scope, result.data.orderId ?? null, result.data.customerId ?? null)
       await assertRegistrationSerialUnique(em, scope, result.data.serialNumber ?? null, null, translate)
-      await assertProofAttachmentAuthorized(em, ctx, scope, result.data.proofAttachmentId ?? null, null, translate)
+    },
+    afterCreateInTransaction: async (entity, ctx) => {
+      const record = toRecord(entity)
+      const registrationId = typeof record.id === 'string' ? record.id : null
+      const proofAttachmentId = typeof record.proofAttachmentId === 'string' ? record.proofAttachmentId : null
+      if (!registrationId || !proofAttachmentId) return
+      const fallbackScope = scopeFromContext(ctx)
+      const entityScope = {
+        tenantId: typeof record.tenantId === 'string' ? record.tenantId : fallbackScope.tenantId,
+        organizationId: typeof record.organizationId === 'string' ? record.organizationId : fallbackScope.organizationId,
+      }
+      const { translate } = await resolveTranslations()
+      await claimProofAttachmentForRegistration(ctx.em, ctx, entityScope, registrationId, proofAttachmentId, translate)
     },
     beforeUpdate: async (input, ctx) => {
       const scope = scopeFromContext(ctx)
@@ -363,74 +373,30 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
       const effectiveOrderId = hasOwn(parsed, 'orderId') ? (parsed.orderId ?? null) : (existing.orderId ?? null)
       await assertOrderBelongsToCustomer(em, existingScope, effectiveOrderId, effectiveCustomerId)
       const needsSerialCheck = hasOwn(parsed, 'serialNumber') && (parsed.serialNumber ?? null) !== (existing.serialNumber ?? null)
-      const needsProofCheck = hasOwn(parsed, 'proofAttachmentId')
-        && Boolean(parsed.proofAttachmentId)
-        && parsed.proofAttachmentId!.toLowerCase() !== (existing.proofAttachmentId ?? '').toLowerCase()
-      if (needsSerialCheck || needsProofCheck) {
+      if (needsSerialCheck) {
         const { translate } = await resolveTranslations()
-        if (needsSerialCheck) {
-          await assertRegistrationSerialUnique(em, existingScope, parsed.serialNumber ?? null, existing.id, translate)
-        }
-        if (needsProofCheck) {
-          await assertProofAttachmentAuthorized(em, ctx, existingScope, parsed.proofAttachmentId ?? null, existing.id, translate)
-        }
+        await assertRegistrationSerialUnique(em, existingScope, parsed.serialNumber ?? null, existing.id, translate)
       }
     },
-    afterCreate: async (entity, ctx) => {
-      const record = toRecord(entity)
-      const registrationId = typeof record.id === 'string' ? record.id : null
-      const proofAttachmentId = typeof record.proofAttachmentId === 'string' ? record.proofAttachmentId : null
-      if (registrationId && proofAttachmentId) {
-        const fallbackScope = scopeFromContext(ctx)
-        const entityScope = {
-          tenantId: typeof record.tenantId === 'string' ? record.tenantId : fallbackScope.tenantId,
-          organizationId: typeof record.organizationId === 'string' ? record.organizationId : fallbackScope.organizationId,
-        }
-        try {
-          const em = ctx.container.resolve('em') as EntityManager
-          await rebindDraftProofAttachment(em, ctx.auth, entityScope, registrationId, proofAttachmentId)
-        } catch (error) {
-          logger.warn('Failed to rebind draft proof attachment after registration create', {
-            registrationId,
-            proofAttachmentId,
-            err: error,
-          })
-          getTelemetryRuntime()?.reportError(error, {
-            module: 'warranty_claims',
-            code: 'warranty_claims.proof_attachment_rebind_failed',
-            attributes: { registrationId, proofAttachmentId },
-          })
-        }
-      }
+    afterCreate: async (entity) => {
       await emitRegistrationCreatedEvent(entity)
     },
-    afterUpdate: async (entity, ctx) => {
+    afterUpdateInTransaction: async (entity, ctx) => {
+      const previousProofId = previousProofByEntity.get(entity) ?? null
+      previousProofByEntity.delete(entity)
       if (!ctx.input || !hasOwn(ctx.input, 'proofAttachmentId')) return
       const record = toRecord(entity)
       const registrationId = typeof record.id === 'string' ? record.id : null
       const proofAttachmentId = typeof record.proofAttachmentId === 'string' ? record.proofAttachmentId : null
-      if (registrationId && proofAttachmentId) {
-        const fallbackScope = scopeFromContext(ctx)
-        const entityScope = {
-          tenantId: typeof record.tenantId === 'string' ? record.tenantId : fallbackScope.tenantId,
-          organizationId: typeof record.organizationId === 'string' ? record.organizationId : fallbackScope.organizationId,
-        }
-        try {
-          const em = ctx.container.resolve('em') as EntityManager
-          await rebindDraftProofAttachment(em, ctx.auth, entityScope, registrationId, proofAttachmentId)
-        } catch (error) {
-          logger.warn('Failed to rebind draft proof attachment after registration update', {
-            registrationId,
-            proofAttachmentId,
-            err: error,
-          })
-          getTelemetryRuntime()?.reportError(error, {
-            module: 'warranty_claims',
-            code: 'warranty_claims.proof_attachment_rebind_failed',
-            attributes: { registrationId, proofAttachmentId },
-          })
-        }
+      if (!registrationId || !proofAttachmentId) return
+      if (previousProofId && previousProofId.toLowerCase() === proofAttachmentId.toLowerCase()) return
+      const fallbackScope = scopeFromContext(ctx)
+      const entityScope = {
+        tenantId: typeof record.tenantId === 'string' ? record.tenantId : fallbackScope.tenantId,
+        organizationId: typeof record.organizationId === 'string' ? record.organizationId : fallbackScope.organizationId,
       }
+      const { translate } = await resolveTranslations()
+      await claimProofAttachmentForRegistration(ctx.em, ctx, entityScope, registrationId, proofAttachmentId, translate)
     },
   },
   update: {
@@ -440,7 +406,9 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
       return typeof id === 'string' ? id : ''
     },
     applyToEntity: (entity, input, ctx) => {
-      applyRegistrationUpdate(entity as WarrantyClaimRegistration, parseUpdateInput(input, ctx))
+      const registration = entity as WarrantyClaimRegistration
+      previousProofByEntity.set(registration, registration.proofAttachmentId ?? null)
+      applyRegistrationUpdate(registration, parseUpdateInput(input, ctx))
     },
     response: () => ({ ok: true }),
   },
