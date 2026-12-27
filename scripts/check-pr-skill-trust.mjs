@@ -27,12 +27,18 @@ export const DEFAULT_TRUSTED_PATHS = Object.freeze({
 
 const SHA_PATTERN = /^[0-9a-f]{40}$/i
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+const DRIVE_PREFIX_PATTERN = /^[A-Za-z]:/
+const FORBIDDEN_REF_CHARS_PATTERN = /[\s\0\x00-\x1f\x7f:~^?*[\]{}\\]/
 const UNTRUSTED_BASE_REF_EXACT = new Set([
+  '@',
   'HEAD',
   'FETCH_HEAD',
   'ORIG_HEAD',
   'MERGE_HEAD',
   'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'BISECT_HEAD',
+  'AUTO_MERGE',
 ])
 
 const PR_CLI_FLAGS = new Set([
@@ -48,6 +54,10 @@ const TEST_ENV_CLI_FLAGS = new Set([
   'base-ref',
   'repo-root',
 ])
+
+const resolveNativeRealpath = typeof realpathSync.native === 'function'
+  ? realpathSync.native
+  : realpathSync
 
 export function normalizeAuthorAssociation(value) {
   if (typeof value !== 'string') return ''
@@ -68,30 +78,35 @@ export function normalizeExcludedAssociations(values) {
 }
 
 export function validateRepoRelativeDir(candidate, fallback) {
-  if (typeof candidate !== 'string' || candidate.trim().length === 0) {
+  if (candidate === undefined || candidate === null) {
     return fallback
   }
-  const trimmed = candidate.trim()
+  if (typeof candidate !== 'string' || candidate.trim().length === 0) {
+    throw new Error(`Invalid relative directory in trusted config: ${String(candidate)}`)
+  }
   if (
-    trimmed !== candidate
-    || trimmed.includes('\0')
-    || trimmed.startsWith('-')
-    || path.isAbsolute(trimmed)
-    || /^[A-Za-z]:[\\/]/.test(trimmed)
-    || /(^|[\\/])\.\.([\\/]|$)/.test(trimmed)
+    candidate !== candidate.trim()
+    || candidate.includes('\0')
+    || candidate.includes('\\')
+    || candidate.startsWith('-')
+    || candidate.startsWith('/')
+    || path.isAbsolute(candidate)
+    || DRIVE_PREFIX_PATTERN.test(candidate)
+    || /(^|\/)\.\.(\/|$)/.test(candidate)
   ) {
     throw new Error(`Invalid relative directory in trusted config: ${candidate}`)
   }
-  const normalized = path.posix.normalize(trimmed.replace(/\\/g, '/'))
+  const normalized = path.posix.normalize(candidate).replace(/\/+$/, '')
   if (
-    normalized === '.'
+    normalized.length === 0
+    || normalized === '.'
     || normalized === '..'
     || normalized.startsWith('../')
     || normalized.includes('/../')
   ) {
     throw new Error(`Directory escapes repository root in trusted config: ${candidate}`)
   }
-  return normalized.replace(/\/+$/, '')
+  return normalized
 }
 
 export function validateBaseRefInput(ref) {
@@ -101,16 +116,13 @@ export function validateBaseRefInput(ref) {
   if (
     ref !== ref.trim()
     || ref.startsWith('-')
-    || /[\s\0\x00-\x1f\x7f]/.test(ref)
-    || ref.includes(':')
+    || FORBIDDEN_REF_CHARS_PATTERN.test(ref)
     || ref.includes('..')
     || ref.includes('@{')
-    || ref.includes('\\')
   ) {
     throw new Error(`Invalid base ref: ${ref}`)
   }
-  const upper = ref.toUpperCase()
-  if (UNTRUSTED_BASE_REF_EXACT.has(upper)) {
+  if (UNTRUSTED_BASE_REF_EXACT.has(ref.toUpperCase())) {
     throw new Error(`Untrusted base ref is not allowed: ${ref}`)
   }
   const lower = ref.toLowerCase()
@@ -129,12 +141,17 @@ function runGit(repoRoot, args) {
     cwd: repoRoot,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, LC_ALL: 'C' },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
 }
 
+function normalizePathForCompare(value) {
+  return process.platform === 'win32' ? value.toLowerCase() : value
+}
+
 export function verifyGitRepoRoot(repoRoot) {
-  const resolvedInput = realpathSync(repoRoot)
+  const resolvedInput = resolveNativeRealpath(repoRoot)
   let topLevelRaw
   try {
     topLevelRaw = runGit(resolvedInput, ['rev-parse', '--show-toplevel']).trim()
@@ -142,8 +159,8 @@ export function verifyGitRepoRoot(repoRoot) {
     const message = error instanceof Error ? error.message : String(error)
     throw new Error(`Not a valid git repository root (${repoRoot}): ${message}`)
   }
-  const resolvedTopLevel = realpathSync(topLevelRaw)
-  if (resolvedTopLevel !== resolvedInput) {
+  const resolvedTopLevel = resolveNativeRealpath(topLevelRaw)
+  if (normalizePathForCompare(resolvedTopLevel) !== normalizePathForCompare(resolvedInput)) {
     throw new Error(`repoRoot (${resolvedInput}) must be the git repository top-level (${resolvedTopLevel})`)
   }
   return resolvedTopLevel
@@ -151,7 +168,7 @@ export function verifyGitRepoRoot(repoRoot) {
 
 export function resolveTrustedBaseRef(repoRoot, requestedBaseRef) {
   const verifiedRoot = verifyGitRepoRoot(repoRoot)
-  const candidates = requestedBaseRef
+  const candidates = requestedBaseRef !== undefined
     ? [validateBaseRefInput(requestedBaseRef)]
     : ['origin/main', 'main']
 
@@ -162,7 +179,7 @@ export function resolveTrustedBaseRef(repoRoot, requestedBaseRef) {
         return { ref, commitSha }
       }
     } catch {
-      // Try next candidate
+      continue
     }
   }
   throw new Error(`Unable to resolve a trusted base ref (tried: ${candidates.join(', ')})`)
@@ -280,7 +297,6 @@ function collectTrackedGitState(repoRoot) {
     }
   }
 
-  // HEAD tree check (fail closed on git errors unless repository literally has no commits yet)
   let hasHead = false
   try {
     const headSha = runGit(repoRoot, ['rev-parse', '--verify', 'HEAD^{commit}']).trim()
@@ -333,7 +349,6 @@ function hasSymlinkComponentInRawSegments(rootDir, rawSegments) {
 }
 
 function hasNestedGitBoundary(rootDir, rawSegments) {
-  // Check parent directories for a nested `.git` file/dir (submodule/nested repo)
   let current = rootDir
   for (let index = 0; index < rawSegments.length - 1; index += 1) {
     current = path.join(current, rawSegments[index])
@@ -345,14 +360,18 @@ function hasNestedGitBoundary(rootDir, rawSegments) {
 }
 
 function isWithinDir(parentDir, targetPath) {
-  const rel = path.relative(parentDir, targetPath)
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+  const rel = path.relative(
+    normalizePathForCompare(parentDir),
+    normalizePathForCompare(targetPath),
+  )
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
 }
 
 /**
  * Verifies a local test-env artifact (script, descriptor, credentialsFile, startScript,
  * or stopScript) is:
- * - a clean repo-relative path without `..`, NUL, or whitespace padding
+ * - a clean repo-relative POSIX path without `..`, NUL, leading/trailing whitespace, or
+ *   non-native backslash separators on POSIX
  * - inside `repoRoot` and `allowedBaseDir` (when specified)
  * - not a symlink (nor beneath any symlink or nested `.git` boundary inside `repoRoot`)
  * - not tracked by git (`git ls-files` / `HEAD`), checked case-insensitively and for gitlinks
@@ -360,7 +379,7 @@ function isWithinDir(parentDir, targetPath) {
 export function checkTestEnvArtifact(
   repoRoot,
   candidatePath,
-  { allowedBaseDir, label, trackedState, allowAbsolute = false },
+  { allowedBaseDir, label, trackedState, allowAbsolute = false, platform = process.platform },
 ) {
   const violations = []
   if (typeof candidatePath !== 'string' || candidatePath.trim().length === 0) {
@@ -374,12 +393,21 @@ export function checkTestEnvArtifact(
     violations.push(`${label}: null byte in path`)
     return { exists: false, safe: false, resolvedPath: null, relPath: null, violations }
   }
+  if (platform !== 'win32' && candidatePath.includes('\\')) {
+    violations.push(`${label}: refuses backslash in POSIX path (${candidatePath})`)
+    return { exists: false, safe: false, resolvedPath: null, relPath: null, violations }
+  }
   if (/(^|[\\/])\.\.([\\/]|$)/.test(candidatePath)) {
     violations.push(`${label}: refuses parent-directory traversal segment in path (${candidatePath})`)
     return { exists: false, safe: false, resolvedPath: null, relPath: null, violations }
   }
-  if (!allowAbsolute && (path.isAbsolute(candidatePath) || /^[A-Za-z]:[\\/]/.test(candidatePath))) {
-    violations.push(`${label}: refuses absolute path (${candidatePath})`)
+  if (!allowAbsolute && (
+    candidatePath.startsWith('/')
+    || candidatePath.startsWith('\\')
+    || path.isAbsolute(candidatePath)
+    || DRIVE_PREFIX_PATTERN.test(candidatePath)
+  )) {
+    violations.push(`${label}: refuses absolute or drive-prefixed path (${candidatePath})`)
     return { exists: false, safe: false, resolvedPath: null, relPath: null, violations }
   }
 
@@ -387,7 +415,7 @@ export function checkTestEnvArtifact(
   const state = trackedState ?? collectTrackedGitState(resolvedRoot)
 
   const trimmedCandidate = candidatePath.trim()
-  const rawPosix = trimmedCandidate.replace(/\\/g, '/')
+  const rawPosix = platform === 'win32' ? trimmedCandidate.replace(/\\/g, '/') : trimmedCandidate
   const rawSegments = rawPosix.split('/').filter((segment) => segment.length > 0 && segment !== '.')
   if (rawSegments.length === 0) {
     violations.push(`${label}: empty normalized path (${candidatePath})`)
@@ -395,7 +423,7 @@ export function checkTestEnvArtifact(
   }
 
   const resolvedCandidate = allowAbsolute && path.isAbsolute(trimmedCandidate)
-    ? path.resolve(trimmedCandidate)
+    ? (existsSync(trimmedCandidate) ? resolveNativeRealpath(trimmedCandidate) : path.resolve(trimmedCandidate))
     : path.resolve(resolvedRoot, ...rawSegments)
 
   if (!isWithinDir(resolvedRoot, resolvedCandidate)) {
@@ -422,7 +450,7 @@ export function checkTestEnvArtifact(
   }
 
   const relLower = relPosix.toLowerCase()
-  if (state.trackedLower.has(relLower)) {
+  if (state.trackedLower.has(relLower) || state.trackedLower.has(trimmedCandidate.toLowerCase())) {
     violations.push(`${label}: refuses git-tracked file (${relPosix}) — local test-env artifacts must be untracked`)
   }
 
@@ -451,12 +479,8 @@ export function checkTestEnvArtifact(
     if (!stat.isFile()) {
       violations.push(`${label}: expected regular file (${relPosix})`)
     } else {
-      const realTarget = typeof realpathSync.native === 'function'
-        ? realpathSync.native(resolvedCandidate)
-        : realpathSync(resolvedCandidate)
-      const realRoot = typeof realpathSync.native === 'function'
-        ? realpathSync.native(resolvedRoot)
-        : resolvedRoot
+      const realTarget = resolveNativeRealpath(resolvedCandidate)
+      const realRoot = resolveNativeRealpath(resolvedRoot)
 
       if (!isWithinDir(realRoot, realTarget)) {
         violations.push(`${label}: realpath escapes repository root (${relPosix})`)
@@ -469,9 +493,7 @@ export function checkTestEnvArtifact(
 
       if (allowedBaseDir) {
         const resolvedAllowed = path.resolve(realRoot, allowedBaseDir)
-        const realAllowed = existsSync(resolvedAllowed)
-          ? (typeof realpathSync.native === 'function' ? realpathSync.native(resolvedAllowed) : realpathSync(resolvedAllowed))
-          : resolvedAllowed
+        const realAllowed = existsSync(resolvedAllowed) ? resolveNativeRealpath(resolvedAllowed) : resolvedAllowed
         if (!isWithinDir(realAllowed, realTarget)) {
           violations.push(`${label}: realpath escapes trusted directory ${allowedBaseDir} (${relPosix})`)
         }
@@ -493,7 +515,7 @@ export function checkTestEnvArtifact(
  * (`credentialsFile`, `startScript`, `stopScript`) against trusted base-branch
  * paths and untracked-only rules.
  */
-export function validateTestEnvArtifacts(repoRoot, { baseRef } = {}) {
+export function validateTestEnvArtifacts(repoRoot, { baseRef, platform = process.platform } = {}) {
   const verifiedRoot = verifyGitRepoRoot(repoRoot)
   const config = readTrustedBaseConfig(verifiedRoot, baseRef)
   const trackedState = collectTrackedGitState(verifiedRoot)
@@ -513,6 +535,7 @@ export function validateTestEnvArtifacts(repoRoot, { baseRef } = {}) {
       allowedBaseDir: config.paths.scripts,
       label,
       trackedState,
+      platform,
     })
     checked.push({ label, path: rel, exists: result.exists, safe: result.safe })
     violations.push(...result.violations)
@@ -523,6 +546,7 @@ export function validateTestEnvArtifacts(repoRoot, { baseRef } = {}) {
     allowedBaseDir: config.paths.qa,
     label: 'envDescriptor',
     trackedState,
+    platform,
   })
   checked.push({
     label: 'envDescriptor',
@@ -533,45 +557,50 @@ export function validateTestEnvArtifacts(repoRoot, { baseRef } = {}) {
   violations.push(...descriptorResult.violations)
 
   if (descriptorResult.exists && descriptorResult.safe && descriptorResult.resolvedPath) {
-    let descriptor = null
+    let descriptor
+    let parseFailed = false
     try {
       descriptor = JSON.parse(readFileSync(descriptorResult.resolvedPath, 'utf8'))
     } catch (error) {
+      parseFailed = true
       const message = error instanceof Error ? error.message : String(error)
       violations.push(`envDescriptor: invalid JSON (${message})`)
     }
 
-    if (descriptor !== null && (typeof descriptor !== 'object' || Array.isArray(descriptor))) {
-      violations.push('envDescriptor: root JSON value must be an object')
-    } else if (descriptor && typeof descriptor === 'object') {
-      const descriptorFields = [
-        { key: 'credentialsFile', allowedBaseDir: config.paths.qa },
-        { key: 'startScript', allowedBaseDir: config.paths.scripts },
-        { key: 'stopScript', allowedBaseDir: config.paths.scripts },
-      ]
+    if (!parseFailed) {
+      if (!descriptor || typeof descriptor !== 'object' || Array.isArray(descriptor)) {
+        violations.push('envDescriptor: root JSON value must be an object')
+      } else {
+        const descriptorFields = [
+          { key: 'credentialsFile', allowedBaseDir: config.paths.qa },
+          { key: 'startScript', allowedBaseDir: config.paths.scripts },
+          { key: 'stopScript', allowedBaseDir: config.paths.scripts },
+        ]
 
-      for (const { key, allowedBaseDir } of descriptorFields) {
-        if (!Object.prototype.hasOwnProperty.call(descriptor, key) || descriptor[key] === undefined || descriptor[key] === null) {
-          continue
+        for (const { key, allowedBaseDir } of descriptorFields) {
+          if (!Object.prototype.hasOwnProperty.call(descriptor, key) || descriptor[key] === undefined || descriptor[key] === null) {
+            continue
+          }
+          const value = descriptor[key]
+          if (typeof value !== 'string' || value.trim().length === 0) {
+            violations.push(`${key}: expected non-empty string in test-env.json`)
+            checked.push({ label: key, path: null, exists: false, safe: false })
+            continue
+          }
+          const fieldResult = checkTestEnvArtifact(verifiedRoot, value, {
+            allowedBaseDir,
+            label: key,
+            trackedState,
+            platform,
+          })
+          checked.push({
+            label: key,
+            path: value,
+            exists: fieldResult.exists,
+            safe: fieldResult.safe,
+          })
+          violations.push(...fieldResult.violations)
         }
-        const value = descriptor[key]
-        if (typeof value !== 'string' || value.trim().length === 0) {
-          violations.push(`${key}: expected non-empty string in test-env.json`)
-          checked.push({ label: key, path: null, exists: false, safe: false })
-          continue
-        }
-        const fieldResult = checkTestEnvArtifact(verifiedRoot, value, {
-          allowedBaseDir,
-          label: key,
-          trackedState,
-        })
-        checked.push({
-          label: key,
-          path: value,
-          exists: fieldResult.exists,
-          safe: fieldResult.safe,
-        })
-        violations.push(...fieldResult.violations)
       }
     }
   }
@@ -628,6 +657,10 @@ export function parseCliArgs(argv) {
       errors.push(`Unknown flag: --${key}`)
       continue
     }
+    if (value.trim().length === 0) {
+      errors.push(`Empty value for flag --${key}`)
+      continue
+    }
     if (Object.prototype.hasOwnProperty.call(flags, key)) {
       errors.push(`Duplicate flag: --${key}`)
       continue
@@ -666,7 +699,9 @@ function main() {
     process.exit(2)
   }
 
-  const repoRoot = path.resolve(flags['repo-root'] || process.cwd())
+  const repoRoot = flags['repo-root'] !== undefined
+    ? path.resolve(flags['repo-root'])
+    : process.cwd()
 
   if (command === 'pr') {
     let excludedAuthorAssociations = DEFAULT_EXCLUDED_AUTHOR_ASSOCIATIONS
@@ -711,9 +746,11 @@ function main() {
 function isInvokedAsMain() {
   if (!process.argv[1]) return false
   try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+    return normalizePathForCompare(resolveNativeRealpath(process.argv[1]))
+      === normalizePathForCompare(resolveNativeRealpath(fileURLToPath(import.meta.url)))
   } catch {
-    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+    return normalizePathForCompare(path.resolve(process.argv[1]))
+      === normalizePathForCompare(fileURLToPath(import.meta.url))
   }
 }
 

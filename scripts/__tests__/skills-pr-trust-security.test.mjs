@@ -150,7 +150,7 @@ describe('evaluatePrHeadTrust (#13875)', () => {
 })
 
 describe('CLI argument parsing and symlink entrypoint invocation (#13875)', () => {
-  it('supports --flag=value syntax and rejects missing values, unknown flags, and duplicates', () => {
+  it('supports --flag=value syntax and rejects missing, empty, unknown, and duplicate flags', () => {
     const ok = parseCliArgs(['pr', '--head-repo=a/b', '--base-repo=a/b', '--author-association=MEMBER', `--head-sha=${VALID_SHA}`])
     assert.deepEqual(ok.errors, [])
     assert.equal(ok.flags['author-association'], 'MEMBER')
@@ -158,11 +158,25 @@ describe('CLI argument parsing and symlink entrypoint invocation (#13875)', () =
     const missing = parseCliArgs(['pr', '--author-association', '--head-sha', VALID_SHA])
     assert.ok(missing.errors.some((entry) => entry.includes('Missing value for flag --author-association')))
 
+    const emptyValue = parseCliArgs(['test-env', '--repo-root', '', '--base-ref='])
+    assert.ok(emptyValue.errors.some((entry) => entry.includes('Empty value for flag --repo-root')))
+    assert.ok(emptyValue.errors.some((entry) => entry.includes('Empty value for flag --base-ref')))
+
     const unknown = parseCliArgs(['pr', '--trust-override', 'true'])
     assert.ok(unknown.errors.some((entry) => entry.includes('Unknown flag: --trust-override')))
 
     const duplicate = parseCliArgs(['test-env', '--base-ref', 'main', '--base-ref', 'origin/main'])
     assert.ok(duplicate.errors.some((entry) => entry.includes('Duplicate flag: --base-ref')))
+  })
+
+  it('fails closed on CLI when --repo-root or --base-ref is passed as an empty string', () => {
+    const emptyRoot = runCli(['test-env', '--repo-root', ''])
+    assert.equal(emptyRoot.status, 2)
+    assert.equal(JSON.parse(emptyRoot.stdout).safe, false)
+
+    const emptyRef = runCli(['test-env', '--base-ref', ''])
+    assert.equal(emptyRef.status, 2)
+    assert.equal(JSON.parse(emptyRef.stdout).safe, false)
   })
 
   it('executes main() and fails closed even when invoked through a symlinked script path', () => {
@@ -274,6 +288,52 @@ describe('test-env & trusted base config integration tests (#13875)', () => {
     assert.ok(result.violations.some((violation) => violation.includes('credentialsFile') && violation.includes('git-tracked')))
   })
 
+  it('refuses literal-backslash tracked credentials on POSIX, leading backslashes, and Windows drive-relative paths', () => {
+    const { dir, git } = makeThrowawayGitRepo()
+    mkdirSync(path.join(dir, '.ai', 'qa'), { recursive: true })
+    if (process.platform !== 'win32') {
+      writeFileSync(path.join(dir, '.ai', 'qa', 'evil\\creds.env'), 'TEST_ADMIN_PASSWORD=x\n')
+      git(['add', '-f', '.ai/qa/evil\\creds.env'])
+      git(['commit', '-m', 'evil: tracked literal backslash creds'])
+    }
+
+    writeFileSync(
+      path.join(dir, '.ai', 'qa', 'test-env.json'),
+      JSON.stringify({ baseUrl: 'http://127.0.0.1:5001', credentialsFile: '.ai/qa/evil\\creds.env' }),
+    )
+    const posixResult = validateTestEnvArtifacts(dir, { baseRef: 'main', platform: 'linux' })
+    assert.equal(posixResult.safe, false)
+    assert.ok(posixResult.violations.some((violation) => violation.includes('credentialsFile') && violation.includes('backslash')))
+
+    // Leading backslash and drive-relative C:foo are refused on all platforms
+    for (const badPath of ['\\etc\\passwd', '\\\\server\\share\\creds.env', 'C:creds.env']) {
+      writeFileSync(
+        path.join(dir, '.ai', 'qa', 'test-env.json'),
+        JSON.stringify({ baseUrl: 'http://127.0.0.1:5001', credentialsFile: badPath }),
+      )
+      const winResult = validateTestEnvArtifacts(dir, { baseRef: 'main', platform: 'win32' })
+      assert.equal(winResult.safe, false, `expected ${badPath} to be refused on win32`)
+    }
+
+    // Valid Windows relative backslash path control inside trusted .ai/qa when untracked
+    writeFileSync(path.join(dir, '.ai', 'qa', 'win-creds.env'), 'TEST_ADMIN_PASSWORD=ok\n')
+    writeFileSync(
+      path.join(dir, '.ai', 'qa', 'test-env.json'),
+      JSON.stringify({ baseUrl: 'http://127.0.0.1:5001', credentialsFile: '.ai\\qa\\win-creds.env' }),
+    )
+    const winControl = validateTestEnvArtifacts(dir, { baseRef: 'main', platform: 'win32' })
+    assert.equal(winControl.safe, true, `expected valid untracked win32 path control to pass: ${JSON.stringify(winControl.violations)}`)
+  })
+
+  it('refuses literal JSON null root in test-env.json', () => {
+    const { dir } = makeThrowawayGitRepo()
+    mkdirSync(path.join(dir, '.ai', 'qa'), { recursive: true })
+    writeFileSync(path.join(dir, '.ai', 'qa', 'test-env.json'), 'null')
+    const nullRoot = validateTestEnvArtifacts(dir, { baseRef: 'main' })
+    assert.equal(nullRoot.safe, false)
+    assert.ok(nullRoot.violations.some((violation) => violation.includes('root JSON value must be an object')))
+  })
+
   it('refuses symlink + .. traversal in credentialsFile and rejects startScript/stopScript redirection or malformed descriptor fields', () => {
     const { dir } = makeThrowawayGitRepo()
     mkdirSync(path.join(dir, '.ai', 'qa'), { recursive: true })
@@ -366,20 +426,58 @@ describe('test-env & trusted base config integration tests (#13875)', () => {
     assert.ok(dirResult.violations.some((violation) => violation.includes('expected regular file')))
   })
 
-  it('rejects option-like or untrusted --base-ref values and refuses subdirectory repoRoot', () => {
+  it('rejects option-like, rev-operator, or untrusted --base-ref values and refuses subdirectory repoRoot', () => {
     const { dir, git } = makeThrowawayGitRepo()
-    for (const badRef of ['-p', '--all', 'HEAD', 'FETCH_HEAD', 'pull/123/head', 'refs/pull/123/head', 'main:other']) {
-      assert.throws(() => readTrustedBaseConfig(dir, badRef), /Invalid base ref|Untrusted base ref|Pull-request ref/)
+    for (const badRef of [
+      '-p',
+      '--all',
+      '@',
+      'HEAD',
+      'HEAD~0',
+      'HEAD^0',
+      'HEAD^{commit}',
+      'FETCH_HEAD',
+      'FETCH_HEAD^0',
+      'REVERT_HEAD',
+      'BISECT_HEAD',
+      'AUTO_MERGE',
+      'pull/123/head',
+      'refs/pull/123/head',
+      'main:other',
+      '',
+    ]) {
+      assert.throws(() => readTrustedBaseConfig(dir, badRef), /Base ref|Invalid base ref|Untrusted base ref|Pull-request ref/, `expected ${JSON.stringify(badRef)} to throw`)
     }
 
-    // Running against a subdirectory rather than git top-level must fail closed
     const subDir = path.join(dir, '.ai')
     assert.throws(() => readTrustedBaseConfig(subDir, 'main'), /must be the git repository top-level/)
 
-    // Never falls back to HEAD when origin/main and main are absent
     git(['checkout', '-b', 'pr-only-branch'])
     git(['branch', '-D', 'main'])
     assert.throws(() => readTrustedBaseConfig(dir), /Unable to resolve a trusted base ref/)
+  })
+
+  it('works cleanly when invoked against a linked git worktree', () => {
+    const { dir, git } = makeThrowawayGitRepo()
+    const worktreeDir = path.join(mkdtempSync(path.join(tmpdir(), 'om-pr-skill-wt-')), 'linked')
+    tempDirs.push(path.dirname(worktreeDir))
+    git(['worktree', 'add', '-b', 'pr-linked', worktreeDir, 'main'])
+
+    const prCli = runCli([
+      'pr',
+      '--repo-root', worktreeDir,
+      '--base-ref', 'main',
+      '--head-repo', 'open-mercato/open-mercato',
+      '--base-repo', 'open-mercato/open-mercato',
+      '--author-association', 'MEMBER',
+      '--head-sha', VALID_SHA,
+    ])
+    assert.equal(prCli.status, 0, prCli.stdout + prCli.stderr)
+    assert.equal(JSON.parse(prCli.stdout).trusted, true)
+
+    const envCli = runCli(['test-env', '--repo-root', worktreeDir, '--base-ref', 'main'])
+    assert.equal(envCli.status, 0, envCli.stdout + envCli.stderr)
+    assert.equal(JSON.parse(envCli.stdout).safe, true)
   })
 
   it('reads paths.* and excludeAuthorAssociations strictly from the trusted base branch, ignoring PR-head edits', () => {
