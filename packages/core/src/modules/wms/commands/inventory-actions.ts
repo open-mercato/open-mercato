@@ -62,6 +62,7 @@ import {
   inventoryReservationAllocateSchema,
   inventoryReservationCreateWriteSchema,
   inventoryReservationReleaseWriteSchema,
+  positiveStockWriteQuantity,
   type InventoryAdjustInput,
   type InventoryCycleCountInput,
   type InventoryMoveInput,
@@ -1071,9 +1072,10 @@ export type InventoryReceiveMutationResult = {
 export async function applyInventoryReceiveInTransaction(
   trx: EntityManager,
   ctx: CommandRuntimeContext,
-  input: InventoryReceiveInput,
+  request: InventoryReceiveInput,
   batch?: LockedReceiptBatch,
 ): Promise<InventoryReceiveMutationResult> {
+  const input = { ...request, quantity: positiveStockWriteQuantity.parse(request.quantity) }
   const scope = resolveScope(ctx, input)
   const serialChecked = await lockStockWrite(trx, ctx, scope, input, batch)
   const location = await requireLocation(trx, ctx, input.warehouseId, input.locationId, scope)
@@ -1260,9 +1262,11 @@ export type InventoryMoveMutationResult = {
 export async function applyInventoryMoveInTransaction(
   trx: EntityManager,
   ctx: CommandRuntimeContext,
-  input: InventoryMoveInput,
+  request: InventoryMoveInput,
   lockedWarehouse?: LockedWarehouse,
 ): Promise<InventoryMoveMutationResult> {
+  // Integrations also call this helper directly with legacy parser output.
+  const input = { ...request, quantity: positiveStockWriteQuantity.parse(request.quantity) }
   const scope = resolveScope(ctx, input)
   await lockStockWrite(trx, ctx, scope, input, lockedWarehouse)
   const sameLocation = input.fromLocationId.toLowerCase() === input.toLocationId.toLowerCase()

@@ -46,9 +46,10 @@ import {
   type InventoryReservationSourceType,
   type InventoryStrategy,
 } from '../data/entities'
-import type {
-  InventoryReservationCreateInput,
-  InventoryReservationReleaseInput,
+import {
+  positiveStockWriteQuantity,
+  type InventoryReservationCreateInput,
+  type InventoryReservationReleaseInput,
 } from '../data/validators'
 import {
   isBalanceLocationReservable,
@@ -959,9 +960,14 @@ export class WmsReservationService {
   async reserveIfNeededInTransaction(
     trx: EntityManager,
     ctx: CommandRuntimeContext,
-    input: InventoryReservationCreateInput,
+    request: InventoryReservationCreateInput,
     options: ReserveInTransactionOptions = {},
   ): Promise<ReserveInTransactionResult | null> {
+    const input = {
+      ...request,
+      quantity: positiveStockWriteQuantity.parse(request.quantity),
+      requiredQuantity: positiveStockWriteQuantity.optional().parse(request.requiredQuantity),
+    }
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       const warehouse = await requireScopedWarehouse(innerTrx, ctx, input.warehouseId, scope)
@@ -1142,9 +1148,10 @@ export class WmsReservationService {
   async releaseInTransaction(
     trx: EntityManager,
     ctx: CommandRuntimeContext,
-    input: InventoryReservationReleaseInput,
+    request: InventoryReservationReleaseInput,
     options?: ReleaseInTransactionOptions,
   ): Promise<ReleaseInTransactionResult> {
+    const input = { ...request, quantity: positiveStockWriteQuantity.optional().parse(request.quantity) }
     const scope = resolveAuthorizedScope(ctx, input)
     return runInTransaction(trx, async (innerTrx) => {
       const reservation = await requireReservation(innerTrx, ctx, input.reservationId, scope, true)

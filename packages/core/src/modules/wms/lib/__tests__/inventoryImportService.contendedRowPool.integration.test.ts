@@ -400,6 +400,45 @@ describeWithPostgres('inventory import with a constrained PostgreSQL pool', () =
     await expect(em.count(InventoryMovement, { ...scope, referenceId })).resolves.toBe(1)
   })
 
+  it('conserves stock and replay identity for legacy direct transaction inputs', async () => {
+    const row = await createImportRow(1, 1)
+    await receive(row)
+    const bin = await createBin()
+    const move = (toLocationId: string, quantity: number, referenceId: string) => {
+      const input = inventoryMoveSchema.parse({
+        ...scope, ...row, fromLocationId: LOCATION_ID, toLocationId, quantity,
+        performedBy: USER_ID, referenceId, reason: 'Legacy transfer',
+      })
+      return entityManager().transactional((trx) => applyInventoryMoveInTransaction(trx, buildCtx(), input))
+    }
+    const referenceId = randomUUID()
+    const first = await move(bin, 0.00005, referenceId)
+    await expect(onHand(row.catalogVariantId)).resolves.toBe(0.9999)
+    await expect(move(bin, 0.0001, referenceId)).resolves.toMatchObject({ movementId: first.movementId, idempotentReplay: true })
+    const sameBin = await move(LOCATION_ID.toUpperCase(), 0.5, randomUUID())
+    expect(sameBin.balances).toEqual([])
+    await expect(onHand(row.catalogVariantId)).resolves.toBe(0.9999)
+    await expect(verifyBalances(entityManager(), scope, { catalogVariantId: row.catalogVariantId })).resolves.toEqual([])
+  })
+
+  it('uses the same scale for direct receipts, holds and partial releases', async () => {
+    const row = await createImportRow(1, 2.00005)
+    const receipt = await receive(row)
+    expect(receipt.quantity).toBe(2.0001)
+    const service = new WmsReservationService()
+    const reservation = await service.reserveInTransaction(entityManager(), buildCtx(), {
+      ...scope, warehouseId: WAREHOUSE_ID, catalogVariantId: row.catalogVariantId,
+      quantity: 1.00005, sourceType: 'manual', sourceId: randomUUID(),
+    })
+    expect(reservation.quantity).toBe(1.0001)
+    await service.releaseInTransaction(entityManager(), buildCtx(), {
+      ...scope, reservationId: reservation.reservationId, quantity: 0.00005, reason: 'Reduce hold',
+    })
+    const balance = await entityManager().findOneOrFail(InventoryBalance, { ...scope, catalogVariantId: row.catalogVariantId })
+    expect(Number(balance.quantityReserved)).toBe(1)
+    await expect(verifyBalances(entityManager(), scope, { catalogVariantId: row.catalogVariantId })).resolves.toEqual([])
+  })
+
   it('conserves the smallest stock unit in both directions', async () => {
     const row = await createImportRow(1, 1)
     await receive(row)
