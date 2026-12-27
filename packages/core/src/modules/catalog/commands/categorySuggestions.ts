@@ -175,7 +175,7 @@ const acceptCategorySuggestionCommand: CommandHandler<AcceptSuggestionInput, Acc
 
     const suggestion = await em.findOne(CatalogProductCategorySuggestion, { id: parsed.id }, { populate: ['product'] })
     if (!suggestion) throw new CrudHttpError(404, { error: 'Catalog category suggestion not found' })
-    ensureTenantScope(ctx, suggestion.tenantId)
+    ensureTenantScope(ctx, suggestion.tenantId, 'Catalog category suggestion not found')
     ensureOrganizationScope(ctx, suggestion.organizationId)
 
     await enforceCommandOptimisticLockWithGuards(ctx.container, {
@@ -317,7 +317,7 @@ const rejectCategorySuggestionCommand: CommandHandler<RejectSuggestionInput, Rej
 
     const suggestion = await em.findOne(CatalogProductCategorySuggestion, { id: parsed.id })
     if (!suggestion) throw new CrudHttpError(404, { error: 'Catalog category suggestion not found' })
-    ensureTenantScope(ctx, suggestion.tenantId)
+    ensureTenantScope(ctx, suggestion.tenantId, 'Catalog category suggestion not found')
     ensureOrganizationScope(ctx, suggestion.organizationId)
 
     await enforceCommandOptimisticLockWithGuards(ctx.container, {

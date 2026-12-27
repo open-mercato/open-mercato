@@ -4405,8 +4405,9 @@ function ensureQuoteScope(
   ctx: Parameters<typeof ensureTenantScope>[0],
   organizationId: string,
   tenantId: string,
+  notFoundMessage?: string,
 ): void {
-  ensureTenantScope(ctx, tenantId);
+  ensureTenantScope(ctx, tenantId, notFoundMessage);
   ensureOrganizationScope(ctx, organizationId);
 }
 
@@ -4414,8 +4415,9 @@ function ensureOrderScope(
   ctx: Parameters<typeof ensureTenantScope>[0],
   organizationId: string,
   tenantId: string,
+  notFoundMessage?: string,
 ): void {
-  ensureTenantScope(ctx, tenantId);
+  ensureTenantScope(ctx, tenantId, notFoundMessage);
   ensureOrganizationScope(ctx, organizationId);
 }
 
@@ -6527,6 +6529,7 @@ const deleteQuoteCommand: CommandHandler<
         ctx,
         snapshot.quote.organizationId,
         snapshot.quote.tenantId,
+        "Sales quote not found",
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -6537,7 +6540,12 @@ const deleteQuoteCommand: CommandHandler<
     const existingQuote = await findOneWithDecryption(em, SalesQuote, { id });
     if (!existingQuote)
       throw notFound("Sales quote not found");
-    ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId);
+    ensureQuoteScope(
+      ctx,
+      existingQuote.organizationId,
+      existingQuote.tenantId,
+      "Sales quote not found",
+    );
     const scope = { tenantId: existingQuote.tenantId, organizationId: existingQuote.organizationId };
     const deletedEntities: Array<[entities: DeletableEntity | DeletableEntity[], entityType: string]> = [];
     // Delete the quote and its cascade atomically so a mid-cascade failure
@@ -6691,7 +6699,7 @@ async function lockOrderForTotalsWrite(
     resolveRequestDecryptionScope(ctx),
   );
   if (!existingOrder) throw notFound(missingOrderMessage);
-  ensureOrderScope(ctx, existingOrder.organizationId, existingOrder.tenantId);
+  ensureOrderScope(ctx, existingOrder.organizationId, existingOrder.tenantId, missingOrderMessage);
   const scope = {
     tenantId: existingOrder.tenantId,
     organizationId: existingOrder.organizationId,
@@ -6725,7 +6733,7 @@ async function lockQuoteForTotalsWrite(
     resolveRequestDecryptionScope(ctx),
   );
   if (!existingQuote) throw notFound(missingQuoteMessage);
-  ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId);
+  ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId, missingQuoteMessage);
   const scope = {
     tenantId: existingQuote.tenantId,
     organizationId: existingQuote.organizationId,
@@ -6936,6 +6944,7 @@ const updateQuoteCommand = {
         ctx,
         snapshot.quote.organizationId,
         snapshot.quote.tenantId,
+        "Sales quote not found",
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -7289,6 +7298,7 @@ const updateOrderCommand = {
         ctx,
         snapshot.order.organizationId,
         snapshot.order.tenantId,
+        "Sales order not found",
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -8261,6 +8271,7 @@ const deleteOrderCommand: CommandHandler<
         ctx,
         snapshot.order.organizationId,
         snapshot.order.tenantId,
+        "Sales order not found",
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -8271,7 +8282,7 @@ const deleteOrderCommand: CommandHandler<
     const order = await findOneWithDecryption(em, SalesOrder, { id });
     if (!order)
       throw notFound("Sales order not found");
-    ensureOrderScope(ctx, order.organizationId, order.tenantId);
+    ensureOrderScope(ctx, order.organizationId, order.tenantId, "Sales order not found");
     const graphRows = await loadOrderGraphRows(em, order);
     // Delete the order and its cascade atomically so a mid-cascade failure
     // cannot leave a partially-deleted order committed (#2336).
@@ -8367,12 +8378,18 @@ const convertQuoteToOrderCommand = {
     if (!quoteId) return {};
     const em = ctx.transactionalEm ?? (ctx.container.resolve("em") as EntityManager);
     const snapshot = await loadQuoteSnapshot(em, quoteId);
-    if (snapshot)
+    if (snapshot) {
+      const { translate } = await resolveTranslations();
       ensureQuoteScope(
         ctx,
         snapshot.quote.organizationId,
         snapshot.quote.tenantId,
+        translate(
+          "sales.documents.detail.error",
+          "Document not found or inaccessible.",
+        ),
       );
+    }
     return snapshot ? { before: snapshot } : {};
   },
   async execute(
@@ -8408,7 +8425,15 @@ const convertQuoteToOrderCommand = {
             "sales.documents.detail.error",
             "Document not found or inaccessible.",
           ));
-      ensureQuoteScope(ctx, quote.organizationId, quote.tenantId);
+      ensureQuoteScope(
+        ctx,
+        quote.organizationId,
+        quote.tenantId,
+        translate(
+          "sales.documents.detail.error",
+          "Document not found or inaccessible.",
+        ),
+      );
       if (payload.orderNumber) {
         await ensureDocumentNumberEditPermission(ctx, quote);
       }
@@ -12367,8 +12392,13 @@ const updateInvoiceCommand: CommandHandler<
       resolveRequestDecryptionScope(ctx),
     );
     if (invoice) {
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        invoice.tenantId,
+        translate("sales.documents.errors.invoiceNotFound", "Invoice not found."),
+      );
       ensureOrganizationScope(ctx, invoice.organizationId);
-      ensureTenantScope(ctx, invoice.tenantId);
     }
     return {};
   },
@@ -12412,8 +12442,8 @@ const updateInvoiceCommand: CommandHandler<
             resolveRequestDecryptionScope(ctx),
           );
           if (!existing) throw notFound(missingMessage);
+          ensureTenantScope(ctx, existing.tenantId, missingMessage);
           ensureOrganizationScope(ctx, existing.organizationId);
-          ensureTenantScope(ctx, existing.tenantId);
           scope = { organizationId: existing.organizationId, tenantId: existing.tenantId };
           await assertInvoiceOrderLinesInScope(em, replacementLines, scope);
           await assertLineServicesExistInScope(
@@ -12645,8 +12675,13 @@ const deleteInvoiceCommand: CommandHandler<
     const em = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadInvoiceSnapshot(em, id);
     if (snapshot) {
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        snapshot.invoice.tenantId,
+        translate("sales.documents.detail.notFound", "Document not found."),
+      );
       ensureOrganizationScope(ctx, snapshot.invoice.organizationId);
-      ensureTenantScope(ctx, snapshot.invoice.tenantId);
     }
     return snapshot ? { before: snapshot } : {};
   },
@@ -13140,8 +13175,8 @@ const updateCreditMemoCommand: CommandHandler<
             const { translate } = await resolveTranslations();
             throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
           }
+          ensureTenantScope(ctx, locked.tenantId, "sales.documents.detail.notFound");
           ensureOrganizationScope(ctx, locked.organizationId);
-          ensureTenantScope(ctx, locked.tenantId);
           await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_CREDIT_MEMO);
           if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== locked.creditMemoNumber) {
             await ensureDocumentNumberEditPermission(ctx, locked);
@@ -13282,8 +13317,13 @@ const deleteCreditMemoCommand: CommandHandler<
     const em = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadCreditMemoSnapshot(em, id);
     if (snapshot) {
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        snapshot.creditMemo.tenantId,
+        translate("sales.documents.detail.notFound", "Document not found."),
+      );
       ensureOrganizationScope(ctx, snapshot.creditMemo.organizationId);
-      ensureTenantScope(ctx, snapshot.creditMemo.tenantId);
     }
     return snapshot ? { before: snapshot } : {};
   },

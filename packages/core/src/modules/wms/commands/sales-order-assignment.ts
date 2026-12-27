@@ -187,7 +187,7 @@ const assignWarehouseHandler: CommandHandler<
       scope as { organizationId: string; tenantId: string },
     )
     if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-    ensureTenantScope(ctx, warehouse.tenantId)
+    ensureTenantScope(ctx, warehouse.tenantId, 'Warehouse not found.')
     ensureOrganizationScope(ctx, warehouse.organizationId)
     if (!warehouse.isActive) throw new CrudHttpError(422, { error: 'Warehouse is inactive.' })
 

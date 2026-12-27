@@ -79,7 +79,7 @@ const updateTagCommand: CommandHandler<SalesTagUpdateInput, { tagId: string }> =
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const tag = await em.findOne(SalesDocumentTag, { id: parsed.id })
     if (!tag) throw notFound('Tag not found')
-    ensureTenantScope(ctx, tag.tenantId)
+    ensureTenantScope(ctx, tag.tenantId, 'Tag not found')
     ensureOrganizationScope(ctx, tag.organizationId)
     if (parsed.slug && parsed.slug !== tag.slug) {
       const conflict = await em.findOne(SalesDocumentTag, {
@@ -109,7 +109,7 @@ const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const tag = await em.findOne(SalesDocumentTag, { id })
     if (!tag) throw notFound('Tag not found')
-    ensureTenantScope(ctx, tag.tenantId)
+    ensureTenantScope(ctx, tag.tenantId, 'Tag not found')
     ensureOrganizationScope(ctx, tag.organizationId)
     await em.nativeDelete(SalesDocumentTagAssignment, { tag: tag.id })
     em.remove(tag)

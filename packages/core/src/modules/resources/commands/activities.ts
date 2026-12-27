@@ -315,7 +315,7 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const activity = await em.findOne(ResourcesResourceActivity, { id: parsed.id, deletedAt: null })
     if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
-    ensureTenantScope(ctx, activity.tenantId)
+    ensureTenantScope(ctx, activity.tenantId, 'Activity not found')
     ensureOrganizationScope(ctx, activity.organizationId)
 
     if (parsed.entityId !== undefined) {
@@ -466,7 +466,7 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const activity = await em.findOne(ResourcesResourceActivity, { id, deletedAt: null })
     if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
-    ensureTenantScope(ctx, activity.tenantId)
+    ensureTenantScope(ctx, activity.tenantId, 'Activity not found')
     ensureOrganizationScope(ctx, activity.organizationId)
     em.remove(activity)
     await em.flush()

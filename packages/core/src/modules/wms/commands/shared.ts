@@ -163,7 +163,7 @@ export async function requireWarehouse(
     resolvedScope,
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-  ensureTenantScope(ctx, warehouse.tenantId)
+  ensureTenantScope(ctx, warehouse.tenantId, 'Warehouse not found.')
   ensureOrganizationScope(ctx, warehouse.organizationId)
   return warehouse
 }

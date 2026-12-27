@@ -387,7 +387,7 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadCategorySnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Catalog category not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -398,7 +398,7 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
     const target = await findOneWithDecryption(em, CatalogProductCategory, { id: parsed.id, deletedAt: null })
     if (!target) throw new CrudHttpError(404, { error: 'Catalog category not found' })
     const { organizationId, tenantId } = target
-    ensureTenantScope(ctx, tenantId)
+    ensureTenantScope(ctx, tenantId, 'Catalog category not found')
     ensureOrganizationScope(ctx, organizationId)
 
     const dataEngine = ctx.container.resolve<DataEngine>('dataEngine')
@@ -608,7 +608,7 @@ const deleteCategoryCommand: CommandHandler<{ id?: string }, { categoryId: strin
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadCategorySnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Catalog category not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -619,7 +619,7 @@ const deleteCategoryCommand: CommandHandler<{ id?: string }, { categoryId: strin
     const target = await findOneWithDecryption(em, CatalogProductCategory, { id, deletedAt: null })
     if (!target) throw new CrudHttpError(404, { error: 'Catalog category not found' })
     const { organizationId, tenantId } = target
-    ensureTenantScope(ctx, tenantId)
+    ensureTenantScope(ctx, tenantId, 'Catalog category not found')
     ensureOrganizationScope(ctx, organizationId)
     let record!: CatalogProductCategory
     const deletion = { snapshot: null as CategorySnapshot | null }

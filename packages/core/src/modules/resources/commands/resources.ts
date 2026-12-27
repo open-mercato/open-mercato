@@ -516,7 +516,7 @@ const updateResourceCommand: CommandHandler<ResourcesResourceUpdateInput, { reso
       { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
     )
     if (!record) throw new CrudHttpError(404, { error: 'Resources resource not found.' })
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'Resources resource not found.')
     ensureOrganizationScope(ctx, record.organizationId)
     const resourceTypeChanged = parsed.resourceTypeId !== undefined && parsed.resourceTypeId !== record.resourceTypeId
 
@@ -729,7 +729,7 @@ const deleteResourceCommand: CommandHandler<{ id?: string }, { resourceId: strin
       { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
     )
     if (!record) throw new CrudHttpError(404, { error: 'Resources resource not found.' })
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'Resources resource not found.')
     ensureOrganizationScope(ctx, record.organizationId)
     record.deletedAt = new Date()
     record.updatedAt = new Date()

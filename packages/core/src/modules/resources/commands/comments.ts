@@ -209,7 +209,7 @@ const updateCommentCommand: CommandHandler<ResourcesResourceCommentUpdateInput, 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const comment = await em.findOne(ResourcesResourceComment, { id: parsed.id, deletedAt: null })
     if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
-    ensureTenantScope(ctx, comment.tenantId)
+    ensureTenantScope(ctx, comment.tenantId, 'Comment not found')
     ensureOrganizationScope(ctx, comment.organizationId)
 
     if (parsed.entityId !== undefined) {
@@ -333,7 +333,7 @@ const deleteCommentCommand: CommandHandler<{ body?: Record<string, unknown>; que
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const comment = await em.findOne(ResourcesResourceComment, { id, deletedAt: null })
     if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
-    ensureTenantScope(ctx, comment.tenantId)
+    ensureTenantScope(ctx, comment.tenantId, 'Comment not found')
     ensureOrganizationScope(ctx, comment.organizationId)
     em.remove(comment)
     await em.flush()

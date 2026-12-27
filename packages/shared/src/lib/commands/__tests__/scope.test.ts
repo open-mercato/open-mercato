@@ -128,6 +128,18 @@ describe('ensureTenantScope', () => {
     const ctx = buildCtx({ tenantId: 'tenant-1' })
     expect(() => ensureTenantScope(ctx, 'tenant-1')).not.toThrow()
   })
+
+  it('uses a caller-supplied notFoundMessage so foreign-tenant 404 bodies match missing-record 404 bodies (#13964)', () => {
+    const mismatchCtx = buildCtx({ tenantId: 'tenant-1' })
+    expect(() => ensureTenantScope(mismatchCtx, 'tenant-2', 'Sales order not found')).toThrow(
+      expect.objectContaining({ status: 404, body: { error: 'Sales order not found' } }),
+    )
+
+    const tenantlessCtx = buildCtx({ tenantId: null, isSuperAdmin: false })
+    expect(() => ensureTenantScope(tenantlessCtx, 'tenant-2', 'Warehouse not found.')).toThrow(
+      expect.objectContaining({ status: 404, body: { error: 'Warehouse not found.' } }),
+    )
+  })
 })
 
 describe('ensureOrganizationScope', () => {

@@ -193,7 +193,7 @@ const updatePriceKindCommand: CommandHandler<PriceKindUpdateInput, { priceKindId
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadPriceKindSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Catalog price kind not found')
     }
     return snapshot ? { before: snapshot } : {}
   },
@@ -202,7 +202,7 @@ const updatePriceKindCommand: CommandHandler<PriceKindUpdateInput, { priceKindId
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(CatalogPriceKind, { id: parsed.id, deletedAt: null })
     if (!record) throw new CrudHttpError(404, { error: 'Catalog price kind not found' })
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'Catalog price kind not found')
     await requireTenantWideWriteAccess({
       container: ctx.container,
       userId: ctx.auth?.sub,
@@ -304,7 +304,7 @@ const deletePriceKindCommand: CommandHandler<{ id?: string }, { priceKindId: str
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadPriceKindSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Catalog price kind not found')
     }
     return snapshot ? { before: snapshot } : {}
   },
@@ -313,7 +313,7 @@ const deletePriceKindCommand: CommandHandler<{ id?: string }, { priceKindId: str
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(CatalogPriceKind, { id, deletedAt: null })
     if (!record) throw new CrudHttpError(404, { error: 'Catalog price kind not found' })
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'Catalog price kind not found')
     await requireTenantWideWriteAccess({
       container: ctx.container,
       userId: ctx.auth?.sub,

@@ -304,7 +304,7 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, wa
     scope,
   )
   if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
-  ensureTenantScope(ctx, location.tenantId)
+  ensureTenantScope(ctx, location.tenantId, 'Warehouse location not found.')
   ensureOrganizationScope(ctx, location.organizationId)
   const ownerId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
   if (ownerId.toLowerCase() !== warehouseId.toLowerCase()) {
@@ -340,7 +340,7 @@ async function requireLot(
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(404, { error: translate('wms.backend.lot.errors.notFound') })
   }
-  ensureTenantScope(ctx, lot.tenantId)
+  ensureTenantScope(ctx, lot.tenantId, 'wms.backend.lot.errors.notFound')
   ensureOrganizationScope(ctx, lot.organizationId)
   return lot
 }

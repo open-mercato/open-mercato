@@ -209,7 +209,7 @@ async function loadPutawayTask(
     resolveScope(ctx),
   )
   if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
-  await assertRecordCommandFeatures(ctx, task, requiredFeatures)
+  await assertRecordCommandFeatures(ctx, task, requiredFeatures, 'Putaway task not found.')
   return task
 }
 
@@ -238,7 +238,7 @@ async function withLockedPutawayTask<T>(
       scope,
     )
     if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
-    ensureTenantScope(ctx, task.tenantId)
+    ensureTenantScope(ctx, task.tenantId, 'Putaway task not found.')
     ensureOrganizationScope(ctx, task.organizationId)
     if (options?.beforeOptimisticLock) {
       await options.beforeOptimisticLock(task, trx)
@@ -268,7 +268,7 @@ async function requireWarehouse(
     scope,
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-  await assertRecordCommandFeatures(ctx, warehouse, requiredFeatures)
+  await assertRecordCommandFeatures(ctx, warehouse, requiredFeatures, 'Warehouse not found.')
   return warehouse
 }
 
@@ -288,7 +288,7 @@ async function requireActiveLocation(
     scope,
   )
   if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
-  await assertRecordCommandFeatures(ctx, location, options?.requiredFeatures ?? PUTAWAY_MANAGE_FEATURES)
+  await assertRecordCommandFeatures(ctx, location, options?.requiredFeatures ?? PUTAWAY_MANAGE_FEATURES, 'Warehouse location not found.')
   const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
   if (locationWarehouseId !== warehouseId) {
     throw new CrudHttpError(422, { error: 'invalid_location' })

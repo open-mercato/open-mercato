@@ -63,7 +63,7 @@ const updateTagCommand: CommandHandler<ResourcesResourceTagUpdateInput, { tagId:
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const tag = await em.findOne(ResourcesResourceTag, { id: parsed.id })
     if (!tag) throw new CrudHttpError(404, { error: 'Tag not found' })
-    ensureTenantScope(ctx, tag.tenantId)
+    ensureTenantScope(ctx, tag.tenantId, 'Tag not found')
     ensureOrganizationScope(ctx, tag.organizationId)
     if (parsed.slug && parsed.slug !== tag.slug) {
       const conflict = await em.findOne(ResourcesResourceTag, {
@@ -104,7 +104,7 @@ const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const tag = await em.findOne(ResourcesResourceTag, { id })
     if (!tag) throw new CrudHttpError(404, { error: 'Tag not found' })
-    ensureTenantScope(ctx, tag.tenantId)
+    ensureTenantScope(ctx, tag.tenantId, 'Tag not found')
     ensureOrganizationScope(ctx, tag.organizationId)
     await withAtomicFlush(em, [
       async () => {

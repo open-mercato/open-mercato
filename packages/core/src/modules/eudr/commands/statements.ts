@@ -705,7 +705,7 @@ const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, Stateme
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadStatementSnapshot(entityManager, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'EUDR due diligence statement not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -716,7 +716,7 @@ const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, Stateme
     const { result, lifecycleEvent } = await entityManager.transactional(async (entityManager) => {
       const unlockedRecord = await entityManager.findOne(EudrDueDiligenceStatement, { id: parsed.id, deletedAt: null })
       if (!unlockedRecord) throw new CrudHttpError(404, { error: 'EUDR due diligence statement not found' })
-      ensureTenantScope(ctx, unlockedRecord.tenantId)
+      ensureTenantScope(ctx, unlockedRecord.tenantId, 'EUDR due diligence statement not found')
       ensureOrganizationScope(ctx, unlockedRecord.organizationId)
       const record = await lockForUndo(entityManager, EudrDueDiligenceStatement, unlockedRecord)
       if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'EUDR due diligence statement not found' })
@@ -869,7 +869,7 @@ const deleteStatementCommand: CommandHandler<{ body?: Record<string, unknown>; q
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadStatementSnapshot(entityManager, entityId)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'EUDR due diligence statement not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -879,7 +879,7 @@ const deleteStatementCommand: CommandHandler<{ body?: Record<string, unknown>; q
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await entityManager.findOne(EudrDueDiligenceStatement, { id: entityId, deletedAt: null })
     if (!record) throw new CrudHttpError(404, { error: 'EUDR due diligence statement not found' })
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'EUDR due diligence statement not found')
     ensureOrganizationScope(ctx, record.organizationId)
     const blocker = await resolveStatementDeleteBlocker(entityManager, record)
     if (blocker) throw new CrudHttpError(400, { error: blocker.key })

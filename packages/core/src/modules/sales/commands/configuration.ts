@@ -578,11 +578,12 @@ function applyTaxRateSnapshot(record: SalesTaxRate, snapshot: TaxRateSnapshot): 
 function resolveScopeFromUpdate<T extends { organizationId: string; tenantId: string }>(
   entity: T,
   patch: { organizationId?: string; tenantId?: string },
-  ctx: Parameters<typeof ensureTenantScope>[0]
+  ctx: Parameters<typeof ensureTenantScope>[0],
+  notFoundMessage?: string,
 ): { organizationId: string; tenantId: string } {
   const organizationId = patch.organizationId ?? entity.organizationId
   const tenantId = patch.tenantId ?? entity.tenantId
-  ensureTenantScope(ctx, tenantId)
+  ensureTenantScope(ctx, tenantId, notFoundMessage)
   ensureOrganizationScope(ctx, organizationId)
   ensureSameScope(entity, organizationId, tenantId)
   return { organizationId, tenantId }
@@ -909,7 +910,7 @@ const updateChannelCommand: CommandHandler<ChannelUpdateInput, { channelId: stri
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadChannelSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Channel not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -920,7 +921,7 @@ const updateChannelCommand: CommandHandler<ChannelUpdateInput, { channelId: stri
     const record = await findOneWithDecryption(em, SalesChannel, { id: parsed.id, deletedAt: null }, {}, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
     if (!record) throw notFound('Channel not found')
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
-    const scope = resolveScopeFromUpdate(record, parsed, ctx)
+    const scope = resolveScopeFromUpdate(record, parsed, ctx, 'Channel not found')
 
     if (parsed.name !== undefined) record.name = parsed.name
     if (parsed.code !== undefined) record.code = parsed.code ?? null
@@ -1057,7 +1058,7 @@ const deleteChannelCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadChannelSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Channel not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1067,7 +1068,7 @@ const deleteChannelCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findOneWithDecryption(em, SalesChannel, { id }, {})
     if (!record) throw notFound('Channel not found')
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'Channel not found')
     ensureOrganizationScope(ctx, record.organizationId)
     em.remove(record)
     await em.flush()
@@ -1255,7 +1256,7 @@ const updateDeliveryWindowCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadDeliveryWindowSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Delivery window not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1265,7 +1266,7 @@ const updateDeliveryWindowCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(SalesDeliveryWindow, { id: parsed.id, deletedAt: null })
     if (!record) throw notFound('Delivery window not found')
-    const scope = resolveScopeFromUpdate(record, parsed, ctx)
+    const scope = resolveScopeFromUpdate(record, parsed, ctx, 'Delivery window not found')
     record.organizationId = scope.organizationId
     record.tenantId = scope.tenantId
     if (parsed.name !== undefined) record.name = parsed.name
@@ -1359,7 +1360,7 @@ const deleteDeliveryWindowCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadDeliveryWindowSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Delivery window not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1369,7 +1370,7 @@ const deleteDeliveryWindowCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(SalesDeliveryWindow, { id })
     if (!record) throw notFound('Delivery window not found')
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'Delivery window not found')
     ensureOrganizationScope(ctx, record.organizationId)
     em.remove(record)
     await em.flush()
@@ -1537,7 +1538,7 @@ const updateShippingMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadShippingMethodSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Shipping method not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1548,7 +1549,7 @@ const updateShippingMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(SalesShippingMethod, { id: parsed.id, deletedAt: null })
     if (!record) throw notFound('Shipping method not found')
-    const scope = resolveScopeFromUpdate(record, parsed, ctx)
+    const scope = resolveScopeFromUpdate(record, parsed, ctx, 'Shipping method not found')
     record.organizationId = scope.organizationId
     record.tenantId = scope.tenantId
     if (parsed.name !== undefined) record.name = parsed.name
@@ -1672,7 +1673,7 @@ const deleteShippingMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadShippingMethodSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Shipping method not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1682,7 +1683,7 @@ const deleteShippingMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(SalesShippingMethod, { id })
     if (!record) throw notFound('Shipping method not found')
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'Shipping method not found')
     ensureOrganizationScope(ctx, record.organizationId)
     em.remove(record)
     await em.flush()
@@ -1844,7 +1845,7 @@ const updatePaymentMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadPaymentMethodSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Payment method not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1854,7 +1855,7 @@ const updatePaymentMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(SalesPaymentMethod, { id: parsed.id, deletedAt: null })
     if (!record) throw notFound('Payment method not found')
-    const scope = resolveScopeFromUpdate(record, parsed, ctx)
+    const scope = resolveScopeFromUpdate(record, parsed, ctx, 'Payment method not found')
     record.organizationId = scope.organizationId
     record.tenantId = scope.tenantId
     if (parsed.name !== undefined) record.name = parsed.name
@@ -1967,7 +1968,7 @@ const deletePaymentMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadPaymentMethodSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Payment method not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1977,7 +1978,7 @@ const deletePaymentMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(SalesPaymentMethod, { id })
     if (!record) throw notFound('Payment method not found')
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'Payment method not found')
     ensureOrganizationScope(ctx, record.organizationId)
     em.remove(record)
     await em.flush()
@@ -2171,7 +2172,7 @@ const updateTaxRateCommand = {
     const em = getTaxRateEntityManager(ctx)
     const snapshot = await loadTaxRateSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Tax rate not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -2181,7 +2182,7 @@ const updateTaxRateCommand = {
     const em = getTaxRateEntityManager(ctx)
     const target = await em.findOne(SalesTaxRate, { id: parsed.id, deletedAt: null })
     if (!target) throw notFound('Tax rate not found')
-    const scope = resolveScopeFromUpdate(target, parsed, ctx)
+    const scope = resolveScopeFromUpdate(target, parsed, ctx, 'Tax rate not found')
     await lockTaxRateDefaults(em, scope)
     const record = await findOneWithDecryption(em, SalesTaxRate, { ...scope, id: parsed.id, deletedAt: null }, { refresh: true }, scope)
     if (!record) throw notFound('Tax rate not found')
@@ -2306,7 +2307,7 @@ const deleteTaxRateCommand = {
     const em = getTaxRateEntityManager(ctx)
     const snapshot = await loadTaxRateSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'Tax rate not found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -2316,7 +2317,7 @@ const deleteTaxRateCommand = {
     const em = getTaxRateEntityManager(ctx)
     const target = await em.findOne(SalesTaxRate, { id })
     if (!target) throw notFound('Tax rate not found')
-    const scope = resolveScopeFromUpdate(target, {}, ctx)
+    const scope = resolveScopeFromUpdate(target, {}, ctx, 'Tax rate not found')
     await lockTaxRateDefaults(em, scope)
     const record = await findOneWithDecryption(em, SalesTaxRate, { ...scope, id }, { refresh: true }, scope)
     if (!record) throw notFound('Tax rate not found')

@@ -250,7 +250,7 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
       { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
     )
     if (!record) throw new CrudHttpError(404, { error: 'Resources resource type not found.' })
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'Resources resource type not found.')
     ensureOrganizationScope(ctx, record.organizationId)
 
     if (parsed.name !== undefined) record.name = parsed.name
@@ -395,7 +395,7 @@ const deleteResourceTypeCommand: CommandHandler<{ id?: string }, { resourceTypeI
       { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
     )
     if (!record) throw new CrudHttpError(404, { error: 'Resources resource type not found.' })
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'Resources resource type not found.')
     ensureOrganizationScope(ctx, record.organizationId)
     await withAtomicFlush(em, [
       async () => {
