@@ -110,6 +110,20 @@ describe('supervised CRM inquiry', () => {
     expect(callTool).toHaveBeenCalledTimes(1)
   })
 
+  it('identifies a refused tool without forwarding private content or inferring the cause from text', async () => {
+    const { journal } = fixture()
+    const callTool = jest.fn().mockResolvedValue({
+      isError: true, content: [{ type: 'text', text: inquiry.email }],
+    })
+    const error = await advanceCrmLead({
+      getServerCapabilities: () => mcpEffectCapabilities('approval'), callTool,
+    }, journal, inquiry).catch((exception: unknown) => exception)
+    expect(error).toBeInstanceOf(Error)
+    expect(error).toMatchObject({ code: 'crm_tool_refused', tool: 'customers.match_lead' })
+    expect(String(error)).not.toContain(inquiry.email)
+    expect(callTool).toHaveBeenCalledTimes(1)
+  })
+
   it('replays a lost response and a repeated lead without duplicating any effect', async () => {
     const { control, run, effects, journal } = fixture()
     control.failOnce = true
@@ -136,14 +150,18 @@ describe('supervised CRM inquiry', () => {
     expect(dispatch.mock.calls.map(([call]) => call.name)).toEqual(['ai_assistant.get_pending_action'])
     for (const status of ['cancelled', 'expired', 'failed']) {
       control.status = status
-      expect((await run()).state).toBe('review')
+      expect(await run()).toEqual({
+        ...waiting, state: 'review', reason: 'decision_unresolved', step: 'company', decisionStatus: status,
+      })
     }
     control.status = 'confirmed'
     control.missingResult = true
     expect(await run()).toEqual(waiting)
     const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 301_000)
     try {
-      expect((await run()).state).toBe('review')
+      expect(await run()).toMatchObject({
+        state: 'review', reason: 'decision_unresolved', step: 'company', decisionStatus: 'confirmed',
+      })
     } finally {
       clock.mockRestore()
     }
@@ -155,7 +173,7 @@ describe('supervised CRM inquiry', () => {
     await expect(run()).rejects.toThrow('interrupted')
     dispatch.mockClear()
     jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 15 * 60_000)
-    expect(await run()).toMatchObject({ state: 'review', reason: expect.stringContaining('receipt') })
+    expect(await run()).toMatchObject({ state: 'review', reason: 'receipt_missing', step: 'company' })
     expect(dispatch).not.toHaveBeenCalled()
   })
 
@@ -165,7 +183,7 @@ describe('supervised CRM inquiry', () => {
     expect(await run()).toMatchObject({ state: 'waiting', step: 'company' })
     control.status = 'confirmed'
     control.match = true
-    expect(await run()).toMatchObject({ state: 'review', reason: expect.stringContaining('contact') })
+    expect(await run()).toMatchObject({ state: 'review', reason: 'possible_contact_match' })
     expect(effects.size).toBe(1)
   })
 
@@ -191,19 +209,19 @@ describe('supervised CRM inquiry', () => {
   it('holds a possible duplicate, an unsupported server, changed identity or source and a scheduling conflict', async () => {
     const { control, run, effects, journal } = fixture()
     control.capability = 'direct'
-    expect((await run()).state).toBe('review')
+    expect(await run()).toEqual({ state: 'review', reason: 'approval_receipts_unsupported' })
     control.capability = 'approval'
     control.match = true
-    expect((await run()).state).toBe('review')
+    expect(await run()).toEqual({ state: 'review', reason: 'possible_customer_match' })
     expect(effects.size).toBe(0)
     control.match = false
     control.conflict = true
-    expect((await run()).state).toBe('review')
+    expect(await run()).toEqual({ state: 'review', reason: 'schedule_conflict', step: 'followUp' })
     expect(effects.size).toBe(3)
     control.conflict = false
     expect((await run({ ...inquiry, email: 'different@example.invalid' })).state).toBe('review')
     journal.binding = 'other-org'
-    expect((await run()).state).toBe('review')
+    expect(await run()).toEqual({ state: 'review', reason: 'source_or_identity_changed' })
     expect(effects.size).toBe(3)
   })
 

@@ -52,7 +52,7 @@ Deal writers use the shared money contract and decimal strings. The analyzer inc
 | Address matching | Resolve exact people and company addresses within the selected organization using CRM lookup hashes and scoped decryption. Retain every visible duplicate up to the review limit. An unreadable match candidate stops the lookup. |
 | Personal reads | The existing channel and email-thread GET routes recognize an in-process verified session user while retaining the original key as the ACL subject. An ordinary key cannot inherit a personal mailbox. |
 | Inbox Ops | Show source and action evidence, then compare it under lock on acceptance. Require independent human approval for commercial effects. Refer new orders without structured customer acceptance and changes without a bound Sales target version to Sales for human review. |
-| Recovery | The example in `packages/ai-assistant/src/modules/ai_assistant/examples/crm-lead.ts` returns waiting, review, ready, lost or handed_off. Poll by action ID, check current CRM state on resume and recheck the required deal state before scheduling. |
+| Recovery | The example in `packages/ai-assistant/src/modules/ai_assistant/examples/crm-lead.ts` returns waiting, review, ready, lost or handed_off. Route review outcomes by reason code and step. Poll by action ID, check current CRM state on resume and recheck the required deal state before scheduling. |
 
 The [operator guide](../../apps/docs/docs/framework/ai-assistant/crm-agent-workflows.mdx) lists the feature grants, approved operations and deployment checks. Existing command events and action logs provide reconciliation. Scope includes only the worker's own effects and the records needed to verify them.
 

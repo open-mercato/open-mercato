@@ -96,6 +96,23 @@ supply a verified owner from your directory. The workflow checks visible conflic
    Use the same appointment shape with the onboarding owner's ID, a new date and a descriptive title.
    The scheduler rechecks the win before dispatch. For losses, stop outreach and review or cancel open work.
 
+### Route a stopped inquiry
+
+When the worker returns `review`, route the record using the typed `reason` in `CrmLeadReview`.
+Translate guidance in the consuming application. Keep the original inquiry and its journal together.
+
+| Reason | Next step |
+| --- | --- |
+| `approval_receipts_unsupported`, `source_or_identity_changed` | Check the server mode, original input, worker identity and scope before resuming. |
+| `receipt_missing`, `decision_unresolved` | Reconcile the recorded `step` with the approval console and CRM. For a known decision, check `actionId` and `decisionStatus`. Even a confirmed action can lack a verified result. |
+| `possible_customer_match`, `possible_contact_match`, `contact_affiliation_changed`, `deal_participants_changed` | Have the record owner resolve possible duplicates and verify the current links. |
+| `schedule_conflict`, `appointment_not_future`, `interaction_type_unavailable` | Choose an eligible time and type before the indicated step is submitted. |
+| `appointment_input_changed`, `appointment_changed`, `handoff_changed`, `handoff_input_required` | Compare the original instructions with the saved activity. Resume pending work with its original instructions. |
+| `deal_not_open`, `win_required` | Verify deal history before qualification or handoff. |
+
+A tool error result raises `CrmToolRefusedError` with code `crm_tool_refused` and the tool name.
+Reconcile the request before retrying. Transport errors propagate separately.
+
 ### Retry a tool call
 
 A custom client sets `_meta["openmercato.com/effect-id"]` on a mutation in approval mode.
