@@ -53,6 +53,15 @@
     ]
   },
   "qaGate": false,
+  "automerge": {
+    "eligibility": {
+      "excludeAuthorAssociations": [
+        "first-time-contributor",
+        "outside-collaborator",
+        "none"
+      ]
+    }
+  },
   "reviewChecklist": ".ai/review-checklist.md",
   "paths": {
     "runs": ".ai/runs",

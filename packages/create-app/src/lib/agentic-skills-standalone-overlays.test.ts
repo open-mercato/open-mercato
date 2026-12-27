@@ -17,8 +17,10 @@ const scaffolderSource = fs.readFileSync(
 const skillsShippingOverrideFolder = [
   'om-auto-create-pr',
   'om-auto-continue-pr',
+  'om-auto-continue-pr-loop',
   'om-auto-implement-spec',
   'om-auto-review-pr',
+  'om-auto-qa-pr',
   'om-auto-fix-issue',
 ]
 
