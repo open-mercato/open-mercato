@@ -1437,7 +1437,53 @@ describe('Workflow Instances API', () => {
       expect(mockInstance.status).toBe('FAILED')
       expect(mockInstance.errorMessage).toBe(originalError)
       expect(mockInstance.errorDetails).toBe(originalDetails)
-      expect(mockEm.flush).toHaveBeenCalledTimes(2)
+      expect(mockEm.flush).toHaveBeenCalledTimes(1)
+      expect(mockEm.nativeUpdate).toHaveBeenLastCalledWith(
+        WorkflowInstance,
+        expect.objectContaining({
+          id: testInstanceId,
+          tenantId: testTenantId,
+          organizationId: testOrgId,
+          status: 'RUNNING',
+          deletedAt: null,
+        }),
+        expect.objectContaining({
+          status: 'FAILED',
+          errorMessage: originalError,
+          errorDetails: originalDetails,
+        }),
+      )
+    })
+
+    test('does not resurrect a concurrently CANCELLED run when execution throws (#13993)', async () => {
+      const mockInstance = {
+        id: testInstanceId,
+        status: 'FAILED',
+        retryCount: 0,
+        waitVersion: 1,
+        deletedAt: null,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        errorMessage: 'Original error',
+        errorDetails: { step: 'payment' },
+        updatedAt: new Date(),
+      }
+      mockEm.findOne.mockResolvedValue(mockInstance)
+      // 1st nativeUpdate claims FAILED -> RUNNING; 2nd (revert) matches 0 rows because run was CANCELLED.
+      mockEm.nativeUpdate.mockResolvedValueOnce(1).mockResolvedValueOnce(0)
+      ;(workflowExecutor.executeWorkflow as jest.Mock).mockRejectedValue(
+        new workflowExecutor.WorkflowExecutionError('Cannot execute cancelled workflow', 'WORKFLOW_CANCELLED'),
+      )
+
+      const request = new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, {
+        method: 'POST',
+      })
+      const response = await retryInstance(request, { params: Promise.resolve({ id: testInstanceId }) })
+
+      expect(response.status).toBe(400)
+      expect(mockInstance.status).toBe('RUNNING')
+      expect(mockEm.flush).toHaveBeenCalledTimes(1)
+      expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(2)
     })
 
     test('409s with the holder while a newer run holds the business key open', async () => {

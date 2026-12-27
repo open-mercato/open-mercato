@@ -105,7 +105,7 @@ test.describe('TC-WF-13993: parallel retry and rerun-step race on FAILED workflo
         activityType: 'EMIT_EVENT',
         async: true,
         config: {
-          eventName: `workflows.qa.13993.notified.${stamp}`,
+          eventName: 'workflows.example.approval_requested',
           payload: { marker: '{{context.marker}}' },
         },
       })

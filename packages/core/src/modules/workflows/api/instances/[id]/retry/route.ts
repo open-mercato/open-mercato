@@ -6,6 +6,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { raw } from '@mikro-orm/core'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -142,11 +143,33 @@ export async function POST(
     try {
       result = await workflowExecutor.executeWorkflow(em, container, instance.id)
     } catch (executionError) {
-      instance.status = 'FAILED'
-      instance.errorMessage = previousErrorMessage
-      instance.errorDetails = previousErrorDetails
-      instance.updatedAt = new Date()
-      await em.flush()
+      // Only revert if the run is still RUNNING from this retry claim; never
+      // overwrite a concurrent CANCELLED/COMPLETED transition or a newer FAILED
+      // verdict already persisted by the executor.
+      const revertTimestamp = new Date()
+      const reverted = await em.nativeUpdate(
+        WorkflowInstance,
+        {
+          id: instance.id,
+          tenantId,
+          organizationId,
+          status: 'RUNNING',
+          deletedAt: null,
+        },
+        {
+          status: 'FAILED',
+          errorMessage: previousErrorMessage ?? null,
+          errorDetails: previousErrorDetails ?? null,
+          updatedAt: revertTimestamp,
+          waitVersion: raw('wait_version + 1'),
+        },
+      )
+      if (reverted > 0) {
+        instance.status = 'FAILED'
+        instance.errorMessage = previousErrorMessage
+        instance.errorDetails = previousErrorDetails
+        instance.updatedAt = revertTimestamp
+      }
       throw executionError
     }
 
