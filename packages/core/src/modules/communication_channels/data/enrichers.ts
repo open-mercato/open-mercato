@@ -130,7 +130,207 @@ async function loadParticipantMessageIds(
     : participantQuery.where('m.organization_id', 'is', null)
 
   const participantRows = await participantQuery.execute()
+<<<<<<< HEAD
   return new Set(participantRows.map((row) => row.id))
+=======
+  return new Map(participantRows.map((row) => [row.id, row.sender_user_id === userId]))
+}
+
+const REDACTED_BCC_METADATA_KEYS = new Set([
+  'bcc',
+  'accepted',
+  'rejected',
+  'rejectedtransient',
+  'lasterrormetadata',
+])
+
+function redactBccValue(value: unknown, insideHeaders = false): unknown {
+  if (Array.isArray(value)) {
+    const filtered = insideHeaders
+      ? value.filter((item) => {
+          if (Array.isArray(item) && typeof item[0] === 'string' && item[0].toLowerCase() === 'bcc') return false
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            const name = (item as Record<string, unknown>).name
+            if (typeof name === 'string' && name.toLowerCase() === 'bcc') return false
+          }
+          return true
+        })
+      : value
+    return filtered.map((item) => redactBccValue(item, false))
+  }
+  if (!value || typeof value !== 'object') return value
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return value
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => !REDACTED_BCC_METADATA_KEYS.has(key.toLowerCase()))
+      .map(([key, entryValue]) => [key, redactBccValue(entryValue, key.toLowerCase() === 'headers')]),
+  )
+}
+
+/** BCC addressees and delivery outcome metadata are visible to the author only; older links and inbound headers/payloads can still carry them. */
+export function redactBcc(metadata: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return metadata
+  return redactBccValue(metadata) as Record<string, unknown>
+}
+
+function isInboxContainer(container: unknown): container is Parameters<typeof resolveChannelInboxPredicate>[0] {
+  return typeof container === 'object'
+    && container !== null
+    && 'resolve' in container
+    && typeof container.resolve === 'function'
+}
+
+async function canUseChannelThreadFallbackForEnricher(
+  ctx: EnricherContext,
+  userId: string,
+  tenantId: string,
+  organizationId: string | null,
+): Promise<boolean> {
+  if (Array.isArray(ctx.userFeatures)) {
+    return authorizeFeatures([CHANNEL_THREAD_FALLBACK_FEATURE], {
+      grantedFeatures: ctx.userFeatures,
+    })
+  }
+  try {
+    const rbac = (ctx.container as { resolve?: (name: string) => unknown } | undefined)?.resolve?.(
+      'rbacService',
+    ) as
+      | {
+          userHasAllFeatures?: (
+            userId: string,
+            features: string[],
+            scope: { tenantId: string | null; organizationId: string | null },
+          ) => Promise<boolean>
+        }
+      | undefined
+    if (typeof rbac?.userHasAllFeatures !== 'function') return false
+    return await rbac.userHasAllFeatures(userId, [CHANNEL_THREAD_FALLBACK_FEATURE], {
+      tenantId,
+      organizationId,
+    })
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Return the subset of non-participant `candidateIds` that the authenticated
+ * user may read under the canonical Messages channel-thread rule (#10388):
+ * `messages.view` + explicitly `public` external-conversation message + every
+ * mapped channel live (`deletedAt: null`) and accessible via
+ * `assertCanAccessChannel` and not assigned to another operator (mirroring
+ * `resolveChannelThreadAccess`).
+ *
+ * Batched across the page (`$in` queries only) to prevent N+1 lookups.
+ */
+async function loadChannelReadableMessageIds(
+  em: EntityManager,
+  candidateIds: string[],
+  ctx: EnricherContext,
+): Promise<Set<string>> {
+  const userId = typeof ctx.userId === 'string' && ctx.userId.length > 0 ? ctx.userId : null
+  const tenantId = typeof ctx.tenantId === 'string' && ctx.tenantId.length > 0 ? ctx.tenantId : null
+  if (!userId || !tenantId || candidateIds.length === 0) return new Set()
+  const organizationId = normalizeOrganizationId(ctx.organizationId)
+
+  if (!(await canUseChannelThreadFallbackForEnricher(ctx, userId, tenantId, organizationId))) {
+    return new Set()
+  }
+
+  const dscope = { tenantId, organizationId }
+  const publicChannelMessages = await findWithDecryption(
+    em,
+    Message,
+    {
+      id: { $in: candidateIds },
+      tenantId,
+      organizationId,
+      deletedAt: null,
+      isDraft: false,
+      visibility: 'public',
+      sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
+    },
+    { fields: ['id', 'threadId'] },
+    dscope,
+  )
+  if (publicChannelMessages.length === 0) return new Set()
+
+  const threadIdByMessageId = new Map<string, string>()
+  const threadIds = new Set<string>()
+  for (const msg of publicChannelMessages) {
+    const threadId = msg.threadId ?? msg.id
+    threadIdByMessageId.set(msg.id, threadId)
+    threadIds.add(threadId)
+  }
+
+  const mappings = await findWithDecryption(
+    em,
+    ChannelThreadMapping,
+    {
+      messageThreadId: { $in: Array.from(threadIds) },
+      tenantId,
+      organizationId,
+    },
+    undefined,
+    dscope,
+  )
+  if (mappings.length === 0) return new Set()
+
+  const actorUserId = userId.toLowerCase()
+  const channelIdsByThreadId = new Map<string, Set<string>>()
+  const assignedToOtherThreadIds = new Set<string>()
+  const allChannelIds = new Set<string>()
+  for (const mapping of mappings) {
+    if (mapping.assignedUserId != null && mapping.assignedUserId.toLowerCase() !== actorUserId) {
+      assignedToOtherThreadIds.add(mapping.messageThreadId)
+    }
+    const mappedSet = channelIdsByThreadId.get(mapping.messageThreadId) ?? new Set<string>()
+    mappedSet.add(mapping.channelId)
+    channelIdsByThreadId.set(mapping.messageThreadId, mappedSet)
+    allChannelIds.add(mapping.channelId)
+  }
+
+  const channels = await findWithDecryption(
+    em,
+    CommunicationChannel,
+    {
+      id: { $in: Array.from(allChannelIds) },
+      tenantId,
+      ...channelOrgScopeWhere(organizationId),
+      deletedAt: null,
+    },
+    undefined,
+    dscope,
+  )
+  const channelsById = new Map(channels.map((channel) => [channel.id, channel]))
+
+  const accessibleThreadIds = new Set<string>()
+  for (const [threadId, mappedChannelIds] of channelIdsByThreadId.entries()) {
+    if (mappedChannelIds.size === 0 || assignedToOtherThreadIds.has(threadId)) continue
+    let allAccessible = true
+    for (const channelId of mappedChannelIds) {
+      const channel = channelsById.get(channelId)
+      if (!channel) {
+        allAccessible = false
+        break
+      }
+      try {
+        assertCanAccessChannel(channel, userId, [])
+      } catch {
+        allAccessible = false
+        break
+      }
+    }
+    if (allAccessible) accessibleThreadIds.add(threadId)
+  }
+
+  const readable = new Set<string>()
+  for (const [messageId, threadId] of threadIdByMessageId.entries()) {
+    if (accessibleThreadIds.has(threadId)) readable.add(messageId)
+  }
+  return readable
+>>>>>>> 9d74be3db1 (fix(messages): hide BCC recipients from non-senders, forwards, and broadcasts (#13961) (#14409))
 }
 
 // ── _channel + _channelPayload + _channelContact ──────────────────────────────
@@ -268,11 +468,20 @@ const messageChannelEnricher: ResponseEnricher<
         capabilities: (channel?.capabilities as Record<string, unknown> | null) ?? null,
       }
 
+      const isAuthor = participantMessageIdSet.get(r.id) === true && link.direction !== 'inbound'
       const payloadEnrichment: ChannelPayloadEnrichment = {
         channelContentType: link.channelContentType ?? null,
-        channelPayload: link.channelPayload ?? null,
+        channelPayload: isAuthor
+          ? link.channelPayload ?? null
+          : redactBcc(link.channelPayload ?? null),
         interactiveState: link.interactiveState ?? null,
+<<<<<<< HEAD
         channelMetadata: link.channelMetadata ?? null,
+=======
+        channelMetadata: isAuthor
+          ? link.channelMetadata ?? null
+          : redactBcc(link.channelMetadata ?? null),
+>>>>>>> 9d74be3db1 (fix(messages): hide BCC recipients from non-senders, forwards, and broadcasts (#13961) (#14409))
         sanitizedHtml: sanitizeEmailPayloadHtml(link.channelContentType, link.channelPayload),
       }
 

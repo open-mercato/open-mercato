@@ -181,3 +181,94 @@ describe('messages GET — encrypted-sort audit (#3386 P3)', () => {
     expect(body.items[1]!.subject).toBe('Subject msg-b')
   })
 })
+<<<<<<< HEAD
+=======
+
+describe('messages GET — externalEmail filter', () => {
+  it('matches external_email_hash OR a scoped participant with the same hash candidates', async () => {
+    const res = await GET(new Request(`http://localhost/api/messages?externalEmail=second%40example.com`))
+    expect(res.status).toBe(200)
+
+    const scopeQuery = recordedQueries.find(isScopeQuery)
+    expect(scopeQuery).toBeDefined()
+    const sqlText = scopeQuery!.sql.toLowerCase()
+    expect(sqlText).toMatch(/"m"\."external_email_hash" in \(.+\) or exists \(select 1 as "one" from "message_external_participants" as "mep"/)
+    expect(sqlText).toContain('"mep"."message_id" = "m"."id"')
+    expect(sqlText).toContain('"mep"."tenant_id" = $')
+    expect(sqlText).toContain('"mep"."organization_id" = $')
+    expect(sqlText).toContain('"mep"."email_hash" in (')
+    expect(sqlText).toMatch(/\("mep"\."role" <> \$\d+ or "m"\."sender_user_id" = \$\d+\)/)
+    expect(scopeQuery!.parameters).toEqual(expect.arrayContaining(['bcc', userId]))
+
+    const candidates = lookupHashCandidates('second@example.com')
+    for (const candidate of candidates) {
+      expect(scopeQuery!.parameters.filter((value) => value === candidate)).toHaveLength(2)
+    }
+    expect(scopeQuery!.parameters).toEqual(expect.arrayContaining([tenantId, orgId]))
+  })
+})
+
+describe('messages GET without the attachments module (#9201)', () => {
+  function useEmWithoutAttachments() {
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: {
+        container: {
+          resolve: (name: string) => (name === 'em'
+            ? { ...buildMockEm(), getMetadata: () => ({ find: () => false }) }
+            : null),
+        },
+      },
+      scope: { tenantId, organizationId: orgId, userId },
+    })
+  }
+
+  function referencesAttachmentsTable(): boolean {
+    return recordedQueries.some((query) => /"attachments"/.test(query.sql))
+  }
+
+  it('loads the inbox with zero attachment counts and never queries the attachments table', async () => {
+    useEmWithoutAttachments()
+
+    const res = await GET(new Request('http://localhost/api/messages?pageSize=2'))
+    const body = await res.json() as { items: { id: string; attachmentCount: number; hasAttachments: boolean }[] }
+
+    expect(res.status).toBe(200)
+    expect(body.items.map((item) => [item.attachmentCount, item.hasAttachments])).toEqual([[0, false], [0, false]])
+    expect(referencesAttachmentsTable()).toBe(false)
+  })
+
+  it('matches nothing for hasAttachments=true and adds no condition for hasAttachments=false', async () => {
+    useEmWithoutAttachments()
+    await GET(new Request('http://localhost/api/messages?pageSize=2&hasAttachments=true'))
+    const withFilter = recordedQueries.find(isScopeQuery)
+    expect(withFilter?.parameters).toContain('00000000-0000-0000-0000-000000000000')
+    expect(referencesAttachmentsTable()).toBe(false)
+
+    recordedQueries.length = 0
+    await GET(new Request('http://localhost/api/messages?pageSize=2&hasAttachments=false'))
+    const withoutFilter = recordedQueries.find(isScopeQuery)
+    expect(withoutFilter?.parameters).not.toContain('00000000-0000-0000-0000-000000000000')
+    expect(referencesAttachmentsTable()).toBe(false)
+  })
+
+  it('still counts attachments when the module is registered', async () => {
+    await GET(new Request('http://localhost/api/messages?pageSize=2'))
+    expect(referencesAttachmentsTable()).toBe(true)
+  })
+})
+
+describe('messages GET — BCC recipient count isolation (#13961)', () => {
+  it('filters other users BCC rows out of recipientCounts for non-author rows', async () => {
+    await GET(new Request('http://localhost/api/messages?folder=inbox&pageSize=2'))
+
+    const recipientCountQuery = recordedQueries.find(
+      (query) => query.sql.toLowerCase().includes('"message_recipients"') && query.sql.toLowerCase().includes('group by'),
+    )
+    expect(recipientCountQuery).toBeDefined()
+    const sqlText = recipientCountQuery!.sql.toLowerCase()
+    expect(sqlText).toContain('"recipient_type" <> $')
+    expect(sqlText).toContain('"recipient_user_id" = $')
+    expect(recipientCountQuery!.parameters).toEqual(expect.arrayContaining(['bcc', userId]))
+  })
+})
+>>>>>>> 9d74be3db1 (fix(messages): hide BCC recipients from non-senders, forwards, and broadcasts (#13961) (#14409))
