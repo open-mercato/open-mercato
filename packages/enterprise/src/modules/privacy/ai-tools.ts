@@ -41,8 +41,9 @@ export const recordPrivacyRequestTool = defineAiTool<
     expose: true,
     approvalMode: 'queue',
   },
-  async loadBeforeRecord(input, context) {
+  async loadBeforeRecord(rawInput, context) {
     if (!context.tenantId) return null
+    const input = privacyMcpRecordRequestSchema.parse(rawInput)
     const organizationId = input.organizationId !== undefined ? input.organizationId : (context.organizationId ?? null)
     const subjectDisplay = input.subjectRef
       ? `${input.subjectRef.kind}:${input.subjectRef.maskedLabel ?? input.subjectRef.id}`

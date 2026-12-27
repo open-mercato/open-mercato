@@ -29,6 +29,7 @@ const dict = {
   'ai_assistant.chat.mutation_cards.preview.operationLabel': 'Operation',
   'ai_assistant.chat.mutation_cards.preview.toolLabel': 'Tool',
   'ai_assistant.chat.mutation_cards.preview.targetLabel': 'Target record',
+  'ai_assistant.chat.mutation_cards.preview.batchDeleteSummary': 'Batch deletion',
   'ai_assistant.chat.mutation_cards.preview.batchSummary': 'Batch update',
   'ai_assistant.chat.mutation_cards.preview.batchRecords': 'records',
   'ai_assistant.chat.mutation_cards.preview.confirm': 'Confirm',
@@ -268,6 +269,36 @@ describe('MutationPreviewCard', () => {
     expect(screen.getByText('records')).toBeInTheDocument()
     expect(screen.getByText(/Alice, Bob, Chris/)).toBeInTheDocument()
     expect(document.querySelector('[data-ai-mutation-preview-mode]')?.getAttribute('data-ai-mutation-preview-mode')).toBe('batch')
+  })
+
+  it('labels batch deletions as Batch deletion instead of Batch update', () => {
+    installPollingMock(
+      makeAction({
+        toolName: 'customers.bulk_delete_comments',
+        operation: 'delete',
+        records: [
+          {
+            recordId: 'c-1',
+            entityType: 'customers.customer_comment',
+            label: 'Comment 1',
+            fieldDiff: [{ field: 'body', before: 'First', after: null }],
+          },
+          {
+            recordId: 'c-2',
+            entityType: 'customers.customer_comment',
+            label: 'Comment 2',
+            fieldDiff: [{ field: 'body', before: 'Second', after: null }],
+          },
+        ],
+      }),
+    )
+    renderWithProviders(
+      <MutationPreviewCard componentId="mutation-preview-card" pendingActionId="pa-batch-del" />,
+      { dict },
+    )
+    expect(screen.getByText('Review proposed deletion')).toBeInTheDocument()
+    expect(document.querySelector('[data-ai-mutation-preview-batch-summary]')?.textContent).toContain('Batch deletion')
+    expect(document.querySelector('[data-ai-mutation-preview-batch-summary]')?.textContent).not.toContain('Batch update')
   })
 
   it('Cmd+Enter triggers confirm; Escape triggers cancel', async () => {

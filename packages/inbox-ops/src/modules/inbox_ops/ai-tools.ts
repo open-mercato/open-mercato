@@ -323,6 +323,7 @@ Returns on error: error message with appropriate detail.`,
     if (!ctx.tenantId || !ctx.organizationId || !ctx.userId) return null
     const input = acceptActionInputSchema.parse(rawInput)
     const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+    // Isolated identity map for read-only approval preview.
     const em = ctx.container.resolve<EntityManager>('em').fork()
     const action = await findOneWithDecryption(
       em,

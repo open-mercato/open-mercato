@@ -5,6 +5,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot';
 import { importFromAppRuntime } from '@open-mercato/core/helpers/integration/appRuntime';
 import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures';
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import type { AiAgentDefinition } from '../../lib/ai-agent-definition';
 import type { AiToolDefinition } from '../../lib/types';
@@ -318,7 +319,15 @@ test.describe('TC-AI-ACTIONS-DELETE-PREVIEW-016: delete approval previews, empty
         await container.dispose();
       }
 
-      // Direct DB-seeded empty preview row must ALSO be refused at confirm time (412 schema_drift)
+      // Direct DB-seeded empty preview row with a FRESH recordVersion must ALSO be refused at confirm time (412 schema_drift)
+      const commentRecordVersion = await withClient(async (client) => {
+        const result = await client.query<{ updated_at: Date }>(
+          'select updated_at from customer_comments where id = $1 and tenant_id = $2',
+          [commentId, scope.tenantId],
+        );
+        expect(result.rows).toHaveLength(1);
+        return new Date(result.rows[0].updated_at).toISOString();
+      });
       const seeded = await seedPendingActionInDb({
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
@@ -327,6 +336,7 @@ test.describe('TC-AI-ACTIONS-DELETE-PREVIEW-016: delete approval previews, empty
         toolName: TOOL_NAME,
         targetEntityType: 'customers.customer_comment',
         targetRecordId: commentId,
+        recordVersion: commentRecordVersion,
         normalizedInput: { operation: 'delete', commentId },
         fieldDiff: [],
       });

@@ -1,5 +1,9 @@
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import type { StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
+import {
+  mutationOperationBadgeVariant,
+  translateMutationOperation,
+} from '@open-mercato/ui/ai/parts/operation'
 import type { SerializedPendingActionWithRequester } from '../../lib/pending-action-client'
 import type {
   AiPendingActionChannel,
@@ -100,48 +104,15 @@ export function pendingActionChannelLabel(t: TranslateFn, channel: AiPendingActi
 export function pendingActionOperationVariant(
   operation: AiPendingActionOperation | string | null | undefined,
 ): StatusBadgeVariant {
-  switch (operation) {
-    case 'delete':
-      return 'error'
-    case 'create':
-      return 'success'
-    case 'update':
-      return 'warning'
-    case 'transfer':
-    case 'reindex':
-    case 'accept':
-    case 'transition':
-    case 'execute':
-      return 'info'
-    default:
-      return 'neutral'
-  }
+  return mutationOperationBadgeVariant(operation)
 }
 
 export function pendingActionOperationLabel(
   t: TranslateFn,
   operation: AiPendingActionOperation | string | null | undefined,
 ): string {
-  switch (operation) {
-    case 'create':
-      return t('ai_assistant.chat.mutation_cards.operations.create', 'Create')
-    case 'update':
-      return t('ai_assistant.chat.mutation_cards.operations.update', 'Update')
-    case 'delete':
-      return t('ai_assistant.chat.mutation_cards.operations.delete', 'Delete')
-    case 'transfer':
-      return t('ai_assistant.chat.mutation_cards.operations.transfer', 'Transfer')
-    case 'reindex':
-      return t('ai_assistant.chat.mutation_cards.operations.reindex', 'Reindex')
-    case 'accept':
-      return t('ai_assistant.chat.mutation_cards.operations.accept', 'Accept')
-    case 'transition':
-      return t('ai_assistant.chat.mutation_cards.operations.transition', 'Transition')
-    case 'execute':
-      return t('ai_assistant.chat.mutation_cards.operations.execute', 'Execute')
-    default:
-      return operation ?? '—'
-  }
+  const translated = translateMutationOperation(t, operation)
+  return translated || '—'
 }
 
 export function pendingActionErrorMessage(t: TranslateFn, code: string | null | undefined): string {

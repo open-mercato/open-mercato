@@ -352,9 +352,14 @@ export function matchesPreviewedValues(
   previewed: AiPendingActionFieldDiff[],
   current: AiPendingActionFieldDiff[],
 ): boolean {
-  const approvedValues = Object.fromEntries(previewed.map(({ field, after }) => [field, { after }]))
-  const currentValues = Object.fromEntries(current.map(({ field, after }) => [field, { after }]))
-  return safeStringify(approvedValues) === safeStringify(currentValues)
+  const normalize = (entries: AiPendingActionFieldDiff[]) =>
+    Object.fromEntries(
+      entries.map(({ field, before, after }) => [
+        field,
+        after == null ? { before, after } : { after },
+      ]),
+    )
+  return safeStringify(normalize(previewed)) === safeStringify(normalize(current))
 }
 
 async function buildSingleRecordDiff(

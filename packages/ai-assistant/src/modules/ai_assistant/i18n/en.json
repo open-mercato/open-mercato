@@ -247,6 +247,7 @@
   "ai_assistant.chat.mutation_cards.operations.transfer": "Transfer",
   "ai_assistant.chat.mutation_cards.operations.transition": "Transition",
   "ai_assistant.chat.mutation_cards.operations.update": "Update",
+  "ai_assistant.chat.mutation_cards.preview.batchDeleteSummary": "Batch deletion",
   "ai_assistant.chat.mutation_cards.preview.batchRecords": "records",
   "ai_assistant.chat.mutation_cards.preview.batchSummary": "Batch update",
   "ai_assistant.chat.mutation_cards.preview.cancel": "Cancel",

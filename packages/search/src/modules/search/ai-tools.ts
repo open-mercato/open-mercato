@@ -73,7 +73,7 @@ type AiToolDefinition = {
    * a hard dependency on `@open-mercato/ai-assistant` here.
    */
   isMutation?: boolean
-  loadBeforeRecord?: (input: any, ctx: ToolContext) => Promise<AiToolLoadBeforeSingleRecord | null>
+  loadBeforeRecord?: (input: unknown, ctx: ToolContext) => Promise<AiToolLoadBeforeSingleRecord | null>
   handler: (input: any, ctx: ToolContext) => Promise<unknown>
 }
 

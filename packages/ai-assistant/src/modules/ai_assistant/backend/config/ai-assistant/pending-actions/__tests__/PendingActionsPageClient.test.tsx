@@ -72,6 +72,7 @@ const ROW = {
   id: '11111111-1111-4111-8111-111111111111',
   agentId: 'ai_assistant.raw_tool',
   toolName: 'catalog.update_product',
+  operation: 'update',
   status: 'pending',
   fieldDiff: [],
   records: null,
@@ -112,14 +113,32 @@ describe('PendingActionsPageClient', () => {
     })
   })
 
-  it('renders rows with tool, channel, status and the resolved requester name', async () => {
+  it('renders rows with tool, operation, channel, status and the resolved requester name', async () => {
     renderWithProviders(<PendingActionsPageClient />, { dict })
 
     expect(await screen.findByText('catalog.update_product')).toBeTruthy()
+    expect(screen.getByText(dict['ai_assistant.chat.mutation_cards.operations.update'])).toBeTruthy()
     expect(screen.getByText(dict['ai_assistant.pendingActions.channel.mcp'])).toBeTruthy()
     expect(screen.getByText(dict['ai_assistant.pendingActions.status.pending'])).toBeTruthy()
     expect(await screen.findByText('Ada Lovelace')).toBeTruthy()
     expect(String(apiCallMock.mock.calls[0][0])).toContain(`/api/auth/users?ids=${ROW.requester.userId}`)
+  })
+
+  it('renders a Delete operation badge for delete pending actions in the queue list', async () => {
+    apiCallOrThrowMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: {
+        items: [{ ...ROW, toolName: 'customers.manage_record_comment', operation: 'delete' }],
+        total: 1,
+        page: 1,
+        pageSize: 50,
+      },
+    })
+    renderWithProviders(<PendingActionsPageClient />, { dict })
+
+    expect(await screen.findByText('customers.manage_record_comment')).toBeTruthy()
+    expect(screen.getByText(dict['ai_assistant.chat.mutation_cards.operations.delete'])).toBeTruthy()
   })
 
   it('loads pending rows first and passes applied filters to the list API', async () => {

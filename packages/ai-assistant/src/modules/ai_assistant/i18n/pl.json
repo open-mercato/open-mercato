@@ -247,6 +247,7 @@
   "ai_assistant.chat.mutation_cards.operations.transfer": "Przeniesienie",
   "ai_assistant.chat.mutation_cards.operations.transition": "Zmiana statusu",
   "ai_assistant.chat.mutation_cards.operations.update": "Aktualizacja",
+  "ai_assistant.chat.mutation_cards.preview.batchDeleteSummary": "Usuwanie wsadowe",
   "ai_assistant.chat.mutation_cards.preview.batchRecords": "rekordów",
   "ai_assistant.chat.mutation_cards.preview.batchSummary": "Aktualizacja wsadowa",
   "ai_assistant.chat.mutation_cards.preview.cancel": "Anuluj",

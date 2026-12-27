@@ -19,6 +19,8 @@ import {
   formatDateTime,
   pendingActionChannelLabel,
   pendingActionDetailHref,
+  pendingActionOperationLabel,
+  pendingActionOperationVariant,
   pendingActionStatusLabel,
   pendingActionStatusVariant,
   type PendingActionItem,
@@ -147,6 +149,15 @@ export function PendingActionsPageClient() {
           >
             {row.original.toolName}
           </Link>
+        ),
+      },
+      {
+        accessorKey: 'operation',
+        header: t('ai_assistant.pendingActions.columns.operation', 'Operation'),
+        cell: ({ row }) => (
+          <StatusBadge variant={pendingActionOperationVariant(row.original.operation)} dot>
+            {pendingActionOperationLabel(t, row.original.operation)}
+          </StatusBadge>
         ),
       },
       {

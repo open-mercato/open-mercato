@@ -164,15 +164,16 @@ export class AiPendingActionRepository {
     if (!ctx?.tenantId || !idempotencyKey) return null
     const now = options.now ?? new Date()
     const isRawToolRow = options.isRawToolRow === true
+    const where: FilterQuery<AiPendingAction> = {
+      tenantId: ctx.tenantId,
+      organizationId: ctx.organizationId ?? null,
+      idempotencyKey,
+    }
     const existing = await findOneWithDecryption<AiPendingAction>(
       this.em,
       AiPendingAction,
-      {
-        tenantId: ctx.tenantId,
-        organizationId: ctx.organizationId ?? null,
-        idempotencyKey,
-      } as any,
-      { orderBy: { createdAt: 'desc' } as any },
+      where,
+      { orderBy: { createdAt: 'desc' } },
       {
         tenantId: ctx.tenantId ?? null,
         organizationId: ctx.organizationId ?? null,

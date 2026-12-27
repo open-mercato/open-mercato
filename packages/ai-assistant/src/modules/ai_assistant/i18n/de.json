@@ -247,6 +247,7 @@
   "ai_assistant.chat.mutation_cards.operations.transfer": "Übertragen",
   "ai_assistant.chat.mutation_cards.operations.transition": "Statuswechsel",
   "ai_assistant.chat.mutation_cards.operations.update": "Aktualisieren",
+  "ai_assistant.chat.mutation_cards.preview.batchDeleteSummary": "Stapellöschung",
   "ai_assistant.chat.mutation_cards.preview.batchRecords": "Datensätze",
   "ai_assistant.chat.mutation_cards.preview.batchSummary": "Stapelaktualisierung",
   "ai_assistant.chat.mutation_cards.preview.cancel": "Abbrechen",

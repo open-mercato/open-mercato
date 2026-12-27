@@ -247,6 +247,7 @@
   "ai_assistant.chat.mutation_cards.operations.transfer": "이동",
   "ai_assistant.chat.mutation_cards.operations.transition": "상태 전환",
   "ai_assistant.chat.mutation_cards.operations.update": "수정",
+  "ai_assistant.chat.mutation_cards.preview.batchDeleteSummary": "일괄 삭제",
   "ai_assistant.chat.mutation_cards.preview.batchRecords": "레코드",
   "ai_assistant.chat.mutation_cards.preview.batchSummary": "일괄 업데이트",
   "ai_assistant.chat.mutation_cards.preview.cancel": "취소",

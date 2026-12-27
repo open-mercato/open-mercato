@@ -382,10 +382,15 @@ export function MutationPreviewCard(props: MutationPreviewCardProps) {
               data-ai-mutation-preview-batch-summary
             >
               <p className="font-medium">
-                {t(
-                  'ai_assistant.chat.mutation_cards.preview.batchSummary',
-                  'Batch update',
-                )}
+                {isDelete
+                  ? t(
+                      'ai_assistant.chat.mutation_cards.preview.batchDeleteSummary',
+                      'Batch deletion',
+                    )
+                  : t(
+                      'ai_assistant.chat.mutation_cards.preview.batchSummary',
+                      'Batch update',
+                    )}
                 {': '}
                 <span data-ai-mutation-preview-count>{summary.count}</span>{' '}
                 <span>

@@ -624,7 +624,7 @@ async function checkConfirmationRecords(
   const plan = planPendingActionExecution(action, tool, null, toolInput)
   if (plan.kind === 'refuse') return refusePlan(plan.staleRecordIds)
 
-  if (!tool.loadBeforeRecord || !hasMeaningfulFieldDiff(action.fieldDiff)) {
+  if (!tool.loadBeforeRecord) {
     return refuseChangedPreview()
   }
   const before = await tool.loadBeforeRecord(resolverInput as never, handlerContext)
@@ -641,7 +641,7 @@ async function checkConfirmationRecords(
       extra: { recordId: targetRecordId ?? before?.recordId },
     }
   }
-  if (!before) {
+  if (!before || !hasMeaningfulFieldDiff(action.fieldDiff)) {
     return refuseChangedPreview()
   }
   if (verifyPreviewValues && Array.isArray(action.fieldDiff) && !matchesPreviewedValues(

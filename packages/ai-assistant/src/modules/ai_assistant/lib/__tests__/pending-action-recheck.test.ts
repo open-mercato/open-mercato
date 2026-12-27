@@ -386,6 +386,29 @@ describe('pending-action-recheck guards', () => {
         status: 412,
         code: 'stale_version',
       })
+
+      const unversionedDeleteAction = makeAction({
+        ...deleteAction,
+        recordVersion: null,
+      } as never)
+      const driftedUnversionedTool = makeTool({
+        ...deleteTool,
+        loadBeforeRecord: async () => ({
+          recordId: 'c-1',
+          entityType: 'customers.customer_comment',
+          recordVersion: null,
+          operation: 'delete',
+          before: { body: 'Modified confidential note', entityId: 'person-1' },
+          after: { body: null, entityId: null },
+        }),
+      })
+      await expect(
+        checkRecordVersion(unversionedDeleteAction, driftedUnversionedTool, makeCtx()),
+      ).resolves.toMatchObject({
+        ok: false,
+        status: 412,
+        code: 'schema_drift',
+      })
     })
   })
 
