@@ -382,8 +382,9 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
       await emitRegistrationCreatedEvent(entity)
     },
     afterUpdateInTransaction: async (entity, ctx) => {
-      const previousProofId = previousProofByEntity.get(entity) ?? null
-      previousProofByEntity.delete(entity)
+      const entityObject = entity && typeof entity === 'object' ? entity : null
+      const previousProofId = entityObject ? (previousProofByEntity.get(entityObject) ?? null) : null
+      if (entityObject) previousProofByEntity.delete(entityObject)
       if (!ctx.input || !hasOwn(ctx.input, 'proofAttachmentId')) return
       const record = toRecord(entity)
       const registrationId = typeof record.id === 'string' ? record.id : null
