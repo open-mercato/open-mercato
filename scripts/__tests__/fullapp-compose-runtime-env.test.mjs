@@ -168,6 +168,7 @@ function renderComposeConfig(relPath, overrides = {}) {
         POSTGRES_PASSWORD: randomBytes(32).toString('hex'),
         MEILISEARCH_MASTER_KEY: randomBytes(32).toString('hex'),
         APP_URL: 'https://app.example.test',
+        PLATFORM_PORTAL_BASE_URL: 'https://portal.example.test',
         ...overrides,
       },
       encoding: 'utf8',
