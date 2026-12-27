@@ -16,6 +16,24 @@ import { createFallbackTranslator, createTranslator } from '@open-mercato/shared
 import polishTranslations from '../../i18n/pl.json'
 import { POST as generateDraft } from '../definitions/generate/route'
 
+const mockReportError = jest.fn()
+const mockLoggerError = jest.fn()
+const mockLoggerWarn = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    child: function child() { return this },
+  }),
+}))
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn().mockResolvedValue({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
@@ -166,7 +184,9 @@ describe('POST /api/workflows/definitions/generate', () => {
   })
 
   test('reports "failed" without provider details when the model call errors', async () => {
-    setRunner(jest.fn().mockRejectedValue(new Error('rate limited')))
+    const marker = 'INTERNAL_MARKER_WF_INNER_13957_provider_url'
+    const providerError = new Error(`rate limited: ${marker}`)
+    setRunner(jest.fn().mockRejectedValue(providerError))
 
     const { response, data } = await run({ prompt: 'Approve refunds over 500' })
 
@@ -174,8 +194,36 @@ describe('POST /api/workflows/definitions/generate', () => {
     expect(data.ok).toBe(false)
     expect(data.reason).toBe('failed')
     expect(data.message).toBeUndefined()
-    expect(JSON.stringify(data)).not.toContain('rate limited')
+    expect(JSON.stringify(data)).not.toContain(marker)
     expect(data.definition).toBeUndefined()
+    expect(mockLoggerWarn).toHaveBeenCalledWith(
+      'Workflow draft generation failed',
+      expect.objectContaining({ err: providerError, kind: 'failed' }),
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      providerError,
+      expect.objectContaining({ module: 'workflows', code: 'workflows.api.definitions_generate.post' }),
+    )
+  })
+
+  test('masks unexpected route errors with a translated 500 while logging and reporting', async () => {
+    const marker = 'INTERNAL_MARKER_WF_OUTER_13957_sql_host'
+    const unexpectedError = new Error(`database crashed: ${marker}`)
+    const {
+      resolveOrganizationScopeForRequest,
+    } = require('@open-mercato/core/modules/directory/utils/organizationScope')
+    resolveOrganizationScopeForRequest.mockRejectedValueOnce(unexpectedError)
+
+    const { response, data } = await run({ prompt: 'Approve refunds over 500' })
+
+    expect(response.status).toBe(500)
+    expect(data).toEqual({ error: 'Failed to generate workflow draft' })
+    expect(JSON.stringify(data)).not.toContain(marker)
+    expect(mockLoggerError).toHaveBeenCalledWith('Error generating workflow definition draft', { err: unexpectedError })
+    expect(mockReportError).toHaveBeenCalledWith(
+      unexpectedError,
+      expect.objectContaining({ module: 'workflows', code: 'workflows.api.definitions_generate.post' }),
+    )
   })
 
   test('refuses a response that is not a workflow instead of returning half of one', async () => {

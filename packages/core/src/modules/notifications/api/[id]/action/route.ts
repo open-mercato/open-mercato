@@ -11,7 +11,12 @@ import {
   runGuardedNotificationWrite,
 } from '../../../lib/routeHelpers'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveNotificationActionHref, toSafeNotificationHref } from '../../../lib/safeHref'
+
+const logger = createLogger('notifications').child({ component: 'api/action' })
 
 export const metadata = {
   POST: { requireAuth: true },
@@ -71,10 +76,39 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const errorResponse = notificationCrudErrorResponse(error)
     if (errorResponse) return errorResponse
 
-    const { t } = await resolveTranslations()
-    const fallback = t('notifications.error.action', 'Failed to execute action')
-    const message = error instanceof Error && error.message ? error.message : fallback
-    return Response.json({ error: message }, { status: 400 })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection && interceptorRejection.status < 500) {
+      logger.warn('Notification action blocked by interceptor', {
+        notificationId: id,
+        actionId: input.actionId,
+        err: error,
+      })
+      return Response.json(interceptorRejection.body, { status: interceptorRejection.status })
+    }
+
+    logger.error('Failed to execute notification action', {
+      notificationId: id,
+      actionId: input.actionId,
+      err: error,
+    })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'notifications',
+        code: 'notifications.action_execute_failed',
+        attributes: { notificationId: id, actionId: input.actionId },
+      })
+    } catch (telemetryError) {
+      logger.warn('Failed to report notification action error to telemetry', { err: telemetryError })
+    }
+
+    let fallback = 'Failed to execute action'
+    try {
+      const { t } = await resolveTranslations()
+      fallback = t('notifications.error.action', fallback)
+    } catch (translationError) {
+      logger.warn('Failed to resolve translations for notification action error', { err: translationError })
+    }
+    return Response.json({ error: fallback }, { status: 400 })
   }
 }
 

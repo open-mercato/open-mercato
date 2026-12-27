@@ -12,6 +12,24 @@ import { notificationTypes as staffNotificationTypes } from '@open-mercato/core/
 import { notificationTypes as workflowNotificationTypes } from '@open-mercato/core/modules/workflows/notifications'
 import { gateTaskAction } from '@open-mercato/core/modules/workflows/lib/task-visibility-request'
 
+const mockReportError = jest.fn()
+const mockLoggerError = jest.fn()
+const mockLoggerWarn = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    child: function child() { return this },
+  }),
+}))
+
 jest.mock('@open-mercato/core/modules/workflows/lib/task-visibility-request', () => ({ gateTaskAction: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/api/context', () => ({ resolveRequestContext: jest.fn() }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
@@ -274,10 +292,28 @@ describe('notification action route → service → target mutation guard integr
     expect(state.updates).toHaveLength(0)
   })
 
-  it('releases the action claim on command failure, skips callbacks, and permits a retry', async () => {
+  it('releases the action claim on command failure, masks the raw error, logs/reports it, and permits a retry', async () => {
     const state = fixture()
-    state.commandBus.execute.mockRejectedValueOnce(new Error('[internal] target failed'))
-    expect((await state.run()).status).toBe(400)
+    const marker = 'INTERNAL_MARKER_NOTIF_13957_db_host'
+    const unexpectedError = new Error(`[internal] target failed: ${marker}`)
+    state.commandBus.execute.mockRejectedValueOnce(unexpectedError)
+    const response = await state.run()
+    const body = await response.json()
+    expect(response.status).toBe(400)
+    expect(body).toEqual({ error: 'Failed to execute action' })
+    expect(JSON.stringify(body)).not.toContain(marker)
+    expect(mockLoggerError).toHaveBeenCalledWith(
+      'Failed to execute notification action',
+      expect.objectContaining({ notificationId: state.notification.id, actionId: staffActionTarget.actionId, err: unexpectedError }),
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      unexpectedError,
+      expect.objectContaining({
+        module: 'notifications',
+        code: 'notifications.action_execute_failed',
+        attributes: { notificationId: state.notification.id, actionId: staffActionTarget.actionId },
+      }),
+    )
     expect(state.calls).toContain('notification.release')
     expect(state.notification.status).toBe('unread')
     expect(state.targetAfter).not.toHaveBeenCalled()

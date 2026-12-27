@@ -2,7 +2,24 @@
 const mockGetAuthFromRequest = jest.fn()
 const mockResolveOrganizationScope = jest.fn()
 const mockGetJob = jest.fn()
+const mockReportError = jest.fn()
+const mockLoggerError = jest.fn()
+const mockLoggerWarn = jest.fn()
 let mockProgressServiceAvailable = true
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    child: function child() { return this },
+  }),
+}))
 
 jest.mock('@open-mercato/queue', () => ({
   createModuleQueue: jest.fn(() => ({ enqueue: jest.fn() })),
@@ -130,6 +147,73 @@ describe('GET /api/eudr/plots/import/[jobId]', () => {
       resultSummary: { created: 2, failed: [] },
       meta: { checkpointSummary: { created: 2, failed: [] } },
       errorMessage: null,
+    })
+  })
+
+  it('masks raw worker errorMessage on failed jobs with a fixed translated message', async () => {
+    const marker = 'INTERNAL_MARKER_EUDR_JOB_13957_postgres_table'
+    mockGetJob.mockResolvedValueOnce({
+      id: JOB_ID,
+      jobType: 'eudr.plots.import',
+      status: 'failed',
+      processedCount: 0,
+      totalCount: 2,
+      resultSummary: null,
+      meta: { source: 'eudr.plots.import' },
+      errorMessage: `database error: ${marker}`,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+
+    const res = await GET(req(), { params: { jobId: JOB_ID } })
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.errorMessage).toBe('eudr.plots.import.error')
+    expect(JSON.stringify(body)).not.toContain(marker)
+  })
+
+  it.each([
+    ['uncertain', 'eudr.plots.import.enqueueOutcomeUncertain'],
+    ['failed', 'eudr.plots.import.enqueueFailed'],
+  ] as const)('returns the fixed translated message for enqueueOutcome=%s without leaking raw text', async (enqueueOutcome, expectedKey) => {
+    const marker = `INTERNAL_MARKER_EUDR_ENQUEUE_${enqueueOutcome}_13957`
+    mockGetJob.mockResolvedValueOnce({
+      id: JOB_ID,
+      jobType: 'eudr.plots.import',
+      status: 'failed',
+      processedCount: 0,
+      totalCount: 2,
+      resultSummary: null,
+      meta: { enqueueOutcome },
+      errorMessage: `raw queue broker address ${marker}`,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+
+    const res = await GET(req(), { params: { jobId: JOB_ID } })
+    const body = await res.json()
+
+    expect(res.status).toBe(200)
+    expect(body.errorMessage).toBe(expectedKey)
+    expect(JSON.stringify(body)).not.toContain(marker)
+  })
+
+  it('masks unexpected thrown errors with 500 while logging and reporting to telemetry', async () => {
+    const marker = 'INTERNAL_MARKER_EUDR_THROW_13957_internal_ip'
+    const unexpectedError = new Error(`connection refused: ${marker}`)
+    mockGetJob.mockRejectedValueOnce(unexpectedError)
+
+    const res = await GET(req(), { params: { jobId: JOB_ID } })
+    const body = await res.json()
+
+    expect(res.status).toBe(500)
+    expect(body).toEqual({ error: 'eudr.plots.import.error' })
+    expect(JSON.stringify(body)).not.toContain(marker)
+    expect(mockLoggerError).toHaveBeenCalledWith('Failed to load EUDR plot import job status', { err: unexpectedError })
+    expect(mockReportError).toHaveBeenCalledWith(unexpectedError, {
+      module: 'eudr',
+      code: 'eudr.plot_import_status_failed',
     })
   })
 })

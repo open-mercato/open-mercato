@@ -311,7 +311,14 @@ export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error generating workflow definition draft', { err: error })
     reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_generate.post' })
-    return NextResponse.json({ error: 'Failed to generate workflow draft' }, { status: 500 })
+    let errorMessage = 'Failed to generate workflow draft'
+    try {
+      const { translate } = await resolveTranslations()
+      errorMessage = translate('workflows.aiDraft.serverError', errorMessage)
+    } catch (translationError) {
+      logger.warn('Failed to resolve translations for workflow draft error', { err: translationError })
+    }
+    return NextResponse.json({ error: errorMessage }, { status: 500 })
   }
 }
 

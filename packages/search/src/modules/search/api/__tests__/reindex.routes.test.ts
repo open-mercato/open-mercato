@@ -1,4 +1,22 @@
 const mockGetAuthFromRequest = jest.fn()
+const mockReportError = jest.fn()
+const mockLoggerError = jest.fn()
+const mockLoggerWarn = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    child: function child() { return this },
+  }),
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
 }))
@@ -428,14 +446,19 @@ describe('POST /api/search/reindex', () => {
     expect(body.ok).toBe(false)
     expect(body.error).toBe('Reindex did not complete. Check the search activity log for details.')
     expect(body.result.errors).toEqual([
-      { entityId: failedEntityId, error: expect.stringContaining('implement purge or listDocumentIds') },
+      { entityId: failedEntityId, error: 'Reindex operation failed.' },
     ])
+    expect(JSON.stringify(body)).not.toContain('implement purge or listDocumentIds')
     expect(mockFailReindexProgress).toHaveBeenCalledWith(expect.objectContaining({
       type: 'fulltext',
       tenantId: 'tenant-123',
       organizationId: 'org-456',
-      errorMessage: expect.stringContaining('implement purge or listDocumentIds'),
+      errorMessage: 'Reindex operation failed.',
     }))
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining('implement purge or listDocumentIds') }),
+      expect.objectContaining({ module: 'search', code: 'search.reindex_entity_failed' }),
+    )
     expect(mockCompleteReindexProgress).not.toHaveBeenCalled()
     expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456', managedGeneration)
     expect(driver.recreateIndex).not.toHaveBeenCalled()
@@ -502,8 +525,13 @@ describe('POST /api/search/reindex', () => {
     expect(body.error).toBe('Reindex did not complete. Check the search activity log for details.')
     expect(body.result).toEqual(expect.objectContaining({
       jobsEnqueued: 1,
-      errors: [{ entityId: 'test:product', error: 'purge unavailable' }],
+      errors: [{ entityId: 'test:product', error: 'Reindex operation failed.' }],
     }))
+    expect(JSON.stringify(body)).not.toContain('purge unavailable')
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'purge unavailable' }),
+      expect.objectContaining({ module: 'search', code: 'search.reindex_entity_failed' }),
+    )
     expect(enqueue).toHaveBeenCalledTimes(1)
     expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
       jobType: 'batch-index',
@@ -584,6 +612,81 @@ describe('POST /api/search/reindex', () => {
     }))
     expect(mockFailReindexProgress).not.toHaveBeenCalled()
     expect(mockClearReindexLock).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 'org-456', managedGeneration)
+  })
+
+  test('masks marker text in entity reindex errors and unexpected route exceptions while logging and reporting', async () => {
+    const entityMarker = 'INTERNAL_MARKER_SEARCH_ENTITY_13957_meili_secret'
+    const mockDb = { db: true }
+    const mockEm = { getKysely: jest.fn(() => mockDb) }
+    const strategy = {
+      id: 'fulltext',
+      isAvailable: jest.fn().mockResolvedValue(true),
+      recreateIndex: jest.fn().mockResolvedValue(undefined),
+    }
+    const searchIndexer = {
+      listEnabledEntities: jest.fn(() => ['test:product']),
+      reindexEntityToFulltext: jest.fn().mockResolvedValue({
+        success: false,
+        entitiesProcessed: 1,
+        recordsIndexed: 0,
+        jobsEnqueued: 0,
+        errors: [{ entityId: 'test:product', error: `Query failed: ${entityMarker}` }],
+      }),
+    }
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'rbacService') return {}
+        if (name === 'em') return mockEm
+        if (name === 'progressService') return mockProgressService
+        if (name === 'searchStrategies') return [strategy]
+        if (name === 'searchIndexer') return searchIndexer
+        return undefined
+      },
+      dispose: jest.fn().mockResolvedValue(undefined),
+    })
+
+    const entityRes = await fulltextReindexPost(makeRequest({ action: 'reindex', entityId: 'test:product', useQueue: false }))
+    const entityBody = await entityRes.json()
+
+    expect(entityRes.status).toBe(200)
+    expect(entityBody.ok).toBe(false)
+    expect(entityBody.result.errors).toEqual([{ entityId: 'test:product', error: 'Reindex operation failed.' }])
+    expect(JSON.stringify(entityBody)).not.toContain(entityMarker)
+    expect(mockLoggerError).toHaveBeenCalledWith(
+      'Reindex entity failed',
+      expect.objectContaining({ entityId: 'test:product', err: expect.any(Error) }),
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: `Query failed: ${entityMarker}` }),
+      expect.objectContaining({ module: 'search', code: 'search.reindex_entity_failed' }),
+    )
+
+    jest.clearAllMocks()
+    mockAuth()
+    mockResolveFeatureScopedOrganizationIds.mockResolvedValue(null)
+    mockResolveOrganizationScope.mockResolvedValue({
+      tenantId: 'tenant-123', selectedId: null, filterIds: null, allowedIds: null,
+    })
+    mockGetReindexLockStatus.mockResolvedValue(null)
+    mockManagedAcquisition()
+    const catchMarker = 'INTERNAL_MARKER_SEARCH_CATCH_13957_internal_host'
+    const unexpectedError = new Error(`connect ECONNREFUSED ${catchMarker}`)
+    searchIndexer.reindexEntityToFulltext.mockRejectedValueOnce(unexpectedError)
+
+    const catchRes = await fulltextReindexPost(makeRequest({ action: 'reindex', entityId: 'test:product', useQueue: false }))
+    const catchBody = await catchRes.json()
+
+    expect(catchRes.status).toBe(500)
+    expect(catchBody).toEqual({ error: 'Reindex operation failed. Please try again or contact support.' })
+    expect(JSON.stringify(catchBody)).not.toContain(catchMarker)
+    expect(mockLoggerError).toHaveBeenCalledWith('Failed', expect.objectContaining({ err: unexpectedError }))
+    expect(mockReportError).toHaveBeenCalledWith(
+      unexpectedError,
+      expect.objectContaining({ module: 'search', code: 'search.reindex_failed' }),
+    )
+    expect(mockFailReindexProgress).toHaveBeenCalledWith(expect.objectContaining({
+      errorMessage: 'Reindex operation failed.',
+    }))
   })
 
   function makeProducerRace(queryEngine: QueryEngine) {
