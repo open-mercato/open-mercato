@@ -3,6 +3,7 @@ import { translateCustomerToolMessage } from './translations'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { expectedRecordVersionFor, type AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
+import { moneyInputSchema } from '@open-mercato/shared/lib/money'
 import { dealLineCreateSchema, dealLineUpdateSchema } from '../data/validators'
 import type { DealLineResult } from '../commands/dealLineItems'
 import { previewFields } from './intake-records'
@@ -87,20 +88,66 @@ const manageLine: CustomersAiToolDefinition = {
     const { existing, version } = await readLine(input, ctx)
     const { action, dealId, lineId, line, valueMode } = input
     const changes = { ...line, ...(valueMode ? { valueMode } : {}) }
-    const { translate } = await resolveTranslations()
+    const { translate, locale } = await resolveTranslations()
     const before = action === 'delete' ? { ...existing } : previewFields(existing ?? {}, changes)
+    const after = action === 'delete' ? { action, dealId, name: existing?.name } : { action, dealId, ...changes }
+    const decimalSeparator = new Intl.NumberFormat(locale).formatToParts(1.1).find((part) => part.type === 'decimal')?.value ?? '.'
+    const actionLabels = {
+      create: translate('customers.changelog.actions.create', 'Create'),
+      update: translate('customers.changelog.actions.edit', 'Edit'),
+      delete: translate('customers.changelog.actions.delete', 'Delete'),
+    }
+    const discountLabels = {
+      none: translate('customers.deals.lineItems.discountTypes.none', 'No discount'),
+      percent: translate('customers.deals.lineItems.discountTypes.percent', 'Percent'),
+      fixed: translate('customers.deals.lineItems.discountTypes.fixed', 'Fixed amount'),
+    }
+    const displayValues = (values: Record<string, unknown>) => {
+      const displayed = { ...values }
+      for (const field of ['unitPrice', 'discountAmount', 'lineTotal']) {
+        const money = moneyInputSchema.safeParse(values[field])
+        if (money.success) displayed[field] = `${money.data.amount.replace('.', decimalSeparator)} ${money.data.currencyCode}`
+      }
+      for (const field of ['quantity', 'discountPercent']) {
+        if (typeof values[field] === 'string') displayed[field] = values[field].replace('.', decimalSeparator)
+      }
+      if (values.discountType === 'none' || values.discountType === 'percent' || values.discountType === 'fixed') {
+        displayed.discountType = discountLabels[values.discountType]
+      }
+      if (values.valueMode === 'line_items') displayed.valueMode = translate('customers.deals.lineItems.mode.lines', 'Calculated from lines')
+      if (values.valueMode === 'manual') displayed.valueMode = translate('customers.deals.lineItems.mode.manual', 'Entered manually')
+      if (values.action === 'create' || values.action === 'update' || values.action === 'delete') displayed.action = actionLabels[values.action]
+      return displayed
+    }
     return {
       recordId: lineId ?? dealId,
       entityType: lineId ? 'customers.deal.line.item' : 'customers.deal',
       recordVersion: version,
       before,
-      after: action === 'delete' ? { action, dealId, name: existing?.name } : { action, dealId, ...changes },
+      after,
       display: {
         fieldLabels: {
           action: translate('customers.aiTools.fields.lineAction', 'Line item action'),
           dealId: translate('customers.aiTools.fields.deal', 'Deal'),
           valueMode: translate('customers.aiTools.fields.valueMode', 'Deal value source'),
+          name: translate('customers.deals.lineItems.fields.name', 'Name'),
+          sku: translate('customers.deals.lineItems.fields.sku', 'SKU'),
+          quantity: translate('customers.deals.lineItems.fields.quantity', 'Quantity'),
+          unitPrice: translate('customers.deals.lineItems.fields.unitPrice', 'Unit price'),
+          discountType: translate('customers.deals.lineItems.fields.discount', 'Discount'),
+          discountPercent: translate('customers.deals.lineItems.fields.discountPercent', 'Discount (%)'),
+          discountAmount: translate('customers.deals.lineItems.fields.discountAmount', 'Discount amount'),
+          lineTotal: translate('customers.deals.lineItems.fields.lineTotal', 'Net total'),
+          source: translate('customers.companies.detail.fields.source', 'Source'),
+          createdAt: translate('customers.deals.list.columns.createdAt', 'Created'),
+          updatedAt: translate('customers.deals.list.columns.updatedAt', 'Updated'),
+          id: translate('customers.aiTools.fields.lineId', 'Line ID'),
+          position: translate('customers.aiTools.fields.position', 'Position'),
+          productId: translate('customers.aiTools.fields.product', 'Product'),
+          variantId: translate('customers.aiTools.fields.variant', 'Variant'),
         },
+        before: displayValues(before),
+        after: displayValues(after),
       },
     }
   },
