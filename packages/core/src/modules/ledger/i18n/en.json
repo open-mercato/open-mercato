@@ -40,6 +40,12 @@
   "ledger.accounts.flash.created": "Account created",
   "ledger.accounts.flash.deleteError": "Could not delete this account",
   "ledger.accounts.flash.deleted": "Account deleted",
+<<<<<<< HEAD:packages/core/src/modules/ledger/i18n/en.json
+=======
+  "ledger.accounts.flash.importConfirmed": "The previous chart import succeeded.",
+  "ledger.accounts.flash.importError": "Could not import the default chart of accounts",
+  "ledger.accounts.flash.imported": "Imported {{typeCount}} account types and {{accountCount}} accounts",
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396)):packages/core/src/compat/locales/ledger/en.json
   "ledger.accounts.flash.updated": "Account updated",
   "ledger.accounts.form.action.create": "Create",
   "ledger.accounts.form.action.save": "Save changes",
@@ -55,6 +61,11 @@
   "ledger.accounts.form.group.details": "Details",
   "ledger.accounts.form.loading": "Loading account…",
   "ledger.accounts.list.actions.create": "New account",
+<<<<<<< HEAD:packages/core/src/modules/ledger/i18n/en.json
+=======
+  "ledger.accounts.list.actions.importDefault": "Import default chart of accounts",
+  "ledger.accounts.list.actions.retryImport": "Retry chart import",
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396)):packages/core/src/compat/locales/ledger/en.json
   "ledger.accounts.list.columns.accountType": "Account type",
   "ledger.accounts.list.columns.createdAt": "Created",
   "ledger.accounts.list.columns.description": "Description",
@@ -101,6 +112,12 @@
   "ledger.errors.amountInvalidFormat": "Amount must be a non-negative decimal with at most 4 decimal places.",
   "ledger.errors.baseCurrencyNotConfigured": "No base currency is configured for this organization, so a journal entry cannot be posted.",
   "ledger.errors.cannotReverseAReversal": "This journal entry is itself a reversal and cannot be reversed. Reverse the original entry instead.",
+<<<<<<< HEAD:packages/core/src/modules/ledger/i18n/en.json
+=======
+  "ledger.errors.chartOfAccountsImportConflict": "Another import completed for this organization at the same time; refresh and check the chart of accounts before retrying.",
+  "ledger.errors.chartOfAccountsNotEmpty": "The chart of accounts already has {{typeCount}} account type(s) and {{accountCount}} account(s); import refuses to run against a non-empty chart of accounts.",
+  "ledger.errors.currencyInUse": "A currency used in journal entries cannot be deleted or have its code or precision changed.",
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396)):packages/core/src/compat/locales/ledger/en.json
   "ledger.errors.currencyNotFound": "The specified currency does not exist for this organization.",
   "ledger.errors.exchangeRateInvalidFormat": "Exchange rate must be a non-negative decimal with at most 8 decimal places.",
   "ledger.errors.fiscalPeriodEndBeforeStart": "endDate must not be before startDate.",
@@ -167,6 +184,17 @@
   "ledger.fiscal_periods.list.open": "Open",
   "ledger.fiscal_periods.list.title": "Fiscal Periods",
   "ledger.fiscal_periods.page.title": "Fiscal Periods",
+<<<<<<< HEAD:packages/core/src/modules/ledger/i18n/en.json
+=======
+  "ledger.idempotency.errors.keyExpired": "The replay window of this Idempotency-Key has passed. Use the outcome reference to reconcile.",
+  "ledger.idempotency.errors.keyInvalid": "The Idempotency-Key must have the form <epoch>.<issue date>.<random> with at least 128 random bits.",
+  "ledger.idempotency.errors.keyMismatch": "This Idempotency-Key was already used with a different request.",
+  "ledger.idempotency.errors.keyRequired": "This organization requires an Idempotency-Key header for this request.",
+  "ledger.idempotency.errors.keyUnverifiable": "This Idempotency-Key cannot be verified (old epoch or issue date outside the allowed horizon). Nothing was reserved.",
+  "ledger.idempotency.errors.outcomeUnknown": "The outcome of the original request is not known yet. Retry later with the same Idempotency-Key.",
+  "ledger.idempotency.errors.requestRejected": "The previous request was rejected. You can start a new one.",
+  "ledger.idempotency.errors.storageUnavailable": "Could not save this request for retry. Check your connection and browser storage.",
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396)):packages/core/src/compat/locales/ledger/en.json
   "ledger.journal_entries.detail.backToList": "Back to journal entries",
   "ledger.journal_entries.detail.errors.load": "Failed to load this journal entry",
   "ledger.journal_entries.detail.errors.notFound": "Journal entry not found.",

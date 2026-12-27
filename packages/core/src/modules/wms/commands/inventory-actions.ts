@@ -71,10 +71,9 @@ import { emitLowStockEventSafely } from '../lib/lowStockEvents'
 import { enforceInventoryTrackingRequirements } from '../lib/inventoryTrackingValidation'
 import {
   extractReservationMetadata,
-  findReservationBucketBalance,
+  lockAllocationBuckets,
   requireReservation,
   WmsReservationService,
-  type AllocationBucket,
 } from '../lib/wmsReservationService'
 import {
   buildCycleCountIdempotencyKey,
@@ -293,7 +292,14 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
   return location
 }
 
-async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: string, scope: Scope, catalogVariantId: string) {
+async function requireLot(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  lotId: string,
+  scope: Scope,
+  catalogVariantId: string,
+  lotNumber?: string,
+) {
   const resolvedScope = scope ?? resolveScope(ctx)
   const lot = await findOneWithDecryption(
     em,
@@ -301,11 +307,12 @@ async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: 
     {
       id: lotId,
       catalogVariantId,
+      ...(lotNumber ? { lotNumber } : {}),
       tenantId: resolvedScope.tenantId,
       organizationId: resolvedScope.organizationId,
       deletedAt: null,
     },
-    { lockMode: LockMode.PESSIMISTIC_READ },
+    { lockMode: LockMode.PESSIMISTIC_READ, refresh: true },
     resolvedScope,
   )
   if (!lot) {
@@ -361,10 +368,13 @@ async function resolveReceiveLotId(
       lotNumber,
       deletedAt: null,
     },
-    undefined,
+    { fields: ['id'] },
     scope,
   )
-  if (existing) return existing.id
+  if (existing) {
+    const lot = await requireLot(em, ctx, existing.id, scope, input.catalogVariantId, lotNumber)
+    return lot.id
+  }
 
   const queryEngine = ctx.container.resolve<QueryEngine>('queryEngine')
   const variantResult = await queryEngine.query(E.catalog.catalog_product_variant, {
@@ -712,6 +722,7 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
     const result = await resolveReservationService(ctx).releaseInTransaction(em, ctx, input, {
       rejectSourceTypes: ['checkout'],
     })
+    if (result.idempotentReplay) return { reservationId: result.reservationId }
     if (result.alreadyReleased) {
       throw new CrudHttpError(409, { error: 'invalid_reservation_state' })
     }
@@ -748,6 +759,8 @@ const releaseInventoryReservationCommand: CommandHandler<InventoryReservationRel
     }),
 }
 
+const ALLOCATION_DELIVERY_LEASE_MS = 60_000
+
 const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAllocateInput, { reservationId: string; allocationState: 'allocated' }> = {
   id: 'wms.inventory.allocate',
   // See "WMS Inventory Mutation Commands — Undo Policy" at top of file.
@@ -768,63 +781,68 @@ const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAl
       }
       const metadata = extractReservationMetadata(reservation)
       if (metadata.allocationState === 'allocated') {
-        return {
-          reservationId: reservation.id,
-          allocationState: 'allocated' as const,
-          warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
-          catalogVariantId: reservation.catalogVariantId,
-          quantity: reservation.quantity,
-          tenantId: reservation.tenantId,
-          organizationId: reservation.organizationId,
-          reservationEntity: reservation,
-          touchedBalances: [] as InventoryBalance[],
-        }
+        const pending = metadata.pendingAllocationEvent
+        if (!pending || pending.leasedUntil > Date.now()) return { reservation, transitioned: false as const, delivery: null }
+        const delivery = { ...pending, leasedUntil: Date.now() + ALLOCATION_DELIVERY_LEASE_MS }
+        reservation.metadata = { ...metadata, pendingAllocationEvent: delivery }
+        await trx.flush()
+        return { reservation, transitioned: false as const, delivery }
       }
-      const reservationScope: Scope = { tenantId: reservation.tenantId, organizationId: reservation.organizationId }
-      const buckets = Array.isArray(metadata.allocatedBuckets) ? (metadata.allocatedBuckets as AllocationBucket[]) : []
-      const touchedBalances: InventoryBalance[] = []
-      for (const bucket of buckets) {
-        const balance = await findReservationBucketBalance(
-          trx,
-          ctx,
-          reservationScope,
-          reservation,
-          bucket,
-        )
-        if (!balance) throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
-        if (toNumber(balance.quantityReserved) < bucket.quantity - 0.000001) {
-          throw new CrudHttpError(409, { error: 'invalid_tracking_state' })
-        }
-        // Guard above ensures the subtraction is non-negative within numeric(16,4) precision.
-        setNumeric(
-          balance as unknown as Record<string, unknown>,
-          'quantityReserved',
-          toNumber(balance.quantityReserved) - bucket.quantity,
-        )
-        setNumeric(
-          balance as unknown as Record<string, unknown>,
-          'quantityAllocated',
-          toNumber(balance.quantityAllocated) + bucket.quantity,
-        )
-        touchedBalances.push(balance)
+      const buckets = Array.isArray(metadata.allocatedBuckets) ? metadata.allocatedBuckets : []
+      const locked = await lockAllocationBuckets(trx, ctx, reservation, buckets)
+      for (const { balance, quantity } of locked) {
+        balance.quantityReserved = toNumericString(toNumber(balance.quantityReserved) - quantity)
+        balance.quantityAllocated = toNumericString(toNumber(balance.quantityAllocated) + quantity)
+      }
+      const delivery = {
+        deliveryId: randomUUID(),
+        quantity: reservation.quantity,
+        leasedUntil: Date.now() + ALLOCATION_DELIVERY_LEASE_MS,
       }
       reservation.metadata = {
         ...metadata,
         allocationState: 'allocated',
         allocatedAt: new Date().toISOString(),
+        pendingAllocationEvent: delivery,
       }
       await trx.flush()
-      return {
-        reservationId: reservation.id,
-        allocationState: 'allocated' as const,
-        warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
-        catalogVariantId: reservation.catalogVariantId,
-        quantity: reservation.quantity,
-        tenantId: reservation.tenantId,
-        organizationId: reservation.organizationId,
-        reservationEntity: reservation,
-        touchedBalances,
+      return { reservation, transitioned: true as const, locked, delivery }
+    })
+    const { reservation, delivery } = result
+    if (delivery) {
+      let accepted = false
+      try {
+        if (result.transitioned) {
+          await emitInventorySideEffects(ctx, {
+            reservations: [{ entity: reservation, action: 'updated' }],
+            balances: result.locked.map(({ balance }) => ({ entity: balance, action: 'updated' as const })),
+          })
+        }
+        await emitWmsEvent('wms.inventory.allocated', {
+          id: reservation.id,
+          reservationId: reservation.id,
+          warehouseId: typeof reservation.warehouse === 'string' ? reservation.warehouse : reservation.warehouse.id,
+          catalogVariantId: reservation.catalogVariantId,
+          quantity: delivery.quantity,
+          tenantId: reservation.tenantId,
+          organizationId: reservation.organizationId,
+          deliveryId: delivery.deliveryId,
+        }, { ...organizationEventScope(reservation), persistent: true, enqueue: { jobId: delivery.deliveryId } })
+        accepted = true
+      } finally {
+        await runInTransaction(em, async (trx) => {
+          const scope = { tenantId: reservation.tenantId, organizationId: reservation.organizationId }
+          const current = await requireReservation(trx, ctx, reservation.id, scope, true)
+          const metadata = extractReservationMetadata(current)
+          const pending = metadata.pendingAllocationEvent
+          if (pending?.deliveryId !== delivery.deliveryId || pending.leasedUntil !== delivery.leasedUntil) return
+          if (accepted) delete metadata.pendingAllocationEvent
+          else metadata.pendingAllocationEvent = { ...pending, leasedUntil: 0 }
+          current.metadata = metadata as InventoryReservation['metadata']
+          await trx.flush()
+        })
       }
+<<<<<<< HEAD
     })
     await emitInventorySideEffects(ctx, {
       reservations: [{ entity: result.reservationEntity, action: 'updated' }],
@@ -840,6 +858,10 @@ const allocateInventoryReservationCommand: CommandHandler<InventoryReservationAl
       organizationId: result.organizationId,
     }).catch(() => undefined)
     return { reservationId: result.reservationId, allocationState: result.allocationState }
+=======
+    }
+    return { reservationId: reservation.id, allocationState: 'allocated' }
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396))
   },
   buildLog: async ({ input, result, ctx }) =>
     buildMutationLog({

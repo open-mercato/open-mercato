@@ -18,6 +18,11 @@ import handleStripeWebhookJob from '../workers/webhook-processor'
 const mockResolve = jest.fn()
 const mockEnqueue = jest.fn()
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({ resolve: mockResolve })),
 }))
@@ -238,6 +243,17 @@ describe.each(strategies)('Stripe webhooks through the %s and the real payment s
 
     expect(transaction).toMatchObject({ unifiedStatus: 'captured', capturedAmount: '10' })
     expect(emitted).toEqual([{ eventId: 'payment_gateways.payment.captured', previousStatus: 'pending' }])
+  })
+
+  it('uses the verified amount received when a manual capture releases the authorization remainder', async () => {
+    const transaction = seedTransaction('authorized', { currencyCode: 'PLN' })
+    const capture = stripeEvent('payment_intent.succeeded', {
+      ...paymentIntent('succeeded'), amount_received: 600, currency: 'pln',
+    })
+    expect(await deliver(capture.request)).toBe(202)
+    expect(await deliver(capture.replay())).toBe(202)
+    expect(transaction).toMatchObject({ unifiedStatus: 'captured', capturedAmount: '6' })
+    expect(emitted).toEqual([{ eventId: 'payment_gateways.payment.captured', previousStatus: 'authorized' }])
   })
 
   it('moves a captured payment through a partial, a second partial and a full refund', async () => {

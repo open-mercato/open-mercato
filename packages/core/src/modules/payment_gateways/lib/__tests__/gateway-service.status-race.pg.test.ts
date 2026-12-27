@@ -37,6 +37,11 @@ import { createPaymentGatewayService } from '../gateway-service'
 import { processPaymentGatewayWebhookJob } from '../webhook-processor'
 import handleStatusPoll from '../../workers/status-poller'
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 const MANUAL_DATABASE_URL = process.env.OM_PAYMENT_GATEWAYS_RACE_DATABASE_URL ?? ''
 const ROUNDS = Number(process.env.OM_PAYMENT_GATEWAYS_RACE_ROUNDS ?? '50')
 const PARALLEL = Number(process.env.OM_PAYMENT_GATEWAYS_RACE_PARALLEL ?? '10')
@@ -52,6 +57,7 @@ type ProviderSession = {
   onPollStarted: (() => void) | null
   maxDelayMs: number
   captureAmount: number | null
+  finalCapture?: boolean
   captureGate: Promise<void> | null
   onCaptureStarted: (() => void) | null
   onCaptureReturned: (() => void) | null
@@ -89,7 +95,7 @@ const raceAdapter: GatewayAdapter = {
     return {
       status: 'captured',
       capturedAmount: session.captureAmount ?? input.amount ?? 100,
-      providerData: { captureMarker: input.sessionId },
+      providerData: { captureMarker: input.sessionId, ...(session.finalCapture ? { finalCapture: true, currencyCode: 'USD' } : {}) },
     }
   },
   async refund(input) {
@@ -344,6 +350,63 @@ describeWithDatabase('payment gateway status poll vs concurrent writers (real Po
   })
 
   describe('deterministic interleavings', () => {
+<<<<<<< HEAD
+=======
+    it('does not reserve a failed operation again after a different capture closed the authorization', async () => {
+      const transaction = await seedTransaction('authorized', { finalCapture: true })
+      const session = readSession(transaction.providerSessionId)
+      const scope = { organizationId: transaction.organizationId, tenantId: TENANT_ID }
+      const capture = (amount: string, operationId: string) => buildService(orm.em.fork() as unknown as EntityManager)
+        .capturePayment(transaction.id, amount, scope, operationId)
+      session.onCaptureStarted = () => { throw new Error('simulated provider rejection') }
+      await expect(capture('40', 'initial-attempt')).rejects.toThrow('simulated provider rejection')
+      expect((await readTransaction(transaction.id)).capturedAmount).toBe('0')
+      session.onCaptureStarted = null
+      await capture('60', 'final-capture')
+      await expect(capture('40', 'initial-attempt')).rejects.toMatchObject({ status: 409 })
+      expect(session.captureKeys).toHaveLength(2)
+      expect(await readTransaction(transaction.id)).toMatchObject({ unifiedStatus: 'captured', capturedAmount: '60' })
+      expect(eventsFor(transaction.id)).toEqual(['captured'])
+    })
+
+    it.each(['poll', 'webhook'] as const)('keeps a partial capture refundable after a %s cancellation and replay', async (source) => {
+      const transaction = await seedTransaction('partially_captured', { pollStatus: 'cancelled' })
+      const scope = { organizationId: transaction.organizationId, tenantId: TENANT_ID }
+      await orm.em.fork().nativeUpdate(GatewayTransaction, { id: transaction.id, ...scope }, { capturedAmount: '40' })
+      const service = buildService(orm.em.fork() as unknown as EntityManager)
+      const cancellationId = randomUUID()
+
+      for (let delivery = 0; delivery < 2; delivery += 1) {
+        if (source === 'poll') {
+          await expect(service.getPaymentStatus(transaction.id, scope)).resolves.toMatchObject({ status: 'partially_captured' })
+        } else {
+          await deliverWebhook(transaction, 'cancelled', 'cancelWebhookMarker', cancellationId)
+        }
+      }
+
+      const afterCancellation = await readTransaction(transaction.id)
+      expect(afterCancellation).toMatchObject({ unifiedStatus: 'partially_captured', capturedAmount: '40' })
+      expect(eventsFor(transaction.id)).toEqual([])
+      if (source === 'webhook') {
+        expect(afterCancellation.webhookLog).toHaveLength(1)
+        expect(afterCancellation.gatewayMetadata).toEqual(expect.objectContaining({ cancellation_reason: 'cancelWebhookMarker' }))
+      }
+
+      const operationId = randomUUID()
+      const refunded = await service.refundPayment(transaction.id, '40', undefined, scope, operationId)
+      const replay = await buildService(orm.em.fork() as unknown as EntityManager)
+        .refundPayment(transaction.id, '40', undefined, scope, operationId)
+
+      expect(refunded).toMatchObject({ status: 'refunded', refundedAmount: 40 })
+      expect(replay).toEqual(refunded)
+      expect(readSession(transaction.providerSessionId).refundKeys).toHaveLength(1)
+      expect(await readTransaction(transaction.id)).toMatchObject({ unifiedStatus: 'refunded', capturedAmount: '40' })
+      expect(eventsFor(transaction.id)).toEqual(['refunded'])
+      expect((await readOperations(transaction.id)).map((operation) => [operation.operationId, operation.status, operation.attemptCount]))
+        .toEqual([[operationId, 'succeeded', 1]])
+    })
+
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396))
     it('poll that read authorized does not overwrite a partial refund committed by webhooks', async () => {
       const gate = deferred()
       const started = deferred()
