@@ -128,3 +128,12 @@ export const assistedSellingProposalReauthorRequestSchema = z
   })
   .strict()
 export type AssistedSellingProposalReauthorRequest = z.infer<typeof assistedSellingProposalReauthorRequestSchema>
+
+/** The `201`/`200` body `result` of authoring and re-author (spec §6.3), also the stored `response_snapshot`. */
+export const assistedSellingProposalSnapshotSchema = z.object({
+  proposalId: z.string().uuid(),
+  proposalCartId: z.string().uuid(),
+  messageId: z.string().uuid(),
+  expiresAt: z.string(),
+  rejectedLines: z.array(z.object({ productId: z.string(), variantId: z.string().nullable(), reason: z.string() })),
+})
