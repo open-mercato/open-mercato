@@ -5,7 +5,7 @@ import {
   createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import {
-  deleteChannelIfExists, isChannelSeedingAvailable, seedConnectedChannel, seedInboundMessage,
+  deleteChannelIfExists, isChannelSeedingAvailable, purgeSeededInboundMessage, seedConnectedChannel, seedInboundMessage,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { deletePersonIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
@@ -26,6 +26,7 @@ test('TC-CRM-EMAIL-AGENT-010: preview a response in a personal mailbox and stop 
   const recipient = `inquiry-${stamp}@example.com`
   const role = `CRM email agent ${stamp}`
   const users: string[] = []
+  const messages: Awaited<ReturnType<typeof seedInboundMessage>>[] = []
   let roleId: string | null = null
   let personId: string | null = null
   let channelId: string | null = null
@@ -73,6 +74,7 @@ test('TC-CRM-EMAIL-AGENT-010: preview a response in a personal mailbox and stop 
     const original = await seedInboundMessage(request, owner, {
       ...inbound, bodyText: 'Please arrange a call.', messageId: `<first-${stamp}@example.com>`,
     })
+    messages.push(original)
     expect(await drainAndListEmailInteractions(request, owner, personId, { expectedMin: 1 })).toHaveLength(1)
     expect(await read(owner, 'list_email_threads', { personId })).toMatchObject({
       untrustedContent: true,
@@ -83,12 +85,14 @@ test('TC-CRM-EMAIL-AGENT-010: preview a response in a personal mailbox and stop 
     expect(preview).toMatchObject({
       eligible: true, senderAddress: sender, sendInput: { ...draft, recipient, proposalId: expect.any(String) },
     })
-    await seedInboundMessage(request, owner, {
+    const reply = await seedInboundMessage(request, owner, {
       ...inbound, bodyText: 'I just booked the call.', messageId: `<second-${stamp}@example.com>`,
     })
+    messages.push(reply)
     expect(await drainAndListEmailInteractions(request, owner, personId, { expectedMin: 2 })).toHaveLength(2)
     expect(await read(owner, 'preview_email', draft)).toMatchObject({ eligible: false, reasonCode: 'REPLY_RECEIVED' })
   } finally {
+    for (const message of messages.reverse()) await purgeSeededInboundMessage(request, owner, channelId, message)
     await deleteChannelIfExists(request, owner, channelId)
     await deletePersonIfExists(request, admin, personId)
     for (const id of users) await deleteUserIfExists(request, admin, id)

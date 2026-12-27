@@ -89,7 +89,11 @@ export function useDealAnalyzerSuggestions(
             'customers.deal_analyzer.suggestions.analyzeSelected',
             'Analyze selected deals',
           ),
-          prompt: `Analyze my ${selectedCount} selected deals and surface any that are stalled`,
+          prompt: t(
+            'customers.deal_analyzer.suggestions.analyzeSelectedPrompt',
+            'Analyze only the selected deals ({count}). Show which have stalled and group their values by currency.',
+            { count: selectedCount },
+          ),
           icon: <TrendingDown className="size-4" />,
         },
         {
@@ -123,7 +127,10 @@ export function useDealAnalyzerSuggestions(
           'customers.deal_analyzer.suggestions.showAtRiskPipeline',
           'Show at-risk pipeline',
         ),
-        prompt: 'Show me deals with no activity in the last 14 days worth more than $5,000',
+        prompt: t(
+          'customers.deal_analyzer.suggestions.showAtRiskPipelinePrompt',
+          'Show open deals worth more than 5,000 USD with no completed contact in the last 14 days. Include only deals denominated in USD.',
+        ),
         icon: <Handshake className="size-4" />,
       },
       {
@@ -131,7 +138,10 @@ export function useDealAnalyzerSuggestions(
           'customers.deal_analyzer.suggestions.overviewByStage',
           'Deal health overview',
         ),
-        prompt: 'Give me a health overview of all open deals ranked by activity recency',
+        prompt: t(
+          'customers.deal_analyzer.suggestions.overviewByStagePrompt',
+          'Rank open deals by the date of the last completed contact. Flag any deals with no contact history.',
+        ),
         icon: <AiIcon className="size-4" />,
       },
     ]
