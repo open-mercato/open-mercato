@@ -1,0 +1,195 @@
+{
+  "runtimeHead": "42f28453e0c69ece7f2eb654c6c9a4f9f92a7cf0",
+  "originalFailureHead": "91c2fdb9e370d5733b2dc6ac5e9ec823b6048387",
+  "originalFailureReport": "../qa-14193-independent/report.md",
+  "mainRecordId": "d63cf980-f063-4bf0-9ae5-40b9bf043340",
+  "initialObserved": {
+    "updatedAt": "2026-12-27T20:04:08.136Z",
+    "primaryColor": null,
+    "secondaryColor": null,
+    "backgroundColor": null,
+    "fixedPriceCurrencyCode": null,
+    "customAmountCurrencyCode": null,
+    "customerFieldsSchema": [
+      {
+        "key": "email",
+        "kind": "text",
+        "fixed": false,
+        "label": "Email",
+        "required": true,
+        "sortOrder": 0
+      }
+    ],
+    "cartTemplateLines": []
+  },
+  "lineOnlySave": {
+    "observed": {
+      "id": "d63cf980-f063-4bf0-9ae5-40b9bf043340",
+      "title": "Independent 42 raw title",
+      "subtitle": "Keep until explicit clear",
+      "updatedAt": "2026-12-27T20:04:55.858Z",
+      "primaryColor": null,
+      "secondaryColor": null,
+      "backgroundColor": null,
+      "fixedPriceCurrencyCode": null,
+      "customAmountCurrencyCode": null,
+      "customerFieldsSchema": [
+        {
+          "key": "email",
+          "kind": "text",
+          "fixed": false,
+          "label": "Email",
+          "required": true,
+          "sortOrder": 0
+        }
+      ],
+      "cartTemplateLines": [
+        {
+          "id": "3b80a4c2-caf6-4f75-b72d-09d00b26db57",
+          "productId": "bff28105-fba9-4409-8f86-44787063de4c",
+          "variantId": null,
+          "name": "Independent 42 long product for exact preservation and totals",
+          "description": null,
+          "sku": "independent-42-product",
+          "quantity": 3,
+          "unitPriceOverride": {
+            "amount": "12.34",
+            "currencyCode": "USD"
+          },
+          "currencyCode": "USD",
+          "imageUrl": null,
+          "isQuantityEditable": false,
+          "sortOrder": 0,
+          "updatedAt": "2026-12-27T20:04:55.850Z"
+        }
+      ]
+    },
+    "comparisonOmitted": [
+      "updatedAt",
+      "cartTemplateLines"
+    ],
+    "allOtherResponseFieldDifferences": [],
+    "result": "PASS"
+  },
+  "explicitHeaderEditAndClear": {
+    "observed": {
+      "id": "d63cf980-f063-4bf0-9ae5-40b9bf043340",
+      "title": "Explicit A header change",
+      "subtitle": null,
+      "updatedAt": "2026-12-27T20:07:15.092Z",
+      "primaryColor": null,
+      "secondaryColor": null,
+      "backgroundColor": null,
+      "fixedPriceCurrencyCode": null,
+      "customAmountCurrencyCode": null,
+      "customerFieldsSchema": [
+        {
+          "key": "email",
+          "kind": "text",
+          "fixed": false,
+          "label": "Email",
+          "required": true,
+          "sortOrder": 0
+        }
+      ],
+      "cartTemplateLines": [
+        {
+          "id": "3b80a4c2-caf6-4f75-b72d-09d00b26db57",
+          "productId": "bff28105-fba9-4409-8f86-44787063de4c",
+          "variantId": null,
+          "name": "Independent 42 long product for exact preservation and totals",
+          "description": null,
+          "sku": "independent-42-product",
+          "quantity": 3,
+          "unitPriceOverride": {
+            "amount": "12.34",
+            "currencyCode": "USD"
+          },
+          "currencyCode": "USD",
+          "imageUrl": null,
+          "isQuantityEditable": false,
+          "sortOrder": 0,
+          "updatedAt": "2026-12-27T20:04:55.850Z"
+        }
+      ]
+    },
+    "comparisonOmitted": [
+      "updatedAt",
+      "title",
+      "subtitle"
+    ],
+    "allOtherResponseFieldDifferences": [],
+    "result": "PASS"
+  },
+  "polishPriceSave": {
+    "observed": {
+      "id": "d63cf980-f063-4bf0-9ae5-40b9bf043340",
+      "title": "Explicit A header change",
+      "subtitle": null,
+      "updatedAt": "2026-12-27T20:09:13.251Z",
+      "primaryColor": null,
+      "secondaryColor": null,
+      "backgroundColor": null,
+      "fixedPriceCurrencyCode": null,
+      "customAmountCurrencyCode": null,
+      "customerFieldsSchema": [
+        {
+          "key": "email",
+          "kind": "text",
+          "fixed": false,
+          "label": "Email",
+          "required": true,
+          "sortOrder": 0
+        }
+      ],
+      "cartTemplateLines": [
+        {
+          "id": "3b80a4c2-caf6-4f75-b72d-09d00b26db57",
+          "productId": "bff28105-fba9-4409-8f86-44787063de4c",
+          "variantId": null,
+          "name": "Independent 42 long product for exact preservation and totals",
+          "description": null,
+          "sku": "independent-42-product",
+          "quantity": 3,
+          "unitPriceOverride": {
+            "amount": "15.67",
+            "currencyCode": "USD"
+          },
+          "currencyCode": "USD",
+          "imageUrl": null,
+          "isQuantityEditable": false,
+          "sortOrder": 0,
+          "updatedAt": "2026-12-27T20:09:13.242Z"
+        }
+      ]
+    },
+    "comparisonOmitted": [
+      "updatedAt",
+      "cartTemplateLines"
+    ],
+    "allOtherResponseFieldDifferences": [],
+    "result": "PASS"
+  },
+  "twoBrowserUsers": {
+    "secondActorHeader": "Independent B header survives",
+    "firstActorStaleAttempts": 2,
+    "observedMessage": "Record changed — This record was modified by someone else. Refresh and try again.",
+    "completeRecordDifferencesAfterRefusals": [],
+    "result": "PASS"
+  },
+  "doubleClick": {
+    "events": [
+      {
+        "path": "/api/checkout/links/d63cf980-f063-4bf0-9ae5-40b9bf043340",
+        "method": "PUT",
+        "status": 200
+      }
+    ],
+    "mutationRequestCount": 1,
+    "successfulMutationCount": 1,
+    "duplicateEffectiveWrite": false,
+    "result": "PASS"
+  },
+  "result": "PASS"
+}
+
