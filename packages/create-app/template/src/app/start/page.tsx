@@ -14,6 +14,8 @@ import { bootstrap } from '@/bootstrap'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { isEmailDeliveryConfigured } from '@open-mercato/shared/lib/email/config'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/entities'
@@ -27,6 +29,8 @@ import { Fragment } from 'react'
 // panel in an error state and the onboarding CTA hidden on a fully configured instance, then
 // silently corrects itself once any API route bootstraps the process (#5817).
 bootstrap()
+
+const logger = createLogger('mercato').child({ component: 'start-page' })
 
 function FeatureBadge({ label }: { label: string }) {
   return (
@@ -65,6 +69,7 @@ export default async function StartPage() {
 }
 
 async function renderStartPage() {
+  const isDevelopment = process.env.NODE_ENV === 'development'
   const { t } = await resolveTranslations()
   const quickLinks = buildHomeQuickLinks(modules)
 
@@ -73,7 +78,7 @@ async function renderStartPage() {
   const cookieStore = await cookies()
   const showStartPage = cookieStore.get('start_page_dismissed')?.value !== '1'
 
-  // Database status and counts
+  // Database status (instance-wide counts are restricted to development)
   let dbStatus = t('app.page.dbStatus.unknown', 'Unknown')
   let usersCount = 0
   let tenantsCount = 0
@@ -81,13 +86,27 @@ async function renderStartPage() {
   try {
     const container = await createRequestContainer()
     const em = container.resolve<EntityManager>('em')
-    usersCount = await em.count(User, {})
-    tenantsCount = await em.count(Tenant, {})
-    orgsCount = await em.count(Organization, {})
+    if (isDevelopment) {
+      usersCount = await em.count(User, {})
+      tenantsCount = await em.count(Tenant, {})
+      orgsCount = await em.count(Organization, {})
+    } else {
+      await em.getConnection().execute('SELECT 1')
+    }
     dbStatus = t('app.page.dbStatus.connected', 'Connected')
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : t('app.page.dbStatus.noConnection', 'no connection')
-    dbStatus = t('app.page.dbStatus.error', 'Error: {message}', { message })
+    logger.error('Start page database probe failed', { err: error })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'app',
+        code: 'app.start_page_db_probe_failed',
+      })
+    } catch (telemetryError: unknown) {
+      logger.warn('Failed to report start page database probe error', { err: telemetryError })
+    }
+    dbStatus = t('app.page.dbStatus.error', 'Error: {message}', {
+      message: t('app.page.dbStatus.noConnection', 'no connection'),
+    })
   }
 
   const onboardingAvailable =
@@ -113,50 +132,54 @@ async function renderStartPage() {
 
       <StartPageContent showStartPage={showStartPage} showOnboardingCta={onboardingAvailable} apiBaseUrl={resolveApiDocsBaseUrl()} />
 
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <section className={isDevelopment ? 'grid grid-cols-1 md:grid-cols-3 gap-6' : undefined}>
         <div className="rounded-lg border bg-card p-4">
           <div className="text-sm font-medium mb-2">{t('app.page.dbStatus.title', 'Database Status')}</div>
           <div className="text-sm text-muted-foreground">{t('app.page.dbStatus.label', 'Status:')} <span className="font-medium text-foreground">{dbStatus}</span></div>
-          <div className="mt-3 space-y-1.5 text-sm">
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">{t('app.page.dbStatus.users', 'Users:')}</span>
-              <span className="font-mono font-medium">{usersCount}</span>
+          {isDevelopment ? (
+            <div className="mt-3 space-y-1.5 text-sm">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">{t('app.page.dbStatus.users', 'Users:')}</span>
+                <span className="font-mono font-medium">{usersCount}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">{t('app.page.dbStatus.tenants', 'Tenants:')}</span>
+                <span className="font-mono font-medium">{tenantsCount}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">{t('app.page.dbStatus.organizations', 'Organizations:')}</span>
+                <span className="font-mono font-medium">{orgsCount}</span>
+              </div>
             </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">{t('app.page.dbStatus.tenants', 'Tenants:')}</span>
-              <span className="font-mono font-medium">{tenantsCount}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">{t('app.page.dbStatus.organizations', 'Organizations:')}</span>
-              <span className="font-mono font-medium">{orgsCount}</span>
-            </div>
-          </div>
+          ) : null}
         </div>
 
-        <div className="rounded-lg border bg-card p-4 md:col-span-2">
-          <div className="text-sm font-medium mb-3">{t('app.page.activeModules.title', 'Active Modules')}</div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[200px] overflow-y-auto pr-2">
-            {modules.map((m) => {
-              const counts = routeCountsByModule.get(m.id) ?? { frontend: 0, backend: 0, api: 0 }
-              const fe = counts.frontend
-              const be = counts.backend
-              const api = counts.api
-              const i18n = m.translations ? Object.keys(m.translations).length : 0
-              return (
-                <div key={m.id} className="rounded border p-3 bg-background">
-                  <div className="text-sm font-medium">{m.info?.title || m.id}{m.info?.version ? <span className="ml-2 text-xs text-muted-foreground">v{m.info.version}</span> : null}</div>
-                  {m.info?.description ? <div className="text-xs text-muted-foreground mt-1 line-clamp-2">{m.info.description}</div> : null}
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {fe ? <FeatureBadge label={`FE:${fe}`} /> : null}
-                    {be ? <FeatureBadge label={`BE:${be}`} /> : null}
-                    {api ? <FeatureBadge label={`API:${api}`} /> : null}
-                    {i18n ? <FeatureBadge label={`i18n:${i18n}`} /> : null}
+        {isDevelopment ? (
+          <div className="rounded-lg border bg-card p-4 md:col-span-2">
+            <div className="text-sm font-medium mb-3">{t('app.page.activeModules.title', 'Active Modules')}</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[200px] overflow-y-auto pr-2">
+              {modules.map((m) => {
+                const counts = routeCountsByModule.get(m.id) ?? { frontend: 0, backend: 0, api: 0 }
+                const fe = counts.frontend
+                const be = counts.backend
+                const api = counts.api
+                const i18n = m.translations ? Object.keys(m.translations).length : 0
+                return (
+                  <div key={m.id} className="rounded border p-3 bg-background">
+                    <div className="text-sm font-medium">{m.info?.title || m.id}{m.info?.version ? <span className="ml-2 text-xs text-muted-foreground">v{m.info.version}</span> : null}</div>
+                    {m.info?.description ? <div className="text-xs text-muted-foreground mt-1 line-clamp-2">{m.info.description}</div> : null}
+                    <div className="mt-2 flex flex-wrap gap-1">
+                      {fe ? <FeatureBadge label={`FE:${fe}`} /> : null}
+                      {be ? <FeatureBadge label={`BE:${be}`} /> : null}
+                      {api ? <FeatureBadge label={`API:${api}`} /> : null}
+                      {i18n ? <FeatureBadge label={`i18n:${i18n}`} /> : null}
+                    </div>
                   </div>
-                </div>
-              )
-            })}
+                )
+              })}
+            </div>
           </div>
-        </div>
+        ) : null}
       </section>
 
       <section className="rounded-lg border bg-card p-4">
