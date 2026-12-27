@@ -1,3 +1,4 @@
+import { translateCustomerToolMessage } from './translations'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { expectedRecordVersionFor } from '@open-mercato/shared/lib/ai/api-operation-runner'
@@ -231,10 +232,10 @@ async function verifiedReview(ctx: CustomersToolContext, input: DispatchInput) {
     ? await readOutreachDelivery(ctx, person, input.userChannelId, input.retryMessageId)
     : input
   const review = await reviewEmail(ctx, person, source)
-  if (!review.eligible) throw new CrudHttpError(409, { error: `Outreach refused: ${review.reasonCode}` })
+  if (!review.eligible) throw new CrudHttpError(409, { error: await translateCustomerToolMessage('customers.aiTools.errors.outreachRefused', 'Outreach refused: {reasonCode}', { reasonCode: review.reasonCode }) })
   if (input.recipient !== review.recipient || input.proposalId !== review.proposalId || input.dealId !== review.actionInput.dealId
     || ('retryMessageId' in input && input.deliveryFailureId !== review.request.deliveryFailureId)) {
-    throw new CrudHttpError(409, { error: 'Stale outreach evidence. Review the current recipient and conversation.' })
+    throw new CrudHttpError(409, { error: await translateCustomerToolMessage('customers.aiTools.errors.staleOutreach', 'Stale outreach evidence. Review the current recipient and conversation.') })
   }
   return review
 }

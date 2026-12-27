@@ -1,4 +1,5 @@
 import type { Locale } from '@open-mercato/shared/lib/i18n/config'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withAuditCorrelation } from '@open-mercato/shared/lib/commands/auditCorrelationScope'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -242,7 +243,12 @@ async function resolveMutationGate(
   }
   if (options.effectId !== undefined) {
     if (typeof options.effectId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(options.effectId)) {
-      return { success: false, errorCode: 'VALIDATION_ERROR', error: 'Invalid MCP effect ID.' }
+      const { translate } = await resolveTranslations()
+      return {
+        success: false,
+        errorCode: 'VALIDATION_ERROR',
+        error: translate('ai_assistant.errors.invalidEffectId', 'Invalid MCP effect ID.'),
+      }
     }
     // Never silently downgrade a replayable request to an immediate write.
     if (mutationMode !== 'approval') return buildMutationRequiresApprovalResult(tool.name)

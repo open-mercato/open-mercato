@@ -1,4 +1,5 @@
 import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { Readable } from 'node:stream'
 import { createMcpRequestScope } from './mcp-request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -156,9 +157,13 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
 
   async function currentContext(requestScope: typeof container): Promise<McpToolContext> {
     if (apiKeySecret) {
-      const current = await authenticateMcpRequest(apiKeySecret, requestScope).catch((error: unknown) => {
+      const current = await authenticateMcpRequest(apiKeySecret, requestScope).catch(async (error: unknown) => {
         if (error instanceof ApiKeyVerificationRateLimitError) {
-          throw new McpError(MCP_VERIFICATION_THROTTLED, 'API key verification is temporarily busy.', {
+          const { translate } = await resolveTranslations()
+          throw new McpError(MCP_VERIFICATION_THROTTLED, translate(
+            'ai_assistant.errors.verificationThrottled',
+            'API key verification is temporarily busy.',
+          ), {
             retryAfterMs: error.retryAfterMs,
           })
         }

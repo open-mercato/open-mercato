@@ -1,3 +1,4 @@
+import { translateCustomerToolMessage } from './translations'
 import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { expectedRecordVersionFor } from '@open-mercato/shared/lib/ai/api-operation-runner'
@@ -17,17 +18,17 @@ export async function resolveFollowUpTarget(
   if (input.requiredDealState) {
     const readDeal = ['customers.deals.view']
     if (!authorizeFeatures(readDeal, { grantedFeatures: ctx.userFeatures, unrestricted: ctx.isSuperAdmin })) {
-      throw new CrudHttpError(403, { error: 'Checking the deal state requires customers.deals.view.' })
+      throw new CrudHttpError(403, { error: await translateCustomerToolMessage('customers.aiTools.errors.dealStateAccessRequired', 'Checking the deal state requires customers.deals.view.') })
     }
     requiredFeatures = [...requiredFeatures, ...readDeal]
   }
   const scope = await resolveAiToolScope({ ...ctx, tool: { requiredFeatures } })
   const { tenantId, organizationId } = scope
-  if (scope.denyAll || !organizationId) throw new CrudHttpError(403, { error: 'No active CRM organization.' })
+  if (scope.denyAll || !organizationId) throw new CrudHttpError(403, { error: await translateCustomerToolMessage('customers.aiTools.errors.organizationRequired', 'No active CRM organization.') })
   const entityId = input.personId ?? input.companyId
   const access = resolveAiToolRecordReadGuard(ctx, requiredFeatures)
   if (!await canReadCustomerParents(access, { entityId, dealId: input.dealId })) {
-    throw new CrudHttpError(404, { error: 'CRM target unavailable.' })
+    throw new CrudHttpError(404, { error: await translateCustomerToolMessage('customers.aiTools.errors.targetUnavailable', 'CRM target unavailable.') })
   }
   const em = resolveEm(ctx)
   const kind = input.personId ? 'person' : 'company'
@@ -42,10 +43,10 @@ export async function resolveFollowUpTarget(
   ) : null
   if ((entityId && (!parent || parent.organizationId !== organizationId || parent.tenantId !== tenantId || parent.kind !== kind))
     || (input.dealId && (!deal || deal.id !== input.dealId || deal.organizationId !== organizationId || deal.tenantId !== tenantId))) {
-    throw new CrudHttpError(404, { error: 'CRM target unavailable.' })
+    throw new CrudHttpError(404, { error: await translateCustomerToolMessage('customers.aiTools.errors.targetUnavailable', 'CRM target unavailable.') })
   }
   if (input.requiredDealState) {
-    if (!deal) throw new CrudHttpError(400, { error: 'Select a deal for this work.' })
+    if (!deal) throw new CrudHttpError(400, { error: await translateCustomerToolMessage('customers.aiTools.errors.dealRequired', 'Select a deal for this work.') })
     const current = await access.projectRecord(E.customers.customer_deal, {
       id: deal.id, closureOutcome: deal.closureOutcome, status: deal.status, closedAt: toIso(deal.closedAt), updatedAt: toIso(deal.updatedAt),
     })
@@ -56,7 +57,7 @@ export async function resolveFollowUpTarget(
         && (current.status === 'open' || current.status === 'in_progress') && current.status === deal.status
     if (!eligible || !toIso(current.updatedAt)
       || (expected && expected !== current.updatedAt)) {
-      throw new CrudHttpError(409, { error: 'The deal changed or no longer qualifies for this work.' })
+      throw new CrudHttpError(409, { error: await translateCustomerToolMessage('customers.aiTools.errors.dealChanged', 'The deal changed or no longer qualifies for this work.') })
     }
   }
   return {

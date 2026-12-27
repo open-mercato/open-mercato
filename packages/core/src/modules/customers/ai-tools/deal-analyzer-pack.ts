@@ -1,3 +1,4 @@
+import { translateCustomerToolMessage } from './translations'
 import { z } from 'zod'
 import type { MoneyInput } from '@open-mercato/shared/lib/money'
 import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
@@ -54,7 +55,7 @@ const pageSize = 100
 
 async function* dealPages(
   ctx: CustomersToolContext,
-  query: ReturnType<typeof dealListQuery>,
+  query: Awaited<ReturnType<typeof dealListQuery>>,
   selection: string[] | undefined,
 ) {
   for (let start = 0; start < (selection?.length ?? 1); start += pageSize) {
@@ -70,7 +71,7 @@ async function* dealPages(
       const rows = response.items
       if (!rows.length) break
       const endId = rows[rows.length - 1]?.id
-      if (endId === lastId) throw new Error('The deal list did not advance. Retry the analysis.')
+      if (endId === lastId) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.listDidNotAdvance', 'The deal list did not advance. Retry the analysis.'))
       lastId = endId
       yield ids ? rows.filter((row) => typeof row.id === 'string' && ids.includes(row.id)) : rows
       if (ids || rows.length < pageSize || (!response.totalIsCapped && response.total === page * pageSize)) break
@@ -104,7 +105,7 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition = {
     const legacyStatuses = legacy ? expandDealStatusAliases([legacy], vocabulary).map((value) => value.toLowerCase()) : []
     const defaultOpen = !input.status && !legacy && !input.pipelineStageId
     const openOnly = defaultOpen || input.status === 'open' || input.status === 'in_progress'
-    const query = dealListQuery(defaultOpen ? { ...input, status: 'open,in_progress' } : input)
+    const query = await dealListQuery(defaultOpen ? { ...input, status: 'open,in_progress' } : input)
     const access = resolveAiToolRecordReadGuard(ctx, analyzeDealsToolDefinition.requiredFeatures)
     const now = Date.now()
     const ranked: DealAnalysisItem[] = []

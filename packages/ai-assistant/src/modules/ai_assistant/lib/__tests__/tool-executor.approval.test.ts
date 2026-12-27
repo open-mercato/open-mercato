@@ -1,8 +1,11 @@
 import { z } from 'zod'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import { executeTool, type ExecuteToolOptions } from '../tool-executor'
 import { readMcpEffect } from '../mcp-effect'
 import type { AiToolDefinition, McpToolContext, McpToolDefinition } from '../types'
+import enTranslations from '../../i18n/en.json'
+import plTranslations from '../../i18n/pl.json'
 import {
   AI_RAW_TOOL_AGENT_ID,
   MCP_PENDING_ACTION_DEFAULT_TTL_SECONDS,
@@ -216,6 +219,41 @@ describe('executeTool approval mode', () => {
     expect(result.errorCode).toBe('VALIDATION_ERROR')
     expect(mockCreateCalls).toHaveLength(0)
     expect(mutationHandler).not.toHaveBeenCalled()
+  })
+
+  it('localizes effect refusals in Polish while retaining codes and the original decision', async () => {
+    const originalLocale = process.env.OM_FORCE_LOCALE
+    registerModules([
+      { id: 'ai_assistant', translations: { en: enTranslations, pl: plTranslations } },
+      { id: 'customers' },
+    ])
+    process.env.OM_FORCE_LOCALE = 'pl'
+    try {
+      const invalid = await executeTool(MUTATION_TOOL, { id: 'p-1' }, buildContext(), approvalOptions({ effectId: 'invalid effect' }))
+      expect(invalid).toMatchObject({
+        success: false,
+        errorCode: 'VALIDATION_ERROR',
+        error: plTranslations['ai_assistant.errors.invalidEffectId'],
+      })
+      expect(mockCreateCalls).toHaveLength(0)
+      const options = approvalOptions({ effectId: 'referral.101.contact' })
+      const queued = await executeTool(MUTATION_TOOL, { id: 'p-1', name: 'Original' }, buildContext(), options)
+      const changed = await executeTool(MUTATION_TOOL, { id: 'p-1', name: 'Changed' }, buildContext(), options)
+      expect(changed).toMatchObject({
+        success: false,
+        errorCode: 'EXECUTION_ERROR',
+        error: plTranslations['ai_assistant.errors.effectIdArgumentsChanged'],
+      })
+      expect(mockStoredRows).toHaveLength(1)
+      expect(mockStoredRows[0]).toMatchObject({
+        id: queued.pendingApproval?.pendingActionId,
+        normalizedInput: { id: 'p-1', name: 'Original' },
+      })
+      expect(mutationHandler).not.toHaveBeenCalled()
+    } finally {
+      if (originalLocale === undefined) delete process.env.OM_FORCE_LOCALE
+      else process.env.OM_FORCE_LOCALE = originalLocale
+    }
   })
 
   it('does not execute keyed requests when a worker connects to a direct-mode server', async () => {

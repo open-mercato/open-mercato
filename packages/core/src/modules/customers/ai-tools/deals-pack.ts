@@ -1,3 +1,5 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { translateCustomerToolMessage } from './translations'
 /**
  * `customers.list_deals` + `customers.get_deal` (Phase 1 WS-C, Step 3.9).
  * `customers.update_deal_stage` mutation tool (Phase 3 WS-C, Step 5.13).
@@ -82,14 +84,14 @@ const listDealsTool = Object.assign(defineApiBackedAiTool<ListDealsInput, DealLi
     'Search / list deals for the caller tenant + organization. Optional filters include linked person / company / pipeline stage. Returns { items, total, totalIsCapped, limit, offset }. When totalIsCapped is true, total is a floor ("at least N", render it as "N+"), and pagination is exhausted only when a page returns fewer than limit items — never when offset reaches total.',
   inputSchema: listDealsInput,
   requiredFeatures: ['customers.deals.view'],
-  toOperation: (input, ctx) => {
+  toOperation: async (input, ctx) => {
     assertTenantScope(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
     const page = Math.floor(offset / limit) + 1
 
     const query = {
-      ...dealListQuery(input),
+      ...(await dealListQuery(input)),
       ...(input.dealIds ? { ids: input.dealIds.join(',') } : {}),
       page,
       pageSize: limit,
@@ -411,7 +413,7 @@ const updateDealStageInput = z
   .refine(
     (value) => Boolean(value.toPipelineStageId) !== Boolean(value.toStage),
     {
-      message: 'Provide exactly one of toPipelineStageId or toStage.',
+      message: 'Provide exactly one of toPipelineStageId or toStage.', params: { i18nKey: 'customers.aiTools.errors.stageTargetRequired', i18nFallback: 'Provide exactly one of toPipelineStageId or toStage.' },
       path: ['toPipelineStageId'],
     },
   )
@@ -428,18 +430,18 @@ async function stageChange(
   const rawStatus = input.toStage ?? input.closureOutcome
   const status = rawStatus ? canonicalDealStatus(rawStatus, vocabulary) : undefined
   const closure = status ? resolveDealClosure(deal, { status, closureOutcome: input.closureOutcome }, vocabulary) : null
-  if (status && !closure) throw new Error('The requested deal status conflicts with the closure outcome.')
+  if (status && !closure) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.closureConflict', 'The requested deal status conflicts with the closure outcome.'))
   if (closure?.reopens && !authorizeFeatures(dealReopenFeatures, {
     grantedFeatures: ctx.userFeatures, unrestricted: ctx.isSuperAdmin,
-  })) throw new Error('Reopening this deal requires sales.reopen. Use customers.reopen_deal.')
+  })) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.reopenStageAccessRequired', 'Reopening this deal requires sales.reopen. Use customers.reopen_deal.'))
   if ((input.lossReasonId || input.lossNotes) && closure?.closureOutcome !== 'lost') {
-    throw new Error('Loss reason and notes require a lost outcome.')
+    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.lossOutcomeRequired', 'Loss reason and notes require a lost outcome.'))
   }
   const stage = input.toPipelineStageId
     ? await loadPipelineStage(resolveEm(ctx), deal.tenantId, input.toPipelineStageId, deal.organizationId)
     : null
   if (input.toPipelineStageId && (!stage || (deal.pipelineId && stage.pipelineId !== deal.pipelineId))) {
-    throw new CrudHttpError(404, 'Pipeline stage not found in the deal pipeline.')
+    throw new CrudHttpError(404, await translateCustomerToolMessage('customers.aiTools.errors.pipelineStageUnavailable', 'Pipeline stage not found in the deal pipeline.'))
   }
   if (stage) {
     const label = normalizePipelineStageLabel(stage.label)
@@ -449,7 +451,7 @@ async function stageChange(
       || aliases[candidate].some((alias) => normalizePipelineStageLabel(alias) === label),
     )
     if (outcomes.length > 1 || outcomes[0] !== input.closureOutcome) {
-      throw new CrudHttpError(422, 'Specify closureOutcome only for a matching terminal stage.')
+      throw new CrudHttpError(422, await translateCustomerToolMessage('customers.aiTools.errors.terminalClosureRequired', 'Specify closureOutcome only for a matching terminal stage.'))
     }
   }
   // The update command resolves a terminal stage when the current stage ID is echoed or omitted.
@@ -463,7 +465,7 @@ async function stageChange(
     })
     : null
   if (stage && terminalStage && stage.id !== terminalStage.id) {
-    throw new CrudHttpError(422, 'The requested closureOutcome would move the deal to a different terminal stage.')
+    throw new CrudHttpError(422, await translateCustomerToolMessage('customers.aiTools.errors.terminalStageConflict', 'The requested closureOutcome would move the deal to a different terminal stage.'))
   }
   const target = stage ?? terminalStage
   const approval = await prepareDealStageApproval(ctx, access, { scope: deal, deal, vocabulary, stage: target })
@@ -531,6 +533,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
     const closureOutcomeCleared = beforeClosureOutcome !== null && afterClosureOutcome === null
     const afterLossReasonId = closure?.clearLoss ? null : input.lossReasonId ?? beforeLossReasonId
     const afterLossNotes = closure?.clearLoss ? null : input.lossNotes ?? beforeLossNotes
+    const { translate } = await resolveTranslations()
     return {
       recordId: deal.id,
       entityType: 'customers.deal',
@@ -553,12 +556,12 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       },
       display: {
         fieldLabels: {
-          status: 'Status',
-          pipelineStageId: 'Pipeline stage',
+          status: translate('customers.deals.list.columns.status', 'Status'),
+          pipelineStageId: translate('customers.deals.list.columns.pipelineStage', 'Pipeline stage'),
           ...change?.display.fieldLabels,
-          closureOutcome: 'Closure outcome',
-          lossReasonId: 'Loss reason',
-          lossNotes: 'Loss notes',
+          closureOutcome: translate('customers.analytics.filters.closureOutcome', 'Closure outcome'),
+          lossReasonId: translate('customers.deals.detail.lost.reasonLabel', 'Loss reason'),
+          lossNotes: translate('customers.aiTools.fields.lossNotes', 'Loss notes'),
         },
         before: {
           ...(beforeStatus ? { status: titleStatus(beforeStatus) } : {}),

@@ -1,3 +1,4 @@
+import { translateCustomerToolMessage } from './translations'
 import { z } from 'zod'
 import { DEAL_TYPE_MAX_LENGTH } from '../lib/dealTypeConstants'
 import { readProjectedString, toIso } from './_shared'
@@ -25,10 +26,10 @@ export const dealFilters = {
 
 export const dealFilterSchema = z.object(dealFilters)
 
-export function dealListQuery(input: z.infer<typeof dealFilterSchema>) {
+export async function dealListQuery(input: z.infer<typeof dealFilterSchema>) {
   const { q, ...filters } = dealFilterSchema.parse(input)
   for (const [from, to] of [[filters.expectedCloseAtFrom, filters.expectedCloseAtTo], [filters.closedAtFrom, filters.closedAtTo]]) {
-    if (from && to && Date.parse(from) > Date.parse(to)) throw new Error('The start of a close-date range must precede its end.')
+    if (from && to && Date.parse(from) > Date.parse(to)) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.invalidCloseRange', 'The start of a close-date range must precede its end.'))
   }
   return { ...filters, ...(q ? { search: q } : {}) }
 }

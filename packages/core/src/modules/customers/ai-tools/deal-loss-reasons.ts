@@ -1,3 +1,4 @@
+import { translateCustomerToolMessage } from './translations'
 import { z } from 'zod'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { DEAL_LOSS_REASON_DICTIONARY_KEY } from '../lib/dealLossReasons'
@@ -13,7 +14,7 @@ type ReasonPage = { items: Reason[]; total: number; hasMore: boolean }
 type DictionaryList = { items: Array<{ key: string; id: string; organizationId: string }> }
 
 async function reasonDictionary(ctx: CustomersToolContext) {
-  if (!ctx.organizationId) throw new Error('Select the organization for the deal loss reason.')
+  if (!ctx.organizationId) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.lossReasonOrganizationRequired', 'Select the organization for the deal loss reason.'))
   const list = await runCustomerApi<DictionaryList>(ctx, { method: 'GET', path: '/dictionaries' }, listDealLossReasons)
   return list.items.find((row) => row.key === DEAL_LOSS_REASON_DICTIONARY_KEY && row.organizationId === ctx.organizationId)
 }
@@ -50,7 +51,7 @@ export async function resolveDealLossReason(ctx: CustomersToolContext, organizat
   if (ctx.organizationId !== organizationId || !authorizeFeatures(['dictionaries.view'], {
     grantedFeatures: ctx.userFeatures,
     unrestricted: ctx.isSuperAdmin,
-  })) throw new Error('Access to the deal loss reasons in this organization is required.')
+  })) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.lossReasonAccessRequired', 'Access to the deal loss reasons in this organization is required.'))
   const context = { ...ctx, tool: listDealLossReasons }
   const dictionary = await reasonDictionary(context)
   if (dictionary) {
@@ -63,5 +64,5 @@ export async function resolveDealLossReason(ctx: CustomersToolContext, organizat
       offset += page.items.length
     }
   }
-  throw new Error('Choose a configured reason returned by customers.list_deal_loss_reasons.')
+  throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.lossReasonRequired', 'Choose a configured reason returned by customers.list_deal_loss_reasons.'))
 }

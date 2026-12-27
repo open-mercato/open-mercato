@@ -1,3 +1,4 @@
+import { translateCustomerToolMessage } from './translations'
 import {
   createAiApiOperationRunner,
   type AiApiOperationRequest,
@@ -18,15 +19,19 @@ export async function runCustomerApi<T>(
 ): Promise<T> {
   const tool = ctx.tool ?? definition
   if (!tool || !ctx.tenantId || (request.method !== 'GET' && !ctx.organizationId)) {
-    throw new Error('A CRM tool and tenant are required. Select an organization for writes.')
+    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.contextRequired', 'A CRM tool and tenant are required. Select an organization for writes.'))
   }
   const runner = createAiApiOperationRunner({ ...ctx, tool } as AiToolExecutionContext)
   const result = await runner.run<T>(request)
   if (!result.success) {
     if (result.statusCode >= 400 && result.statusCode < 500) {
-      throw new CrudHttpError(result.statusCode, { error: `${result.error ?? 'CRM request refused'} (HTTP ${result.statusCode})` })
+      const message = result.error ?? await translateCustomerToolMessage('customers.aiTools.errors.requestFailed', 'CRM request refused')
+      const error = await translateCustomerToolMessage('customers.aiTools.errors.requestRefused', '{message} (HTTP {status})', {
+        message, status: result.statusCode,
+      })
+      throw new CrudHttpError(result.statusCode, { error })
     }
-    throw new Error(`CRM operation failed (HTTP ${result.statusCode})`)
+    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.operationFailed', 'CRM operation failed (HTTP {status})', { status: result.statusCode }))
   }
   return result.data as T
 }

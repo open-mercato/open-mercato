@@ -1,5 +1,6 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { AwilixContainer } from 'awilix'
@@ -651,12 +652,16 @@ export async function prepareRawToolMutation(
     tenantId, organizationId, channel: input.channel, requesterUserId,
     apiKeyId: input.apiKeyId ?? null, toolName: tool.name, normalizedInput, effectId: input.effectId,
   })
-  const receipt = (pendingAction: AiPendingAction, replayed: boolean): PrepareRawToolMutationResult => {
+  const receipt = async (pendingAction: AiPendingAction, replayed: boolean): Promise<PrepareRawToolMutationResult> => {
     if (replayed && !isDeepStrictEqual(
       JSON.parse(JSON.stringify(pendingAction.normalizedInput)),
       JSON.parse(JSON.stringify(normalizedInput)),
     )) {
-      throw new RawToolPreviewRefusal('This effect ID was already used with different arguments.')
+      const { translate } = await resolveTranslations()
+      throw new RawToolPreviewRefusal(translate(
+        'ai_assistant.errors.effectIdArgumentsChanged',
+        'This effect ID was already used with different arguments.',
+      ))
     }
     return {
       pendingAction,

@@ -1,3 +1,5 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { translateCustomerToolMessage } from './translations'
 import { z } from 'zod'
 import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { expectedRecordVersionFor } from '@open-mercato/shared/lib/ai/api-operation-runner'
@@ -43,14 +45,14 @@ const dealFields = dealCreateSchema.pick({
 const createInput = dealFields.extend({
   personIds: z.array(uuid).max(100).optional(),
   companyIds: z.array(uuid).max(100).optional(),
-}).refine((input) => Boolean(input.personIds?.length || input.companyIds?.length), 'Link a person or company to the deal.')
-  .refine((input) => !input.primaryPersonEntityId || input.personIds?.includes(input.primaryPersonEntityId), 'The primary person must be linked.')
+}).refine((input) => Boolean(input.personIds?.length || input.companyIds?.length), { message: 'Link a person or company to the deal.', params: { i18nKey: 'customers.aiTools.errors.linkDealRequired', i18nFallback: 'Link a person or company to the deal.' } })
+  .refine((input) => !input.primaryPersonEntityId || input.personIds?.includes(input.primaryPersonEntityId), { message: 'The primary person must be linked.', params: { i18nKey: 'customers.aiTools.errors.primaryPersonMustBeLinked', i18nFallback: 'The primary person must be linked.' } })
 
 const updateInput = dealFields.partial().extend({
   dealId: uuid,
   linkChange: dealUpdateSchema.shape.linkChange.describe('Link or unlink one person or company without replacing the other participants.'),
-}).refine(({ dealId: _dealId, ...changes }) => Object.keys(changes).length > 0, 'Specify at least one change.')
-  .refine((input) => !(input.linkChange && input.primaryPersonEntityId !== undefined), 'Set the primary person after linking.')
+}).refine(({ dealId: _dealId, ...changes }) => Object.keys(changes).length > 0, { message: 'Specify at least one change.', params: { i18nKey: 'customers.aiTools.errors.changeRequired', i18nFallback: 'Specify at least one change.' } })
+  .refine((input) => !(input.linkChange && input.primaryPersonEntityId !== undefined), { message: 'Set the primary person after linking.', params: { i18nKey: 'customers.aiTools.errors.linkBeforePrimary', i18nFallback: 'Set the primary person after linking.' } })
 
 type Scope = { tenantId: string; organizationId: string }
 type DealInput = z.infer<typeof createInput> | z.infer<typeof updateInput>
@@ -66,7 +68,7 @@ type Detail = {
 async function activeScope(ctx: CustomersToolContext, tool: CustomersAiToolDefinition): Promise<Scope> {
   const scope = await resolveAiToolScope({ ...ctx, tool })
   if (scope.denyAll || !ctx.organizationId || ctx.organizationId !== scope.organizationId) {
-    throw new Error('Select an authorized organization for this deal.')
+    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.dealOrganizationRequired', 'Select an authorized organization for this deal.'))
   }
   return { tenantId: scope.tenantId, organizationId: scope.organizationId }
 }
@@ -75,11 +77,11 @@ async function pipelineStage(ctx: CustomersToolContext, scope: Scope, pipelineId
   const em = resolveEm(ctx)
   if (stageId) {
     const stage = await findOneWithDecryption(em, CustomerPipelineStage, { ...scope, id: stageId }, undefined, scope)
-    if (!stage || (pipelineId && stage.pipelineId !== pipelineId)) throw new CrudHttpError(422, 'Choose a stage in this deal’s pipeline.')
+    if (!stage || (pipelineId && stage.pipelineId !== pipelineId)) throw new CrudHttpError(422, await translateCustomerToolMessage('customers.aiTools.errors.pipelineStageRequired', 'Choose a stage in this deal’s pipeline.'))
     return stage
   }
   if (pipelineId && !await findOneWithDecryption(em, CustomerPipeline, { ...scope, id: pipelineId }, undefined, scope)) {
-    throw new Error('Choose a pipeline in the active organization.')
+    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.pipelineRequired', 'Choose a pipeline in the active organization.'))
   }
   return null
 }
@@ -90,7 +92,7 @@ async function loadStageDeal(ctx: CustomersToolContext, scope: Scope, id: string
     ...scope, where: { tenantId: scope.tenantId, organizationId: { $in: [scope.organizationId] } },
     organizationIds: [scope.organizationId], denyAll: false,
   }, id, access)
-  if (!deal) throw new CrudHttpError(404, 'The deal is unavailable in this organization.')
+  if (!deal) throw new CrudHttpError(404, await translateCustomerToolMessage('customers.aiTools.errors.dealUnavailable', 'The deal is unavailable in this organization.'))
   return deal
 }
 
@@ -111,7 +113,7 @@ async function checkLinks(ctx: CustomersToolContext, scope: Scope, input: DealIn
       ...scope, kind, id: { $in: [...ids] }, deletedAt: null,
     }, { fields: ['id'] }, scope) : []
     const visible = new Set(await access.filterIds(E.customers.customer_entity, rows.map((row) => row.id)))
-    if ([...ids].some((id) => !visible.has(id))) throw new Error('A linked customer is unavailable in this organization.')
+    if ([...ids].some((id) => !visible.has(id))) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.linkedCustomerUnavailable', 'A linked customer is unavailable in this organization.'))
   }
 }
 
@@ -119,7 +121,7 @@ async function prepareDeal(raw: unknown, ctx: CustomersToolContext, tool: Custom
   const input = create ? createInput.parse(raw) : updateInput.parse(raw)
   const scope = await activeScope(ctx, tool)
   if (input.value !== undefined && (input.valueMode === 'line_items' || input.valueCurrency !== undefined)) {
-    throw new Error('A manual value includes its currency and cannot be combined with a calculated amount.')
+    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.manualValueConflict', 'A manual value includes its currency and cannot be combined with a calculated amount.'))
   }
   const { value, ...fields } = input
   const changes: Record<string, unknown> = { ...fields }
@@ -127,7 +129,7 @@ async function prepareDeal(raw: unknown, ctx: CustomersToolContext, tool: Custom
   delete changes.dealId
   if (value) {
     const money = await resolveMoney(ctx.container, scope, value)
-    if (isNegativeMoney(money)) throw new Error('Deal value cannot be negative.')
+    if (isNegativeMoney(money)) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.negativeValue', 'Deal value cannot be negative.'))
     const { amount, currencyCode } = serializeMoney(money)
     Object.assign(changes, { valueAmount: amount, valueCurrency: currencyCode, valueMode: 'manual' })
   } else if (value === null) {
@@ -141,7 +143,7 @@ async function prepareDeal(raw: unknown, ctx: CustomersToolContext, tool: Custom
   const current = detail?.deal
   const recordVersion = toIso(current?.updatedAt)
   if (id && (!current || current.id !== id || current.tenantId !== scope.tenantId || current.organizationId !== scope.organizationId || !recordVersion)) {
-    throw new Error('The deal is unavailable in this organization.')
+    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.dealUnavailable', 'The deal is unavailable in this organization.'))
   }
   const stage = await pipelineStage(ctx, scope, input.pipelineId ?? (input.pipelineStageId ? current?.pipelineId : undefined), input.pipelineStageId)
   if (stage && !input.pipelineId && !current?.pipelineId) changes.pipelineId = stage.pipelineId
@@ -149,13 +151,13 @@ async function prepareDeal(raw: unknown, ctx: CustomersToolContext, tool: Custom
   if (stage) {
     const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, scope.tenantId)
     if (isTerminalPipelineOutcomeLabel(stage.label, vocabulary)) {
-      throw new CrudHttpError(422, 'Use customers.update_deal_stage to review the closure and any loss details.')
+      throw new CrudHttpError(422, await translateCustomerToolMessage('customers.aiTools.errors.closureReviewRequired', 'Use customers.update_deal_stage to review the closure and any loss details.'))
     }
     const access = resolveAiToolRecordReadGuard(ctx, tool.requiredFeatures)
     const deal = id ? await loadStageDeal(ctx, scope, id, access) : null
     if (deal && toIso(deal.updatedAt) !== recordVersion) throw await staleDealStageApproval()
     if (deal && isDealClosedForReopen(deal, vocabulary)) {
-      throw new CrudHttpError(422, 'Use customers.reopen_deal to move a closed deal to an open stage.')
+      throw new CrudHttpError(422, await translateCustomerToolMessage('customers.aiTools.errors.reopenRequired', 'Use customers.reopen_deal to move a closed deal to an open stage.'))
     }
     approval = await prepareDealStageApproval(ctx, access, { scope, deal, vocabulary, stage, probability: input.probability })
   }
@@ -167,17 +169,20 @@ async function prepareDeal(raw: unknown, ctx: CustomersToolContext, tool: Custom
     const people = detail.linkedPersonIds ?? []
     const companies = detail.linkedCompanyIds ?? []
     const linked = (kind === 'person' ? people : companies).includes(entityId)
-    if (action === 'unlink' && linked && people.length + companies.length <= 1) throw new Error('Keep at least one person or company linked to this deal.')
+    if (action === 'unlink' && linked && people.length + companies.length <= 1) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.linkedCustomerRequired', 'Keep at least one person or company linked to this deal.'))
     before.linkChange = { kind, entityId, linked }
   }
   const change = approval?.change
+  const { translate } = await resolveTranslations()
   return {
     id, scope, changes,
     before: { ...before, ...change?.before },
     after: { ...changes, ...change?.after },
     display: {
       fieldLabels: {
-        pipelineStageId: 'Pipeline stage', ownerUserId: 'Owner', expectedCloseAt: 'Forecast close',
+        pipelineStageId: translate('customers.deals.list.columns.pipelineStage', 'Pipeline stage'),
+        ownerUserId: translate('customers.deals.fields.owner', 'Owner'),
+        expectedCloseAt: translate('customers.deals.detail.fields.expectedClose', 'Expected close'),
         ...change?.display.fieldLabels,
       },
       ...(change && id ? { before: change.display.before } : {}),
@@ -234,17 +239,17 @@ const reopenInput = z.strictObject({
 async function prepareReopen(raw: unknown, ctx: CustomersToolContext) {
   const { dealId, pipelineStageId } = reopenInput.parse(raw)
   if (!authorizeFeatures(dealReopenFeatures, { grantedFeatures: ctx.userFeatures, unrestricted: ctx.isSuperAdmin })) {
-    throw new Error('Reopening this deal requires customers.deals.manage and sales.reopen.')
+    throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.reopenAccessRequired', 'Reopening this deal requires customers.deals.manage and sales.reopen.'))
   }
   const scope = await activeScope(ctx, reopenDeal)
   const access = resolveAiToolRecordReadGuard(ctx, reopenDeal.requiredFeatures)
   const deal = await loadStageDeal(ctx, scope, dealId, access)
   const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, scope.tenantId)
-  if (!isDealClosedForReopen(deal, vocabulary)) throw new Error('The deal is already open.')
+  if (!isDealClosedForReopen(deal, vocabulary)) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.dealAlreadyOpen', 'The deal is already open.'))
   const pipelineId = deal.pipelineId ?? (await resolveEffectivePipelineStage(resolveEm(ctx), deal, scope))?.pipelineId
-  if (Boolean(pipelineId) !== Boolean(pipelineStageId)) throw new Error('Choose an open stage in the current pipeline.')
+  if (Boolean(pipelineId) !== Boolean(pipelineStageId)) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.openStageRequired', 'Choose an open stage in the current pipeline.'))
   const stage = await pipelineStage(ctx, scope, pipelineId, pipelineStageId)
-  if (stage && isTerminalPipelineOutcomeLabel(stage.label, vocabulary)) throw new CrudHttpError(422, 'Choose an open stage in the current pipeline.')
+  if (stage && isTerminalPipelineOutcomeLabel(stage.label, vocabulary)) throw new CrudHttpError(422, await translateCustomerToolMessage('customers.aiTools.errors.openStageRequired', 'Choose an open stage in the current pipeline.'))
   const recordVersion = toIso(deal.updatedAt)
   if (!recordVersion) throw new Error('[internal] Missing deal version')
   const approval = stage ? await prepareDealStageApproval(ctx, access, { scope, deal, vocabulary, stage }) : null
@@ -301,7 +306,7 @@ const dealHistory: CustomersAiToolDefinition = {
     const { deal, stageTransitions } = await runCustomerApi<Detail>(ctx, {
       method: 'GET', path: dealPath + '/' + dealId, query: { include: 'stages' },
     }, dealHistory)
-    if (deal?.id !== dealId) throw new Error('Deal unavailable.')
+    if (deal?.id !== dealId) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.dealUnavailable', 'Deal unavailable.'))
     const { status, pipelineId, pipelineStageId, closureOutcome, lossReasonId, lossNotes, closedAt, expectedCloseAt, updatedAt } = deal
     return { dealId, status, pipelineId, pipelineStageId, closureOutcome, lossReasonId, lossNotes, closedAt, expectedCloseAt, updatedAt, stageTransitions }
   },

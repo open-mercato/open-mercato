@@ -1,3 +1,4 @@
+import { translateCustomerToolMessage } from './translations'
 import { z } from 'zod'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { fieldHookAppliesTo } from '@open-mercato/shared/lib/access/types'
@@ -27,7 +28,7 @@ const summarizeDeals: CustomersAiToolDefinition = {
     const access = resolveAiToolRecordReadGuard(ctx, summarizeDeals.requiredFeatures)
     const entity = E.customers.customer_deal
     if ((await access.decision(entity)).kind !== 'unrestricted') {
-      throw new Error('The organization summary cannot apply record restrictions. Use customers.aggregate_deals instead.')
+      throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.summaryRestricted', 'The organization summary cannot apply record restrictions. Use customers.aggregate_deals instead.'))
     }
     const fieldHook = access.access.fieldHook
     if (fieldHook && fieldHookAppliesTo(fieldHook, entity)) {
@@ -85,7 +86,7 @@ const aggregateDeals: CustomersAiToolDefinition = {
   isMutation: false,
   async handler(raw, ctx) {
     const input = aggregateInput.parse(raw)
-    const { pipelineStageId, valueCurrency, ...filters } = dealListQuery(input)
+    const { pipelineStageId, valueCurrency, ...filters } = await dealListQuery(input)
     const rules: Parameters<typeof makeMultiRuleTree>[0] = []
     if (pipelineStageId) rules.push({ field: 'pipeline_stage_id', operator: 'is', value: pipelineStageId })
     if (valueCurrency) rules.push({ field: 'value_currency', operator: 'is', value: valueCurrency })

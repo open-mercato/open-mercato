@@ -1,3 +1,4 @@
+import { translateCustomerToolMessage } from './translations'
 import { z } from 'zod'
 import { canonicalCalendarTimezone } from '@open-mercato/core/helpers/calendar/timezone'
 import { expectedRecordVersionFor } from '@open-mercato/shared/lib/ai/api-operation-runner'
@@ -82,7 +83,7 @@ const conflictsTool: CustomersAiToolDefinition = {
   handler: async (raw, ctx) => {
     const input = conflictsInput.parse(raw)
     if (!input.ownerUserId && !resolveAiToolUserId(ctx)) {
-      throw new CrudHttpError(400, { error: 'Provide ownerUserId when there is no verified staff session.' })
+      throw new CrudHttpError(400, { error: await translateCustomerToolMessage('customers.aiTools.errors.ownerRequired', 'Provide ownerUserId when there is no verified staff session.') })
     }
     const access = await interactionQueryAccess(ctx, ['owner_user_id', 'author_user_id', 'duration_minutes'])
     const { scheduledAt, timezone } = schedule(input)
@@ -118,7 +119,7 @@ const scheduleInput = z.object({
   body: z.string().trim().min(1).max(10000).optional(),
   priority: z.number().int().min(0).max(100).optional(),
 }).strict().refine((input) => !(input.personId && input.companyId))
-  .refine((input) => !input.requiredDealState || !!input.dealId, { message: 'A deal state check requires dealId.' })
+  .refine((input) => !input.requiredDealState || !!input.dealId, { message: 'A deal state check requires dealId.', params: { i18nKey: 'customers.aiTools.errors.dealStateTargetRequired', i18nFallback: 'A deal state check requires dealId.' } })
 
 async function prepareSchedule(raw: unknown, ctx: CustomersToolContext) {
   const input = scheduleInput.parse(raw)

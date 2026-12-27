@@ -1,3 +1,5 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { translateCustomerToolMessage } from './translations'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { expectedRecordVersionFor, type AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
@@ -53,12 +55,12 @@ const manageInput = z.strictObject({
   if (!lineId || valueMode !== undefined) return false
   if (action === 'delete') return line === undefined
   return Boolean(line && Object.keys(line).length)
-}, 'Create requires a complete new line. Update requires a line ID and changes. Delete requires a line ID only.')
+}, { message: 'Create requires a complete new line. Update requires a line ID and changes. Delete requires a line ID only.', params: { i18nKey: 'customers.aiTools.errors.lineInput', i18nFallback: 'Create requires a complete new line. Update requires a line ID and changes. Delete requires a line ID only.' } })
 
 type LineInput = z.infer<typeof manageInput>
 
 async function readLine(input: LineInput, ctx: CustomersToolContext) {
-  if (!ctx.organizationId) throw new Error('Select an organization before changing a deal line.')
+  if (!ctx.organizationId) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.lineOrganizationRequired', 'Select an organization before changing a deal line.'))
   const { dealId, lineId } = input
   const page = await runCustomerApi<LinesPage>(ctx, {
     method: 'GET', path, query: { dealId, ...(lineId ? { id: lineId } : {}), page: 1, pageSize: 1 },
@@ -66,7 +68,7 @@ async function readLine(input: LineInput, ctx: CustomersToolContext) {
   const existing = lineId ? page.items.find((row) => row.id === lineId && row.dealId === dealId) : undefined
   const parentVersion = toIso(page.dealUpdatedAt)
   const lineVersion = toIso(existing?.updatedAt)
-  if (!parentVersion || (lineId && !lineVersion)) throw new Error('The deal or line is unavailable. Reload the deal before continuing.')
+  if (!parentVersion || (lineId && !lineVersion)) throw new Error(await translateCustomerToolMessage('customers.aiTools.errors.lineUnavailable', 'The deal or line is unavailable. Reload the deal before continuing.'))
   return { existing, version: lineVersion ? lineVersion + '|' + parentVersion : parentVersion }
 }
 
@@ -85,6 +87,7 @@ const manageLine: CustomersAiToolDefinition = {
     const { existing, version } = await readLine(input, ctx)
     const { action, dealId, lineId, line, valueMode } = input
     const changes = { ...line, ...(valueMode ? { valueMode } : {}) }
+    const { translate } = await resolveTranslations()
     const before = action === 'delete' ? { ...existing } : previewFields(existing ?? {}, changes)
     return {
       recordId: lineId ?? dealId,
@@ -92,7 +95,13 @@ const manageLine: CustomersAiToolDefinition = {
       recordVersion: version,
       before,
       after: action === 'delete' ? { action, dealId, name: existing?.name } : { action, dealId, ...changes },
-      display: { fieldLabels: { action: 'Line item action', dealId: 'Deal', valueMode: 'Deal value source' } },
+      display: {
+        fieldLabels: {
+          action: translate('customers.aiTools.fields.lineAction', 'Line item action'),
+          dealId: translate('customers.aiTools.fields.deal', 'Deal'),
+          valueMode: translate('customers.aiTools.fields.valueMode', 'Deal value source'),
+        },
+      },
     }
   },
   async handler(raw, ctx) {

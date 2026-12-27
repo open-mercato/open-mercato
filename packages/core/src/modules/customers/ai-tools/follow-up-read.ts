@@ -1,3 +1,4 @@
+import { translateCustomerToolMessage } from './translations'
 import type { FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
@@ -23,7 +24,7 @@ export async function interactionQueryAccess(ctx: CustomersToolContext, filters:
   const entity = E.customers.customer_interaction
   const hook = access.access.fieldHook
   if (hook && fieldHookAppliesTo(hook, entity)) {
-    if (!access.subject) throw new CrudHttpError(403, { error: 'Missing interaction access scope.' })
+    if (!access.subject) throw new CrudHttpError(403, { error: await translateCustomerToolMessage('customers.aiTools.errors.interactionAccessRequired', 'Missing interaction access scope.') })
     await hook.validateQuery(entity, access.subject, {
       filter: ['status', 'scheduled_at', 'interaction_type', ...filters],
       sort: ['scheduled_at'], group: [], aggregate: [], search: [],
@@ -66,7 +67,7 @@ async function loadInteraction(ctx: CustomersToolContext, id: string, requiredFe
   if (!row || row.id !== id || row.deletedAt || row.interactionType === 'email' || !isInAiToolScope(row, scope)
     || row.organizationId !== scope.organizationId || !await access.canRead(E.customers.customer_interaction, id)
     || !await canReadCustomerParents(access, parents(row))) {
-    throw new CrudHttpError(404, { error: 'Interaction unavailable.' })
+    throw new CrudHttpError(404, { error: await translateCustomerToolMessage('customers.aiTools.errors.interactionUnavailable', 'Interaction unavailable.') })
   }
   const record = await access.projectRecord(E.customers.customer_interaction, snapshot(row))
   return { record, status: row.status }
@@ -92,7 +93,7 @@ export const getInteractionTool: CustomersAiToolDefinition = {
 export async function loadOpenInteraction(ctx: CustomersToolContext, id: string) {
   const { record, status } = await loadInteraction(ctx, id, interactionWriteFeatures)
   if (!toIso(record.updatedAt) || record.status !== status || !record.status || isTerminalInteractionStatus(status)) {
-    throw new CrudHttpError(409, { error: 'Interaction is no longer open or its version is unavailable.' })
+    throw new CrudHttpError(409, { error: await translateCustomerToolMessage('customers.aiTools.errors.interactionClosed', 'Interaction is no longer open or its version is unavailable.') })
   }
   return record
 }

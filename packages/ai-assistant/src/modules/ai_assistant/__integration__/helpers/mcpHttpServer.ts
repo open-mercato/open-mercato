@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:net'
 import { expect, type APIRequestContext } from '@playwright/test'
+import { resolveSpawnCommand } from '@open-mercato/cli/lib/spawn'
 import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
@@ -100,12 +101,13 @@ export async function startMcpHttpServer(
   if (options.mutationMode) {
     args.push('--mutation-mode', options.mutationMode)
   }
-  const child = spawn(process.execPath, args, {
+  const resolvedSpawn = resolveSpawnCommand(process.execPath, args, { detached: process.platform !== 'win32' })
+  const child = spawn(resolvedSpawn.command, resolvedSpawn.args, {
     cwd: resolveAppRoot(),
     env: { ...process.env, MCP_SERVER_API_KEY: delegationKey, FORCE_COLOR: '0', NODE_NO_WARNINGS: '1' },
-    detached: process.platform !== 'win32',
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
+    ...resolvedSpawn.spawnOptions,
   })
   let output = ''
   const capture = (chunk: Buffer) => {
