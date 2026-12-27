@@ -75,21 +75,6 @@
   "packages/core/src/modules/communication_channels/lib/thread-matcher.ts": [
     "@deprecated Ignored by the matcher; retained for backward compatibility."
   ],
-  "packages/core/src/modules/configs/api/upgrade-actions/route.ts": [
-    "@deprecated Use /api/upgrade_actions/actions when upgrade_actions is enabled.",
-    "@deprecated Use /api/upgrade_actions/actions when upgrade_actions is enabled."
-  ],
-  "packages/core/src/modules/configs/lib/upgrade-actions.ts": [
-    "@deprecated Declare actions in the owning module's upgrades.ts.",
-    "@deprecated Use the upgrade-actions package catalog.",
-    "@deprecated Use the upgrade-actions package catalog."
-  ],
-  "packages/core/src/modules/configs/services/upgradeActionsService.ts": [
-    "@deprecated Use the upgrade-actions package service.",
-    "@deprecated Use the upgrade-actions package service.",
-    "@deprecated Use the upgrade-actions package service.",
-    "@deprecated Use the upgrade-actions package service."
-  ],
   "packages/core/src/modules/customers/api/activities/route.ts": [
     "@deprecated Use /api/customers/interactions instead. This route is maintained as a compatibility bridge per SPEC-046b and delegates writes to canonical interaction commands."
   ],
