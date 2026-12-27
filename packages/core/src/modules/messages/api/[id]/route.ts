@@ -41,6 +41,7 @@ import {
 } from '../openapi'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../lib/externalEmailBudget'
+import { resolveDraftRouting } from '../../lib/externalParticipants'
 import { getOutboundPolicyErrorResponse } from '../../lib/outboundPolicy'
 
 const draftErrorResponseSchema = errorResponseSchema.extend({
@@ -400,7 +401,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   }
 
   const finalVisibility = input.visibility !== undefined ? input.visibility : message.visibility
-  const senderChannelId = input.senderChannelId ?? message.senderChannelId ?? null
+  const { senderChannelId } = resolveDraftRouting(message, input)
   if (input.isDraft === false && senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
     const { t } = await resolveTranslations()
     const error = t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.')
@@ -515,6 +516,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     if (error instanceof Error) {
       if (error.message === 'Message type cannot be created by users') {
         return Response.json({ error: error.message }, { status: 400 })
+      }
+      if (['at least one recipient is required', 'subject is required', 'body is required'].includes(error.message)) {
+        const { translate } = await resolveTranslations()
+        return Response.json({ error: translate('messages.errors.invalidComposePayload', 'Invalid message payload') }, { status: 422 })
       }
       if (error.message === 'Only draft messages can be edited') {
         return Response.json({ error: error.message }, { status: 409 })

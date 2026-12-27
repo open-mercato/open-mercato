@@ -1,3 +1,4 @@
+import { deliverPaymentStatusEvents } from './status-events'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getGatewayAdapter, type WebhookEvent } from '@open-mercato/shared/modules/payment_gateways/types'
 import { isTrustedWebhookDispatch } from '@open-mercato/shared/lib/queue/dispatchOrigin'
@@ -86,6 +87,7 @@ export async function processPaymentGatewayWebhookJob(
   const scope = { organizationId: transaction.organizationId, tenantId: transaction.tenantId }
   const claimed = await claimWebhookProcessing(em, event.idempotencyKey, providerKey, scope, event.eventType)
   if (!claimed) {
+    await deliverPaymentStatusEvents(em, transaction)
     await writeTransactionLog(integrationLogService, providerKey, scope, transaction.id, 'info', 'Duplicate payment gateway webhook skipped', {
       eventType: event.eventType,
       idempotencyKey: event.idempotencyKey,

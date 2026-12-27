@@ -10,10 +10,16 @@ const mockExecute = jest.fn()
 const mockRunRouteMutationGuards = jest.fn()
 const mockRunAfterSuccess = jest.fn()
 const mockReportError = jest.fn()
+const mockDatabase = jest.fn()
+const mockEm = {
+  execute: mockDatabase,
+  fork: () => ({ transactional: (run: (em: { execute: typeof mockDatabase }) => Promise<unknown>) => run({ execute: mockDatabase }) }),
+}
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'commandBus') return { execute: mockExecute }
+    if (token === 'em') return mockEm
     return undefined
   }),
 }
@@ -60,6 +66,7 @@ const buildRequest = () =>
 describe('ledger accounts/import-default-chart-of-accounts route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockDatabase.mockReset().mockResolvedValue([{ idempotency_key_required: false }])
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
       tenantId: TENANT_ID,
@@ -82,6 +89,42 @@ describe('ledger accounts/import-default-chart-of-accounts route', () => {
     )
     expect(mockRunAfterSuccess).toHaveBeenCalledTimes(1)
     expect(mockReportError).not.toHaveBeenCalled()
+  })
+
+  it('refuses a keyless import after the organization requires keys', async () => {
+    mockDatabase.mockResolvedValue([{ idempotency_key_required: true }])
+    expect((await postHandler(buildRequest())).status).toBe(428)
+    expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+  })
+
+  it('replays a completed import after a lost response without dispatching a second command', async () => {
+    const { canonicalRequestDigest } = await import('../../../../lib/idempotency')
+    const body = { ok: true, createdAccountTypeCount: 2, createdAccountCount: 1 }
+    const receipt = {
+      request_digest: canonicalRequestDigest('ledger.accounts.import_default_chart', {}),
+      status: 'completed', response_status: 200, response_body: body, reserved_at: new Date(),
+    }
+    const state = [{ idempotency_epoch: '3', idempotency_key_required: true }]
+    const day = [{ today: '2026-11-30' }]
+    mockDatabase
+      .mockResolvedValueOnce(state).mockResolvedValueOnce(day).mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]).mockResolvedValueOnce([{ id: 'receipt' }]).mockResolvedValueOnce([receipt])
+      .mockResolvedValueOnce(state).mockResolvedValueOnce(day).mockResolvedValueOnce([])
+      .mockResolvedValueOnce([receipt]).mockResolvedValueOnce([{ db_now: new Date() }])
+    const send = () => {
+      const request = buildRequest()
+      request.headers.set('Idempotency-Key', '3.2026-11-30.AbCdEfGhIjKlMnOpQrStUv')
+      return postHandler(request)
+    }
+    const first = await send()
+    const retry = await send()
+    expect(first.status).toBe(200)
+    expect(retry.status).toBe(200)
+    expect(retry.headers.get('Idempotency-Replayed')).toBe('true')
+    await expect(retry.json()).resolves.toEqual(await first.json())
+    expect(mockExecute).toHaveBeenCalledTimes(1)
+    expect(mockRunAfterSuccess).toHaveBeenCalledTimes(1)
   })
 
   it('refuses with 422 when no single organization is selected ("All organizations"), never falling back to the home organization', async () => {
