@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -5,7 +6,22 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { checkRateLimit, getClientIp, RATE_LIMIT_ERROR_FALLBACK } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import type { EntityManager } from '@mikro-orm/postgresql'
+<<<<<<< HEAD
 import type { CredentialsService } from '../../../../integrations/lib/credentials-service'
+=======
+import {
+  isCredentialsEncryptionUnavailableError,
+  type CredentialsService,
+} from '../../../../integrations/lib/credentials-service'
+import {
+  acquireUntrustedAdmission,
+  buildWebhookVerificationFingerprint,
+  chargeUnverifiedFailure,
+  rewardUntrustedAdmission,
+  type UntrustedAdmissionScope,
+} from '../../../../integrations/lib/untrusted-webhook-admission'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+>>>>>>> b64303d95a (fix(payment_gateways): isolate webhook rate-limit buckets without a trusted proxy (#13897) (#14411))
 import { CarrierShipment } from '../../../data/entities'
 import { getShippingAdapter } from '../../../lib/adapter-registry'
 import { getShippingCarrierQueue } from '../../../lib/queue'
@@ -26,6 +42,35 @@ const shippingCarrierWebhookRateLimitConfig = {
   points: 60,
   duration: 60,
   keyPrefix: 'shipping_carriers:webhook',
+}
+
+const shippingCarrierUnverifiedWebhookRateLimitConfig = {
+  points: 60,
+  duration: 60,
+  keyPrefix: 'shipping_carriers:webhook:unverified',
+}
+
+const shippingCarrierUntrustedAdmissionRateLimitConfig = {
+  points: 10,
+  duration: 10,
+  keyPrefix: 'shipping_carriers:webhook:admission',
+}
+
+const shippingCarrierVerifiedWebhookRateLimitConfig = {
+  points: 60,
+  duration: 60,
+  keyPrefix: 'shipping_carriers:webhook:verified',
+}
+
+function buildWebhookAdmissionScope(providerKey: string): UntrustedAdmissionScope {
+  return {
+    namespace: 'shipping_carriers',
+    scopeKey: providerKey,
+    unverifiedConfig: shippingCarrierUnverifiedWebhookRateLimitConfig,
+    admissionConfig: shippingCarrierUntrustedAdmissionRateLimitConfig,
+    telemetryModule: 'shipping_carriers',
+    telemetryCode: 'shipping_carriers.webhook_rate_limit_failed',
+  }
 }
 
 function readCarrierShipmentId(payload: Record<string, unknown> | null): string | null {
@@ -65,6 +110,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
   req.headers.forEach((value, key) => {
     headers[key] = value
   })
+  const requestFingerprint = buildWebhookVerificationFingerprint(providerKey, rawBody, headers)
+  const admissionScope = buildWebhookAdmissionScope(providerKey)
 
   const em = container.resolve('em') as EntityManager
   const integrationCredentialsService = container.resolve('integrationCredentialsService') as CredentialsService
@@ -72,6 +119,22 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
   const payload = await readJsonSafe<Record<string, unknown>>(rawBody)
   const carrierShipmentId = readCarrierShipmentId(payload)
 
+  if (!carrierShipmentId) {
+    logger.warn('Webhook verification failed', { providerKey, reason: 'missing_shipment_id' })
+    const unverifiedRateLimitResponse = await chargeUnverifiedFailure(container, req, admissionScope, requestFingerprint)
+    if (unverifiedRateLimitResponse) return unverifiedRateLimitResponse
+    return NextResponse.json({ error: WEBHOOK_VERIFICATION_FAILED }, { status: 401 })
+  }
+
+  const admission = await acquireUntrustedAdmission(container, req, admissionScope, requestFingerprint)
+  if (!admission.allowed) return admission.response
+
+  let match: {
+    shipment: CarrierShipment
+    scope: { organizationId: string; tenantId: string }
+    event: Awaited<ReturnType<typeof adapter.verifyWebhook>>
+  }
+  let shouldChargeUnverified = false
   try {
     // The webhook endpoint is unauthenticated. Tenant/organization scope MUST come from a
     // CarrierShipment whose per-tenant credentials successfully verify the inbound
@@ -79,6 +142,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     // If no candidate shipment can be located by the provider-reported carrierShipmentId,
     // or no candidate's credentials can verify the signature, we fail closed with 401.
     // This mirrors the fix landed for payment_gateways in PR #1311.
+<<<<<<< HEAD
     const candidates = carrierShipmentId
       ? await findWithDecryption(
         em,
@@ -95,6 +159,29 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     let shipment: CarrierShipment | null = null
     let matchedScope: { organizationId: string; tenantId: string } | null = null
     let event: Awaited<ReturnType<typeof adapter.verifyWebhook>> | null = null
+=======
+    const candidates = await findWithDecryption(
+      em,
+      CarrierShipment,
+      {
+        providerKey,
+        carrierShipmentId,
+        deletedAt: null,
+      },
+      { limit: MAX_WEBHOOK_CANDIDATES + 1, orderBy: { createdAt: 'desc' } },
+    )
+
+    if (candidates.length > MAX_WEBHOOK_CANDIDATES) {
+      shouldChargeUnverified = true
+      throw new Error('[internal] Webhook verification failed: candidate limit exceeded')
+    }
+
+    const verifiedMatches: Array<{
+      shipment: CarrierShipment
+      scope: { organizationId: string; tenantId: string }
+      event: Awaited<ReturnType<typeof adapter.verifyWebhook>>
+    }> = []
+>>>>>>> b64303d95a (fix(payment_gateways): isolate webhook rate-limit buckets without a trusted proxy (#13897) (#14411))
     let lastVerificationError: unknown = null
 
     for (const candidate of candidates) {
@@ -110,9 +197,49 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
       }
     }
 
+<<<<<<< HEAD
     if (!event || !shipment || !matchedScope) {
+=======
+    if (verifiedMatches.length > 1) {
+      shouldChargeUnverified = true
+      throw new Error('[internal] Webhook verification failed: multiple matching shipments')
+    }
+
+    const [verified] = verifiedMatches
+    if (!verified && skippedForMissingKey) {
+      return NextResponse.json(
+        { error: WEBHOOK_CREDENTIALS_UNAVAILABLE },
+        { status: 503, headers: { 'Retry-After': WEBHOOK_KEY_OUTAGE_RETRY_AFTER_SECONDS } },
+      )
+    }
+    if (!verified) {
+      shouldChargeUnverified = true
+>>>>>>> b64303d95a (fix(payment_gateways): isolate webhook rate-limit buckets without a trusted proxy (#13897) (#14411))
       throw lastVerificationError ?? new Error('Webhook verification failed: no matching shipment')
     }
+    match = verified
+  } catch (error: unknown) {
+    logger.warn('Webhook verification failed', { providerKey, err: error })
+    if (shouldChargeUnverified) {
+      const unverifiedRateLimitResponse = await chargeUnverifiedFailure(container, req, admissionScope, requestFingerprint)
+      if (unverifiedRateLimitResponse) return unverifiedRateLimitResponse
+    }
+    return NextResponse.json({ error: WEBHOOK_VERIFICATION_FAILED }, { status: 401 })
+  } finally {
+    admission.release()
+  }
+
+  await rewardUntrustedAdmission(container, admissionScope, admission)
+
+  try {
+    const verifiedRateLimitResponse = await checkVerifiedWebhookRateLimit(
+      container,
+      req,
+      providerKey,
+      match.scope,
+      match.shipment.id,
+    )
+    if (verifiedRateLimitResponse) return verifiedRateLimitResponse
 
     await queue.enqueue({
       name: 'shipping-carrier-webhook',
@@ -131,11 +258,23 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
   }
 }
 
+function buildVerifiedWebhookBucketKey(
+  providerKey: string,
+  scope: { organizationId: string; tenantId: string },
+  shipmentId: string,
+): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([scope.tenantId, scope.organizationId, shipmentId]))
+    .digest('hex')
+  return `${providerKey}:${digest}`
+}
+
 async function checkProviderWebhookRateLimit(
   container: { resolve: (name: string) => unknown },
   req: Request,
   providerKey: string,
 ): Promise<NextResponse | null> {
+<<<<<<< HEAD
   const rateLimiterService = tryResolve<RateLimiterService>(container, 'rateLimiterService')
   if (!rateLimiterService) return null
 
@@ -153,6 +292,31 @@ function tryResolve<T>(container: { resolve: (name: string) => unknown }, name: 
   } catch {
     return null
   }
+=======
+  return enforceIpRateLimit(req, shippingCarrierWebhookRateLimitConfig, {
+    container,
+    key: (clientIp) => (clientIp ? `${providerKey}:${clientIp}` : null),
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'shipping_carriers',
+    telemetryCode: 'shipping_carriers.webhook_rate_limit_failed',
+  })
+}
+
+async function checkVerifiedWebhookRateLimit(
+  container: { resolve: (name: string) => unknown },
+  req: Request,
+  providerKey: string,
+  scope: { organizationId: string; tenantId: string },
+  shipmentId: string,
+): Promise<NextResponse | null> {
+  return enforceIpRateLimit(req, shippingCarrierVerifiedWebhookRateLimitConfig, {
+    container,
+    key: (clientIp) => (clientIp ? null : buildVerifiedWebhookBucketKey(providerKey, scope, shipmentId)),
+    errorMessage: RATE_LIMIT_ERROR_FALLBACK,
+    telemetryModule: 'shipping_carriers',
+    telemetryCode: 'shipping_carriers.webhook_rate_limit_failed',
+  })
+>>>>>>> b64303d95a (fix(payment_gateways): isolate webhook rate-limit buckets without a trusted proxy (#13897) (#14411))
 }
 
 export const openApi = {
@@ -167,6 +331,11 @@ export const openApi = {
         { status: 401, description: 'Signature verification failed' },
         { status: 413, description: 'Webhook payload too large' },
         { status: 404, description: 'Unknown provider' },
+<<<<<<< HEAD
+=======
+        { status: 429, description: 'Too many webhook requests' },
+        { status: 503, description: 'Carrier credentials temporarily unavailable; retry after the Retry-After delay' },
+>>>>>>> b64303d95a (fix(payment_gateways): isolate webhook rate-limit buckets without a trusted proxy (#13897) (#14411))
       ],
     },
   },
