@@ -1,4 +1,8 @@
-## Fail-closed default for `calendar_sync_connections.share_event_details`
+---
+pr: 14605
+---
+
+## Fail-closed default for `calendar_sync_connections.share_event_details` (#14605)
 
 Includes database migration `Migration20261227201500_calendar_sync_share_event_details_default` (`packages/calendar-sync`).
 

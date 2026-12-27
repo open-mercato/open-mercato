@@ -202,6 +202,7 @@ test.describe('TC-CAL-13880 calendar_sync fail-closed share_event_details defaul
     const { tenantId, organizationId, userId } = getTokenScope(adminToken)
     const connectionId = randomUUID()
     const pageErrors: string[] = []
+    let routedProviders = false
     page.on('pageerror', (err) => pageErrors.push(err.message))
 
     try {
@@ -219,6 +220,7 @@ test.describe('TC-CAL-13880 calendar_sync fail-closed share_event_details defaul
       const providersBody = await readJsonSafe<{ items?: Array<{ providerKey: string }> }>(providersRes)
       const hasRealProviders = Array.isArray(providersBody?.items) && providersBody.items.length > 0
       if (!hasRealProviders) {
+        routedProviders = true
         await page.route('**/api/calendar_sync/providers', (route) =>
           route.fulfill({
             status: 200,
@@ -262,12 +264,11 @@ test.describe('TC-CAL-13880 calendar_sync fail-closed share_event_details defaul
         /Teammates see Busy for external calendar events by default until you enable "Share event details" in settings\./i,
       )
 
-      if (!hasRealProviders) {
-        await page.unroute('**/api/calendar_sync/providers')
-      }
-
       expect(pageErrors).toEqual([])
     } finally {
+      if (routedProviders) {
+        await page.unroute('**/api/calendar_sync/providers')
+      }
       await withClient(async (client) => {
         await client.query(
           'delete from calendar_sync_connections where id = $1 and tenant_id = $2 and organization_id = $3',

@@ -493,6 +493,10 @@ describe('default shareEventDetails fail-closed behavior (#13880)', () => {
 
     expect(result).toEqual({ action: 'discovered' })
     expect(resolvePrimaryCalendar).toHaveBeenCalledTimes(1)
+    expect(manager.create).toHaveBeenCalledWith(
+      CalendarConnection,
+      expect.objectContaining({ shareEventDetails: false }),
+    )
     expect(createdConnection).not.toBeNull()
     expect(createdConnection?.shareEventDetails).toBe(false)
   })
