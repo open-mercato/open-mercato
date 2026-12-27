@@ -53,6 +53,6 @@ Eliminate PostgreSQL `Sort` + `GroupAggregate` disk spills on multi-word `compac
 
 ### Phase 2: Unit tests, PostgreSQL parity/EXPLAIN verification, and validation
 
-- [ ] 2.1 Update and expand unit tests in read.test.ts and verify affected test suites
-- [ ] 2.2 Add PostgreSQL parity and EXPLAIN HashAggregate tests in read.pg.test.ts and run against live PG
+- [x] 2.1 Update and expand unit tests in read.test.ts and verify affected test suites — a19d54d4c2c
+- [x] 2.2 Add PostgreSQL parity and EXPLAIN HashAggregate tests in read.pg.test.ts and run against live PG — e21c724eb55
 - [ ] 2.3 Run full validation gate
