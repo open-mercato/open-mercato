@@ -339,6 +339,7 @@
   "ai_assistant.errors.healthCheckFailed": "No se pudo comprobar el estado del servicio.",
   "ai_assistant.errors.invalidChatRequest": "Solicitud de chat no válida",
   "ai_assistant.errors.invalidKeyRequest": "Solicitud de clave no válida",
+  "ai_assistant.errors.invalidOrExpiredApiKey": "Clave API no válida o caducada",
   "ai_assistant.errors.invalidRoutingRequest": "Solicitud de enrutamiento no válida",
   "ai_assistant.errors.invalidToolRequest": "Solicitud de herramienta no válida",
   "ai_assistant.errors.mcpSessionKeyUnavailable": "El cifrado no está disponible temporalmente, por lo que no se pudo verificar su sesión de chat. Vuelva a intentarlo en unos momentos.",

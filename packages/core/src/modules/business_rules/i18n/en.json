@@ -106,6 +106,7 @@
   "business_rules.components.conditionRow.value.placeholder": "e.g., \"ACTIVE\" or [\"A\",\"B\"]",
   "business_rules.confirm.delete": "Are you sure you want to delete the rule \"{{name}}\"?",
   "business_rules.errors.createFailed": "Failed to create business rule",
+  "business_rules.errors.duplicateDeletedRuleId": "Rule ID \"{{ruleId}}\" was used by a deleted rule and remains reserved for this tenant. Choose a different Rule ID.",
   "business_rules.errors.duplicateRuleId": "A rule with ID \"{{ruleId}}\" already exists in this organization.",
   "business_rules.errors.duplicateSetId": "A rule set with ID \"{{setId}}\" already exists in this organization.",
   "business_rules.errors.executionFailed": "Rule execution failed",

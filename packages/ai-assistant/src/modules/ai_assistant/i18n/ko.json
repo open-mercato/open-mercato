@@ -339,6 +339,7 @@
   "ai_assistant.errors.healthCheckFailed": "서비스 상태를 확인하지 못했습니다.",
   "ai_assistant.errors.invalidChatRequest": "잘못된 채팅 요청입니다.",
   "ai_assistant.errors.invalidKeyRequest": "잘못된 키 요청입니다.",
+  "ai_assistant.errors.invalidOrExpiredApiKey": "유효하지 않거나 만료된 API 키입니다",
   "ai_assistant.errors.invalidRoutingRequest": "잘못된 라우팅 요청입니다.",
   "ai_assistant.errors.invalidToolRequest": "잘못된 도구 요청입니다.",
   "ai_assistant.errors.mcpSessionKeyUnavailable": "암호화를 일시적으로 사용할 수 없어 채팅 세션을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.",

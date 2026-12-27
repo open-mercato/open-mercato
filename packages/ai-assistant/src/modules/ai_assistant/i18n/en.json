@@ -339,6 +339,7 @@
   "ai_assistant.errors.healthCheckFailed": "Failed to check health",
   "ai_assistant.errors.invalidChatRequest": "Invalid chat request",
   "ai_assistant.errors.invalidKeyRequest": "Invalid key request",
+  "ai_assistant.errors.invalidOrExpiredApiKey": "Invalid or expired API key",
   "ai_assistant.errors.invalidRoutingRequest": "Invalid routing request",
   "ai_assistant.errors.invalidToolRequest": "Invalid tool request",
   "ai_assistant.errors.mcpSessionKeyUnavailable": "Encryption is temporarily unavailable, so your chat session could not be verified. Please try again in a few moments.",

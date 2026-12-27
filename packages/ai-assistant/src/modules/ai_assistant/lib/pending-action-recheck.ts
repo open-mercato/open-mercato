@@ -46,6 +46,7 @@ import {
   type PendingActionExecutionPlan,
 } from './pending-action-batch'
 import { filterAttachmentRowsByOwnerAccess, type AttachmentOwnerAccessRow } from './attachment-owner-access'
+import { resolveAttachmentAllowedOrganizationIds } from './attachment-parts'
 
 export type PendingActionRecheckCode =
   | 'invalid_status'
@@ -406,6 +407,24 @@ export async function checkAttachmentScope(
       message: 'One or more attachments are not accessible to the caller.',
     }
   }
+  const allowedOrganizationIds = await resolveAttachmentAllowedOrganizationIds({
+    container: ctx.container,
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId,
+    userId: ctx.userId,
+    isSuperAdmin: ctx.isSuperAdmin,
+  })
+  const allowedOrganizationSet = Array.isArray(allowedOrganizationIds)
+    ? new Set(allowedOrganizationIds)
+    : null
+  if (allowedOrganizationSet !== null && allowedOrganizationSet.size === 0) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'attachment_cross_tenant',
+      message: 'One or more attachments belong to a different organization.',
+    }
+  }
   for (const row of rows) {
     if ((row.tenantId ?? null) !== ctx.tenantId) {
       return {
@@ -416,6 +435,17 @@ export async function checkAttachmentScope(
       }
     }
     if (ctx.organizationId !== null && row.organizationId && row.organizationId !== ctx.organizationId) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'attachment_cross_tenant',
+        message: 'One or more attachments belong to a different organization.',
+      }
+    }
+    if (
+      allowedOrganizationSet !== null &&
+      (!row.organizationId || !allowedOrganizationSet.has(row.organizationId))
+    ) {
       return {
         ok: false,
         status: 403,

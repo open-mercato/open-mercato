@@ -106,6 +106,7 @@
   "business_rules.components.conditionRow.value.placeholder": "z.B. \"ACTIVE\" oder [\"A\",\"B\"]",
   "business_rules.confirm.delete": "Sind Sie sicher, dass Sie die Regel \"{{name}}\" löschen möchten?",
   "business_rules.errors.createFailed": "Geschäftsregel konnte nicht erstellt werden",
+  "business_rules.errors.duplicateDeletedRuleId": "Die Regel-ID \"{{ruleId}}\" wurde von einer gelöschten Regel verwendet und bleibt für diesen Mandanten reserviert. Wählen Sie eine andere Regel-ID.",
   "business_rules.errors.duplicateRuleId": "In dieser Organisation existiert bereits eine Regel mit der ID „{{ruleId}}“.",
   "business_rules.errors.duplicateSetId": "In dieser Organisation existiert bereits ein Regelsatz mit der ID „{{setId}}“.",
   "business_rules.errors.executionFailed": "Regelausführung fehlgeschlagen",

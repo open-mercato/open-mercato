@@ -339,6 +339,7 @@
   "ai_assistant.errors.healthCheckFailed": "Die Statusprüfung ist fehlgeschlagen.",
   "ai_assistant.errors.invalidChatRequest": "Ungültige Chat-Anfrage",
   "ai_assistant.errors.invalidKeyRequest": "Ungültige Schlüsselanfrage",
+  "ai_assistant.errors.invalidOrExpiredApiKey": "Ungültiger oder abgelaufener API-Schlüssel",
   "ai_assistant.errors.invalidRoutingRequest": "Ungültige Routing-Anfrage",
   "ai_assistant.errors.invalidToolRequest": "Ungültige Werkzeuganfrage",
   "ai_assistant.errors.mcpSessionKeyUnavailable": "Die Verschlüsselung ist vorübergehend nicht verfügbar, daher konnte Ihre Chat-Sitzung nicht überprüft werden. Bitte versuchen Sie es in Kürze erneut.",

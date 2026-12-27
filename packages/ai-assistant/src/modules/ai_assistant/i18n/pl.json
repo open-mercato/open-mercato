@@ -339,6 +339,7 @@
   "ai_assistant.errors.healthCheckFailed": "Nie udało się sprawdzić stanu usługi.",
   "ai_assistant.errors.invalidChatRequest": "Nieprawidłowe żądanie czatu",
   "ai_assistant.errors.invalidKeyRequest": "Nieprawidłowe żądanie klucza",
+  "ai_assistant.errors.invalidOrExpiredApiKey": "Nieprawidłowy lub wygasły klucz API",
   "ai_assistant.errors.invalidRoutingRequest": "Nieprawidłowe żądanie routingu",
   "ai_assistant.errors.invalidToolRequest": "Nieprawidłowe żądanie narzędzia",
   "ai_assistant.errors.mcpSessionKeyUnavailable": "Szyfrowanie jest chwilowo niedostępne, więc nie można było zweryfikować sesji czatu. Spróbuj ponownie za chwilę.",

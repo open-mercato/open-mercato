@@ -60,6 +60,7 @@ export interface ResolveAttachmentPartsInput {
   attachmentIds: readonly string[]
   authContext: AiChatRequestContext
   acceptedMediaTypes?: readonly AiAgentAcceptedMediaType[]
+  requiredFeatures?: readonly string[]
   container?: AwilixContainer
   /**
    * Optional override for the inline bytes threshold. Callers SHOULD leave
@@ -79,6 +80,137 @@ export interface ResolveAttachmentPartsInput {
    * Optional override for the extracted-text character cap.
    */
   maxTextChars?: number
+}
+
+export interface ResolveAttachmentAllowedOrganizationIdsInput {
+  container: AwilixContainer | undefined
+  tenantId: string | null
+  organizationId: string | null
+  userId: string | null
+  principalApiKeyId?: string | null
+  isSuperAdmin: boolean
+  requiredFeatures?: readonly string[]
+}
+
+function normalizeOrganizationId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+/**
+ * Resolves the caller's allowed organization IDs for attachment loading when
+ * `organizationId` is null (such as an org-less API key or tenant-wide call).
+ *
+ * Returns:
+ * - `undefined`: caller is super-admin or already scoped to a concrete `organizationId`
+ * - `null`: caller has verified tenant-wide organization access within `tenantId`
+ * - `string[]`: caller may only access attachments in these organizations (`[]` denies all)
+ *
+ * Fails closed (`[]`) if tenant context is missing or scope resolution fails.
+ */
+export async function resolveAttachmentAllowedOrganizationIds(
+  input: ResolveAttachmentAllowedOrganizationIdsInput,
+): Promise<string[] | null | undefined> {
+  if (input.isSuperAdmin) return undefined
+  if (normalizeOrganizationId(input.organizationId) !== null) return undefined
+  if (!input.tenantId?.trim() || !input.container) return []
+  try {
+    const { resolveAiToolScope } = await import('@open-mercato/core/modules/directory/utils/aiToolScope')
+    const scope = await resolveAiToolScope({
+      tenantId: input.tenantId,
+      organizationId: null,
+      userId: input.userId,
+      principalApiKeyId: input.principalApiKeyId ?? undefined,
+      container: input.container,
+      ...(input.requiredFeatures?.length ? { tool: { requiredFeatures: input.requiredFeatures } } : {}),
+    })
+    if (scope.denyAll) return []
+    if (scope.organizationIds === undefined) return null
+    return [...scope.organizationIds]
+  } catch (error) {
+    logger.warn('Failed to resolve allowed organizations for attachment loading; denying attachments', {
+      tenantId: input.tenantId,
+      err: error,
+    })
+    getTelemetryRuntime()?.reportError(
+      new Error('[internal] Attachment organization scope resolution failed'),
+      {
+        module: 'ai_assistant',
+        code: 'ai_assistant.attachment_org_scope_failed',
+      },
+    )
+    return []
+  }
+}
+
+type ResolvedAttachmentScope =
+  | { kind: 'superadmin' }
+  | { kind: 'deny' }
+  | {
+      kind: 'scoped'
+      tenantId: string
+      organizationId: string | null
+      allowedOrganizationIds: readonly string[] | null
+      allowedOrganizationSet: ReadonlySet<string> | null
+    }
+
+async function resolveAttachmentScope(
+  container: AwilixContainer | undefined,
+  authContext: AiChatRequestContext,
+  requiredFeatures?: readonly string[],
+): Promise<ResolvedAttachmentScope> {
+  if (authContext.isSuperAdmin) return { kind: 'superadmin' }
+  if (authContext.tenantId == null || !authContext.tenantId.trim()) return { kind: 'deny' }
+  const normalizedOrganizationId = normalizeOrganizationId(authContext.organizationId)
+  if (normalizedOrganizationId !== null) {
+    if (
+      Array.isArray(authContext.allowedOrganizationIds) &&
+      !authContext.allowedOrganizationIds.includes(normalizedOrganizationId)
+    ) {
+      return { kind: 'deny' }
+    }
+    return {
+      kind: 'scoped',
+      tenantId: authContext.tenantId,
+      organizationId: normalizedOrganizationId,
+      allowedOrganizationIds: null,
+      allowedOrganizationSet: null,
+    }
+  }
+  const allowed =
+    authContext.allowedOrganizationIds !== undefined
+      ? authContext.allowedOrganizationIds
+      : await resolveAttachmentAllowedOrganizationIds({
+          container,
+          tenantId: authContext.tenantId,
+          organizationId: null,
+          userId: authContext.userId,
+          principalApiKeyId: authContext.principalApiKeyId ?? null,
+          isSuperAdmin: false,
+          requiredFeatures,
+        })
+  if (allowed === null) {
+    return {
+      kind: 'scoped',
+      tenantId: authContext.tenantId,
+      organizationId: null,
+      allowedOrganizationIds: null,
+      allowedOrganizationSet: null,
+    }
+  }
+  if (!Array.isArray(allowed)) return { kind: 'deny' }
+  const normalizedIds = Array.from(
+    new Set(allowed.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)),
+  )
+  if (normalizedIds.length === 0) return { kind: 'deny' }
+  return {
+    kind: 'scoped',
+    tenantId: authContext.tenantId,
+    organizationId: null,
+    allowedOrganizationIds: normalizedIds,
+    allowedOrganizationSet: new Set(normalizedIds),
+  }
 }
 
 export function classifyAttachmentMediaType(mimeType: string | null | undefined): AiAgentAcceptedMediaType {
@@ -198,23 +330,22 @@ async function loadAttachmentRows(
   em: EntityManager,
   attachmentIds: readonly string[],
   authContext: AiChatRequestContext,
+  scope: ResolvedAttachmentScope,
 ): Promise<Map<string, AttachmentRow>> {
-  if (attachmentIds.length === 0) return new Map()
+  if (scope.kind === 'deny' || attachmentIds.length === 0) return new Map()
   // Attachment entity is imported lazily to keep ai-assistant isomorphic — the
   // core package owns the MikroORM metadata and is the only place tests would
   // need to bootstrap for real DB access.
   const { Attachment } = await import('@open-mercato/core/modules/attachments/data/entities')
-  // Tenant isolation is enforced in the SQL WHERE clause, not just the JS
-  // post-filter below: the decryption scope (5th arg) only drives field
-  // decryption, so omitting tenant/org from `where` would let `em.find`
-  // return a row from another tenant. Super-admins bypass the scope. Org-scoped
-  // callers also constrain by org; tenant-wide callers (organizationId === null)
-  // may read any org within their tenant.
+  // The decryption context alone does not filter rows. Apply the resolved tenant
+  // and organization constraints to the entire batch before reading any content.
   const where: Record<string, unknown> = { id: { $in: [...attachmentIds] } }
-  if (!authContext.isSuperAdmin) {
-    where.tenantId = authContext.tenantId
-    if (authContext.organizationId != null) {
-      where.organizationId = authContext.organizationId
+  if (scope.kind === 'scoped') {
+    where.tenantId = scope.tenantId
+    if (scope.organizationId != null) {
+      where.organizationId = scope.organizationId
+    } else if (scope.allowedOrganizationIds !== null) {
+      where.organizationId = { $in: scope.allowedOrganizationIds }
     }
   }
   const records = await findWithDecryption(
@@ -236,20 +367,29 @@ async function loadAttachmentRows(
   return byId
 }
 
-function rowBelongsToCaller(row: AttachmentRow, authContext: AiChatRequestContext): boolean {
-  if (authContext.isSuperAdmin) return true
+function rowBelongsToCaller(row: AttachmentRow, scope: ResolvedAttachmentScope): boolean {
+  if (scope.kind === 'superadmin') return true
+  if (scope.kind === 'deny') return false
   // Tenant scope: fail closed. The record MUST carry the caller's tenant.
   // A null `tenant_id` (a supported "global"/unscoped attachment state) is NOT
   // accessible through the AI path: it has no `partition.isPublic` gate, so a
   // truthiness short-circuit here would leak the bytes / extracted text into a
   // different tenant's LLM context (cross-tenant IDOR, issue #2663). Requiring
   // strict equality also rejects a non-super-admin caller with a null tenant.
-  if (authContext.tenantId == null || row.tenantId !== authContext.tenantId) return false
+  if (row.tenantId !== scope.tenantId) return false
   // Organization scope: when the caller is org-scoped, the record MUST match
   // that organization (this also rejects null-org rows for an org-scoped
-  // caller). Tenant-wide callers (organizationId === null) may read any org
-  // within their tenant.
-  if (authContext.organizationId != null && row.organizationId !== authContext.organizationId) return false
+  // caller). When the caller has `organizationId === null` with a restricted
+  // organization allowlist, the record MUST belong to one of those allowed
+  // organizations (also rejecting null-org rows). Verified tenant-wide callers
+  // (`allowedOrganizationSet === null`) may read any org within their tenant.
+  if (scope.organizationId != null && row.organizationId !== scope.organizationId) return false
+  if (
+    scope.allowedOrganizationSet !== null &&
+    (row.organizationId == null || !scope.allowedOrganizationSet.has(row.organizationId))
+  ) {
+    return false
+  }
   return true
 }
 
@@ -417,9 +557,22 @@ export async function resolveAttachmentParts(
     ? new Set<AiAgentAcceptedMediaType>(input.acceptedMediaTypes)
     : null
 
+  const scope = await resolveAttachmentScope(
+    input.container,
+    input.authContext,
+    input.requiredFeatures,
+  )
+  if (scope.kind === 'deny') {
+    logger.warn('Caller has no allowed organization scope for attachment loading; skipping all attachments', {
+      tenantId: input.authContext.tenantId,
+      organizationId: input.authContext.organizationId,
+    })
+    return []
+  }
+
   let rowsById: Map<string, AttachmentRow>
   try {
-    rowsById = await loadAttachmentRows(em, uniqueIds, input.authContext)
+    rowsById = await loadAttachmentRows(em, uniqueIds, input.authContext, scope)
   } catch (error) {
     logger.warn('Failed to batch-load attachments; skipping', { count: uniqueIds.length, err: error })
     reportAiAssistantError(error, 'ai_assistant.attachment_batch_load_failed', {
@@ -435,7 +588,7 @@ export async function resolveAttachmentParts(
       logger.warn('Attachment not found; skipping', { attachmentId: id })
       continue
     }
-    if (!rowBelongsToCaller(row, input.authContext)) {
+    if (!rowBelongsToCaller(row, scope)) {
       logger.warn('Attachment is out of scope for caller; skipping', { attachmentId: id, tenantId: input.authContext.tenantId, organizationId: input.authContext.organizationId })
       continue
     }
@@ -524,6 +677,7 @@ export async function resolveAttachmentPartsForAgent(input: {
     attachmentIds: input.attachmentIds,
     authContext: input.authContext,
     acceptedMediaTypes: accepted,
+    requiredFeatures: input.agent.requiredFeatures,
     container: input.container,
   })
 }

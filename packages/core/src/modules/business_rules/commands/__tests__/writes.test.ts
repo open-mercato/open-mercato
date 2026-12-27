@@ -318,3 +318,48 @@ test('undo of member removal restores the same scoped membership, ordering and e
     }))
   }
 })
+
+test.each(['delete', 'create'])('restoring a rule after %s conflicts when another active rule has reused its ID', async (action) => {
+  const { em, execute, mark } = fixture()
+  const fields = { ruleId: 'RULE_REUSED', ruleName: 'Sample', entityType: 'WorkOrder', ruleType: 'GUARD' }
+  const rule = Object.assign(new BusinessRule(), fields, { ...scope, id })
+  em.create.mockReturnValue(rule)
+  em.findOne.mockResolvedValue(rule)
+  const change = await execute(`business_rules.rule.${action}`, action === 'create' ? fields : { id })
+  if (action === 'create') await change.undo()
+  mark.mockClear()
+  em.flush.mockRejectedValueOnce(Object.assign(new Error('duplicate active Rule ID'), {
+    code: '23505', constraint: 'business_rules_rule_id_tenant_id_unique',
+  }))
+  await expect(action === 'create' ? change.redo() : change.undo()).rejects.toMatchObject({ status: 409 })
+  expect(mark).not.toHaveBeenCalled()
+})
+
+test('undo and redo of rule rename map unique violation on the Rule ID constraint to 409 undoConflict', async () => {
+  const { em, execute } = fixture()
+  const rule = Object.assign(new BusinessRule(), { ...scope, id, ruleId: 'RULE_OLD', ruleName: 'Sample' })
+  em.findOne.mockResolvedValue(rule)
+  const change = await execute('business_rules.rule.update', { id, ruleId: 'RULE_NEW' })
+  expect(rule.ruleId).toBe('RULE_NEW')
+  const duplicateRuleIdError = Object.assign(
+    new Error('duplicate key value violates unique constraint "business_rules_rule_id_tenant_id_unique"'),
+    { code: '23505', constraint: 'business_rules_rule_id_tenant_id_unique' },
+  )
+  em.flush.mockRejectedValueOnce(duplicateRuleIdError)
+  await expect(change.undo()).rejects.toMatchObject({ status: 409 })
+
+  // Succeed undo, then verify redo also maps the Rule ID unique violation to 409
+  rule.ruleId = 'RULE_NEW'
+  await change.undo()
+  expect(rule.ruleId).toBe('RULE_OLD')
+  em.flush.mockRejectedValueOnce(duplicateRuleIdError)
+  await expect(change.redo()).rejects.toMatchObject({ status: 409 })
+
+  const unrelatedUniqueError = Object.assign(
+    new Error('duplicate key value violates unique constraint "business_rules_pkey"'),
+    { code: '23505', constraint: 'business_rules_pkey' },
+  )
+  rule.ruleId = 'RULE_OLD'
+  em.flush.mockRejectedValueOnce(unrelatedUniqueError)
+  await expect(change.redo()).rejects.toBe(unrelatedUniqueError)
+})

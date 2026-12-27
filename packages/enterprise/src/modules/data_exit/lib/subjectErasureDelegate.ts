@@ -1,3 +1,4 @@
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import {
   DATA_EXIT_ACTION_REQUIRED_FEATURE,
@@ -5,23 +6,50 @@ import {
   DataExitSubjectError,
   type DataExitSubjectActor,
   type DataExitSubjectErasureDelegate,
+  type DataExitSubjectErrorCode,
   type DataExitSubjectRunSummary,
   type DataExitSubjectScope,
 } from '../../../lib/data-exit-subject-contract'
 import type { DataExitRun } from '../data/entities'
 import { isTwoPersonErasureApprovalRequired } from './erasureApprovalPolicy'
+import { requiredFeaturesForErasureMode } from './erasureFeatures'
 import { findRun, findRunByOriginKey } from './runStore'
 import { createDataExitSubjectErasureService, type DataExitSubjectErasureServiceDeps } from './subjectErasureService'
 import { assertActorScope } from './subjectService'
 import { decodePlanHashToken } from './subjectErasurePlanner'
 import { DataExitError } from './tableJsonExporter'
 
-function requireFeature(actor: DataExitSubjectActor, feature: string) {
-  if (!authorizeFeatures([feature], {
+type RbacLike = {
+  loadAcl?(
+    userId: string,
+    scope: { tenantId: string | null; organizationId: string | null; tenantWide?: boolean },
+  ): Promise<{
+    isSuperAdmin: boolean
+    features: string[]
+    organizations: string[] | null
+  }>
+  resolveFeatureOrganizationAccess?(
+    userId: string,
+    required: readonly string[],
+    scope: { tenantId: string },
+  ): Promise<{
+    unrestricted: boolean
+    filterOrganizationIds?: (organizations: readonly { id: string; ancestorIds?: string[] | null }[]) => string[]
+    allowedOrganizationIds?: readonly string[] | null
+    organizationIds?: readonly string[] | null
+  }>
+}
+
+function requireActorFeatures(
+  actor: DataExitSubjectActor,
+  features: readonly string[],
+  errorCode: DataExitSubjectErrorCode = 'forbidden',
+) {
+  if (!authorizeFeatures([...features], {
     grantedFeatures: actor.features,
     unrestricted: actor.isSuperAdmin && !actor.isApiKey,
   })) {
-    throw new DataExitSubjectError('forbidden')
+    throw new DataExitSubjectError(errorCode)
   }
 }
 
@@ -41,11 +69,15 @@ function scopedRun(run: DataExitRun | null, scope: DataExitSubjectScope) {
   return run.kind === 'subject_anonymize' || run.kind === 'subject_delete' ? run : null
 }
 
+function erasureModeForRun(run: DataExitRun): 'hard_delete' | 'anonymize' {
+  return run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize'
+}
+
 function summarize(run: DataExitRun): DataExitSubjectRunSummary {
   return {
     runId: run.id,
     kind: run.kind,
-    action: run.kind === 'subject_delete' ? 'hard_delete' : 'anonymize',
+    action: erasureModeForRun(run),
     status: run.status,
     tenantId: run.tenantId,
     organizationId: run.organizationId ?? null,
@@ -64,6 +96,102 @@ function summarize(run: DataExitRun): DataExitSubjectRunSummary {
 
 export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasureServiceDeps): DataExitSubjectErasureDelegate {
   const service = createDataExitSubjectErasureService(deps)
+
+  const loadOrganizationCandidates = async (
+    scope: DataExitSubjectScope,
+  ): Promise<Array<{ id: string; ancestorIds: string[] | null }> | null> => {
+    const forked = typeof deps.em?.fork === 'function' ? deps.em.fork() : deps.em
+    const connection = typeof forked?.getConnection === 'function' ? forked.getConnection() : null
+    if (!connection || typeof connection.execute !== 'function') return null
+    const query = scope.organizationId
+      ? 'select id, ancestor_ids as "ancestorIds" from organizations where tenant_id = ? and id = ?'
+      : 'select id, ancestor_ids as "ancestorIds" from organizations where tenant_id = ?'
+    const params = scope.organizationId ? [scope.tenantId, scope.organizationId] : [scope.tenantId]
+    const rows = (await connection.execute(query, params)) as Array<{ id: string; ancestorIds?: string[] | null }>
+    return rows.map((row) => ({
+      id: String(row.id),
+      ancestorIds: Array.isArray(row.ancestorIds) ? row.ancestorIds.map(String) : null,
+    }))
+  }
+
+  const requireScopeFeatures = async (
+    actor: DataExitSubjectActor,
+    scope: DataExitSubjectScope,
+    features: readonly string[],
+    errorCode: DataExitSubjectErrorCode = 'forbidden',
+  ): Promise<void> => {
+    if (actor.isSuperAdmin && !actor.isApiKey) {
+      requireActorFeatures(actor, features, errorCode)
+      return
+    }
+    const sameOrganization = (actor.organizationId ?? null) === (scope.organizationId ?? null)
+    if (sameOrganization) {
+      requireActorFeatures(actor, features, errorCode)
+    }
+
+    const rbac = tryResolve<RbacLike>(deps.container, 'rbacService')
+    if (rbac && actor.userId) {
+      if (typeof rbac.resolveFeatureOrganizationAccess === 'function') {
+        const featureAccess = await rbac.resolveFeatureOrganizationAccess(actor.userId, features, {
+          tenantId: scope.tenantId,
+        })
+        if (featureAccess.unrestricted) return
+        if (typeof featureAccess.filterOrganizationIds === 'function') {
+          const organizations = await loadOrganizationCandidates(scope)
+          if (organizations !== null) {
+            const visible = new Set(featureAccess.filterOrganizationIds(organizations))
+            const allowed = scope.organizationId
+              ? visible.has(scope.organizationId)
+              : organizations.length > 0 && organizations.every((org) => visible.has(org.id))
+            if (!allowed) throw new DataExitSubjectError(errorCode)
+            return
+          }
+          if (typeof rbac.loadAcl !== 'function') {
+            throw new DataExitSubjectError(errorCode)
+          }
+        } else if (Array.isArray(featureAccess.allowedOrganizationIds)) {
+          if (!scope.organizationId || !featureAccess.allowedOrganizationIds.includes(scope.organizationId)) {
+            throw new DataExitSubjectError(errorCode)
+          }
+          return
+        } else if (Array.isArray(featureAccess.organizationIds)) {
+          if (!scope.organizationId || !featureAccess.organizationIds.includes(scope.organizationId)) {
+            throw new DataExitSubjectError(errorCode)
+          }
+          return
+        } else {
+          throw new DataExitSubjectError(errorCode)
+        }
+      }
+
+      if (typeof rbac.loadAcl === 'function') {
+        const acl = await rbac.loadAcl(actor.userId, {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          ...(scope.organizationId === null ? { tenantWide: true } : {}),
+        })
+        const aclSuperAdmin = acl.isSuperAdmin && !actor.isApiKey
+        if (!authorizeFeatures([...features], {
+          grantedFeatures: acl.features,
+          unrestricted: aclSuperAdmin,
+        })) {
+          throw new DataExitSubjectError(errorCode)
+        }
+        if (!aclSuperAdmin && acl.organizations !== null && !acl.organizations.includes('__all__')) {
+          if (!scope.organizationId || !acl.organizations.includes(scope.organizationId)) {
+            throw new DataExitSubjectError(errorCode)
+          }
+        }
+        return
+      }
+    }
+
+    if (actor.organizationId !== null && !sameOrganization) {
+      throw new DataExitSubjectError(errorCode)
+    }
+    requireActorFeatures(actor, features, errorCode)
+  }
+
   const policyRequired = async ({ tenantId }: DataExitSubjectScope) => {
     try {
       return await isTwoPersonErasureApprovalRequired(deps.container, tenantId)
@@ -76,8 +204,9 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
   }
 
   const preview: DataExitSubjectErasureDelegate['previewErasure'] = async (actor, input) => {
-    requireFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[input.action])
-    const result = await service.previewErasure(operator(actor, input.scope), {
+    const caller = operator(actor, input.scope)
+    await requireScopeFeatures(actor, input.scope, [DATA_EXIT_ACTION_REQUIRED_FEATURE[input.action]])
+    const result = await service.previewErasure(caller, {
       mode: input.action,
       target: { subjects: input.subjects },
     })
@@ -134,7 +263,7 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
 
     async admitErasure(input) {
       const caller = operator(input.actor, input.scope)
-      requireFeature(input.actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[input.action])
+      await requireScopeFeatures(input.actor, input.scope, [DATA_EXIT_ACTION_REQUIRED_FEATURE[input.action]])
       const existing = scopedRun(await findRunByOriginKey(deps.em, input.scope.tenantId, input.originKey), input.scope)
       if (existing && summarize(existing).action === input.action) {
         return { run: summarize(existing), created: false }
@@ -172,7 +301,11 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
       const run = scopedRun(await findRunByOriginKey(deps.em, scope.tenantId, originKey), scope)
       if (!run) return null
       const summary = summarize(run)
-      requireFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[summary.action])
+      await requireScopeFeatures(
+        actor,
+        scope,
+        requiredFeaturesForErasureMode(erasureModeForRun(run), run.erasurePolicy ?? 'strict'),
+      )
       return summary
     },
 
@@ -181,7 +314,11 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
       const run = scopedRun(await findRun(deps.em, runId), scope)
       if (!run) return null
       const summary = summarize(run)
-      requireFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[summary.action])
+      await requireScopeFeatures(
+        actor,
+        scope,
+        requiredFeaturesForErasureMode(erasureModeForRun(run), run.erasurePolicy ?? 'strict'),
+      )
       return summary
     },
 
@@ -190,10 +327,15 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
         throw new DataExitSubjectError('approval_forbidden')
       }
       const caller = operator(actor, scope)
-      requireFeature(actor, DATA_EXIT_ERASURE_APPROVE_FEATURE)
+      await requireScopeFeatures(actor, scope, [DATA_EXIT_ERASURE_APPROVE_FEATURE], 'approval_forbidden')
       const run = scopedRun(await findRun(deps.em, runId), scope)
       if (!run) throw new DataExitSubjectError('run_not_found')
-      requireFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[summarize(run).action])
+      await requireScopeFeatures(
+        actor,
+        scope,
+        [DATA_EXIT_ERASURE_APPROVE_FEATURE, ...requiredFeaturesForErasureMode(erasureModeForRun(run), run.erasurePolicy ?? 'strict')],
+        'approval_forbidden',
+      )
       try {
         const fresh = await service.approvalPreview(caller, run)
         await service.approveErasure(caller, run, {
@@ -225,8 +367,13 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
       const caller = operator(actor, scope)
       const run = scopedRun(await findRun(deps.em, runId), scope)
       if (!run) throw new DataExitSubjectError('run_not_found')
-      requireFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[summarize(run).action])
-      if (!summarize(run).retryable) throw new DataExitSubjectError('retry_unavailable')
+      const summary = summarize(run)
+      await requireScopeFeatures(
+        actor,
+        scope,
+        requiredFeaturesForErasureMode(erasureModeForRun(run), run.erasurePolicy ?? 'strict'),
+      )
+      if (!summary.retryable) throw new DataExitSubjectError('retry_unavailable')
       try {
         await service.retryErasure(caller, run)
       } catch (error) {
