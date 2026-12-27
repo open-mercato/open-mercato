@@ -6,6 +6,9 @@ const mockGetActiveFormVersionByKey = jest.fn()
 const mockReportError = jest.fn()
 const mockLoggerError = jest.fn()
 const mockLoggerWarn = jest.fn()
+const mockResolveTranslations = jest.fn(async () => ({
+  translate: (_key: string, fallback?: string) => fallback ?? _key,
+}))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () => ({
   getCustomerAuthFromRequest: (...args: unknown[]) => mockGetCustomerAuthFromRequest(...args),
@@ -16,9 +19,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
-  }),
+  resolveTranslations: (...args: unknown[]) => mockResolveTranslations(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -124,5 +125,30 @@ describe('GET /api/forms/by-key/[key]/active', () => {
     expect(response.headers.get('Retry-After')).toBe('5')
     await expect(response.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
     expect(mockReportError).not.toHaveBeenCalled()
+  })
+
+  it('reports translation recovery failures independently while preserving the masked 500 response', async () => {
+    const unexpectedError = new Error('unexpected db failure')
+    const translationError = new Error('i18n failed')
+    mockGetActiveFormVersionByKey.mockRejectedValueOnce(unexpectedError)
+    mockResolveTranslations.mockRejectedValueOnce(translationError)
+
+    const response = await GET(makeRequest(), { params: { key: 'intake' } })
+    const body = await response.json()
+
+    expect(response.status).toBe(500)
+    expect(body).toEqual({
+      error: 'INTERNAL_ERROR',
+      message: 'Something went wrong. Please try again.',
+    })
+    expect(mockReportError).toHaveBeenCalledTimes(2)
+    expect(mockReportError).toHaveBeenNthCalledWith(1, unexpectedError, {
+      module: 'forms',
+      code: 'forms.active_form_load_failed',
+    })
+    expect(mockReportError).toHaveBeenNthCalledWith(2, translationError, {
+      module: 'forms',
+      code: 'forms.active_form_error_translation_failed',
+    })
   })
 })

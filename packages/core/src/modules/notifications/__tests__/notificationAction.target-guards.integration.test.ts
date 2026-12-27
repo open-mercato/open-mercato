@@ -17,6 +17,14 @@ import { gateTaskAction } from '@open-mercato/core/modules/workflows/lib/task-vi
 const mockReportError = jest.fn()
 const mockLoggerError = jest.fn()
 const mockLoggerWarn = jest.fn()
+const mockResolveTranslations = jest.fn(async () => ({
+  t: (_key: string, fallback?: string) => fallback ?? _key,
+  translate: (_key: string, fallback?: string) => fallback ?? _key,
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: (...args: unknown[]) => mockResolveTranslations(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
@@ -389,6 +397,34 @@ describe('notification action route → service → target mutation guard integr
       expect.objectContaining({
         module: 'notifications',
         code: 'notifications.action_execute_failed',
+        attributes: { notificationId: state.notification.id },
+      }),
+    )
+
+    jest.clearAllMocks()
+    const translationError = new Error('i18n store unavailable')
+    jest.mocked(resolveRequestContext).mockRejectedValueOnce(ctxError)
+    mockResolveTranslations.mockRejectedValueOnce(translationError)
+    const fallbackRes = await state.run()
+    const fallbackBody = await fallbackRes.json()
+    expect(fallbackRes.status).toBe(400)
+    expect(fallbackBody).toEqual({ error: 'Failed to execute action' })
+    expect(mockReportError).toHaveBeenCalledTimes(2)
+    expect(mockReportError).toHaveBeenNthCalledWith(
+      1,
+      ctxError,
+      expect.objectContaining({
+        module: 'notifications',
+        code: 'notifications.action_execute_failed',
+        attributes: { notificationId: state.notification.id },
+      }),
+    )
+    expect(mockReportError).toHaveBeenNthCalledWith(
+      2,
+      translationError,
+      expect.objectContaining({
+        module: 'notifications',
+        code: 'notifications.action_error_translation_failed',
         attributes: { notificationId: state.notification.id },
       }),
     )

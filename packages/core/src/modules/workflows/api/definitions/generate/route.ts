@@ -318,6 +318,10 @@ export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
       errorMessage = translate('workflows.aiDraft.serverError', errorMessage)
     } catch (translationError) {
       logger.warn('Failed to resolve translations for workflow draft error', { err: translationError })
+      reportErrorSafely(translationError, {
+        module: 'workflows',
+        code: 'workflows.draft_error_translation_failed',
+      })
     }
     return NextResponse.json({ error: errorMessage }, { status: 500 })
   }

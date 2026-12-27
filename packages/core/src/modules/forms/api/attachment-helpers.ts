@@ -86,6 +86,14 @@ export async function mapAttachmentError(error: unknown): Promise<NextResponse> 
     message = translate('forms.errors.internal', message)
   } catch (translationError) {
     logger.warn('Failed to resolve translations for attachment error', { err: translationError })
+    try {
+      getTelemetryRuntime()?.reportError(translationError, {
+        module: 'forms',
+        code: 'forms.attachment_error_translation_failed',
+      })
+    } catch (telemetryError) {
+      logger.warn('Failed to report attachment translation error to telemetry', { err: telemetryError })
+    }
   }
   return NextResponse.json({ error: 'INTERNAL_ERROR', message }, { status: 500 })
 }

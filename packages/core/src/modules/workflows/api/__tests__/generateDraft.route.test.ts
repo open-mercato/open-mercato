@@ -241,6 +241,30 @@ describe('POST /api/workflows/definitions/generate', () => {
     expect(mockReportError).not.toHaveBeenCalled()
   })
 
+  test('reports translation recovery failures independently in outer catch while preserving masked 500', async () => {
+    const unexpectedError = new Error('outer failure')
+    const translationError = new Error('i18n catalog unavailable')
+    const {
+      resolveOrganizationScopeForRequest,
+    } = require('@open-mercato/core/modules/directory/utils/organizationScope')
+    resolveOrganizationScopeForRequest.mockRejectedValueOnce(unexpectedError)
+    jest.mocked(resolveTranslations).mockRejectedValueOnce(translationError)
+
+    const { response, data } = await run({ prompt: 'Approve refunds over 500' })
+
+    expect(response.status).toBe(500)
+    expect(data).toEqual({ error: 'Failed to generate workflow draft' })
+    expect(mockReportError).toHaveBeenCalledTimes(2)
+    expect(mockReportError).toHaveBeenNthCalledWith(1, unexpectedError, {
+      module: 'workflows',
+      code: 'workflows.draft_route_failed',
+    })
+    expect(mockReportError).toHaveBeenNthCalledWith(2, translationError, {
+      module: 'workflows',
+      code: 'workflows.draft_error_translation_failed',
+    })
+  })
+
   test('refuses a response that is not a workflow instead of returning half of one', async () => {
     setRunner(jest.fn().mockResolvedValue({ summary: 'nothing useful' }))
 

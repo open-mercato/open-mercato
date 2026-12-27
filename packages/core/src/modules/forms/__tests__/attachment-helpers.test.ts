@@ -3,11 +3,12 @@
 const mockReportError = jest.fn()
 const mockLoggerError = jest.fn()
 const mockLoggerWarn = jest.fn()
+const mockResolveTranslations = jest.fn(async () => ({
+  translate: (_key: string, fallback?: string) => fallback ?? _key,
+}))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
-  }),
+  resolveTranslations: (...args: unknown[]) => mockResolveTranslations(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -139,5 +140,30 @@ describe('Forms attachment HTTP guards', () => {
     expect(encRes.status).toBe(503)
     expect(encRes.headers.get('Retry-After')).toBe('6')
     expect(mockReportError).not.toHaveBeenCalled()
+  })
+
+  it('reports translation recovery failures independently while preserving the masked 500 response', async () => {
+    jest.clearAllMocks()
+    const unexpectedError = new Error('storage boom')
+    const translationError = new Error('i18n catalog unavailable')
+    mockResolveTranslations.mockRejectedValueOnce(translationError)
+
+    const response = await mapAttachmentError(unexpectedError)
+    const body = await response.json()
+
+    expect(response.status).toBe(500)
+    expect(body).toEqual({
+      error: 'INTERNAL_ERROR',
+      message: 'Something went wrong. Please try again.',
+    })
+    expect(mockReportError).toHaveBeenCalledTimes(2)
+    expect(mockReportError).toHaveBeenNthCalledWith(1, unexpectedError, {
+      module: 'forms',
+      code: 'forms.attachment_request_failed',
+    })
+    expect(mockReportError).toHaveBeenNthCalledWith(2, translationError, {
+      module: 'forms',
+      code: 'forms.attachment_error_translation_failed',
+    })
   })
 })

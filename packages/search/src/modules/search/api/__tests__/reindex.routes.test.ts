@@ -809,7 +809,7 @@ describe('POST /api/search/reindex', () => {
     )
   })
 
-  test('runReindex inner catch preserves EncryptionUnavailableError 503 Retry-After and isolates cleanup faults from duplicate reporting', async () => {
+  test('runReindex inner catch preserves EncryptionUnavailableError 503 Retry-After and reports independent cleanup faults', async () => {
     const mockDb = { db: true }
     const mockEm = { getKysely: jest.fn(() => mockDb) }
     const strategy = {
@@ -833,8 +833,11 @@ describe('POST /api/search/reindex', () => {
       dispose: jest.fn().mockResolvedValue(undefined),
     })
 
+    const httpProgressError = new Error('progress table unavailable')
+    const httpLockError = new Error('lock table unavailable')
     searchIndexer.reindexEntityToFulltext.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 9 }))
-    mockClearReindexLock.mockRejectedValueOnce(new Error('lock table unavailable'))
+    mockFailReindexProgress.mockRejectedValueOnce(httpProgressError)
+    mockClearReindexLock.mockRejectedValueOnce(httpLockError)
     const encRes = await fulltextReindexPost(makeRequest({ action: 'reindex', entityId: 'test:product', useQueue: false }))
     expect(encRes.status).toBe(503)
     expect(encRes.headers.get('Retry-After')).toBe('9')
@@ -842,7 +845,15 @@ describe('POST /api/search/reindex', () => {
     expect(mockFailReindexProgress).toHaveBeenCalledWith(expect.objectContaining({
       errorMessage: 'Reindex operation failed.',
     }))
-    expect(mockReportError).not.toHaveBeenCalled()
+    expect(mockReportError).toHaveBeenCalledTimes(2)
+    expect(mockReportError).toHaveBeenCalledWith(
+      httpProgressError,
+      { module: 'search', code: 'search.reindex_progress_fail_failed', attributes: { action: 'reindex' } },
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      httpLockError,
+      { module: 'search', code: 'search.reindex_lock_clear_failed', attributes: { action: 'reindex' } },
+    )
 
     jest.clearAllMocks()
     mockAuth()
@@ -853,20 +864,40 @@ describe('POST /api/search/reindex', () => {
     mockGetReindexLockStatus.mockResolvedValue(null)
     mockManagedAcquisition()
     const marker = 'INTERNAL_MARKER_SEARCH_CLEANUP_13957'
-    searchIndexer.reindexEntityToFulltext.mockRejectedValueOnce(new Error(`primary boom ${marker}`))
-    mockRecordIndexerError.mockRejectedValueOnce(new Error('error log db down'))
-    mockFailReindexProgress.mockRejectedValueOnce(new Error('progress db down'))
-    mockClearReindexLock.mockRejectedValueOnce(new Error('lock db down'))
+    const primaryError = new Error(`primary boom ${marker}`)
+    const logError = new Error('error log db down')
+    const progressError = new Error('progress db down')
+    const lockError = new Error('lock db down')
+    searchIndexer.reindexEntityToFulltext.mockRejectedValueOnce(primaryError)
+    mockRecordIndexerError.mockRejectedValueOnce(logError)
+    mockFailReindexProgress.mockRejectedValueOnce(progressError)
+    mockClearReindexLock.mockRejectedValueOnce(lockError)
 
     const failRes = await fulltextReindexPost(makeRequest({ action: 'reindex', entityId: 'test:product', useQueue: false }))
     const failBody = await failRes.json()
     expect(failRes.status).toBe(500)
     expect(failBody).toEqual({ error: 'Reindex operation failed. Please try again or contact support.' })
     expect(JSON.stringify(failBody)).not.toContain(marker)
-    expect(mockReportError).toHaveBeenCalledTimes(1)
-    expect(mockReportError).toHaveBeenCalledWith(
-      expect.objectContaining({ message: `primary boom ${marker}` }),
-      expect.objectContaining({ module: 'search', code: 'search.reindex_failed' }),
+    expect(mockReportError).toHaveBeenCalledTimes(4)
+    expect(mockReportError).toHaveBeenNthCalledWith(
+      1,
+      primaryError,
+      { module: 'search', code: 'search.reindex_failed', attributes: { action: 'reindex' } },
+    )
+    expect(mockReportError).toHaveBeenNthCalledWith(
+      2,
+      logError,
+      { module: 'search', code: 'search.reindex_error_log_failed', attributes: { action: 'reindex' } },
+    )
+    expect(mockReportError).toHaveBeenNthCalledWith(
+      3,
+      progressError,
+      { module: 'search', code: 'search.reindex_progress_fail_failed', attributes: { action: 'reindex' } },
+    )
+    expect(mockReportError).toHaveBeenNthCalledWith(
+      4,
+      lockError,
+      { module: 'search', code: 'search.reindex_lock_clear_failed', attributes: { action: 'reindex' } },
     )
   })
 

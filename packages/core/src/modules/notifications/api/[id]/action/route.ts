@@ -110,7 +110,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         const { t } = await resolveTranslations()
         fallback = t('notifications.error.action', fallback)
       } catch (translationError) {
-        logger.warn('Failed to resolve translations for notification action error', { err: translationError })
+        logger.warn('Failed to resolve translations for notification action error', {
+          notificationId: id,
+          err: translationError,
+        })
+        try {
+          getTelemetryRuntime()?.reportError(translationError, {
+            module: 'notifications',
+            code: 'notifications.action_error_translation_failed',
+            attributes: { notificationId: id },
+          })
+        } catch (telemetryError) {
+          logger.warn('Failed to report notification action translation error to telemetry', { err: telemetryError })
+        }
       }
     }
     return Response.json({ error: fallback }, { status: 400 })

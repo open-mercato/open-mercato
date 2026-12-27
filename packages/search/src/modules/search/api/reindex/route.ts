@@ -606,6 +606,7 @@ async function runReindex(container: AwilixContainer, {
           err: cleanupError,
           tenantId,
         })
+        reportSearchError('search.reindex', cleanupError, 'search.reindex_progress_fail_failed', { action })
       }
       return await crudHttpErrorResponse(error)
     }
@@ -636,6 +637,7 @@ async function runReindex(container: AwilixContainer, {
         err: logError,
         tenantId,
       })
+      reportSearchError('search.reindex', logError, 'search.reindex_error_log_failed', { action })
     }
 
     try {
@@ -653,6 +655,7 @@ async function runReindex(container: AwilixContainer, {
         err: progressError,
         tenantId,
       })
+      reportSearchError('search.reindex', progressError, 'search.reindex_progress_fail_failed', { action })
     }
 
     // Return generic message to client - don't expose internal error details
@@ -673,6 +676,7 @@ async function runReindex(container: AwilixContainer, {
           err: lockError,
           tenantId,
         })
+        reportSearchError('search.reindex', lockError, 'search.reindex_lock_clear_failed', { action })
       }
     }
   }
