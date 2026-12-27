@@ -1,0 +1,207 @@
+{
+  "target": {
+    "prNumber": 14193,
+    "headSha": "91c2fdb9e370d5733b2dc6ac5e9ec823b6048387"
+  },
+  "route": "/backend/checkout/pay-links/838b9243-27dd-4c23-a579-7e9da0dbe89d",
+  "initialSetup": {
+    "name": "Independent 14193 checkout QA",
+    "title": "Independent editor QA",
+    "gatewayProviderKey": "mock",
+    "checkoutType": "simple_checkout",
+    "pricingMode": "fixed",
+    "status": "draft",
+    "cartTemplateLines": []
+  },
+  "uiAction": "Add own product, quantity0 refusal, corrected quantity3 and USD12.34 save; no other fields edited",
+  "beforeVersion": "2026-12-27T19:34:35.372Z",
+  "afterVersion": "2026-12-27T19:37:30.401Z",
+  "untouchedDelta": [
+    {
+      "field": "primaryColor",
+      "before": null,
+      "after": "#1E3A8A"
+    },
+    {
+      "field": "secondaryColor",
+      "before": null,
+      "after": "#F59E0B"
+    },
+    {
+      "field": "backgroundColor",
+      "before": null,
+      "after": "#F8F4EE"
+    },
+    {
+      "field": "fixedPriceCurrencyCode",
+      "before": null,
+      "after": "USD"
+    },
+    {
+      "field": "customAmountCurrencyCode",
+      "before": null,
+      "after": "USD"
+    },
+    {
+      "field": "customerFieldsSchema",
+      "before": [
+        {
+          "key": "firstName",
+          "kind": "text",
+          "fixed": false,
+          "label": "First name",
+          "required": true,
+          "sortOrder": 0,
+          "placeholder": "Jane"
+        },
+        {
+          "key": "lastName",
+          "kind": "text",
+          "fixed": false,
+          "label": "Last name",
+          "required": true,
+          "sortOrder": 1,
+          "placeholder": "Doe"
+        },
+        {
+          "key": "email",
+          "kind": "text",
+          "fixed": false,
+          "label": "Email",
+          "required": true,
+          "sortOrder": 2,
+          "placeholder": "jane@company.com"
+        },
+        {
+          "key": "phone",
+          "kind": "text",
+          "fixed": false,
+          "label": "Phone",
+          "required": false,
+          "sortOrder": 3,
+          "placeholder": "+1 555 123 4567"
+        },
+        {
+          "key": "companyName",
+          "kind": "text",
+          "fixed": false,
+          "label": "Company name",
+          "required": false,
+          "sortOrder": 4,
+          "placeholder": "Acme Inc."
+        },
+        {
+          "key": "companyId",
+          "kind": "text",
+          "fixed": false,
+          "label": "Company ID",
+          "required": false,
+          "sortOrder": 5,
+          "placeholder": "VAT / registration number"
+        },
+        {
+          "key": "address",
+          "kind": "multiline",
+          "fixed": false,
+          "label": "Address",
+          "required": false,
+          "sortOrder": 6,
+          "placeholder": "Street, city, postal code"
+        }
+      ],
+      "after": [
+        {
+          "key": "firstName",
+          "kind": "text",
+          "fixed": false,
+          "label": "First name",
+          "options": [],
+          "required": true,
+          "sortOrder": 0,
+          "placeholder": "Jane"
+        },
+        {
+          "key": "lastName",
+          "kind": "text",
+          "fixed": false,
+          "label": "Last name",
+          "options": [],
+          "required": true,
+          "sortOrder": 1,
+          "placeholder": "Doe"
+        },
+        {
+          "key": "email",
+          "kind": "text",
+          "fixed": false,
+          "label": "Email",
+          "options": [],
+          "required": true,
+          "sortOrder": 2,
+          "placeholder": "jane@company.com"
+        },
+        {
+          "key": "phone",
+          "kind": "text",
+          "fixed": false,
+          "label": "Phone",
+          "options": [],
+          "required": false,
+          "sortOrder": 3,
+          "placeholder": "+1 555 123 4567"
+        },
+        {
+          "key": "companyName",
+          "kind": "text",
+          "fixed": false,
+          "label": "Company name",
+          "options": [],
+          "required": false,
+          "sortOrder": 4,
+          "placeholder": "Acme Inc."
+        },
+        {
+          "key": "companyId",
+          "kind": "text",
+          "fixed": false,
+          "label": "Company ID",
+          "options": [],
+          "required": false,
+          "sortOrder": 5,
+          "placeholder": "VAT / registration number"
+        },
+        {
+          "key": "address",
+          "kind": "multiline",
+          "fixed": false,
+          "label": "Address",
+          "options": [],
+          "required": false,
+          "sortOrder": 6,
+          "placeholder": "Street, city, postal code"
+        }
+      ]
+    }
+  ],
+  "expectedLine": [
+    {
+      "id": "74138615-0d42-46ac-a1f3-94c8a25184b2",
+      "productId": "4b77dcf2-32f3-43e8-b062-788969c6a76f",
+      "variantId": null,
+      "name": "Independent 14193 product with a deliberately long descriptive name for narrow editor testing",
+      "description": null,
+      "sku": "independent-14193-qa",
+      "quantity": 3,
+      "unitPriceOverride": {
+        "amount": "12.34",
+        "currencyCode": "USD"
+      },
+      "currencyCode": "USD",
+      "imageUrl": null,
+      "isQuantityEditable": false,
+      "sortOrder": 0,
+      "updatedAt": "2026-12-27T19:37:30.389Z"
+    }
+  ]
+}
+
