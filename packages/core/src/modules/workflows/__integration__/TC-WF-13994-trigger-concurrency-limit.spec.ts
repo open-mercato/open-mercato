@@ -54,7 +54,7 @@ function buildTriggeredWaitDefinition(workflowId: string, stamp: string) {
               activityName: 'Hold active run',
               activityType: 'WAIT',
               async: true,
-              config: { duration: 'PT30S' },
+              config: { duration: 'PT5M' },
             },
           ],
         },
@@ -149,6 +149,7 @@ test.describe('TC-WF-13994: event trigger maxConcurrentInstances holds under par
         buildTriggeredWaitDefinition(workflowId, `parallel-${stamp}`),
       )
 
+      const seenInstanceIds = new Set<string>()
       for (let round = 1; round <= 2; round += 1) {
         const roundTeamIds = await Promise.all(
           Array.from({ length: 10 }, (_, idx) =>
@@ -175,10 +176,17 @@ test.describe('TC-WF-13994: event trigger maxConcurrentInstances holds under par
 
         const instances = await listWorkflowInstances(request, token, workflowId)
         const activeInstances = instances.filter((item) => ACTIVE_STATUSES.has(String(item.status ?? '')))
+        const newInstances = instances.filter((item) => !seenInstanceIds.has(item.id))
         expect(
           activeInstances,
           `round ${round}: expected exactly 1 active run under maxConcurrentInstances=1, found ${activeInstances.length}`,
         ).toHaveLength(1)
+        expect(
+          newInstances,
+          `round ${round}: expected exactly 1 started run in this round, found ${newInstances.length}`,
+        ).toHaveLength(1)
+
+        for (const item of newInstances) seenInstanceIds.add(item.id)
 
         await cancelInstances(
           request,
@@ -239,6 +247,7 @@ test.describe('TC-WF-13994: event trigger maxConcurrentInstances holds under par
       const instances = await listWorkflowInstances(request, token, workflowId)
       const activeInstances = instances.filter((item) => ACTIVE_STATUSES.has(String(item.status ?? '')))
       expect(activeInstances).toHaveLength(1)
+      expect(instances).toHaveLength(1)
     } finally {
       await disableDefinitionIfExists(request, token, definitionId)
       const remaining = await listWorkflowInstances(request, token, workflowId).catch(() => [])
