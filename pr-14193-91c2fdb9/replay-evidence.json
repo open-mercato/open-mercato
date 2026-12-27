@@ -1,0 +1,89 @@
+{
+  "target": {
+    "prNumber": 14193,
+    "headSha": "91c2fdb9e370d5733b2dc6ac5e9ec823b6048387"
+  },
+  "layer": "independently authored API actions",
+  "linkId": "838b9243-27dd-4c23-a579-7e9da0dbe89d",
+  "sourceId": "9978844a-9b90-406a-9db0-7ef972f8956e",
+  "steps": [
+    {
+      "action": "Undo own aggregate line quantity4 to3",
+      "status": 200,
+      "observed": {
+        "status": 200,
+        "title": "Independent editor QA",
+        "subtitle": "Independent second actor kept",
+        "updatedAt": "2026-12-27T19:43:10.440Z",
+        "lines": [
+          {
+            "id": "74138615-0d42-46ac-a1f3-94c8a25184b2",
+            "quantity": 3,
+            "unitPriceOverride": {
+              "amount": "15.67",
+              "currencyCode": "USD"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "action": "Redo own aggregate line quantity3 to4",
+      "status": 200,
+      "observed": {
+        "status": 200,
+        "title": "Independent editor QA",
+        "subtitle": "Independent second actor kept",
+        "updatedAt": "2026-12-27T19:43:10.818Z",
+        "lines": [
+          {
+            "id": "74138615-0d42-46ac-a1f3-94c8a25184b2",
+            "quantity": 4,
+            "unitPriceOverride": {
+              "amount": "15.67",
+              "currencyCode": "USD"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "action": "Repeat consumed redo",
+      "status": 400,
+      "observed": {
+        "status": 200,
+        "title": "Independent editor QA",
+        "subtitle": "Independent second actor kept",
+        "updatedAt": "2026-12-27T19:43:10.818Z",
+        "lines": [
+          {
+            "id": "74138615-0d42-46ac-a1f3-94c8a25184b2",
+            "quantity": 4,
+            "unitPriceOverride": {
+              "amount": "15.67",
+              "currencyCode": "USD"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "before": {
+    "status": 200,
+    "title": "Independent editor QA",
+    "subtitle": "Independent second actor kept",
+    "updatedAt": "2026-12-27T19:41:39.773Z",
+    "lines": [
+      {
+        "id": "74138615-0d42-46ac-a1f3-94c8a25184b2",
+        "quantity": 4,
+        "unitPriceOverride": {
+          "amount": "15.67",
+          "currencyCode": "USD"
+        }
+      }
+    ]
+  },
+  "repeatLeavesStateUnchanged": true,
+  "result": "PASS"
+}
