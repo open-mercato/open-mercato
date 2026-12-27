@@ -1,9 +1,14 @@
 /** @jest-environment node */
 
 import type { AwilixContainer } from 'awilix'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SyncCursor } from '@open-mercato/core/modules/data_sync/data/entities'
 import { SyncExternalIdMapping } from '@open-mercato/core/modules/integrations/data/entities'
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: jest.fn(),
+}))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ t: (key: string) => key }),
@@ -82,6 +87,11 @@ describe('deleteImportedProductsWithProgress resets both cursor surfaces', () =>
     execute.mockRejectedValueOnce(new Error('delete failed'))
     const summary = await deleteImportedProductsWithProgress({ container, progressJobId: 'job-1', scope: SCOPE })
     expect(summary).toMatchObject({ deletedProductCount: 1, skippedProductCount: 1 })
+    expect(reportTelemetryError).toHaveBeenCalledTimes(1)
+    expect(reportTelemetryError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '[internal] Akeneo imported product deletion failed.' }),
+      { module: 'sync_akeneo', code: 'sync_akeneo.product_deletion_failed' },
+    )
     expect(failJob).toHaveBeenCalledWith('job-1', expect.objectContaining({
       resultSummary: expect.objectContaining({ failedProductIds: ['survivor'] }),
     }), SCOPE)

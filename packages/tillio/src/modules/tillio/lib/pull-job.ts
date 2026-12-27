@@ -1,5 +1,6 @@
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -252,7 +253,9 @@ export async function runTillioPullJob(params: {
   const heartbeat = setInterval(() => {
     if (pendingHeartbeat || !progressService.touchJobHeartbeat) return
     pendingHeartbeat = progressService.touchJobHeartbeat(payload.progressJobId, progressContext)
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        reportTelemetryError(error, { module: 'tillio', code: 'tillio.heartbeat_failed' })
+      })
       .finally(() => { pendingHeartbeat = undefined })
   }, HEARTBEAT_INTERVAL_MS)
 

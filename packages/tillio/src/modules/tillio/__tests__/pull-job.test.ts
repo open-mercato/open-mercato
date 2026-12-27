@@ -111,7 +111,8 @@ describe('runTillioPullJob', () => {
   it('keeps the job alive through slow fetch and ingestion and stops after completion', async () => {
     jest.useFakeTimers()
     try {
-      const touchJobHeartbeat = jest.fn().mockResolvedValue(undefined)
+      const heartbeatError = new Error('heartbeat unavailable')
+      const touchJobHeartbeat = jest.fn().mockRejectedValueOnce(heartbeatError).mockResolvedValue(undefined)
       const progressService = createProgressService({ touchJobHeartbeat })
       const adapter = createAdapter([])
       const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 65_000))
@@ -127,6 +128,7 @@ describe('runTillioPullJob', () => {
       const job = runTillioPullJob({ container, payload, adapter })
       await jest.advanceTimersByTimeAsync(60_000)
       expect(touchJobHeartbeat).toHaveBeenCalledWith(payload.progressJobId, payload.scope)
+      expect(reportTelemetryError).toHaveBeenCalledWith(heartbeatError, { module: 'tillio', code: 'tillio.heartbeat_failed' })
       touchJobHeartbeat.mockClear()
       await jest.advanceTimersByTimeAsync(70_000)
       await job

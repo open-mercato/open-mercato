@@ -3,6 +3,7 @@ import type { AwilixContainer } from 'awilix'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ProgressService, ProgressServiceContext } from '@open-mercato/core/modules/progress/lib/progressService'
 import { CatalogProduct } from '@open-mercato/core/modules/catalog/data/entities'
 import { SyncCursor } from '@open-mercato/core/modules/data_sync/data/entities'
@@ -177,6 +178,10 @@ export async function deleteImportedProductsWithProgress(params: {
       })
       deletedProductCount += 1
     } catch {
+      reportTelemetryError(new Error('[internal] Akeneo imported product deletion failed.'), {
+        module: 'sync_akeneo',
+        code: 'sync_akeneo.product_deletion_failed',
+      })
       failedProductIds.push(productId)
     }
 
