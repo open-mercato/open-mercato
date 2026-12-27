@@ -216,3 +216,7 @@ Use `customers.people.view` and `customers.email.compose` for outreach. Mailbox 
   records and command audit entry with independent CRM reads. The test checks a second key, concurrent
   copies of one request and a rejected write. It also checks the selected deal total, completes a call,
   verifies contact recency and hands a win to a named owner. It has no provider or live-send dependency.
+- In the same isolated runner, run `TC-CRM-EMAIL-AGENT-010` and `TC-AI-MCP-CRM-021` with the test mailbox
+  provider enabled. They check mailbox ownership and replies, then exercise the confirmation endpoint
+  with a pending-action fixture. The network-free adapter accepts one message and rejects another.
+  Only the rejected message should return a retry proposal. Never enable the test provider in production.

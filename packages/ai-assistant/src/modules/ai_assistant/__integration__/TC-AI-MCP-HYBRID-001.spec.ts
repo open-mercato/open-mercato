@@ -26,8 +26,8 @@ test('TC-AI-MCP-HYBRID-001: a provisioned key follows its owner, organization, r
   let server: McpHttpServerHandle | null = null
 
   async function provision(email: string, rotate = false) {
-    await promisify(execFile)('yarn', [
-      'mercato', 'ai_assistant', 'mcp:ensure-api-key', '--email', email, '--file', file, '--name', name,
+    await promisify(execFile)(process.execPath, [
+      'scripts/mercato-cli.mjs', 'ai_assistant', 'mcp:ensure-api-key', '--email', email, '--file', file, '--name', name,
       ...(rotate ? ['--rotate'] : []),
     ], { cwd: resolveAppRoot(), env: { ...process.env, OM_DEV_HYBRID_MCP: '1' }, timeout: 60000 })
     return (await readFile(file, 'utf8')).trim()

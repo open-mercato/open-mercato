@@ -93,5 +93,7 @@ Each persisted effect uses a domain command or existing proposal execution path.
 
 ## Changelog
 
+- 2026-12-27 — Preserved full mailbox generations as decimal strings in tool results and approval evidence. Added TC-AI-MCP-CRM-021 to check staff confirmation, successful delivery and rejection through the network-free test provider.
+
 - 2026-12-27 — Bound company membership reads, verified non-aligned offsets, pinned stage settings at preview and command time across all four deal writers and added a fresh reply check at dispatch. Added a synthetic mailbox scenario for visibility, preview and reply handling.
 - 2026-12-27 — Defined the supervised CRM journey and its verification boundary. Recorded the scope review and clarified reporting, replay and commercial approval requirements. Integrated request-scoped authorization from #14415 and documented stdio lifetime and verification backoff. Added current-link checks, primary-contact selection, explicit stage consent, reconciliation for uncertain delivery and separate Sales review of unversioned changes.
