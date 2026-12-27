@@ -1,10 +1,11 @@
 import { z } from 'zod'
 import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
+import type { RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { companyIdentifierPreviewSchema } from '../data/validators'
 import { findCustomerIdsByAddress } from '../lib/findPeopleByAddresses'
 import { normalizePhoneLookupDigits } from '../lib/personPhoneLookup'
-import { canReadCustomerParents, resolveEm } from './_shared'
+import { canReadCustomerParents, projectCustomerNames, readProjectedString, resolveEm } from './_shared'
 import { runCustomerApi } from './api-operation'
 import type { CustomersAiToolDefinition, CustomersToolContext } from './types'
 import intakeRecordTools from './intake-records'
@@ -38,15 +39,19 @@ type MatchPage = {
 }
 type Affiliation = { id: string; companyId: string; displayName: string; isPrimary: boolean }
 
+function matchesProjectedEmail(row: MatchPage['items'][number], email: string) {
+  const addresses = [row.primary_email, row.primaryEmail].filter((value) => value !== undefined)
+  return addresses.length > 0 && addresses.every((value) => readProjectedString(value)?.trim().toLowerCase() === email)
+}
+
 // Plaintext equality on an encrypted primary_email misses existing leads.
 // Resolve scoped candidate IDs first, then use the normal lists for projection
 // and recheck the returned addresses. Never select a single "best" duplicate.
-async function matchEmail(ctx: CustomersToolContext, email: string) {
+async function matchEmail(ctx: CustomersToolContext, email: string, access: RecordReadGuard) {
   const scope = await resolveAiToolScope({ ...ctx, tool: matchLead })
   if (scope.denyAll || !scope.organizationId || scope.organizationId !== ctx.organizationId) {
     throw new Error('[internal] Select an authorized organization before checking lead addresses')
   }
-  const access = resolveAiToolRecordReadGuard(ctx, matchLead.requiredFeatures)
   const org = { tenantId: scope.tenantId, organizationId: scope.organizationId }
   const candidates = async (kind: 'person' | 'company') => {
     const ids: string[] = []
@@ -80,7 +85,8 @@ const matchLead: CustomersAiToolDefinition = {
     }
     const search = (path: '/customers/people' | '/customers/companies', query: { ids: string } | { search: string }) =>
       runCustomerApi<MatchPage>(ctx, { method: 'GET', path, query: { ...query, page: 1, pageSize } }, matchLead)
-    const [personIds, companyIds] = email ? await matchEmail(ctx, email) : [[], []]
+    const access = resolveAiToolRecordReadGuard(ctx, matchLead.requiredFeatures)
+    const [personIds, companyIds] = email ? await matchEmail(ctx, email, access) : [[], []]
     const [emailPeople, emailCompanies, phoneResult, phonePeople, phoneCompanies] = await Promise.all([
       personIds.length ? search('/customers/people', { ids: personIds.join(',') }) : null,
       companyIds.length ? search('/customers/companies', { ids: companyIds.join(',') }) : null,
@@ -98,25 +104,40 @@ const matchLead: CustomersAiToolDefinition = {
     ))
     const extraCompanies = companyPhoneLookupUnverified && await search('/customers/companies', { search: digits })
     let truncated = personIds.length > pageSize || companyIds.length > pageSize
-    for (const [page, target] of [
-      [emailPeople, people], [emailCompanies, companies], [phonePeople, people],
-      [phoneCompanies, companies], [extraCompanies, companies],
+    // A missing, masked or changed address on the requested page cannot
+    // establish absence. Do not return the unprojected candidate as evidence.
+    const unverifiedPeople = new Set(personIds)
+    const unverifiedCompanies = new Set(companyIds)
+    for (const [page, target, unverified] of [
+      [emailPeople, people, unverifiedPeople], [emailCompanies, companies, unverifiedCompanies],
+      [phonePeople, people, null], [phoneCompanies, companies, null], [extraCompanies, companies, null],
     ] as const) {
       if (!page) continue
       if (page.totalIsCapped || page.total > page.items.length) truncated = true
       for (const row of page.items) {
+        if (unverified && !unverified.has(row.id)) continue
         const name = row.display_name ?? row.displayName ?? null
-        if (email && (row.primary_email ?? row.primaryEmail)?.trim().toLowerCase() === email) add(target, row.id, name, 'email')
+        if (email && matchesProjectedEmail(row, email)) {
+          unverified?.delete(row.id)
+          add(target, row.id, name, 'email')
+        }
         if (digits && normalizePhoneLookupDigits(row.primary_phone ?? row.primaryPhone) === digits) add(target, row.id, name, 'phone')
       }
     }
-    if (phoneResult && phoneResult.match) add(people, phoneResult.match.id, phoneResult.match.displayName, 'phone')
+    if (phoneResult && phoneResult.match) {
+      const { id } = phoneResult.match
+      const names = await projectCustomerNames(access, [phoneResult.match])
+      add(people, id, names.get(id) ?? null, 'phone')
+    }
     if (people.size > pageSize || companies.size > pageSize) truncated = true
     const candidates = await Promise.all([...people.values()].slice(0, pageSize).map(async (person) => {
       const { items } = await runCustomerApi<{ items: Affiliation[] }>(ctx, {
         method: 'GET', path: `/customers/people/${z.string().uuid().parse(person.id)}/companies`,
       }, matchLead)
-      const affiliations = items.map(({ id, companyId, displayName, isPrimary }) => ({ linkId: id, companyId, displayName, isPrimary }))
+      const names = await projectCustomerNames(access, items.map(({ companyId, displayName }) => ({ id: companyId, displayName })))
+      const affiliations = items.map(({ id, companyId, isPrimary }) => ({
+        linkId: id, companyId, displayName: names.get(companyId) ?? null, isPrimary,
+      }))
       return {
         ...person,
         affiliations,
@@ -124,7 +145,7 @@ const matchLead: CustomersAiToolDefinition = {
       }
     }))
     const ambiguous = truncated || people.size + companies.size > 1
-    const incomplete = candidates.some((person) =>
+    const incomplete = unverifiedPeople.size > 0 || unverifiedCompanies.size > 0 || candidates.some((person) =>
       person.matchesCompany === false || !person.matchedBy.includes('email') || (digits && !person.matchedBy.includes('phone')),
     )
     return {

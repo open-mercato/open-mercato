@@ -196,6 +196,27 @@ describe('deal list association permissions', () => {
     }
   })
 
+  it('preserves the primary link flag without relying on person order or querying each contact', async () => {
+    mockUserHasAllFeatures.mockImplementation(async (_actor: string, [feature]: string[], scope: { organizationId: string }) =>
+      feature === 'customers.people.view' && scope.organizationId === firstOrganizationId)
+    const deal = { id: fixtures[0].id }
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { deal, person: { id: 'secondary', displayName: 'Secondary' }, isPrimary: false },
+      { deal, person: fixtures[0].person, isPrimary: true },
+    ])
+    const response = await GET(new Request(listUrl))
+    expect(await response.json()).toMatchObject({
+      items: [
+        { id: deal.id, people: [
+          { id: 'secondary', label: 'Secondary', isPrimary: false },
+          { id: 'person-1', label: 'First Contact', isPrimary: true },
+        ] },
+        { id: fixtures[1].id, ...noAssociations },
+      ],
+    })
+    expect(mockFindWithDecryption).toHaveBeenCalledTimes(1)
+  })
+
   it('uses the API key subject for a delegated key’s scoped grants', async () => {
     const keyId = '66666666-6666-4666-8666-666666666666'
     const subject = `api_key:${keyId}`

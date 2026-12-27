@@ -62,7 +62,6 @@ jest.mock('@/.mercato/generated/inbox-actions.generated', () => {
 function createMockEm() {
   const em: Record<string, jest.Mock> = {
     fork: jest.fn(),
-    transactional: jest.fn((run) => run(em)),
     findOne: jest.fn(),
     find: jest.fn(),
     nativeUpdate: jest.fn(),
@@ -88,7 +87,7 @@ const mockEventBus = {
 }
 
 const mockContainer = {
-  resolve: jest.fn((token: string) => {
+  resolve: jest.fn((token: string): unknown => {
     if (token === 'rbacService') return mockRbacService
     if (token === 'commandBus') return mockCommandBus
     return null
@@ -520,7 +519,7 @@ describe('executionEngine', () => {
         { status: 'accepted' },
       ])
 
-      await recalculateProposalStatus(em as any, 'p-1')
+      await recalculateProposalStatus(em as any, 'p-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
 
       expect(proposal.status).toBe('accepted')
       expect(em.flush).toHaveBeenCalled()
@@ -535,7 +534,7 @@ describe('executionEngine', () => {
         { status: 'rejected' },
       ])
 
-      await recalculateProposalStatus(em as any, 'p-1')
+      await recalculateProposalStatus(em as any, 'p-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
 
       expect(proposal.status).toBe('rejected')
     })
@@ -549,7 +548,7 @@ describe('executionEngine', () => {
         { status: 'pending' },
       ])
 
-      await recalculateProposalStatus(em as any, 'p-1')
+      await recalculateProposalStatus(em as any, 'p-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
 
       expect(proposal.status).toBe('partial')
     })
@@ -563,7 +562,7 @@ describe('executionEngine', () => {
         { status: 'pending' },
       ])
 
-      await recalculateProposalStatus(em as any, 'p-1')
+      await recalculateProposalStatus(em as any, 'p-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
 
       expect(proposal.status).toBe('pending')
       expect(em.flush).toHaveBeenCalledTimes(0)
@@ -575,7 +574,7 @@ describe('executionEngine', () => {
       mockLockProposal.mockResolvedValueOnce(proposal)
       mockFindWithDecryption.mockResolvedValueOnce([])
 
-      await recalculateProposalStatus(em as any, 'p-1')
+      await recalculateProposalStatus(em as any, 'p-1', { tenantId: 'tenant-1', organizationId: 'org-1' })
 
       expect(proposal.status).toBe('pending')
       expect(em.flush).toHaveBeenCalled()

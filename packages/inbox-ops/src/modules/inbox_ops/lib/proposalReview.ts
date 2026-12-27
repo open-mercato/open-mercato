@@ -46,6 +46,9 @@ export function actionEvidence(action: InboxProposalAction) {
     executedByUserId: action.executedByUserId ?? null,
     requiresReconciliation: receipt && action.status === 'executed' && Boolean(action.executionError),
     requiresCustomerAcceptance: action.actionType === 'create_order' && !receipt,
+    // Order lines and shipments are resolved again in Sales. Inbox evidence
+    // alone cannot establish that the reviewed Sales target is still current.
+    requiresSalesReview: !receipt && (action.actionType === 'update_order' || action.actionType === 'update_shipment'),
     externalReservation: Boolean(action.metadata?.externalReservation),
   }
 }

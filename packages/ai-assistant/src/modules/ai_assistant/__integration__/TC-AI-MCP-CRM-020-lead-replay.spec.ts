@@ -70,7 +70,7 @@ test('TC-AI-MCP-CRM-020: replay one approved inquiry after a lost stdio response
   let worker: Client | undefined
   let approver: ScopedUserFixture | null = null
   let roleId: string | null = null
-  let keyId: string | null = null
+  const keyIds: string[] = []
   let saved: CrmCheckpoint | null = null
   const actions = new Set<string>()
   const created = new Map<string, string>()
@@ -78,13 +78,17 @@ test('TC-AI-MCP-CRM-020: replay one approved inquiry after a lost stdio response
   try {
     roleId = await createRoleFixture(request, admin, { name: `CRM inquiry agent ${stamp}` })
     await setRoleAclFeatures(request, admin, { roleId, features: grants, organizations: null })
-    const response = await apiRequest(request, 'POST', '/api/api_keys/keys', {
-      token: admin, data: { organizationId: scope.organizationId, roles: [roleId], name: `CRM worker ${stamp}` },
-    })
-    expect(response.ok()).toBeTruthy()
-    const key = await readJsonSafe<{ id: string; secret: string }>(response)
-    if (!key?.id || !key.secret) throw new Error('Test worker key unavailable')
-    keyId = key.id
+    const createWorkerKey = async (label: string) => {
+      const response = await apiRequest(request, 'POST', '/api/api_keys/keys', {
+        token: admin, data: { organizationId: scope.organizationId, roles: [roleId], name: `CRM ${label} ${stamp}` },
+      })
+      expect(response.ok()).toBeTruthy()
+      const key = await readJsonSafe<{ id: string; secret: string }>(response)
+      if (!key?.id || !key.secret) throw new Error('Test worker key unavailable')
+      keyIds.push(key.id)
+      return key
+    }
+    const key = await createWorkerKey('worker')
     approver = await createScopedUser(request, admin, {
       label: 'crm-approver', features: [...grants, 'ai_assistant.pending_actions.approve'],
     })
@@ -121,7 +125,23 @@ test('TC-AI-MCP-CRM-020: replay one approved inquiry after a lost stdio response
     if (!lost) throw new Error('No action to recover')
     await worker.close()
     worker = undefined
-    await approve('company', lost)
+    // The second worker has the same owner, organization and role. Its key
+    // still cannot read the first worker's pending decision or its result.
+    const other = await connectWorker((await createWorkerKey('other')).secret)
+    const checkOther = async () => {
+      const result = await callCrmTool(other, {
+        name: 'ai_assistant.get_pending_action', arguments: { pendingActionId: lost },
+      })
+      expect(result.isError).toBe(true)
+      expect(JSON.stringify(result.content)).not.toContain(lead.company)
+    }
+    try {
+      await checkOther()
+      await approve('company', lost)
+      await checkOther()
+    } finally {
+      await other.close()
+    }
     worker = await connectWorker(key.secret)
     for (const step of ['person', 'deal', 'followUp']) {
       const outcome = await advanceCrmLead(worker, journal, lead)
@@ -191,6 +211,7 @@ test('TC-AI-MCP-CRM-020: replay one approved inquiry after a lost stdio response
       totalAnalyzed: 1, stalledCount: 0, deals: [{ id: ready.dealId, lastContactedAt: occurredAt }],
     })
     await change('update_deal_stage', { dealId: ready.dealId, toStage: 'won', closureOutcome: 'won' }, 'won')
+    expect(await tool('get_deal_history', { dealId: ready.dealId })).toMatchObject({ dealId: ready.dealId, closureOutcome: 'won' })
     expect(await tool('analyze_deals', selection)).toMatchObject({ totalAnalyzed: 0 })
     const handoff = {
       ...lead.followUp, ownerUserId: scope.userId, title: `Onboard ${stamp}`, interactionType: 'task',
@@ -207,6 +228,31 @@ test('TC-AI-MCP-CRM-020: replay one approved inquiry after a lost stdio response
     const onboarding = await crmRows(request, admin, `interactions?dealId=${ready.dealId}&interactionType=task`)
     expect(onboarding).toMatchObject({ id: handedOff.handoffId, ownerUserId: scope.userId, scheduledAt: handoff.scheduledAt })
     expect(actions.size).toBe(7)
+
+    // Two deliveries of the same event must share one decision. A conflicting
+    // replay must never replace it, including after the operator declines.
+    const args = { displayName: `Declined ${stamp}` }
+    const attempts = await Promise.all([tool('create_company', args, 'decline'), tool('create_company', args, 'decline')])
+    const ids = attempts.map(result => z.string().uuid().parse(result.pendingActionId))
+    for (const id of ids) actions.add(id)
+    expect(ids[0]).toBe(ids[1])
+    expect(attempts.filter(result => result.replayed)).toHaveLength(1)
+    const cancel = await apiRequest(request, 'POST', `${ACTIONS_PATH}/${ids[0]}/cancel`, {
+      token: reviewer, data: { reason: 'Duplicate inquiry' },
+    })
+    expect(cancel.status()).toBe(200)
+    const [same, different] = await Promise.all([
+      tool('create_company', args, 'decline'),
+      callCrmTool(connected, {
+        name: 'customers.create_company', arguments: { displayName: `Different ${stamp}` },
+        _meta: { [MCP_EFFECT_ID_META]: `${lead.sourceId}.decline` },
+      }),
+    ])
+    expect(same).toMatchObject({ pendingActionId: ids[0], replayed: true, status: 'cancelled' })
+    expect(different.isError).toBe(true)
+    const declined = await apiRequest(request, 'GET', `/api/customers/companies?search=${encodeURIComponent(args.displayName)}`, { token: admin })
+    expect(declined.status()).toBe(200)
+    expect((await readJsonSafe<{ items: unknown[] }>(declined))?.items).toHaveLength(0)
   } finally {
     await worker?.close()
     for (const id of actions) await deletePendingActionInDb(id)
@@ -215,7 +261,7 @@ test('TC-AI-MCP-CRM-020: replay one approved inquiry after a lost stdio response
     await deleteEntityIfExists(request, admin, '/api/customers/deals', created.get('deal') ?? null)
     await deletePersonIfExists(request, admin, created.get('person') ?? null)
     await deleteEntityIfExists(request, admin, '/api/customers/companies', created.get('company') ?? null)
-    await deleteEntityIfExists(request, admin, '/api/api_keys/keys', keyId)
+    for (const id of keyIds) await deleteEntityIfExists(request, admin, '/api/api_keys/keys', id)
     await deleteRoleIfExists(request, admin, roleId)
     await deleteScopedUser(request, admin, approver)
   }

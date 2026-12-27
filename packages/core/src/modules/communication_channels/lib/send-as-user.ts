@@ -888,6 +888,7 @@ async function retryFailedRecipients(
     )
     if (!link || (link.deliveryStatus !== 'failed' && link.deliveryStatus !== 'sent')) return false
     const metadata = link.channelMetadata
+    if (metadata?.lastError === 'delivery_outcome_unknown') return false
     if (metadata?.deliveryFailureId !== retry.deliveryFailureId || metadata.crmPersonId !== retry.personId) return false
     const policy = readStoredOutboundPolicy(metadata)
     if (policy.policyContext?.personId !== retry.personId || !policy.requiredPolicyIds?.includes(retry.requiredPolicyId)) return false

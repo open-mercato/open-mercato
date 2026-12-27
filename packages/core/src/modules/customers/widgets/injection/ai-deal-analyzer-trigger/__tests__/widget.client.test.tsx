@@ -1,4 +1,6 @@
 /**
+ * @jest-environment jsdom
+ *
  * Regression tests for issue #2053. The DataTable host emits selection state
  * into the injection context under bare keys (`selectedRowIds` /
  * `selectedCount`); the AI Deal Analyzer widget must consume the same keys.
@@ -6,7 +8,25 @@
  * renaming on either side (for example re-introducing `_selectedRowIds` on
  * the DataTable while the widget still reads bare keys) breaks the build.
  */
-import { buildDealAnalyzerPageContext } from '../widget.client'
+import { renderHook } from '@testing-library/react'
+import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
+import english from '../../../../i18n/en.json'
+import { buildDealAnalyzerPageContext, useDealAnalyzerSuggestions } from '../widget.client'
+
+jest.mock('@open-mercato/ui/ai/AiChat', () => ({ AiChat: () => null }))
+
+it('keeps analysis suggestions separate from the explicit stage move request', () => {
+  const { result, rerender } = renderHook((count: number) => useDealAnalyzerSuggestions(count > 0, count), {
+    initialProps: 0,
+    wrapper: ({ children }) => <I18nProvider locale="en" dict={english}>{children}</I18nProvider>,
+  })
+  expect(result.current[0]?.prompt).toContain('summarize the risks by currency')
+  expect(result.current[0]?.prompt).not.toMatch(/propose|stage move|highest value/i)
+  rerender(3)
+  expect(result.current[0]?.prompt).not.toMatch(/propose|stage move/i)
+  expect(result.current[1]?.prompt).toContain('3 selected deals by currency')
+  expect(result.current[1]?.prompt).toContain('choose a stalled deal and a target stage')
+})
 
 describe('buildDealAnalyzerPageContext (regression for #2053)', () => {
   it('joins selectedRowIds into a comma-separated recordId and reports the selection count', () => {

@@ -458,7 +458,7 @@ describe('createAiApiOperationRunner', () => {
         body: {},
         query: {},
         headers: {},
-      }
+      } as const
       const context = {
         userId: 'user-1',
         tenantId: 'tenant-1',

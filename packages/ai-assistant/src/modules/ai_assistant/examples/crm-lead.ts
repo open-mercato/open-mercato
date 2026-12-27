@@ -7,6 +7,7 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
+import { isValidTimezone } from '@open-mercato/shared/lib/time/wall-time'
 import { setTimeout as delay } from 'node:timers/promises'
 import { MCP_EFFECT_ID_META, MCP_VERIFICATION_THROTTLED } from '../lib/mcp-effect'
 
@@ -14,11 +15,8 @@ const id = z.string().uuid()
 const appointment = z.strictObject({
   ownerUserId: id,
   scheduledAt: z.string().datetime().refine(value => Date.parse(value) % 60_000 === 0, 'Use a whole UTC minute'),
-  timezone: z.string().min(1).refine(value => {
-    try {
-      return !!new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone
-    } catch { return false }
-  }, 'Select an IANA time zone'),
+  timezone: z.string().refine(isValidTimezone, 'Select an IANA time zone')
+    .transform(timeZone => new Intl.DateTimeFormat('en-CA', { timeZone }).resolvedOptions().timeZone),
   interactionType: z.string().trim().min(1).max(100),
   title: z.string().trim().min(1).max(500),
 })
@@ -44,6 +42,7 @@ const checkpoint = z.strictObject({
   fingerprint: z.string(),
   receipts: z.partialRecord(step, z.strictObject({
     actionId: id.optional(), recordId: id.optional(), firstInFlightAt: z.number().optional(),
+    firstAttemptAt: z.number().int().optional(),
   })),
   followUpFingerprint: z.string().optional(),
   handoffFingerprint: z.string().optional(),
@@ -51,6 +50,17 @@ const checkpoint = z.strictObject({
 const decision = z.object({
   status: z.string(),
   executionResult: z.object({ recordId: id.optional() }).nullish(),
+})
+// Keep this well inside the deployment's terminal pending-action retention.
+// Without a receipt there is no way to distinguish a pruned decision from a
+// request that never reached the server.
+const LOST_RESPONSE_WINDOW_MS = 15 * 60_000
+const matches = z.object({
+  people: z.array(z.object({
+    id, affiliations: z.array(z.object({ companyId: id, isPrimary: z.boolean() })),
+  })),
+  companies: z.array(z.unknown()),
+  needsReview: z.boolean(),
 })
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
@@ -126,9 +136,13 @@ export async function advanceCrmLead(
   async function propose(key: Step, tool: string, args: Record<string, unknown>): Promise<string | Outcome> {
     const current = state.receipts[key]
     if (current?.recordId) return current.recordId
-    const receipt = current ?? {}
+    const receipt = current ?? { firstAttemptAt: Date.now() }
     state.receipts[key] = receipt
     if (!receipt.actionId) {
+      const age = Date.now() - (receipt.firstAttemptAt ?? Number.NEGATIVE_INFINITY)
+      if (age < 0 || age >= LOST_RESPONSE_WINDOW_MS) {
+        return { state: 'review', reason: `Reconcile the missing ${key} receipt before resubmission.` }
+      }
       // Save intent first. If the response is lost, the same effect recovers
       // the original action even if the operator has already decided.
       await save()
@@ -156,13 +170,16 @@ export async function advanceCrmLead(
     return receipt.recordId
   }
 
+  const checkMatches = async (companyId?: string) => matches.parse(await call('customers.match_lead', {
+    email: input.email, phone: input.phone, ...(companyId ? { companyId } : {}),
+  }))
+  const possibleCustomer = (result: z.output<typeof matches>) =>
+    result.needsReview || result.people.length > 0 || result.companies.length > 0
   if (!state.receipts.company) {
-    const matches = z.object({ people: z.array(z.unknown()), companies: z.array(z.unknown()), needsReview: z.boolean() })
-      .parse(await call('customers.match_lead', { email: input.email, phone: input.phone }))
+    const result = await checkMatches()
     const accounts = z.object({ total: z.number(), items: z.array(z.unknown()), totalIsCapped: z.boolean() })
       .parse(await call('customers.list_companies', { q: input.company, limit: 2 }))
-    if (matches.needsReview || matches.people.length || matches.companies.length ||
-        accounts.totalIsCapped || accounts.total || accounts.items.length) {
+    if (possibleCustomer(result) || accounts.totalIsCapped || accounts.total || accounts.items.length) {
       return { state: 'review', reason: 'Possible existing customer. Resolve the match and affiliations first.' }
     }
   }
@@ -170,11 +187,22 @@ export async function advanceCrmLead(
   const ownerUserId = input.followUp.ownerUserId
   const companyId = await propose('company', 'customers.create_company', { displayName: input.company, ownerUserId, source })
   if (typeof companyId !== 'string') return companyId
+  // Another source may have created this contact during company review.
+  // An existing intent must recover its own receipt before matching again.
+  if (!state.receipts.person && possibleCustomer(await checkMatches(companyId))) {
+    return { state: 'review', reason: 'A contact may already exist. Review the match before linking the company.' }
+  }
   const personId = await propose('person', 'customers.create_person', {
     firstName: input.firstName, lastName: input.lastName, primaryEmail: input.email,
     primaryPhone: input.phone, companyEntityId: companyId, ownerUserId, source,
   })
   if (typeof personId !== 'string') return personId
+  const contact = await checkMatches(companyId)
+  const [person] = contact.people
+  if (contact.needsReview || contact.companies.length || contact.people.length !== 1 || person?.id !== personId ||
+      !person.affiliations.some(link => link.companyId === companyId && link.isPrimary)) {
+    return { state: 'review', reason: 'Reconcile the contact and its current primary company.' }
+  }
   const dealId = await propose('deal', 'customers.create_deal', {
     title: input.title, source, ownerUserId, companyIds: [companyId], personIds: [personId],
     primaryPersonEntityId: personId, pipelineId: input.pipelineId, pipelineStageId: input.pipelineStageId,
@@ -212,9 +240,15 @@ export async function advanceCrmLead(
     }
     return result
   }
-  const history = z.object({ dealId: id, closureOutcome: z.string().nullish(), status: z.string(), closedAt: z.string().nullish() })
-    .parse(await call('customers.get_deal_history', { dealId }))
-  if (history.dealId !== dealId) throw new Error('Deal history does not match the inquiry')
+  const current = z.object({
+    found: z.literal(true), linkedPersonIds: z.array(id), linkedCompanyIds: z.array(id),
+    deal: z.object({ id, closureOutcome: z.string().nullish(), status: z.string(), closedAt: z.string().nullish() }),
+  }).safeParse(await call('customers.get_deal', { dealId }))
+  if (!current.success || current.data.deal.id !== dealId || !current.data.linkedPersonIds.includes(personId) ||
+      !current.data.linkedCompanyIds.includes(companyId)) {
+    return { state: 'review', reason: 'Reconcile the opportunity and its current participants.' }
+  }
+  const history = current.data.deal
   if (!state.receipts.followUp && (history.closureOutcome || history.closedAt || !['open', 'in_progress'].includes(history.status))) {
     return { state: 'review', reason: 'The opportunity is no longer open. Stop qualification and reconcile the deal.' }
   }

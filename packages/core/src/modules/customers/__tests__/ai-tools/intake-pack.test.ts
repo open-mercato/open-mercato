@@ -1,5 +1,6 @@
 import './scope-fixture'
 import { z } from 'zod'
+import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import type { AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { requireInteractionUsersInScope } from '../../lib/interactionUsers'
 import intakeTools from '../../ai-tools/intake-pack'
@@ -125,6 +126,32 @@ describe('intake discovery', () => {
     })
   })
 
+  it.each([
+    ['displayName', 'hidden', null],
+    ['display_name', 'masked', 'Restricted'],
+  ] as const)('projects %s from the phone and affiliation routes', async (field, level, expected) => {
+    const fixture = createRecordAccessFixture({
+      fieldLevels: { 'customers:customer_entity': { [field]: level } }, maskValue: 'Restricted',
+    })
+    const ctx = makeCtx()
+    ctx.container.resolve.mockImplementation((name: string) => {
+      if (name === 'accessScopeFieldHook') return fixture.fieldHook
+      if (name === 'accessScopeQueryHook') return fixture.queryHook
+      return undefined
+    })
+    runMock.mockResolvedValueOnce(success({ match: { id: personId, displayName: 'Private person' } }))
+      .mockResolvedValueOnce(success(page([]))).mockResolvedValueOnce(success(page([])))
+      .mockResolvedValueOnce(success(page([{ id: otherId, companyId, displayName: 'Private company', isPrimary: false }])))
+    const result = await tool('match_lead').handler({ phone: '14155550123' }, ctx as unknown as CustomersToolContext)
+    expect(result).toMatchObject({
+      needsReview: true, people: [{
+        id: personId, displayName: expected,
+        affiliations: [{ linkId: otherId, companyId, displayName: expected, isPrimary: false }],
+      }],
+    })
+    expect(JSON.stringify(result)).not.toContain('Private')
+  })
+
   it('finds formatted company phones without text search and ignores partial digits', async () => {
     runMock.mockImplementation(async ({ path, query }: AiApiOperationRequest) => {
       if (path === '/customers/people/check-phone') return success({ match: null })
@@ -214,6 +241,36 @@ describe('intake discovery', () => {
     expect(runMock).toHaveBeenCalledWith(expect.objectContaining({
       path: '/customers/people', query: expect.objectContaining({ ids: `${personId},${otherId}` }),
     }))
+  })
+
+  describe.each([['person', personId], ['company', companyId]] as const)('%s email projection', (kind, id) => {
+    it.each([
+      ['absent', []],
+      ['hidden', [{ id, display_name: 'Private' }]],
+      ['masked', [{ id, display_name: 'Private', primary_email: '••••' }]],
+      ['inconsistent across aliases', [{ id, display_name: 'Private', primary_email: null, primaryEmail: 'jess@example.org' }]],
+      ['changed', [{ id, display_name: 'Private', primaryEmail: 'changed@example.org' }]],
+    ] as const)('requires review without disclosing the candidate when its address is %s', async (_state, items) => {
+      const email = 'jess@example.org'
+      findMock.mockImplementation(async (_em, _model, where) => where.kind === kind ? [{ id, primaryEmail: email }] : [])
+      runMock.mockResolvedValueOnce(success({ items, total: items.length }))
+      const result = await tool('match_lead').handler({ email }, context())
+      expect(result).toMatchObject({ needsReview: true, people: [], companies: [], truncated: false })
+      expect(JSON.stringify(result)).not.toContain(id)
+      expect(JSON.stringify(result)).not.toContain('Private')
+      expect(runMock).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('requires review when one exact duplicate is missing from an otherwise conclusive page', async () => {
+    const email = 'jess@example.org'
+    findMock.mockResolvedValueOnce([{ id: personId, primaryEmail: email }, { id: otherId, primaryEmail: email }])
+      .mockResolvedValueOnce([])
+    runMock.mockResolvedValueOnce(success(page([{ id: personId, primaryEmail: email }])))
+      .mockResolvedValueOnce(success(page([])))
+    const result = await tool('match_lead').handler({ email }, context())
+    expect(result).toMatchObject({ needsReview: true, people: [{ id: personId }], truncated: false })
+    expect(JSON.stringify(result)).not.toContain(otherId)
   })
 
   it('refuses to infer absence from an unselected organization or an unreadable address', async () => {

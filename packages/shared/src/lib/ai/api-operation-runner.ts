@@ -42,6 +42,13 @@ export type AiApiHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
 const MUTATION_METHODS: ReadonlySet<AiApiHttpMethod> = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
+const approvedAiMutation = Symbol.for('open-mercato.ai.approvedMutation')
+
+/** In-process only. Routes can require guard rewrites to match the reviewed input. */
+export function isApprovedAiMutation(request: Request): boolean {
+  return (request as Request & { [approvedAiMutation]?: boolean })[approvedAiMutation] === true
+}
+
 const SYNTHETIC_ORIGIN = 'http://internal.local'
 
 export type AiApiOperationRequest = {
@@ -402,6 +409,9 @@ export function createAiApiOperationRunner(
       const methodMetadata = extractMethodMetadata(mod.metadata, method)
       const routeFeatures = methodMetadata?.requireFeatures ?? []
       const isMutation = MUTATION_METHODS.has(method)
+      if (isMutation && ctx.approvedPendingActionId) {
+        Object.defineProperty(syntheticRequest, approvedAiMutation, { value: true })
+      }
 
       if (isMutation && routeFeatures.length === 0 && !request.allowFeaturelessMutation) {
         return failure(

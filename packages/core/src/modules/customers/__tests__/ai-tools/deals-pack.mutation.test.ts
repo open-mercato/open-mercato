@@ -27,9 +27,9 @@
  * are unchanged.
  */
 const findOneWithDecryptionMock = jest.fn()
-const findWithDecryptionMock = jest.fn(async () => [])
+const findWithDecryptionMock = jest.fn(async (..._args: unknown[]): Promise<Record<string, unknown>[]> => [])
 const runMock = jest.fn()
-const createRunnerMock = jest.fn(() => ({ run: runMock }))
+const createRunnerMock = jest.fn((..._args: unknown[]) => ({ run: runMock }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
@@ -226,6 +226,20 @@ describe('customers.update_deal_stage — loadBeforeRecord', () => {
     })
   })
 
+  it('previews the canonical stage for an explicit outcome on a neutral closed status', async () => {
+    const pipelineId = 'c1b2c3d4-e5f6-4f01-8f02-0123456789ab'
+    findOneWithDecryptionMock.mockResolvedValueOnce({
+      id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open',
+      pipelineStage: 'Prospect', pipelineStageId: STAGE_ID, pipelineId,
+    })
+    findWithDecryptionMock.mockResolvedValueOnce([{ id: WIN_STAGE_ID, pipelineId, label: 'Won', order: 7 }])
+    const input = { dealId: DEAL_ID, toStage: 'closed', closureOutcome: 'won' }
+    const preview = await tool.loadBeforeRecord!(input, makeMutationCtx() as never)
+    expect(preview?.after).toMatchObject({ status: 'closed', closureOutcome: 'won', pipelineStageId: WIN_STAGE_ID })
+    expect(preview?.display?.after?.pipelineStageId).toBe('Won')
+    expect(runMock).not.toHaveBeenCalled()
+  })
+
   it('previews the terminal stage and derived closure outcome for a won status flip', async () => {
     const updatedAt = new Date('2026-04-18T12:00:00Z')
     const winStage = {
@@ -327,7 +341,7 @@ describe('customers.update_deal_stage — loadBeforeRecord', () => {
       lossReasonId: null,
       lossNotes: null,
     })
-    expect(before?.display.after).toEqual({
+    expect(before?.display?.after).toEqual({
       status: 'Open',
       pipelineStageId: 'Win',
       closureOutcome: '—',
@@ -623,6 +637,26 @@ describe('customers.update_deal_stage — handler delegates to API runner', () =
       .mockResolvedValueOnce(deal).mockResolvedValueOnce(stage)
     await expect(tool.loadBeforeRecord!(raw, ctx as never)).rejects.toThrow(/closureOutcome/)
     await expect(tool.handler({ ...raw, closureOutcome: 'won' }, ctx as never)).rejects.toThrow(/closureOutcome/)
+    expect(runMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['current nonterminal stage', STAGE_ID, 'Prospect'],
+    ['new nonterminal stage', null, 'Negotiation'],
+    ['current terminal stage that would be replaced by a different canonical stage', STAGE_ID, 'Closed Won'],
+  ])('refuses a win on a %s in both preview and execution', async (_scenario, pipelineStageId, label) => {
+    const pipelineId = 'c1b2c3d4-e5f6-4f01-8f02-0123456789ab'
+    const deal = {
+      id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open', pipelineId, pipelineStageId,
+    }
+    const stage = { id: STAGE_ID, label, pipelineId }
+    const input = { dealId: DEAL_ID, toPipelineStageId: STAGE_ID, closureOutcome: 'won' }
+    findOneWithDecryptionMock.mockResolvedValueOnce(deal).mockResolvedValueOnce(stage)
+      .mockResolvedValueOnce(deal).mockResolvedValueOnce(stage)
+    findWithDecryptionMock.mockResolvedValue([{ id: WIN_STAGE_ID, pipelineId, label: 'Won', order: 7 }, stage])
+    const ctx = makeMutationCtx()
+    await expect(tool.loadBeforeRecord!(input, ctx as never)).rejects.toThrow(/closureOutcome/)
+    await expect(tool.handler(input, ctx as never)).rejects.toThrow(/closureOutcome/)
     expect(runMock).not.toHaveBeenCalled()
   })
 

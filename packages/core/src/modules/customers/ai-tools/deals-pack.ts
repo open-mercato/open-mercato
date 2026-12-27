@@ -34,12 +34,11 @@ import activitiesTasksAiTools from './activities-tasks-pack'
 import { loadDealForScope, projectDealStageSnapshot, resolveEm } from './_shared'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import {
-  dealClosureOutcomeFromStatus,
   loadClosurePipelineStageSnapshot,
   normalizePipelineStageLabel,
   TERMINAL_PIPELINE_STAGE_LABELS,
 } from '../lib/closureStage'
-import { canonicalDealStatus } from '../lib/dealStatus'
+import { canonicalDealStatus, getDealStatusAliases } from '../lib/dealStatus'
 import { resolveDealClosure } from '../lib/dealClosure'
 import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
 import { dealFilters, dealListQuery, readDealRow, type DealListPage } from './deal-read'
@@ -440,12 +439,30 @@ async function stageChange(ctx: CustomersToolContext, input: UpdateDealStageInpu
   }
   if (stage) {
     const label = normalizePipelineStageLabel(stage.label)
-    const outcome = dealClosureOutcomeFromStatus(stage.label, vocabulary)
-      ?? (['won', 'lost'] as const).find((candidate) => TERMINAL_PIPELINE_STAGE_LABELS[candidate].has(label))
-    if (outcome && outcome !== closure?.closureOutcome) throw new Error('Include the matching closureOutcome for this terminal stage.')
+    const aliases = getDealStatusAliases(vocabulary)
+    const outcomes = (['won', 'lost'] as const).filter((candidate) =>
+      TERMINAL_PIPELINE_STAGE_LABELS[candidate].has(label)
+      || aliases[candidate].some((alias) => normalizePipelineStageLabel(alias) === label),
+    )
+    if (outcomes.length > 1 || outcomes[0] !== input.closureOutcome) {
+      throw new Error('Specify closureOutcome only for a matching terminal stage.')
+    }
+  }
+  // The update command resolves a terminal stage when the current stage ID is echoed or omitted.
+  const terminalStage = closure?.closureOutcome && (!stage || stage.id === deal.pipelineStageId)
+    ? await loadClosurePipelineStageSnapshot(resolveEm(ctx), {
+      pipelineId: deal.pipelineId ?? null,
+      closureOutcome: closure.closureOutcome,
+      vocabulary,
+      tenantId: deal.tenantId,
+      organizationId: deal.organizationId,
+    })
+    : null
+  if (stage && terminalStage && stage.id !== terminalStage.id) {
+    throw new Error('The requested closureOutcome would move the deal to a different terminal stage.')
   }
   const reason = input.lossReasonId ? await resolveDealLossReason(ctx, deal.organizationId, input.lossReasonId) : null
-  return { resolved, status, closure, reason, stage }
+  return { resolved, status, closure, reason, stage: stage ?? terminalStage }
 }
 
 function recordVersionFromUpdatedAt(updatedAt: Date | null | undefined): string | null {
@@ -494,7 +511,6 @@ const updateDealStageTool: CustomersAiToolDefinition = {
   isMutation: true,
   loadBeforeRecord: async (rawInput, ctx): Promise<CustomersToolLoadBeforeSingleRecord | null> => {
     const scope = await resolveAiToolScope({ ...ctx, tool: updateDealStageTool })
-    const { tenantId } = scope
     const input: UpdateDealStageInput = updateDealStageInput.parse(rawInput)
     const em = resolveEm(ctx)
     const access = resolveAiToolRecordReadGuard(ctx, updateDealStageTool.requiredFeatures)
@@ -507,31 +523,8 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       : createHash('sha256').update(JSON.stringify(vocabulary)).digest('hex')
     const visible = await projectDealStageSnapshot(access, deal)
     const afterStatus = status ?? visible.status
-    let afterPipelineStageId = visible.pipelineStageId
-    let afterPipelineStageLabel = visible.pipelineStage
-    if (stage) {
-      afterPipelineStageId = stage.id
-      afterPipelineStageLabel = stage.label
-    } else if (input.toStage) {
-      // The update command derives a closure outcome from terminal status spellings and
-      // relocates the deal to the pipeline's terminal stage (#5107) — preview that same
-      // projection so the approval card states the full blast radius.
-      const organizationId = deal.organizationId
-      const outcome = dealClosureOutcomeFromStatus(input.toStage, vocabulary)
-      if (outcome && organizationId) {
-        const terminalStage = await loadClosurePipelineStageSnapshot(em, {
-          pipelineId: deal.pipelineId ?? null,
-          closureOutcome: outcome,
-          vocabulary,
-          tenantId,
-          organizationId,
-        })
-        if (terminalStage) {
-          afterPipelineStageId = terminalStage.id
-          afterPipelineStageLabel = terminalStage.label
-        }
-      }
-    }
+    const afterPipelineStageId = stage?.id ?? visible.pipelineStageId
+    const afterPipelineStageLabel = stage?.label ?? visible.pipelineStage
     const beforeStatus = visible.status
     const beforePipelineStageId = visible.pipelineStageId
     const beforePipelineStageLabel = visible.pipelineStage ?? beforePipelineStageId

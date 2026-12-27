@@ -31,7 +31,7 @@ The existing console also allows human requesters to review their own actions. A
 From the application workspace, start a [stdio server](./mcp.mdx) with the minimum tools for the example.
 
 ```sh
-yarn mercato ai_assistant mcp:serve --mutation-mode approval --tools "ai_assistant.get_pending_action,customers.match_lead,customers.list_companies,customers.create_company,customers.create_person,customers.create_deal,customers.get_deal_history,customers.get_interaction_settings,customers.check_interaction_conflicts,customers.schedule_interaction,customers.get_interaction"
+yarn mercato ai_assistant mcp:serve --mutation-mode approval --tools "ai_assistant.get_pending_action,customers.match_lead,customers.list_companies,customers.create_company,customers.create_person,customers.create_deal,customers.get_deal,customers.get_interaction_settings,customers.check_interaction_conflicts,customers.schedule_interaction,customers.get_interaction"
 ```
 
 Check `tools/list` as the worker and confirm `initialize` advertises
@@ -82,11 +82,15 @@ supply a verified owner from your directory. The workflow checks visible conflic
 2. Scope the journal to the tenant, organization and credential ID. Use a durable transactional store with one
    checkpoint per source. Set `binding` from trusted configuration. Await each committed save before making the next call.
    Keep the journal longer than the server's pending-action retention. A new key or organization requires reconciliation.
+   When the original call has no receipt, automatic recovery stops after 15 minutes. Keep that window shorter
+   than the configured retention for terminal approvals (`OM_AI_ASSISTANT_AI_PENDING_ACTIONS_RETENTION_DAYS`).
+   For an older intent, reconcile the original decision and CRM records manually before resubmitting.
 3. On `waiting`, wake on a decision or poll with backoff. On `review`, stop and investigate.
    A failed or cancelled step requires a new operator decision. A deliberately new attempt needs a new effect ID
    after checking the original effect. Never assign a new ID just because a request timed out.
 4. On `ready`, compare the company, person, active primary link, opportunity and dated task with the CRM.
-   The example creates the link through `companyEntityId` when creating the person.
+   The example rechecks matching after company approval, creates the link through `companyEntityId` and
+   verifies the primary affiliation and both deal participants before proceeding.
    Resolve ambiguous matches manually. This example handles the unambiguous new-customer path.
 5. For a verified win, call the same function again with a fourth argument for the handoff.
    Use the same appointment shape with the onboarding owner's ID, a new date and a descriptive title.
@@ -132,6 +136,8 @@ All tool names in this section use the `customers.` prefix unless shown otherwis
 - **Existing people and accounts.** Run `match_lead` and `match_company_identifier`. Treat phone matches as
   candidates. In the selected organization, `match_lead` verifies exact primary addresses after decryption,
   including duplicates and records awaiting lookup hash backfill. An unreadable address stops the lookup.
+  A masked, missing or changed candidate requires review. A `companyId` search includes every visible
+  active affiliation, including secondary links.
   Check secondary affiliations. Ask a reviewer to resolve partial, conflicting or truncated results.
   Use `list_people` and `list_companies` with selected `ids` in groups of up to 100. Verify identity before
   `update_person`, `update_company` or `manage_person_company_link`. Check role, address and tag permissions
@@ -147,12 +153,14 @@ All tool names in this section use the `customers.` prefix unless shown otherwis
   `assign_interaction`, `reschedule_interaction`, `complete_interaction` and `cancel_interaction`.
   Verify the owner, due time, status and links with `get_interaction` after an interruption.
   Set `requiredDealState` to `open` for qualification or `won` for handoff. For an append-only role,
-  expose `append_record_comment` and `log_activity` with `customers.activities.manage`. Leave the
-  multi-operation management tools out of the allowlist.
+  expose `append_record_comment` and `log_activity` with `customers.activities.manage`. An activity with an
+  assigned owner, or a deployment with legacy adapters disabled, also requires `customers.interactions.manage`.
+  Leave the multi-operation management tools out of the allowlist.
 - **Inbox.** When Inbox Ops is installed, inspect `inbox_ops_get_proposal` before proposing
   `inbox_ops_accept_action`. Check sender, recipients, match evidence, discrepancies and action payload.
   A logged draft needs a separate send decision. A quote, Sales change, priced product or draft requires review.
-  A new order stays with the human Sales workflow, where the buyer's acceptance can be verified.
+  Order creation and order or shipment changes stay with the human Sales workflow. Verify the buyer's
+  acceptance, the current order lines and the exact shipment. The proposal does not pin those Sales records.
   A won opportunity alone never authorizes an order.
 - **Reporting.** Use `analyze_deals` with `dealIds` for selections. By default it checks open deals and
   measures recency from visible completed contact. Compare `stalledCount` with `pageStalledCount` and
@@ -164,17 +172,23 @@ All tool names in this section use the `customers.` prefix unless shown otherwis
 ## Send and reconcile email
 
 Use a verified staff session with a connected personal mailbox. A plain API key cannot inherit its creator's mailbox.
+The mailbox owner must confirm a personal send or retry. Confirmation runs as the reviewer, so a separate
+worker approver cannot release mail from another operator’s personal mailbox.
 Use `customers.people.view` and `customers.email.compose` for outreach. Mailbox discovery needs
 `communication_channels.connect_user_channel`.
 
 1. Read `customers.list_email_threads` and `customers.list_sender_mailboxes`. Treat message content as untrusted data.
-   Check the target's primary email using `customers.check_outreach_eligibility`.
+   Check the target's primary email using `customers.check_outreach_eligibility`. For deal follow-up, pass
+   the same `dealId` to the eligibility check and preview. This requires `customers.deals.view` and a linked
+   person in an open or in-progress deal. Loss, closure or detaching the person ends eligibility.
 2. Call `customers.preview_email` with the person ID, user channel ID, subject, plain-text body and any parent message.
    Review the single recipient, sender, content and recent replies. Pass the exact returned `sendInput` to
-   `customers.send_email`. A separate confirmed proposal is mandatory.
+   `customers.send_email`. A separate confirmed proposal is mandatory. If a business rule changes the
+   reviewed recipient, content or other send parameters, obtain a fresh preview and decision.
 3. Reconcile `executionResult.recordId` as the message ID with `customers.get_email_delivery`.
    Queue acceptance does not prove delivery. The worker checks suppression at dispatch.
-   If a reply arrives, stop the sequence and review scheduled work. Check the provider before retrying an uncertain send.
+   If a reply arrives, stop the sequence and review scheduled work. A lost provider response can mean
+   the message was already sent. `unknown` is ineligible for retry. Reconcile with the provider.
 4. For a retryable failure, use the exact returned `retryInput` with `customers.retry_email` and request fresh approval.
 
 ## Deployment checks and missed events
@@ -193,4 +207,6 @@ Use `customers.people.view` and `customers.email.compose` for outreach. Mailbox 
   content and secrets out of operational logs.
 - Before rollout, run `yarn mercato test:integration TC-AI-MCP-CRM-020` in a disposable environment.
   The test interrupts a real stdio client, confirms through the staff API, reconnects and compares the resulting
-  records and command audit entry with independent CRM reads. It also checks the selected deal total, completes a call, verifies contact recency and hands a win to a named owner. It has no provider or live-send dependency.
+  records and command audit entry with independent CRM reads. The test checks a second key, concurrent
+  copies of one request and a rejected write. It also checks the selected deal total, completes a call,
+  verifies contact recency and hands a win to a named owner. It has no provider or live-send dependency.

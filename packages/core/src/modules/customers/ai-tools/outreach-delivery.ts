@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
-import { CRM_OUTREACH_POLICY_ID } from '../lib/outreachSuppression'
+import { CRM_OUTREACH_POLICY_ID, outreachDealId } from '../lib/outreachSuppression'
 import { resolveEm, toIso } from './_shared'
 import { emailAddress, outreachFeatures, type OutreachPerson } from './outreach-read'
 import type { CustomersToolContext } from './types'
@@ -22,7 +22,11 @@ type MailRecipient = Scope & {
 
 const metadataSchema = z.object({
   crmPersonId: z.string().uuid(),
-  outboundPolicyContext: z.object({ personId: z.string().uuid() }),
+  lastError: z.string().nullish(),
+  outboundPolicyContext: z.object({
+    personId: z.string().uuid(),
+    objects: z.array(z.object({ entityModule: z.string(), entityType: z.string(), entityId: z.string() })).optional(),
+  }),
   outboundRequiredPolicyIds: z.array(z.string()),
   deliveryFailureId: z.string().uuid().optional(),
   crmVisibility: z.enum(['private', 'shared']).optional(),
@@ -57,6 +61,8 @@ export async function readOutreachDelivery(
     throw new Error('[internal] CRM delivery unavailable')
   }
   const metadata = parsed.data
+  const dealId = outreachDealId(metadata.outboundPolicyContext.objects)
+  if (dealId === null) throw new Error('[internal] CRM delivery unavailable')
   const participants = await findWithDecryption<MailRecipient>(em, 'MessageExternalParticipant' as never, { ...scope, messageId },
     { fields: ['role', 'email', 'deliveryStatus', 'sentAt', 'nextAttemptAt'], limit: 2, disableIdentityMap: true }, scope)
   const participant = participants[0]
@@ -64,7 +70,8 @@ export async function readOutreachDelivery(
     || participant.email.toLowerCase() !== metadata.to[0].toLowerCase()) {
     throw new Error('[internal] Expected one matching CRM recipient')
   }
-  const status = participant.deliveryStatus === 'sent' && participant.sentAt ? 'sent'
+  const status = metadata.lastError === 'delivery_outcome_unknown' ? 'unknown'
+    : participant.deliveryStatus === 'sent' && participant.sentAt ? 'sent'
     : participant.deliveryStatus === 'failed' && !participant.sentAt && ['failed', 'sent'].includes(link.deliveryStatus) ? 'failed'
     : participant.deliveryStatus === 'pending' ? 'pending' : 'unknown'
   const original = {
@@ -76,7 +83,8 @@ export async function readOutreachDelivery(
     && !link.channelPayload?.html && !!original.body && projected.body === original.body && projected.subject === original.subject
     && !!person.recipient && person.recipient.toLowerCase() === participant.email.toLowerCase()
   return {
-    messageId, userChannelId, personId, threadId: message.threadId ?? messageId, parentMessageId: message.parentMessageId,
+    messageId, userChannelId, personId, dealId,
+    threadId: message.threadId ?? messageId, parentMessageId: message.parentMessageId,
     status, sentAt: toIso(participant.sentAt), nextAttemptAt: toIso(participant.nextAttemptAt),
     attemptedAt: toIso(link.createdAt), recipient: participant.email,
     deliveryFailureId: metadata.deliveryFailureId ?? null, retryable,

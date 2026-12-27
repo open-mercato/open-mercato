@@ -10,7 +10,7 @@
  * `GET /api/customers/people`. The `companyId` AI input has no inclusion
  * equivalent on the route (the route exposes `excludeLinkedCompanyId` only)
  * so active affiliations and legacy profile assignments are pre-resolved
- * and threaded through the route's `ids` filter.
+ * and threaded through bounded batches of the route's `ids` filter.
  *
  * Phase 3c of the same spec migrates `customers.get_person` to a single
  * in-process call to `GET /api/customers/people/<id>?include=...` (the
@@ -18,7 +18,8 @@
  * and output shape are unchanged.
  */
 import { z } from 'zod'
-import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
+import { defineAiTool } from '@open-mercato/shared/lib/ai/tool-definition'
+import { MAX_IDS_PER_REQUEST } from '@open-mercato/shared/lib/crud/ids'
 import {
   createAiApiOperationRunner,
   type AiApiOperationRequest,
@@ -37,6 +38,7 @@ import { registerCitations, registerCustomerListCitations, toCustomerCitation } 
 import {
   buildRelatedRecords,
   canReadCustomerParents,
+  projectCustomerNames,
   resolveEm,
   toCustomerListSummary,
   toIso,
@@ -44,12 +46,13 @@ import {
 } from './_shared'
 
 const NIL_UUID = '00000000-0000-0000-0000-000000000000'
+const MAX_PEOPLE_PAGE_SIZE = 100
 
 const listPeopleInput = z
   .object({
     ids: selectedCustomerIds,
     q: z.string().trim().optional().describe('Optional search text matched against display name / email / phone. Omit or leave empty to list all.'),
-    limit: z.number().int().min(1).max(100).optional().describe('Maximum rows to return (default 50, max 100).'),
+    limit: z.number().int().min(1).max(MAX_PEOPLE_PAGE_SIZE).optional().describe('Maximum rows to return (default 50, max 100).'),
     offset: z.number().int().min(0).optional().describe('Number of rows to skip (default 0).'),
     tags: z.array(z.string().uuid()).optional().describe('Restrict to persons carrying at least one of these tag ids.'),
     companyId: z.string().uuid().optional().describe('Restrict to active primary and secondary affiliations, including legacy profile assignments. Requires company view access.'),
@@ -83,11 +86,13 @@ type ListPeopleApiItem = {
 type ListPeopleApiResponse = {
   items?: ListPeopleApiItem[]
   total?: number
+  totalIsCapped?: boolean
 }
 
 type ListPeopleOutput = {
   items: Array<Record<string, unknown>>
   total: number
+  totalIsCapped: boolean
   limit: number
   offset: number
 }
@@ -132,45 +137,61 @@ async function activeCompanyPersonIds(ctx: AiToolExecutionContext, companyId: st
   return [...ids]
 }
 
-const listPeopleTool = Object.assign(defineApiBackedAiTool<ListPeopleInput, ListPeopleApiResponse, ListPeopleOutput>({
+async function listPeoplePage(ctx: AiToolExecutionContext, input: ListPeopleInput, limit: number, offset: number) {
+  const runner = createAiApiOperationRunner(ctx)
+  const readPage = async (ids: string[] | undefined, page: number, pageSize: number): Promise<ListPeopleApiResponse> => {
+    const query: NonNullable<AiApiOperationRequest['query']> = { page, pageSize }
+    if (input.q?.trim()) query.search = input.q.trim()
+    if (input.tags?.length) query.tagIds = input.tags.join(',')
+    if (ids) query.ids = ids.length ? ids.join(',') : NIL_UUID
+    const response = await runner.run<ListPeopleApiResponse>({ method: 'GET', path: '/customers/people', query })
+    if (!response.success) throw new Error(response.error ?? 'API operation failed for tool "customers.list_people"')
+    return response.data ?? {}
+  }
+  const selected = selectedCustomerIds.parse(input.ids)
+  const ids = input.companyId ? await activeCompanyPersonIds(ctx, input.companyId, selected) : selected
+  if (!ids?.length || (ids.length <= MAX_IDS_PER_REQUEST && offset % limit === 0)) {
+    return readPage(ids, Math.floor(offset / limit) + 1, limit)
+  }
+
+  // The route orders people by ID and caps both page size and incoming IDs.
+  // Each batch fits one page. Count only projected matches, and apply the
+  // offset once across all batches without retaining every person's data.
+  const batchSize = Math.min(MAX_PEOPLE_PAGE_SIZE, MAX_IDS_PER_REQUEST)
+  const items: ListPeopleApiItem[] = []
+  let total = 0
+  let totalIsCapped = false
+  ids.sort()
+  for (let start = 0; start < ids.length; start += batchSize) {
+    const batch = ids.slice(start, start + batchSize)
+    const result = await readPage(batch, 1, batchSize)
+    totalIsCapped ||= result.totalIsCapped === true
+    const matches = new Map(result.items?.map((row) => [row.id, row]))
+    for (const id of batch) {
+      const row = matches.get(id)
+      if (!row) continue
+      if (total >= offset && items.length < limit) items.push(row)
+      total++
+    }
+  }
+  return { items, total, totalIsCapped }
+}
+
+const listPeopleTool = defineAiTool<ListPeopleInput, ListPeopleOutput>({
   name: 'customers.list_people',
   displayName: 'List people',
   description:
     'Search / list people (CRM persons) for the caller tenant + organization. Returns { items, total, totalIsCapped, limit, offset }. When totalIsCapped is true, total is a floor ("at least N", render it as "N+"), and pagination is exhausted only when a page returns fewer than limit items — never when offset reaches total.',
   inputSchema: listPeopleInput,
   requiredFeatures: ['customers.people.view'],
-  toOperation: async (input, ctx) => {
+  tags: ['read', 'customers', 'citations'],
+  isMutation: false,
+  handler: async (input, context) => {
+    const ctx = { ...context, tool: listPeopleTool } as AiToolExecutionContext
     assertTenantScope(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
-    const page = Math.floor(offset / limit) + 1
-
-    const query: Record<string, string | number | boolean | null | undefined> = {
-      page,
-      pageSize: limit,
-    }
-    if (input.q?.trim()) query.search = input.q.trim()
-    if (input.tags && input.tags.length > 0) query.tagIds = input.tags.join(',')
-
-    const selected = selectedCustomerIds.parse(input.ids)
-    if (input.companyId) {
-      const ids = await activeCompanyPersonIds(ctx, input.companyId, selected)
-      // Empty match — feed a non-existent uuid so the route returns
-      // { items: [], total: 0 } without us bypassing the API.
-      query.ids = ids.length ? ids.join(',') : NIL_UUID
-    } else if (selected) query.ids = selected.join(',')
-
-    const operation: AiApiOperationRequest = {
-      method: 'GET',
-      path: '/customers/people',
-      query,
-    }
-    return operation
-  },
-  mapResponse: async (response, input, ctx) => {
-    const limit = input.limit ?? 50
-    const offset = input.offset ?? 0
-    const data = (response.data ?? {}) as ListPeopleApiResponse
+    const data = await listPeoplePage(ctx, input, limit, offset)
     const rawItems: ListPeopleApiItem[] = Array.isArray(data.items) ? data.items : []
     await registerCustomerListCitations(
       ctx,
@@ -182,12 +203,12 @@ const listPeopleTool = Object.assign(defineApiBackedAiTool<ListPeopleInput, List
       total: typeof data.total === 'number' ? data.total : 0,
       // A capped count reports a floor: phrase the total as "at least N" and
       // never treat it as proof that pagination is exhausted.
-      totalIsCapped: (data as { totalIsCapped?: boolean }).totalIsCapped === true,
+      totalIsCapped: data.totalIsCapped === true,
       limit,
       offset,
     }
   },
-}), { tags: ['read', 'customers', 'citations'] }) as unknown as CustomersAiToolDefinition
+}) as unknown as CustomersAiToolDefinition
 
 const getPersonInput = z.object({
   personId: z.string().uuid().describe('Person entity id (UUID).'),
@@ -237,6 +258,10 @@ const getPersonTool: CustomersAiToolDefinition = {
     }
     const profileRow = (data.profile ?? null) as ApiPersonDetailRow
     const customFields = (data.customFields ?? {}) as Record<string, unknown>
+    const companies: Array<{ id: string; displayName: string | null; isPrimary: boolean }> =
+      Array.isArray(data.companies) ? data.companies : []
+    const access = resolveAiToolRecordReadGuard(ctx, getPersonTool.requiredFeatures)
+    const names = await projectCustomerNames(access, companies)
 
     let related: CustomerRelatedRecords | null = null
     if (includeRelated) {
@@ -288,9 +313,7 @@ const getPersonTool: CustomersAiToolDefinition = {
           }
         : null,
       customFields,
-      companies: Array.isArray(data.companies)
-        ? data.companies.map(({ id, displayName, isPrimary }) => ({ id, displayName, isPrimary }))
-        : [],
+      companies: companies.map(({ id, isPrimary }) => ({ id, displayName: names.get(id) ?? null, isPrimary })),
       related,
     }
   },

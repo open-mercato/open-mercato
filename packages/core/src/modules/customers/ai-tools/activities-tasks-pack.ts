@@ -140,17 +140,14 @@ function activityChanges(input: ManageDealActivityInput | ManageRecordActivityIn
     .filter(([, value]) => value !== undefined))
 }
 
-async function runActivityOperation(ctx: CustomersToolContext, tenantId: string, request: AiApiOperationRequest) {
+async function canonicalActivityGrant(
+  ctx: CustomersToolContext,
+  tenantId: string,
+  body: AiApiOperationRequest['body'],
+) {
   const flags = await resolveCustomerInteractionFeatureFlags(ctx.container, tenantId)
-  const executionContext = ctx as AiToolExecutionContext
-  const id = request.body?.id
-  if (typeof id === 'string' && ctx.expectedRecordVersions?.[id]) {
-    request = { ...request, expectedUpdatedAt: ctx.expectedRecordVersions[id] }
-  }
-  const needsCanonicalFields = Object.keys(activitySchedule).some((field) => request.body?.[field] !== undefined)
-  if (flags.legacyAdapters && !needsCanonicalFields) {
-    return createAiApiOperationRunner(executionContext).run(request)
-  }
+  const needsCanonicalFields = Object.keys(activitySchedule).some(field => body?.[field] !== undefined)
+  if (flags.legacyAdapters && !needsCanonicalFields) return null
   const requiredFeatures = ['customers.interactions.manage']
   if (!authorizeFeatures(requiredFeatures, {
     grantedFeatures: ctx.userFeatures,
@@ -158,11 +155,22 @@ async function runActivityOperation(ctx: CustomersToolContext, tenantId: string,
   })) {
     throw new Error('[internal] Canonical interaction management permission is required')
   }
-  const { activityType, subject, ...body } = request.body ?? {}
   const scope = await resolveAiToolScope({ ...ctx, tool: { requiredFeatures } })
-  if (scope.denyAll || (scope.organizationIds && !scope.organizationIds.includes(String(body.organizationId ?? ctx.organizationId)))) {
+  if (scope.denyAll || (scope.organizationIds && !scope.organizationIds.includes(String(body?.organizationId ?? ctx.organizationId)))) {
     throw new Error('[internal] Canonical interaction management permission is required in this organization')
   }
+  return requiredFeatures
+}
+
+async function runActivityOperation(ctx: CustomersToolContext, tenantId: string, request: AiApiOperationRequest) {
+  const executionContext = ctx as AiToolExecutionContext
+  const id = request.body?.id
+  if (typeof id === 'string' && ctx.expectedRecordVersions?.[id]) {
+    request = { ...request, expectedUpdatedAt: ctx.expectedRecordVersions[id] }
+  }
+  const requiredFeatures = await canonicalActivityGrant(ctx, tenantId, request.body)
+  if (!requiredFeatures) return createAiApiOperationRunner(executionContext).run(request)
+  const { activityType, subject, ...body } = request.body ?? {}
   const runner = createAiApiOperationRunner({
     ...executionContext,
     tool: { ...executionContext.tool, requiredFeatures },
@@ -689,6 +697,7 @@ const manageDealActivityTool: CustomersAiToolDefinition = {
     const scope = await resolveAiToolScope(ctx)
     if (scope.denyAll) return null
     const input: ManageDealActivityInput = manageDealActivityInput.parse(rawInput)
+    await canonicalActivityGrant(ctx, scope.tenantId, input)
     const em = resolveEm(ctx)
     if (input.operation === 'create') {
       const deal = await loadDealForScope(em, scope, input.dealId!, resolveAiToolRecordReadGuard(ctx))
@@ -1153,6 +1162,7 @@ const manageRecordActivityTool: CustomersAiToolDefinition = {
     const scope = await resolveAiToolScope(ctx)
     if (scope.denyAll) return null
     const input: ManageRecordActivityInput = manageRecordActivityInput.parse(rawInput)
+    await canonicalActivityGrant(ctx, scope.tenantId, input)
     const em = resolveEm(ctx)
     if (input.operation === 'create') {
       const entityId = input.personId ?? input.companyId
@@ -1316,6 +1326,7 @@ function appendOnlyTool(
     tags: ['write', 'customers'],
     loadBeforeRecord: async (raw, ctx) => {
       const { input, target } = await prepare(raw, ctx)
+      if ('activityType' in input) await canonicalActivityGrant(ctx, target.tenantId, input)
       const { recordId, recordVersion, entityType } = target
       return { recordId, recordVersion, entityType, before: {}, after: input }
     },
@@ -1335,7 +1346,7 @@ const appendCommentTool = appendOnlyTool({
 const logActivityTool = appendOnlyTool({
   name: 'customers.log_activity',
   displayName: 'Log a completed activity',
-  description: 'Log one completed activity for a person or company, optionally linked to a deal. Include the actual time with its UTC offset. This only records history and never sends email.',
+  description: 'Log one completed activity for a person or company, optionally linked to a deal. Include the actual time with its UTC offset. An owner or disabled legacy adapters require customers.interactions.manage. This only records history and never sends email.',
 }, logActivityInput, manageRecordActivityTool)
 
 export const activitiesTasksAiTools: CustomersAiToolDefinition[] = [

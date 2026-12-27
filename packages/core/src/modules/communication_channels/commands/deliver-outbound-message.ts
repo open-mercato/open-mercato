@@ -836,6 +836,9 @@ const deliverOutboundMessageCommand: CommandHandler<
         addPersonId(conversation?.contactPersonId)
 
         const messageObjects = await em.find(MessageObject, { messageId: message.id })
+        const requiredObjects = storedRequiredPolicyIds.length && Array.isArray(storedPolicyContext?.objects)
+          ? storedPolicyContext.objects
+          : []
         const policyDecision = await evaluateOutboundPolicies({
           tenantId: input.scope.tenantId,
           organizationId: input.scope.organizationId ?? null,
@@ -846,12 +849,16 @@ const deliverOutboundMessageCommand: CommandHandler<
           policyContext: {
             version: 1,
             channel: channel.channelType,
+            ...(requiredObjects.length ? { personId: storedPolicyContext?.personId } : {}),
             personIds: Array.from(personIdSet),
-            objects: messageObjects.map((obj) => ({
-              entityModule: obj.entityModule,
-              entityType: obj.entityType,
-              entityId: obj.entityId,
-            })),
+            objects: [
+              ...requiredObjects,
+              ...messageObjects.map((obj) => ({
+                entityModule: obj.entityModule,
+                entityType: obj.entityType,
+                entityId: obj.entityId,
+              })),
+            ],
           },
           container: ctx.container,
         })

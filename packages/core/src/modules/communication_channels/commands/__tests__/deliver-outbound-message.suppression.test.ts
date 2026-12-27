@@ -1,4 +1,6 @@
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CustomerDealPersonLink } from '@open-mercato/core/modules/customers/data/entities'
+import { crmOutreachOutboundPolicy } from '@open-mercato/core/modules/customers/lib/outreachSuppression'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { resolveOutboundRouting } from '../../lib/outbound-routing'
 import { getOrCreateThreadToken } from '../../lib/thread-token'
@@ -60,6 +62,7 @@ describe('deliver-outbound-message suppression enforcement', () => {
 
   afterEach(() => {
     unregisterOutboundPolicy(policyId)
+    unregisterOutboundPolicy(crmOutreachOutboundPolicy.id)
   })
 
   function setupFixtures(channelMetadata: Record<string, unknown>, contactPersonId: string | null = PERSON_ID) {
@@ -198,6 +201,35 @@ describe('deliver-outbound-message suppression enforcement', () => {
       expect.objectContaining({ messageId: MESSAGE_ID, transient: false, status: 409 }),
       { persistent: true },
     )
+  })
+
+  it('stops queued deal outreach when the original person no longer participates in an open deal', async () => {
+    registerOutboundPolicy(crmOutreachOutboundPolicy)
+    const dealId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const otherContactId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const { link, convertOutbound, sendMessage, container, em } = setupFixtures({
+      to: ['reviewed@example.test'],
+      crmPersonId: PERSON_ID,
+      outboundRequiredPolicyIds: [crmOutreachOutboundPolicy.id],
+      outboundPolicyContext: {
+        version: 1, channel: 'email', personId: PERSON_ID,
+        objects: [{ entityModule: 'customers', entityType: 'deal', entityId: dealId }],
+      },
+    }, otherContactId)
+
+    const result = await deliverOutboundMessageCommand.execute({ messageId: MESSAGE_ID, scope }, { container } as never)
+    expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
+      em, CustomerDealPersonLink, {
+        deal: { ...scope, id: dealId, deletedAt: null, status: { $in: ['open', 'in_progress'] }, closedAt: null, closureOutcome: null },
+        person: { ...scope, id: PERSON_ID, kind: 'person', deletedAt: null },
+      },
+      { fields: ['id'], disableIdentityMap: true }, scope,
+    )
+    expect(result).toMatchObject({ status: 'failed', transient: false })
+    expect(link.channelMetadata).toMatchObject({ policyDenied: true, policyReasonCode: 'RECIPIENT_UNRESOLVED' })
+    expect(convertOutbound).not.toHaveBeenCalled()
+    expect(sendMessage).not.toHaveBeenCalled()
   })
 
   it('fails closed with zero adapter calls when a required policy is missing from registry', async () => {

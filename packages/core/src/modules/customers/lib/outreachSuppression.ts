@@ -1,15 +1,16 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { looksLikeEncryptedPayload, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   defaultOutboundDenialMessage,
   type OutboundPolicyDecision,
   type OutboundPolicyDecisionRef,
   type OutboundPolicyDefinition,
   type OutboundPolicyEvaluateInput,
+  type OutboundPolicyObjectRef,
   type OutboundPolicyRecipientDecision,
 } from '@open-mercato/shared/lib/communication/outbound-policy-contract'
-import { CustomerEntity, CustomerPersonProfile } from '../data/entities'
+import { CustomerDealPersonLink, CustomerEntity, CustomerPersonProfile } from '../data/entities'
 import { normalizedPlaintextFilter } from './findBlindIndexMatches'
 import { normalizeAddresses } from './findPeopleByAddresses'
 
@@ -26,6 +27,24 @@ type SuppressionHit = {
 
 function isValidUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_RE.test(value.trim())
+}
+
+export function outreachDealId(objects: readonly OutboundPolicyObjectRef[] | undefined): string | null | undefined {
+  const deals = objects?.filter((item) => item?.entityModule === 'customers' && item.entityType === 'deal')
+  if (!deals?.length) return undefined
+  return deals.length === 1 && isValidUuid(deals[0].entityId) ? deals[0].entityId : null
+}
+
+export async function findOpenOutreachParticipant(
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+  dealId: string,
+  personId: string,
+) {
+  return findOneWithDecryption(em, CustomerDealPersonLink, {
+    deal: { ...scope, id: dealId, deletedAt: null, status: { $in: ['open', 'in_progress'] }, closedAt: null, closureOutcome: null },
+    person: { ...scope, id: personId, kind: 'person', deletedAt: null },
+  }, { fields: ['id'], disableIdentityMap: true }, scope)
 }
 
 function normalizeEmailAddress(value: string | null | undefined): string | null {
@@ -322,6 +341,19 @@ export async function evaluateCrmOutreachSuppression(
 
   const em = rootEm.fork()
   const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+
+  const dealId = isExplicitlyRequired ? outreachDealId(input.policyContext?.objects) : undefined
+  const personId = input.policyContext?.personId
+  if (dealId !== undefined && (!dealId || !isValidUuid(personId) || !await findOpenOutreachParticipant(em, scope, dealId, personId))) {
+    return {
+      allowed: false,
+      reasonCode: 'RECIPIENT_UNRESOLVED',
+      evaluatedAt,
+      decisionRefs: [],
+      deniedRecipients: [{ role: 'target', inputIndex: 0, reasonCode: 'RECIPIENT_UNRESOLVED' }],
+      errorMessage: defaultOutboundDenialMessage('RECIPIENT_UNRESOLVED'),
+    }
+  }
 
   const explicitPersonIds = collectExplicitPersonIds(input)
   const decisionRefsById = new Map<string, OutboundPolicyDecisionRef>()

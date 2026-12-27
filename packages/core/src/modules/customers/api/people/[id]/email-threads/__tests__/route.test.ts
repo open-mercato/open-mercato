@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 const mockEm = {
-  fork: jest.fn(() => mockEm),
+  fork: jest.fn((): unknown => mockEm),
   // The route now also resolves the caller's conversation-share grants before
   // building the thread list. No shares in these org-scoping fixtures.
   find: jest.fn(async () => []),

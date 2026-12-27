@@ -174,13 +174,66 @@ describe('customers.analyze_deals handler', () => {
   it('preserves stage label filters and forwards exact owner, pipeline, stage and currency filters', async () => {
     mockRun.mockResolvedValue({ items: [
       { ...makeDeal(1), pipeline_stage: 'Meeting' },
-      { ...makeDeal(2), people: [{ id: dealId(10), label: 'Contact' }] },
+      makeDeal(2),
     ] })
     const filters = { ownerUserId: dealId(3), pipelineId: dealId(4), pipelineStageId: dealId(5), valueCurrency: 'USD' }
     await expect(analyze({ ...filters, dealStageFilter: 'qualification' })).resolves.toMatchObject({
-      deals: [{ id: dealId(2), primaryContact: 'Contact' }],
+      deals: [{ id: dealId(2) }],
     })
     expect(mockRun.mock.calls[0][1].query).toMatchObject(filters)
+  })
+
+  it('matches a legacy filter against either a custom status or a stage, without narrowing to open deals', async () => {
+    mockRun.mockResolvedValue({ items: [
+      { ...makeDeal(1), status: 'awaiting_review' },
+      { ...makeDeal(2), status: 'won', pipeline_stage: 'Awaiting_Review', closed_at: daysAgo(1) },
+      makeDeal(3),
+    ] })
+    await expect(analyze({ dealStageFilter: 'awaiting_review' })).resolves.toMatchObject({
+      totalAnalyzed: 2, deals: [{ id: dealId(2) }, { id: dealId(1) }],
+    })
+    expect(mockRun.mock.calls[0][1].query).not.toHaveProperty('status')
+  })
+
+  it('preserves status aliases and stage names when a legacy filter is also a status', async () => {
+    mockRun.mockResolvedValue({ items: [
+      { ...makeDeal(1), status: 'win' },
+      { ...makeDeal(2), pipeline_stage: 'Won' },
+      makeDeal(3),
+    ] })
+    await expect(analyze({ dealStageFilter: 'won' })).resolves.toMatchObject({
+      deals: [{ id: dealId(2) }, { id: dealId(1) }],
+    })
+    expect(mockRun.mock.calls[0][1].query).not.toHaveProperty('status')
+  })
+
+  it('allows a closed pipeline stage with or without an explicit status', async () => {
+    const pipelineStageId = dealId(7)
+    mockRun.mockResolvedValue({ items: [{ ...makeDeal(1), status: 'won', pipeline_stage_id: pipelineStageId }] })
+    await expect(analyze({ pipelineStageId })).resolves.toMatchObject({ totalAnalyzed: 1 })
+    expect(mockRun.mock.calls[0][1].query).not.toHaveProperty('status')
+    await expect(analyze({ pipelineStageId, status: 'won' })).resolves.toMatchObject({ totalAnalyzed: 1 })
+    expect(mockRun.mock.calls[1][1].query).toMatchObject({ pipelineStageId, status: 'won' })
+  })
+
+  it('only reports an explicitly primary, named contact, regardless of link order', async () => {
+    const other = { id: dealId(10), label: 'Other', isPrimary: false }
+    const primary = { id: dealId(11), label: 'Primary', isPrimary: true }
+    mockRun.mockResolvedValue({ items: [
+      { ...makeDeal(1), people: [other, primary] },
+      { ...makeDeal(2), people: [other, { id: dealId(12), label: 'Unmarked' }] },
+      { ...makeDeal(3), people: [{ ...primary, label: '  ' }, other] },
+      { ...makeDeal(4), people: [{ ...primary, label: primary.id }] },
+    ] })
+    await expect(analyze()).resolves.toMatchObject({
+      deals: [
+        { id: dealId(4), primaryContact: null },
+        { id: dealId(3), primaryContact: null },
+        { id: dealId(2), primaryContact: null },
+        { id: dealId(1), primaryContact: 'Primary' },
+      ],
+    })
+    expect(mockRun).toHaveBeenCalledTimes(1)
   })
 
   it('enforces tenant and allowed-organization bounds even without a selection', async () => {

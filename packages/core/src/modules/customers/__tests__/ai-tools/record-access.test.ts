@@ -105,6 +105,16 @@ describe('customers AI tools — record access', () => {
     expect(result.items).toEqual([])
   })
 
+  it.each(['hidden', 'masked'] as const)('customers.analyze_deals omits a %s primary contact name', async (level) => {
+    const { ctx } = makeGovernedCtx({ fieldLevels: { [CUSTOMER_ENTITY]: { displayName: level } } })
+    runCustomerApiMock.mockResolvedValueOnce({ items: [{
+      id: DEAL_ID, status: 'open', tenantId: 'tenant-1', organizationId: 'org-1', last_contacted_at: null,
+      people: [{ id: ENTITY_ID, label: 'Private contact', isPrimary: true }],
+    }] })
+    const tool = findTool(dealAnalyzerAiTools, 'customers.analyze_deals')
+    await expect(tool.handler({}, ctx as never)).resolves.toMatchObject({ deals: [{ id: DEAL_ID, primaryContact: null }] })
+  })
+
   it('customers.analyze_deals projects valueAmount before ranking so masked values cannot order results', async () => {
     const { ctx, fixture } = makeGovernedCtx({ fieldLevels: { [DEAL_ENTITY]: { valueAmount: 'masked' } } })
     const deals = [

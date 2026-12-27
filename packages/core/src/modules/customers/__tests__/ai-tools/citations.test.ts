@@ -5,7 +5,7 @@
 const findWithDecryptionMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 const runMock = jest.fn()
-const createRunnerMock = jest.fn(() => ({ run: runMock }))
+const createRunnerMock = jest.fn((..._args: unknown[]) => ({ run: runMock }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),

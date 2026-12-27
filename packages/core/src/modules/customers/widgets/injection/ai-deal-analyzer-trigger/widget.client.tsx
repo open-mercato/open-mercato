@@ -76,7 +76,7 @@ export function buildDealAnalyzerPageContext(context: HostInjectionContext | und
   }
 }
 
-function useDealAnalyzerSuggestions(
+export function useDealAnalyzerSuggestions(
   hasSelection: boolean,
   selectedCount: number,
 ): AiChatSuggestion[] {
@@ -97,7 +97,11 @@ function useDealAnalyzerSuggestions(
             'customers.deal_analyzer.suggestions.proposeStageMove',
             'Propose stage moves for selected deals',
           ),
-          prompt: `Analyze my ${selectedCount} selected deals and propose stage moves for stalled high-value ones`,
+          prompt: t(
+            'customers.deal_analyzer.suggestions.proposeStageMovePrompt',
+            'Analyze my {count} selected deals by currency. Ask me to choose a stalled deal and a target stage before proposing a move for approval.',
+            { count: selectedCount },
+          ),
           icon: <Handshake className="size-4" />,
         },
       ]
@@ -108,7 +112,10 @@ function useDealAnalyzerSuggestions(
           'customers.deal_analyzer.suggestions.analyzeStalledDeals',
           'Analyze stalled deals',
         ),
-        prompt: 'Analyze stalled deals from the last 30 days and propose a stage move for the highest value one',
+        prompt: t(
+          'customers.deal_analyzer.suggestions.analyzeStalledDealsPrompt',
+          'Analyze deals with no completed contact in the last 30 days and summarize the risks by currency.',
+        ),
         icon: <TrendingDown className="size-4" />,
       },
       {

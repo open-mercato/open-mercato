@@ -1,4 +1,4 @@
-const enqueueMock = jest.fn(async () => 'job-id')
+const enqueueMock = jest.fn(async (_job: unknown) => 'job-id')
 const commandExecuteMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -54,7 +54,7 @@ function makeContainer(options: { scheduler?: boolean } = {}) {
     flush: jest.fn(async () => undefined),
     nativeUpdate: jest.fn(async () => 1),
     count: jest.fn(async () => 0),
-    transactional: jest.fn(async (callback: (trx: unknown) => Promise<void>) => callback(em)),
+    transactional: jest.fn(async (callback: (trx: unknown) => Promise<void>): Promise<void> => callback(em)),
   }
   em.fork.mockReturnValue(em)
   const container = {
@@ -166,6 +166,24 @@ describe('sendAsUser — existing message', () => {
       )
       expect(await sendAsUser(container, actor, retry)).toMatchObject({ ok: false, status: 409 })
       expect(enqueueMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves an ambiguous provider outcome untouched under the delivery lock', async () => {
+      const retryLink = {
+        deliveryStatus: 'failed',
+        channelMetadata: { ...channelMetadata, lastError: 'delivery_outcome_unknown' },
+      }
+      prime({ message, retryLink })
+      const { container, em } = makeContainer()
+      expect(await sendAsUser(container, actor, { ...input, retryFailed })).toMatchObject({ ok: false, status: 409 })
+      expect(mockFindOne).toHaveBeenCalledWith(
+        em, MessageChannelLink, expect.objectContaining({ ...scope, messageId: input.messageId }),
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, scope,
+      )
+      expect(retryLink.channelMetadata.deliveryFailureId).toBe(retryFailed.deliveryFailureId)
+      expect(retryLink.deliveryStatus).toBe('failed')
+      expect(em.nativeUpdate).not.toHaveBeenCalled()
+      expect(enqueueMock).not.toHaveBeenCalled()
     })
 
     it.each(['sent', 'failed'])('reuses the %s link under lock and consumes the failure once', async (deliveryStatus) => {

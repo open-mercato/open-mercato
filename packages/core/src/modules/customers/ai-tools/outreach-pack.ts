@@ -7,7 +7,8 @@ import { CRM_OUTREACH_POLICY_ID } from '../lib/outreachSuppression'
 import { runCustomerApi } from './api-operation'
 import { readOutreachDelivery } from './outreach-delivery'
 import {
-  checkOutreach, emailAddress, mailboxFields, messageEvidence, outreachFeatures, outreachPerson, threadFeatures, visibleEmailThreads,
+  checkOutreach, emailAddress, mailboxFields, messageEvidence, openOutreachDeal, outreachFeatures, outreachPerson,
+  threadFeatures, visibleEmailThreads, type OutreachPerson,
 } from './outreach-read'
 import type { CustomersAiToolDefinition, CustomersToolContext } from './types'
 
@@ -40,7 +41,8 @@ const threadTool: CustomersAiToolDefinition = {
   },
 }
 
-const eligibilityInput = z.object(mailboxFields).strict()
+const dealIdField = z.string().uuid().optional().describe('For deal outreach, specify the open deal this person participates in. Requires customers.deals.view. Omit for personal email only.')
+const eligibilityInput = z.object({ ...mailboxFields, dealId: dealIdField }).strict()
 type SenderChannel = {
   id: string; displayName: string; externalIdentifier: string | null; channelType: string; status: string; isActive: boolean
 }
@@ -77,8 +79,9 @@ const eligibilityTool: CustomersAiToolDefinition = {
   requiredFeatures: outreachFeatures,
   tags: ['read', 'customers'],
   handler: async (raw, ctx) => {
-    const { personId, userChannelId } = eligibilityInput.parse(raw)
+    const { personId, userChannelId, dealId } = eligibilityInput.parse(raw)
     const person = await outreachPerson(ctx, personId)
+    if (dealId && !await openOutreachDeal(ctx, person, dealId)) return { eligible: false, reasonCode: 'DEAL_UNAVAILABLE' }
     const decision = await checkOutreach(ctx, person, userChannelId)
     return { personId, userChannelId, recipient: person.recipient, policyId: CRM_OUTREACH_POLICY_ID, ...decision }
   },
@@ -86,6 +89,7 @@ const eligibilityTool: CustomersAiToolDefinition = {
 
 const draftInput = z.object({
   ...mailboxFields,
+  dealId: dealIdField,
   subject: z.string().trim().min(1).max(500).regex(/^[^\r\n]+$/),
   body: z.string().trim().min(1).max(50000),
   visibility: z.enum(['private', 'shared']).default('private'),
@@ -99,12 +103,13 @@ const sendInput = draftInput.extend(evidenceFields)
 const deliveryInput = z.object({ ...mailboxFields, messageId: z.string().uuid() }).strict()
 const retryInput = z.object({
   ...mailboxFields,
+  dealId: dealIdField,
   retryMessageId: z.string().uuid(),
   deliveryFailureId: z.string().uuid(),
   ...evidenceFields,
 }).strict()
 
-type ReviewInput = z.infer<typeof draftInput> | z.infer<typeof deliveryInput>
+type ReviewInput = z.infer<typeof draftInput> | Awaited<ReturnType<typeof readOutreachDelivery>>
 type DispatchInput = z.infer<typeof sendInput> | z.infer<typeof retryInput>
 type EmailResult = { messageId: string; threadId: string; queuedAt: string }
 type ReviewedEmail = {
@@ -121,19 +126,20 @@ function digest(values: unknown): string {
   return createHash('sha256').update(JSON.stringify(values)).digest('hex')
 }
 
-async function reviewEmail(ctx: CustomersToolContext, input: ReviewInput): Promise<ReviewedEmail | BlockedEmail> {
+async function reviewEmail(ctx: CustomersToolContext, person: OutreachPerson, input: ReviewInput): Promise<ReviewedEmail | BlockedEmail> {
   const { personId, userChannelId } = input
-  const person = await outreachPerson(ctx, personId)
   const { recipient } = person
   if (!recipient) return { eligible: false, reasonCode: 'RECIPIENT_UNRESOLVED' }
-  const original = 'messageId' in input ? await readOutreachDelivery(ctx, person, userChannelId, input.messageId) : null
+  const original = 'messageId' in input ? input : null
   if (original && (!original.retryable || !original.deliveryFailureId || !original.attemptedAt)) {
     return { eligible: false, reasonCode: 'RETRY_UNAVAILABLE' }
   }
+  const { dealId, parentMessageId } = input
+  const deal = dealId ? await openOutreachDeal(ctx, person, dealId) : null
+  if (dealId && !deal) return { eligible: false, reasonCode: 'DEAL_UNAVAILABLE' }
   const threads = await visibleEmailThreads(ctx, personId)
   const messages = threads.flatMap((thread) => thread.messages)
   const inbound = messages.filter((message) => message.direction === 'inbound')
-  const parentMessageId = 'messageId' in input ? original?.parentMessageId : input.parentMessageId
   const parent = parentMessageId ? messages.find((message) => message.messageId === parentMessageId) : undefined
   if (parentMessageId) {
     const addresses = parent?.direction === 'inbound' ? [parent.fromEmail] : parent?.to
@@ -150,6 +156,7 @@ async function reviewEmail(ctx: CustomersToolContext, input: ReviewInput): Promi
   if (!decision.eligible) return { eligible: false, reasonCode: decision.reasonCode }
   const evidence = {
     personId, userChannelId, recipient, policyId: CRM_OUTREACH_POLICY_ID,
+    ...deal,
     senderUserId: person.actor.userId, senderAddress: decision.senderAddress, senderGeneration: decision.senderGeneration,
     personUpdatedAt: person.updatedAt,
     parentMessageId: parentMessageId ?? null,
@@ -162,7 +169,7 @@ async function reviewEmail(ctx: CustomersToolContext, input: ReviewInput): Promi
     const proposalId = digest(after)
     return {
       eligible: true, proposalId, recipient, after, request,
-      actionInput: { personId, ...request, recipient, proposalId },
+      actionInput: { personId, ...request, ...(dealId ? { dealId } : {}), recipient, proposalId },
     }
   }
   const headers = parent?.rfcMessageId ? {
@@ -174,6 +181,7 @@ async function reviewEmail(ctx: CustomersToolContext, input: ReviewInput): Promi
   }
   const request = {
     userChannelId, to: [recipient], subject: input.subject, body: input.body, bodyFormat: 'text', visibility: input.visibility,
+    ...(dealId ? { dealId } : {}),
     ...(parentMessageId ? { parentMessageId, ...headers } : {}),
   }
   const after = { ...evidence, subject: input.subject, body: input.body, visibility: input.visibility }
@@ -184,12 +192,13 @@ async function reviewEmail(ctx: CustomersToolContext, input: ReviewInput): Promi
 const previewTool: CustomersAiToolDefinition = {
   name: 'customers.preview_email',
   displayName: 'Preview an email draft',
-  description: 'Prepare a plain-text email for one CRM person, without saving or sending it. Show the operator the exact draft. Use the returned sendInput unchanged to request approval.',
+  description: 'Prepare a plain-text email for one CRM person, without saving or sending it. Include dealId for any deal outreach. Show the operator the exact draft. Use the returned sendInput unchanged to request approval.',
   inputSchema: draftInput,
   requiredFeatures: outreachFeatures,
   tags: ['read', 'customers'],
   handler: async (raw, ctx) => {
-    const review = await reviewEmail(ctx, draftInput.parse(raw))
+    const input = draftInput.parse(raw)
+    const review = await reviewEmail(ctx, await outreachPerson(ctx, input.personId), input)
     if (!review.eligible) return review
     return { eligible: true, senderAddress: review.after.senderAddress, sendInput: review.actionInput, policyId: CRM_OUTREACH_POLICY_ID }
   },
@@ -206,21 +215,22 @@ const deliveryTool: CustomersAiToolDefinition = {
     const input = deliveryInput.parse(raw)
     const person = await outreachPerson(ctx, input.personId)
     const delivery = await readOutreachDelivery(ctx, person, input.userChannelId, input.messageId)
-    const { retryable, body: _body, subject: _subject, ...status } = delivery
+    const { retryable, body: _body, subject: _subject, dealId: _dealId, ...status } = delivery
     if (!retryable) return { ...status, retryable: false }
-    const review = await reviewEmail(ctx, input)
+    const review = await reviewEmail(ctx, person, delivery)
     if (!review.eligible) return { ...status, retryable: false, reasonCode: review.reasonCode }
     return { ...status, retryable: true, retryInput: review.actionInput }
   },
 }
 
 async function verifiedReview(ctx: CustomersToolContext, input: DispatchInput) {
+  const person = await outreachPerson(ctx, input.personId)
   const source = 'retryMessageId' in input
-    ? { personId: input.personId, userChannelId: input.userChannelId, messageId: input.retryMessageId }
+    ? await readOutreachDelivery(ctx, person, input.userChannelId, input.retryMessageId)
     : input
-  const review = await reviewEmail(ctx, source)
+  const review = await reviewEmail(ctx, person, source)
   if (!review.eligible) throw new CrudHttpError(409, { error: `Outreach refused: ${review.reasonCode}` })
-  if (input.recipient !== review.recipient || input.proposalId !== review.proposalId
+  if (input.recipient !== review.recipient || input.proposalId !== review.proposalId || input.dealId !== review.actionInput.dealId
     || ('retryMessageId' in input && input.deliveryFailureId !== review.request.deliveryFailureId)) {
     throw new CrudHttpError(409, { error: 'Stale outreach evidence. Review the current recipient and conversation.' })
   }
@@ -261,6 +271,7 @@ function dispatchTool(
         recordId: result.messageId, commandName: name, status: 'queued',
         messageId: result.messageId, threadId: result.threadId, queuedAt: result.queuedAt,
         personId: input.personId, recipient: review.recipient, userChannelId: input.userChannelId,
+        ...(input.dealId ? { dealId: input.dealId } : {}),
         proposalId: review.proposalId, pendingActionId: ctx.approvedPendingActionId,
       }
     },

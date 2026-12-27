@@ -280,7 +280,7 @@ describe('pending-action-recheck guards', () => {
   })
 
   describe('checkRecordVersion (single-record)', () => {
-    it.each([403, 404, 409, 422])('refuses a target that became unavailable (HTTP %i)', async status => {
+    it.each([403, 404, 409, 410, 412, 422])('refuses a target that became unavailable (HTTP %i)', async status => {
       const result = await checkRecordVersion(makeAction(), makeTool({
         loadBeforeRecord: async () => { throw new CrudHttpError(status, 'private target diagnostic') },
       }), makeCtx())
@@ -288,8 +288,8 @@ describe('pending-action-recheck guards', () => {
       expect(JSON.stringify(result)).not.toContain('private target diagnostic')
     })
 
-    it('does not turn a failed dependency into a stale preview', async () => {
-      const failure = new CrudHttpError(503, 'dependency offline')
+    it.each([408, 429, 503])('does not turn a transient HTTP %i failure into a stale preview', async status => {
+      const failure = new CrudHttpError(status, 'dependency offline')
       await expect(checkRecordVersion(makeAction(), makeTool({
         loadBeforeRecord: async () => { throw failure },
       }), makeCtx())).rejects.toBe(failure)

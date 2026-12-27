@@ -456,6 +456,22 @@ describe('canonical activity dispatch when compatibility adapters are disabled',
     expect(harness.commandBus.execute).not.toHaveBeenCalled()
   })
 
+  it.each([true, false])('checks canonical grants before offering activity approval with legacyAdapters=%s', async legacy => {
+    mockFlags.legacyAdapters = legacy
+    const harness = makeHarness()
+    harness.ctx.userFeatures = ['customers.activities.manage']
+    const log = findTool('customers.log_activity')
+    const fields = { personId: PERSON_ID, activityType: 'call', occurredAt: OCCURRED_AT }
+    if (legacy) await expect(log.loadBeforeRecord?.(fields, harness.ctx)).resolves.toMatchObject({ recordId: PERSON_ID })
+    const input = legacy ? { ...fields, ownerUserId: OWNER_ID } : fields
+    await expect(log.loadBeforeRecord?.(input, harness.ctx)).rejects.toThrow(/permission/i)
+    await expect(findTool('customers.manage_record_activity').loadBeforeRecord?.({
+      ...input, operation: 'create',
+    }, harness.ctx)).rejects.toThrow(/permission/i)
+    expect(mockRunnerContexts).toHaveLength(0)
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+  })
+
   it('accepts wildcard canonical permissions without changing the caller grants', async () => {
     mockFlags.legacyAdapters = false
     const harness = makeHarness()

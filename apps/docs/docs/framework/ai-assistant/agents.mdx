@@ -688,8 +688,8 @@ The `customers.deal_analyzer` agent in `packages/core/src/modules/customers/ai-a
 
 1. User opens the Deal Analyzer sheet on `/backend/customers/deals` (or the playground).
 2. Agent calls `customers.analyze_deals` (step 0, Sonnet) — returns deals ranked by health score.
-3. Agent identifies the highest-value stalled deal and calls `customers.update_deal_stage` (step 1, Haiku).
-4. `loop.stopWhen` fires — the loop halts and the mutation-preview card surfaces.
-5. Operator approves or rejects the stage move in the approval card.
+3. The agent reports risks and compares amounts within each currency. A request for analysis ends here.
+4. When the operator explicitly requests a stage change, the agent confirms the target deal and stage, then calls `customers.update_deal_stage`.
+5. `loop.stopWhen` ends the loop. The operator approves or rejects the proposed move on the approval card.
 
 The `buildDealAnalyzerPrepareStep()` function returns a `PrepareStepFunction` that creates a lazy model-factory singleton bound to `null` container (the factory only reads `process.env` and `llmProviderRegistry`, not the DI container). Step 0 resolves Sonnet for broad analysis; subsequent steps resolve Haiku for the cheaper mutation call.

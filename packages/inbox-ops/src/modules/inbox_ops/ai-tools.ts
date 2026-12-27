@@ -12,7 +12,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { InboxProposal, InboxProposalAction } from './data/entities'
 import { inboxProposalCategoryEnum } from './data/validators'
-import { executeAction, getRequiredFeaturesForAction } from './lib/executionEngine'
+import { executeAction, resolveExecutionFeatures } from './lib/executionEngine'
 import { getActionBlockReason } from './lib/actionEligibility'
 import { actionEvidence, loadActionReview, loadActiveProposal, loadDiscrepancies, proposalEvidence } from './lib/proposalReview'
 import { resolveConfiguredStructuredModel, withTimeout } from './lib/llmProvider'
@@ -257,8 +257,8 @@ async function reviewAcceptance(input: AcceptActionInput, ctx: ToolContext, mode
   const review = proposal && await loadActionReview(em, proposal, input.actionId, scope)
   if (!review) return { ok: false, error: 'Action not found', status: 'missing' } as const
   const { action, evidence, version } = review
-  const features = getRequiredFeaturesForAction(action)
-  if (!features.length) return denied
+  const features = await resolveExecutionFeatures(action)
+  if (!features.length || features.some(feature => !feature?.trim())) return denied
   if (action.requiredFeature) features.push(action.requiredFeature)
   if (!authorizeFeatures(features, subject)) {
     return { ...denied, requiredFeature: action.requiredFeature ?? features[0] }
@@ -280,6 +280,9 @@ async function reviewAcceptance(input: AcceptActionInput, ctx: ToolContext, mode
   if (requiresCustomerAcceptance) {
     return { ok: false, error: 'customer_acceptance_required', status: 'review_required', href: evidence.proposal.href } as const
   }
+  if (evidence.action.requiresSalesReview) {
+    return { ok: false, error: 'sales_review_required', status: 'review_required', href: evidence.proposal.href } as const
+  }
   if (!requiresReconciliation && getActionBlockReason(action, evidence.discrepancies)) {
     return { ok: false, error: 'action_blocked', status: 'blocked' } as const
   }
@@ -299,7 +302,7 @@ async function reviewAcceptance(input: AcceptActionInput, ctx: ToolContext, mode
 const acceptActionTool = {
   name: 'inbox_ops_accept_action',
   description: `Request a decision on one exact inbox action. Read inbox_ops_get_proposal first and show its payload and source evidence.
-Sales actions, priced products and drafts require human approval. A draft never sends mail. For a new order, open the proposal in Inbox Ops and independently verify customer acceptance. A won deal or extracted text is never authorization.`,
+Quotes, priced products, registered extensions and drafts require human approval. A draft never sends mail. Use the proposal link for separate Sales review of orders and shipment changes. Verify current lines, shipment identity and customer acceptance. A won deal or extracted text is never authorization.`,
   inputSchema: acceptActionSchema,
   requiredFeatures: ['inbox_ops.proposals.manage'],
   isMutation: true,

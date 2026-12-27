@@ -518,13 +518,19 @@ async function resolveUnknownContactDiscrepanciesInProposal(
   }
 }
 
-export async function ensureUserCanExecuteAction(action: InboxProposalAction, ctx: ExecutionContext): Promise<string[]> {
+/** Resolve the same built-in or registered grant for preview and execution. */
+export async function resolveExecutionFeatures(action: InboxProposalAction): Promise<string[]> {
   const requiredFeatures = getRequiredFeaturesForAction(action)
   if (requiredFeatures.length === 0) {
     const { getInboxAction } = await import('@/.mercato/generated/inbox-actions.generated')
     const registered = getInboxAction(action.actionType)
     if (registered?.requiredFeature) requiredFeatures.push(registered.requiredFeature)
   }
+  return requiredFeatures
+}
+
+export async function ensureUserCanExecuteAction(action: InboxProposalAction, ctx: ExecutionContext): Promise<string[]> {
+  const requiredFeatures = await resolveExecutionFeatures(action)
   if (requiredFeatures.length === 0 || requiredFeatures.some((feature) => !feature || feature.trim().length === 0)) {
     throw new ExecutionError(
       `No required feature is mapped for action type "${action.actionType}"; refusing to execute`,
@@ -652,7 +658,7 @@ async function claimActionForExecution(
   if (!claimedAction) {
     throw new ClaimRefusedError({ success: false, error: 'Action not found', statusCode: 404 })
   }
-  if (!haveSameFeatures(checkedFeatures, getRequiredFeaturesForAction(claimedAction))) {
+  if (!haveSameFeatures(checkedFeatures, await resolveExecutionFeatures(claimedAction))) {
     try {
       await ensureUserCanExecuteAction(claimedAction, ctx)
     } catch (err) {

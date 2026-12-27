@@ -27,12 +27,21 @@ function fixture() {
   const control = {
     failOnce: false, status: 'confirmed', match: false, conflict: false, outcome: 'open',
     capability: 'approval', missingResult: false, interaction: {} as Record<string, unknown>,
+    primary: true, personLinked: true, companyLinked: true,
   }
   const dispatch = jest.fn(async ({ name, arguments: args = {}, _meta }: {
     name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown>
   }) => {
     switch (name) {
-      case 'customers.match_lead': return { people: [], companies: [], needsReview: control.match }
+      case 'customers.match_lead': {
+        const person = effects.get('referral.101.person')
+        return {
+          people: person ? [{ id: person.recordId, affiliations: [{
+            companyId: person.args.companyEntityId, isPrimary: control.primary,
+          }] }] : [],
+          companies: [], needsReview: control.match,
+        }
+      }
       case 'customers.list_companies': return { items: [], total: 0, totalIsCapped: false }
       case 'customers.get_interaction_settings': return { types: [{ key: 'task' }] }
       case 'customers.check_interaction_conflicts': return { hasConflicts: control.conflict }
@@ -44,7 +53,12 @@ function fixture() {
           scheduledAt: new Date(String(work.args.scheduledAt)).toISOString(), ...control.interaction,
         }
       }
-      case 'customers.get_deal_history': return { dealId: args.dealId, status: control.outcome, closureOutcome: control.outcome === 'open' ? null : control.outcome }
+      case 'customers.get_deal': return {
+        found: true,
+        deal: { id: args.dealId, status: control.outcome, closureOutcome: control.outcome === 'open' ? null : control.outcome },
+        linkedPersonIds: control.personLinked ? effects.get('referral.101.deal')?.args.personIds : [],
+        linkedCompanyIds: control.companyLinked ? effects.get('referral.101.deal')?.args.companyIds : [],
+      }
       case 'ai_assistant.get_pending_action': {
         const action = [...effects.values()].find(value => value.actionId === args.pendingActionId)
         if (!action) throw new Error('Unrecognized action')
@@ -126,6 +140,45 @@ describe('supervised CRM inquiry', () => {
     } finally {
       clock.mockRestore()
     }
+  })
+
+  it('refuses to dispatch an old intent without a receipt after server-side retention could have expired', async () => {
+    const { control, run, dispatch } = fixture()
+    control.failOnce = true
+    await expect(run()).rejects.toThrow('interrupted')
+    dispatch.mockClear()
+    jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 15 * 60_000)
+    expect(await run()).toMatchObject({ state: 'review', reason: expect.stringContaining('receipt') })
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('stops if a contact appeared while the company was awaiting approval', async () => {
+    const { control, run, effects } = fixture()
+    control.status = 'pending'
+    expect(await run()).toMatchObject({ state: 'waiting', step: 'company' })
+    control.status = 'confirmed'
+    control.match = true
+    expect(await run()).toMatchObject({ state: 'review', reason: expect.stringContaining('contact') })
+    expect(effects.size).toBe(1)
+  })
+
+  it.each(['primary', 'personLinked', 'companyLinked'] as const)('rechecks %s on replay and before handoff', async field => {
+    const { control, run, effects } = fixture()
+    expect((await run()).state).toBe('ready')
+    control[field] = false
+    expect((await run()).state).toBe('review')
+    control.outcome = 'won'
+    expect((await run(inquiry, { ...inquiry.followUp, title: 'Onboard' })).state).toBe('review')
+    expect(effects.size).toBe(4)
+  })
+
+  it('submits canonical time zones and recognizes equivalent spellings on replay', async () => {
+    const { run, effects } = fixture()
+    const input = { ...inquiry, followUp: { ...inquiry.followUp, timezone: 'europe/warsaw' } }
+    const ready = await run(input)
+    expect(ready.state).toBe('ready')
+    expect(effects.get('referral.101.followUp')?.args.timezone).toBe('Europe/Warsaw')
+    expect(await run()).toEqual(ready)
   })
 
   it('holds a possible duplicate, an unsupported server, changed identity or source and a scheduling conflict', async () => {

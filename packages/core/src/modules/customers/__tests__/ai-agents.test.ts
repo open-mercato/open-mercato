@@ -182,6 +182,13 @@ describe('customers.account_assistant agent definition', () => {
     expect(section!.content).toMatch(/customers\.update_deal_stage/)
   })
 
+  it('keeps deal-specific outreach and retries tied to the reviewed inputs', () => {
+    expect(agent.systemPrompt).toContain('pass the same dealId to customers.check_outreach_eligibility and customers.preview_email')
+    expect(agent.systemPrompt).toContain('if the deal is lost, or if the person is no longer linked to the deal')
+    expect(agent.systemPrompt).toContain('exact sendInput from customers.preview_email to customers.send_email')
+    expect(agent.systemPrompt).toContain('customers.retry_email only when the check returns retryInput, and pass it unchanged')
+  })
+
   it('every requiredFeatures entry exists in customers/acl.ts', () => {
     const knownFeatureIds = new Set(features.map((entry) => entry.id))
     expect(agent.requiredFeatures?.length ?? 0).toBeGreaterThan(0)
@@ -306,7 +313,7 @@ describe('customers.account_assistant resolvePageContext hydration (Step 5.2)', 
   })
 
   it('hydrates person bundles for entityType=customers.person', async () => {
-    const handler = jest.fn(async () => ({
+    const handler = jest.fn(async (_input: unknown, _ctx: unknown) => ({
       found: true,
       person: { id: VALID_UUID_A, displayName: 'Taylor' },
     }))
@@ -496,6 +503,15 @@ describe('customers.deal_analyzer demo agents', () => {
     expect(dealAnalyzer.systemPrompt).toContain('customers.list_pipeline_stages')
     expect(dealAnalyzer.systemPrompt).toContain('toPipelineStageId')
     expect(dealAnalyzer.systemPrompt).toContain('do not ask the operator to paste a stage id')
+  })
+
+  it.each([dealAnalyzer, dealAnalyzerToolLoop])('keeps analysis read-only until an operator requests a move in $id', (agent) => {
+    expect(agent.systemPrompt).toContain('when the operator explicitly requests a move')
+    expect(agent.systemPrompt).toContain('Do not propose a move or call customers.update_deal_stage')
+    expect(agent.systemPrompt).toContain('Never rank amounts across currencies')
+    expect(agent.systemPrompt).toContain('ask the operator to choose a currency or a deal')
+    expect(agent.systemPrompt).not.toMatch(/propose exactly one|highest-value stalled deal|call in this order on each turn/i)
+    expect(agent.suggestions?.[0]?.prompt).not.toMatch(/stage move/i)
   })
 
   it('enables visible task planning through taskPlan config', () => {

@@ -10,7 +10,7 @@ const findWithDecryptionMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 const loadCustomFieldValuesMock = jest.fn()
 const runMock = jest.fn()
-const createRunnerMock = jest.fn(() => ({ run: runMock }))
+const createRunnerMock = jest.fn((..._args: unknown[]) => ({ run: runMock }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
@@ -35,6 +35,9 @@ jest.mock(
 )
 
 import './scope-fixture'
+import type { AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
+import { MAX_IDS_PER_REQUEST, parseIdsParam } from '@open-mercato/shared/lib/crud/ids'
+import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import peopleAiTools from '../../ai-tools/people-pack'
 import type { CustomersToolContext } from '../../ai-tools/types'
 import { knownFeatureIds, makeCtx } from './shared'
@@ -183,6 +186,48 @@ describe('customers.list_people', () => {
     expect(runMock.mock.calls[1][0].query.ids).toBe('00000000-0000-0000-0000-000000000000')
   })
 
+  it('filters and pages all affiliations past the CRUD ids cap in global ID order', async () => {
+    const companyId = 'c198b3bc-5f23-4f2d-ac36-b412bee3fe93'
+    const tag = '06ad27b4-9a9f-4568-93e1-cf54b7cac485'
+    const ids = Array.from({ length: MAX_IDS_PER_REQUEST + 25 }, (_, index) =>
+      `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`)
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const profiles = ids.slice(0, MAX_IDS_PER_REQUEST).reverse().map((entity) => ({ ...scope, entity }))
+    const links = ids.slice(MAX_IDS_PER_REQUEST - 1).reverse().map((person) => ({ ...scope, person, isPrimary: false }))
+    const visible = new Set(ids.filter((_id, index) => index % 4 === 0))
+    runMock.mockImplementation(async ({ path, query }: AiApiOperationRequest) => {
+      expect(path).toBe('/customers/people')
+      expect(query).toMatchObject({ search: 'west', tagIds: tag })
+      const batch = parseIdsParam(query?.ids)
+      expect(batch.join(',')).toBe(query?.ids)
+      const matches = batch.filter((id) => visible.has(id)).sort()
+      const start = (Number(query?.page) - 1) * Number(query?.pageSize)
+      const items = matches.slice(start, start + Number(query?.pageSize)).map((id) => ({ id }))
+      return { success: true, statusCode: 200, data: { items, total: matches.length } }
+    })
+    const ctx = makeCtx() as unknown as CustomersToolContext
+    for (const offset of [48, 53, 54, 60]) {
+      findWithDecryptionMock.mockResolvedValueOnce(profiles).mockResolvedValueOnce(links)
+      const result = await tool.handler({ companyId, q: 'west', tags: [tag], limit: 6, offset }, ctx)
+      expect(result).toMatchObject({
+        items: [...visible].slice(offset, offset + 6).map((id) => ({ id })),
+        total: visible.size, totalIsCapped: false, limit: 6, offset,
+      })
+    }
+  })
+
+  it('rejects a partial company list if a later batch fails after the requested page is full', async () => {
+    const companyId = 'c198b3bc-5f23-4f2d-ac36-b412bee3fe93'
+    const profiles = Array.from({ length: MAX_IDS_PER_REQUEST + 1 }, (_, index) => ({
+      tenantId: 'tenant-1', organizationId: 'org-1', entity: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    }))
+    findWithDecryptionMock.mockResolvedValueOnce(profiles).mockResolvedValueOnce([])
+    runMock.mockResolvedValueOnce({ success: true, data: { items: [{ id: profiles[0].entity }], total: 1 } })
+      .mockResolvedValueOnce({ success: false, statusCode: 403, error: 'Forbidden' })
+    await expect(tool.handler({ companyId, limit: 1 }, makeCtx() as unknown as CustomersToolContext))
+      .rejects.toThrow('Forbidden')
+  })
+
   it('does not resolve affiliation IDs without company visibility or allowed organizations', async () => {
     const input = { companyId: 'c198b3bc-5f23-4f2d-ac36-b412bee3fe93' }
     runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
@@ -325,6 +370,20 @@ describe('customers.get_person', () => {
       { id: 'c2', displayName: 'Secondary', isPrimary: false },
     ])
     expect(result.related).toBeNull()
+  })
+
+  it('applies company name field access to the affiliation summary', async () => {
+    const fixture = createRecordAccessFixture({ fieldLevels: { 'customers:customer_entity': { displayName: 'hidden' } } })
+    const ctx = makeCtx()
+    ctx.container.resolve.mockImplementation((name: string) => {
+      if (name === 'accessScopeFieldHook') return fixture.fieldHook
+      return undefined
+    })
+    runMock.mockResolvedValue({ success: true, statusCode: 200, data: {
+      person: { id: existingId }, companies: [{ id: 'c1', displayName: 'Private company', isPrimary: false }],
+    } })
+    const result = await tool.handler({ personId: existingId }, ctx as unknown as CustomersToolContext)
+    expect(result).toMatchObject({ companies: [{ id: 'c1', displayName: null, isPrimary: false }] })
   })
 
   it('includeRelated: true requests every relation via include and maps the aggregated payload', async () => {

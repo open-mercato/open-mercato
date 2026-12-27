@@ -3,7 +3,7 @@ import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fix
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runCustomerApi } from '../../ai-tools/api-operation'
 import outreachAiTools from '../../ai-tools/outreach-pack'
-import { CustomerEntity, CustomerInteraction } from '../../data/entities'
+import { CustomerDeal, CustomerDealPersonLink, CustomerEntity, CustomerInteraction } from '../../data/entities'
 import { evaluateCrmOutreachSuppression } from '../../lib/outreachSuppression'
 import type { CustomersToolContext } from '../../ai-tools/types'
 import { makeCtx } from './shared'
@@ -13,17 +13,19 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 jest.mock('../../ai-tools/api-operation', () => ({ runCustomerApi: jest.fn() }))
 jest.mock('../../lib/outreachSuppression', () => ({
-  CRM_OUTREACH_POLICY_ID: 'customers.crm_outreach', evaluateCrmOutreachSuppression: jest.fn(),
+  ...jest.requireActual('../../lib/outreachSuppression'), evaluateCrmOutreachSuppression: jest.fn(),
 }))
 
 const personId = 'c60508e1-1fd0-4506-8a53-1b2580c03ba7'
 const userChannelId = '36cf169e-aa1c-4c8f-a429-07c55404eb4e'
 const messageId = '380c50b9-addd-4817-aac7-de32dd081276'
 const deliveryFailureId = '05c9db1f-e33a-4f4f-855b-9b890506b91e'
+const dealId = 'aa8b686f-cba1-4f40-8d75-9d79c5bb7b55'
 const recipient = 'contact@example.test'
 const draft = { personId, userChannelId, subject: 'Demo follow-up', body: 'Would Tuesday work?' }
 const createdAt = '2026-07-01T10:00:00.000Z'
 const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+const openDeal = { ...scope, id: dealId, status: 'open', closureOutcome: null, closedAt: null, updatedAt: new Date(createdAt) }
 const owner = 'user-1'
 const identity = { id: userChannelId, channelType: 'email', address: 'sales@example.test', lifecycleGeneration: '2' }
 const api = jest.mocked(runCustomerApi)
@@ -48,11 +50,15 @@ const original = {
   channelPayload: { text: draft.body },
 }
 const participant = { role: 'to', email: recipient, deliveryStatus: 'failed', sentAt: null }
+const dealDelivery = {
+  ...original,
+  channelMetadata: {
+    ...original.channelMetadata,
+    outboundPolicyContext: { personId, objects: [{ entityModule: 'customers', entityType: 'deal', entityId: dealId }] },
+  },
+}
 
-function context(governed = false) {
-  const fixture = governed ? createRecordAccessFixture({
-    fieldLevels: { 'customers:customer_interaction': { body: 'hidden' } },
-  }) : null
+function context(fixture?: ReturnType<typeof createRecordAccessFixture>) {
   const ctx = makeCtx({ userId: owner })
   ctx.container.resolve.mockImplementation((name: string) => {
     if (name === 'accessScopeQueryHook') return fixture?.queryHook
@@ -77,9 +83,13 @@ function history(messages: unknown[]) {
   })
 }
 
-function setupRecords(options: { address?: string; link?: object; participants?: object[]; sender?: string } = {}) {
+function setupRecords(options: {
+  address?: string; link?: object; participants?: object[]; sender?: string; deal?: object; detached?: boolean
+} = {}) {
   one.mockImplementation(async (_em, entity) => {
     if (entity === CustomerEntity) return { ...scope, id: personId, primaryEmail: options.address ?? recipient, updatedAt: new Date(createdAt) }
+    if (entity === CustomerDeal) return options.deal ?? openDeal
+    if (entity === CustomerDealPersonLink) return options.detached ? null : { id: 'link' }
     if (String(entity) === 'Message') return { ...scope, id: messageId, sourceEntityId: userChannelId, senderUserId: options.sender ?? owner }
     if (String(entity) === 'MessageChannelLink') return options.link ?? original
     return null
@@ -90,11 +100,11 @@ function setupRecords(options: { address?: string; link?: object; participants?:
   })
 }
 
-type Evidence = { personId: string; proposalId: string; recipient: string }
+type Evidence = { personId: string; proposalId: string; recipient: string; dealId?: string }
 function approved(input: Evidence) {
   return { ...context(), approvedPendingActionId: 'approved', expectedRecordVersions: { [personId]: input.proposalId } }
 }
-async function preview(input: typeof draft & { parentMessageId?: string } = draft) {
+async function preview(input: typeof draft & { parentMessageId?: string; dealId?: string } = draft) {
   const result = await tool('preview_email').handler(input, context()) as { sendInput: Evidence }
   return result.sendInput
 }
@@ -149,7 +159,9 @@ it.each([
 it('reads the scoped person email history with record guards, masking and bounded untrusted text', async () => {
   history([outbound, reply])
   const list = tool('list_email_threads')
-  const result = await list.handler({ personId }, context(true))
+  const result = await list.handler({ personId }, context(createRecordAccessFixture({
+    fieldLevels: { 'customers:customer_interaction': { body: 'hidden' } },
+  })))
   expect(api.mock.calls[0][1]).toEqual({ method: 'GET', path: `/customers/people/${personId}/email-threads` })
   expect(result).toMatchObject({ untrustedContent: true, threads: [{ messages: [{ messageId, bodyText: null }] }] })
   expect(JSON.stringify(result)).not.toContain('Previous question')
@@ -264,6 +276,7 @@ it('refuses stale contact addresses, inaccessible parents, changed conversations
 
 it('uses the original delivery failure and never resubmits a body or recipient list on retry', async () => {
   const result = await delivery()
+  expect(one.mock.calls.filter(([, entity]) => String(entity) === 'MessageChannelLink')).toHaveLength(1)
   expect(result).toMatchObject({ status: 'failed', retryable: true, retryInput: { recipient, personId, userChannelId, retryMessageId: messageId, deliveryFailureId } })
   const retry = tool('retry_email')
   const input = result.retryInput
@@ -277,6 +290,121 @@ it('uses the original delivery failure and never resubmits a body or recipient l
   expect(writes()).toEqual([{
     method: 'POST', path: `/customers/people/${personId}/emails`, body: { userChannelId, retryMessageId: messageId, deliveryFailureId },
   }])
+})
+
+it('marks an ambiguous delivery unknown and refuses even a previously reviewed retry', async () => {
+  const { retryInput } = await delivery()
+  const retry = tool('retry_email')
+  await retry.loadBeforeRecord?.(retryInput, context())
+  setupRecords({ link: { ...original, channelMetadata: { ...original.channelMetadata, lastError: 'delivery_outcome_unknown' } } })
+  const result = await delivery()
+  expect(result).toMatchObject({ status: 'unknown', retryable: false })
+  expect(result).not.toHaveProperty('retryInput')
+  await expect(retry.loadBeforeRecord?.(retryInput, context())).rejects.toThrow('RETRY_UNAVAILABLE')
+  await expect(retry.handler(retryInput, approved(retryInput))).rejects.toThrow('RETRY_UNAVAILABLE')
+  expect(writes()).toHaveLength(0)
+})
+
+it('binds the open deal and its version to a reviewed email and retains it on the failure', async () => {
+  setupRecords({ deal: { ...openDeal, status: 'in_progress' }, link: dealDelivery })
+  const input = await preview({ ...draft, dealId })
+  expect(input.dealId).toBe(dealId)
+  expect(input.proposalId).not.toBe((await preview()).proposalId)
+  expect(one).toHaveBeenCalledWith(expect.anything(), CustomerDealPersonLink, {
+    deal: { ...scope, id: dealId, deletedAt: null, status: { $in: ['open', 'in_progress'] }, closedAt: null, closureOutcome: null },
+    person: { ...scope, id: personId, kind: 'person', deletedAt: null },
+  }, expect.objectContaining({ disableIdentityMap: true }), scope)
+  const send = tool('send_email')
+  await expect(send.loadBeforeRecord?.(input, context())).resolves.toMatchObject({
+    after: { dealId, dealUpdatedAt: createdAt, recipient },
+  })
+  await expect(send.handler(input, approved(input))).resolves.toMatchObject({ status: 'queued', dealId })
+  expect(writes()[0].body).toMatchObject({ dealId, to: [recipient] })
+  const { retryInput } = await delivery()
+  expect(retryInput).toMatchObject({ dealId, retryMessageId: messageId, deliveryFailureId })
+  const retry = tool('retry_email')
+  await expect(retry.loadBeforeRecord?.(retryInput, context())).resolves.toMatchObject({
+    after: { dealId, dealUpdatedAt: createdAt, recipient, body: draft.body },
+  })
+  await expect(retry.handler(retryInput, approved(retryInput))).resolves.toMatchObject({ status: 'queued', dealId })
+  expect(writes()[1].body).toEqual({ userChannelId, retryMessageId: messageId, deliveryFailureId })
+})
+
+it('refuses changes to the deal binding and version on both initial sends and retries', async () => {
+  setupRecords({ link: dealDelivery })
+  const input = await preview({ ...draft, dealId })
+  const { retryInput } = await delivery()
+  const send = tool('send_email')
+  const retry = tool('retry_email')
+  for (const patch of [{ dealId: undefined }, { dealId: messageId }]) {
+    await expect(send.handler({ ...input, ...patch }, approved(input))).rejects.toThrow()
+    await expect(retry.handler({ ...retryInput, ...patch }, approved(retryInput))).rejects.toThrow('Stale')
+  }
+  setupRecords({ link: dealDelivery, deal: { ...openDeal, updatedAt: new Date('2026-07-03T11:00:00Z') } })
+  await expect(send.handler(input, approved(input))).rejects.toThrow('Stale')
+  await expect(retry.handler(retryInput, approved(retryInput))).rejects.toThrow('Stale')
+  setupRecords()
+  await expect(retry.handler(retryInput, approved(retryInput))).rejects.toThrow('Stale')
+  expect(writes()).toHaveLength(0)
+})
+
+it.each([
+  { reason: 'lost', deal: { ...openDeal, status: 'lost' } },
+  { reason: 'won', deal: { ...openDeal, closureOutcome: 'won' } },
+  { reason: 'closed', deal: { ...openDeal, closedAt: new Date(createdAt) } },
+  { reason: 'another tenant', deal: { ...openDeal, tenantId: 'tenant-2' } },
+  { reason: 'another organization', deal: { ...openDeal, organizationId: 'org-2' } },
+  { reason: 'detached person', detached: true },
+])('checks deal participation at preview, approval and dispatch for $reason', async (options) => {
+  setupRecords({ link: dealDelivery })
+  const input = await preview({ ...draft, dealId })
+  const { retryInput } = await delivery()
+  const send = tool('send_email')
+  const retry = tool('retry_email')
+  await send.loadBeforeRecord?.(input, context())
+  await retry.loadBeforeRecord?.(retryInput, context())
+  setupRecords({ ...options, link: dealDelivery })
+  const blocked = { eligible: false, reasonCode: 'DEAL_UNAVAILABLE' }
+  await expect(tool('check_outreach_eligibility').handler({ personId, userChannelId, dealId }, context())).resolves.toEqual(blocked)
+  await expect(tool('preview_email').handler({ ...draft, dealId }, context())).resolves.toEqual(blocked)
+  const status = await delivery()
+  expect(status).toMatchObject({ retryable: false, reasonCode: 'DEAL_UNAVAILABLE' })
+  expect(status).not.toHaveProperty('retryInput')
+  await expect(send.loadBeforeRecord?.(input, context())).rejects.toThrow('DEAL_UNAVAILABLE')
+  await expect(send.handler(input, approved(input))).rejects.toThrow('DEAL_UNAVAILABLE')
+  await expect(retry.loadBeforeRecord?.(retryInput, context())).rejects.toThrow('DEAL_UNAVAILABLE')
+  await expect(retry.handler(retryInput, approved(retryInput))).rejects.toThrow('DEAL_UNAVAILABLE')
+  expect(writes()).toHaveLength(0)
+})
+
+it('requires deal visibility only for deal outreach, including retries with stored deal evidence', async () => {
+  const personal = { ...context(), userFeatures: ['customers.people.view', 'customers.email.compose'] }
+  await expect(tool('preview_email').handler(draft, personal)).resolves.toMatchObject({ eligible: true })
+  await expect(tool('preview_email').handler({ ...draft, dealId }, personal)).rejects.toMatchObject({ status: 403 })
+  setupRecords({ link: dealDelivery })
+  await expect(tool('get_email_delivery').handler({ personId, userChannelId, messageId }, personal)).rejects.toMatchObject({ status: 403 })
+  const wildcard = { ...context(), userFeatures: ['customers.*'] }
+  await expect(tool('preview_email').handler({ ...draft, dealId }, wildcard)).resolves.toMatchObject({ eligible: true })
+  const input = await preview({ ...draft, dealId })
+  const { retryInput } = await delivery()
+  await expect(tool('send_email').handler(input, { ...approved(input), userFeatures: personal.userFeatures })).rejects.toMatchObject({ status: 403 })
+  await expect(tool('retry_email').handler(retryInput, { ...approved(retryInput), userFeatures: personal.userFeatures })).rejects.toMatchObject({ status: 403 })
+  expect(writes()).toHaveLength(0)
+})
+
+it.each(['customer_deal', 'customer_deal_person_link', 'status'])('fails closed when record access hides %s', async (target) => {
+  setupRecords({ link: dealDelivery })
+  const fixture = createRecordAccessFixture()
+  if (target === 'status') fixture.setFieldLevels('customers:customer_deal', { status: 'hidden' })
+  else fixture.setDecision(`customers:${target}`, { kind: 'deny', reason: 'restricted' })
+  const ctx = context(fixture)
+  await expect(tool('preview_email').handler({ ...draft, dealId }, ctx)).resolves.toEqual({
+    eligible: false, reasonCode: 'DEAL_UNAVAILABLE',
+  })
+  const status = await tool('get_email_delivery').handler({ personId, userChannelId, messageId }, ctx)
+  expect(status).toMatchObject({ retryable: false, reasonCode: 'DEAL_UNAVAILABLE' })
+  expect(JSON.stringify(status)).not.toContain(dealId)
+  expect(writes()).toHaveLength(0)
 })
 
 it('blocks retry after a reply, suppression, changed policy, delivery to others, or loss of sender ownership', async () => {

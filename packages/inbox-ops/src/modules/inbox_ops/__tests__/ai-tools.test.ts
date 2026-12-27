@@ -9,6 +9,10 @@ const mockRunWithCacheTenant = jest.fn(async (_tenantId: string, fn: () => Promi
 const mockResolveCache = jest.fn()
 const mockInvalidateCountsCache = jest.fn()
 
+jest.mock('@/.mercato/generated/inbox-actions.generated', () => ({
+  getInboxAction: (type: string) => type === 'custom_action' ? { requiredFeature: 'example.custom.manage' } : undefined,
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
@@ -28,7 +32,7 @@ jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/eventBus', () => ({
 }))
 
 jest.mock('@open-mercato/cache', () => ({
-  runWithCacheTenant: (...args: unknown[]) => mockRunWithCacheTenant(...args),
+  runWithCacheTenant: (...args: Parameters<typeof mockRunWithCacheTenant>) => mockRunWithCacheTenant(...args),
 }))
 
 jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/cache', () => ({
@@ -193,7 +197,7 @@ describe('inbox_ops proposal evidence and approvals', () => {
     expect(mockExecuteAction).not.toHaveBeenCalled()
   })
 
-  it.each(['create_quote', 'update_order', 'update_shipment', 'draft_reply'] as InboxActionType[])(
+  it.each(['create_quote', 'draft_reply'] as InboxActionType[])(
     'requires a real pending decision and matching snapshot for %s', async (actionType) => {
       records({ actionType, requiredFeature: null })
       const approved = await approve()
@@ -207,6 +211,32 @@ describe('inbox_ops proposal evidence and approvals', () => {
       expect(mockExecuteAction).not.toHaveBeenCalled()
     },
   )
+
+  it.each(['update_order', 'update_shipment'] as const)('requires separate Sales review for a %s without a bound target version', async actionType => {
+    records({ actionType, requiredFeature: null, payload: { orderId: 'order-1', oldQuantity: 2, newQuantity: 3 } })
+    await expect(accept.loadBeforeRecord!(input, ctx)).rejects.toMatchObject({
+      status: 409, body: { code: 'sales_review_required', error: expect.stringContaining(proposal.id) },
+    })
+    for (const context of [ctx, { ...ctx, approvedPendingActionId: 'decision-1' }]) {
+      expect(await accept.handler(input, context)).toMatchObject({
+        ok: false, error: 'sales_review_required', href: `/backend/inbox-ops/proposals/${proposal.id}`,
+      })
+    }
+    expect(mockExecuteAction).not.toHaveBeenCalled()
+  })
+
+  it('requires the current registered grant and human approval for an extension action', async () => {
+    records({ actionType: 'custom_action' as InboxActionType, requiredFeature: null, payload: { requiredFeature: 'sales.quotes.manage' } })
+    await expect(accept.loadBeforeRecord!(input, ctx)).rejects.toMatchObject({ status: 403 })
+    const user = { ...ctx, userFeatures: ['inbox_ops.*', 'example.custom.manage'] }
+    const preview = await accept.loadBeforeRecord!(input, user)
+    if (!preview?.recordVersion) throw new Error('Review must bind to evidence')
+    expect(await accept.handler(input, { ...user, mutationMode: 'direct' })).toMatchObject({ ok: false, error: 'approval_required' })
+    expect(await accept.handler(input, {
+      ...user, approvedPendingActionId: 'decision-1', expectedRecordVersions: { [preview.recordId]: preview.recordVersion },
+    })).toMatchObject({ ok: true })
+    expect(mockExecuteAction).toHaveBeenCalledTimes(1)
+  })
 
   it.each(['pending', 'processing', 'failed'] as const)('leaves a %s order without a receipt to separate human review', async (status) => {
     records({

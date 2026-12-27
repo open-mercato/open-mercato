@@ -3,14 +3,16 @@ import type { ValidateSenderChannelService } from '@open-mercato/core/modules/co
 import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { resolveAiToolUserId } from '@open-mercato/shared/lib/ai/session-user'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { CustomerEntity, CustomerInteraction } from '../data/entities'
-import { CRM_OUTREACH_POLICY_ID, evaluateCrmOutreachSuppression } from '../lib/outreachSuppression'
+import { CRM_OUTREACH_POLICY_ID, evaluateCrmOutreachSuppression, findOpenOutreachParticipant } from '../lib/outreachSuppression'
 import type { PersonEmailMessage, PersonEmailThread } from '../lib/personEmailThreads'
 import { filterRowsByCustomerParents, resolveEm, toIso } from './_shared'
 import { runCustomerApi } from './api-operation'
+import { resolveFollowUpTarget } from './follow-up-target'
 import type { CustomersToolContext } from './types'
 
 export const threadFeatures = ['customers.people.view']
@@ -46,6 +48,22 @@ export async function outreachPerson(ctx: CustomersToolContext, personId: string
 }
 
 export type OutreachPerson = Awaited<ReturnType<typeof outreachPerson>>
+
+export async function openOutreachDeal(ctx: CustomersToolContext, person: OutreachPerson, dealId: string) {
+  const { tenantId, organizationId } = person.actor
+  const scope = { tenantId, organizationId }
+  const target = await resolveFollowUpTarget(ctx, { dealId, requiredDealState: 'open' }, outreachFeatures)
+    .catch((error: unknown) => {
+      if (isCrudHttpError(error) && (error.status === 404 || error.status === 409)) return null
+      throw error
+    })
+  if (!target?.recordVersion || target.tenantId !== tenantId || target.organizationId !== organizationId) return null
+  const access = resolveAiToolRecordReadGuard(ctx, [...outreachFeatures, 'customers.deals.view'])
+  if (!await access.canRead(E.customers.customer_entity, person.personId)) return null
+  const link = await findOpenOutreachParticipant(resolveEm(ctx), scope, dealId, person.personId)
+  if (!link || !await access.canRead(E.customers.customer_deal_person_link, link.id)) return null
+  return { dealId, dealUpdatedAt: target.recordVersion }
+}
 
 export async function checkOutreach(ctx: CustomersToolContext, person: OutreachPerson, userChannelId: string) {
   const { actor, personId, recipient, updatedAt } = person

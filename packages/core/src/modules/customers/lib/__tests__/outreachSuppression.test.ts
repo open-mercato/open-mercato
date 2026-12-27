@@ -1,9 +1,10 @@
 import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CustomerEntity, CustomerPersonProfile } from '../../data/entities'
 import { CRM_OUTREACH_POLICY_ID, evaluateCrmOutreachSuppression } from '../outreachSuppression'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: jest.fn(),
   findWithDecryption: jest.fn(),
 }))
 
@@ -13,6 +14,7 @@ const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const PERSON_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
 const PERSON_B = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'
+const deal = { entityModule: 'customers', entityType: 'deal', entityId: 'cccccccc-cccc-4ccc-accc-cccccccccccc' }
 
 type MockProfileRow = {
   id: string
@@ -236,6 +238,40 @@ describe('CRM outreach suppression evaluator (WP8)', () => {
 
     expect(decision.allowed).toBe(false)
     expect(decision.reasonCode).toBe('SUPPRESSED_CHANNEL')
+  })
+
+  it('requires an open linked person only for explicit CRM deal outreach and rereads the link on dispatch', async () => {
+    const { container } = createContainer(() => [])
+    const input = {
+      tenantId: TENANT_ID, organizationId: ORG_ID, channel: 'email', container,
+      recipients: [{ destination: 'reviewed@example.test', role: 'to' as const }],
+      policyContext: { version: 1 as const, channel: 'email', personId: PERSON_A, objects: [deal] },
+    }
+    await expect(evaluateCrmOutreachSuppression(input)).resolves.toMatchObject({ allowed: true })
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ id: 'link' }).mockResolvedValueOnce(null)
+    const required = { ...input, requiredPolicyIds: [CRM_OUTREACH_POLICY_ID] }
+    await expect(evaluateCrmOutreachSuppression(required)).resolves.toMatchObject({ allowed: true })
+    await expect(evaluateCrmOutreachSuppression({ ...required, messageId: 'queued' })).resolves.toMatchObject({
+      allowed: false, reasonCode: 'RECIPIENT_UNRESOLVED',
+    })
+    expect(findOneWithDecryption).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    { personId: PERSON_A, objects: [{ ...deal, entityId: 'invalid' }] },
+    { personId: PERSON_A, objects: [deal, { ...deal, entityId: PERSON_B }] },
+    { personIds: [PERSON_B], objects: [deal] },
+  ])('refuses incomplete or ambiguous deal evidence %j', async (context) => {
+    const { container } = createContainer(() => [])
+    const decision = await evaluateCrmOutreachSuppression({
+      tenantId: TENANT_ID, organizationId: ORG_ID, channel: 'email', container,
+      recipients: [{ destination: 'reviewed@example.test', role: 'to' }],
+      requiredPolicyIds: [CRM_OUTREACH_POLICY_ID],
+      policyContext: { version: 1, channel: 'email', ...context },
+    })
+    expect(decision).toMatchObject({ allowed: false, reasonCode: 'RECIPIENT_UNRESOLVED' })
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 
   it('fails closed when organizationId is null and CRM outreach policy is explicitly required', async () => {

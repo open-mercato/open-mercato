@@ -27,7 +27,8 @@ function defaultResolve(name: string) {
 
 const hasRegistrationMock = jest.fn((name: string) => name === 'schedulerService')
 
-const container = { resolve: jest.fn(defaultResolve), hasRegistration: hasRegistrationMock }
+type TestService = ReturnType<typeof defaultResolve> | { exists: typeof scheduleExistsMock }
+const container = { resolve: jest.fn<TestService, [string]>(defaultResolve), hasRegistration: hasRegistrationMock }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => getAuthFromRequestMock(...args),

@@ -109,6 +109,21 @@ export function readProjectedString(value: unknown): string | null {
   return typeof value === 'string' ? value : null
 }
 
+// Some customer routes check row visibility but return names without field
+// projection. Respect restrictions on either the model or the list field.
+export async function projectCustomerNames(
+  access: RecordReadGuard,
+  customers: Array<{ id: string; displayName: string | null }>,
+): Promise<Map<string, string | null>> {
+  const names = new Map(customers.map(({ id, displayName }) => [id, displayName]))
+  if (!access.isActive || !names.size) return names
+  const projected = await access.projectRows(E.customers.customer_entity,
+    customers.map(({ id, displayName }) => ({ id, displayName, display_name: displayName })))
+  return new Map(projected.map(({ id, displayName, display_name }) => [
+    id, readProjectedString(displayName === names.get(id) ? display_name : displayName),
+  ]))
+}
+
 export function readProjectedNumber(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null
   if (typeof value !== 'string' || value.trim().length === 0) return null

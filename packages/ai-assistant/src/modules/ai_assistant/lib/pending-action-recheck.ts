@@ -640,7 +640,7 @@ async function checkConfirmationRecords(
   } catch (error) {
     // Targets can disappear or become unavailable between preview and
     // confirmation. Do not expose the resolver's diagnostic or execute it.
-    if (!isCrudHttpError(error) || error.status < 400 || error.status >= 500) throw error
+    if (!isCrudHttpError(error) || ![403, 404, 409, 410, 412, 422].includes(error.status)) throw error
     return {
       ok: false,
       status: 412,

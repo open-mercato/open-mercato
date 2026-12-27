@@ -48,7 +48,7 @@ Deal writers use the shared money contract and decimal strings. The analyzer inc
 | Customers tools | Use the existing people, companies, affiliations, identifiers, address, tag, role, deal, pipeline, line item, interaction and email routes. Strict payloads retain the route shape. The runner supplies scope and version metadata independently. |
 | Address matching | Resolve exact people and company addresses within the selected organization using CRM lookup hashes and scoped decryption. Retain every visible duplicate up to the review limit. An unreadable match candidate stops the lookup. |
 | Personal reads | The existing channel and email-thread GET routes recognize an in-process verified session user while retaining the original key as the ACL subject. An ordinary key cannot inherit a personal mailbox. |
-| Inbox Ops | Show source and action evidence, then compare it under lock on acceptance. Require independent human approval for commercial effects. A new order without structured customer acceptance is referred to Sales. |
+| Inbox Ops | Show source and action evidence, then compare it under lock on acceptance. Require independent human approval for commercial effects. Refer new orders without structured customer acceptance and changes without a bound Sales target version to Sales for human review. |
 | Recovery | The example in `packages/ai-assistant/src/modules/ai_assistant/examples/crm-lead.ts` returns waiting, review, ready, lost or handed_off. Poll by action ID, check current CRM state on resume and recheck the required deal state before scheduling. |
 
 The [operator guide](../../apps/docs/docs/framework/ai-assistant/crm-agent-workflows.mdx) lists the feature grants, approved operations and deployment checks. Existing command events and action logs provide reconciliation. Scope includes only the worker's own effects and the records needed to verify them.
@@ -86,8 +86,8 @@ The repository root, `.ai/specs`, `.ai/qa`, `packages/core`, the customers modul
 
 ### Internal consistency check
 
-Each persisted effect uses a domain command or existing proposal execution path. The preview carries the required evidence into the approval console. The external journal retains IDs and the worker reconciles terminal outcomes before proceeding. No new route, cache or table is required. Provider delivery and checkout authority remain external prerequisites.
+Each persisted effect uses a domain command or existing proposal execution path. The preview carries the required evidence into the approval console. The external journal retains IDs and the worker reconciles terminal outcomes, current participants and primary links before proceeding. Missing receipts get a 15-minute replay window inside the configured retention period. No new route, cache or table is required. Provider delivery and checkout authority remain external prerequisites.
 
 ## Changelog
 
-- 2026-12-27 — Defined the supervised CRM journey and its verification boundary. Recorded the scope review and clarified reporting, replay and commercial approval requirements. Integrated request-scoped authorization from #14415 and documented stdio lifetime and verification backoff.
+- 2026-12-27 — Defined the supervised CRM journey and its verification boundary. Recorded the scope review and clarified reporting, replay and commercial approval requirements. Integrated request-scoped authorization from #14415 and documented stdio lifetime and verification backoff. Added current-link checks, primary-contact selection, explicit stage consent, reconciliation for uncertain delivery and separate Sales review of unversioned changes.

@@ -4,7 +4,7 @@ import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { compareDecimals, decimalToNumber, decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { E } from '#generated/entities.ids.generated'
-import { isClosedDealStatus } from '../lib/dealStatus'
+import { expandDealStatusAliases } from '../lib/dealStatus'
 import { isDealClosedForReopen } from '../lib/dealReopen'
 import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
 import { buildDealCitationLabel } from '../lib/recordLinks'
@@ -100,11 +100,11 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition = {
     const scope = await resolveAiToolScope({ ...ctx, tool: analyzeDealsToolDefinition })
     const selection = input.dealIds && [...new Set(input.dealIds.map((id) => id.toLowerCase()))]
     const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, scope.tenantId)
-    const legacy = input.dealStageFilter
-    const isStatus = legacy && (['open', 'in_progress'].includes(legacy.toLowerCase()) || isClosedDealStatus(legacy, vocabulary))
-    const status = input.status ?? (isStatus ? legacy.toLowerCase() : undefined)
-    const openOnly = !status || status === 'open' || status === 'in_progress'
-    const query = dealListQuery({ ...input, status: status ?? 'open,in_progress' })
+    const legacy = input.dealStageFilter?.toLowerCase()
+    const legacyStatuses = legacy ? expandDealStatusAliases([legacy], vocabulary).map((value) => value.toLowerCase()) : []
+    const defaultOpen = !input.status && !legacy && !input.pipelineStageId
+    const openOnly = defaultOpen || input.status === 'open' || input.status === 'in_progress'
+    const query = dealListQuery(defaultOpen ? { ...input, status: 'open,in_progress' } : input)
     const access = resolveAiToolRecordReadGuard(ctx, analyzeDealsToolDefinition.requiredFeatures)
     const now = Date.now()
     const ranked: DealAnalysisItem[] = []
@@ -118,16 +118,21 @@ const analyzeDealsToolDefinition: CustomersAiToolDefinition = {
         const visibleIds = new Set(visible.map((row) => row.id))
         const contacts = rows.flatMap((row) => {
           if (typeof row.id !== 'string' || !visibleIds.has(row.id) || !Array.isArray(row.people)) return []
-          const person = row.people[0] as Record<string, unknown> | undefined
-          if (typeof person?.id !== 'string') return []
-          return [{ id: person.id, dealId: row.id, displayName: readProjectedString(person.label) }]
+          const people: Record<string, unknown>[] = row.people
+          const person = people.find((entry) => entry?.isPrimary === true)
+          const displayName = readProjectedString(person?.label)?.trim()
+          if (typeof person?.id !== 'string' || !person.id || !displayName || displayName === person.id) return []
+          return [{ id: person.id, dealId: row.id, displayName }]
         })
+        const contactNames = new Map(contacts.map((row) => [row.id, row.displayName]))
         const allowed = await access.readRows(E.customers.customer_entity, contacts)
-        const primaryContacts = new Map(allowed.map((row) => [row.dealId, row.displayName]))
+        const primaryContacts = new Map(allowed
+          .filter((row) => row.displayName === contactNames.get(row.id))
+          .map((row) => [row.dealId, row.displayName]))
         for (const deal of visible) {
           if (!deal.id || !deal.status) continue
           if (openOnly && (!['open', 'in_progress'].includes(deal.status) || isDealClosedForReopen(deal, vocabulary))) continue
-          if (legacy && !isStatus && ![deal.status, deal.pipelineStage].some((value) => value?.toLowerCase() === legacy.toLowerCase())) continue
+          if (legacy && !legacyStatuses.includes(deal.status.toLowerCase()) && deal.pipelineStage?.toLowerCase() !== legacy) continue
           const lastContactedAt = toIso(deal.lastContactedAt)
           if (deal.lastContactedAt !== null && (!lastContactedAt || Date.parse(lastContactedAt) > now)) {
             recencyUnavailableCount++
