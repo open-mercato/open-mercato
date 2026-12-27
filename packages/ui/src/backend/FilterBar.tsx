@@ -9,6 +9,8 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 export type FilterBarProps = {
   searchValue?: string
   onSearchChange?: (v: string) => void
+  /** Notify the host of a user edit before the debounced search runs. */
+  onSearchEdit?: () => void
   searchPlaceholder?: string
   searchAlign?: 'left' | 'right'
   filters?: FilterDef[]
@@ -38,6 +40,7 @@ export type FilterBarProps = {
 export function FilterBar({
   searchValue,
   onSearchChange,
+  onSearchEdit,
   searchPlaceholder,
   searchAlign = 'left',
   filters = [],
@@ -66,8 +69,9 @@ export function FilterBar({
     // Adopt them once, then let later URL or saved-view changes replace the draft.
     const draft = lastAppliedSearchRef.current === null ? searchInputRef.current?.value ?? next : next
     lastAppliedSearchRef.current = next
+    if (draft !== next) onSearchEdit?.()
     setSearchDraft(draft)
-  }, [searchValue])
+  }, [searchValue, onSearchEdit])
 
   React.useEffect(() => {
     if (!onSearchChange) return
@@ -100,7 +104,10 @@ export function FilterBar({
         <SearchInput
           ref={searchInputRef}
           value={searchDraft}
-          onChange={setSearchDraft}
+          onChange={(value) => {
+            onSearchEdit?.()
+            setSearchDraft(value)
+          }}
           placeholder={resolvedSearchPlaceholder}
           suppressHydrationWarning
         />
