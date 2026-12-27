@@ -45,6 +45,7 @@ import {
 } from './shared'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
+import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import {
   loadCustomFieldSnapshot,
   buildCustomFieldResetMap,
@@ -154,8 +155,10 @@ type InteractionUndoPayload = {
   after?: InteractionSnapshot | null
 }
 
+const INTERACTION_SNAPSHOT_DATE_FIELDS = ['scheduledAt', 'occurredAt', 'recurrenceEnd'] as const
+
 const INTERACTION_UNDO_DATE_OPTIONS = {
-  datePaths: ['before.interaction.scheduledAt', 'before.interaction.occurredAt', 'before.interaction.recurrenceEnd'],
+  datePaths: INTERACTION_SNAPSHOT_DATE_FIELDS.map((field) => `before.interaction.${field}`),
 }
 
 function interactionParentId(entity: CustomerEntity | string | null | undefined): string | null {
@@ -915,9 +918,13 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
     await emitNextInteractionUpdatedEvent(ctx, result.projection, result.identifiers)
   },
   redo: async ({ logEntry, ctx }) => {
-    const after = resolveRedoSnapshot<InteractionSnapshot>(logEntry)
-    if (!after) {
+    const snapshot = resolveRedoSnapshot<InteractionSnapshot>(logEntry)
+    if (!snapshot?.interaction || typeof snapshot.interaction !== 'object') {
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for interaction create' })
+    }
+    const after: InteractionSnapshot = {
+      ...snapshot,
+      interaction: reviveSnapshotDates(snapshot.interaction, INTERACTION_SNAPSHOT_DATE_FIELDS),
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { interaction, projection } = await runInTransaction(em, async (trx) => {
@@ -935,8 +942,8 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
           body: after.interaction.body,
           bodyFormat: after.interaction.bodyFormat ?? null,
           status: after.interaction.status,
-          scheduledAt: after.interaction.scheduledAt,
-          occurredAt: after.interaction.occurredAt,
+          scheduledAt: after.interaction.scheduledAt ?? null,
+          occurredAt: after.interaction.occurredAt ?? null,
           priority: after.interaction.priority,
           authorUserId: after.interaction.authorUserId,
           ownerUserId: after.interaction.ownerUserId,
@@ -952,7 +959,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
           meetingDetails: after.interaction.meetingDetails ?? null,
           allDay: after.interaction.allDay,
           recurrenceRule: after.interaction.recurrenceRule,
-          recurrenceEnd: after.interaction.recurrenceEnd,
+          recurrenceEnd: after.interaction.recurrenceEnd ?? null,
           participants: after.interaction.participants,
           reminderMinutes: after.interaction.reminderMinutes,
           visibility: after.interaction.visibility,
@@ -968,8 +975,8 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         interaction.body = after.interaction.body
         interaction.bodyFormat = after.interaction.bodyFormat ?? null
         interaction.status = after.interaction.status
-        interaction.scheduledAt = after.interaction.scheduledAt
-        interaction.occurredAt = after.interaction.occurredAt
+        interaction.scheduledAt = after.interaction.scheduledAt ?? null
+        interaction.occurredAt = after.interaction.occurredAt ?? null
         interaction.priority = after.interaction.priority
         interaction.authorUserId = after.interaction.authorUserId
         interaction.ownerUserId = after.interaction.ownerUserId
@@ -985,7 +992,7 @@ const createInteractionCommand: CommandHandler<InteractionCreateInput, { interac
         interaction.meetingDetails = after.interaction.meetingDetails ?? null
         interaction.allDay = after.interaction.allDay
         interaction.recurrenceRule = after.interaction.recurrenceRule
-        interaction.recurrenceEnd = after.interaction.recurrenceEnd
+        interaction.recurrenceEnd = after.interaction.recurrenceEnd ?? null
         interaction.participants = after.interaction.participants
         interaction.reminderMinutes = after.interaction.reminderMinutes
         interaction.visibility = after.interaction.visibility
