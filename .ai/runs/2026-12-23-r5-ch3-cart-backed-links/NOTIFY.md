@@ -25,3 +25,7 @@
 - Full gate: build/generate/i18n/typecheck/build:app pass; `yarn test` red only in cli/core/customer-groups/create-mercato-app (pre-existing locale, CPU-cap and bwrap failures, each passing in isolation).
 - Integration: TC-CHKT-060 9/9; TC-CHKT-061 pass (one flaky retry). UI screenshots posted.
 - Code size ~2,445 non-test lines, past the R2 ~2,200 mark; owner chose one PR (RL-76 = B).
+
+## 2026-12-27T10:12:36Z — review pass
+- om-auto-review-pr --autofix (independent reviewer): 2 Medium (simple checkout pricing currency checked against the gateway; flat rate in another currency than the lines) and 1 Low (image URL scheme) fixed in d384e8f233 with tests; re-review approvable. Remaining Lows recorded as follow-ups in the PR body.
+- Checkout 1430 pass, typecheck, i18n sync, DS lint green. Review posted as a comment (GitHub blocks self-approval); PR stays in `review`.
