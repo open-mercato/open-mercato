@@ -304,29 +304,52 @@ test.describe('TC-CAL-13879 hidden calendar events stay hidden when a colleague 
       )
       createdInteractionIds.push(manualInteractionId)
     } finally {
-      await withClient(async (client) => {
-        await client.query(
-          'delete from calendar_sync_connections where id = any($1::uuid[]) and tenant_id = $2 and organization_id = $3',
-          [[hiddenConnId, sharedConnId], tenantId, organizationId],
-        )
-        if (createdInteractionIds.length > 0) {
-          await client.query(
-            'delete from calendar_sync_interaction_statuses where interaction_id = any($1::uuid[]) and tenant_id = $2 and organization_id = $3',
-            [createdInteractionIds, tenantId, organizationId],
+      const cleanupInteractionIds = new Set(createdInteractionIds)
+      for (const personId of createdPersonIds) {
+        try {
+          const res = await apiRequest(
+            request,
+            'GET',
+            `${INTERACTIONS_PATH}?entityId=${personId}&includeLinked=true`,
+            { token: adminToken },
           )
+          if (res.status() === 200) {
+            const body = await readJsonSafe<InteractionListResponse>(res)
+            for (const item of body?.items ?? []) {
+              if (item.id) cleanupInteractionIds.add(item.id)
+            }
+          }
+        } catch {
+          // Best-effort discovery before teardown
         }
-      })
-      for (const interactionId of createdInteractionIds) {
-        await deleteEntityIfExists(request, adminToken, INTERACTIONS_PATH, interactionId)
+      }
+      try {
+        await withClient(async (client) => {
+          await client.query(
+            'delete from calendar_sync_connections where id = any($1::uuid[]) and tenant_id = $2 and organization_id = $3',
+            [[hiddenConnId, sharedConnId], tenantId, organizationId],
+          )
+          if (cleanupInteractionIds.size > 0) {
+            await client.query(
+              'delete from calendar_sync_interaction_statuses where interaction_id = any($1::uuid[]) and tenant_id = $2 and organization_id = $3',
+              [[...cleanupInteractionIds], tenantId, organizationId],
+            )
+          }
+        })
+      } catch {
+        // Continue best-effort API teardown
+      }
+      for (const interactionId of cleanupInteractionIds) {
+        await deleteEntityIfExists(request, adminToken, INTERACTIONS_PATH, interactionId).catch(() => {})
       }
       for (const personId of createdPersonIds) {
-        await deleteEntityIfExists(request, adminToken, PEOPLE_PATH, personId)
+        await deleteEntityIfExists(request, adminToken, PEOPLE_PATH, personId).catch(() => {})
       }
       for (const userId of createdUserIds) {
-        await deleteUserAclInDb(userId)
-        await deleteUserIfExists(request, adminToken, userId)
+        await deleteUserAclInDb(userId).catch(() => {})
+        await deleteUserIfExists(request, adminToken, userId).catch(() => {})
       }
-      await deleteRoleIfExists(request, adminToken, roleId)
+      await deleteRoleIfExists(request, adminToken, roleId).catch(() => {})
     }
   })
 })

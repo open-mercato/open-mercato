@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   CalendarConnection,
   CalendarEventLink,
@@ -9,6 +10,7 @@ import {
 } from '../data/entities'
 import { applyNormalizedEvent, type ApplyEventDeps } from '../lib/apply-normalized-event'
 import { hashAttendeeEmail } from '../lib/content-hash'
+import { handleInteractionRestored } from '../lib/demotion'
 import type { NormalizedCalendarEvent } from '../lib/provider/types'
 import { promoteExternalEvent, promoteMatchedExternalEvent } from '../lib/promote'
 import personChangedHandler from '../subscribers/person-changed'
@@ -61,6 +63,12 @@ function createMockHarness(options: { autoCreateEnabled?: boolean } = {}) {
   function matchesWhere(obj: Record<string, unknown>, where: Record<string, unknown>): boolean {
     for (const [key, val] of Object.entries(where)) {
       if (val === undefined) continue
+      if (key === '$or' && Array.isArray(val)) {
+        if (!val.some((branch) => matchesWhere(obj, branch as Record<string, unknown>))) {
+          return false
+        }
+        continue
+      }
       const actual =
         key === 'connection' && obj.connection && typeof obj.connection === 'object'
           ? (obj.connection as { id: string }).id
@@ -110,7 +118,7 @@ function createMockHarness(options: { autoCreateEnabled?: boolean } = {}) {
     }),
     getReference: jest.fn((entity: unknown, id: string) => {
       if (entity === CalendarConnection) {
-        return store.connections.find((c) => c.id === id) ?? Object.assign(new CalendarConnection(), { id })
+        return store.connections.find((connection) => connection.id === id) ?? Object.assign(new CalendarConnection(), { id })
       }
       return { id }
     }),
@@ -195,7 +203,10 @@ function createMockHarness(options: { autoCreateEnabled?: boolean } = {}) {
     return conn
   }
 
-  function addExternalFixture(conn: CalendarConnection, overrides: { icalUid?: string; isPrivate?: boolean; title?: string; email?: string } = {}) {
+  function addExternalFixture(
+    conn: CalendarConnection,
+    overrides: { icalUid?: string; isPrivate?: boolean; title?: string; email?: string; isOrganizer?: boolean } = {},
+  ) {
     const email = overrides.email ?? 'attendee@external.test'
     const link = Object.assign(new CalendarEventLink(), {
       id: randomUUID(),
@@ -209,6 +220,7 @@ function createMockHarness(options: { autoCreateEnabled?: boolean } = {}) {
       instanceKey: '',
       origin: 'provider',
       state: 'linked',
+      isOrganizer: overrides.isOrganizer ?? false,
       isPrivate: overrides.isPrivate ?? false,
       attendeeEmailHashes: [hashAttendeeEmail(email)],
     })
@@ -290,7 +302,7 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
 
       await personChangedHandler(
         { entityId: PERSON_ID, tenantId: TENANT_ID, organizationId: ORG_ID, primaryEmail: 'client@customer.com' },
-        { eventName: 'customers.person.created', resolve: <T,>(k: string) => (k === 'em' ? em : undefined) as T },
+        { eventName: 'customers.person.created', resolve: <T,>(key: string) => (key === 'em' ? em : undefined) as T },
       )
 
       expect(execute).toHaveBeenCalledTimes(1)
@@ -318,7 +330,7 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
 
       await personChangedHandler(
         { entityId: PERSON_ID, tenantId: TENANT_ID, organizationId: ORG_ID, primaryEmail: 'client@customer.com' },
-        { eventName: 'customers.person.created', resolve: <T,>(k: string) => (k === 'em' ? em : undefined) as T },
+        { eventName: 'customers.person.created', resolve: <T,>(key: string) => (key === 'em' ? em : undefined) as T },
       )
 
       expect(enqueuePromote).toHaveBeenCalledWith({
@@ -333,56 +345,56 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
 
   describe('promote worker', () => {
     it('does not auto-promote an external event when shareEventDetails is false', async () => {
-      const h = createMockHarness()
-      const conn = h.addConnection(OWNER_ID, false)
-      const { link } = h.addExternalFixture(conn, { icalUid: 'uid-hidden' })
-      h.matchedEmails.set('attendee@external.test', PERSON_ID)
-      jest.mocked(createRuntimeApplyDeps).mockReturnValue(h.deps)
+      const harness = createMockHarness()
+      const conn = harness.addConnection(OWNER_ID, false)
+      const { link } = harness.addExternalFixture(conn, { icalUid: 'uid-hidden' })
+      harness.matchedEmails.set('attendee@external.test', PERSON_ID)
+      jest.mocked(createRuntimeApplyDeps).mockReturnValue(harness.deps)
 
       await promoteWorker(
         { payload: { tenantId: TENANT_ID, organizationId: ORG_ID, meetingKey: 'uid-hidden:', entityId: PERSON_ID, trigger: 'person_created' } } as never,
-        { resolve: (k: string) => (k === 'em' ? h.em : undefined) } as never,
+        { resolve: (key: string) => (key === 'em' ? harness.em : undefined) } as never,
       )
 
-      expect(h.executedCommands).toHaveLength(0)
+      expect(harness.executedCommands).toHaveLength(0)
       expect(link.placement).toBe('external')
       expect(link.interactionId).toBeUndefined()
     })
 
     it('fails closed when shareEventDetails is undefined on the connection object', async () => {
-      const h = createMockHarness()
-      const conn = h.addConnection(OWNER_ID, true)
+      const harness = createMockHarness()
+      const conn = harness.addConnection(OWNER_ID, true)
       ;(conn as unknown as { shareEventDetails?: boolean }).shareEventDetails = undefined
-      const { link } = h.addExternalFixture(conn, { icalUid: 'uid-undef' })
-      jest.mocked(createRuntimeApplyDeps).mockReturnValue(h.deps)
+      const { link } = harness.addExternalFixture(conn, { icalUid: 'uid-undef' })
+      jest.mocked(createRuntimeApplyDeps).mockReturnValue(harness.deps)
 
       await promoteWorker(
         { payload: { tenantId: TENANT_ID, organizationId: ORG_ID, meetingKey: 'uid-undef:', entityId: PERSON_ID, trigger: 'person_created' } } as never,
-        { resolve: (k: string) => (k === 'em' ? h.em : undefined) } as never,
+        { resolve: (key: string) => (key === 'em' ? harness.em : undefined) } as never,
       )
 
-      expect(h.executedCommands).toHaveLength(0)
+      expect(harness.executedCommands).toHaveLength(0)
       expect(link.placement).toBe('external')
     })
 
     it('promotes only the sharing-enabled sibling and leaves the hidden sibling external', async () => {
-      const h = createMockHarness()
-      const hiddenConn = h.addConnection(OWNER_ID, false)
-      const sharedConn = h.addConnection(COLLEAGUE_ID, true)
-      const { link: hiddenLink, ext: hiddenExt } = h.addExternalFixture(hiddenConn, { icalUid: 'uid-mixed', title: 'Owner Hidden Title' })
-      const { link: sharedLink } = h.addExternalFixture(sharedConn, { icalUid: 'uid-mixed', title: 'Colleague Shared Title' })
-      h.matchedEmails.set('attendee@external.test', PERSON_ID)
-      jest.mocked(createRuntimeApplyDeps).mockReturnValue(h.deps)
+      const harness = createMockHarness()
+      const hiddenConn = harness.addConnection(OWNER_ID, false)
+      const sharedConn = harness.addConnection(COLLEAGUE_ID, true)
+      const { link: hiddenLink, ext: hiddenExt } = harness.addExternalFixture(hiddenConn, { icalUid: 'uid-mixed', title: 'Owner Hidden Title' })
+      const { link: sharedLink } = harness.addExternalFixture(sharedConn, { icalUid: 'uid-mixed', title: 'Colleague Shared Title' })
+      harness.matchedEmails.set('attendee@external.test', PERSON_ID)
+      jest.mocked(createRuntimeApplyDeps).mockReturnValue(harness.deps)
 
       await promoteWorker(
         { payload: { tenantId: TENANT_ID, organizationId: ORG_ID, meetingKey: 'uid-mixed:', entityId: PERSON_ID, trigger: 'person_created' } } as never,
-        { resolve: (k: string) => (k === 'em' ? h.em : undefined) } as never,
+        { resolve: (key: string) => (key === 'em' ? harness.em : undefined) } as never,
       )
 
-      expect(h.executedCommands).toHaveLength(1)
-      expect(h.executedCommands[0].commandId).toBe('customers.interactions.create')
-      expect(h.executedCommands[0].input.title).toBe('Colleague Shared Title')
-      expect(h.executedCommands[0].input.ownerUserId).toBe(COLLEAGUE_ID)
+      expect(harness.executedCommands).toHaveLength(1)
+      expect(harness.executedCommands[0].commandId).toBe('customers.interactions.create')
+      expect(harness.executedCommands[0].input.title).toBe('Colleague Shared Title')
+      expect(harness.executedCommands[0].input.ownerUserId).toBe(COLLEAGUE_ID)
       expect(sharedLink.placement).toBe('interaction')
       expect(hiddenLink.placement).toBe('external')
       expect(hiddenExt.deletedAt).toBeUndefined()
@@ -391,11 +403,11 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
 
   describe('applyNormalizedEvent (newly synced events)', () => {
     it('keeps newly synced events external when shareEventDetails is false even with matching CRM person and autoCreateEnabled', async () => {
-      const h = createMockHarness({ autoCreateEnabled: true })
-      const conn = h.addConnection(OWNER_ID, false)
-      h.matchedEmails.set('client@customer.com', PERSON_ID)
+      const harness = createMockHarness({ autoCreateEnabled: true })
+      const conn = harness.addConnection(OWNER_ID, false)
+      harness.matchedEmails.set('client@customer.com', PERSON_ID)
 
-      const outcome = await applyNormalizedEvent(h.deps, {
+      const outcome = await applyNormalizedEvent(harness.deps, {
         connection: conn,
         rawEvent: makeNormalizedEvent(),
         runMode: 'incremental',
@@ -403,19 +415,37 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
 
       expect(outcome.action).toBe('external_upserted')
       expect(outcome.interactionId).toBeNull()
-      expect(h.executedCommands).toHaveLength(0)
-      expect(h.matchPeopleByEmails).not.toHaveBeenCalled()
-      expect(h.autoCreatePeople).not.toHaveBeenCalled()
-      expect(h.store.links[0].placement).toBe('external')
-      expect(h.store.externals).toHaveLength(1)
+      expect(harness.executedCommands).toHaveLength(0)
+      expect(harness.matchPeopleByEmails).not.toHaveBeenCalled()
+      expect(harness.autoCreatePeople).not.toHaveBeenCalled()
+      expect(harness.store.links[0].placement).toBe('external')
+      expect(harness.store.externals).toHaveLength(1)
+    })
+
+    it('re-checks live DB shareEventDetails during an in-flight sync when in-memory snapshot is stale', async () => {
+      const harness = createMockHarness({ autoCreateEnabled: true })
+      const liveConn = harness.addConnection(OWNER_ID, false)
+      const staleSnapshot = Object.assign(new CalendarConnection(), { ...liveConn, shareEventDetails: true })
+      harness.matchedEmails.set('client@customer.com', PERSON_ID)
+
+      const outcome = await applyNormalizedEvent(harness.deps, {
+        connection: staleSnapshot,
+        rawEvent: makeNormalizedEvent(),
+        runMode: 'incremental',
+      })
+
+      expect(outcome.action).toBe('external_upserted')
+      expect(outcome.interactionId).toBeNull()
+      expect(harness.executedCommands).toHaveLength(0)
+      expect(harness.autoCreatePeople).not.toHaveBeenCalled()
     })
 
     it('still auto-promotes newly synced non-private events when shareEventDetails is true (control)', async () => {
-      const h = createMockHarness()
-      const conn = h.addConnection(OWNER_ID, true)
-      h.matchedEmails.set('client@customer.com', PERSON_ID)
+      const harness = createMockHarness()
+      const conn = harness.addConnection(OWNER_ID, true)
+      harness.matchedEmails.set('client@customer.com', PERSON_ID)
 
-      const outcome = await applyNormalizedEvent(h.deps, {
+      const outcome = await applyNormalizedEvent(harness.deps, {
         connection: conn,
         rawEvent: makeNormalizedEvent(),
         runMode: 'incremental',
@@ -423,33 +453,66 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
 
       expect(outcome.action).toBe('created_interaction')
       expect(outcome.interactionId).toBeTruthy()
-      expect(h.executedCommands).toHaveLength(1)
-      expect(h.executedCommands[0].commandId).toBe('customers.interactions.create')
+      expect(harness.executedCommands).toHaveLength(1)
+      expect(harness.executedCommands[0].commandId).toBe('customers.interactions.create')
     })
 
     it('keeps private events external even when shareEventDetails is true (control)', async () => {
-      const h = createMockHarness()
-      const conn = h.addConnection(OWNER_ID, true)
-      h.matchedEmails.set('client@customer.com', PERSON_ID)
+      const harness = createMockHarness()
+      const conn = harness.addConnection(OWNER_ID, true)
+      harness.matchedEmails.set('client@customer.com', PERSON_ID)
 
-      const outcome = await applyNormalizedEvent(h.deps, {
+      const outcome = await applyNormalizedEvent(harness.deps, {
         connection: conn,
         rawEvent: makeNormalizedEvent({ isPrivate: true }),
         runMode: 'incremental',
       })
 
       expect(outcome.action).toBe('external_upserted')
-      expect(h.executedCommands).toHaveLength(0)
+      expect(harness.executedCommands).toHaveLength(0)
+    })
+
+    it('does not attach a private event to a colleague shared interaction when colleague synced first', async () => {
+      const harness = createMockHarness()
+      const colleagueConn = harness.addConnection(COLLEAGUE_ID, true)
+      const ownerConn = harness.addConnection(OWNER_ID, true)
+      harness.matchedEmails.set('client@customer.com', PERSON_ID)
+
+      const colleagueOutcome = await applyNormalizedEvent(harness.deps, {
+        connection: colleagueConn,
+        rawEvent: makeNormalizedEvent({
+          externalId: 'colleague-evt',
+          title: 'Colleague Shared',
+          organizer: { email: 'colleague@acme.com', name: 'Colleague', self: true },
+        }),
+        runMode: 'incremental',
+      })
+      expect(colleagueOutcome.action).toBe('created_interaction')
+
+      const privateOwnerOutcome = await applyNormalizedEvent(harness.deps, {
+        connection: ownerConn,
+        rawEvent: makeNormalizedEvent({
+          externalId: 'owner-private-evt',
+          title: 'Owner Private Copy',
+          isPrivate: true,
+        }),
+        runMode: 'incremental',
+      })
+
+      expect(privateOwnerOutcome.action).toBe('external_upserted')
+      expect(privateOwnerOutcome.interactionId).toBeNull()
+      const ownerLink = harness.store.links.find((entry) => entry.id === privateOwnerOutcome.linkId)
+      expect(ownerLink?.placement).toBe('external')
+      expect(harness.executedCommands).toHaveLength(1)
     })
 
     it('does not attach or overwrite a shared interaction when an organizer syncs with shareEventDetails = false', async () => {
-      const h = createMockHarness()
-      const colleagueConn = h.addConnection(COLLEAGUE_ID, true)
-      const ownerConn = h.addConnection(OWNER_ID, false)
-      h.matchedEmails.set('client@customer.com', PERSON_ID)
+      const harness = createMockHarness()
+      const colleagueConn = harness.addConnection(COLLEAGUE_ID, true)
+      const ownerConn = harness.addConnection(OWNER_ID, false)
+      harness.matchedEmails.set('client@customer.com', PERSON_ID)
 
-      // Colleague (sharing on) creates the interaction as attendee
-      const colleagueOutcome = await applyNormalizedEvent(h.deps, {
+      const colleagueOutcome = await applyNormalizedEvent(harness.deps, {
         connection: colleagueConn,
         rawEvent: makeNormalizedEvent({
           externalId: 'colleague-evt',
@@ -465,8 +528,7 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
       })
       expect(colleagueOutcome.action).toBe('created_interaction')
 
-      // Owner (sharing off) syncs the same meeting as organizer with private details
-      const ownerOutcome = await applyNormalizedEvent(h.deps, {
+      const ownerOutcome = await applyNormalizedEvent(harness.deps, {
         connection: ownerConn,
         rawEvent: makeNormalizedEvent({
           externalId: 'owner-evt',
@@ -477,35 +539,32 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
 
       expect(ownerOutcome.action).toBe('external_upserted')
       expect(ownerOutcome.interactionId).toBeNull()
-      const interaction = h.store.interactions.get(colleagueOutcome.interactionId!)
+      const interaction = harness.store.interactions.get(colleagueOutcome.interactionId!)
       expect(interaction?.title).toBe('Colleague Title')
     })
 
     it('does not silently promote an existing hidden external sibling when a sharing colleague creates an interaction', async () => {
-      const h = createMockHarness()
-      const ownerConn = h.addConnection(OWNER_ID, false)
-      const colleagueConn = h.addConnection(COLLEAGUE_ID, true)
-      h.matchedEmails.set('client@customer.com', PERSON_ID)
+      const harness = createMockHarness()
+      const ownerConn = harness.addConnection(OWNER_ID, false)
+      const colleagueConn = harness.addConnection(COLLEAGUE_ID, true)
+      harness.matchedEmails.set('client@customer.com', PERSON_ID)
 
-      // Owner syncs first (sharing off -> stays external)
-      const ownerOutcome = await applyNormalizedEvent(h.deps, {
+      const ownerOutcome = await applyNormalizedEvent(harness.deps, {
         connection: ownerConn,
         rawEvent: makeNormalizedEvent({ externalId: 'owner-evt', title: 'Owner Hidden' }),
         runMode: 'incremental',
       })
       expect(ownerOutcome.action).toBe('external_upserted')
-      const ownerLink = h.store.links.find((l) => l.id === ownerOutcome.linkId)!
-      const ownerExt = h.store.externals[0]
+      const ownerLink = harness.store.links.find((entry) => entry.id === ownerOutcome.linkId)!
+      const ownerExt = harness.store.externals[0]
 
-      // Colleague syncs same meeting (sharing on -> creates interaction)
-      const colleagueOutcome = await applyNormalizedEvent(h.deps, {
+      const colleagueOutcome = await applyNormalizedEvent(harness.deps, {
         connection: colleagueConn,
         rawEvent: makeNormalizedEvent({ externalId: 'colleague-evt', title: 'Colleague Shared' }),
         runMode: 'incremental',
       })
       expect(colleagueOutcome.action).toBe('created_interaction')
 
-      // Owner's hidden external link/event must remain untouched
       expect(ownerLink.placement).toBe('external')
       expect(ownerLink.interactionId).toBeUndefined()
       expect(ownerExt.deletedAt).toBeUndefined()
@@ -514,11 +573,11 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
 
   describe('promote helper defense-in-depth', () => {
     it('no-ops promoteMatchedExternalEvent when shareEventDetails is false', async () => {
-      const h = createMockHarness()
-      const conn = h.addConnection(OWNER_ID, false)
-      const { link, ext } = h.addExternalFixture(conn)
+      const harness = createMockHarness()
+      const conn = harness.addConnection(OWNER_ID, false)
+      const { link, ext } = harness.addExternalFixture(conn)
 
-      await promoteMatchedExternalEvent(h.deps, {
+      await promoteMatchedExternalEvent(harness.deps, {
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         externalEvent: ext,
@@ -528,29 +587,17 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
         trigger: 'person_created',
       })
 
-      expect(h.executedCommands).toHaveLength(0)
+      expect(harness.executedCommands).toHaveLength(0)
       expect(link.placement).toBe('external')
     })
 
     it('aborts promoteMatchedExternalEvent if shareEventDetails turned false concurrently in DB before reservation', async () => {
-      const h = createMockHarness()
-      const staleConn = Object.assign(new CalendarConnection(), {
-        id: randomUUID(),
-        tenantId: TENANT_ID,
-        organizationId: ORG_ID,
-        providerKey: 'google_calendar',
-        channelId: randomUUID(),
-        userId: OWNER_ID,
-        externalCalendarId: 'owner@example.com',
-        status: 'active',
-        importInteractionType: 'meeting',
-        shareEventDetails: true,
-      })
-      const freshConn = Object.assign(new CalendarConnection(), { ...staleConn, shareEventDetails: false })
-      const { link, ext } = h.addExternalFixture(freshConn)
+      const harness = createMockHarness()
+      const freshConn = harness.addConnection(OWNER_ID, false)
+      const staleConn = Object.assign(new CalendarConnection(), { ...freshConn, shareEventDetails: true })
+      const { link, ext } = harness.addExternalFixture(freshConn)
 
-      // Pass staleConn (shareEventDetails: true), while DB link.connection has shareEventDetails: false
-      await promoteMatchedExternalEvent(h.deps, {
+      await promoteMatchedExternalEvent(harness.deps, {
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         externalEvent: ext,
@@ -560,17 +607,17 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
         trigger: 'person_created',
       })
 
-      expect(h.executedCommands).toHaveLength(0)
+      expect(harness.executedCommands).toHaveLength(0)
       expect(link.placement).toBe('external')
     })
 
-    it('blocks non-owner and automatic triggers in promoteExternalEvent when shareEventDetails is false, while preserving explicit owner promotion', async () => {
-      const h = createMockHarness()
-      const conn = h.addConnection(OWNER_ID, false)
-      const { link, ext } = h.addExternalFixture(conn)
+    it('blocks non-owner (403 details_hidden) and automatic triggers in promoteExternalEvent when shareEventDetails is false, while preserving explicit owner promotion', async () => {
+      const harness = createMockHarness()
+      const conn = harness.addConnection(OWNER_ID, false)
+      const { link, ext } = harness.addExternalFixture(conn)
 
       await expect(
-        promoteExternalEvent(h.deps, {
+        promoteExternalEvent(harness.deps, {
           tenantId: TENANT_ID,
           organizationId: ORG_ID,
           externalEvent: ext,
@@ -583,7 +630,7 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
       ).rejects.toThrow('Cannot auto-promote hidden or private calendar event')
 
       await expect(
-        promoteExternalEvent(h.deps, {
+        promoteExternalEvent(harness.deps, {
           tenantId: TENANT_ID,
           organizationId: ORG_ID,
           externalEvent: ext,
@@ -593,13 +640,31 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
           trigger: 'manual',
           actorUserId: COLLEAGUE_ID,
         }),
-      ).rejects.toThrow('Only the calendar owner can promote a hidden or private calendar event')
+      ).rejects.toMatchObject({
+        status: 403,
+        body: { code: 'details_hidden' },
+      })
 
-      expect(h.executedCommands).toHaveLength(0)
+      // Also verify concurrent toggle during manual non-owner promote returns CrudHttpError 403
+      const staleConn = Object.assign(new CalendarConnection(), { ...conn, shareEventDetails: true })
+      await expect(
+        promoteExternalEvent(harness.deps, {
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          externalEvent: ext,
+          link,
+          connection: staleConn,
+          personIds: [PERSON_ID],
+          trigger: 'manual',
+          actorUserId: COLLEAGUE_ID,
+        }),
+      ).rejects.toBeInstanceOf(CrudHttpError)
+
+      expect(harness.executedCommands).toHaveLength(0)
       expect(link.placement).toBe('external')
 
       // Explicit owner manual promotion MUST remain allowed
-      const ownerResult = await promoteExternalEvent(h.deps, {
+      const ownerResult = await promoteExternalEvent(harness.deps, {
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
         externalEvent: ext,
@@ -611,8 +676,51 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
       })
 
       expect(ownerResult.created).toBe(true)
-      expect(h.executedCommands).toHaveLength(1)
+      expect(harness.executedCommands).toHaveLength(1)
       expect(link.placement).toBe('interaction')
+    })
+  })
+
+  describe('interaction restore (demotion.ts)', () => {
+    it('does not re-attach a detached link whose connection disabled shareEventDetails before undo-delete', async () => {
+      const harness = createMockHarness()
+      const hiddenConn = harness.addConnection(OWNER_ID, false)
+      const sharedConn = harness.addConnection(COLLEAGUE_ID, true)
+      const interactionId = randomUUID()
+      harness.store.interactions.set(interactionId, {
+        id: interactionId,
+        updatedAt: new Date('2026-12-15T12:00:00.000Z'),
+        deletedAt: null,
+      })
+
+      const { link: hiddenLink, ext: hiddenExt } = harness.addExternalFixture(hiddenConn, {
+        icalUid: 'uid-restore',
+        isOrganizer: true,
+      })
+      hiddenLink.detachedFromInteractionId = interactionId
+      hiddenLink.statusAtDetach = 'confirmed'
+
+      const { link: sharedLink } = harness.addExternalFixture(sharedConn, {
+        icalUid: 'uid-restore',
+        isOrganizer: false,
+      })
+      sharedLink.detachedFromInteractionId = interactionId
+      sharedLink.statusAtDetach = 'confirmed'
+
+      const result = await handleInteractionRestored(harness.deps, {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        interactionId,
+      })
+
+      expect(result.restored).toBe(true)
+      expect(result.restoredLinkIds).toEqual([sharedLink.id])
+      expect(sharedLink.placement).toBe('interaction')
+      expect(sharedLink.isPrimary).toBe(true)
+      expect(hiddenLink.placement).toBe('external')
+      expect(hiddenLink.interactionId).toBeUndefined()
+      expect(hiddenLink.detachedFromInteractionId).toBeNull()
+      expect(hiddenExt.deletedAt).toBeUndefined()
     })
   })
 })

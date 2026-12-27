@@ -135,6 +135,6 @@ export default async function handle(
     link: candidate,
     connection: candidate.connection,
     personIds: uniquePersonIds,
-    trigger: payload.trigger ?? 'match',
+    trigger: payload.trigger === 'person_created' ? 'person_created' : 'match',
   })
 }

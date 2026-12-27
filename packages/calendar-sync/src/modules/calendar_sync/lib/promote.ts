@@ -1,6 +1,7 @@
 import { findExternalEventsForLink } from './external-event-reads'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   CalendarConnection,
   CalendarEventLink,
@@ -61,6 +62,13 @@ function isHiddenOrPrivate(input: Pick<PromoteExternalEventInput, 'connection' |
   )
 }
 
+function createDetailsHiddenError(): CrudHttpError {
+  return new CrudHttpError(403, {
+    error: 'Only the calendar owner can promote a hidden or private calendar event',
+    code: 'details_hidden',
+  })
+}
+
 export async function promoteExternalEvent(
   deps: ApplyEventDeps,
   input: PromoteExternalEventInput,
@@ -70,7 +78,7 @@ export async function promoteExternalEvent(
       throw new Error('Cannot auto-promote hidden or private calendar event')
     }
     if (input.actorUserId !== input.connection.userId) {
-      throw new Error('Only the calendar owner can promote a hidden or private calendar event')
+      throw createDetailsHiddenError()
     }
   }
   const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, input.personIds)
@@ -81,7 +89,10 @@ export async function promoteExternalEvent(
   return result
 }
 
-export async function promoteMatchedExternalEvent(deps: ApplyEventDeps, input: PromoteExternalEventInput) {
+export async function promoteMatchedExternalEvent(
+  deps: ApplyEventDeps,
+  input: Omit<PromoteExternalEventInput, 'trigger'> & { trigger: 'match' | 'person_created' },
+) {
   if (
     isHiddenOrPrivate(input) ||
     input.connection.deletedAt != null ||
@@ -137,7 +148,7 @@ async function promoteWithPeople(
         (persisted.isPrivate || persisted.connection.shareEventDetails !== true) &&
         input.actorUserId !== persisted.connection.userId
       ) {
-        throw new Error('Only the calendar owner can promote a hidden or private calendar event')
+        throw createDetailsHiddenError()
       }
 
       const existingPrimary = await trx.findOne(CalendarEventLink, {
@@ -212,7 +223,30 @@ async function promoteWithPeople(
     await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
       await acquireMeetingLock(trx, organizationId, icalUid)
       await acquireInteractionLock(trx, winnerInteractionId!)
-      const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
+      const persisted = await trx.findOne(
+        CalendarEventLink,
+        { id: link.id, tenantId, organizationId, deletedAt: null },
+        { populate: ['connection'] },
+      )
+      if (
+        isAutomaticTrigger(trigger) &&
+        (!persisted ||
+          persisted.isPrivate ||
+          persisted.connection.deletedAt != null ||
+          persisted.connection.status === 'paused' ||
+          persisted.connection.shareEventDetails !== true)
+      ) {
+        blockedAutoPromote = true
+        return
+      }
+      if (
+        !isAutomaticTrigger(trigger) &&
+        persisted &&
+        (persisted.isPrivate || persisted.connection.shareEventDetails !== true) &&
+        input.actorUserId !== persisted.connection.userId
+      ) {
+        throw createDetailsHiddenError()
+      }
       if (!persisted || persisted.state !== 'linked' || persisted.tenantId !== tenantId ||
           persisted.organizationId !== organizationId || persisted.connection.id !== connection.id) {
         throw new Error('[internal] Calendar promotion no longer available')
@@ -229,6 +263,10 @@ async function promoteWithPeople(
         await trx.flush()
       }
     })
+
+    if (blockedAutoPromote) {
+      return null
+    }
 
     // Union requested personIds into winner interaction
     if (personIds.length > 0) {

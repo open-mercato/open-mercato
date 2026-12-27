@@ -478,6 +478,16 @@ export async function handleInteractionRestored(
 
     const runGenericMarkerRestore = async () => {
       for (const link of detachedColleagues) {
+        if (
+          link.isPrivate ||
+          link.connection.deletedAt != null ||
+          link.connection.status === 'paused' ||
+          link.connection.shareEventDetails !== true
+        ) {
+          link.detachedFromInteractionId = null
+          link.statusAtDetach = null
+          continue
+        }
         link.placement = 'interaction'
         link.interactionId = input.interactionId
         link.state = 'linked'

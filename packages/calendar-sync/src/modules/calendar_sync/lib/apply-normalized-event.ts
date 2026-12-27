@@ -437,6 +437,28 @@ async function upsertExternalEventRow(
   return ext
 }
 
+async function isConnectionSharingEnabledLive(
+  trx: EntityManager,
+  connection: CalendarConnection,
+  fence?: HubFenceSpec,
+): Promise<boolean> {
+  if (fence) {
+    const fenced = await checkHubFence(trx, fence)
+    return (
+      fenced.connection.deletedAt == null &&
+      fenced.connection.status !== 'paused' &&
+      fenced.connection.shareEventDetails === true
+    )
+  }
+  const live = await trx.findOne(CalendarConnection, {
+    id: connection.id,
+    tenantId: connection.tenantId,
+    deletedAt: null,
+  })
+  if (!live) return false
+  return live.status !== 'paused' && live.shareEventDetails === true
+}
+
 function toDemotionDeps(deps: ApplyEventDeps): DemotionDeps {
   return {
     em: deps.em,
@@ -619,7 +641,13 @@ export async function applyNormalizedEvent(
   if (sharedCheck.uidCollision) {
     resolvedIcalUid = computeSyntheticIcalUid(connection.providerKey, connection.id, event.externalId)
     uidCollisionError = 'uid_collision'
-  } else if (sharedCheck.targetInteractionId && connection.shareEventDetails === true) {
+  } else if (
+    sharedCheck.targetInteractionId &&
+    !event.isPrivate &&
+    event.kind !== 'focus_time' &&
+    event.kind !== 'out_of_office' &&
+    connection.shareEventDetails === true
+  ) {
     return attachToSharedInteraction(deps, {
       connection,
       existingLink,
@@ -718,6 +746,26 @@ export async function applyNormalizedEvent(
     })
   }
 
+  // Re-verify live DB sharing setting before matching/auto-creating people (guards mid-sync toggles)
+  const liveSharingBeforeMatch = await isConnectionSharingEnabledLive(deps.em.fork(), connection)
+  if (!liveSharingBeforeMatch) {
+    return placeExternal(deps, {
+      connection,
+      existingLink,
+      event,
+      startDate,
+      updatedAtDate,
+      organizerFlag,
+      icalUid: resolvedIcalUid,
+      instanceKey,
+      contentHash,
+      attendeeHashes,
+      lastError: uidCollisionError,
+      fence,
+      now,
+    })
+  }
+
   // 9. Match people by attendee email
   const allEligibleForMatch = getEligibleAttendees(event.attendees)
   let matchedPersonIds: string[] = []
@@ -775,10 +823,15 @@ export async function applyNormalizedEvent(
   // 10. Reserve-first primary link -> create interaction -> finalize
   const reservedInteractionId = randomUUID()
   let reservedLinkId: string | null = null
+  let sharingBlocked = false
 
   try {
     reservedLinkId = await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-      if (fence) await checkHubFence(trx, fence)
+      const sharingOk = await isConnectionSharingEnabledLive(trx, connection, fence)
+      if (!sharingOk) {
+        sharingBlocked = true
+        return null
+      }
       await acquireMeetingLock(trx, organizationId, resolvedIcalUid)
 
       const winner = await trx.findOne(CalendarEventLink, {
@@ -857,6 +910,24 @@ export async function applyNormalizedEvent(
     } else {
       throw err
     }
+  }
+
+  if (sharingBlocked) {
+    return placeExternal(deps, {
+      connection,
+      existingLink,
+      event,
+      startDate,
+      updatedAtDate,
+      organizerFlag,
+      icalUid: resolvedIcalUid,
+      instanceKey,
+      contentHash,
+      attendeeHashes,
+      lastError: uidCollisionError,
+      fence,
+      now,
+    })
   }
 
   if (!reservedLinkId) {
@@ -1178,7 +1249,15 @@ async function isPlacementLiveAndConsistent(
   if (link.placement === 'external') {
     const ext = await findOneExternalEventForLink(em, link)
     if (!ext) return false
-    if (connection.shareEventDetails !== true) return true
+    if (
+      link.isPrivate ||
+      ext.isPrivate ||
+      ext.kind === 'focus_time' ||
+      ext.kind === 'out_of_office' ||
+      connection.shareEventDetails !== true
+    ) {
+      return true
+    }
     const sharedPrimary = await em.findOne(CalendarEventLink, {
       tenantId: link.tenantId,
       organizationId,
@@ -1450,7 +1529,10 @@ async function attachToSharedInteraction(
   const organizationId = connection.organizationId!
 
   const attached = await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
-    if (fence) await checkHubFence(trx, fence)
+    const sharingOk = await isConnectionSharingEnabledLive(trx, connection, fence)
+    if (!sharingOk) {
+      return { sharingBlocked: true as const }
+    }
     await acquireMeetingLock(trx, organizationId, icalUid)
     await acquireInteractionLock(trx, targetInteractionId)
 
@@ -1550,8 +1632,26 @@ async function attachToSharedInteraction(
       await trx.flush()
     }
 
-    return { linkId: link.id, winnerStillPromoting, shouldTakeOver, link }
+    return { sharingBlocked: false as const, linkId: link.id, winnerStillPromoting, shouldTakeOver, link }
   })
+
+  if (attached.sharingBlocked) {
+    return placeExternal(deps, {
+      connection,
+      existingLink,
+      event,
+      startDate,
+      updatedAtDate,
+      organizerFlag,
+      icalUid,
+      instanceKey,
+      contentHash,
+      attendeeHashes,
+      lastError: null,
+      fence,
+      now,
+    })
+  }
 
   if (attached.winnerStillPromoting) {
     if (attached.shouldTakeOver) {
