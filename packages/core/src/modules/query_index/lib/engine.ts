@@ -1569,6 +1569,10 @@ export class HybridQueryEngine implements QueryEngine {
           }))
           .filter((group) => group.base.length > 0 || group.cf.length > 0 || group.predicate)
         if (applicableGroups.length === 0) return q
+        const hoisted = this.tryApplyHoistedOrSearchTokens(
+          q, applicableGroups, resolveBaseColumn, qualify, entity, searchRuntime,
+        )
+        if (hoisted) return hoisted
         // Combine all groups in a single WHERE: disjuncts are OR'd together; within
         // each disjunct, fields are AND'd. Building this as separate `.where()` calls
         // would AND the disjuncts (wrong semantics).
@@ -2650,6 +2654,7 @@ export class HybridQueryEngine implements QueryEngine {
     opts: {
       entity: string
       field: string
+      fields?: readonly string[]
       hashes: string[]
       tokens?: readonly string[]
       recordIdColumn: string
@@ -2674,6 +2679,7 @@ export class HybridQueryEngine implements QueryEngine {
     opts: {
       entity: string
       field: string
+      fields?: readonly string[]
       hashes: string[]
       tokens?: readonly string[]
       recordIdColumn?: string
@@ -2689,6 +2695,7 @@ export class HybridQueryEngine implements QueryEngine {
       alias: opts.mintAlias(),
       entity: opts.entity,
       field: opts.field,
+      fields: opts.fields,
       legacyHashes: opts.hashes,
       tokens: opts.tokens,
       recordIdIsUuid: opts.recordIdIsUuid,
@@ -2885,6 +2892,115 @@ export class HybridQueryEngine implements QueryEngine {
       default:
         return q
     }
+  }
+
+  private static sameStringList(a: readonly string[], b: readonly string[]): boolean {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false
+    }
+    return true
+  }
+
+  /**
+   * When every disjunct in an `$or` group is a homogeneous single-base-column search-token
+   * filter with identical normalized tokens and narrowing shape, hoist a single top-level
+   * multi-field `b.id IN (...)` semi-join prefilter so PostgreSQL narrows via the primary key
+   * before evaluating `NORMALIZE(NFKD)+...` containment predicates. Returns `null` to fall back
+   * cleanly to per-branch compilation whenever any guard rail fails.
+   */
+  private tryApplyHoistedOrSearchTokens(
+    q: AnyBuilder,
+    applicableGroups: ReadonlyArray<{ predicate?: any; base: BaseFilter[]; cf: BaseFilter[] }>,
+    resolveBaseColumn: (field: string) => string | null,
+    qualify: (col: string) => string,
+    entity: EntityId,
+    searchRuntime: SearchRuntime,
+  ): AnyBuilder | null {
+    if (applicableGroups.length < 2) return null
+    if (!searchRuntime?.enabled) return null
+
+    const sources: SearchTokenSource[] = (searchRuntime.searchSources && searchRuntime.searchSources.length
+      ? searchRuntime.searchSources
+      : [{ entity: String(entity), recordIdColumn: 'b.id' }]
+    ).filter((src) => src.recordIdColumn && src.entity)
+    if (!sources.length) return null
+
+    const branches: Array<{ fieldName: string; baseField: string; narrowing: string[] }> = []
+    let sharedTokens: { tokens: string[]; hashes: string[] } | null = null
+    let sharedNarrowing: string[] | null = null
+
+    for (const group of applicableGroups) {
+      if (group.predicate || group.cf.length > 0 || group.base.length !== 1) return null
+      const filter = group.base[0]
+      if (!filter) return null
+      if (filter.op !== 'like' && filter.op !== 'ilike') return null
+      if (typeof filter.value !== 'string') return null
+
+      const fieldName = String(filter.field)
+      if (fieldName === 'search_text') return null
+      const baseField = resolveBaseColumn(fieldName)
+      if (!baseField) return null
+      if (isPlaintextBasePolicyBypass(searchRuntime, baseField)) return null
+      if (searchRuntime.encryptedFields != null && !isEncryptedLikeField(searchRuntime.encryptedFields, fieldName)) {
+        return null
+      }
+
+      const tokens = tokenizeQueryForField(String(filter.value), searchRuntime.config, {
+        isLongText: isLongTextRuntimeField(searchRuntime, baseField),
+      })
+      if (!tokens.hashes.length) return null
+
+      const narrowing = this.resolvePlaintextNarrowingPatterns(filter.value, searchRuntime, fieldName)
+      if (!sharedTokens) {
+        sharedTokens = tokens
+        sharedNarrowing = narrowing
+      } else if (
+        !HybridQueryEngine.sameStringList(tokens.tokens, sharedTokens.tokens) ||
+        !HybridQueryEngine.sameStringList(tokens.hashes, sharedTokens.hashes) ||
+        !HybridQueryEngine.sameStringList(narrowing, sharedNarrowing!)
+      ) {
+        return null
+      }
+
+      branches.push({ fieldName, baseField, narrowing })
+    }
+
+    if (!sharedTokens || !branches.length) return null
+    const allFieldNames = Array.from(new Set(branches.map((branch) => branch.fieldName)))
+    const primaryField = allFieldNames[0]
+    if (!primaryField) return null
+
+    let next = q.where((eb: any) => {
+      const predicates = sources.map((src) =>
+        this.buildSearchTokensPredicate(eb, {
+          entity: src.entity,
+          field: primaryField,
+          fields: allFieldNames,
+          hashes: sharedTokens.hashes,
+          tokens: sharedTokens.tokens,
+          recordIdColumn: src.recordIdColumn,
+          recordIdIsUuid: this.resolveRecordIdIsUuid(src.recordIdColumn, searchRuntime),
+          tenantId: searchRuntime.tenantId ?? null,
+          organizationScope: searchRuntime.organizationScope ?? null,
+          mintAlias: searchRuntime.mintAlias,
+          compactContext: searchRuntime.compactContext,
+        }),
+      )
+      return predicates.length === 1 ? predicates[0] : eb.or(predicates)
+    })
+
+    if (sharedNarrowing && sharedNarrowing.length > 0) {
+      const uniqueBaseFields = Array.from(new Set(branches.map((branch) => branch.baseField)))
+      next = next.where((eb: any) => {
+        const predicates = uniqueBaseFields.map((baseField) =>
+          buildTokenContainmentPredicate(qualify(baseField), sharedNarrowing!),
+        )
+        return predicates.length === 1 ? predicates[0] : eb.or(predicates)
+      })
+    }
+
+    return next
   }
 
   /**
