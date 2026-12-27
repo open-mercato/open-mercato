@@ -1,6 +1,7 @@
 import {
   buildTenantDomain,
   computeEnvFingerprint,
+  computeEnvFingerprintAsync,
   readOperatorsBlob,
   resolveAppHost,
   saveOperatorsBlob,
@@ -38,6 +39,18 @@ describe('computeEnvFingerprint', () => {
     expect(computeEnvFingerprint(env)).not.toBe(computeEnvFingerprint({ ...env, apiKey: 'k2' }))
     expect(computeEnvFingerprint(env)).not.toBe(computeEnvFingerprint({ ...env, apiUrl: 'https://b.example.com' }))
     expect(computeEnvFingerprint(env)).not.toBe(computeEnvFingerprint({ ...env, tenantSystemId: 'OM-y' }))
+  })
+
+  it('derives asynchronous fingerprints compatible with stored synchronous fingerprints', async () => {
+    const environments = [
+      env,
+      { ...env, apiKey: 'k2' },
+      { ...env, apiUrl: 'https://b.example.com' },
+      { ...env, tenantSystemId: 'OM-y' },
+    ]
+    for (const environment of environments) {
+      await expect(computeEnvFingerprintAsync(environment)).resolves.toBe(computeEnvFingerprint(environment))
+    }
   })
 })
 

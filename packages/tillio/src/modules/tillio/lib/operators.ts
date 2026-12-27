@@ -14,6 +14,7 @@ import { TILLIO_INTEGRATION_ID } from '../integration'
 import {
   buildTenantDomain,
   computeEnvFingerprint,
+  computeEnvFingerprintAsync,
   operatorPluginSchema,
   operatorsBlobSchema,
   readOperatorsBlob,
@@ -263,7 +264,7 @@ export async function detachOperator(
   let revoked = false
   if (!environment) {
     if (!options.force) throw new TillioRevocationFailedError(true)
-  } else if (operator.envFingerprint !== computeEnvFingerprint(environment)) {
+  } else if (operator.envFingerprint !== await computeEnvFingerprintAsync(environment)) {
     if (!options.force) throw new TillioRevocationFailedError(false, undefined, true)
   } else {
     try {
