@@ -40,6 +40,8 @@ Fix the containerized dev startup loop where `docker/scripts/dev-entrypoint.sh` 
 
 ## Progress
 
+PR: #14586
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Bundled Compose DB authorization helper and dev entrypoints
@@ -49,6 +51,6 @@ Fix the containerized dev startup loop where `docker/scripts/dev-entrypoint.sh` 
 
 ### Phase 2: Regression tests and validation
 
-- [ ] 2.1 Add unit tests for `resolveComposeDatabaseAllowArg`
-- [ ] 2.2 Add entrypoint regression tests for monorepo and template `dev-entrypoint.sh`
-- [ ] 2.3 Run targeted validation suite
+- [x] 2.1 Add unit tests for `resolveComposeDatabaseAllowArg` — 7c970c70fb2
+- [x] 2.2 Add entrypoint regression tests for monorepo and template `dev-entrypoint.sh` — e4359319ccb
+- [x] 2.3 Run targeted validation suite — verified (261/261 starter tests, 85/85 guard & entrypoint tests, `sh -n`)
