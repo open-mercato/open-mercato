@@ -66,8 +66,8 @@ async function seedOrderAction(scope: Scope, options?: { withBlockingError?: boo
     if (discrepancyId) {
       await client.query(
         `insert into inbox_discrepancies
-           (id, proposal_id, action_id, type, severity, description, resolved, organization_id, tenant_id, created_at)
-         values ($1, $2, $3, 'duplicate_order', 'error', 'Duplicate order detected', false, $4, $5, now())`,
+           (id, proposal_id, action_id, type, severity, description, resolved, organization_id, tenant_id, created_at, updated_at)
+         values ($1, $2, $3, 'duplicate_order', 'error', 'Duplicate order detected', false, $4, $5, now(), now())`,
         [discrepancyId, proposalId, actionId, scope.organizationId, scope.tenantId],
       )
     }
