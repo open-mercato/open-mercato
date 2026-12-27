@@ -184,6 +184,7 @@ describe('process-execution-starter without the workflows module (#9188)', () =>
     expect(commandBus.execute).toHaveBeenCalledWith('agent_orchestrator.processes.startExecution', expect.objectContaining({
       input: expect.objectContaining({
         triggeredBy: { kind: 'schedule', ref: targetPayload.scheduleId },
+        scheduleRevision: targetPayload.scheduleRevision,
         idempotencyKey: 'scheduler-firing',
       }),
     }))

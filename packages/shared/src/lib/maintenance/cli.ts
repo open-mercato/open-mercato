@@ -185,7 +185,7 @@ export async function runEncryptionMaintenance(
       io.setExitCode(refusal.exitCode)
       return
     }
-    io.error(`${red('ERROR')}: ${options.operation} failed. The maintenance hold was released and maintenance mode stays ON.`)
+    io.error(`${red('ERROR')}: ${options.operation} failed. Maintenance mode stays ON.`)
     throw error
   }
 

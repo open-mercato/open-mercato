@@ -274,6 +274,28 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
     expect(overview.health.reasons.includes('pg_pool_saturation')).toBe(saturated)
   })
 
+  it.each([
+    { usedSum: 199, capacitySum: 250, saturated: false },
+    { usedSum: 200, capacitySum: 250, saturated: true },
+    { usedSum: 212, capacitySum: 265, saturated: true },
+  ])('keeps the pool badge and health reason consistent before display rounding: %j', ({ usedSum, capacitySum, saturated }) => {
+    const [, used, capacity] = makeSampleRaw().liveSignals
+    const overview = evaluateApmOverview({
+      raw: makeSampleRaw({
+        liveSignals: [
+          { ...used, sampleCount: 25, valSum: usedSum },
+          { ...capacity, sampleCount: 25, valSum: capacitySum },
+        ],
+      }),
+      config: loadApmConfig({ OM_ENABLE_ENTERPRISE_MODULES: 'true', OM_ENABLE_ENTERPRISE_MODULES_APM: 'true' }),
+      collectionEnabled: true,
+      nowMs: Date.parse('2026-12-20T12:00:00.000Z'),
+    })
+    expect(overview.kpis).toMatchObject({ pgPoolUsed: usedSum / 25, pgPoolMax: capacitySum / 25 })
+    expect(overview.health.reasons.includes('pg_pool_saturation')).toBe(saturated)
+    expect(computeKpiVariants(overview).pgPool).toBe(saturated ? 'warning' : 'success')
+  })
+
   it('evaluates paused precedence, healthy/degraded/critical rules, cache get-only ratio, and excess event loop delay', () => {
     const config = loadApmConfig({
       OM_ENABLE_ENTERPRISE_MODULES: 'true',

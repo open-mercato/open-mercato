@@ -20,7 +20,7 @@ test('TC-LOCK-14515 unreadable settings leave the current tenant policy and vers
     expect(snapshot?.updatedAt).toBeTruthy()
     for (const data of ['{"enabled":', '']) {
       const rejected = await apiRequest(request, 'POST', path, {
-        token, data, headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: snapshot!.updatedAt },
+        token, data: Buffer.from(data, 'utf8'), headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: snapshot!.updatedAt },
       })
       expect(rejected.status()).toBe(400)
       expect(await readJsonSafe(await apiRequest(request, 'GET', path, { token }))).toEqual(snapshot)

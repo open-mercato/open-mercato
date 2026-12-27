@@ -1,3 +1,4 @@
+import { runDeferredShutdownHooks } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import { createFileMaintenanceStore } from '../lib/store/file'
 import { activateState, mutateState } from '../lib/transitions'
 import {
@@ -47,7 +48,7 @@ describe('process heartbeat and accounting', () => {
     const { store, runtime } = await setup()
     const write = jest.spyOn(store, 'writeProcess')
     startMaintenanceAgent('worker', runtime)
-    await stopMaintenanceAgent(runtime)
+    await runDeferredShutdownHooks()
     expect(write).toHaveBeenCalledTimes(1)
     expect(await store.listProcesses()).toEqual([])
   })

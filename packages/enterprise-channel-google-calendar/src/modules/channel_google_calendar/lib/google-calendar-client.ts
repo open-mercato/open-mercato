@@ -163,7 +163,7 @@ export class GoogleCalendarClient {
     }
 
     const method = opts.method ?? 'GET'
-    const retryOnInterruption = method === 'GET'
+    const retryOnInterruption = method === 'GET' || method === 'DELETE'
     let lastError: Error | null = null
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
@@ -193,7 +193,7 @@ export class GoogleCalendarClient {
           signal,
         })
         text = res.status === 204 ? '' : await readResponseText(res, signal).catch((error: unknown) => {
-          if (res.ok || signal.aborted) throw error
+          if (res.ok || opts.signal.aborted) throw error
           return ''
         })
       } catch (err) {

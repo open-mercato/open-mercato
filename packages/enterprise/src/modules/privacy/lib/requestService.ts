@@ -117,6 +117,14 @@ function isDestructiveAction(action: DataExitSubjectAction): boolean {
 
 type LinkedRequest = Pick<PrivacyRequest, 'id' | 'tenantId' | 'organizationId' | 'linkedRunId' | 'linkedRunAction'>
 
+function canRetryLinkedRun(actor: DataExitSubjectActor, request: PrivacyRequest): boolean {
+  if (!request.linkedRunId || !request.linkedRunAction) return false
+  return request.state === 'attention_required' && request.linkedRunStatus === 'incomplete' &&
+    actorHasFeature(actor, 'privacy.requests.execute') &&
+    actorHasFeature(actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[request.linkedRunAction]) &&
+    (request.organizationId != null || actorHasFeature(actor, 'data_exit.export_tenant'))
+}
+
 function projectionActor(tenantId: string, rows: Pick<LinkedRequest, 'organizationId' | 'linkedRunAction'>[]): DataExitSubjectActor {
   const organizations = new Set(rows.map((row) => row.organizationId ?? null))
   const features = new Set(rows.flatMap((row) => row.linkedRunAction ? [DATA_EXIT_ACTION_REQUIRED_FEATURE[row.linkedRunAction]] : []))
@@ -643,7 +651,7 @@ export function createPrivacyRequestService(deps: {
     }
   }
 
-  const readRunStates = async (rows: LinkedRequest[]) => {
+  const readRunStates = async (rows: LinkedRequest[], actor?: DataExitSubjectActor) => {
     const subjectService = getSubjectService()
     const states = new Map<string, DataExitSubjectRunState>()
     if (!subjectService) return states
@@ -659,7 +667,7 @@ export function createPrivacyRequestService(deps: {
       if (subjectService.getRunStates) {
         try {
           const snapshots = await subjectService.getRunStates(
-            projectionActor(tenantId, requests),
+            actor ?? projectionActor(tenantId, requests),
             requests.map((row) => ({ tenantId, organizationId: row.organizationId ?? null, runId: row.linkedRunId! })),
           )
           for (const snapshot of snapshots) byId.set(snapshot.runId, snapshot)
@@ -668,7 +676,7 @@ export function createPrivacyRequestService(deps: {
         }
       } else {
         for (const row of requests) {
-          const summary = await readRunProjection(projectionActor(tenantId, [row]), row, null)
+          const summary = await readRunProjection(actor ?? projectionActor(tenantId, [row]), row, null)
           if (summary) byId.set(summary.runId, summary)
         }
       }
@@ -1009,6 +1017,7 @@ export function createPrivacyRequestService(deps: {
         assertActorScope(input.actor, { tenantId, organizationId: input.organizationId })
         where.organizationId = input.organizationId
       }
+      if (input.state) where.state = input.state
       if (input.right) where.requestedRight = input.right
       if (input.source) where.source = input.source
       if (input.receipt) {
@@ -1021,10 +1030,6 @@ export function createPrivacyRequestService(deps: {
         where.receivedAt = range
       }
 
-      if (input.state) {
-        await reconcileLinkedRuns(where)
-        where.state = input.state
-      }
       const [rows, total] = await findAndCountWithDecryption(
         deps.em.fork(),
         PrivacyRequest,
@@ -1036,14 +1041,13 @@ export function createPrivacyRequestService(deps: {
         },
         { tenantId },
       )
-      const retryCandidates = rows.filter((row) =>
-        row.linkedRunStatus === 'incomplete' && row.linkedRunAction &&
-        actorHasFeature(input.actor, 'privacy.requests.execute') &&
-        actorHasFeature(input.actor, DATA_EXIT_ACTION_REQUIRED_FEATURE[row.linkedRunAction]),
-      )
-      const states = await readRunStates(retryCandidates)
+      const retryCandidates = rows.filter((row) => canRetryLinkedRun(input.actor, row))
+      const states = await readRunStates(retryCandidates, input.actor)
       return {
-        items: rows.map((row) => serializeRequestListRow(row, states.get(row.id)?.retryable)),
+        items: rows.map((row) => {
+          const run = states.get(row.id)
+          return serializeRequestListRow(row, run?.status === 'incomplete' && run.retryable)
+        }),
         total,
         page: input.page,
         pageSize: input.pageSize,
@@ -1066,7 +1070,10 @@ export function createPrivacyRequestService(deps: {
           return serializeRequestDetail(request, actions, events)
         }
         await syncRunProjection(tx, request, getProjectedAction(request, actions), summary)
-        return serializeRequestDetail(request, actions, events, summary)
+        return serializeRequestDetail(request, actions, events, {
+          ...summary,
+          retryable: summary.retryable && canRetryLinkedRun(actor, request),
+        })
       })
     },
 

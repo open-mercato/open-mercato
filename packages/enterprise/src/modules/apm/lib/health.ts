@@ -385,8 +385,8 @@ export function evaluateApmOverview(input: EvaluateOverviewInput): ApmOverviewRe
   const cpuPct = cpuPctRaw !== null ? round1(cpuPctRaw) : null
 
   const busiestPool = pickBusiestPool(gaugeSignals)
-  const pgPoolUsed = busiestPool ? round1(busiestPool.used) : null
-  const pgPoolMax = busiestPool ? Math.round(busiestPool.capacity) : null
+  const pgPoolUsed = busiestPool?.used ?? null
+  const pgPoolMax = busiestPool?.capacity ?? null
   const pgPoolUtilizationPct = busiestPool ? busiestPool.utilization * 100 : null
   const pgPoolPendingRaw = pickSignalMax(gaugeSignals, 'om.db.pool.pending_requests')
   const pgPoolPending = pgPoolPendingRaw !== null ? Math.round(pgPoolPendingRaw) : null

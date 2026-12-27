@@ -2,6 +2,7 @@ import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
@@ -151,11 +152,13 @@ async function handleScheduledTick(
         organizationId: definition.organizationId,
         processDefinitionId: definition.id,
         triggeredBy: { kind: 'schedule' as const, ref: schedule.scheduleId },
+        scheduleRevision: schedule.scheduleRevision,
         idempotencyKey: payload._idempotencyKey,
       },
       ctx: commandCtx,
     })
   } catch (error) {
+    if (isCrudHttpError(error) && error.body.code === 'stale_process_schedule') return
     logger.warn('scheduled process tick failed to start', {
       processDefinitionId: definition.id,
       error: error instanceof Error ? error.message : String(error),

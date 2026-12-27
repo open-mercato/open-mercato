@@ -329,6 +329,28 @@ describe('Google Calendar edge cases (403 mapping, effT deadline, slicing, norma
     expect(transport).toHaveBeenCalledTimes(1)
   })
 
+  it('preserves the rate limit and Retry-After when the error body times out', async () => {
+    const transport = jest.fn(async () => new Response(new ReadableStream(), {
+      status: 429, headers: { 'Retry-After': '60' },
+    }))
+    const sleep = jest.fn(async () => {})
+    const client = new GoogleCalendarClient({ transport, sleep, requestTimeoutMs: 20 })
+    await expect(client.request({ ...makeCtx(), path: '/events' }))
+      .rejects.toMatchObject({ name: 'CalendarRateLimitError', retryAfter: 60 })
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(sleep).not.toHaveBeenCalled()
+  })
+
+  it('accepts a gone event after an interrupted DELETE committed', async () => {
+    const transport = jest.fn<ReturnType<CalendarProviderTransport>, Parameters<CalendarProviderTransport>>()
+      .mockRejectedValueOnce(new DOMException('Response timed out', 'TimeoutError'))
+      .mockResolvedValueOnce(new Response(null, { status: 410 }))
+    const adapter = createGoogleCalendarProviderAdapter({ transport, sleep: async () => {} })
+    await expect(adapter.deleteEvent(makeCtx(), { externalId: 'event-1', notifyAttendees: false }))
+      .resolves.toBeUndefined()
+    expect(transport.mock.calls.map(([, options]) => options?.method)).toEqual(['DELETE', 'DELETE'])
+  })
+
   it('retries interrupted reads within the deadline and maps exhaustion to a provider outage', async () => {
     const transport = jest.fn(async () => interruptedResponse())
       .mockResolvedValueOnce(interruptedResponse())

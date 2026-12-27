@@ -62,7 +62,7 @@ export const defaultElevenLabsJobEnqueuer: ElevenLabsJobEnqueuer = {
   async enqueuePostCallFallback(job, delayMs, source = 'client') {
     await getElevenLabsQueue(ELEVENLABS_QUEUES.postCallFallback).enqueue({ ...job }, {
       delayMs: Math.max(0, delayMs),
-      jobId: `post-call-${source}-${job.conversationId}`,
+      coalesce: { key: `post-call-${source}-${job.conversationId}` },
     })
   },
   async enqueueRunSettlement(job, delayMs) {

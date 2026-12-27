@@ -12,6 +12,9 @@ import enrichers from '../../data/enrichers'
 import { runOutboundSync } from '../outbound-runner'
 import { CalendarProviderUnavailableError } from '../provider/errors'
 import { FakeCalendarProviderAdapter } from '../provider/fake-adapter'
+import { registerCalendarProviderAdapter } from '../provider/registry'
+import * as runtimeDeps from '../runtime-deps'
+import inboundWork from '../../workers/inbound-work'
 import '../../commands/event-link'
 
 jest.mock('../queues', () => ({
@@ -20,7 +23,7 @@ jest.mock('../queues', () => ({
   enqueueInboundWork: jest.fn(async () => {}),
 }))
 
-import { enqueueOutbound } from '../queues'
+import { enqueueInboundWork, enqueueOutbound } from '../queues'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -307,6 +310,50 @@ describe('runOutboundSync', () => {
     expect(patch.mock.calls.map(([, input]) => input.requestConference)).toEqual([true, false])
     expect(link.conferencePending).toBe(false)
     expect(interactionRow.meetingUrl).toBe('https://meet.fake.example/ready')
+  })
+
+  it.each(['ready', 'exhausted'])('polls a pending conference without another edit until %s', async outcome => {
+    const { link, fake, em, deps, interactionRow, sync } = outboundHarness()
+    interactionRow.recurrenceRule = null
+    interactionRow.scheduledAt = new Date(Date.now() + 86_400_000).toISOString()
+    link.conferenceRequested = false
+    await sync()
+    const existing = await fake.getEvent({}, link.externalEventId!)
+    if (!existing || 'minimal' in existing) throw new Error('[internal] Missing inserted event')
+    const conference = { url: null, provider: 'fake_meet', details: null, pending: true }
+    const pending = { ...existing, conference }
+    const patch = jest.spyOn(fake, 'patchEvent').mockResolvedValueOnce(pending)
+    const getEvent = jest.spyOn(fake, 'getEvent').mockResolvedValue(pending)
+    const url = 'https://meet.fake.example/ready'
+    if (outcome === 'ready') {
+      getEvent.mockResolvedValueOnce(pending).mockResolvedValueOnce({
+        ...pending, version: 'v3', conference: { ...conference, url, pending: false },
+      })
+    }
+    const enqueue = jest.mocked(enqueueInboundWork).mockClear()
+    const unregister = registerCalendarProviderAdapter(fake)
+    const runtime = jest.spyOn(runtimeDeps, 'createRuntimeApplyDeps').mockReturnValue(deps.applyDeps)
+    try {
+      link.conferenceRequested = true
+      await sync()
+      expect(link.conferencePending).toBe(true)
+      const polls = outcome === 'ready' ? 2 : 5
+      for (let index = 0; index < polls; index++) {
+        const [payload, options] = enqueue.mock.calls[index]
+        expect(payload).toMatchObject({ kind: 'confirm', linkId: link.id, externalId: link.externalEventId, attempt: index + 1 })
+        expect(options?.delayMs).toBeGreaterThan(0)
+        await inboundWork({ payload } as never, { resolve: (key: string) => key === 'em' ? em : null } as never)
+      }
+      expect(enqueue).toHaveBeenCalledTimes(polls)
+      expect(getEvent).toHaveBeenCalledTimes(polls)
+      expect(patch).toHaveBeenCalledTimes(1)
+      expect(link.conferencePending).toBe(false)
+      if (outcome === 'ready') expect(interactionRow.meetingUrl).toBe(url)
+      else expect(link.lastError).toBe('outbound_sync_failed')
+    } finally {
+      unregister()
+      runtime.mockRestore()
+    }
   })
 
   it('does not acknowledge an undo until the provider returns a live meeting', async () => {

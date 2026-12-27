@@ -442,21 +442,25 @@ export function startMaintenanceAgent(kind: MaintenanceProcessKind, runtime: Mai
     void heartbeatOnce(runtime).catch(() => false)
   }, runtime.config.heartbeatMs)
   if (typeof timer.unref === 'function') timer.unref()
-  const unregister = registerDeferredShutdownHook('maintenance:heartbeat', () => stopMaintenanceAgent(runtime))
+  const unregister = registerDeferredShutdownHook('maintenance:heartbeat', async () => {
+    const agent = runtime.agent
+    if (!agent) return
+    stopMaintenanceAgent(runtime)
+    await agent.heartbeat
+    if (runtime.agent || runtime.inflight > 0) return
+    const store = await runtime.storePromise
+    await store?.removeProcess(runtime.processId)
+  })
   runtime.agent = { kind, timer, unregister, heartbeat: null }
   void heartbeatOnce(runtime).catch(() => false)
 }
 
-export async function stopMaintenanceAgent(runtime: MaintenanceRuntime = getMaintenanceRuntime()): Promise<void> {
+export function stopMaintenanceAgent(runtime: MaintenanceRuntime = getMaintenanceRuntime()): void {
   const agent = runtime.agent
   if (!agent) return
   clearInterval(agent.timer)
   agent.unregister()
   runtime.agent = null
-  await agent.heartbeat
-  if (runtime.agent || runtime.inflight > 0) return
-  const store = await runtime.storePromise
-  await store?.removeProcess(runtime.processId)
 }
 
 function isNextServerRuntime(): boolean {
