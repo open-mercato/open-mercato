@@ -27,7 +27,7 @@ jest.mock('../lib/runtime-deps', () => ({
 }))
 
 import { enqueuePromote } from '../lib/queues'
-import { createRuntimeApplyDeps } from '../lib/runtime-deps'
+import { createRuntimeApplyDeps, createRuntimeCommandRunner } from '../lib/runtime-deps'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -721,6 +721,33 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
       expect(hiddenLink.interactionId).toBeUndefined()
       expect(hiddenLink.detachedFromInteractionId).toBeNull()
       expect(hiddenExt.deletedAt).toBeUndefined()
+    })
+  })
+
+  describe('runtime command runner container forwarding', () => {
+    it('passes resolver.container to CommandBus.execute when invoked from a queue worker context', async () => {
+      const execute = jest.fn(async () => ({ result: { interactionId: 'int-1' } }))
+      const realContainer = {
+        resolve: jest.fn((key: string) => (key === 'commandBus' ? { execute } : undefined)),
+        hasRegistration: jest.fn(() => true),
+      }
+      const workerContext = {
+        resolve: realContainer.resolve,
+        container: realContainer,
+      }
+
+      const runner = createRuntimeCommandRunner(workerContext)
+      await runner.execute('customers.interactions.create', { title: 'Test' }, {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      })
+
+      expect(execute).toHaveBeenCalledWith(
+        'customers.interactions.create',
+        expect.objectContaining({
+          ctx: expect.objectContaining({ container: realContainer }),
+        }),
+      )
     })
   })
 })
