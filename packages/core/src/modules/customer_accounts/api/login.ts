@@ -14,7 +14,7 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { loginSchema, mfaRequiredResponseSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
-import type { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -41,9 +41,9 @@ export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth:
 const TIMING_EQUALIZATION_CUSTOMER_USER_ID = '00000000-0000-0000-0000-000000000000'
 
 async function equalizeFailedAttemptWrite(customerUserService: CustomerUserService): Promise<void> {
-  await customerUserService.incrementFailedAttempts({
-    id: TIMING_EQUALIZATION_CUSTOMER_USER_ID,
-  } as CustomerUser)
+  const sentinelUser = new CustomerUser()
+  sentinelUser.id = TIMING_EQUALIZATION_CUSTOMER_USER_ID
+  await customerUserService.incrementFailedAttempts(sentinelUser)
 }
 
 function reportLoginEventError(error: unknown): void {
