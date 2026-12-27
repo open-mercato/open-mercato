@@ -86,6 +86,7 @@ export default function DateLocaleSettingsPage() {
 
   const load = React.useCallback(async () => {
     const requestId = ++loadRequestRef.current
+    setData(null)
     setHasLoadError(false)
     try {
       const payload = await readApiResultOrThrow<DateLocaleResponse>(`/api/${API_PATH}`, undefined, {
@@ -95,7 +96,6 @@ export default function DateLocaleSettingsPage() {
       setData(payload)
     } catch {
       if (loadRequestRef.current !== requestId) return
-      setData(null)
       setHasLoadError(true)
     }
   }, [t])
@@ -292,13 +292,16 @@ export default function DateLocaleSettingsPage() {
 
   const handleSubmit = React.useCallback(async (values: DateLocaleFormValues) => {
     if (!canManage) return
+    const requestId = loadRequestRef.current
     try {
       const saved = await updateCrud<DateLocaleResponse>(API_PATH, buildDateLocalePayload(values), {
         errorMessage: t('configs.dateLocale.errors.save', 'Failed to save date and time settings.'),
       })
+      if (loadRequestRef.current !== requestId) return
       if (saved?.result?.updatedAt) setData(saved.result)
       else await load()
     } catch (error) {
+      if (loadRequestRef.current !== requestId) return
       const failure = error as CrudFormError
       const fieldErrors = remapDateLocaleFieldErrors(failure.fieldErrors)
       if (!fieldErrors) throw error
