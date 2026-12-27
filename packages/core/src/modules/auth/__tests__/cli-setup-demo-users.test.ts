@@ -72,6 +72,7 @@ describe('mercato auth setup --include-demo-users', () => {
   let originalExitCode: number | string | undefined
   let originalNodeEnv: string | undefined
   const ENV_KEYS = [
+    'SELF_SERVICE_ONBOARDING_ENABLED',
     'OM_INIT_ADMIN_PASSWORD',
     'OM_INIT_EMPLOYEE_PASSWORD',
     'OM_INIT_ADMIN_EMAIL',
@@ -100,9 +101,10 @@ describe('mercato auth setup --include-demo-users', () => {
     findOne.mockImplementation(async (Entity: any, where: any) => {
       const name = (Entity && Entity.name) || ''
       if (name === 'Role') {
-        if (where?.name === 'superadmin') return { id: 'r-superadmin', name: 'superadmin' }
-        if (where?.name === 'admin') return { id: 'r-admin', name: 'admin' }
-        if (where?.name === 'employee') return { id: 'r-employee', name: 'employee' }
+        const roleKey = where?.seededKey ?? where?.name
+        if (roleKey === 'superadmin') return { id: 'r-superadmin', name: 'superadmin', seededKey: 'superadmin' }
+        if (roleKey === 'admin') return { id: 'r-admin', name: 'admin', seededKey: 'admin' }
+        if (roleKey === 'employee') return { id: 'r-employee', name: 'employee', seededKey: 'employee' }
       }
       return null
     })

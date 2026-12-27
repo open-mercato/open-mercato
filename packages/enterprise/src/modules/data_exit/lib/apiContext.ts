@@ -7,10 +7,12 @@ import { getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-sc
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import type { DataExitProfile } from '@open-mercato/shared/modules/data-exit'
 import type { PrivacyEraseMode, PrivacyHardDeletePolicy } from '@open-mercato/shared/modules/privacy'
 import { DataExitRun } from '../data/entities'
 import { requiredFeaturesForErasureMode, requiredFeaturesForRun } from './erasureFeatures'
 import { isErasureRunKind } from './constants'
+import { runProfile } from './gdprReturn'
 import { DataExitError } from './tableJsonExporter'
 import {
   resolveTargetTenantId,
@@ -62,6 +64,7 @@ export const DATA_EXIT_ERROR_MESSAGES: Record<string, string> = {
   part_expired: 'This archive part expired and is no longer available.',
   storage_unavailable: 'The archive storage is unavailable. Try again later.',
   unknown_identifier_kind: 'No enabled module supports this identifier kind.',
+  unknown_subject_kind: 'No enabled module supports this subject kind.',
   subject_forbidden: 'You do not have permission to run GDPR subject exports for this scope.',
   erasure_forbidden: 'You do not have permission to run GDPR subject erasure for this scope.',
   erasure_policy_unavailable: 'The erasure approval policy is unavailable. Try again later.',
@@ -69,12 +72,23 @@ export const DATA_EXIT_ERROR_MESSAGES: Record<string, string> = {
   already_in_progress: 'An active erasure run already covers one or more of the selected subjects.',
   blocked: 'This erasure request is blocked by retention rules or protected records.',
   confirmation_mismatch: 'The confirmation phrase does not match.',
+  api_key_approval_forbidden: 'API keys cannot approve or reject erasure requests. Sign in as a second administrator.',
+  approval_requester_unknown: 'This erasure request has no recorded requester and cannot be approved. Reject or cancel it and submit a new request.',
   self_approval_forbidden: 'You cannot approve or reject your own erasure request.',
   approval_expired: 'The 72-hour approval window for this erasure request has expired.',
   not_pending_approval: 'This erasure run is no longer awaiting approval.',
   not_retryable: 'Only incomplete or failed erasure runs can be retried.',
   certificate_incomplete: 'The erasure certificate is only available after the run completes.',
   certificate_expired: 'The erasure certificate has expired and its payload was purged.',
+}
+
+export function isApiKeyAuth(auth: NonNullable<AuthContext>): boolean {
+  return auth.isApiKey === true || Boolean(auth.keyId) || auth.sub.trim().toLowerCase().startsWith('api_key:')
+}
+
+export function resolveApiKeyOwnerUserId(auth: NonNullable<AuthContext>): string | null {
+  const candidate = typeof auth.userId === 'string' ? auth.userId.trim() : ''
+  return candidate.length > 0 && !candidate.toLowerCase().startsWith('api_key:') ? candidate : null
 }
 
 export async function apiError(code: string, status: number, extra: Record<string, unknown> = {}) {
@@ -136,7 +150,12 @@ async function tenantExists(em: EntityManager, tenantId: string): Promise<boolea
   return rows.length > 0
 }
 
-export type ScopeRequest = { tenantId?: string | null; organizationId?: string | null; mode?: 'encrypted' | 'plain' }
+export type ScopeRequest = {
+  tenantId?: string | null
+  organizationId?: string | null
+  mode?: 'encrypted' | 'plain'
+  profile?: DataExitProfile
+}
 export type AuthorizedScope = { tenantId: string; organizationId: string | null }
 
 export async function resolveDataExitScopeAccess(
@@ -189,7 +208,7 @@ export async function authorizeScope(
   if (!(await hasScopeFeatures(ctx, scope, ['data_exit.view', exportFeature]))) {
     return { ok: false, response: await apiError('forbidden', 403) }
   }
-  if (request.mode === 'plain' && !(await hasScopeFeatures(ctx, scope, ['data_exit.export_plain']))) {
+  if ((request.mode === 'plain' || request.profile === 'gdpr_return') && !(await hasScopeFeatures(ctx, scope, ['data_exit.export_plain']))) {
     return { ok: false, response: await apiError('plain_forbidden', 403) }
   }
   return { ok: true, scope }
@@ -315,7 +334,7 @@ export async function authorizeRunAction(
     )
   }
   const features = [run.organizationId ? 'data_exit.export_organization' : 'data_exit.export_tenant']
-  if (action === 'resume' && run.mode === 'plain') features.push('data_exit.export_plain')
+  if (action === 'resume' && (run.mode === 'plain' || runProfile(run) === 'gdpr_return')) features.push('data_exit.export_plain')
   return hasScopeFeatures(ctx, { tenantId: run.tenantId, organizationId: run.organizationId ?? null }, features)
 }
 

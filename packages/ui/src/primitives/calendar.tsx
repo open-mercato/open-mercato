@@ -8,6 +8,7 @@ import { format } from 'date-fns/format'
 import type { Locale } from 'date-fns/locale'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useOptionalT, useT } from '@open-mercato/shared/lib/i18n/context'
+import { resolveWeekStartsOn, useDateLocaleSettings } from './date-locale-settings'
 import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { CompactButton } from './compact-button'
@@ -28,7 +29,7 @@ export function CalendarMonthSelector({
 }: CalendarMonthSelectorProps) {
   const t = useT()
   return (
-    <div data-slot="calendar-month-selector" className={cn('flex h-9 items-center gap-1.5 rounded-md bg-muted p-1.5', className)} {...props}>
+    <div data-slot="calendar-month-selector" className={cn('flex h-9 items-center gap-2 rounded-md bg-muted p-2', className)} {...props}>
       {onPreviousMonth
         ? <CompactButton appearance="white" size={24} className="shadow-xs" onClick={onPreviousMonth} disabled={disabledPrevious} aria-label={t('ui.calendar.previousMonth', 'Previous month')}><ChevronLeft className="size-5" aria-hidden="true" /></CompactButton>
         : <span className="size-6 shrink-0" aria-hidden="true" />}
@@ -310,9 +311,12 @@ export function Calendar({
   defaultMonth,
   onMonthChange,
   labels,
+  weekStartsOn: weekStartsOnProp,
   today,
   ...props
 }: CalendarProps) {
+  const dateLocaleSettings = useDateLocaleSettings()
+  const weekStartsOn = weekStartsOnProp ?? resolveWeekStartsOn(dateLocaleSettings)
   const referenceToday = today ?? new Date()
   // The month/year grid (fast navigation) is only meaningful for single-month
   // calendars; multi-month layouts (range pickers) keep the static caption.
@@ -372,6 +376,7 @@ export function Calendar({
             pagedNavigation={pagedNavigation}
             hideNavigation
             locale={locale}
+            weekStartsOn={weekStartsOn}
             labels={labels}
             numberOfMonths={numberOfMonths}
             month={displayMonth}

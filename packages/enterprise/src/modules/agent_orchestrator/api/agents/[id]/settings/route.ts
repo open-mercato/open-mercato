@@ -6,13 +6,11 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getAgentEntry, ensureAgentsLoaded } from '../../../../lib/sdk/defineAgent'
-import { AgentSetting } from '../../../../data/entities'
+import { writeAgentSettingAtomically } from '../../../../lib/settings/agentSettings'
 import { agentIconWriteSchema } from '../../../../data/validators'
 import { AGENT_ICON_NAMES } from '../../../../data/agentIcons'
-import { normalizeAgentTags } from '../../../../data/agentTags'
 
 export const metadata = {
   PUT: { requireAuth: true, requireFeatures: ['agent_orchestrator.agents.manage'] },
@@ -54,53 +52,20 @@ export async function PUT(req: Request, ctx: RouteContext) {
     return NextResponse.json({ error: 'Tenant scope required' }, { status: 400 })
   }
   const em = (container.resolve('em') as EntityManager).fork()
-  const scope = { tenantId: auth.tenantId, organizationId }
-  const existing = await em.findOne(AgentSetting, { ...scope, agentId: id })
-
-  // An omitted field means "leave as is", so tags-only and icon-only writes both
-  // work against the one shared row.
-  const nextTags = parsed.data.tags === undefined ? undefined : normalizeAgentTags(parsed.data.tags)
-
-  if (existing) {
-    // Optimistic lock only applies to an update of an existing row; a first-time
-    // write (no row) has nothing to conflict with.
-    try {
-      enforceCommandOptimisticLock({
-        resourceKind: 'agent_orchestrator.agent_setting',
-        resourceId: existing.id,
-        current: existing.updatedAt,
-        expected: parsed.data.updatedAt ?? undefined,
-        request: req,
-      })
-    } catch (err) {
-      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-      throw err
-    }
-    if (parsed.data.icon !== undefined) existing.icon = parsed.data.icon
-    if (nextTags !== undefined) existing.tags = nextTags
-    await em.flush()
-    return NextResponse.json({
+  try {
+    const saved = await writeAgentSettingAtomically(em, {
+      scope: { tenantId: auth.tenantId, organizationId },
       agentId: id,
-      icon: existing.icon ?? null,
-      tags: normalizeAgentTags(existing.tags),
-      updatedAt: existing.updatedAt.toISOString(),
+      icon: parsed.data.icon,
+      tags: parsed.data.tags,
+      expectedUpdatedAt: parsed.data.updatedAt ?? null,
+      request: req,
     })
+    return NextResponse.json(saved)
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
   }
-
-  const created = em.create(AgentSetting, {
-    ...scope,
-    agentId: id,
-    icon: parsed.data.icon ?? null,
-    tags: nextTags ?? [],
-  })
-  em.persist(created)
-  await em.flush()
-  return NextResponse.json({
-    agentId: id,
-    icon: created.icon ?? null,
-    tags: normalizeAgentTags(created.tags),
-    updatedAt: created.updatedAt.toISOString(),
-  })
 }
 
 export const openApi: OpenApiRouteDoc = {
@@ -110,7 +75,7 @@ export const openApi: OpenApiRouteDoc = {
     PUT: {
       summary: "Set an agent's presentation icon and tags",
       description:
-        'Upserts the per-(tenant, organization) presentation icon and operator tags for an agent definition. Both fields are optional and an omitted one is left unchanged. Optimistic-locked on the settings row updatedAt. Gated by agent_orchestrator.agents.manage.',
+        'Upserts the per-(tenant, organization) presentation icon and operator tags for an agent definition. Both fields are optional and an omitted one is left unchanged. Optimistic-locked on the settings row updatedAt, checked on the row locked for update; a concurrent first save answers 409. Gated by agent_orchestrator.agents.manage.',
       responses: [{ status: 200, description: 'Updated settings', schema: responseSchema }],
       errors: [
         { status: 400, description: 'Validation failed / missing scope', schema: errorSchema },

@@ -1,5 +1,6 @@
 import type { DataExitErasureReportClassEntry, DataExitPart, DataExitRun, DataExitRunItem } from '../data/entities'
 import { isErasureRunKind } from './constants'
+import { runProfile } from './gdprReturn'
 import { isAbandonedRun, isResumable } from './runStore'
 import { ERASURE_BACKUP_RESTORE_NOTICE, ERASURE_KNOWN_LIMITS } from './subjectErasureExecutor'
 import type { NotCoveredModuleEntry } from './subjectRegistry'
@@ -136,6 +137,7 @@ export function serializeRun(run: DataExitRun, now: Date = new Date()) {
     tenantId: run.tenantId,
     organizationId: run.organizationId ?? null,
     kind: run.kind,
+    profile: runProfile(run),
     mode: run.mode,
     includeFiles: run.includeFiles,
     archiveEncrypted: Boolean(run.archiveEncrypted),
@@ -153,6 +155,7 @@ export function serializeRun(run: DataExitRun, now: Date = new Date()) {
     progressJobId: run.progressJobId ?? null,
     totals: run.totals ?? { records: 0, files: 0, bytes: 0, parts: 0 },
     estimate: run.estimate ?? null,
+    ...(run.checkpoint?.gdprReturnSummary ? { gdprReturnSummary: run.checkpoint.gdprReturnSummary } : {}),
     subjectSummary,
     ...(isErasure
       ? {

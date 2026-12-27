@@ -35,6 +35,7 @@ export async function POST(request: Request, routeContext: { params: { id: strin
     routePath: `wms/asns/${parsedParams.id}/complete`,
     inputSchema: asnCloseSchema,
     commandId: 'wms.asns.close',
+    requiredFeatureSets: [['wms.manage_asn']],
     describeResource: (input) => ({
       resourceKind: 'wms.asn',
       resourceId: input.id,

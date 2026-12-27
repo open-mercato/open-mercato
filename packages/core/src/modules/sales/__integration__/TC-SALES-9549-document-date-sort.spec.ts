@@ -71,29 +71,29 @@ for (const resource of ['orders', 'quotes'] as const) {
       const listPath = `/backend/sales/${resource}`
       await page.request.get(`/api/auth/locale?locale=en&redirect=${listPath}`, { maxRedirects: 0 })
       await page.goto(listPath)
-      const filtered = page.waitForResponse((response) => {
-        const url = new URL(response.url())
-        return url.pathname === path && url.searchParams.get('search') === search
-      })
       await page.getByPlaceholder(`Search ${resource}…`).fill(search)
-      expect((await filtered).ok()).toBe(true)
       const documents = page.getByRole('table').getByText(search)
-      const documentNumbers = (order: string[]) => order.map((id) => numbers.get(id)!)
-      await expect(documents).toHaveText(documentNumbers([placed, created, ...tied]))
-      const dateHeader = page.getByRole('columnheader').getByRole('button', { name: 'Date', exact: true })
-      const listResponse = (sortDir: string | null) => page.waitForResponse((response) => {
-        const url = new URL(response.url())
-        return url.pathname === path
-          && url.searchParams.get('search') === search
-          && url.searchParams.get('sortDir') === sortDir
+      await expect(documents).toHaveCount(numbers.size)
+      const dateHeader = page.getByRole('columnheader').filter({
+        has: page.getByRole('button', { name: 'Date', exact: true }),
       })
-      const unsorted = listResponse(null)
-      await dateHeader.click()
-      expect((await unsorted).ok()).toBe(true)
-      const ascending = listResponse('asc')
-      await dateHeader.click()
-      expect((await ascending).ok()).toBe(true)
-      await expect(documents).toHaveText(documentNumbers([...tied, created, placed]))
+      const dateButton = dateHeader.getByRole('button', { name: 'Date', exact: true })
+      const documentNumbers = (order: string[]) => order.map((id) => numbers.get(id)!)
+      for (const [direction, expected] of [
+        ['descending', [placed, created, ...tied]],
+        ['ascending', [...tied, created, placed]],
+      ] as const) {
+        for (let click = 0; click < 3 && await dateHeader.getAttribute('aria-sort') !== direction; click += 1) {
+          const response = page.waitForResponse((candidate) => {
+            const url = new URL(candidate.url())
+            return url.pathname === path && url.searchParams.get('search') === search
+          })
+          await dateButton.click()
+          expect((await response).ok()).toBe(true)
+        }
+        await expect(dateHeader).toHaveAttribute('aria-sort', direction)
+        await expect(documents).toHaveText(documentNumbers([...expected]))
+      }
       await testInfo.attach(`${resource}-date-ascending`, {
         body: await page.screenshot(), contentType: 'image/png',
       })

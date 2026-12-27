@@ -207,6 +207,12 @@ test.describe('TC-ECOM-014: storefront listing facets', () => {
       expect(redCategories.has(fixture.categoryBId), 'a category emptied by the other filters is omitted').toBe(false);
       expectPriceRange(red.list?.facets.priceRange, { min: withTax(10), max: withTax(30) }, 'red range');
 
+      const inRoot = await getStorefrontProducts(host, { query: { categoryId: fixture.rootId } });
+      expect(inRoot.status, inRoot.text).toBe(200);
+      expect(itemIds(inRoot.list), 'filtering by parent category expands descendants via SQL join').toEqual(
+        sortedIds([p1, p2, p3, p4, p5]),
+      );
+
       const inCategoryB = await getStorefrontProducts(host, {
         query: { categoryId: fixture.categoryBId, [`options[${COLOR}]`]: 'blue' },
       });

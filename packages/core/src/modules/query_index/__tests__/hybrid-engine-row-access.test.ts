@@ -82,6 +82,57 @@ describe('HybridQueryEngine row access hook', () => {
     expect(fixture.decideCalls).toHaveLength(1)
   })
 
+  describe.each(['hybrid', 'basic'])('%s inline list totals', (mode) => {
+    const engine = () => mode === 'hybrid'
+      ? buildEngine(fixture.queryHook)
+      : new BasicQueryEngine({} as never, () => capture.db as never, undefined, () => fixture.queryHook)
+    const options = () => baseOptions({
+      inlineListCount: true, accessSubject: subject, filters: { name: 'visible' },
+      page: { page: 2, pageSize: 10 },
+    })
+
+    test.each([['2', 2, 1], ['0', 3, 0]] as const)('returns a scoped total with cap %s in one statement', async (cap, total, warnings) => {
+      const environment = jest.replaceProperty(process, 'env', { ...process.env, OM_LIST_COUNT_CAP: cap })
+      try {
+        fixture.setDecision(WIDGET, ownerTerms)
+        capture = createCaptureDb({
+          columns: COLUMNS,
+          rows: ({ sql }) => sql.includes('__om_list_count')
+            ? [{ id: 'one', __om_list_count: '3' }, { id: 'two', __om_list_count: '3' }]
+            : undefined,
+        })
+        const result = await engine().query(WIDGET, options())
+        expect(result.items).toEqual([{ id: 'one' }, { id: 'two' }])
+        expect(result.total).toBe(total)
+        expect(result.meta?.listCountCapWarning).toEqual(warnings ? { entity: WIDGET, cap: 2 } : undefined)
+        const statements = capture.statements().filter((sql) => sql.includes('from "widgets"'))
+        expect(statements).toHaveLength(1)
+        expect(statements[0]).toContain('count(*)')
+        expect(statements[0].includes('om_count_probe')).toBe(Boolean(warnings))
+        expect(countOccurrences(statements[0], '"organization_id" in ($')).toBe(2)
+        for (const column of ['owner_id', 'tenant_id', 'name']) {
+          expect(countOccurrences(statements[0], `"${column}" = $`)).toBe(2)
+        }
+      } finally {
+        environment.restore()
+      }
+    })
+
+    test('executes the original scoped count when the requested page is empty', async () => {
+      fixture.setDecision(WIDGET, ownerTerms)
+      capture = createCaptureDb({
+        columns: COLUMNS,
+        rows: ({ sql }) => sql.includes('__om_list_count') ? [] : sql.includes('count(*)') ? [{ count: '9' }] : undefined,
+      })
+      const result = await engine().query(WIDGET, options())
+      expect(result.items).toEqual([])
+      expect(result.total).toBe(9)
+      const statements = capture.statements().filter((sql) => sql.includes('from "widgets"'))
+      expect(statements).toHaveLength(2)
+      expect(statements[1]).toContain('"owner_id" = $')
+    })
+  })
+
   test('deny returns an empty page without touching the base table', async () => {
     fixture.setDecision(WIDGET, { kind: 'deny', reason: 'test' })
     const statements = await run(fixture.queryHook, baseOptions({ accessSubject: subject }))

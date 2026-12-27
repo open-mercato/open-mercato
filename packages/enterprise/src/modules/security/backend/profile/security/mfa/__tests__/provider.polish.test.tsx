@@ -39,6 +39,7 @@ jest.mock('@open-mercato/enterprise/modules/security/components/hooks/useMfaStat
 }))
 jest.mock('@open-mercato/enterprise/modules/security/components/mfa-ui-registry', () => ({
   useProviderDetailsComponent: () => () => null,
+  useProviderChallengeComponent: () => () => null,
 }))
 
 describe('Polish MFA setup and login labels', () => {

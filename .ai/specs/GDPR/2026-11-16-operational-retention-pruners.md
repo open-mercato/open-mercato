@@ -1,5 +1,7 @@
 # Operational data retention
 
+> ⚠️ Superseded by `.ai/specs/GDPR/2026-12-17-privacy-retention-decentralization.md` (2026-12-17) — sections: Scheduling and existing installations. Current state: see the new spec.
+
 > **Tracker:** open-mercato/open-mercato#8593
 > **Program:** [program](2026-11-15-gdpr-ready-deployments-program.md)
 > **Edition:** OSS

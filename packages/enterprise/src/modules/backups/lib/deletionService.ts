@@ -1,18 +1,23 @@
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import { QueryOrder, type EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { BackupRun, type BackupDeletionClaim } from '../data/entities'
 import { emitBackupEvent } from '../events'
 import { beginBoundedArchiveDeletion, findBackupRunForUpdate, withBackupRunUpdateLock } from './archiveLock'
-import type { ResolvedBackupConfig } from './config'
+import type { BackupTargetConfig, ResolvedBackupConfig } from './config'
 import { contained, privateDirectory, privateFile } from './engine/artifacts'
 import { acquireBackupLock } from './engine/lock'
 import { reconcileStaleAndFindActiveRun, withBackupSingleFlightLock } from './runService'
 import { BackupStorageError, createBackupArtifactStorage, type BackupArtifactStorage } from './storage'
-import { backupTargetFingerprint, isRemoteBackupTarget } from './storageTarget'
+import {
+  findDestinationByFingerprint,
+  isRemoteBackupTarget,
+  resolveRunDestination,
+  withDestinationConfig,
+} from './storageTarget'
 import { hasLiveBackupVerification } from './verifyAttempt'
 import { acquireSealedBackupLock, resolveBackupWorkspaceId } from './workspace'
 
@@ -34,11 +39,28 @@ function hasArchiveResources(run: BackupRun): boolean {
   return Boolean(run.storagePrefix || run.engineBackupId)
 }
 
+function resolveDeletionTarget(
+  run: BackupRun,
+  claim: BackupDeletionClaim | null,
+  config: ResolvedBackupConfig,
+): { target: BackupTargetConfig; fingerprint: string; destConfig: ResolvedBackupConfig } | null {
+  const fp = claim?.targetFingerprint ?? run.storageTargetFingerprint
+  if (!fp) return null
+  const matched = findDestinationByFingerprint(config, fp)
+  if (!matched || !matched.target || !matched.fingerprint) return null
+  return {
+    target: matched.target,
+    fingerprint: matched.fingerprint,
+    destConfig: withDestinationConfig(config, matched),
+  }
+}
+
 function matchesDeletionTarget(run: BackupRun, claim: BackupDeletionClaim, config: ResolvedBackupConfig): boolean {
   if (!hasArchiveResources(run)) return claim.targetFingerprint === null
-  return Boolean(config.target && run.storageTargetFingerprint &&
-    run.storageTargetFingerprint === claim.targetFingerprint &&
-    backupTargetFingerprint(config.target) === claim.targetFingerprint)
+  if (!run.storageTargetFingerprint || run.storageTargetFingerprint !== claim.targetFingerprint) {
+    return false
+  }
+  return resolveDeletionTarget(run, claim, config) !== null
 }
 
 export async function claimBackupDeletion(
@@ -62,16 +84,30 @@ export async function claimBackupDeletion(
         : { kind: 'target_unavailable' }
     }
     if (run.status === 'completed') {
-      const newest = await tx.findOne(
-        BackupRun,
-        { status: 'completed' },
-        { orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }] },
-      )
+      const newestOrderBy = [
+        { finishedAt: QueryOrder.DESC_NULLS_LAST },
+        { createdAt: 'desc' as const },
+        { id: 'desc' as const },
+      ]
+      const newestWhere: Record<string, unknown> =
+        run.storageTargetFingerprint && config.multiDestination
+          ? { status: 'completed', storageTargetFingerprint: run.storageTargetFingerprint }
+          : run.storageTargetFingerprint
+            ? {
+                status: 'completed',
+                $or: [
+                  { storageTargetFingerprint: run.storageTargetFingerprint },
+                  { storageTargetFingerprint: null },
+                ],
+              }
+            : { status: 'completed', storageTargetFingerprint: null }
+      const newest = await tx.findOne(BackupRun, newestWhere, { orderBy: newestOrderBy })
       if (newest?.id === run.id) return { kind: 'newest' }
     }
-    const target = hasArchiveResources(run) ? config.target : null
-    const fingerprint = target ? backupTargetFingerprint(target) : null
-    if (hasArchiveResources(run) && (!fingerprint || fingerprint !== run.storageTargetFingerprint)) {
+    const matched = hasArchiveResources(run) ? resolveRunDestination(config, run) : null
+    const target = matched?.target ?? null
+    const fingerprint = matched?.fingerprint ?? null
+    if (hasArchiveResources(run) && (!target || !fingerprint || fingerprint !== run.storageTargetFingerprint)) {
       return { kind: 'target_unavailable' }
     }
     const claim: BackupDeletionClaim = {
@@ -109,20 +145,20 @@ async function lockBackupEngineDirectories(...paths: Array<string | null>): Prom
   return release
 }
 
-async function lockDirectoryBackupForDeletion(config: ResolvedBackupConfig, run: BackupRun): Promise<(() => Promise<void>) | undefined> {
+async function lockDirectoryBackupForDeletion(target: BackupTargetConfig | null, run: BackupRun): Promise<(() => Promise<void>) | undefined> {
   const backupId = run.engineBackupId ?? run.storagePrefix
-  if (config.target?.kind !== 'directory' || !('outputDir' in config.target) || !backupId || !ENGINE_BACKUP_ID.test(backupId)) return
-  const root = await existingPrivatePath(config.target.outputDir, privateDirectory)
+  if (target?.kind !== 'directory' || !('outputDir' in target) || !backupId || !ENGINE_BACKUP_ID.test(backupId)) return
+  const root = await existingPrivatePath(target.outputDir, privateDirectory)
   if (!root) return
   const partial = await existingPrivatePath(await contained(root, `.${backupId}.partial`), privateDirectory)
   const sealed = await existingPrivatePath(await contained(root, backupId), privateDirectory)
   return lockBackupEngineDirectories(partial, sealed)
 }
 
-async function prepareWorkerCleanup(config: ResolvedBackupConfig, run: BackupRun) {
+async function prepareWorkerCleanup(config: ResolvedBackupConfig, target: BackupTargetConfig | null, run: BackupRun) {
   const workspace = config.workspaceDir
   const backupId = run.engineBackupId
-  if (!config.target || !workspace || !backupId || !ENGINE_BACKUP_ID.test(backupId)) {
+  if (!target || !workspace || !backupId || !ENGINE_BACKUP_ID.test(backupId)) {
     throw new BackupStorageError('delete_failed', 'Backup recovery workspace is unavailable')
   }
   await privateDirectory(workspace)
@@ -131,10 +167,10 @@ async function prepareWorkerCleanup(config: ResolvedBackupConfig, run: BackupRun
     throw new BackupStorageError('delete_failed', 'Backup deletion job was delivered to a different recovery volume')
   }
 
-  const isRemote = isRemoteBackupTarget(config.target)
-  const output = isRemote || !('outputDir' in config.target)
+  const isRemote = isRemoteBackupTarget(target)
+  const output = isRemote || !('outputDir' in target)
     ? await contained(workspace, 'staging')
-    : config.target.outputDir
+    : target.outputDir
   const staging = await existingPrivatePath(output, privateDirectory)
   const identity = await existingPrivatePath(await contained(workspace, `${backupId}.identity`), privateFile)
   const partial = staging
@@ -174,18 +210,33 @@ export async function removeBackupArtifacts(
   workerOwned: boolean,
   storageOverride?: Pick<BackupArtifactStorage, 'deleteArtifact'>,
 ): Promise<void> {
-  const signal = await beginBoundedArchiveDeletion(tx, config)
-  const cleanup = workerOwned ? await prepareWorkerCleanup(config, run) : null
-  const releaseDirectory = workerOwned ? undefined : await lockDirectoryBackupForDeletion(config, run)
+  const matchedDest = resolveRunDestination(config, run)
+  if (!storageOverride && run.storageTargetFingerprint && !matchedDest?.target) {
+    throw new BackupStorageError('delete_failed', 'Backup target for this archive is no longer configured')
+  }
+  const effectiveTarget = matchedDest?.target ?? (run.storageTargetFingerprint ? null : config.target)
+  const effectiveConfig = matchedDest ? withDestinationConfig(config, matchedDest) : config
+
+  const signal = await beginBoundedArchiveDeletion(tx, effectiveConfig, effectiveTarget)
+  const cleanup = workerOwned ? await prepareWorkerCleanup(effectiveConfig, effectiveTarget, run) : null
+  const releaseDirectory = workerOwned ? undefined : await lockDirectoryBackupForDeletion(effectiveTarget, run)
+  let ownedStorage: BackupArtifactStorage | null = null
   try {
     signal.throwIfAborted()
-    if (run.storagePrefix && config.target) {
-      const storage = storageOverride ?? createBackupArtifactStorage(config.target)
+    if (run.storagePrefix && effectiveTarget) {
+      const storage = storageOverride ?? (ownedStorage = createBackupArtifactStorage(effectiveTarget))
       await storage.deleteArtifact(run.storagePrefix, signal)
     }
     signal.throwIfAborted()
     await cleanup?.remove()
   } finally {
+    await ownedStorage?.close?.().catch((error: unknown) => {
+      reportTelemetryError(error, {
+        module: 'backups',
+        code: 'backups.storage_close_failed',
+        attributes: { runId: run.id },
+      })
+    })
     await cleanup?.release()
     await releaseDirectory?.()
   }

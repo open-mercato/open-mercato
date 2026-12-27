@@ -503,6 +503,8 @@ Mirror the new `OM_MCP_*` keys into `apps/mercato/.env.example` and the create-a
 
 ## Migration & Backward Compatibility
 
+The pending-action detail endpoint can add `providedParameterNames` when a detailed preview is unavailable. It lists submitted top-level names declared by the registered tool schema. The approval UI localizes the fallback notice and keeps argument values, nested keys, and undeclared names server-side. Existing clients can ignore the optional field.
+
 Contract surfaces touched (`BACKWARD_COMPATIBILITY.md`):
 
 | # | Surface | Change | Class | BC handling |
@@ -610,6 +612,7 @@ When neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is configured, runtime
 - `agent-tool.test.ts`: policy denial maps to `AGENT_POLICY_DENIED`; `mutationPolicyOverride: 'read-only'` is passed; output validated; agent id unknown to the registry with no dispatcher → tool hidden + `AGENT_DISPATCHER_UNAVAILABLE`; a fake dispatcher that `owns` the id receives `{ caller, channel, via: 'tool', correlationId }`; feature-superset validation.
 - `mcp-audit.test.ts`: argument values never present; failure of `accessLogService` does not fail the call; outcome mapping.
 - `tool-executor.approval.test.ts`: `approval` creates exactly one pending row (idempotent on repeat), does not call the handler, fails closed on invalid input or missing features without creating a row.
+- #12698: MCP and `/tools/execute` report a preview's client-facing `CrudHttpError` (4xx) in the existing `EXECUTION_ERROR` response. Ordinary exceptions, internal messages, server errors, and persistence failures keep the generic response. A refusal creates no pending row and never invokes the mutation handler. Tests exercise both channels through the shared executor.
 - `pending-action-recheck.channel.test.ts`: raw-tool rows skip agent guards and run tool-exposed / approver / requester guards; revoked API key → `requester_revoked`; agent rows unchanged.
 - `prepare-mutation.test.ts` (existing) stays green after the helper extraction.
 - Repository: `getByIdForApprover` returns chat rows only to their owner, and MCP rows to holders of the approve feature in the same tenant/org only.
@@ -838,3 +841,7 @@ When neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is configured, runtime
 
 - Production default hardening (supersedes the production portion of Q1): when `NODE_ENV=production` and neither `--mutation-mode` nor `OM_MCP_MUTATION_MODE` is configured, `resolveMcpExposureConfig` now defaults `mutationMode` to `approval` instead of `direct` (non-production environments keep `direct`; explicit `direct` / `deny` / `approval` overrides are preserved). Production full-app Compose manifests (`starters/docker/compose.fullapp.yml`, `docker-compose.fullapp.yml`, `packages/create-app/template/docker-compose.fullapp.yml`) and Railway deployment variable computation (`computeRailwayVariables`) also default `OM_MCP_MUTATION_MODE` to `approval`. `resolveToolsApiMutationMode` keys its cache on both `OM_MCP_MUTATION_MODE` and `NODE_ENV`.
 - Core-team compatibility decision (`#12135` comments `#7583776754`, `#7587288575`): immediate production default flip (`unset → approval`) removes the fail-open unset fallback with no bridge, while explicitly approving retention of operator-configured `OM_MCP_MUTATION_MODE=direct` opt-in under the `BACKWARD_COMPATIBILITY.md` Emergency Security Exception.
+
+### 2026-12-14
+
+- Extended §5 Audit to MCP HTTP transport authentication (#12601): invalid/expired `x-om-session-token` headers on an authenticated API key write a bounded, tenant-scoped `access_logs` row (`ai_assistant.mcp_transport_auth`, registered under core retention); missing, invalid, inactive-tenant, or throttled API-key rejections emit a rate-limited `warn` log and `om.mcp.transport_auth.rejected` telemetry counter without writing to the DB before auth succeeds.

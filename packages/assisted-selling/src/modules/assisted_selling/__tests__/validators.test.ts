@@ -1,5 +1,15 @@
 import {
+  ASSISTED_SELLING_BUYER_THREAD_MESSAGE_LIMIT,
+  ASSISTED_SELLING_MESSAGE_MAX_LENGTH,
+  assistedSellingBuyerMessagePostRequestSchema,
+  assistedSellingBuyerThreadOpenRequestSchema,
+  assistedSellingMessagePostRequestSchema,
   assistedSellingReleaseModeSchema,
+  assistedSellingThreadAssignRequestSchema,
+  assistedSellingThreadJoinRequestSchema,
+  assistedSellingThreadLeaveRequestSchema,
+  assistedSellingThreadListQuerySchema,
+  assistedSellingThreadOpenRequestSchema,
   assistedSellingStoreSettingsSaveSchema,
   assistedSellingStoreSettingsUpdateSchema,
 } from '../data/validators'
@@ -108,5 +118,107 @@ describe('assisted_selling store settings save schema (scoping)', () => {
       mode: 'both',
     })
     expect(parsed.success).toBe(false)
+  })
+})
+
+describe('assistedSellingThreadOpenRequestSchema', () => {
+  const cartId = '44444444-4444-4444-8444-444444444444'
+
+  it('accepts a cart id with or without a message and trims the message', () => {
+    expect(assistedSellingThreadOpenRequestSchema.parse({ cartId })).toEqual({ cartId })
+    expect(assistedSellingThreadOpenRequestSchema.parse({ cartId, message: '  Hello  ' })).toEqual({ cartId, message: 'Hello' })
+    expect(assistedSellingThreadOpenRequestSchema.parse({ cartId, message: '   ' })).toEqual({ cartId, message: '' })
+  })
+
+  it('caps the trimmed message at 2000 characters', () => {
+    expect(assistedSellingThreadOpenRequestSchema.safeParse({ cartId, message: `  ${'a'.repeat(2000)}  ` }).success).toBe(true)
+    expect(assistedSellingThreadOpenRequestSchema.safeParse({ cartId, message: 'a'.repeat(2001) }).success).toBe(false)
+  })
+
+  it('refuses a non-uuid cart id, a missing cart id and unknown keys', () => {
+    expect(assistedSellingThreadOpenRequestSchema.safeParse({ cartId: 'cart-1' }).success).toBe(false)
+    expect(assistedSellingThreadOpenRequestSchema.safeParse({}).success).toBe(false)
+    expect(assistedSellingThreadOpenRequestSchema.safeParse({ cartId, organizationId: cartId }).success).toBe(false)
+  })
+})
+
+describe('assistedSellingThreadListQuerySchema', () => {
+  const uuid = '55555555-5555-4555-8555-555555555555'
+
+  it('coerces paging and accepts every filter', () => {
+    expect(
+      assistedSellingThreadListQuerySchema.parse({ page: '2', pageSize: '100', storeId: uuid, status: 'closed', assignedActorId: uuid, hasLiveProposals: 'false' }),
+    ).toEqual({ page: 2, pageSize: 100, storeId: uuid, status: 'closed', assignedActorId: uuid, hasLiveProposals: 'false' })
+    expect(assistedSellingThreadListQuerySchema.parse({ assignedActorId: 'me' }).assignedActorId).toBe('me')
+    expect(assistedSellingThreadListQuerySchema.parse({ assignedActorId: 'unassigned' }).assignedActorId).toBe('unassigned')
+  })
+
+  it('refuses pageSize above 100, an unknown status and a malformed assignee', () => {
+    expect(assistedSellingThreadListQuerySchema.safeParse({ pageSize: '101' }).success).toBe(false)
+    expect(assistedSellingThreadListQuerySchema.safeParse({ pageSize: '0' }).success).toBe(false)
+    expect(assistedSellingThreadListQuerySchema.safeParse({ status: 'archived' }).success).toBe(false)
+    expect(assistedSellingThreadListQuerySchema.safeParse({ assignedActorId: 'someone' }).success).toBe(false)
+    expect(assistedSellingThreadListQuerySchema.safeParse({ storeId: 'store-1' }).success).toBe(false)
+  })
+})
+
+describe('assisted_selling staff thread action schemas (§6.1)', () => {
+  test('join and leave accept only an empty body', () => {
+    for (const schema of [assistedSellingThreadJoinRequestSchema, assistedSellingThreadLeaveRequestSchema]) {
+      expect(schema.safeParse({}).success).toBe(true)
+      expect(schema.safeParse({ actorId: TENANT_ID }).success).toBe(false)
+    }
+  })
+
+  test('assign takes an optional uuid actorId and an optional version, nothing else', () => {
+    expect(assistedSellingThreadAssignRequestSchema.safeParse({}).success).toBe(true)
+    expect(assistedSellingThreadAssignRequestSchema.parse({ actorId: ORG_ID, updatedAt: '2026-12-22T10:00:00.000Z' })).toEqual({
+      actorId: ORG_ID,
+      updatedAt: '2026-12-22T10:00:00.000Z',
+    })
+    expect(assistedSellingThreadAssignRequestSchema.safeParse({ actorId: 'someone' }).success).toBe(false)
+    expect(assistedSellingThreadAssignRequestSchema.safeParse({ updatedAt: '   ' }).success).toBe(false)
+    expect(assistedSellingThreadAssignRequestSchema.safeParse({ tenantId: TENANT_ID }).success).toBe(false)
+  })
+})
+
+describe('assisted_selling staff message schema (§6.1, S24)', () => {
+  test('trims the body and accepts text up to the shared limit', () => {
+    expect(ASSISTED_SELLING_MESSAGE_MAX_LENGTH).toBe(2000)
+    expect(assistedSellingMessagePostRequestSchema.parse({ body: '  Hello  ' })).toEqual({ body: 'Hello' })
+    expect(assistedSellingMessagePostRequestSchema.safeParse({ body: 'x'.repeat(2000), bodyFormat: 'text' }).success).toBe(true)
+  })
+
+  test('refuses an empty body, markdown and unknown fields', () => {
+    expect(assistedSellingMessagePostRequestSchema.safeParse({ body: '   ' }).success).toBe(false)
+    expect(assistedSellingMessagePostRequestSchema.safeParse({ body: 'Hi', bodyFormat: 'markdown' }).success).toBe(false)
+    expect(assistedSellingMessagePostRequestSchema.safeParse({ body: 'Hi', participantId: ORG_ID }).success).toBe(false)
+  })
+
+  test('a 2001-character body fails with a too_big issue naming the limit', () => {
+    const result = assistedSellingMessagePostRequestSchema.safeParse({ body: 'x'.repeat(2001) })
+    expect(result.success).toBe(false)
+    expect(result.error?.issues[0]).toMatchObject({ code: 'too_big', maximum: 2000, path: ['body'] })
+  })
+})
+
+describe('assisted_selling buyer request schemas (§6.2)', () => {
+  test('the buyer open body is a strict empty object', () => {
+    expect(assistedSellingBuyerThreadOpenRequestSchema.safeParse({}).success).toBe(true)
+    expect(assistedSellingBuyerThreadOpenRequestSchema.safeParse({ cartId: STORE_ID }).success).toBe(false)
+  })
+
+  test('the buyer message body reuses the staff message definition and its one limit', () => {
+    expect(assistedSellingBuyerMessagePostRequestSchema).toBe(assistedSellingMessagePostRequestSchema)
+    expect(assistedSellingBuyerMessagePostRequestSchema.parse({ body: '  Hello  ' })).toEqual({ body: 'Hello' })
+    expect(assistedSellingBuyerMessagePostRequestSchema.safeParse({ body: 'x'.repeat(ASSISTED_SELLING_MESSAGE_MAX_LENGTH) }).success).toBe(true)
+    expect(assistedSellingBuyerMessagePostRequestSchema.safeParse({ body: 'x'.repeat(ASSISTED_SELLING_MESSAGE_MAX_LENGTH + 1) }).success).toBe(false)
+    expect(assistedSellingBuyerMessagePostRequestSchema.safeParse({ body: 'Hi', bodyFormat: 'markdown' }).success).toBe(false)
+    expect(assistedSellingBuyerMessagePostRequestSchema.safeParse({ body: '   ' }).success).toBe(false)
+    expect(assistedSellingBuyerMessagePostRequestSchema.safeParse({ body: 'Hi', extra: true }).success).toBe(false)
+  })
+
+  test('the buyer thread read returns at most 100 messages', () => {
+    expect(ASSISTED_SELLING_BUYER_THREAD_MESSAGE_LIMIT).toBe(100)
   })
 })

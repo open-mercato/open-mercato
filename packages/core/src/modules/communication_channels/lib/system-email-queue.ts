@@ -49,14 +49,19 @@ export function truncateSystemEmailError(message: string): string {
   return message.length > LAST_ERROR_MAX_LENGTH ? `${message.slice(0, LAST_ERROR_MAX_LENGTH)}…` : message
 }
 
+export const clearedSystemEmailContent = {
+  recipient: null,
+  subject: null,
+  htmlBody: null,
+  textBody: null,
+  attachments: null,
+  replyTo: null,
+  lastError: null,
+} as const
+
 /** Clears every column that can carry recipient data or one-time links. */
 export function purgeSystemEmailDeliveryContent(delivery: SystemEmailDelivery): void {
-  delivery.recipient = null
-  delivery.subject = null
-  delivery.htmlBody = null
-  delivery.textBody = null
-  delivery.attachments = null
-  delivery.replyTo = null
+  Object.assign(delivery, clearedSystemEmailContent)
 }
 
 export async function enqueueSystemEmailDeliveryJob(job: SystemEmailDeliveryJob, delayMs?: number): Promise<void> {
@@ -104,10 +109,9 @@ export async function enqueueSystemEmailDelivery(
     })
   } catch (error) {
     delivery.status = 'failed'
-    delivery.lastError = truncateSystemEmailError(error instanceof Error ? error.message : String(error))
     purgeSystemEmailDeliveryContent(delivery)
     await em.flush()
-    getTelemetryRuntime()?.reportError(error, {
+    getTelemetryRuntime()?.reportError(new Error('[internal] system email enqueue failure'), {
       module: 'communication_channels',
       code: 'communication_channels.system_email_enqueue_failed',
     })

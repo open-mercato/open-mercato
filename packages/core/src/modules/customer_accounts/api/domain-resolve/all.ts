@@ -4,11 +4,12 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { secretEqual } from '@open-mercato/core/modules/customer_accounts/lib/secretCompare'
 import { DomainMappingService } from '@open-mercato/core/modules/customer_accounts/services/domainMappingService'
-import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import {
-  checkAuthRateLimit,
-  domainResolveAllIpRateLimitConfig,
-} from '@open-mercato/core/modules/customer_accounts/lib/rateLimiter'
+  enforceIpRateLimit,
+  RATE_LIMIT_FALLBACK_KEY,
+  rateLimitErrorSchema,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
+import { domainResolveAllIpRateLimitConfig } from '@open-mercato/core/modules/customer_accounts/lib/rateLimitConfigs'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('customer_accounts').child({ component: 'domain-resolve-all' })
@@ -55,11 +56,12 @@ export async function GET(req: Request) {
   }
 
   // Rate-limit by caller IP before the secret comparison to make leak-driven
-  // enumeration noisy and bounded. Fails closed (returns the helper's 429
-  // response) when the limit is exceeded.
-  const { error: rateLimitError } = await checkAuthRateLimit({
-    req,
-    ipConfig: domainResolveAllIpRateLimitConfig,
+  // enumeration noisy and bounded. Fails open via the shared helper when the
+  // limiter is unavailable.
+  const rateLimitError = await enforceIpRateLimit(req, domainResolveAllIpRateLimitConfig, {
+    fallbackKey: RATE_LIMIT_FALLBACK_KEY,
+    telemetryModule: 'customer_accounts',
+    telemetryCode: 'customer_accounts.domain_resolve_rate_limit_failed',
   })
   if (rateLimitError) {
     logger.warn('Rate-limited', {

@@ -31,6 +31,8 @@ const VALUELESS_OPERATORS = new Set<string>(['IS_EMPTY', 'IS_NOT_EMPTY'])
 
 function parseValueInput(rawValue: string): unknown {
   const trimmed = rawValue.trim()
+  if (trimmed === 'true') return true
+  if (trimmed === 'false') return false
   if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
     try {
       return JSON.parse(rawValue)

@@ -1,3 +1,4 @@
+import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { buildOptimisticLockConflictBody } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resetGuidedTourConfigForTests } from '../lib/config'
@@ -9,10 +10,14 @@ const runRouteMutationGuards = jest.fn()
 const execute = jest.fn()
 const runAfterSuccess = jest.fn(async () => undefined)
 const userHasAllFeatures = jest.fn()
+const resolveAuthorizedOrganizationIdForRequest = jest.fn()
 let toggleOn = true
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => getAuthFromRequest(...args),
+}))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) => resolveAuthorizedOrganizationIdForRequest(...args),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryption(...args),
@@ -69,6 +74,7 @@ describe('PUT /api/guided_tours/states/:tourId', () => {
     resetGuidedTourConfigForTests()
     toggleOn = true
     getAuthFromRequest.mockResolvedValue({ sub: USER, tenantId: TENANT, orgId: ORG })
+    resolveAuthorizedOrganizationIdForRequest.mockResolvedValue(ORG)
     findOneWithDecryption.mockResolvedValue(null)
     loadGuidedTourRegistries.mockResolvedValue({
       tourAnchorEntries: [],
@@ -171,6 +177,23 @@ describe('PUT /api/guided_tours/states/:tourId', () => {
     expect(res.status).toBe(409)
     expect(await res.json()).toMatchObject({ code: 'optimistic_lock_conflict' })
     expect(runAfterSuccess).not.toHaveBeenCalled()
+  })
+
+  it('returns the interceptor refusal with its status and body', async () => {
+    const body = { error: 'Action refused', code: 'example_policy' }
+    execute.mockRejectedValue(new CommandInterceptorError('Action refused', { status: 422, body }))
+    const res = await put({ tourVersion: 1, status: 'completed' })
+    expect(res.status).toBe(422)
+    expect(await res.json()).toEqual(body)
+    expect(res.headers.get('cache-control')).toContain('no-store')
+    expect(runAfterSuccess).not.toHaveBeenCalled()
+  })
+
+  it('keeps the 500 fallback for an interceptor rejection without a status', async () => {
+    execute.mockRejectedValue(new CommandInterceptorError('Action refused'))
+    const res = await put({ tourVersion: 1, status: 'completed' })
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ error: 'Internal server error' })
   })
 
   it('returns 422 for a malformed tour id', async () => {

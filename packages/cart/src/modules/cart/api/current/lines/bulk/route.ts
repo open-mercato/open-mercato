@@ -182,7 +182,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Batch processed — see `outcome.results` for per-entry outcomes' }],
       errors: [
         { status: 400, description: 'Invalid request body, more than 100 entries, or cart_quantity_invalid for an unsupported computed quantity' },
-        { status: 404, description: 'No `X-Cart-Token` header, or the token does not resolve a cart' },
+        { status: 404, description: 'No `X-Cart-Token` header, the token does not resolve a cart, or the cart is identified and the request lacks that buyer\'s own customer session (cookie or Bearer customer JWT, §8.4)' },
         { status: 409, description: 'Optimistic-lock conflict, `cart_currency_changed` (the cart currency changed while the request waited for the cart lock; retry)' },
         { status: 422, description: 'Idempotency key mismatch' },
         { status: 429, description: 'Rate limited' },

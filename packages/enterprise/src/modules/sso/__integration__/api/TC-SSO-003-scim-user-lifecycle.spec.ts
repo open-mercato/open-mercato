@@ -1,6 +1,5 @@
 import { expect, test } from '@playwright/test'
 import {
-  apiRequest,
   createSsoConfigFixture,
   createScimTokenFixture,
   addDomainFixture,
@@ -13,22 +12,21 @@ test.describe('TC-SSO-003: SCIM User Lifecycle', () => {
   test('should create, read, list, patch, and delete a SCIM user', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const stamp = Date.now()
-    // Use real OIDC issuer so activation discovery succeeds
-    const { configId, cleanup: cleanupConfig } = await createSsoConfigFixture(request, token, {
-      jitEnabled: false,
-      issuer: 'https://accounts.google.com',
-    })
-
-    // Create SCIM token (before activation — token creation only requires JIT off)
-    const { rawToken, cleanup: cleanupToken } = await createScimTokenFixture(request, token, configId)
-
-    // SCIM context resolver requires config to be active — add domain + activate
-    await addDomainFixture(request, token, configId, `scim-test-${stamp}.example.com`)
-    await activateConfigFixture(request, token, configId)
-
+    let configFixture: Awaited<ReturnType<typeof createSsoConfigFixture>> | undefined
+    let tokenFixture: Awaited<ReturnType<typeof createScimTokenFixture>> | undefined
     let scimUserId: string | null = null
 
     try {
+      configFixture = await createSsoConfigFixture(request, token, {
+        jitEnabled: false,
+        issuer: 'https://accounts.google.com',
+      })
+      const { configId } = configFixture
+      tokenFixture = await createScimTokenFixture(request, token, configId)
+      const { rawToken } = tokenFixture
+      await addDomainFixture(request, token, configId, `scim-test-${stamp}.example.com`)
+      await activateConfigFixture(request, token, configId)
+
       // Create user
       const createResponse = await scimRequest(request, 'POST', '/api/sso/scim/v2/Users', rawToken, {
         schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
@@ -89,16 +87,17 @@ test.describe('TC-SSO-003: SCIM User Lifecycle', () => {
       expect(deleteResponse.status()).toBe(204)
       scimUserId = null
     } finally {
-      if (scimUserId) {
-        await scimRequest(request, 'DELETE', `/api/sso/scim/v2/Users/${scimUserId}`, rawToken).catch(() => {})
+      try {
+        if (scimUserId && tokenFixture) {
+          await scimRequest(request, 'DELETE', `/api/sso/scim/v2/Users/${scimUserId}`, tokenFixture.rawToken).catch(() => {})
+        }
+      } finally {
+        try {
+          await tokenFixture?.cleanup()
+        } finally {
+          await configFixture?.cleanup()
+        }
       }
-      await cleanupToken()
-      // Deactivate before cleanup can delete
-      await apiRequest(request, 'POST', `/api/sso/config/${configId}/activate`, {
-        token,
-        data: { active: false },
-      }).catch(() => {})
-      await cleanupConfig()
     }
   })
 })

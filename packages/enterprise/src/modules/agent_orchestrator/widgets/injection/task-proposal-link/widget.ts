@@ -1,5 +1,17 @@
 import type { InjectionRowActionWidget } from '@open-mercato/shared/modules/widgets/injection'
 
+function readProposalId(row: unknown): string | null {
+  if (!row || typeof row !== 'object') return null
+  const record = row as { proposalId?: unknown; proposal_id?: unknown }
+  for (const candidate of [record.proposalId, record.proposal_id]) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim()
+      if (trimmed.length > 0) return trimmed
+    }
+  }
+  return null
+}
+
 /**
  * Adds a "Review proposal" row action to the workflows My Tasks table for
  * USER_TASK rows that carry a `proposalId`. Additive injection into the
@@ -18,13 +30,13 @@ const widget: InjectionRowActionWidget = {
       id: 'review_proposal',
       label: 'agent_orchestrator.userTaskProposal.reviewProposal',
       icon: 'Bot',
+      isVisible: (row: unknown) => readProposalId(row) !== null,
       onSelect: (row: unknown, context: unknown) => {
-        const record = row as { proposalId?: string; proposal_id?: string }
-        const proposalId = record.proposalId ?? record.proposal_id
+        const proposalId = readProposalId(row)
         if (!proposalId) return
-        const ctx = context as { navigate?: (path: string) => void }
-        if (ctx.navigate) {
-          ctx.navigate(`/backend/caseload/${proposalId}`)
+        const ctx = context as { navigate?: (path: string) => void } | null | undefined
+        if (ctx?.navigate) {
+          ctx.navigate(`/backend/caseload/${encodeURIComponent(proposalId)}`)
         }
       },
     },

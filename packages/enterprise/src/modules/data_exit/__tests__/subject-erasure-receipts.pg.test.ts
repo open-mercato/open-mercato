@@ -19,9 +19,13 @@ import { AgentDelegationGrant, AgentPrincipal, AgentRun, ProcessInstance } from 
 import { RecordLock, RecordLockConflict } from '../../record_locks/data/entities'
 import { createRecordLocksPrivacyHandler } from '../../record_locks/lib/privacy'
 import {
+  KnownDevice,
   MfaChallenge,
   MfaRecoveryCode,
   MfaVerificationState,
+  SignInAttempt,
+  SignInMfaReceipt,
+  SignInNotificationIntent,
   SudoSession,
   UserMfaMethod,
 } from '../../security/data/entities'
@@ -57,6 +61,7 @@ describeWithPostgres('transactional subject erasure receipts', () => {
       entities: [
         DataExitRun, RecordLock, RecordLockConflict,
         MfaChallenge, MfaRecoveryCode, MfaVerificationState, SudoSession, UserMfaMethod,
+        SignInAttempt, KnownDevice, SignInMfaReceipt, SignInNotificationIntent,
         ScimProvisioningLog, SsoIdentity, SsoRoleGrant, SsoUserDeactivation,
         AgentDelegationGrant, AgentPrincipal, AgentRun, ProcessInstance, StepInstance, UserTask, WorkflowBranchInstance, WorkflowEvent, WorkflowInstance,
         ActionLog, EntityIndexRow,
@@ -106,6 +111,47 @@ describeWithPostgres('transactional subject erasure receipts', () => {
     const subject = { kind: 'auth:user' as const, id: randomUUID() }
     const { em, run, leaseId } = await createRun(scope.tenantId, scope.organizationId)
     const method = em.create(UserMfaMethod, { ...scope, userId: subject.id, type: 'totp', isActive: true })
+    const createSignInRecords = (tenantId: string) => {
+      const userScope = { tenantId, userId: subject.id }
+      const sourceAttemptId = randomUUID()
+      const occurredAt = new Date()
+      const deviceKey = 'fixture-device'
+      const attempt = em.create(SignInAttempt, {
+        ...userScope,
+        organizationId: scope.organizationId,
+        sourceAttemptId,
+        email: 'fixture@example.com',
+        emailHash: 'fixture-email-hash',
+        result: 'success',
+        deviceType: 'desktop',
+        deviceKey,
+        occurredAt,
+      })
+      const device = em.create(KnownDevice, {
+        ...userScope,
+        id: randomUUID(),
+        deviceKey,
+        firstSeenAt: occurredAt,
+        lastSeenAt: occurredAt,
+      })
+      const mfaReceipt = em.create(SignInMfaReceipt, {
+        ...userScope,
+        sourceAttemptId,
+        status: 'verified',
+        verifiedAt: occurredAt,
+      })
+      const intent = em.create(SignInNotificationIntent, {
+        ...userScope,
+        organizationId: scope.organizationId,
+        sourceAttemptId,
+        knownDeviceId: device.id,
+        status: 'pending',
+      })
+      return { attempt, device, mfaReceipt, intent }
+    }
+    const signIn = createSignInRecords(scope.tenantId)
+    const otherTenantId = randomUUID()
+    const otherSignIn = createSignInRecords(otherTenantId)
     const lock = em.create(RecordLock, {
       ...scope,
       lockedByUserId: subject.id,
@@ -123,29 +169,48 @@ describeWithPostgres('transactional subject erasure receipts', () => {
     })
     await em.flush()
     const drivers = [
-      { handler: createSecurityPrivacyHandler(em), ref: { entityType: 'security:user_mfa_method', recordId: method.id } },
-      { handler: createRecordLocksPrivacyHandler(em), ref: { entityType: 'record_locks:record_lock', recordId: lock.id } },
-      { handler: createSsoPrivacyHandler(em), ref: { entityType: 'sso:sso_user_deactivation', recordId: deactivation.id } },
+      {
+        handler: createSecurityPrivacyHandler(em),
+        refs: [
+          { entityType: 'security:user_mfa_method', recordId: method.id, organizationId: scope.organizationId },
+          { entityType: 'security:sign_in_attempt', recordId: signIn.attempt.id, organizationId: scope.organizationId },
+          { entityType: 'security:known_device', recordId: signIn.device.id, organizationId: null },
+          { entityType: 'security:sign_in_mfa_receipt', recordId: signIn.mfaReceipt.id, organizationId: null },
+          { entityType: 'security:sign_in_notification_intent', recordId: signIn.intent.id, organizationId: scope.organizationId },
+        ],
+      },
+      {
+        handler: createRecordLocksPrivacyHandler(em),
+        refs: [{ entityType: 'record_locks:record_lock', recordId: lock.id, organizationId: scope.organizationId }],
+      },
+      {
+        handler: createSsoPrivacyHandler(em),
+        refs: [{ entityType: 'sso:sso_user_deactivation', recordId: deactivation.id, organizationId: scope.organizationId }],
+      },
       {
         handler: createAgentDelegationsPrivacyHandler(em),
-        ref: { entityType: 'agent_orchestrator:agent_delegation_grant', recordId: grant.id },
+        refs: [{ entityType: 'agent_orchestrator:agent_delegation_grant', recordId: grant.id, organizationId: scope.organizationId }],
       },
     ]
 
     const request = { scope, subject, lookup: {} }
-    for (const { handler, ref } of drivers) {
-      const receiptId = `${run.id}:${ref.entityType}:auth:user:${subject.id}`
+    for (const { handler, refs } of drivers) {
+      const receiptId = `${run.id}:${refs[0].entityType}:auth:user:${subject.id}`
       const withReceipt = erasureOwnerReceiptTransaction(em, run.id, leaseId, receiptId)
       const opts = { dryRun: false, execution: { runId: run.id, receiptId, leaseToken: leaseId, withReceipt } }
       const result = await handler.eraseSubject!(request, opts)
-      const scopedRef = { ...ref, organizationId: scope.organizationId }
-      expect(result).toMatchObject({ deleted: 1, touched: [scopedRef], deletedRefs: [scopedRef] })
+      expect(result).toMatchObject({ deleted: refs.length, touched: refs, deletedRefs: refs })
       expect(await handler.eraseSubject!(request, { dryRun: true })).toMatchObject({ deleted: 0 })
       const committed = await em.fork().findOneOrFail(DataExitRun, { id: run.id })
       expect(committed.erasureCheckpoint?.receiptWatermark).toBe(0)
       expect(committed.erasureCheckpoint?.ownerReceipts?.erase?.[receiptId]).toEqual(result)
       await expect(handler.eraseSubject!(request, opts)).resolves.toEqual(result)
     }
+
+    expect(await em.count(SignInAttempt, { id: otherSignIn.attempt.id, tenantId: otherTenantId })).toBe(1)
+    expect(await em.count(KnownDevice, { id: otherSignIn.device.id, tenantId: otherTenantId })).toBe(1)
+    expect(await em.count(SignInMfaReceipt, { id: otherSignIn.mfaReceipt.id, tenantId: otherTenantId })).toBe(1)
+    expect(await em.count(SignInNotificationIntent, { id: otherSignIn.intent.id, tenantId: otherTenantId })).toBe(1)
   })
 
   it('erases a workflow matched only beyond the first event page and replays the committed result', async () => {

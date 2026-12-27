@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitWorkflowsEvent } from '../events'
 import type { WorkflowInstance, WorkflowInstanceStatus } from '../data/entities'
@@ -46,7 +47,7 @@ export async function emitInstanceLifecycleEvent(
         stepId: instance.currentStepId ?? null,
         ...extra,
       },
-      { persistent: true }
+      { persistent: true, ...organizationEventScope(instance) }
     )
   } catch (error) {
     logger.error('failed to emit workflow event', {

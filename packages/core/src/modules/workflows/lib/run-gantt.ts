@@ -8,14 +8,17 @@
  *
  * Two problems the naive version does not solve.
  *
- * **Collapsed waits.** A run that spends 1s executing and three days waiting
- * for an approval is 99.999% wait on a linear axis: every automated step
- * collapses to a sub-pixel sliver and the chart shows nothing. So the axis is
- * PIECEWISE-LINEAR. The run is cut at every start and end into slices; a slice
- * longer than the collapse threshold is rendered at the threshold's width and
- * flagged, so the wait is visible AS a wait without eating the chart. Time is
- * still monotonic and every bar keeps its true duration in `durationMs` — the
- * compression is a rendering decision, never a reported number.
+ * **Proportional, compressed axis.** A run that spends 1s executing and three
+ * days waiting is 99.999% wait on a linear axis: every automated step becomes a
+ * sub-pixel sliver. So the axis is PIECEWISE: the run is cut at every start and
+ * end into slices. In a run that mixes sub-second and longer slices, every
+ * sub-second step is drawn as the same thin tick; longer slices stay linear up
+ * to a threshold derived from the run itself and grow logarithmically beyond
+ * it, so durations keep their order — the longest step is always the longest
+ * bar — and a bar drawn shorter than its true length is flagged so the chart
+ * can show it as broken. Time stays monotonic and every bar keeps its true
+ * duration in `durationMs` — the compression is a rendering decision, never a
+ * reported number.
  *
  * **Lanes.** Parallel branches genuinely overlap in clock time, so they cannot
  * share a row. Bars are grouped by `branchInstanceId` (the engine's own branch
@@ -27,13 +30,13 @@ import type { StepRunStatus } from './status-colors'
 import { stepInstanceStatusToRunStatus, type RunStepInstanceInput } from './run-execution'
 import { toMillis } from './run-duration'
 
-/** A slice shorter than this is never compressed — sub-second runs stay linear. */
+/** Slices up to this long are "fast": a run made only of them stays linear, and in a mixed run each is one thin tick. */
 export const MIN_COLLAPSIBLE_MS = 1000
 
 /**
- * How many times the typical slice a slice must exceed before it is treated as
- * a wait rather than work. Four is deliberately conservative: it collapses the
- * three-day approval and leaves an ordinary slow HTTP call alone.
+ * How many times the median long slice a slice must exceed before it is
+ * compressed. Four is deliberately conservative: it compresses the three-day
+ * approval and leaves minute-scale steps proportional to each other.
  */
 export const COLLAPSE_FACTOR = 4
 
@@ -52,7 +55,7 @@ export type GanttBar = {
   /** Position across the rendered (compressed) axis, 0..1. */
   offsetRatio: number
   widthRatio: number
-  /** The bar spans at least one collapsed slice, i.e. most of it is waiting. */
+  /** The bar spans at least one compressed slice: it is drawn shorter than its true length. */
   spansCollapsedWait: boolean
   /** The step had not finished when the model was built. */
   running: boolean
@@ -94,31 +97,54 @@ function median(values: readonly number[]): number {
   return ordered.length % 2 === 0 ? (ordered[middle - 1] + ordered[middle]) / 2 : ordered[middle]
 }
 
-function resolveCollapseThreshold(sliceDurations: readonly number[]): number {
-  const positive = sliceDurations.filter((duration) => duration > 0)
-  if (positive.length === 0) return Number.POSITIVE_INFINITY
-  return Math.max(MIN_COLLAPSIBLE_MS, median(positive) * COLLAPSE_FACTOR)
+/** Share of the long-step axis one sub-second step occupies when a run mixes both. */
+export const TICK_SHARE = 0.008
+
+type AxisMode = { mixed: boolean; threshold: number; tick: number }
+
+/**
+ * How the axis is weighted. A run made only of sub-second slices stays linear.
+ * Once a slice exceeds MIN_COLLAPSIBLE_MS the run is "mixed": every covered
+ * sub-second slice gets the same thin tick, longer slices stay linear up to
+ * `threshold` (COLLAPSE_FACTOR × the median long slice) and grow
+ * logarithmically beyond it — so the longest step is always the longest bar.
+ */
+function resolveAxisMode(longDurations: readonly number[]): AxisMode {
+  if (longDurations.length === 0) return { mixed: false, threshold: Number.POSITIVE_INFINITY, tick: 0 }
+  const threshold = Math.max(MIN_COLLAPSIBLE_MS, median(longDurations) * COLLAPSE_FACTOR)
+  const longTotal = longDurations.reduce((total, duration) => total + compressedWeight(duration, threshold), 0)
+  return { mixed: true, threshold, tick: longTotal * TICK_SHARE }
 }
 
-function buildSlices(boundaries: readonly number[]): Slice[] {
-  const rawDurations: number[] = []
+function compressedWeight(durationMs: number, threshold: number): number {
+  if (durationMs <= threshold) return durationMs
+  return threshold * (1 + Math.log(durationMs / threshold))
+}
+
+function buildSlices(boundaries: readonly number[], isCovered: (startMs: number, endMs: number) => boolean): { slices: Slice[]; mode: AxisMode } {
+  const ranges: Array<{ startMs: number; endMs: number; durationMs: number }> = []
   for (let index = 1; index < boundaries.length; index += 1) {
-    rawDurations.push(boundaries[index] - boundaries[index - 1])
+    ranges.push({ startMs: boundaries[index - 1], endMs: boundaries[index], durationMs: boundaries[index] - boundaries[index - 1] })
   }
-  const threshold = resolveCollapseThreshold(rawDurations)
+  const mode = resolveAxisMode(ranges.map((range) => range.durationMs).filter((duration) => duration > MIN_COLLAPSIBLE_MS))
 
   const slices: Slice[] = []
   let renderedStart = 0
-  for (let index = 1; index < boundaries.length; index += 1) {
-    const startMs = boundaries[index - 1]
-    const endMs = boundaries[index]
-    const durationMs = endMs - startMs
-    const collapsed = durationMs > threshold
-    const weight = collapsed ? threshold : durationMs
-    slices.push({ startMs, endMs, durationMs, weight, collapsed, renderedStart })
+  for (const range of ranges) {
+    let weight = range.durationMs
+    let collapsed = false
+    if (mode.mixed) {
+      if (range.durationMs > MIN_COLLAPSIBLE_MS) {
+        weight = compressedWeight(range.durationMs, mode.threshold)
+        collapsed = range.durationMs > mode.threshold
+      } else {
+        weight = range.durationMs > 0 && isCovered(range.startMs, range.endMs) ? mode.tick : 0
+      }
+    }
+    slices.push({ ...range, weight, collapsed, renderedStart })
     renderedStart += weight
   }
-  return slices
+  return { slices, mode }
 }
 
 function renderedTotal(slices: readonly Slice[]): number {
@@ -259,8 +285,11 @@ export function buildRunGantt(input: BuildGanttInput): GanttModel {
   }
   const boundaries = [...boundarySet].sort((left, right) => left - right)
 
-  const slices = buildSlices(boundaries)
+  const isCovered = (sliceStart: number, sliceEnd: number) =>
+    seeds.some((seed) => seed.startMs <= sliceStart && seed.endMs >= sliceEnd)
+  const { slices, mode } = buildSlices(boundaries, isCovered)
   const total = renderedTotal(slices)
+  const tickRatio = mode.mixed && total > 0 ? mode.tick / total : 0
   const toRatio = (atMs: number) => (total > 0 ? projectToRendered(slices, atMs) / total : 0)
 
   const laneByKey = assignLanes(seeds)
@@ -268,6 +297,8 @@ export function buildRunGantt(input: BuildGanttInput): GanttModel {
   const bars: GanttBar[] = seeds.map((seed) => {
     const offsetRatio = toRatio(seed.startMs)
     const endRatio = toRatio(seed.endMs)
+    const durationMs = seed.endMs - seed.startMs
+    const widthRatio = mode.mixed && durationMs <= MIN_COLLAPSIBLE_MS ? tickRatio : Math.max(endRatio - offsetRatio, 0)
     const spansCollapsedWait = slices.some(
       (slice) => slice.collapsed && slice.startMs >= seed.startMs && slice.endMs <= seed.endMs
     )
@@ -281,9 +312,9 @@ export function buildRunGantt(input: BuildGanttInput): GanttModel {
       lane: laneByKey.get(seed.key) ?? 0,
       startMs: seed.startMs,
       endMs: seed.endMs,
-      durationMs: seed.endMs - seed.startMs,
+      durationMs,
       offsetRatio,
-      widthRatio: Math.max(endRatio - offsetRatio, 0),
+      widthRatio,
       spansCollapsedWait,
       running: seed.running,
     }

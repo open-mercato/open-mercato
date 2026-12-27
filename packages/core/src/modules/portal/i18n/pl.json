@@ -145,12 +145,17 @@
   "portal.subtitle": "Twoje centrum samoobsługi",
   "portal.title": "Portal Klienta",
   "portal.verify.description": "Poczekaj, aż zweryfikujemy Twój adres e-mail.",
+  "portal.verify.emailChange.description": "Potwierdź zaktualizowany adres e-mail, aby zalogować się do portalu.",
+  "portal.verify.emailChange.submit": "Zweryfikuj adres e-mail",
+  "portal.verify.emailChange.submitting": "Weryfikowanie...",
+  "portal.verify.emailChange.success.message": "Twoje dotychczasowe hasło nie uległo zmianie. Możesz teraz zalogować się przy użyciu nowego adresu e-mail.",
   "portal.verify.error.backToLogin": "Wróć do logowania",
   "portal.verify.error.generic": "Weryfikacja adresu e-mail nie powiodła się. Spróbuj ponownie.",
   "portal.verify.error.invalidToken": "Brakuje tokenu weryfikacyjnego.",
   "portal.verify.submit": "Zweryfikuj adres e-mail i ustaw hasło",
   "portal.verify.success.description": "Twój adres e-mail został zweryfikowany. Możesz teraz zalogować się do portalu.",
   "portal.verify.success.loginLink": "Zaloguj się",
+  "portal.verify.success.passwordNotSet": "Nie ustawiono nowego hasła. Skorzystaj z dotychczasowej metody logowania lub zresetuj hasło.",
   "portal.verify.success.title": "Adres e-mail zweryfikowany",
   "portal.verify.title": "Zweryfikuj adres e-mail"
 }

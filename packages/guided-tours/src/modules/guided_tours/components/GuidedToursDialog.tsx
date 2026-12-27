@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Map, Play, RotateCcw } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
@@ -50,10 +51,12 @@ type LoadState =
 export type GuidedToursDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
+  onCloseAutoFocus?: React.ComponentProps<typeof DialogContent>['onCloseAutoFocus']
 }
 
-export default function GuidedToursDialog({ open, onOpenChange }: GuidedToursDialogProps) {
+export default function GuidedToursDialog({ open, onOpenChange, onCloseAutoFocus }: GuidedToursDialogProps) {
   const t = useT()
+  const orgScopeVersion = useOrganizationScopeVersion()
   const [load, setLoad] = React.useState<LoadState>({ status: 'loading' })
 
   React.useEffect(() => {
@@ -82,7 +85,7 @@ export default function GuidedToursDialog({ open, onOpenChange }: GuidedToursDia
     return () => {
       cancelled = true
     }
-  }, [open])
+  }, [open, orgScopeVersion])
 
   const views = React.useMemo(
     () => (load.status === 'ready' ? load.tours.map(resolveTourView) : []),
@@ -150,7 +153,7 @@ export default function GuidedToursDialog({ open, onOpenChange }: GuidedToursDia
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent onKeyDown={handleKeyDown} data-testid="guided-tours-dialog">
+      <DialogContent onCloseAutoFocus={onCloseAutoFocus} onKeyDown={handleKeyDown} data-testid="guided-tours-dialog">
         <DialogHeader>
           <DialogTitle>{t('guided_tours.title', 'Guided tours')}</DialogTitle>
           <DialogDescription>

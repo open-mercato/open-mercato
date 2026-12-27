@@ -81,6 +81,7 @@ export function ConditionGroup({ group, onChange, onDelete, depth, maxDepth = 5,
   }
 
   const addConditionGroup = () => {
+    if (depth + 1 >= maxDepth) return
     onChange({
       ...group,
       rules: [...group.rules, { operator: 'OR', rules: [{ ...EMPTY_CONDITION }] }],

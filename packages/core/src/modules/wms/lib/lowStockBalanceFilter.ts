@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { NON_RESERVABLE_LOCATION_TYPES } from './inventoryPolicy'
 
 export type LowStockBalanceFilterMode = 'belowReorder' | 'belowSafety'
 
@@ -13,7 +14,9 @@ export async function resolveLowStockVariantIds(
   scope: LowStockScope,
   mode: LowStockBalanceFilterMode,
 ): Promise<string[]> {
-  const params: unknown[] = [scope.organizationId, scope.tenantId]
+  const nonReservableTypes = Array.from(NON_RESERVABLE_LOCATION_TYPES)
+  const nonReservablePlaceholders = nonReservableTypes.map(() => '?').join(', ')
+  const params: unknown[] = [...nonReservableTypes, scope.organizationId, scope.tenantId]
   let warehouseJoin = ''
   if (scope.warehouseId) {
     warehouseJoin = ' and b.warehouse_id = ?'
@@ -39,11 +42,29 @@ export async function resolveLowStockVariantIds(
         b.catalog_variant_id,
         b.warehouse_id,
         sum(
-          coalesce(b.quantity_on_hand, 0)
-          - coalesce(b.quantity_reserved, 0)
-          - coalesce(b.quantity_allocated, 0)
+          case when l.type in (${nonReservablePlaceholders}) then 0
+          when l.id is null or l.deleted_at is not null or w.id is null or not w.is_active or w.deleted_at is not null then 0
+          when b.lot_id is not null and (lot.id is null or lot.deleted_at is not null
+            or lot.status <> 'available' or lot.expires_at <= now()) then 0
+          else
+            coalesce(b.quantity_on_hand, 0)
+            - coalesce(b.quantity_reserved, 0)
+            - coalesce(b.quantity_allocated, 0)
+          end
         ) as available
       from wms_inventory_balances b
+      left join wms_warehouse_locations l
+        on l.id = b.location_id
+       and l.organization_id = b.organization_id
+       and l.tenant_id = b.tenant_id
+      left join wms_warehouses w
+        on w.id = b.warehouse_id
+       and w.organization_id = b.organization_id
+       and w.tenant_id = b.tenant_id
+      left join wms_inventory_lots lot
+        on lot.id = b.lot_id
+       and lot.organization_id = b.organization_id
+       and lot.tenant_id = b.tenant_id
       where b.organization_id = ?
         and b.tenant_id = ?
         and b.deleted_at is null

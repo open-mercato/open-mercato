@@ -1,9 +1,14 @@
 import { NextResponse } from 'next/server'
+import { reportSearchError } from '../../../../lib/debug'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { SearchService } from '@open-mercato/search'
 import type { FullTextSearchStrategy } from '@open-mercato/search/strategies'
+import type {
+  VectorStoreActiveDescriptor,
+  VectorStoreResolver,
+} from '../../../../vector/provider'
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { canReadReindexProgress, resolveReindexOrganizationScope } from '../../lib/reindex-scope'
@@ -41,6 +46,8 @@ type SearchSettings = {
   fulltextConfigured: boolean
   fulltextStats: FulltextStats | null
   vectorConfigured: boolean
+  vectorAvailable?: boolean
+  vectorStoreStatus?: VectorStoreActiveDescriptor | null
   tokensEnabled: boolean
   defaultStrategies: string[]
   /** @deprecated Use fulltextReindexLock or vectorReindexLock instead */
@@ -117,7 +124,7 @@ export async function GET(req: Request) {
     }
 
     const fulltextConfigured = Boolean(
-      process.env.MEILISEARCH_HOST && process.env.MEILISEARCH_HOST.trim().length > 0
+      strategies.some((strategy) => strategy.id === 'fulltext') || process.env.MEILISEARCH_HOST?.trim()
     )
 
     const vectorConfigured = Boolean(
@@ -127,6 +134,23 @@ export async function GET(req: Request) {
       process.env.COHERE_API_KEY ||
       process.env.AWS_ACCESS_KEY_ID ||
       process.env.OLLAMA_BASE_URL
+    )
+
+    let vectorStoreStatus: VectorStoreActiveDescriptor | null = null
+    try {
+      const resolver = container.resolve<VectorStoreResolver>('vectorStoreResolver')
+      if (resolver) {
+        vectorStoreStatus = await resolver.getActiveStoreDescriptor()
+      }
+    } catch {
+      reportSearchError('settings', new Error('[internal] Vector store status unavailable'), 'search.vector_store_status_failed')
+      vectorStoreStatus = null
+    }
+    const vectorStrategyStatus = strategies.find((strategy) => strategy.id === 'vector')
+    const vectorAvailable = vectorConfigured && (
+      vectorStoreStatus
+        ? vectorStoreStatus.status === 'ready'
+        : (vectorStrategyStatus?.available ?? false)
     )
 
     const tokensEnabled = process.env.OM_SEARCH_ENABLED !== 'false'
@@ -176,6 +200,8 @@ export async function GET(req: Request) {
         fulltextConfigured,
         fulltextStats,
         vectorConfigured,
+        vectorAvailable,
+        vectorStoreStatus,
         tokensEnabled,
         defaultStrategies,
         reindexLock,

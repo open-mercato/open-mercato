@@ -7,6 +7,11 @@ import type { GuidedTourListItem } from '../data/validators'
 
 const apiCallMock = jest.fn()
 const startGuidedTourMock = jest.fn()
+let mockOrgScopeVersion = 0
+
+jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeVersion: () => mockOrgScopeVersion,
+}))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
@@ -25,9 +30,6 @@ jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
 }))
 
 import GuidedToursDialog from '../components/GuidedToursDialog'
-import profileMenuWidget from '../widgets/injection/profile-menu/widget'
-import injectionTable from '../widgets/injection-table'
-import { GUIDED_TOURS_OPEN_DIALOG_EVENT } from '../lib/dialog-event'
 
 function step(key: string) {
   return { key, anchor: `a.${key}`, titleKey: `t.${key}`, advanceOn: { type: 'next' as const } }
@@ -62,31 +64,11 @@ function ok(items: GuidedTourListItem[]) {
   return { ok: true, status: 200, result: { items } }
 }
 
-describe('guided tours profile menu item', () => {
-  it('registers a feature-gated item with the Map icon in the profile dropdown', () => {
-    const [item] = profileMenuWidget.menuItems
-    expect(item.labelKey).toBe('guided_tours.menu.label')
-    expect(item.icon).toBe('Map')
-    expect(item.features).toEqual(['guided_tours.view'])
-    expect(typeof item.onClick).toBe('function')
-    expect(injectionTable['menu:topbar:profile-dropdown']).toEqual([
-      expect.objectContaining({ widgetId: profileMenuWidget.metadata.id }),
-    ])
-  })
-
-  it('dispatches the open-dialog event on click', () => {
-    const listener = jest.fn()
-    window.addEventListener(GUIDED_TOURS_OPEN_DIALOG_EVENT, listener)
-    profileMenuWidget.menuItems[0].onClick?.()
-    window.removeEventListener(GUIDED_TOURS_OPEN_DIALOG_EVENT, listener)
-    expect(listener).toHaveBeenCalledTimes(1)
-  })
-})
-
 describe('GuidedToursDialog', () => {
   beforeEach(() => {
     apiCallMock.mockReset()
     startGuidedTourMock.mockReset()
+    mockOrgScopeVersion = 0
   })
 
   it('shows loading and then the tour list with status badges and actions', async () => {
@@ -162,5 +144,50 @@ describe('GuidedToursDialog', () => {
     fireEvent.keyDown(screen.getByTestId('guided-tours-dialog'), { key: 'Enter', ...modifier })
     expect(startGuidedTourMock).toHaveBeenCalledWith('first')
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('refetches tours when organization scope version changes while open', async () => {
+    apiCallMock
+      .mockResolvedValueOnce(ok([tour('wf', savedState('in_progress', 's2'))]))
+      .mockResolvedValueOnce(ok([tour('wf', null)]))
+    const { rerender } = render(<GuidedToursDialog open onOpenChange={jest.fn()} />)
+    expect(await screen.findByText('In progress')).toBeTruthy()
+    expect(apiCallMock).toHaveBeenCalledTimes(1)
+
+    mockOrgScopeVersion = 1
+    rerender(<GuidedToursDialog open onOpenChange={jest.fn()} />)
+    expect(await screen.findByText('New')).toBeTruthy()
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('GuidedToursDialogHost focus return', () => {
+  it.each(['Escape', 'Close'])('returns focus to the connected profile trigger after %s', async (action) => {
+    apiCallMock.mockResolvedValue(ok([]))
+    const { default: GuidedToursDialogHost } = await import('../widgets/injection/dialog-host/widget.client')
+    const { openGuidedToursDialog } = await import('../lib/dialog-event')
+    const trigger = document.createElement('button')
+    trigger.dataset.testid = 'profile-dropdown-trigger'
+    const menu = document.createElement('div')
+    menu.dataset.testid = 'profile-dropdown'
+    const menuItem = document.createElement('button')
+    menu.append(menuItem)
+    document.body.append(trigger, menu)
+    try {
+      render(<GuidedToursDialogHost context={{}} data={{}} />)
+      menuItem.focus()
+      await act(async () => {
+        openGuidedToursDialog()
+        menu.remove()
+      })
+      const dialog = await screen.findByTestId('guided-tours-dialog')
+      if (action === 'Escape') fireEvent.keyDown(dialog, { key: 'Escape' })
+      else fireEvent.click(screen.getAllByRole('button', { name: 'Close', exact: true })[0])
+      await waitFor(() => expect(document.activeElement).toBe(trigger))
+      expect(trigger.isConnected).toBe(true)
+    } finally {
+      trigger.remove()
+      menu.remove()
+    }
   })
 })

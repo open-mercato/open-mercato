@@ -2,8 +2,10 @@ import type { AwilixContainer } from 'awilix'
 import { z, type ZodTypeAny } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { AgentProposal } from '../../data/entities'
-import { ensureAgentsLoaded, listAgentEntries } from '../sdk/defineAgent'
+import { AgentProposal, AgentRun } from '../../data/entities'
+import { ensureAgentsLoaded, getAgentEntry, listAgentEntries } from '../sdk/defineAgent'
+import { ExternalRuntimeNotDeferrableError } from './errors'
+import { createAgentExternalRunService, EXTERNAL_START_GRACE_MS } from './agentExternalRunService'
 import { resolveAgentOutcomeZod } from '../sdk/agentOutcomeContract'
 import { processSubjectSchema, type ProcessSubject } from '../../data/validators'
 import type { AgentRuntimeService } from './agentRuntime'
@@ -65,6 +67,13 @@ export type InvokeAgentForWorkflowArgs = {
      * dropped.
      */
     callSettings?: unknown
+    /**
+     * Set by the queued INVOKE_AGENT path, which can wait for a deferred outcome
+     * (workflows spec 2026-12-11). An external-runtime agent answers `pending`
+     * only when this is `true`; otherwise it is refused with
+     * `external_runtime_not_deferrable` before its runner starts.
+     */
+    deferrable?: boolean
   }
 }
 
@@ -86,6 +95,13 @@ export type InvokeAgentForWorkflowOutcome =
    * decides what the files are for.
    */
   | { kind: 'artifact'; artifacts: unknown[]; summary?: string }
+  /**
+   * The agent runs on an external hosted runtime and has not finished. The step
+   * stays parked; AO hands the final outcome to the workflows
+   * `workflowDeferredAgentCompletion` service when the run settles. Returned
+   * only for a `deferrable` call.
+   */
+  | { kind: 'pending'; runId: string; expiresAt?: string }
 
 /**
  * One agent's declared OUTCOME contract, as the workflows context ledger needs
@@ -165,6 +181,14 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
   ): Promise<InvokeAgentForWorkflowOutcome> {
     const { agentId, input, onResult, ctx } = args
 
+    await ensureAgentsLoaded()
+    const entry = getAgentEntry(agentId)
+    if (entry?.runtime === 'external') {
+      if (ctx.deferrable !== true) throw new ExternalRuntimeNotDeferrableError(agentId)
+      const existing = await this.findExternalInvocationOutcome(agentId, ctx)
+      if (existing) return existing
+    }
+
     // On-behalf-of attribution (Wave 4 P2): if this agent has a provisioned
     // principal, run as the agent (actor) on behalf of the invoking human, so
     // every ActionLog the run writes is attributed agent→human, sourced 'agent',
@@ -198,8 +222,13 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
         },
         ...(runAs ? { runAs } : {}),
         ...(callSettings ? { callSettings } : {}),
+        ...(ctx.deferrable === true ? { deferrable: true, deferredDisposition: { onResult, ...(ctx.review ? { review: ctx.review } : {}) } } : {}),
       }),
     )
+
+    if (result.kind === 'pending') {
+      return { kind: 'pending', runId: result.runId, expiresAt: result.expiresAt }
+    }
 
     if (result.kind === 'research') {
       return { kind: 'research', data: result.data }
@@ -252,6 +281,58 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
       return { kind: 'none_proposed', proposalId: outcome.proposalId, payload: proposal.payload }
     }
     return { kind: 'user_task', proposalId: outcome.proposalId }
+  }
+
+  /**
+   * Bridge idempotency for external runs (workflows spec: "for a given
+   * invocationId, return the existing run's outcome instead of starting a second
+   * one"). A retried worker job finds the run its first attempt started: still
+   * waiting → `pending`; settled → the outcome derived from the stored run (a
+   * proposal is never disposed twice); failed or cancelled → the coded error.
+   * A run stuck `running` past the start grace without ever parking is failed
+   * here with `external_start_interrupted` (as the sweeper would) instead of
+   * reading as pending forever.
+   */
+  private async findExternalInvocationOutcome(
+    agentId: string,
+    ctx: InvokeAgentForWorkflowArgs['ctx'],
+  ): Promise<InvokeAgentForWorkflowOutcome | null> {
+    if (!ctx.invocationId) return null
+    const em = (this.container.resolve('em') as EntityManager).fork()
+    const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
+    let run = await findOneWithDecryption(
+      em,
+      AgentRun,
+      { workflowInstanceId: ctx.workflowInstanceId, stepId: ctx.stepId, invocationId: ctx.invocationId, agentId, ...scope },
+      undefined,
+      scope,
+    )
+    if (!run) return null
+    const service = createAgentExternalRunService(this.container)
+    const startCutoff = new Date(Date.now() - EXTERNAL_START_GRACE_MS)
+    if (
+      run.status === 'running' &&
+      run.externalRunner &&
+      !run.externalClaimedAt &&
+      run.createdAt instanceof Date &&
+      run.createdAt < startCutoff &&
+      (await service.failInterruptedStart(run.id, startCutoff))
+    ) {
+      run = (await findOneWithDecryption(em.fork(), AgentRun, { id: run.id, ...scope }, undefined, scope)) ?? run
+    }
+    if (run.status === 'waiting_external' || run.status === 'running') {
+      return {
+        kind: 'pending',
+        runId: run.id,
+        ...(run.externalExpiresAt ? { expiresAt: run.externalExpiresAt.toISOString() } : {}),
+      }
+    }
+    const described = await service.describeWorkflowResult(run)
+    if (!described || described.kind === 'error' || described.kind === 'guardrail_blocked') {
+      const code = described?.kind === 'error' ? described.code : described?.kind === 'guardrail_blocked' ? 'agent_guardrail_blocked' : 'cancelled'
+      throw Object.assign(new Error(`[internal] ${code}: external agent run ${run.id} already ended`), { code })
+    }
+    return described
   }
 
   /**

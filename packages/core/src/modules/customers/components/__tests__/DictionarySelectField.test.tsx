@@ -270,13 +270,13 @@ describe('customers form selects are named by their field label', () => {
     expect(screen.getByRole('combobox')).toHaveAttribute('aria-labelledby', 'label-job')
   })
 
-  it.each(['jobTitle', 'status', 'lifecycleStage', 'source'])('names the person form %s select', (id) => {
+  it.each(['jobTitle', 'status', 'lifecycleStage', 'relationshipHealth', 'source'])('names the person form %s select', (id) => {
     renderCustomField(createPersonFormFields(t), id)
 
     expect(screen.getByRole('combobox')).toHaveAttribute('aria-labelledby', `label-${id}`)
   })
 
-  it.each(['status', 'lifecycleStage', 'source'])('names the company form %s select', (id) => {
+  it.each(['status', 'lifecycleStage', 'relationshipHealth', 'source'])('names the company form %s select', (id) => {
     renderCustomField(createCompanyFormFields(t), id)
 
     expect(screen.getByRole('combobox')).toHaveAttribute('aria-labelledby', `label-${id}`)
@@ -381,6 +381,6 @@ describe('edit forms pass the record organization to dictionary selects (issue #
     expect(createPersonEditFields(t, { canViewCompanies: false }).map((field) => field.id))
       .not.toContain('companyEntityId')
     expect(createPersonPersonalDataGroups(t, { canViewCompanies: false })
-      .find((group) => group.id === 'companyRole')?.fields).toEqual(['status', 'lifecycleStage', 'source'])
+      .find((group) => group.id === 'companyRole')?.fields).toEqual(['status', 'lifecycleStage', 'relationshipHealth', 'source'])
   })
 })

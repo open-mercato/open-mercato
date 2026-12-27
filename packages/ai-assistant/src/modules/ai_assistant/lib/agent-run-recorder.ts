@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { createHash } from 'node:crypto'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -296,10 +297,15 @@ function buildRunRow(payload: AgentRunRecordPayload, config: AgentRunCaptureConf
     completedAt: payload.completedAt,
     inputText: inputText.value,
     outputText: outputText.value,
-    contentTruncated: inputText.truncated || outputText.truncated,
+    contentTruncated:
+      inputText.truncated
+      || outputText.truncated
+      || (captureContent && config.capturePrompt ? capText(payload.systemPrompt, config.maxPayloadBytes).truncated : false),
     systemPromptHash: hashSystemPrompt(payload.systemPrompt),
     systemPrompt:
-      captureContent && config.capturePrompt ? payload.systemPrompt : null,
+      captureContent && config.capturePrompt
+        ? capText(payload.systemPrompt, config.maxPayloadBytes).value
+        : null,
     citations: captureContent ? payload.citations : null,
     errorCode: payload.error?.code ?? null,
     errorMessage,
@@ -393,9 +399,7 @@ export function buildAgentRunCompletedPayload(payload: AgentRunRecordPayload): A
 
 async function emitAgentRunCompleted(payload: AgentRunRecordPayload): Promise<void> {
   try {
-    await emitAiAssistantEvent(AGENT_RUN_COMPLETED_EVENT_ID, { ...buildAgentRunCompletedPayload(payload) }, {
-      persistent: true,
-    })
+    await emitAiAssistantEvent(AGENT_RUN_COMPLETED_EVENT_ID, { ...buildAgentRunCompletedPayload(payload) }, { persistent: true, ...organizationEventScope(payload) })
   } catch (error) {
     logger.warn('agent_run.completed emit failed (run persisted)', {
       agentId: payload.agentId,

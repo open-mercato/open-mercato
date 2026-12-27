@@ -77,6 +77,7 @@ export type SubmissionServiceErrorCode =
   | 'FORM_INACTIVE'
   | 'FORM_VERSION_NOT_PUBLISHED'
   | 'SUBJECT_FORBIDDEN'
+  | 'SUBMISSION_ERASED'
 
 /**
  * `Symbol.for` so the brand survives module duplication across bundle
@@ -154,6 +155,17 @@ export type SubmitArgs = Scope & {
    * unset for invitation (token) principals, whose subject is server-derived.
    */
   submittedByPortalCustomer?: boolean
+}
+
+export type SubmitOptions = {
+  /**
+   * Optional hook invoked inside the submit transaction after the submission
+   * row is locked and all submission invariants (status, active actor,
+   * base_revision_id) are verified, and before the submission is marked
+   * submitted and flushed. Throwing here rolls back the transaction (for
+   * example, atomic distribution response-cap enforcement).
+   */
+  beforeCommit?: (trx: EntityManager) => Promise<void>
 }
 
 export type ReopenArgs = Scope & {
@@ -549,6 +561,13 @@ export class SubmissionService {
       if (!submission) {
         throw new SubmissionServiceError('NOT_FOUND', 'Submission not found.', 404)
       }
+      if (submission.erasedAt) {
+        throw new SubmissionServiceError(
+          'SUBMISSION_ERASED',
+          'Submission has been erased and cannot be modified.',
+          409,
+        )
+      }
       if (submission.status === 'archived') {
         throw new SubmissionServiceError('INVALID_STATUS', 'Submission is archived.', 422)
       }
@@ -658,6 +677,9 @@ export class SubmissionService {
       const ajvValid = compiled.ajv(merged)
       if (!ajvValid) {
         const errors = Array.isArray(compiled.ajv.errors) ? compiled.ajv.errors : []
+        if (errors.length > 0 && errors.every((err) => err.keyword === 'pattern')) {
+          validateCompiledFieldRules(compiled, formVersion.schema, merged)
+        }
         throw new SubmissionServiceError('VALIDATION_FAILED', 'Merged payload failed validation.', 422, {
           errors: errors.map((err) => ({
             instancePath: err.instancePath,
@@ -748,7 +770,7 @@ export class SubmissionService {
   // Lifecycle: submit
   // --------------------------------------------------------------------------
 
-  async submit(args: SubmitArgs): Promise<FormSubmission> {
+  async submit(args: SubmitArgs, options?: SubmitOptions): Promise<FormSubmission> {
     const em = this.emFactory()
     const result = await em.transactional(async (trx) => {
       const submission = await trx.findOne(
@@ -759,13 +781,20 @@ export class SubmissionService {
           tenantId: args.tenantId,
           deletedAt: null,
         },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       )
       if (!submission) {
         throw new SubmissionServiceError('NOT_FOUND', 'Submission not found.', 404)
       }
       if (args.submittedByPortalCustomer && !isPortalSubmitAllowed(args.submittedBy, submission)) {
         throw new SubmissionServiceError('SUBJECT_FORBIDDEN', 'Submission subject is not the caller\'s own customer subject.', 403)
+      }
+      if (submission.erasedAt) {
+        throw new SubmissionServiceError(
+          'SUBMISSION_ERASED',
+          'Submission has been erased and cannot be submitted.',
+          409,
+        )
       }
       if (submission.status === 'submitted') {
         throw new SubmissionServiceError('INVALID_STATUS', 'Submission already submitted.', 422)
@@ -796,13 +825,14 @@ export class SubmissionService {
           currentRevisionId: submission.currentRevisionId,
         })
       }
+      await options?.beforeCommit?.(trx)
       submission.status = 'submitted'
       submission.submittedAt = this.now()
       submission.submittedBy = args.submittedBy
       if (args.submitMetadata) submission.submitMetadata = args.submitMetadata
       await trx.flush()
       return submission
-    })
+    }, { clear: true })
 
     await this.safeEmit('forms.submission.submitted', { submissionId: result.id }, {
       tenantId: result.tenantId,
@@ -831,6 +861,13 @@ export class SubmissionService {
       if (!submission) {
         throw new SubmissionServiceError('NOT_FOUND', 'Submission not found.', 404)
       }
+      if (submission.erasedAt) {
+        throw new SubmissionServiceError(
+          'SUBMISSION_ERASED',
+          'Submission has been erased and cannot be reopened.',
+          409,
+        )
+      }
       if (submission.status !== 'submitted') {
         throw new SubmissionServiceError('INVALID_STATUS', 'Only submitted submissions can be reopened.', 422)
       }
@@ -858,6 +895,13 @@ export class SubmissionService {
     })
     if (!submission) {
       throw new SubmissionServiceError('NOT_FOUND', 'Submission not found.', 404)
+    }
+    if (submission.erasedAt) {
+      throw new SubmissionServiceError(
+        'SUBMISSION_ERASED',
+        'Submission has been erased and cannot accept new actors.',
+        409,
+      )
     }
     const formVersion = await em.findOne(FormVersion, {
       id: submission.formVersionId,
@@ -1080,6 +1124,7 @@ export class SubmissionService {
       ...where,
       formVersionId: { $in: versions.map((version) => version.id) },
       status: { $in: ['draft', 'reopened'] },
+      erasedAt: null,
     }, { orderBy: { updatedAt: 'desc' } }, scope)
     const draftRevisionIds = candidates.flatMap((submission) =>
       submission.status === 'draft' && submission.currentRevisionId ? [submission.currentRevisionId] : [],

@@ -6,8 +6,11 @@ export const syncExcelEntityTypeSchema = z.enum(syncExcelEntityTypes)
 
 export const syncExcelPreviewRowSchema = z.record(z.string(), z.string().nullable())
 
+export const syncExcelPreviewRowValuesSchema = z.array(z.string().nullable())
+
 export const syncExcelSuggestedFieldSchema = z.object({
   externalField: z.string().min(1),
+  externalColumnIndex: z.number().int().nonnegative().optional(),
   localField: z.string().min(1),
   transform: z.string().optional(),
   required: z.boolean().optional(),
@@ -22,6 +25,7 @@ export const syncExcelSuggestedMappingSchema = z.object({
   matchField: z.string().optional(),
   fields: z.array(syncExcelSuggestedFieldSchema),
   unmappedColumns: z.array(z.string()),
+  unmappedColumnIndices: z.array(z.number().int().nonnegative()).optional(),
 })
 
 export const syncExcelUploadResponseSchema = z.object({
@@ -32,6 +36,7 @@ export const syncExcelUploadResponseSchema = z.object({
   entityType: syncExcelEntityTypeSchema,
   headers: z.array(z.string()),
   sampleRows: z.array(syncExcelPreviewRowSchema),
+  sampleRowValues: z.array(syncExcelPreviewRowValuesSchema).optional(),
   totalRows: z.number().int().nonnegative(),
   suggestedMapping: syncExcelSuggestedMappingSchema,
 })

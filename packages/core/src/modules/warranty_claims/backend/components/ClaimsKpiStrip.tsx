@@ -18,6 +18,8 @@ export type WarrantyClaimsStats = {
   resolvedLast30d: number
   avgResolutionDays: number | null
   approvalRatePct: number | null
+  approvedLast30d?: number
+  approvalTotalLast30d?: number
   recoveredLast30dByCurrency: WarrantyClaimsRecoveredCurrency[]
   slaAtRiskThresholdPct?: number
   slaAtRisk?: number
@@ -121,9 +123,7 @@ export function ClaimsKpiStrip({
   const slaCompliance = openClaims > 0
     ? Math.max(0, Math.round(((openClaims - stats.overdue) / openClaims) * 100))
     : 100
-  const approvedCount = stats.approvalRatePct === null
-    ? null
-    : Math.round(stats.resolvedLast30d * stats.approvalRatePct / 100)
+  const approvedCount = stats.approvalRatePct === null ? null : stats.approvedLast30d ?? null
 
   return (
     <div className="grid grid-cols-2 divide-x divide-y divide-border border-y border-border py-5 md:grid-cols-5 md:divide-y-0">
@@ -152,10 +152,15 @@ export function ClaimsKpiStrip({
       />
       <KpiItem
         icon={BadgeCheck}
-        label={t('warranty_claims.kpi.approvalRate', 'Approval rate')}
+        label={t('warranty_claims.kpi.approvalRate', 'Approved amount above zero')}
         description={t('warranty_claims.kpi.last30d', 'Last 30 days')}
         value={stats.approvalRatePct === null ? t('warranty_claims.common.noValue') : `${formatNumber(stats.approvalRatePct)}%`}
-        detail={approvedCount === null ? undefined : t('warranty_claims.kpi.approvalRate.approved', '{count} claims approved', { count: formatNumber(approvedCount) })}
+        detail={approvedCount === null || stats.approvalTotalLast30d == null
+          ? undefined
+          : t('warranty_claims.kpi.approvalRate.approved', '{count} of {total} claims', {
+            count: formatNumber(approvedCount),
+            total: formatNumber(stats.approvalTotalLast30d),
+          })}
       />
       <KpiItem
         icon={CreditCard}

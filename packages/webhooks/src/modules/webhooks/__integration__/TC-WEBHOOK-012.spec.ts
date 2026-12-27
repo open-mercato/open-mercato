@@ -155,8 +155,11 @@ test.describe('TC-WEBHOOK-012: Outbound delivery bounds the response body read',
       expect(body?.delivery.errorMessage).toBeNull();
       expect(body?.delivery.attemptNumber).toBe(1);
     } finally {
-      await deleteWebhookIfExists(request, token, webhookId);
-      await stopReceiver(server);
+      try {
+        await deleteWebhookIfExists(request, token, webhookId);
+      } finally {
+        await stopReceiver(server);
+      }
     }
   });
 
@@ -200,8 +203,11 @@ test.describe('TC-WEBHOOK-012: Outbound delivery bounds the response body read',
       expect(state.largeBodyCompleted).toBe(false);
       expect(state.largeBodyBytesWritten).toBeLessThan(LARGE_BODY_BYTES);
     } finally {
-      await deleteWebhookIfExists(request, token, webhookId);
-      await stopReceiver(server);
+      try {
+        await deleteWebhookIfExists(request, token, webhookId);
+      } finally {
+        await stopReceiver(server);
+      }
     }
   });
 });

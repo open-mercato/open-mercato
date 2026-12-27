@@ -458,6 +458,7 @@ export class CodeUsage {
   name: 'promotion_usages_budget_idx',
   properties: ['promotionId', 'organizationId', 'tenantId', 'currency', 'revertedAt'],
 })
+@Index({ name: 'promotion_usages_order_idx', properties: ['orderId'] })
 export class PromotionUsage {
   [OptionalProps]?: 'registeredAt'
 

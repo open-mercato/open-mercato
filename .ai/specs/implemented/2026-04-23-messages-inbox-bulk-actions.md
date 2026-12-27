@@ -429,6 +429,9 @@ None.
 ### 2026-05-18
 - Updated the spec for GitHub issue #1941: bulk actions now use a folder-specific safe action matrix for Inbox, Archived, Sent, and Drafts, while All remains disabled; incomplete message rows now render `(No subject)` and `(No recipient)` placeholders
 
+### 2026-12-21
+- Updated for GitHub issue #1976: show a translated explanation banner when `All` is selected (for users with `messages.view`) explaining why bulk actions are unavailable across mixed sent/received/draft rows, and render translated draft status (`messages.status.draft`) with a dedicated accessible label (`messages.openDraftDetailedA11y`) instead of the dangling `—` placeholder on draft rows. Kept existing bulk-action folder matrix (`all: []`) and all API/schema/permission contracts unchanged.
+
 ### Review — 2026-04-23
 - **Reviewer**: Agent
 - **Security**: Passed
@@ -445,6 +448,7 @@ None.
 | Phase 1 — Shared Selection Reset Hook | Done | 2026-04-23 | Added additive `selectionScopeKey` support to `DataTable` with regression coverage |
 | Phase 2 — Messages Inbox Bulk Actions | Done | 2026-04-23 | Added initial inbox-only bulk read/unread/archive/delete actions with guarded mutations, partial-failure summaries, delete confirmation, and no inbox perspective picker because the page currently renders a single primary column |
 | Issue #1941 follow-up — Folder Actions and Placeholders | Done | 2026-05-18 | Expanded supported bulk actions to Archived, Sent, and Drafts using the safe action matrix, kept All disabled, and added `(No subject)` / `(No recipient)` placeholders |
+| Issue #1976 follow-up — All Folder Explanation and Draft Status | Done | 2026-12-21 | Added translated `messages.bulk.allUnavailable` notice when viewing `All` (with `messages.view`) and replaced the draft row `—` timestamp placeholder with translated draft status and `messages.openDraftDetailedA11y` accessible label |
 | Phase 3 — Verification | Done | 2026-04-23 | Added focused `DataTable` tests and new Playwright coverage for bulk read/unread and archive/delete flows |
 
 ### Phase 1 — Detailed Progress

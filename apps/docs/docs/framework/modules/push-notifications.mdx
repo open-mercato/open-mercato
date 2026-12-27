@@ -123,6 +123,7 @@ All optional; defaults are in code.
 | `OM_PUSH_RECEIPT_MIN_AGE_MINUTES` | 15 | Youngest receipt eligible for polling. Expo needs roughly this long to resolve one, so polling sooner finds nothing. |
 | `OM_PUSH_RECEIPT_MAX_AGE_MINUTES` | 60 | Oldest receipt still polled. Floored at `MIN + 1` minute so the window is never empty. |
 | `OM_PUSH_RECEIPT_BATCH_LIMIT` | 500 | Receipts polled per tick. Floored at 1. |
+| `OM_PUSH_NOTIFICATIONS_PUSH_NOTIFICATION_DELIVERIES_RETENTION_DAYS` | 30 | Days to retain terminal push delivery records before scheduled pruning. Set to 0 to disable pruning for this class. |
 | `OM_ENABLE_PUSH_STUB_ADAPTER` | off | Registers a network-free `push_stub` adapter. Tests only. |
 | `OM_PUSH_FAKE_PROVIDERS` | off | In-process SDK fakes writing to a JSONL sink, for provider e2e without live credentials. Reports health as `degraded`. |
 

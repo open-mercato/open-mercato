@@ -30,12 +30,12 @@ import {
  * orchestrator run route is the authoritative witness (503 → skip), so the two
  * dispatcher cases below only run where a model can actually answer.
  *
- *   - `run-object` answers `{ runId: null, agentRunId }`; the `AgentRun` manifest
- *     carries `om.entry_point = 'ai_assistant'`, `om.channel = 'run-object'` and the
- *     request correlation id.
+ *   - `run-object` answers `{ runId: null, agentRunId }`; the `AgentRun` row
+ *     carries `entryPoint = 'ai_assistant'`, `channel = 'run-object'` and the
+ *     request correlation id, and its run.manifest span repeats none of them.
  *   - `/tools/execute` on `agent_examples.triage_ticket` answers
- *     `{ result, agentId, runId: null, agentRunId }`; the manifest carries
- *     `om.entry_point = 'tool'` and the same correlation id as the tool-call audit
+ *     `{ result, agentId, runId: null, agentRunId }`; the run row carries
+ *     `entryPoint = 'tool'` and the same correlation id as the tool-call audit
  *     row, which also records the `agentRunId`.
  *
  * Cleanup: every created `AgentRun` (and its trace rows) is deleted in `finally`.
@@ -45,7 +45,17 @@ const MCP_AUDIT_RESOURCE_KIND = 'ai_assistant.mcp_tool_call'
 const ACCESS_LOGS_PATH = '/api/audit_logs/audit-logs/access'
 
 type SpanRow = { name?: string; attributes?: Record<string, unknown> | null }
-type RunDetail = { spans?: SpanRow[] }
+type RunDoorRow = {
+  entryPoint?: string | null
+  entry_point?: string | null
+  channel?: string | null
+  correlationId?: string | null
+  correlation_id?: string | null
+}
+type RunDetail = { run?: RunDoorRow; spans?: SpanRow[] }
+type RunDoor = { entryPoint: string | null; channel: string | null; correlationId: string | null }
+
+const DOOR_MANIFEST_KEYS = ['om.entry_point', 'om.channel', 'om.correlation_id']
 type RunObjectBody = { runId?: unknown; agentRunId?: unknown; object?: unknown }
 type ToolExecuteBody = {
   success?: boolean
@@ -54,21 +64,30 @@ type ToolExecuteBody = {
 }
 type AccessLogItem = { resourceId?: string; context?: Record<string, unknown> | null }
 
-async function readManifestAttributes(
+async function readRunDoor(
   request: APIRequestContext,
   token: string,
   runId: string,
-): Promise<Record<string, unknown>> {
+): Promise<RunDoor> {
   const response = await apiRequest(request, 'GET', `/api/agent_orchestrator/runs/${runId}`, { token })
   expect(response.status(), await response.text()).toBe(200)
   const detail = await readJsonSafe<RunDetail>(response)
   const manifests = (detail?.spans ?? []).filter((span) => span.name === 'run.manifest')
   expect(manifests, 'exactly one run.manifest span per run').toHaveLength(1)
-  return manifests[0].attributes ?? {}
+  const attributes = manifests[0].attributes ?? {}
+  for (const key of DOOR_MANIFEST_KEYS) {
+    expect(Object.prototype.hasOwnProperty.call(attributes, key), `${key} lives on the run row`).toBe(false)
+  }
+  const run = detail?.run ?? {}
+  return {
+    entryPoint: run.entryPoint ?? run.entry_point ?? null,
+    channel: run.channel ?? null,
+    correlationId: run.correlationId ?? run.correlation_id ?? null,
+  }
 }
 
 test.describe('TC-AO-MCP-DISPATCH-001: ai-assistant doors dispatch AO agents', () => {
-  test('run-object and the agent tool create AgentRuns with the door recorded in the manifest', async ({ request }) => {
+  test('run-object and the agent tool create AgentRuns with the door recorded on the run', async ({ request }) => {
     test.slow()
     const token = await getAuthToken(request, 'admin')
     test.skip(!(await hasConfiguredLlmProvider(request, token)), NO_LLM_PROVIDER_SKIP_REASON)
@@ -102,10 +121,10 @@ test.describe('TC-AO-MCP-DISPATCH-001: ai-assistant doors dispatch AO agents', (
       const runObjectRunId = String(runObjectBody.agentRunId)
       runIds.push(runObjectRunId)
 
-      const runObjectManifest = await readManifestAttributes(request, token, runObjectRunId)
-      expect(runObjectManifest['om.entry_point']).toBe('ai_assistant')
-      expect(runObjectManifest['om.channel']).toBe('run-object')
-      expect(runObjectManifest['om.correlation_id']).toBe(runObjectCorrelation)
+      const runObjectDoor = await readRunDoor(request, token, runObjectRunId)
+      expect(runObjectDoor.entryPoint).toBe('ai_assistant')
+      expect(runObjectDoor.channel).toBe('run-object')
+      expect(runObjectDoor.correlationId).toBe(runObjectCorrelation)
 
       const toolCorrelation = `it-ao-dispatch-tool-${uniqueStamp()}`
       const execute = await apiRequest(request, 'POST', TOOLS_EXECUTE_PATH, {
@@ -123,10 +142,10 @@ test.describe('TC-AO-MCP-DISPATCH-001: ai-assistant doors dispatch AO agents', (
       const toolRunId = String(executeBody.result?.agentRunId)
       runIds.push(toolRunId)
 
-      const toolManifest = await readManifestAttributes(request, token, toolRunId)
-      expect(toolManifest['om.entry_point']).toBe('tool')
-      expect(toolManifest['om.channel']).toBe('tools-api')
-      expect(toolManifest['om.correlation_id']).toBe(toolCorrelation)
+      const toolDoor = await readRunDoor(request, token, toolRunId)
+      expect(toolDoor.entryPoint).toBe('tool')
+      expect(toolDoor.channel).toBe('tools-api')
+      expect(toolDoor.correlationId).toBe(toolCorrelation)
 
       let auditRow: AccessLogItem | undefined
       await expect

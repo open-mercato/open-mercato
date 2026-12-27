@@ -66,8 +66,8 @@ export default async function handle(
     tenantId: payload.tenantId,
     deletedAt: null,
   })
-  // Not-yet-submitted / missing / not-this-tenant: nothing to snapshot. No retry.
-  if (!submission || submission.status !== 'submitted') return
+  // Not-yet-submitted / missing / not-this-tenant / erased: nothing to snapshot. No retry.
+  if (!submission || submission.status !== 'submitted' || submission.erasedAt) return
   // Idempotency guard — snapshot already produced (worker or lazy download).
   if (submission.pdfSnapshotAttachmentId) return
 

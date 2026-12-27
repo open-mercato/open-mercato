@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test as base, type APIRequestContext } from '@playwright/test'
 import {
   apiRequestWithSelectedOrg,
   createOrganizationFixture,
@@ -11,6 +11,7 @@ import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFix
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { bootstrapFromAppRoot } from '@open-mercato/shared/lib/bootstrap/dynamicLoader'
+import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import type { QueryEngine, QueryOptions } from '@open-mercato/shared/lib/query/types'
 import {
@@ -33,6 +34,14 @@ export const integrationMeta = {
     'events',
   ],
 }
+
+const test = base.extend<object, { registeredVectorConfig: typeof vectorConfig }>({
+  registeredVectorConfig: [async ({}, use) => {
+    installNextSubpathResolveHook()
+    await bootstrapFromAppRoot(resolveAppRoot())
+    await use(vectorConfig)
+  }, { scope: 'worker', timeout: 120_000 }],
+})
 
 const TODOS_API = '/api/example/todos'
 const WORKFLOW_ID = 'example.todo-created-reference'
@@ -309,7 +318,7 @@ test.describe('TC-EXAMPLE-015: the nine specialized registries have real local c
     }
   })
 
-  test('token search and live deterministic pgvector indexing preserve Todo organization scope', async ({ request }) => {
+  test('token search and live deterministic pgvector indexing preserve Todo organization scope', async ({ registeredVectorConfig, request }) => {
     // A live pgvector index over a freshly created per-suffix table can lag a moment on a
     // loaded CI worker: the list read below resolves immediately, while the similarity search
     // can transiently return [] until the row is queryable. Poll the two search assertions so
@@ -337,11 +346,10 @@ test.describe('TC-EXAMPLE-015: the nine specialized registries have real local c
       drivers: [vectorDriver],
       embeddingService,
       queryEngine: createLiveTodoQueryEngine(observedVectorQueryScopes),
-      moduleConfigs: [vectorConfig],
+      moduleConfigs: [registeredVectorConfig],
     })
 
     try {
-      await bootstrapFromAppRoot(resolveAppRoot())
       const created = await apiRequest(request, 'POST', TODOS_API, {
         token,
         data: {

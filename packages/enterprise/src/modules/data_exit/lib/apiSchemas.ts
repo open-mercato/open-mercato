@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DATA_EXIT_PROFILES } from '@open-mercato/shared/modules/data-exit'
 
 export const dataExitErrorSchema = z.object({ error: z.string() }).passthrough()
 
@@ -9,7 +10,35 @@ export const dataExitTotalsSchema = z.object({
   parts: z.number(),
 })
 
+export const dataExitUnresolvedSourceSchema = z.object({
+  kind: z.enum(['entity_projection', 'strategy_projection', 'external_object_source', 'external_object']),
+  moduleId: z.string(),
+  target: z.string(),
+  reason: z.string(),
+})
+
+export const dataExitPlanSkipSchema = z.object({
+  moduleId: z.string(),
+  table: z.string(),
+  entityId: z.string().nullable(),
+  reason: z.string(),
+  detail: z.string().optional(),
+})
+
+export const dataExitGdprReturnSummarySchema = z.object({
+  profile: z.literal('gdpr_return'),
+  coveredModules: z.number(),
+  policyExemptionsCount: z.number(),
+  unresolvedCount: z.number(),
+  unresolvedSources: z.array(dataExitUnresolvedSourceSchema),
+  omittedColumnsCount: z.number(),
+  omittedNestedPathsCount: z.number(),
+  externalObjectsOk: z.number(),
+  externalObjectsFailed: z.number(),
+})
+
 export const dataExitEstimateResponseSchema = z.object({
+  profile: z.enum(DATA_EXIT_PROFILES).optional(),
   modules: z.array(
     z.object({
       moduleId: z.string(),
@@ -25,6 +54,21 @@ export const dataExitEstimateResponseSchema = z.object({
   totals: z.object({ records: z.number(), files: z.number(), bytes: z.number() }),
   estimatedParts: z.number(),
   skippedTables: z.number(),
+  policyExemptions: z.array(dataExitPlanSkipSchema).optional(),
+  unresolvedSources: z.array(dataExitUnresolvedSourceSchema).optional(),
+  externalObjectSources: z
+    .array(
+      z.object({
+        sourceId: z.string(),
+        moduleId: z.string(),
+        kind: z.string(),
+        objects: z.number(),
+        bytes: z.number(),
+        status: z.enum(['ok', 'failed']),
+      }),
+    )
+    .optional(),
+  incomplete: z.boolean().optional(),
 })
 
 export const dataExitRunSchema = z.object({
@@ -32,6 +76,7 @@ export const dataExitRunSchema = z.object({
   tenantId: z.string().uuid(),
   organizationId: z.string().uuid().nullable(),
   kind: z.string(),
+  profile: z.enum(DATA_EXIT_PROFILES).optional(),
   mode: z.enum(['encrypted', 'plain']),
   includeFiles: z.boolean(),
   archiveEncrypted: z.boolean().optional(),
@@ -49,6 +94,7 @@ export const dataExitRunSchema = z.object({
   progressJobId: z.string().nullable(),
   totals: dataExitTotalsSchema,
   estimate: z.unknown().nullable(),
+  gdprReturnSummary: dataExitGdprReturnSummarySchema.nullable().optional(),
   subjectSummary: z
     .object({
       count: z.number(),
@@ -163,7 +209,13 @@ export const dataExitErasurePreviewResponseSchema = z.object({
     filesToDelete: z.number(),
   }),
   blockers: z.array(dataExitErasureBlockerSchema),
-  notCovered: z.array(z.object({ moduleId: z.string(), reason: z.string() })),
+  notCovered: z.array(
+    z.object({
+      moduleId: z.string(),
+      reason: z.string(),
+      tables: z.array(z.string()).optional(),
+    }),
+  ),
   subjectKeys: z.array(z.string()),
   confirmationPhrase: z.string(),
 })

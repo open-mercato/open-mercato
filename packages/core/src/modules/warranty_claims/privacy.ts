@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'warranty_claims.claims',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Claim files follow warranty servicing, dispute and recordkeeping needs.',
+      },
       subjectKinds: ['customers:person', 'customer_accounts:user'],
       identifierKinds: ['person_id', 'portal_user_id', 'email'],
       tables: [
@@ -29,6 +33,9 @@ export const privacy: PrivacyModuleDeclaration = {
     },
     warranty_claim_sla_signals: {
       reason: 'Operational SLA notification outbox; age-bounded, no standalone personal archive.',
+    },
+    warranty_claim_return_label_operations: {
+      reason: 'Operational return-label provider idempotency and reconciliation records; no standalone personal archive.',
     },
     warranty_claim_troubleshooting_guides: {
       reason: 'Troubleshooting guide catalog; no personal data.',

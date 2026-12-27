@@ -17,8 +17,13 @@ import { getTelemetryRuntime } from '../telemetry/runtime'
 import { bindRequestScopeContainer, runWithRequestScopeContainer, trackRequestScopeDisposal, runWithRequestScopeAcquisition } from './request-scope'
 import { parseBooleanWithDefault } from '../boolean'
 import { onModulesRegistered } from '../modules/registry'
+import { isPublishedEncryptionKeyError } from '../encryption/keyPolicy'
 import { isCacheProviderError } from '../cache/providers'
+import { isFulltextProviderError } from '../search/fulltext-provider'
 import { isKmsDriverError } from '../encryption/kms-driver'
+import { isTenantEncryptionKeyMissingError } from '../encryption/keyRequirement'
+import { isRateLimitAdmissionProviderError } from '../ratelimit/admission'
+import { isRateLimitProviderError } from '../ratelimit/provider'
 import { asScopedService, getProcessDiRegistrar, isProcessDiRegistrar, runCallerSetups, runProcessActivations } from './process-registrar'
 import { noopTenantBrandingProvider } from '../branding/tenantBranding'
 
@@ -53,16 +58,14 @@ const BOOTSTRAP_CACHE_KEYS = [
   'rateLimiterService',
   'searchModuleConfigs',
   'searchIndexer',
+  'activeFulltextProvider',
 ] as const
 
-type BootstrapCacheEntry = Partial<Record<(typeof BOOTSTRAP_CACHE_KEYS)[number], unknown>> & { eventBus?: Resolver<unknown> }
+type BootstrapCacheEntry = Partial<Record<(typeof BOOTSTRAP_CACHE_KEYS)[number], unknown>> & {
+  eventBus?: Resolver<unknown>
+  tenantEncryptionService?: Resolver<unknown>
+}
 
-// Phase 5 is opt-in. Some bootstrap services close over per-request state
-// (e.g. tenantEncryptionService captures the first request's `em.fork`) so replaying
-// them on later requests yields stale references — observed as a 500 from
-// CRUD list endpoints in `next start`. Default OFF preserves develop's
-// per-request bootstrap. Set `OM_BOOTSTRAP_CACHE=1` to opt in once each
-// cached service is verified safe for cross-request reuse.
 function isBootstrapCacheEnabled(): boolean {
   if (isProcessContainerRootEnabled()) return false
   const raw = process.env.OM_BOOTSTRAP_CACHE
@@ -79,6 +82,7 @@ function getBootstrapCache(): BootstrapCacheEntry | null {
   if (!existing || typeof existing !== 'object') return null
   const entry = existing as BootstrapCacheEntry
   if (entry.eventBus && typeof entry.eventBus.resolve !== 'function') return null
+  if (entry.tenantEncryptionService && typeof entry.tenantEncryptionService.resolve !== 'function') return null
   return entry
 }
 
@@ -91,8 +95,8 @@ function harvestBootstrapCache(container: AwilixContainer): BootstrapCacheEntry 
   const entry: BootstrapCacheEntry = {}
   for (const key of BOOTSTRAP_CACHE_KEYS) {
     try {
-      if (key === 'eventBus') {
-        entry.eventBus = container.registrations.eventBus
+      if (key === 'eventBus' || key === 'tenantEncryptionService') {
+        entry[key] = container.registrations[key]
       } else {
         const value: unknown = container.resolve(key as never)
         if (value !== undefined && value !== null) entry[key] = value
@@ -157,6 +161,10 @@ function getAppDiRegistrar(): AppDiRegistrar | null {
 export function registerAppDiRegistrar(registrar: AppDiRegistrar | null): void {
   ;(globalThis as Record<string, unknown>)[APP_DI_REGISTRAR_KEY] = registrar
   invalidateProcessContainer()
+}
+
+function isEncryptionStartupConfigurationError(error: unknown): boolean {
+  return isPublishedEncryptionKeyError(error) || isTenantEncryptionKeyMissingError(error)
 }
 
 /** Test-only helper to drop process-scoped request-container state. */
@@ -696,6 +704,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
         reg(container)
       }
     } catch (error) {
+      if (isEncryptionStartupConfigurationError(error)) throw error
       logger.error('Module DI registrar failed', { registrarIndex, err: error })
     }
   }
@@ -712,7 +721,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
       const replay: Record<string, Resolver<unknown>> = {}
       for (const [key, value] of Object.entries(cached)) {
         if (value !== undefined && value !== null) {
-          replay[key] = key === 'eventBus' ? cached.eventBus! : asValue(value)
+          replay[key] = key === 'eventBus' || key === 'tenantEncryptionService' ? cached[key]! : asValue(value)
         }
       }
       if (Object.keys(replay).length > 0) container.register(replay)
@@ -724,7 +733,16 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           setBootstrapCache(harvestBootstrapCache(container))
         }
       } catch (error) {
-        if (isCacheProviderError(error) || isKmsDriverError(error)) throw error
+        if (
+          isEncryptionStartupConfigurationError(error)
+          || isCacheProviderError(error)
+          || isKmsDriverError(error)
+          || isFulltextProviderError(error)
+          || isRateLimitProviderError(error)
+          || isRateLimitAdmissionProviderError(error)
+        ) {
+          throw error
+        }
       }
     }
   }
@@ -736,6 +754,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
       getProcessRootState().registrarExecutions += 1
       await appDiRegistrar(container)
     } catch (error) {
+      if (isEncryptionStartupConfigurationError(error)) throw error
       logger.error('App-level DI registrar failed', { err: error })
     }
   } else if (!isAppDiModuleUnresolvable()) {
@@ -749,6 +768,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
           const maybe = appDi.register(container)
           if (maybe && typeof maybe.then === 'function') await maybe
         } catch (err) {
+          if (isEncryptionStartupConfigurationError(err)) throw err
           warnAppDiFailureOnce(
             APP_DI_REGISTER_WARNING_KEY,
             'App-level DI override (src/di.ts register()) threw; its registrations are skipped',
@@ -757,6 +777,7 @@ async function buildLegacyRequestContainer(): Promise<AppContainer> {
         }
       }
     } catch (err) {
+      if (isEncryptionStartupConfigurationError(err)) throw err
       if (isAppDiModuleNotFound(err)) {
         markAppDiModuleUnresolvable()
         logger.debug('App-level DI override module (@/di) not resolvable; skipping', { err })
@@ -795,7 +816,8 @@ async function attachRequestEncryptionSubscriber(container: AppContainer): Promi
       const { registerTenantEncryptionSubscriber } = await import('@open-mercato/shared/lib/encryption/subscriber')
       registerTenantEncryptionSubscriber(emForEnc, tenantEncryptionService)
     }
-  } catch {
+  } catch (error) {
+    if (isEncryptionStartupConfigurationError(error)) throw error
     // best-effort; do not block container creation
   }
 }

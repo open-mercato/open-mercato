@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useSearchParams } from 'next/navigation'
 import type { Editor } from '@tiptap/core'
 import { MessageSquare } from 'lucide-react'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
@@ -49,6 +50,27 @@ export function CommentsRail({
   const mayComment = resolveCommentsCapability(canComment, tier)
   const composerRef = React.useRef<HTMLFormElement | null>(null)
   const comments = useDocumentComments({ documentId, editor, canComment: mayComment, canShare })
+  const commentId = useSearchParams().get('commentId')
+  const linkedComment = React.useRef<HTMLElement | null>(null)
+  const navigation = React.useRef({ documentId, commentId, handled: false })
+
+  React.useEffect(() => {
+    const sameDocument = navigation.current.documentId === documentId
+    if (!sameDocument || navigation.current.commentId !== commentId) {
+      navigation.current = { documentId, commentId, handled: false }
+      if (sameDocument && commentId) void comments.reload()
+      return
+    }
+    if (!commentId || navigation.current.handled || comments.state.status !== 'ready') return
+    navigation.current.handled = true
+    const target = linkedComment.current
+    if (!target) {
+      flash(t('documents.comments.notFound'), 'info')
+      return
+    }
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'center' })
+  }, [commentId, comments.reload, comments.state, documentId, t])
 
   React.useEffect(() => {
     if (!commentFocusRequest || !mayComment) return
@@ -82,6 +104,7 @@ export function CommentsRail({
           {comments.state.status === 'ready' && comments.comments.length > 0 ? (
             <CommentThreadList
               comments={comments.comments}
+              target={commentId ? { id: commentId, ref: linkedComment } : undefined}
               canComment={mayComment}
               resolvingCommentId={comments.resolvingCommentId}
               labelFor={comments.labelFor}

@@ -9,6 +9,7 @@ Use `@open-mercato/events` for all event-driven communication between modules. M
 3. **MUST export `metadata`** from every subscriber with `{ event, persistent?, id? }`
 4. **MUST keep subscribers focused** — one side effect per subscriber file
 5. **MUST make persistent subscribers idempotent** — they may be retried on failure
+6. **MUST pass trusted `tenantId` and `organizationId` in `emit(..., options)`** — read scope from the persisted record or verified runtime context (e.g. `organizationEventScope(entity)`, or `matchingOrganizationEventScope(ctx, payload)` when re-emitting from a subscriber). Both inline and worker delivery build subscriber context from emit options alone, so omitting them leaves wildcard trigger subscribers (`workflows`, `business_rules`) with `null` scope and silently drops the event. Keep scope in the payload as well for payload-reading subscribers and SSE audience filtering.
 
 ## Ask First
 
@@ -207,3 +208,10 @@ Every emit of a `clientBroadcast: true` event costs a serialized `pg_notify` rou
 ### Private cross-process coordination
 
 Use `crossProcessBroadcast: true` for server-to-server invalidation or coordination that must cross process boundaries but must not be exposed through browser SSE. The event bus publishes `clientBroadcast`, `portalBroadcast` and `crossProcessBroadcast` events to the cross-process bridge (only with trusted tenant scope), while the DOM Event Bridge delivers only `clientBroadcast` events and the portal stream only `portalBroadcast` events — each consumer filters by its own flag and skips its own echo via `CROSS_PROCESS_EVENT_INSTANCE_ID` (never `originPid`). An envelope over the 7 KB `pg_notify` cap is truncated to `{ truncated: true, id/entityId/entityType }` plus its audience-scope fields (consumers re-fetch); private `crossProcessBroadcast` envelopes are never reshaped and are dropped when oversize. Do not use `clientBroadcast` merely to reach another server process when the payload contains record-scoped identifiers or activity that the organization-level SSE audience cannot authorize.
+
+### Cross-process event transport providers (`@open-mercato/events/transport`)
+
+- **Default package**: `@open-mercato/event-transport-provider-postgres` (`open-mercato/postgres`) owns the PostgreSQL `Pool`/`Client` `LISTEN/NOTIFY` transport and is registered by default in `src/providers/event-transport.ts`. It serves both browser fan-out (when `OM_BROWSER_EVENT_TRANSPORT` is unset or `open-mercato/postgres`) and private coordination (`crossProcessBroadcast`).
+- **Optional alternate packages**: Register an installed browser-lane transport such as `@open-mercato/event-transport-provider-nats` (`open-mercato/nats`) or `@open-mercato/enterprise-event-transport-kafka` in `src/providers/event-transport.ts`, run `yarn generate`, and set `OM_BROWSER_EVENT_TRANSPORT` + `OM_EVENT_TRANSPORT_NAMESPACE` across all web, worker, scheduler, and CLI processes.
+- **Lane isolation & recovery**: Private coordination (`{ lane: 'private' }`, e.g., Documents sidecar) stays on PostgreSQL even during an alternate broker outage. On an alternate browser transport disconnect, staff and portal SSE streams close and return `503` until transport readiness; browser `EventSource` hooks retry with backoff and trigger their reconnect refetch path.
+- **Diagnostics & conformance**: Inspect sanitized browser + private lane readiness with `yarn mercato events transport-status --json`. Verify third-party/first-party packages with `verifyEventTransportConformance` from `@open-mercato/events/transport`.

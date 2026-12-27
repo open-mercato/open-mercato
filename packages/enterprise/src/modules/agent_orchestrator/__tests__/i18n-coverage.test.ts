@@ -107,11 +107,15 @@ describe('agent_orchestrator locale coverage', () => {
    * Ceilings measured after the issue #5979 translation pass. Lower them freely;
    * raising one means untranslated English shipped in that locale.
    */
+  // Raised by the cost-accounting and process-KPI pass only for values that are
+  // legitimately identical: percentile notation (p50/p95/p99), the LiteLLM and
+  // models.dev source names, and words spelled the same in the locale
+  // (pl "Model"/"Agent", de "Median"/"KPIs"/"Standard", es "Total").
   const UNTRANSLATED_CEILING: Record<Exclude<Locale, 'en'>, number> = {
-    pl: 67,
-    de: 84,
-    es: 55,
-    ko: 105,
+    pl: 68,
+    de: 85,
+    es: 49,
+    ko: 85,
   }
 
   it.each(Object.keys(UNTRANSLATED_CEILING) as Exclude<Locale, 'en'>[])(
@@ -130,6 +134,9 @@ describe('agent_orchestrator locale coverage', () => {
    * walked cannot silently go back to English.
    */
   const REPORTED_KEYS = [
+    'agent_orchestrator.agentDetail.activity.facetAll',
+    'agent_orchestrator.agentDetail.evaluation.section.runs',
+    'agent_orchestrator.agentDetail.evaluation.summary.points',
     'agent_orchestrator.agentDetail.tabs.overview',
     'agent_orchestrator.agentDetail.tabs.activity',
     'agent_orchestrator.agentDetail.tabs.evaluation',
@@ -137,11 +144,20 @@ describe('agent_orchestrator locale coverage', () => {
     'agent_orchestrator.agentDetail.runVolume.title',
     'agent_orchestrator.agentDetail.attention.title',
     'agent_orchestrator.agentDetail.attention.clear',
+    'agent_orchestrator.agentDetail.tokens.in',
+    'agent_orchestrator.agentDetail.tokens.out',
     'agent_orchestrator.agentDetail.tokens.title',
     'agent_orchestrator.agentDetail.tokens.runtimeTitle',
     'agent_orchestrator.agentDetail.tokens.none',
     'agent_orchestrator.agentDetail.config.resultKind',
+    'agent_orchestrator.caseload.filters.all',
     'agent_orchestrator.errors.no_provider_configured',
+    'agent_orchestrator.evalCases.actions.edit',
+    'agent_orchestrator.evalCases.actions.save',
+    'agent_orchestrator.playground.eval.fail',
+    'agent_orchestrator.playground.eval.pass',
+    'agent_orchestrator.playground.eval.severity.gate',
+    'agent_orchestrator.playground.eval.severity.warn',
     'agent_orchestrator.workInbox.disposition.title',
   ]
 
@@ -153,6 +169,18 @@ describe('agent_orchestrator locale coverage', () => {
       )
 
       expect(stillEnglish).toEqual([])
+    },
+  )
+
+  it.each(['pl', 'es', 'ko'] as const)(
+    'locale %s translates evalCases name labels (German "Name" matches English)',
+    (locale) => {
+      expect(dictionaries[locale]['agent_orchestrator.evalCases.col.name']).not.toBe(
+        dictionaries.en['agent_orchestrator.evalCases.col.name'],
+      )
+      expect(dictionaries[locale]['agent_orchestrator.evalCases.form.name']).not.toBe(
+        dictionaries.en['agent_orchestrator.evalCases.form.name'],
+      )
     },
   )
 })

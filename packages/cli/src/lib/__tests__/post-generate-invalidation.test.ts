@@ -17,6 +17,27 @@ jest.mock('@open-mercato/shared/lib/cache/providers', () => {
   return { ...actual, prepareCacheProviderSelection: jest.fn() }
 })
 jest.mock('../cache-provider-manifest', () => ({ loadCacheProviderManifest: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/bootstrap/dynamicLoader', () => ({
+  prepareKmsDriverFromAppRoot: jest.fn(async () => undefined),
+  loadBootstrapData: jest.fn(async () => ({ entities: [class GeneratedEntity {}] })),
+}))
+jest.mock('@open-mercato/shared/lib/db/mikro', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/db/mikro')
+  return {
+    registerOrmEntities: actual.registerOrmEntities,
+    getOrm: jest.fn(async () => {
+      actual.getOrmEntities()
+      return { em: {} }
+    }),
+  }
+})
+jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () => ({
+  TenantDataEncryptionService: jest.fn().mockImplementation(() => ({
+    requireWriteDek: jest.fn(async () => null),
+    getCurrentReadDek: jest.fn(async () => null),
+    getReadDeks: jest.fn(async () => []),
+  })),
+}))
 
 const purgeCache = jest.mocked(purgeConfiguredCachePatternsAcrossTenantScopes)
 const prepareSelection = jest.mocked(prepareCacheProviderSelection)
@@ -61,7 +82,7 @@ describe('runPostGenerateStructuralInvalidation', () => {
       const result = await runPostGenerateStructuralInvalidation(appDir)
       expect(loadManifest).toHaveBeenCalledWith(appDir)
       expect(calls).toEqual(['load', 'prepare', 'purge'])
-      expect(purgeCache).toHaveBeenCalledWith(STRUCTURAL_PATTERNS)
+      expect(purgeCache).toHaveBeenCalledWith(STRUCTURAL_PATTERNS, { recordSealer: expect.any(Object) })
       expect(result.cacheEntriesDeleted).toBe(5)
       expect(result.cacheError).toBeNull()
     } finally {
@@ -123,6 +144,24 @@ describe('runPostGenerateStructuralInvalidation', () => {
     }
   })
 
+  it('resolves tenant keys with the generated ORM entities registered, as generate runs bootstrap-free', async () => {
+    const { loadBootstrapData } = jest.requireMock('@open-mercato/shared/lib/bootstrap/dynamicLoader')
+    const { getOrm } = jest.requireMock('@open-mercato/shared/lib/db/mikro')
+    const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'post-generate-invalidation-keys-'))
+    try {
+      await runPostGenerateStructuralInvalidation(appDir)
+      const [, options] = purgeCache.mock.calls[0]
+      const sealer = options?.recordSealer
+      if (!sealer) throw new Error('expected a record sealer')
+
+      await expect(sealer.seal('c801ef04-baca-4ac0-a6a4-4aebccbc760d', '{}')).resolves.toBeNull()
+      expect(loadBootstrapData).toHaveBeenCalledWith(appDir)
+      expect(getOrm).toHaveBeenCalledTimes(1)
+    } finally {
+      fs.rmSync(appDir, { recursive: true, force: true })
+    }
+  })
+
   it('purges structural cache patterns and refreshes only generated artifacts', async () => {
     const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'post-generate-invalidation-'))
     try {
@@ -141,7 +180,7 @@ describe('runPostGenerateStructuralInvalidation', () => {
         'nav:*',
         'crud|*|*|*/admin/nav|*',
         'crud|*|*|*/portal/nav|*',
-      ])
+      ], { recordSealer: expect.any(Object) })
       expect(result).toEqual({
         cacheEntriesDeleted: 3,
         generatedFilesTouched: [generatedChecksum, generatedTs],

@@ -5,12 +5,15 @@ import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/fro
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { resolveAuthorUserNames } from './authorUserLookup'
 
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 type CreatedByFactProps = {
   createdByUserId: string | null | undefined
+  createdByName?: string | null
   ownerUserId?: string | null
   ownerName?: string | null
   variant?: 'header' | 'highlight'
@@ -30,20 +33,25 @@ function normalizeName(value: string | null | undefined): string | null {
 
 export function CreatedByFact({
   createdByUserId,
+  createdByName,
   ownerUserId,
   ownerName,
   variant = 'header',
 }: CreatedByFactProps) {
   const t = useT()
   const scopeVersion = useOrganizationScopeVersion()
+  const { payload: chrome, isReady: isChromeReady } = useBackendChrome()
+  const canListAuthUsers = isChromeReady && hasFeature(chrome?.grantedFeatures, 'auth.users.list')
   const creatorId = createdByUserId?.trim() || null
-  const reusableOwnerName = creatorId && creatorId === ownerUserId?.trim()
+  const hasServerCreatedByName = createdByName !== undefined
+  const serverResolvedName = hasServerCreatedByName ? normalizeName(createdByName) : null
+  const reusableOwnerName = !hasServerCreatedByName && creatorId && creatorId === ownerUserId?.trim()
     ? normalizeName(ownerName)
     : null
   const [lookup, setLookup] = React.useState<LookupState | null>(null)
 
   React.useEffect(() => {
-    if (!creatorId || reusableOwnerName) return
+    if (!creatorId || hasServerCreatedByName || reusableOwnerName || !canListAuthUsers) return
 
     const controller = new AbortController()
     const isCurrentScope = () => !controller.signal.aborted && getCurrentOrganizationScopeVersion() === scopeVersion
@@ -60,15 +68,21 @@ export function CreatedByFact({
       })
 
     return () => controller.abort()
-  }, [creatorId, reusableOwnerName, scopeVersion])
+  }, [canListAuthUsers, creatorId, hasServerCreatedByName, reusableOwnerName, scopeVersion])
 
   const value = !creatorId
     ? t('customers.detail.createdBy.unknown')
-    : reusableOwnerName
-      ? reusableOwnerName
-      : lookup?.creatorId !== creatorId || lookup.scopeVersion !== scopeVersion || lookup.pending
-        ? '—'
-        : lookup.name ?? t('customers.detail.createdBy.unknown')
+    : hasServerCreatedByName
+      ? serverResolvedName ?? t('customers.detail.createdBy.unknown')
+      : reusableOwnerName
+        ? reusableOwnerName
+        : !isChromeReady
+          ? '—'
+          : !canListAuthUsers
+            ? t('customers.detail.createdBy.unknown')
+            : lookup?.creatorId !== creatorId || lookup.scopeVersion !== scopeVersion || lookup.pending
+              ? '—'
+              : lookup.name ?? t('customers.detail.createdBy.unknown')
   const label = t('customers.detail.createdBy.label')
 
   if (variant === 'highlight') {

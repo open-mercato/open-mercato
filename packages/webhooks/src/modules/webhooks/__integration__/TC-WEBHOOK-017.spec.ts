@@ -99,7 +99,7 @@ test('TC-WEBHOOK-017: both webhook routes apply the secrets grant to each record
         description,
         url: 'about:blank',
         strategyConfig: null,
-        customHeaders: { Authorization: '••••••••', 'x-fixture-source': 'integration' },
+        customHeaders: { Authorization: '••••••••', 'x-fixture-source': '••••••••' },
       });
     }
     const [visible, restricted] = webhookFixtures;
@@ -137,7 +137,7 @@ test('TC-WEBHOOK-017: both webhook routes apply the secrets grant to each record
         id: restricted.id,
         url: 'about:blank',
         strategyConfig: null,
-        customHeaders: { Authorization: '••••••••', 'x-fixture-source': 'integration' },
+        customHeaders: { Authorization: '••••••••', 'x-fixture-source': '••••••••' },
       });
       const deniedDetail = await apiRequestWithSelectedOrg(request, 'GET', `${endpoint}/${visible.id}`, {
         token: denied.token, selectedOrgId: '__all__',

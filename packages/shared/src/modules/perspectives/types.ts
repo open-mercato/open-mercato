@@ -3,6 +3,7 @@ export type PerspectiveSettings = {
   columnVisibility?: Record<string, boolean>
   /** User-resized column widths in pixels, keyed by column id (#1835). */
   columnSizing?: Record<string, number>
+  recordWatch?: { hours: number; reviewedIds: string[] }
   filters?: Record<string, unknown>
   sorting?: Array<{ id: string; desc?: boolean }>
   pageSize?: number

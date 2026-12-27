@@ -13,7 +13,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 
 export type ConditionBuilderProps = {
   value: GroupCondition | null | undefined
-  onChangeAction: (value: GroupCondition) => void
+  onChangeAction: ((value: GroupCondition | null) => void) | ((value: GroupCondition) => void)
   entityType?: string
   maxDepth?: number
   error?: string
@@ -52,8 +52,15 @@ export function ConditionBuilder({
 
   const summary = React.useMemo(() => describeConditionExpression(value, t), [value, t])
 
+  const emitChange = React.useCallback(
+    (next: GroupCondition | null) => {
+      ;(onChangeAction as (val: GroupCondition | null) => void)(next)
+    },
+    [onChangeAction],
+  )
+
   const handleInitialize = () => {
-    onChangeAction({ operator: 'AND', rules: [{ field: '', operator: '=', value: null }] })
+    emitChange({ operator: 'AND', rules: [{ field: '', operator: '=', value: null }] })
   }
 
   const handleClear = async () => {
@@ -62,7 +69,7 @@ export function ConditionBuilder({
       variant: 'destructive',
     })
     if (!confirmed) return
-    onChangeAction({ operator: 'AND', rules: [] })
+    emitChange(null)
     setJsonDraft('')
     setJsonError(null)
   }
@@ -77,7 +84,7 @@ export function ConditionBuilder({
     setJsonDraft(text)
     if (!text.trim()) {
       setJsonError(null)
-      onChangeAction({ operator: 'AND', rules: [] })
+      emitChange(null)
       return
     }
     let parsed: unknown
@@ -92,7 +99,7 @@ export function ConditionBuilder({
       return
     }
     setJsonError(null)
-    onChangeAction(parsed)
+    emitChange(parsed)
   }
 
   return (
@@ -173,7 +180,7 @@ export function ConditionBuilder({
             <span className="font-medium text-foreground">
               {t('business_rules.components.conditionBuilder.matchWhen')}
             </span>
-            <GroupJoinToggle value={root.operator} onChange={(operator) => onChangeAction({ ...root, operator })} />
+            <GroupJoinToggle value={root.operator} onChange={(operator) => emitChange({ ...root, operator })} />
             <span className="text-muted-foreground">
               {t('business_rules.components.conditionBuilder.ofTheseAreTrue')}
             </span>
@@ -189,7 +196,7 @@ export function ConditionBuilder({
           )}
           <ConditionGroup
             group={root}
-            onChange={onChangeAction}
+            onChange={emitChange}
             depth={0}
             maxDepth={maxDepth}
             entityType={entityType}

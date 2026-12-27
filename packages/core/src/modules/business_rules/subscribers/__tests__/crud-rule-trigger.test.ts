@@ -54,11 +54,47 @@ describe('business_rules crud-rule-trigger subscriber', () => {
     expect(executeRulesMock).toHaveBeenCalledWith(mockEm, {
       entityType: 'customers.person',
       eventType: 'created',
+      entityId: 'person-1',
       data: { id: 'person-1' },
       tenantId: 't1',
       organizationId: 'o1',
     }, { cache: null })
     expect(resolveBusinessRuleDiscoveryCacheMock).toHaveBeenCalled()
+  })
+
+  it('prefers trimmed payload.id and falls back to payload.entityId', async () => {
+    await handler(
+      { id: '  record-1  ', entityId: 'entity-1' },
+      makeCtx('customers.person.updated'),
+    )
+    expect(executeRulesMock).toHaveBeenLastCalledWith(mockEm, expect.objectContaining({
+      entityId: 'record-1',
+    }), { cache: null })
+
+    await handler(
+      { id: '   ', entityId: '  entity-2  ' },
+      makeCtx('customers.person.updated'),
+    )
+    expect(executeRulesMock).toHaveBeenLastCalledWith(mockEm, expect.objectContaining({
+      entityId: 'entity-2',
+    }), { cache: null })
+  })
+
+  it('omits entityId when payload id and entityId are absent, non-string, blank, or exceed 255 chars', async () => {
+    await handler({ id: '', entityId: 123 }, makeCtx('customers.company.updated'))
+    expect(executeRulesMock).toHaveBeenLastCalledWith(mockEm, {
+      entityType: 'customers.company',
+      eventType: 'updated',
+      data: { id: '', entityId: 123 },
+      tenantId: 't1',
+      organizationId: 'o1',
+    }, { cache: null })
+
+    const overlong = 'x'.repeat(256)
+    await handler({ id: overlong, entityId: 'fallback-ok' }, makeCtx('customers.company.updated'))
+    expect(executeRulesMock).toHaveBeenLastCalledWith(mockEm, expect.objectContaining({
+      entityId: 'fallback-ok',
+    }), { cache: null })
   })
 
   it('passes the subscriber container rbacService to executeRules', async () => {

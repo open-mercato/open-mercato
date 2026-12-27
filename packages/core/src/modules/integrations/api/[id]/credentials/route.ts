@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -23,7 +24,13 @@ import {
   isReservedOAuthGrantId,
   type CredentialsService,
 } from '../../../lib/credentials-service'
-import { collectCredentialUrlValidationErrors } from '../../../lib/credentials-field-validation'
+import {
+  collectCredentialFieldValidationErrors,
+  collectCredentialUrlValidationErrors,
+  createCredentialValidationMessageBuilder,
+  integrationCredentialsValidatorKey,
+  type EffectiveCredentialsValidator,
+} from '../../../lib/credentials-field-validation'
 import { credentialsUnavailableResponse } from '../../../lib/credentials-unavailable-response'
 import {
   MASKED_SECRET_VALUE,
@@ -383,8 +390,15 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     payloadData.credentials,
   )
   if (Object.keys(credentialFieldErrors).length > 0) {
+    const { translate } = await resolveTranslations()
+    const buildMessage = createCredentialValidationMessageBuilder(translate)
+    const localizedUrlErrors = collectCredentialUrlValidationErrors(
+      schema,
+      payloadData.credentials,
+      (field) => buildMessage(field, 'url'),
+    )
     return NextResponse.json(
-      { error: 'Invalid credentials payload', details: { fieldErrors: credentialFieldErrors } },
+      { error: 'Invalid credentials payload', details: { fieldErrors: localizedUrlErrors } },
       { status: 422 },
     )
   }
@@ -412,13 +426,49 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
         throw error
       }
     }
+    const preservedSecretFields: Record<string, boolean> = Object.create(null)
+    for (const fieldKey of payloadData.unchangedSecretFields ?? []) {
+      preservedSecretFields[fieldKey] = true
+    }
+    const schemaFieldErrors = collectCredentialFieldValidationErrors(
+      schema,
+      payloadData.credentials,
+      {
+        rejectExplicitEmptyRequired: true,
+        preservedSecretFields,
+      },
+    )
+    if (Object.keys(schemaFieldErrors).length > 0) {
+      const { translate } = await resolveTranslations()
+      const localizedFieldErrors = collectCredentialFieldValidationErrors(
+        schema,
+        payloadData.credentials,
+        {
+          rejectExplicitEmptyRequired: true,
+          preservedSecretFields,
+          buildMessage: createCredentialValidationMessageBuilder(translate),
+        },
+      )
+      return NextResponse.json(
+        { error: 'Invalid credentials payload', details: { fieldErrors: localizedFieldErrors } },
+        { status: 422 },
+      )
+    }
     const credentialsToSave = mergeMaskedSecretCredentials(
       schema,
       payloadData.credentials,
       existing ?? {},
       payloadData.unchangedSecretFields,
     )
-    await credentialsService.save(integration.id, credentialsToSave, scope)
+    const validatorKey = integrationCredentialsValidatorKey(integration.id)
+    const validated = container.hasRegistration?.(validatorKey)
+      ? container.resolve<EffectiveCredentialsValidator>(validatorKey)(credentialsToSave)
+      : undefined
+    if (validated && 'errorKey' in validated) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t(validated.errorKey) }, { status: 422 })
+    }
+    await credentialsService.save(integration.id, validated?.credentials ?? credentialsToSave, scope)
     if (replacedUndecryptable) reportedUndecryptableReads.delete(undecryptableReportKey(integration.id, scope))
   } catch (error) {
     if (error instanceof MaskedSecretDestinationChangedError) {
@@ -441,7 +491,7 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
     tenantId: auth.tenantId,
     organizationId,
     userId: auth.sub,
-  })
+  }, organizationEventScope(scope))
 
   await runIntegrationMutationGuardAfterSuccess(guardResult.afterSuccessCallbacks, {
       tenantId: auth.tenantId,

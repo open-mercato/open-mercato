@@ -64,6 +64,45 @@ describe('DealDetailHeader', () => {
     }))
   })
 
+  it.each([
+    { valueMode: 'manual', valueAmount: '500', calculatedValue: null, label: 'Value', badge: null },
+    { valueMode: 'manual', valueAmount: '500', calculatedValue: '225.2777', label: 'netValue', badge: 'override' },
+    { valueMode: 'manual', valueAmount: '500', calculatedValue: '500', label: 'netValue', badge: null },
+    { valueMode: 'line_items', valueAmount: '225.2777', calculatedValue: '225.2777', label: 'netValue', badge: 'calculated' },
+  ] as const)('names the authority of a $valueMode value with lines totalling $calculatedValue', ({ valueMode, valueAmount, calculatedValue, label, badge }) => {
+    renderWithProviders(
+      <DealDetailHeader
+        deal={{
+          id: 'deal-1',
+          title: 'Expansion renewal',
+          status: 'qualified',
+          pipelineStage: null,
+          valueAmount,
+          valueCurrency: 'EUR',
+          valueMode,
+          calculatedValue: calculatedValue === null ? null : { amount: calculatedValue, currencyCode: 'EUR' },
+          expectedCloseAt: null,
+          createdAt: '2026-04-10T08:00:00.000Z',
+          closureOutcome: null,
+          organizationId: 'org-1',
+        }}
+        owner={null}
+        people={[]}
+        companies={[]}
+        pipelineName={null}
+        onSave={jest.fn()}
+        onDelete={jest.fn()}
+        isDirty={false}
+        isSaving={false}
+      />,
+      { dict: { 'customers.deals.lineItems.netValue': 'netValue', 'customers.deals.lineItems.source.override': 'override', 'customers.deals.lineItems.source.calculated': 'calculated' } },
+    )
+    expect(screen.getByText(label)).toBeVisible()
+    for (const source of ['override', 'calculated']) {
+      expect(screen.queryAllByText(source)).toHaveLength(source === badge ? 1 : 0)
+    }
+  })
+
   it('triggers deletion directly from the trash action', () => {
     const onDelete = jest.fn(async () => undefined)
 
@@ -148,6 +187,18 @@ describe('DealDetailHeader', () => {
       expect(menu.queryByRole('button', { name: 'Won' })).not.toBeInTheDocument()
       fireEvent.click(menu.getByRole('button', { name: 'Proposal' }))
       expect(onStageChange).toHaveBeenCalledWith('stage-2')
+    })
+
+    it('excludes tenant-configured terminal labels from the legacy stage menu', () => {
+      renderHeader({
+        vocabulary: { won: ['Signed'], lost: ['Declined'], closed: ['Archived'] },
+        stageOptions: [...stageOptions, { id: 'stage-signed', label: 'Signed', order: 4 }],
+      })
+
+      fireEvent.click(screen.getByRole('button', { name: 'Discovery' }))
+      const menu = within(screen.getByRole('dialog'))
+      expect(menu.getByRole('button', { name: 'Proposal' })).toBeEnabled()
+      expect(menu.queryByRole('button', { name: 'Signed' })).not.toBeInTheDocument()
     })
 
     it.each([

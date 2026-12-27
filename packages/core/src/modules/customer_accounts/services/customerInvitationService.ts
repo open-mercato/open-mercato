@@ -107,6 +107,7 @@ export class CustomerInvitationService {
       invitedByUserId?: string | null
       invitedByCustomerUserId?: string | null
       displayName?: string | null
+      assertCanReplaceExisting?: (existing: CustomerUserInvitation, tx: EntityManager) => Promise<void>
     },
   ): Promise<{
     invitation: CustomerUserInvitation
@@ -148,6 +149,9 @@ export class CustomerInvitationService {
           || existing.invitedByUserId
         )) {
           throw new CustomerInvitationOwnershipConflictError()
+        }
+        if (options.assertCanReplaceExisting) {
+          await options.assertCanReplaceExisting(existing, transactionEm)
         }
         if (
           existing.personEntityId && options.personEntityId
@@ -278,10 +282,13 @@ export class CustomerInvitationService {
       scope: { tenantId: string; organizationId: string },
       transactionEm?: EntityManager,
     ) => Promise<boolean>,
+    beforeConsume?: (tenantId: string) => Promise<void>,
   ): Promise<{ user: CustomerUser; invitation: CustomerUserInvitation } | null> {
     const invitation = await this.findByToken(token)
     if (!invitation) return null
     if (!(await isCustomerTenantActive(this.em, invitation.tenantId))) return null
+
+    await beforeConsume?.(invitation.tenantId)
 
     const passwordHash = await getPasswordHasher().hash(password)
     try {
@@ -302,7 +309,7 @@ export class CustomerInvitationService {
                 organizationId: invitation.organizationId,
                 deletedAt: null,
               },
-              { lockMode: LockMode.PESSIMISTIC_READ },
+              { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true, orderBy: { id: 'asc' } },
               scope,
             )
           : []
@@ -337,7 +344,8 @@ export class CustomerInvitationService {
         )
         if (existingActiveUser) {
           if (existingActiveUser.organizationId !== scope.organizationId
-            || !existingActiveUser.isActive || existingActiveUser.emailVerifiedAt || existingActiveUser.lastLoginAt) {
+            || !existingActiveUser.isActive || existingActiveUser.emailVerifiedAt
+            || existingActiveUser.lastLoginAt || existingActiveUser.sessionsRevokedAt) {
             throw new CustomerInvitationEmailConflictError(invitation.email)
           }
           const retired = await transactionEm.nativeUpdate(CustomerUser, {

@@ -136,6 +136,13 @@ export {
 // Tool executor
 export { executeTool } from './modules/ai_assistant/lib/tool-executor'
 
+// External agent runtime tool discovery
+export {
+  listExternalRuntimeTools,
+  type ExternalRuntimeToolDescriptor,
+  type ExternalRuntimeToolFilter,
+} from './modules/ai_assistant/lib/external-runtime-tools'
+
 // MCP server (stdio)
 export { createMcpServer, runMcpServer } from './modules/ai_assistant/lib/mcp-server'
 

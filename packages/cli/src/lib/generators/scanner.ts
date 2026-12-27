@@ -147,6 +147,10 @@ export const SCAN_CONFIGS = {
     include: (name: string) => isScriptFile(name) && !isModuleRouteFile(name),
     skipDirs: (name: string) => methodNames.has(name.toLowerCase()),
   },
+  apiMethodFiles: {
+    folder: '',
+    include: isScriptFile,
+  },
   subscribers: {
     folder: 'subscribers',
     include: isScriptFile,

@@ -14,6 +14,8 @@ import {
 
 type ShareDialogListProps = {
   shares: ShareRow[]
+  truncated?: boolean
+  onLoadMore?: () => void
   isLoading: boolean
   error: string | null
   canManage: boolean
@@ -25,6 +27,8 @@ type ShareDialogListProps = {
 
 export function ShareDialogList({
   shares,
+  truncated,
+  onLoadMore,
   isLoading,
   error,
   canManage,
@@ -43,23 +47,16 @@ export function ShareDialogList({
         </Alert>
       ) : null}
 
-      {isLoading ? (
-        <LoadingMessage label={t('documents.share.dialog.loading')} />
-      ) : error ? (
-        <ErrorMessage
-          label={error}
-          action={onRetry ? <Button type="button" size="sm" variant="outline" onClick={onRetry}>{t('documents.actions.retry')}</Button> : undefined}
-        />
-      ) : shares.length === 0 ? (
+      {shares.length === 0 && !isLoading && !error && !truncated ? (
         <p className="rounded border border-border bg-muted/20 px-3 py-2 text-sm text-muted-foreground">
           {t('documents.share.dialog.empty')}
         </p>
-      ) : (
+      ) : shares.length > 0 ? (
         <div className="space-y-2">
           <p className="text-sm font-medium">{t('documents.share.dialog.current')}</p>
           <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
             {shares.map((share) => {
-              const isPending = pendingShareIds.has(share.id)
+              const isPending = isLoading || pendingShareIds.has(share.id)
               const principalTypeLabel = t(`documents.share.principalTypes.${share.principalType}`)
               const permissionLabel = t('documents.share.dialog.permission')
               const removeLabel = t('documents.actions.unshare')
@@ -111,7 +108,24 @@ export function ShareDialogList({
             })}
           </div>
         </div>
-      )}
+      ) : null}
+      {truncated ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t('documents.share.dialog.partial', { count: shares.length })}
+        </p>
+      ) : null}
+      {isLoading ? (
+        <LoadingMessage label={t('documents.share.dialog.loading')} />
+      ) : error ? (
+        <ErrorMessage
+          label={error}
+          action={onRetry ? <Button type="button" size="sm" variant="outline" onClick={onRetry}>{t('documents.actions.retry')}</Button> : undefined}
+        />
+      ) : onLoadMore ? (
+        <Button type="button" size="sm" variant="outline" onClick={onLoadMore}>
+          {t('documents.share.picker.loadMore')}
+        </Button>
+      ) : null}
     </div>
   )
 }

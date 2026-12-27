@@ -9,8 +9,15 @@ import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/l
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import type {
+  ResolveForBuyerInput,
+  ResolveForBuyerResult,
+  StoreContextService,
+} from '@open-mercato/ecommerce/modules/ecommerce/lib/storeContextService'
 import type { SalesAdjustmentDraft, SalesDocumentAmounts } from '@open-mercato/core/modules/sales/lib/types'
 import { E } from '#generated/entities.ids.generated'
 import { Cart, CartLine } from '../data/entities'
@@ -36,6 +43,7 @@ import { emitVisibilityRejectedEvent } from './lines'
 import { resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
 import { isCartLineMutationLockTimeoutError, withCartLineMutationLock } from '../lib/lineMutationLock'
 import { resolveAmountDecimalPlaces } from '@open-mercato/shared/lib/decimal'
+import { isStorefrontResolutionError } from '../lib/storefrontResolutionError'
 
 // Step 4.5 — the first two commands in the §3.1a list: `cart.create` and `cart.get`, the
 // route edge's two entry points. Step 5.1 adds `cart.reprice` (§5.2 triggers 2-4) to this
@@ -126,10 +134,19 @@ const CART_CHANNEL_FEATURES: Record<Exclude<CartChannel, 'storefront'>, string> 
 // `cart` has no `i18n/` catalog at all yet (checked — Step 4.1 never added one, and no route
 // exists until Step 4.7). Revisit once that catalog exists and a route maps this command's
 // errors to an HTTP response a buyer or integration operator actually reads.
+/**
+ * §6a.4 step 4 (R22, N2): a `systemActor` context (`buildTrustedCommandContext`, actor type
+ * `system`) carries no `auth` and is accepted for `pay_link` only. The flag is generic, so the
+ * channel restriction lives here, not in the flag.
+ */
 async function requireChannelFeature(
   ctx: CommandRuntimeContext,
   channel: Exclude<CartChannel, 'storefront'>,
 ): Promise<void> {
+  if (ctx.systemActor === true) {
+    if (channel === 'pay_link') return
+    throw forbidden(`[internal] A trusted system context cannot create a "${channel}" cart`)
+  }
   const requiredFeature = CART_CHANNEL_FEATURES[channel]
   const auth = ctx.auth
   if (!auth?.sub || !auth.tenantId) {
@@ -150,13 +167,135 @@ async function requireChannelFeature(
   }
 }
 
-function resolveAuthenticatedScope(ctx: CommandRuntimeContext): { tenantId: string; organizationId: string } {
-  const tenantId = ctx.auth?.tenantId ?? null
+/**
+ * §6a.4 step 1 (N1): tenant and organization come from the context only — `auth`, or the
+ * trusted tenant a `systemActor` context carries. An input `tenantId` is checked, never used.
+ */
+function resolveTrustedCartScope(
+  ctx: CommandRuntimeContext,
+  inputTenantId: string | null,
+): { tenantId: string; organizationId: string } {
+  const systemTenantId = ctx.systemActor === true ? ctx.tenantId ?? ctx.organizationScope?.tenantId ?? null : null
+  const tenantId = ctx.auth?.tenantId ?? systemTenantId
   const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
   if (!tenantId || !organizationId) {
     throw badRequest('[internal] Tenant and organization scope are required to create a cart')
   }
+  if (inputTenantId && inputTenantId !== tenantId) {
+    throw forbidden('[internal] cart.create tenantId does not match the trusted context')
+  }
   return { tenantId, organizationId }
+}
+
+const logger = createLogger('cart').child({ component: 'commands' })
+
+type TrustedBuyerIdentity =
+  | { source: 'resolved'; identity: ResolveForBuyerResult }
+  | { source: 'input' }
+  | { source: 'guest'; refusalCode: string | null }
+
+type TrustedBuyerIdentityRequest = {
+  channel: Exclude<CartChannel, 'storefront'>
+  tenantId: string
+  organizationId: string
+  storeId: string | null
+  customerUserId: string | null
+  customerId: string | null
+}
+
+function buyerResolutionUnavailable(): CrudHttpError {
+  return new CrudHttpError(503, {
+    error: '[internal] buyer_resolution_unavailable',
+    code: 'buyer_resolution_unavailable',
+  })
+}
+
+/**
+ * §6a.4 (D-R5-22, rev 10.3 D-R5-CA16, rev 10.5 D-R5-CA19): the trusted path's buyer identity.
+ * `storeContextService` is a soft peer (`ecommerce`), and `resolveForBuyer` is optional on it.
+ * - `api`/`agent`/`pos` naming a buyer: not registered → the trusted input; no method → `503
+ *   buyer_resolution_unavailable`; a refusal → its own status and code.
+ * - `pay_link`: any of those three → a guest cart; a refusal is logged by the caller with the
+ *   cart id once it exists.
+ * The identity only: a returned `assortmentScope` is never applied (§6a.4 exemption).
+ */
+async function resolveTrustedCartBuyerIdentity(
+  ctx: CommandRuntimeContext,
+  request: TrustedBuyerIdentityRequest,
+): Promise<TrustedBuyerIdentity> {
+  const isPayLink = request.channel === 'pay_link'
+  if (!request.customerUserId && !request.customerId) {
+    return isPayLink ? { source: 'guest', refusalCode: null } : { source: 'input' }
+  }
+  const storeContextService = tryResolve<StoreContextService>(ctx.container, 'storeContextService')
+  if (!storeContextService) return isPayLink ? { source: 'guest', refusalCode: null } : { source: 'input' }
+  if (typeof storeContextService.resolveForBuyer !== 'function') {
+    if (isPayLink) return { source: 'guest', refusalCode: null }
+    throw buyerResolutionUnavailable()
+  }
+  const input: ResolveForBuyerInput = {
+    tenantId: request.tenantId,
+    organizationId: request.organizationId,
+    ...(request.storeId ? { storeId: request.storeId } : {}),
+    ...(request.customerUserId ? { customerUserId: request.customerUserId } : {}),
+    ...(request.customerId ? { customerId: request.customerId } : {}),
+  }
+  try {
+    return { source: 'resolved', identity: await storeContextService.resolveForBuyer(input) }
+  } catch (error) {
+    if (!isStorefrontResolutionError(error)) throw error
+    if (isPayLink) return { source: 'guest', refusalCode: error.code }
+    logger.warn('cart.create refused: the named buyer did not resolve', {
+      tenantId: request.tenantId,
+      organizationId: request.organizationId,
+      channel: request.channel,
+      code: error.code,
+    })
+    throw new CrudHttpError(error.status, { error: `[internal] ${error.code}`, code: error.code })
+  }
+}
+
+type TrustedBuyerFields = Pick<
+  ResolvedCartCreateFields,
+  'customerId' | 'customerIds' | 'customerUserId' | 'customerGroupIds' | 'priceKindId' | 'taxMode' | 'buyerDigest'
+>
+
+function toTrustedBuyerFields(
+  identity: TrustedBuyerIdentity,
+  input: { customerId: string | null; customerUserId: string | null; taxMode: CartTaxMode },
+): TrustedBuyerFields {
+  if (identity.source === 'resolved') {
+    const resolved = identity.identity
+    return {
+      customerId: resolved.customerId,
+      customerIds: resolved.customerIds,
+      customerUserId: resolved.customerUserId,
+      customerGroupIds: resolved.customerGroupIds,
+      priceKindId: resolved.priceKindId,
+      taxMode: resolved.taxMode ?? input.taxMode,
+      buyerDigest: resolved.buyerDigest,
+    }
+  }
+  if (identity.source === 'guest') {
+    return {
+      customerId: null,
+      customerIds: [],
+      customerUserId: null,
+      customerGroupIds: [],
+      priceKindId: null,
+      taxMode: input.taxMode,
+      buyerDigest: '',
+    }
+  }
+  return {
+    customerId: input.customerId,
+    customerIds: input.customerId ? [input.customerId] : [],
+    customerUserId: input.customerUserId,
+    customerGroupIds: [],
+    priceKindId: null,
+    taxMode: input.taxMode,
+    buyerDigest: '',
+  }
 }
 
 // §4.1: `Cart.totals` is "Verbatim SalesDocumentCalculationResult.totals" — i.e. the `totals`
@@ -165,7 +304,7 @@ function resolveAuthenticatedScope(ctx: CommandRuntimeContext): { tenantId: stri
 // brand-new cart has nothing to sum, so every amount is zero; optional fields
 // (`shippingNetAmount`, `paidTotalAmount`, etc.) are omitted rather than zeroed, matching how
 // `salesCalculationService` itself only populates them when applicable.
-const EMPTY_CART_TOTALS: SalesDocumentAmounts = {
+export const EMPTY_CART_TOTALS: SalesDocumentAmounts = {
   subtotalNetAmount: 0,
   subtotalGrossAmount: 0,
   discountTotalAmount: 0,
@@ -201,6 +340,7 @@ const createCartCommand: CommandHandler<CartCreateCommandInput, CartCreateResult
   async execute(rawInput, ctx) {
     const now = new Date()
     let fields: ResolvedCartCreateFields
+    let guestFallbackRefusalCode: string | null = null
 
     if (isStorefrontCartCreateInput(rawInput)) {
       const { routeContext } = rawInput
@@ -236,28 +376,30 @@ const createCartCommand: CommandHandler<CartCreateCommandInput, CartCreateResult
         )
       }
       await requireChannelFeature(ctx, parsed.channel)
-      const { tenantId, organizationId } = resolveAuthenticatedScope(ctx)
+      const { tenantId, organizationId } = resolveTrustedCartScope(ctx, parsed.tenantId ?? null)
+      const storeId = parsed.storeId ?? null
+      const customerId = parsed.customerId ?? null
+      const customerUserId = parsed.customerUserId ?? null
+      const identity = await resolveTrustedCartBuyerIdentity(ctx, {
+        channel: parsed.channel,
+        tenantId,
+        organizationId,
+        storeId,
+        customerUserId,
+        customerId,
+      })
+      if (identity.source === 'guest') guestFallbackRefusalCode = identity.refusalCode
       fields = {
         tenantId,
         organizationId,
         channel: parsed.channel,
-        storeId: parsed.storeId ?? null,
+        storeId,
         salesChannelId: parsed.salesChannelId ?? null,
+        // §6a.4: `resolveForBuyer` never sets the currency; it stays the trusted caller's input.
         currencyCode: parsed.currencyCode,
         locale: parsed.locale,
-        taxMode: parsed.taxMode,
-        // No `StoreContext`/`BuyerContext` is resolved on this path at all (§6a.4: "pos, pay_link,
-        // agent and api carts have no channel binding and no buyer digest") — `customerGroupIds`
-        // stays empty and `priceKindId` stays unresolved; only the single `customerId` the trusted
-        // caller supplied is known, so `customerIds` is derived from it rather than copied from a
-        // buyer context that was never resolved.
-        customerId: parsed.customerId ?? null,
-        customerIds: parsed.customerId ? [parsed.customerId] : [],
-        customerUserId: parsed.customerUserId ?? null,
-        customerGroupIds: [],
-        priceKindId: null,
         email: parsed.email ?? null,
-        buyerDigest: '',
+        ...toTrustedBuyerFields(identity, { customerId, customerUserId, taxMode: parsed.taxMode }),
       }
     }
 
@@ -304,6 +446,15 @@ const createCartCommand: CommandHandler<CartCreateCommandInput, CartCreateResult
     })
     em.persist(cart)
     await em.flush()
+
+    if (guestFallbackRefusalCode) {
+      logger.warn('cart.create made a guest pay_link cart: the named buyer did not resolve', {
+        cartId: cart.id,
+        tenantId: cart.tenantId,
+        organizationId: cart.organizationId,
+        code: guestFallbackRefusalCode,
+      })
+    }
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({
@@ -393,6 +544,7 @@ export type CartSummary = {
   promotionEffects: unknown
   requiresApproval: boolean
   approvalId: string | null
+  awaitingApprovalSince: Date | null
   metadata: Record<string, unknown> | null
   salesChannelId: string | null
   lastActivityAt: Date
@@ -443,6 +595,7 @@ export function toCartSummary(cart: Cart): CartSummary {
     promotionEffects: cart.promotionEffects ?? null,
     requiresApproval: cart.requiresApproval,
     approvalId: cart.approvalId ?? null,
+    awaitingApprovalSince: cart.awaitingApprovalSince ?? null,
     metadata: cart.metadata ?? null,
     salesChannelId: cart.salesChannelId ?? null,
     lastActivityAt: cart.lastActivityAt,
@@ -490,7 +643,7 @@ const getCartCommand: CommandHandler<CartGetInput, CartGetResult> = {
       {},
       { tenantId: input.tenantId, organizationId: input.organizationId },
     )
-    if (!cart) return { found: false }
+    if (!cart || isHiddenFromPresentedBuyer(cart, input.freshContext)) return { found: false }
 
     // §5.2 triggers 2-4 — see `lib/triggers.ts`'s own doc comment for the storefront-only
     // caveat on triggers 2/3 and the `totalsComputedAt`-as-staleness-proxy judgment call.
@@ -530,7 +683,7 @@ const getCartCommand: CommandHandler<CartGetInput, CartGetResult> = {
             {},
             { tenantId: input.tenantId, organizationId: input.organizationId },
           )
-          if (!stored) return { found: false }
+          if (!stored || isHiddenFromPresentedBuyer(stored, input.freshContext)) return { found: false }
           return { found: true, cart: toCartSummary(stored) }
         }
       }
@@ -538,6 +691,17 @@ const getCartCommand: CommandHandler<CartGetInput, CartGetResult> = {
 
     return { found: true, cart: toCartSummary(cart) }
   },
+}
+
+/**
+ * §8.4 (D-R5-21): a storefront read never hands an identified basket to another buyer or to
+ * an anonymous request. The route edge checks the owner before `cart.get` runs; this repeats
+ * the check on every row `cart.get` reads, so a login that identified the basket in between
+ * (including while a read-triggered reprice yielded) still gets the uniform `found: false`.
+ */
+function isHiddenFromPresentedBuyer(cart: Cart, freshContext: ResolvedCartRouteContext | undefined): boolean {
+  if (!freshContext || !cart.customerUserId) return false
+  return cart.customerUserId !== (freshContext.customerUserId ?? null)
 }
 
 /**
@@ -559,11 +723,21 @@ function isReadRepriceYield(error: unknown): boolean {
   return code === 'cart_not_active' || code === 'cart_locked'
 }
 
+function isContextDriftTrigger(trigger: CartRepriceTriggerReason): boolean {
+  return (
+    trigger === 'buyer_context_changed'
+    || trigger === 'currency_changed'
+    || trigger === 'locale_changed'
+  )
+}
+
 /**
- * Maps a detected §5.2 trigger onto `cart.reprice`'s own input shape — only the fields the
- * specific trigger actually changed travel along (buyer identity for trigger 2, currency
- * for trigger 3's currency half, locale for trigger 3's locale half); trigger 4 (staleness)
- * carries no field update at all, just the re-price itself.
+ * Maps a detected §5.2 trigger onto `cart.reprice`'s own input shape. For any storefront
+ * context-drift trigger (triggers 2/3), derives ALL supported changed fields between the
+ * persisted cart and the trusted fresh route context (buyer identity, currencyCode, and
+ * locale) so a combined drift — such as a currency or locale change that also alters
+ * `buyerDigest` — is persisted atomically in the first reprice while disclosing one
+ * primary `trigger` reason. Trigger 4 (staleness) carries no field update at all.
  */
 function buildCartRepriceInputForTrigger(
   cart: Cart,
@@ -577,20 +751,24 @@ function buildCartRepriceInputForTrigger(
     trigger: reason,
     routeContext: freshContext,
   }
-  if (reason === 'buyer_context_changed') {
-    return {
-      ...base,
-      buyerDigest: freshContext.buyerDigest,
-      customerId: freshContext.customerId,
-      customerIds: freshContext.customerIds,
-      customerUserId: freshContext.customerUserId,
-      customerGroupIds: freshContext.customerGroupIds,
-      priceKindId: freshContext.priceKindId,
-    }
+  if (!isContextDriftTrigger(reason)) return base
+
+  const delta: CartRepriceInput = { ...base }
+  if (reason === 'buyer_context_changed' || cart.buyerDigest !== freshContext.buyerDigest) {
+    delta.buyerDigest = freshContext.buyerDigest
+    delta.customerId = freshContext.customerId
+    delta.customerIds = freshContext.customerIds
+    delta.customerUserId = freshContext.customerUserId
+    delta.customerGroupIds = freshContext.customerGroupIds
+    delta.priceKindId = freshContext.priceKindId
   }
-  if (reason === 'currency_changed') return { ...base, currencyCode: freshContext.currencyCode }
-  if (reason === 'locale_changed') return { ...base, locale: freshContext.locale }
-  return base
+  if (reason === 'currency_changed' || cart.currencyCode !== freshContext.currencyCode) {
+    delta.currencyCode = freshContext.currencyCode
+  }
+  if (reason === 'locale_changed' || cart.locale !== freshContext.locale) {
+    delta.locale = freshContext.locale
+  }
+  return delta
 }
 
 // ---------------------------------------------------------------------------
@@ -603,16 +781,16 @@ export type CartRepriceInput = {
   tenantId: string
   organizationId: string
   trigger: CartRepriceTriggerReason
-  /** Present only when `trigger === 'buyer_context_changed'`. */
+  /** Present on context-drift triggers (or `admin_reprice`) when buyer context changed. */
   buyerDigest?: string
   customerId?: string | null
   customerIds?: string[] | null
   customerUserId?: string | null
   customerGroupIds?: string[]
   priceKindId?: string | null
-  /** Present only when `trigger === 'currency_changed'`. */
+  /** Present on context-drift triggers when `currencyCode` changed. */
   currencyCode?: string
-  /** Present only when `trigger === 'locale_changed'`. */
+  /** Present on context-drift triggers when `locale` changed. */
   locale?: string
   /**
    * (Step 7.1) The route-edge-resolved context, when the caller has one on hand —
@@ -644,18 +822,57 @@ export type CartRepriceResult = {
   warnings?: CartPromotionWarning[]
 }
 
+/**
+ * §8.4 (D-R5-21): trigger 2 re-identifies in one direction only. A guest basket becomes the
+ * presenting buyer's; an identified basket is never re-identified to another buyer or to
+ * anonymous. Checked on the row re-read under the cart lock, so a request that resolved a
+ * guest basket before a concurrent login identified it cannot turn it back. The answer is the
+ * uniform unknown-cart `404`, and nothing is written.
+ */
+function assertBuyerIdentityChangeAllowed(cart: Cart, input: CartRepriceInput): void {
+  const updatingBuyerIdentity =
+    input.trigger === 'buyer_context_changed'
+    || (isContextDriftTrigger(input.trigger) && (input.buyerDigest !== undefined || input.customerUserId !== undefined))
+  if (!updatingBuyerIdentity) return
+  const storedCustomerUserId = cart.customerUserId ?? null
+  if (storedCustomerUserId !== null && storedCustomerUserId !== (input.customerUserId ?? null)) {
+    throw notFound('[internal] cart not found')
+  }
+}
+
+/**
+ * `admin_reprice` (§10.2) writes only the identity fields the stored-buyer refresh returned, so a
+ * partial or absent refresh never clears a stored field. It never writes `customerUserId` (§8.4:
+ * an identified basket is never re-identified), `taxMode` or `currencyCode`.
+ *
+ * Context-drift triggers (`buyer_context_changed`, `currency_changed`, `locale_changed`) apply
+ * every changed context field present on `input` in one transaction so a currency or locale
+ * change that also updates `buyerDigest` synchronizes `currencyCode`, `locale`, and buyer
+ * identity together on the first reprice.
+ */
 function applyCartRepriceTriggerFields(cart: Cart, input: CartRepriceInput): void {
-  if (input.trigger === 'buyer_context_changed') {
+  if (isContextDriftTrigger(input.trigger)) {
+    const hasBuyerUpdate = input.trigger === 'buyer_context_changed' || input.buyerDigest !== undefined
+    if (hasBuyerUpdate) {
+      if (input.buyerDigest !== undefined) cart.buyerDigest = input.buyerDigest
+      cart.customerId = input.customerId ?? null
+      cart.customerIds = input.customerIds ?? null
+      cart.customerUserId = input.customerUserId ?? null
+      cart.customerGroupIds = input.customerGroupIds ?? []
+      cart.priceKindId = input.priceKindId ?? null
+    }
+    if (input.currencyCode) {
+      cart.currencyCode = input.currencyCode
+    }
+    if (input.locale) {
+      cart.locale = input.locale
+    }
+  } else if (input.trigger === 'admin_reprice') {
     if (input.buyerDigest !== undefined) cart.buyerDigest = input.buyerDigest
-    cart.customerId = input.customerId ?? null
-    cart.customerIds = input.customerIds ?? null
-    cart.customerUserId = input.customerUserId ?? null
-    cart.customerGroupIds = input.customerGroupIds ?? []
-    cart.priceKindId = input.priceKindId ?? null
-  } else if (input.trigger === 'currency_changed' && input.currencyCode) {
-    cart.currencyCode = input.currencyCode
-  } else if (input.trigger === 'locale_changed' && input.locale) {
-    cart.locale = input.locale
+    if (input.customerId !== undefined) cart.customerId = input.customerId
+    if (input.customerIds !== undefined) cart.customerIds = input.customerIds
+    if (input.customerGroupIds !== undefined) cart.customerGroupIds = input.customerGroupIds
+    if (input.priceKindId !== undefined) cart.priceKindId = input.priceKindId
   }
 }
 
@@ -737,7 +954,11 @@ export function prepareCartReprice(args: {
   // `trigger: 'lock'` specifically so this SAME pass runs with a freshly-resolved buyer
   // context (§9, D-R4-22) before `cart.lock` ever checks for a still-flagged line.
   const runWholeCartRevisibilityPass =
-    (input.trigger === 'buyer_context_changed' || input.trigger === 'merge' || input.trigger === 'lock') &&
+    (input.trigger === 'buyer_context_changed' ||
+      (isContextDriftTrigger(input.trigger) && input.buyerDigest !== undefined) ||
+      input.trigger === 'merge' ||
+      input.trigger === 'lock' ||
+      input.trigger === 'admin_reprice') &&
     assortmentScope !== undefined
   const wholeCartRevisibilityPhases: Array<() => Promise<void>> = runWholeCartRevisibilityPass
     ? [
@@ -797,7 +1018,7 @@ export function prepareCartReprice(args: {
   // totals phase closes over the SAME array reference and filters/maps it at its own
   // execution time (after `promotionsPhase` has already run), so it always sees the
   // current set without a second DB round trip.
-  const totalsPhase = buildRecomputeCartTotalsPhase(container, cart, lines, now, changes, adjustments, currencyDecimalPlaces)
+  const totalsPhase = buildRecomputeCartTotalsPhase(container, cart, lines, now, changes, adjustments, currencyDecimalPlaces, em)
 
 
   const emitSideEffects = async (): Promise<void> => {
@@ -959,12 +1180,14 @@ const repriceCartCommand: CommandHandler<CartRepriceInput, CartRepriceResult> = 
     // already only reprices an active, unlocked cart by convention — this enforces that
     // invariant here too, so a stale token cannot reprice a converted/merged/expired/locked
     // cart directly and drift its stored totals away from the order it became.
+    // `admin_reprice` (§10.2) alone also re-prices an `abandoned` basket; this command never
+    // writes `status`, `resolvedAt` or `lastActivityAt`, so the basket stays abandoned.
+    const allowAbandoned = input.trigger === 'admin_reprice'
     assertCartNotLocked(cart)
-    if (cart.status !== 'active') {
+    if (cart.status !== 'active' && !(allowAbandoned && cart.status === 'abandoned')) {
       throw new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status: cart.status })
     }
 
-    const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
     const locked: { plan?: CartRepricePlan } = {}
 
     // §8.1 (rev 10.7, slice CA0b): the status, the lines and the totals this reprice writes
@@ -977,7 +1200,21 @@ const repriceCartCommand: CommandHandler<CartRepriceInput, CartRepriceResult> = 
       [
         async () => {
           await em.refresh(cart)
-          assertCartActiveUnderLock(cart)
+          assertBuyerIdentityChangeAllowed(cart, input)
+          assertCartActiveUnderLock(cart, { allowAbandoned })
+          // Resolve precision against the effective currency this reprice applies
+          // (not the pre-transition stored currency) so currency switches such as
+          // EUR (2 dp) -> JPY (0 dp) calculate line prices, promotions, and totals
+          // at the destination currency's precision in the same transaction.
+          const effectiveCurrencyCode =
+            isContextDriftTrigger(input.trigger) && input.currencyCode
+              ? input.currencyCode
+              : cart.currencyCode
+          const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, {
+            currencyCode: effectiveCurrencyCode,
+            tenantId: cart.tenantId,
+            organizationId: cart.organizationId,
+          })
           const lines = await loadCartRepriceLines(em, cart)
           const plan = prepareCartReprice({ em, container: ctx.container, cart, lines, input, now: new Date(), currencyDecimalPlaces })
           locked.plan = plan

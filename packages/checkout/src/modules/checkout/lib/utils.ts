@@ -151,7 +151,7 @@ export function toMoneyString(value: string | number | null | undefined): string
   return parsed ? decimalToString(parsed) : null
 }
 
-export { normalizeOptionalString, buildCheckoutAttachmentPreviewUrl } from './client-utils'
+export { normalizeOptionalString, buildCheckoutAttachmentPreviewUrl, buildCheckoutPublicLogoUrl } from './client-utils'
 
 function normalizeJsonRecord(value: unknown): Record<string, unknown> {
   if (!value) return {}
@@ -381,7 +381,7 @@ export function verifyCheckoutAccessToken(
 
 export function mapGatewayStatusToCheckoutStatus(status: string | null | undefined): CheckoutTransaction['status'] {
   if (status === 'captured' || status === 'authorized') return 'completed'
-  if (status === 'cancelled') return 'cancelled'
+  if (status === 'cancelled' || status === 'refunded') return 'cancelled'
   if (status === 'expired') return 'expired'
   if (status === 'failed') return 'failed'
   return 'processing'

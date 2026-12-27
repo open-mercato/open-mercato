@@ -19,11 +19,13 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { RowActions } from '@open-mercato/ui/backend/RowActions'
 
 const mockTranslate = (key: string, fallbackOrVars?: unknown) =>
   typeof fallbackOrVars === 'string' ? fallbackOrVars : key
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useLocale: () => 'en',
   useT: () => mockTranslate,
 }))
 
@@ -42,6 +44,7 @@ type TableProps = {
   columns: Array<{ id?: string; cell?: (ctx: { row: { original: Record<string, unknown> } }) => React.ReactNode }>
   data: Array<Record<string, unknown>>
   actions?: React.ReactNode
+  rowActions?: (row: Record<string, unknown>) => React.ReactNode
   perspective?: { tableId?: string }
   pagination?: { pageSize?: number }
   filters?: Array<{ id: string }>
@@ -75,6 +78,9 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
                 {column.cell ? column.cell({ row: { original: row } }) : null}
               </span>
             ))}
+            {props.rowActions ? (
+              <span data-testid={`row-actions-${row.id}`}>{props.rowActions(row)}</span>
+            ) : null}
             <span data-testid={`row-index-${rowIndex}`}>{String(row.id)}</span>
           </div>
         ))}
@@ -176,6 +182,8 @@ import { metadata as workInboxMetadata } from '../page.meta'
 const TASK_ROW = {
   id: 'task-1',
   kind: 'user_task',
+  canClaim: true,
+  canRelease: false,
   moduleId: 'workflows',
   title: 'Approve order',
   description: 'Approve the pending sales order',
@@ -292,7 +300,21 @@ describe('Work Inbox page', () => {
     expect(screen.getByTestId('cell-task-1-title').textContent).toContain('workflows.tasks.overdue')
   })
 
+  test('never offers workflow task mutations for a different provider or a denied task', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue(listResult([
+      { ...DISPOSITION_ROW, canClaim: true, canRelease: true },
+      { ...TASK_ROW, canClaim: false },
+    ]))
+    render(<WorkInboxPage />)
+    await waitFor(() => expect(screen.getByTestId('row-task-1')).toBeTruthy())
+    expect(screen.queryByTestId('action-claim')).toBeNull()
+    expect(screen.queryByTestId('action-unclaim')).toBeNull()
+  })
+
   test('claims a role-queued item and releases a claimed one', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue(listResult([
+      TASK_ROW, { ...TASK_ROW, id: 'task-2', status: 'IN_PROGRESS', claimedBy: 'user-1', canClaim: false, canRelease: true },
+    ]))
     render(<WorkInboxPage />)
 
     await waitFor(() => expect(screen.getByTestId('action-claim')).toBeTruthy())
@@ -306,7 +328,7 @@ describe('Work Inbox page', () => {
 
     await waitFor(() =>
       expect(
-        (apiCall as jest.Mock).mock.calls.some((call) => call[0] === '/api/workflows/tasks/disposition-1/unclaim'),
+        (apiCall as jest.Mock).mock.calls.some((call) => call[0] === '/api/workflows/tasks/task-2/unclaim'),
       ).toBe(true),
     )
   })
@@ -440,12 +462,51 @@ describe('row actions on a host-owned task (issue #7179)', () => {
     expect(hostRow.getByTestId('action-view').getAttribute('data-href')).toBe('/backend/tasks/host-task-1')
   })
 
-  test('regression: a core row keeps its complete action on the task page', async () => {
+  test('regression: a core row keeps its navigation action labeled openToComplete pointing to the task page', async () => {
     render(<WorkInboxPage />)
 
     await waitFor(() => expect(screen.getByTestId('row-core-task-1')).toBeTruthy())
     const coreRow = within(screen.getByTestId('row-core-task-1'))
-    expect(coreRow.getByTestId('action-complete').getAttribute('data-href')).toBe('/backend/tasks/task-1')
+    const completeAction = coreRow.getByTestId('action-complete')
+    expect(completeAction.getAttribute('data-href')).toBe('/backend/tasks/task-1')
+    expect(completeAction.textContent).toBe('workflows.tasks.actions.openToComplete')
+    expect(completeAction.textContent).not.toBe('workflows.tasks.actions.complete')
+  })
+
+  test('in-progress rows show openToComplete and terminal rows hide it (#7892)', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue(
+      listResult([
+        { ...CORE_ROW, id: 'in-progress-1', status: 'IN_PROGRESS', detailHref: '/backend/tasks/in-progress-1' },
+        { ...CORE_ROW, id: 'completed-1', status: 'COMPLETED', detailHref: '/backend/tasks/completed-1' },
+        { ...CORE_ROW, id: 'cancelled-1', status: 'CANCELLED', detailHref: '/backend/tasks/cancelled-1' },
+      ]),
+    )
+    render(<WorkInboxPage />)
+
+    await waitFor(() => expect(screen.getByTestId('row-in-progress-1')).toBeTruthy())
+    const inProgressRow = within(screen.getByTestId('row-in-progress-1'))
+    expect(inProgressRow.getByTestId('action-complete').textContent).toBe('workflows.tasks.actions.openToComplete')
+    expect(inProgressRow.getByTestId('action-complete').getAttribute('data-href')).toBe('/backend/tasks/in-progress-1')
+
+    expect(within(screen.getByTestId('row-completed-1')).queryByTestId('action-complete')).toBeNull()
+    expect(within(screen.getByTestId('row-cancelled-1')).queryByTestId('action-complete')).toBeNull()
+  })
+
+  test('all five shipped locales define openToComplete while preserving complete (#7892)', () => {
+    const i18nDir = join(__dirname, '..', '..', '..', 'i18n')
+    const expected: Record<string, string> = {
+      en: 'Open to complete',
+      pl: 'Otwórz, aby zakończyć',
+      es: 'Abrir para completar',
+      de: 'Zum Abschließen öffnen',
+      ko: '열어서 완료하기',
+    }
+    for (const [locale, expectedLabel] of Object.entries(expected)) {
+      const dict = JSON.parse(readFileSync(join(i18nDir, `${locale}.json`), 'utf8')) as Record<string, string>
+      expect(dict['workflows.tasks.actions.openToComplete']).toBe(expectedLabel)
+      expect(typeof dict['workflows.tasks.actions.complete']).toBe('string')
+      expect(dict['workflows.tasks.actions.complete'].length).toBeGreaterThan(0)
+    }
   })
 
   test('claim-next on a host-owned task opens the host surface', async () => {
@@ -495,5 +556,24 @@ describe('the frozen enterprise row-action spot still resolves', () => {
   test('the enterprise action reads a field the work-inbox row still carries', () => {
     expect(Object.keys(DISPOSITION_ROW)).toContain('proposalId')
     expect(DISPOSITION_ROW.proposalId).toBe('proposal-9')
+  })
+
+  test('passes rowActions directly to DataTable without a duplicate manual actions column', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue(listResult([TASK_ROW]))
+    render(<WorkInboxPage />)
+
+    await waitFor(() => expect(screen.getByTestId('row-task-1')).toBeTruthy())
+    const columnIds = (capturedTableProps?.columns ?? []).map((column) => column.id)
+    expect(columnIds).not.toContain('actions')
+
+    expect(typeof capturedTableProps?.rowActions).toBe('function')
+    const rendered = capturedTableProps?.rowActions?.(TASK_ROW)
+    expect(React.isValidElement(rendered)).toBe(true)
+    if (React.isValidElement(rendered)) {
+      expect(rendered.type).toBe(RowActions)
+      const props = rendered.props as { items?: Array<{ id?: string }> }
+      expect(Array.isArray(props.items)).toBe(true)
+      expect(props.items?.map((item) => item.id)).toEqual(['view', 'claim', 'complete'])
+    }
   })
 })

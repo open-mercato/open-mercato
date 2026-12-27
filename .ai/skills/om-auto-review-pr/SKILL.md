@@ -47,6 +47,10 @@ Before posting the verdict, make the PR's release-note labels right — they are
 3. Mention the label change in the review report. A label fix alone is never a finding and never changes the verdict.
 4. If the title does not read as a release-note line, report it as a **Low/nit** with a suggested title (renaming is the author's call).
 
+## Manual QA instructions
+
+Before writing the manual QA instructions comment, read [`.ai/docs/qa-risk-checklist.md`](../../docs/qa-risk-checklist.md). Add each line from the sections the diff touches as a row, with the actor it names; organization-scope lines are P0 whenever the diff changes an organization-scoped route or a backend page that fetches its own data.
+
 ## Repo conventions the shared workflow already parameterizes
 
 - Base branch: PRs target `main` (config `baseBranch`; backports target `release/vX.Y.x`); the PR's own `baseRefName` stays authoritative for diffs.

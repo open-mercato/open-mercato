@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError, raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { ErrorMessage, LoadingMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { useRecordsEntityGuard } from '@open-mercato/core/modules/entities/components/useRecordsEntityGuard'
 
 type UpdateRecordRequest = (payload: { entityId: string; recordId: string; values: Record<string, unknown> }) => Promise<void>
@@ -38,6 +38,7 @@ export async function submitCustomEntityRecordUpdate(options: {
 }
 
 type RecordsResponse = { items: any[] }
+const EMPTY_FIELDS: CrudField[] = []
 
 export default function EditRecordPage({ params }: { params: { entityId?: string; recordId?: string } }) {
   const t = useT()
@@ -56,57 +57,122 @@ function EditRecordPageInner({ params }: { params: { entityId?: string; recordId
   const t = useT()
   const entityId = decodeURIComponent(params?.entityId || '')
   const recordId = decodeURIComponent(params?.recordId || '')
+  const recordsHref = entityId
+    ? `/backend/entities/user/${encodeURIComponent(entityId)}/records`
+    : '/backend/entities/user'
+  const loadErrorFallback = t('entities.userEntities.records.errors.load', 'Failed to load records')
+  const loadErrorFallbackRef = React.useRef(loadErrorFallback)
+  loadErrorFallbackRef.current = loadErrorFallback
 
   const [initialValues, setInitialValues] = React.useState<Record<string, any> | null>(null)
   const [loading, setLoading] = React.useState(true)
+  const [notFound, setNotFound] = React.useState(false)
+  const [loadError, setLoadError] = React.useState<string | null>(null)
 
   React.useEffect(() => {
     let cancelled = false
+    setInitialValues(null)
+    setNotFound(false)
+    setLoadError(null)
+
+    if (!entityId.trim() || !recordId.trim()) {
+      setNotFound(true)
+      setLoading(false)
+      return () => { cancelled = true }
+    }
+
+    setLoading(true)
+
     async function load() {
       try {
         const j = await readApiResultOrThrow<RecordsResponse>(
           `/api/entities/records?entityId=${encodeURIComponent(entityId)}&page=1&pageSize=1&sortField=id&sortDir=asc&id=${encodeURIComponent(recordId)}`,
           undefined,
-          { errorMessage: 'Failed to load record', fallback: { items: [] } },
+          { errorMessage: loadErrorFallbackRef.current, fallback: { items: [] } },
         )
+        if (cancelled) return
         const item = (j.items || []).find((x: any) => String(x.id) === String(recordId)) || null
-        if (!cancelled) setInitialValues(item || {})
-      } catch {
-        if (!cancelled) setInitialValues({})
+        if (!item) {
+          setInitialValues(null)
+          setNotFound(true)
+          return
+        }
+        setInitialValues(item)
+      } catch (err) {
+        if (cancelled) return
+        const status =
+          typeof err === 'object' && err !== null && 'status' in err
+            ? (err as { status?: unknown }).status
+            : undefined
+        if (status === 404) {
+          setInitialValues(null)
+          setNotFound(true)
+          return
+        }
+        setInitialValues(null)
+        setLoadError(
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : loadErrorFallbackRef.current,
+        )
       } finally {
         if (!cancelled) setLoading(false)
       }
     }
-    if (entityId && recordId) load()
+    void load()
     return () => { cancelled = true }
   }, [entityId, recordId])
 
   const schema = React.useMemo(() => z.object({}).passthrough(), [])
 
-  const fields: CrudField[] = []
+  if (loading) {
+    return <LoadingMessage label={t('entities.userEntities.records.loading', 'Loading record...')} />
+  }
+
+  if (notFound) {
+    return (
+      <RecordNotFoundState
+        label={t('entities.userEntities.records.errors.notFound', 'Record not found')}
+        backHref={recordsHref}
+      />
+    )
+  }
+
+  if (loadError) {
+    return <ErrorMessage label={loadError} />
+  }
+
+  if (!initialValues) {
+    return (
+      <RecordNotFoundState
+        label={t('entities.userEntities.records.errors.notFound', 'Record not found')}
+        backHref={recordsHref}
+      />
+    )
+  }
 
   return (
     <CrudForm
       title={t('entities.userEntities.records.form.editTitle', 'Edit record')}
       titleHeadingLevel={1}
-      backHref={`/backend/entities/user/${encodeURIComponent(entityId)}/records`}
+      backHref={recordsHref}
       schema={schema}
-      fields={fields}
+      fields={EMPTY_FIELDS}
       entityId={entityId}
       customEntity
-      initialValues={initialValues || {}}
+      initialValues={initialValues}
       optimisticLockUpdatedAt={
-        typeof initialValues?.updatedAt === 'string'
+        typeof initialValues.updatedAt === 'string'
           ? initialValues.updatedAt
-          : typeof initialValues?.updated_at === 'string'
+          : typeof initialValues.updated_at === 'string'
             ? initialValues.updated_at
             : null
       }
-      isLoading={loading}
+      isLoading={false}
       loadingMessage={t('entities.userEntities.records.loading', 'Loading record...')}
       submitLabel={t('entities.userEntities.records.form.submitSave', 'Save')}
-      cancelHref={`/backend/entities/user/${encodeURIComponent(entityId)}/records`}
-      successRedirect={`/backend/entities/user/${encodeURIComponent(entityId)}/records`}
+      cancelHref={recordsHref}
+      successRedirect={recordsHref}
       onSubmit={async (values) => {
         await submitCustomEntityRecordUpdate({
           entityId,
@@ -127,7 +193,7 @@ function EditRecordPageInner({ params }: { params: { entityId?: string; recordId
           await raiseCrudError(call.response, t('entities.userEntities.records.errors.deleteFailed', 'Failed to delete record'))
         }
         // navigate back
-        if (typeof window !== 'undefined') window.location.href = `/backend/entities/user/${encodeURIComponent(entityId)}/records`
+        if (typeof window !== 'undefined') window.location.href = recordsHref
       }}
     />
   )

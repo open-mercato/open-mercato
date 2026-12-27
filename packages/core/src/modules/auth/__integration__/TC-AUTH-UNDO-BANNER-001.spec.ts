@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
 import { createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
-import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { getTokenContext, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { deserializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
+import { workspaceStorageKey } from '@open-mercato/ui/backend/utils/workspaceStorage'
 
 export const integrationMeta = { dependsOnModules: ['auth', 'audit_logs'] }
 
@@ -38,12 +39,15 @@ for (const canUndo of [false, true]) {
       expect(createdRoleId).toBeTruthy()
       const operation = deserializeOperationMetadata(response.headers()['x-om-operation'])
       expect(operation).not.toBeNull()
-      await page.addInitScript((entry) => {
-        window.localStorage.setItem('om:last-operations:v1', JSON.stringify({
+      const scope = getTokenScope(actorToken)
+      const storageKey = workspaceStorageKey('last-operations:v1', scope.userId, scope)
+      expect(storageKey).toBeTruthy()
+      await page.addInitScript(({ key, entry }) => {
+        window.localStorage.setItem(key, JSON.stringify({
           stack: [{ ...entry, receivedAt: Date.now() }],
           undone: [],
         }))
-      }, operation)
+      }, { key: storageKey!, entry: operation })
       const chromeResponse = page.waitForResponse((candidate) => candidate.url().includes('/api/auth/admin/nav') && candidate.request().method() === 'GET')
       await page.goto('/backend/roles')
       await chromeResponse

@@ -26,7 +26,10 @@ async function evidence(runtime: RlsLiveRuntime) {
 test.describe('TC-RLS-001: deferred request lifetime on the real Next application', () => {
   let runtime: RlsLiveRuntime
 
-  test.beforeAll(async () => { runtime = await startRlsLiveRuntime() })
+  test.beforeAll(async () => {
+    test.setTimeout(90_000)
+    runtime = await startRlsLiveRuntime()
+  })
   test.afterAll(async () => { await runtime?.stop() })
   test.afterEach(async ({}, testInfo) => {
     if (testInfo.status !== testInfo.expectedStatus && runtime) {

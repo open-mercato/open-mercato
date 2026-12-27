@@ -1,6 +1,6 @@
 export const metadata = {
   requireAuth: true,
-  requireFeatures: ['catalog.products.view'],
+  requireFeatures: ['catalog.pricing.view'],
   pageTitle: 'Price rules',
   pageTitleKey: 'catalog.prices.page.title',
   pageGroup: 'Catalog',

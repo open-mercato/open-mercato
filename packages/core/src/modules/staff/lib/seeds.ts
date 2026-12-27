@@ -804,6 +804,7 @@ export async function seedStaffTeamExamples(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       deletedAt: null,
+      kind: 'human',
     },
     undefined,
     { tenantId: scope.tenantId, organizationId: scope.organizationId },

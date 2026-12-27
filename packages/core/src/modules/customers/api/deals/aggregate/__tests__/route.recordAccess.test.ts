@@ -27,6 +27,7 @@ const em = {
 function createContainer() {
   return {
     resolve: jest.fn((name: string) => {
+      if (name === 'moduleConfigService') return undefined
       if (name === 'em') return em
       if (name === 'exchangeRateService') return { getRates: jest.fn(async () => new Map()) }
       if (name === 'baseCurrencyService') return { resolveBaseCurrency: jest.fn(async () => ({ status: 'resolved', code: 'USD' })) }

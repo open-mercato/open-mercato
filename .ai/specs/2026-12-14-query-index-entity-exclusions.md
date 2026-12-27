@@ -1,0 +1,98 @@
+# Query index entity exclusions
+
+## TLDR
+
+Operators can exclude exact entity types from the query index and its PostgreSQL search tokens. The setting is optional and empty by default.
+
+## Overview
+
+This design originated in [PR #12516](https://github.com/open-mercato/open-mercato/pull/12516), for [issue #5583](https://github.com/open-mercato/open-mercato/issues/5583). Runtime implementation merged through [PR #12518](https://github.com/open-mercato/open-mercato/pull/12518) at `0920ce4f5a2e5a421788962c11de02c5bf6b00dc` on 2026-12-14. This document preserves the design and reconciles it with current code; it introduces no runtime changes. Deployment has not been verified, so it remains outside `implemented/`.
+
+## Problem statement
+
+Before this option, an operator could exclude individual fields from tokenization, but a rebuild could still copy an entity's full row into `entity_indexes.doc`. Deployments that already query a payload-bearing entity through its owner module need a way to avoid storing that extra projection. [Issue #5583](https://github.com/open-mercato/open-mercato/issues/5583)
+
+## Proposed solution
+
+`OM_QUERY_INDEX_ENTITY_BLOCKLIST` accepts a comma-separated list of exact `module:entity` identifiers. Entries are trimmed, empty entries ignored, and matching uses literal set membership (no wildcard or prefix expansion). A typo is not rejected by this predicate; it can leave the intended entity indexed. The query index skips these entities during new projection writes, single and bulk rebuilds, and token replacement. When ordinary index maintenance revisits a blocked record, the existing missing-document path removes its projection and requests token cleanup in the record's resolved scope. Scope resolution still uses source metadata/rows when necessary; exclusion does not permit unscoped deletion. Token maintenance can fail or be deferred, so revisiting a record is not proof that all derived data has been erased.
+
+## Architecture
+
+- Keep the predicate in the query-index module. Reuse it before projection assembly and batch persistence, before CLI and worker rebuilds read source records, and in the token writer's existing excluded-type branch.
+- Log a blocked rebuild once per entity per process. Preserve existing job boundaries and keep explicit scoped purge available for existing projections.
+- Out of scope are schema changes, new commands, changes to full-text or vector strategies, and automatic removal of pre-existing index rows for records that are never revisited.
+
+## Data Models
+
+The existing `entity_indexes` projection and PostgreSQL search-token tables stay in place.
+
+## API Contracts
+
+Public route schemas and event scopes stay in place. The setting controls derived index writes. It leaves the source records and their authorization unchanged.
+
+## Migration & Backward Compatibility
+
+Set the same value wherever query-index work runs. An empty value preserves existing behavior. For queries requesting custom-field or localized data, the existing hybrid query engine treats a blocked entity as having no index rows and uses the basic query engine fallback. Automatic reindex scheduling is also skipped for blocked types. This does not imply every list query takes the fallback or that token-search behavior is unchanged. Token search for a blocked type may return fewer matches.
+
+Use the existing scoped `mercato query_index purge --entity <entityId> --tenant <tenantId> --org <organizationId>` operation for old projection rows where needed. For organization-scoped entities, run it once per organization: omitting `--org` targets null-organization rows, not every organization. The command schedules a persistent purge job; verify its completion and any maintenance errors rather than treating scheduling as successful deletion. That purge removes projections, not search tokens. Historical tokens need successful per-record maintenance; the configuration itself does not scan or clear stored rows.
+
+Removing an ID from the setting across the same processes allows existing rebuild commands to repopulate its index; restoration still depends on successful maintenance. The source records are not deleted by this option.
+
+## Risks & Impact Review
+
+| Scenario / severity | Affected area | Mitigation | Residual risk |
+| --- | --- | --- | --- |
+| Mistyped ID fails to exclude the intended entity (high for sensitive payloads) | Derived projection/token storage | Verify exact registered IDs; the predicate does not validate names or expand wildcards. | A misspelled ID is silently unmatched. |
+| Processes disagree about exclusions (high) | App, workers, CLI | Set the same value wherever query-index work runs. | A process with old configuration can continue writing derived rows. |
+| Historical rows or failed/deferred token cleanup survive (high) | Existing projections and tokens | Separate scoped projection purge from successful per-record token cleanup; inspect maintenance errors. | Configuration is not erasure, and purge does not clear historical tokens. |
+| Blocked token matches decrease or basic fallback costs more (medium) | Search results and query latency | Verify affected list/filter/sort/search paths before operator rollout. | No latency benchmark or runtime rollout is established by this document. |
+
+## Resolved assumptions (autonomous defaults)
+
+- Leave the opt-in list empty by default so existing deployments retain their current search behavior.
+- Retain the platform's separate unconditional reserved-entity safeguards.
+- Keep full-text and vector behavior outside this option because this issue concerns the query-index projection and its tokens.
+
+## Implementation Plan (historical)
+
+These steps describe the design delivered by #12518, not new implementation work for this documentation change.
+
+1. Add the exact-match configuration predicate and use the existing scoped delete path when normal writes encounter a blocked type.
+2. Skip blocked types at the reindex and rebuild entry points and in batch persistence. Extend the token writer's existing exclusion rule.
+3. Test exact matching, the default path, skipped scans, and scoped removal for an ordinary write. Exercise real query-index entry points against disposable PostgreSQL using synthetic entities and cleanup. Document the option and its cleanup limits.
+
+## Existing implementation and coverage
+
+The operator reference is [JSONB indexing layer — entity exclusions](../../apps/docs/docs/framework/database/query-index.mdx#exclude-entity-types-from-the-query-index); it owns operational instructions. These references ground this design without duplicating implementation:
+
+| Behavior | Current source | Existing coverage inspected |
+| --- | --- | --- |
+| Empty default; trimmed exact IDs; no source scan for excluded reindex | [Predicate](../../packages/core/src/modules/query_index/lib/entity-exclusions.ts) and [reindexer](../../packages/core/src/modules/query_index/lib/reindexer.ts) | [Entity guard tests](../../packages/core/src/modules/query_index/__tests__/reindexer-entity-guard.test.ts) |
+| Projection/token cleanup stays within entity, record, tenant and organization; blocked batch inserts nothing | [Indexer](../../packages/core/src/modules/query_index/lib/indexer.ts) and [batch writer](../../packages/core/src/modules/query_index/lib/batch.ts) | [PostgreSQL orphan-token tests](../../packages/core/src/modules/query_index/__tests__/stale-orphan-tokens.pg.test.ts) |
+| Blocked types report no index rows and do not schedule automatic reindex | [Hybrid engine](../../packages/core/src/modules/query_index/lib/engine.ts) | [Index presence tests](../../packages/core/src/modules/query_index/__tests__/index-any-rows.test.ts) and [auto-reindex tests](../../packages/core/src/modules/query_index/__tests__/auto-reindex-debounce.test.ts) |
+| CLI skips blocked rebuild/reindex entries; projection purge remains distinct | [CLI](../../packages/core/src/modules/query_index/cli.ts), [purge subscriber](../../packages/core/src/modules/query_index/subscribers/purge.ts) and [purge helper](../../packages/core/src/modules/query_index/lib/purge.ts) | Static source comparison with the operator reference; no CLI operation executed |
+
+These tests were read for traceability, not rerun by this documentation change. There are no new API/UI paths or executable changes to cover here. Runtime regression/security QA is separate.
+
+## Provenance
+
+- Original design commit: [`641f01dbea2512fbae85ab6abea5c2288341a2ad`](https://github.com/open-mercato/open-mercato/commit/641f01dbea2512fbae85ab6abea5c2288341a2ad), authored by `open-mercato-maintenance[bot] <352800588+open-mercato-maintenance[bot]@users.noreply.github.com>` on 2026-12-14 at 11:45:08 UTC. Its original author/date and source SHA are preserved in the carried commit; the source has no `Co-authored-by` trailers.
+- [pkarw's approval on 2026-12-15](https://github.com/open-mercato/open-mercato/pull/12516#pullrequestreview-6347667006) applies to that exact source head. It is historical review provenance, not approval of this reconciliation or evidence of deployment.
+- Issue #5583 and implementation #12518 remain the originating request and delivered-runtime references. This documentation change does not reopen the issue or replay implementation; source PR disposition and independent replacement approval are separate maintainer actions.
+
+## Final Compliance Report
+
+No schema, public route, event, ACL, CLI or runtime contract is changed by this documentation replacement. Runtime code and tests already exist on main; documentary review does not establish a fresh runtime test pass or deployment.
+
+| Rule source | Result for this replacement |
+| --- | --- |
+| Root/specs AGENTS: scope, naming, lifecycle | One original dated OSS spec plus its own execution plan; no move to `implemented/` without deployment evidence. |
+| BACKWARD_COMPATIBILITY.md | No executable surface changes; existing setting, tables, scopes and commands retained. |
+| Spec review: correctness, risks, testability | Current code/test/doc links, concrete residual risks and scoped cleanup limits above. |
+| QA and approval provenance | Markdown parsing/link checks are documentation QA; existing test inspection and old approval establish neither a new runtime test pass nor independent replacement approval. |
+| UI, new entities, money, migrations | No affected surface; no UI prototype or new API/UI integration paths in this replacement. |
+
+## Changelog
+
+- 2026-12-14 — Proposed query-index entity exclusions.
+- 2026-12-16 — Reconciled merged implementation status, historical plan, exact-match pitfalls, query fallback, scoped cleanup limits, existing coverage and original author/review provenance; retained the original design path.

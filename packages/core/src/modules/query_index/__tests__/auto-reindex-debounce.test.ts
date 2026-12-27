@@ -119,4 +119,20 @@ describe('scheduleAutoReindex debounce', () => {
 
     expect(emitEvent).toHaveBeenCalledTimes(2)
   })
+
+  test('does not schedule a reindex for a configured entity exclusion', async () => {
+    const environment = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_QUERY_INDEX_ENTITY_BLOCKLIST: 'messages:message',
+    })
+    try {
+      const emitEvent = jest.fn().mockResolvedValue(undefined)
+      buildEngine(emitEvent).scheduleAutoReindex('messages:message', { tenantId: 'debounce-excluded', organizationId: 'organization-1' })
+      await flushScheduledEvent()
+
+      expect(emitEvent).not.toHaveBeenCalled()
+    } finally {
+      environment.restore()
+    }
+  })
 })

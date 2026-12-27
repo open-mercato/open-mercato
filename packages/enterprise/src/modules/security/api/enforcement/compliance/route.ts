@@ -49,7 +49,12 @@ export async function GET(req: Request) {
 
   try {
     await assertEnforcementAudienceAccess(context, parsedQuery.data.audience)
-    await assertActorOwnsEnforcementScope(context, parsedQuery.data.scope, parsedQuery.data.scopeId)
+    await assertActorOwnsEnforcementScope(
+      context,
+      parsedQuery.data.scope,
+      parsedQuery.data.scopeId,
+      parsedQuery.data.audience,
+    )
     const actor = await resolveActorContext(context)
     if (parsedQuery.data.audience === EnforcementAudience.PORTAL) {
       const portalReport = await context.enforcementService.getPortalComplianceReport(

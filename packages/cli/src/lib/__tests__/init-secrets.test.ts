@@ -1,7 +1,28 @@
 import { getPasswordPolicy, validatePassword } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { resolveInitDerivedSecrets, resolveInitSuperadminCredentials, resolveStandaloneDevSuperadminWarning } from '../init-secrets'
+import {
+  resolveInitDerivedSecrets,
+  resolveInitSuperadminCredentials,
+  resolveInitSuperadminDisplayPassword,
+  resolveStandaloneDevSuperadminWarning,
+} from '../init-secrets'
+
+describe('resolveInitSuperadminDisplayPassword', () => {
+  it.each(['production', ' Production '])('redacts the production password for %s', (nodeEnv) => {
+    expect(resolveInitSuperadminDisplayPassword('Unique-Owner-937!', { NODE_ENV: nodeEnv, LC_ALL: 'en' }))
+      .toBe('as provided')
+  })
+
+  it.each([undefined, 'development', 'test', 'staging'])('retains non-production display for %s', (nodeEnv) => {
+    expect(resolveInitSuperadminDisplayPassword('secret', { NODE_ENV: nodeEnv })).toBe('secret')
+  })
+
+  it('uses the existing CLI locale for the redaction marker', () => {
+    expect(resolveInitSuperadminDisplayPassword('Unique-Owner-937!', { NODE_ENV: 'production', LC_ALL: 'pl_PL.UTF-8' }))
+      .toBe('zgodnie z podanym hasłem')
+  })
+})
 
 describe('resolveStandaloneDevSuperadminWarning', () => {
   it('names the email setting when --email overrides the development default', () => {
@@ -168,7 +189,7 @@ describe('production bootstrap superadmin credentials', () => {
   it('prefers command arguments over environment overrides', () => {
     expect(resolveInitSuperadminCredentials(['--email=owner@example.test', '--password=Unique-Owner-937!'], {
       NODE_ENV: ' Production ', OM_INIT_SUPERADMIN_PASSWORD: 'password', OM_INIT_SUPERADMIN_EMAIL: 'other@example.test',
-    })).toEqual({ email: 'owner@example.test', password: 'Unique-Owner-937!', skipPasswordPolicy: false })
+    })).toEqual({ email: 'owner@example.test', password: 'Unique-Owner-937!', skipPasswordPolicy: false, isDemoOwner: false })
   })
 
   it('uses the CLI locale for operator-facing production diagnostics', () => {
@@ -186,25 +207,61 @@ describe('production bootstrap superadmin credentials', () => {
 
   it.each([undefined, 'development', 'test', 'staging'])('preserves non-production defaults for %s', (nodeEnv) => {
     expect(resolveInitSuperadminCredentials([], { NODE_ENV: nodeEnv })).toEqual({
-      email: 'superadmin@acme.com', password: 'secret', skipPasswordPolicy: true,
+      email: 'superadmin@acme.com', password: 'secret', skipPasswordPolicy: true, isDemoOwner: true,
     })
     expect(resolveInitSuperadminCredentials([], { NODE_ENV: nodeEnv, OM_INIT_SUPERADMIN_PASSWORD: 'password' }).password).toBe('password')
     expect(resolveInitSuperadminCredentials(['--skip-password-policy=false'], { NODE_ENV: nodeEnv }).skipPasswordPolicy).toBe(false)
   })
+
+  it('classifies the init owner by password source, keeping email-only overrides as demo owners', () => {
+    const defaults = resolveInitSuperadminCredentials([], {})
+    expect(resolveInitSuperadminCredentials([`--email=${defaults.email}`], {}).isDemoOwner).toBe(true)
+    expect(resolveInitSuperadminCredentials([], { OM_INIT_SUPERADMIN_EMAIL: defaults.email }).isDemoOwner).toBe(true)
+    expect(resolveInitSuperadminCredentials(['--email=custom-owner@example.test'], {}).isDemoOwner).toBe(true)
+    expect(resolveInitSuperadminCredentials([`--password=${defaults.password}`], {}).isDemoOwner).toBe(false)
+    expect(resolveInitSuperadminCredentials([], { OM_INIT_SUPERADMIN_PASSWORD: defaults.password }).isDemoOwner).toBe(false)
+    expect(resolveInitSuperadminCredentials(['--email=custom-owner@example.test', `--password=${defaults.password}`], {}).isDemoOwner).toBe(false)
+  })
 })
 
 describe('full-app Compose bootstrap defaults', () => {
-  it.each(['starters/docker/compose.fullapp.yml', 'packages/create-app/template/docker-compose.fullapp.yml'])(
-    '%s cannot bootstrap predictable production credentials', (composePath) => {
+  const regularCompose = ['starters/docker/compose.fullapp.yml', 'docker-compose.fullapp.yml', 'packages/create-app/template/docker-compose.fullapp.yml']
+  const developmentCompose = ['starters/docker/compose.fullapp.dev.yml', 'docker-compose.fullapp.dev.yml', 'packages/create-app/template/docker-compose.fullapp.dev.yml']
+
+  it.each([...developmentCompose, ...regularCompose])(
+    '%s distinguishes automatic demo credentials from explicitly configured owners', (composePath) => {
       const compose = readFileSync(path.resolve(__dirname, '../../../../..', composePath), 'utf8')
-      const fallback = compose.match(/OM_INIT_SUPERADMIN_PASSWORD: \$\{OM_INIT_SUPERADMIN_PASSWORD:-(.*?)\}/)?.[1]
+      expect(compose).toMatch(/OM_INIT_SUPERADMIN_PASSWORD: \$\{OM_INIT_SUPERADMIN_PASSWORD:-\}/)
+      const fallback = compose.match(/OM_INIT_DEV_FALLBACK_PASSWORD: \$\{OM_INIT_DEV_FALLBACK_PASSWORD:-(.*?)\}/)?.[1]
       expect(fallback).toBeDefined()
-      expect(() => resolveInitSuperadminCredentials([], {
-        NODE_ENV: 'production', OM_INIT_SUPERADMIN_PASSWORD: fallback,
-      })).toThrow('requires a unique superadmin password')
-      expect(resolveInitSuperadminCredentials([], {
-        NODE_ENV: 'development', OM_INIT_SUPERADMIN_PASSWORD: fallback,
-      }).password).toBe(fallback)
+      const env = { NODE_ENV: 'development', OM_INIT_SUPERADMIN_PASSWORD: '', OM_INIT_DEV_FALLBACK_PASSWORD: fallback }
+      const credentials = resolveInitSuperadminCredentials([], env)
+      expect(credentials).toMatchObject({ password: fallback, isDemoOwner: true })
+      expect(resolveStandaloneDevSuperadminWarning(credentials, env)).toBeNull()
+      const starterEnv = { ...env, OM_INIT_DEV_FALLBACK_EMAIL: 'owner@example.test', OM_INIT_DEV_FALLBACK_PASSWORD: 'starter-demo-fixture' }
+      expect(resolveInitSuperadminCredentials([], starterEnv)).toMatchObject({
+        email: starterEnv.OM_INIT_DEV_FALLBACK_EMAIL, password: starterEnv.OM_INIT_DEV_FALLBACK_PASSWORD, isDemoOwner: true,
+      })
+      expect(resolveInitSuperadminCredentials([], { ...env, OM_INIT_SUPERADMIN_PASSWORD: fallback }).isDemoOwner).toBe(false)
+      expect(resolveInitSuperadminCredentials([], { ...env, OM_INIT_SUPERADMIN_EMAIL: credentials.email }).isDemoOwner).toBe(true)
+      expect(compose.match(/^\s+OM_INIT_DEV_FALLBACK_EMAIL: \$\{OM_INIT_DEV_FALLBACK_EMAIL:-\}/gm)).toHaveLength(2)
+      expect(compose.match(/^\s+OM_INIT_DEV_FALLBACK_PASSWORD:/gm)).toHaveLength(1)
+      expect(() => resolveInitSuperadminCredentials([], { ...env, NODE_ENV: 'production' })).toThrow('requires a unique superadmin password')
+    },
+  )
+
+  it.each(regularCompose)(
+    '%s requires explicit production credentials regardless of the development fallback', (composePath) => {
+      const compose = readFileSync(path.resolve(__dirname, '../../../../..', composePath), 'utf8')
+      expect(compose).toMatch(/NODE_ENV: \$\{NODE_ENV:-production\}/)
+      const fallback = compose.match(/OM_INIT_DEV_FALLBACK_PASSWORD: \$\{OM_INIT_DEV_FALLBACK_PASSWORD:-(.*?)\}/)?.[1]
+      expect(fallback).toBeDefined()
+      const env = { NODE_ENV: 'production', OM_INIT_DEV_FALLBACK_EMAIL: 'demo@example.test', OM_INIT_DEV_FALLBACK_PASSWORD: fallback }
+      expect(() => resolveInitSuperadminCredentials([], env)).toThrow('requires a unique superadmin password')
+      expect(() => resolveInitSuperadminCredentials([], { ...env, OM_INIT_SUPERADMIN_PASSWORD: fallback })).toThrow('requires a unique superadmin password')
+      expect(resolveInitSuperadminCredentials([], { ...env, OM_INIT_SUPERADMIN_PASSWORD: 'Unique-Owner-937!' })).toMatchObject({
+        email: 'superadmin@acme.com', password: 'Unique-Owner-937!', isDemoOwner: false,
+      })
     },
   )
 })

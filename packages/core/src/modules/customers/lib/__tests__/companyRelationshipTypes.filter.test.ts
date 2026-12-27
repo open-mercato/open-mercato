@@ -60,6 +60,10 @@ describe('rewriteCompanyRelationshipTypeFilterRules', () => {
     expect(executeQuery).toHaveBeenCalledTimes(1)
     const [{ sql, parameters }] = executeQuery.mock.calls[0]
     expect(sql).toContain('from customer_company_relationship_types')
+    expect(sql).toContain('company.id = assignment.company_entity_id')
+    expect(sql).toContain('company.tenant_id = assignment.tenant_id')
+    expect(sql).toContain('company.organization_id = assignment.organization_id')
+    expect(sql).toContain('company.deleted_at is null')
     expect(sql).toContain('tenant_id = $1 and organization_id = any($2::uuid[])')
     expect(sql).toContain('group by company_entity_id')
     if (operator === 'is_empty') {
@@ -114,7 +118,8 @@ describe('rewriteCompanyRelationshipTypeFilterRules', () => {
     await rewriteCompanyRelationshipTypeFilterRules(tree, { ...scope, organizationIds: null })
     await rewriteCompanyRelationshipTypeFilterRules(tree, { ...scope, organizationIds: [] })
     const [tenantOnly, noOrganizations] = executeQuery.mock.calls.map(([query]) => query)
-    expect(tenantOnly.sql).not.toContain('organization_id')
+    expect(tenantOnly.sql).not.toContain('organization_id = any(')
+    expect(tenantOnly.sql).toContain('company.organization_id = assignment.organization_id')
     expect(tenantOnly.parameters).toEqual(['tenant', 20_001])
     expect(noOrganizations.sql).toContain('organization_id = any($2::uuid[])')
     expect(noOrganizations.parameters).toEqual(['tenant', [], 20_001])

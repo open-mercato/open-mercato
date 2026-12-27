@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { type AuthContext, getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { checkLiveInstallationSuperAdmin } from '@open-mercato/shared/lib/auth/installationSuperAdmin'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -9,6 +9,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/core'
+import { schedulerExecutionBacklogSchema } from '../../../../trigger-provider/health.js'
 import { readSchedulerTriggerStatus } from '../../../../trigger-provider/runtime.js'
 import { readPostgresDeploymentHealthFromEm } from '../../lib/postgresTriggerStore.js'
 
@@ -27,6 +28,7 @@ const triggerStatusResponseSchema = z.object({
   state: z.enum(['healthy', 'degraded', 'unknown']),
   observedAt: z.string().datetime().nullable(),
   reasonCode: z.string().optional(),
+  executionBacklog: schedulerExecutionBacklogSchema.optional(),
 })
 
 const triggerStatusQuerySchema = z.object({
@@ -37,9 +39,9 @@ const errorResponseSchema = z.object({
   error: z.string(),
 })
 
-export async function GET(req: NextRequest) {
+export async function GET(req: NextRequest, context?: { auth?: AuthContext }) {
   const { translate } = await resolveTranslations()
-  const auth = await getAuthFromRequest(req)
+  const auth = context?.auth === undefined ? await getAuthFromRequest(req) : context.auth
   if (!auth?.sub) {
     return NextResponse.json(
       { error: translate('scheduler.error.unauthorized', 'Unauthorized') },
@@ -81,6 +83,7 @@ export async function GET(req: NextRequest) {
       state: status.state,
       observedAt: status.observedAt,
       ...(status.reasonCode ? { reasonCode: status.reasonCode } : {}),
+      ...(status.executionBacklog ? { executionBacklog: status.executionBacklog } : {}),
     })
 
     return NextResponse.json(sanitized, {

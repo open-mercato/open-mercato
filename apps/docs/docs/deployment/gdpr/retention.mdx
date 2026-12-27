@@ -1,0 +1,114 @@
+---
+title: Data retention
+description: Operational retention windows, copies not removed by per-subject erasure, business-record retention, periodic review of inactive people, and statutory retention periods.
+---
+
+> **Not legal advice:** This page describes Open Mercato's current retention mechanisms and operational defaults. It is not legal advice and does not set legal retention periods for your business. The controller decides retention periods and verifies national statutory rules.
+
+References: [GDPR Art. 5(1)(e) and Recital 39](https://eur-lex.europa.eu/eli/reg/2016/679/oj), [CNIL sheet 14](https://www.cnil.fr/en/sheet-ndeg14-define-data-retention-period), [CNIL retention periods](https://www.cnil.fr/fr/passer-laction/les-durees-de-conservation-des-donnees), and [VAT Directive 2006/112/EC Art. 247](https://eur-lex.europa.eu/eli/dir/2006/112/oj).
+
+## Current retention windows
+
+Every scheduled pruner requires background workers and the scheduler to be running (see [Hardening](./hardening#6-run-workers-and-the-scheduler-oss--enterprise)).
+
+| Store / table | Current default | Setting | Edition | Status & source |
+|---|---|---|---|---|
+| Access logs (`access_logs`) | 7 days (core entities), 8 hours (non-core) | `AUDIT_LOGS_CORE_RETENTION_DAYS`, `AUDIT_LOGS_NON_CORE_RETENTION_HOURS` | OSS | Shipped (inline prune; `packages/core/src/modules/audit_logs/services/accessLogService.ts:103-104`) |
+| AI agent runs (`ai_agent_runs`) | 30 days | `AI_AGENT_RUNS_RETENTION_DAYS` | OSS | Shipped (scheduled worker; `packages/ai-assistant/src/modules/ai_assistant/workers/ai-agent-run-prune.ts:11,42`, `setup.ts:133`) |
+| AI token usage events (`ai_token_usage_events`) | 90 days | `AI_TOKEN_USAGE_EVENTS_RETENTION_DAYS` | OSS | Shipped (scheduled worker; `packages/ai-assistant/src/modules/ai_assistant/workers/ai-token-usage-prune.ts:11,43`, `setup.ts:91`) |
+| Payment session initializations | 24 hours | Built-in replay window (`PAYMENT_SESSION_REPLAY_WINDOW_MS`) | OSS | Shipped (`packages/core/src/modules/payment_gateways/lib/session-idempotency.ts:9,149-162`) |
+| Resolved carts & cascaded `cart_idempotency_keys` | 90 days | Built-in sweep (`PURGE_RETENTION_DAYS`) | OSS | Shipped (`packages/cart/src/modules/cart/lib/sweepConfig.ts:41`, `sweepers.ts:300-350`) |
+| Data Exit archive parts (encrypted / plain) | 7 days / 48 hours | `OM_DATA_EXIT_RETENTION_DAYS`, `OM_DATA_EXIT_PLAIN_RETENTION_HOURS` | Enterprise | Shipped (`packages/enterprise/src/modules/data_exit/lib/config.ts:16-20`) |
+| Data Exit erasure reports | 90 days | `OM_DATA_EXIT_ERASURE_REPORT_RETENTION_DAYS` | Enterprise | Shipped (`packages/enterprise/src/modules/data_exit/lib/constants.ts:63`) |
+| Privacy request inbox: intake source IP | 90 days (enforced even on open cases) | `OM_PRIVACY_IP_RETENTION_DAYS` | Enterprise | Shipped (`packages/enterprise/src/modules/privacy/lib/constants.ts:133-152`, `workers/retention-sweep.ts`) |
+| Privacy request inbox: closed-case subject links | 365 days (preserves minimized ledger) | `OM_PRIVACY_CASE_RETENTION_DAYS` | Enterprise | Shipped (`packages/enterprise/src/modules/privacy/lib/constants.ts:133-152`, `workers/retention-sweep.ts`) |
+| Backups archive retention | 35 days | `OM_BACKUP_RETENTION_DAYS` | Enterprise | Shipped (`packages/enterprise/src/modules/backups/lib/config.ts:26,245`) |
+| Agent Orchestrator trace content objects | 30 days (tenant policy, `1–3650`) | Tenant trace retention policy (`mercato agent_orchestrator trace-retention:schedule`) | Enterprise | Shipped (`packages/enterprise/src/modules/agent_orchestrator/data/validators.ts:658`, `cli.ts:1531`) |
+| Record locks & conflicts (inline soft-delete) | 3 days (locks), 7 days (resolved conflicts), 24 hours (pending conflicts) | Built-in (`LOCK_RETENTION_MS`, `RESOLVED_CONFLICT_RETENTION_MS`, `PENDING_CONFLICT_RETENTION_MS`) | Enterprise | Shipped inline soft-delete (`packages/enterprise/src/modules/record_locks/lib/recordLockService.ts:61-63,1530-1565`); physical history purge worker **not yet available** |
+| Action logs (`action_logs`) | Kept indefinitely when unset | `audit_logs.retention.actionLogDays`, minimum 90 days | Enterprise scheduled retention | The runner preserves subject-request and Data Exit evidence under their separate policies. |
+| AI chat conversations (`ai_chat_conversations`) | Kept indefinitely when unset | `ai_assistant.retention.conversationDays` | Enterprise scheduled retention | The AI assistant owner prunes the eligible records. |
+| Expired auth and portal credentials and message access tokens (`sessions`, `password_resets`, `message_access_tokens`, `customer_user_sessions`, `customer_user_email_verifications`, `customer_user_password_resets`, `customer_user_invitations`) | 1 day after eligibility | `OM_AUTH_SESSIONS_RETENTION_DAYS`, `OM_AUTH_PASSWORD_RESETS_RETENTION_DAYS`, `OM_MESSAGES_MESSAGE_ACCESS_TOKENS_RETENTION_DAYS`, `OM_CUSTOMER_ACCOUNTS_CUSTOMER_USER_SESSIONS_RETENTION_DAYS`, `OM_CUSTOMER_ACCOUNTS_CUSTOMER_USER_EMAIL_VERIFICATIONS_RETENTION_DAYS`, `OM_CUSTOMER_ACCOUNTS_CUSTOMER_USER_PASSWORD_RESETS_RETENTION_DAYS`, `OM_CUSTOMER_ACCOUNTS_CUSTOMER_USER_INVITATIONS_RETENTION_DAYS` | OSS | Shipped daily `0 3 * * *` UTC schedules (`auth`, `messages`, `customer_accounts`); retains active credentials/tokens. Set any variable to `0` to disable its rule. |
+| Expired pending onboarding requests (`onboarding_requests`) | 7 days after expiration | `OM_ONBOARDING_ONBOARDING_REQUESTS_RETENTION_DAYS` | OSS | Shipped (`packages/onboarding/src/modules/onboarding/lib/retention.ts`); completed requests are preserved. |
+| Integration logs and terminal webhook records (`integration_logs`, `webhook_deliveries`, `webhook_ingestions`) | 30 days | `OM_INTEGRATIONS_INTEGRATION_LOGS_RETENTION_DAYS`, `OM_WEBHOOKS_WEBHOOK_DELIVERIES_RETENTION_DAYS`, `OM_WEBHOOKS_WEBHOOK_INGESTIONS_RETENTION_DAYS` | OSS | Shipped (`integrations`, `webhooks`); setting `integration_logs` below 30 days shortens the 30-day analytics view. Webhooks preserves in-flight rows and `webhook_inbound_receipts`. |
+| Operational delivery, indexer, import, rule, and dead-letter logs (`push_notification_deliveries`, `indexer_error_logs`, `sync_excel_uploads`, `rule_execution_logs`, `channel_ingest_dead_letters`) | 30 days | `OM_PUSH_NOTIFICATIONS_PUSH_NOTIFICATION_DELIVERIES_RETENTION_DAYS`, `OM_QUERY_INDEX_INDEXER_ERROR_LOGS_RETENTION_DAYS`, `OM_SYNC_EXCEL_SYNC_EXCEL_UPLOADS_RETENTION_DAYS`, `OM_BUSINESS_RULES_RULE_EXECUTION_LOGS_RETENTION_DAYS`, `OM_COMMUNICATION_CHANNELS_CHANNEL_INGEST_DEAD_LETTERS_RETENTION_DAYS` | OSS | Shipped daily schedules (`push_notifications`, `query_index`, `sync_excel`, `business_rules`, `communication_channels`); preserves pending/sending push deliveries and importing Excel uploads, and releases stored Excel upload files via the attachments service. |
+| Terminal progress jobs and data sync runs (`progress_jobs`, `sync_runs`) | 90 days | `OM_PROGRESS_PROGRESS_JOBS_RETENTION_DAYS`, `OM_DATA_SYNC_SYNC_RUNS_RETENTION_DAYS` | OSS | Shipped (`progress`, `data_sync`); parent progress jobs are removed only after child rows finish, and soft-deleted terminal sync runs are pruned (retrying a pruned run returns `404`). |
+| Secondary payload clears (`message_channel_links.channel_payload`, `gateway_transactions` provider fields, `inbox_emails` raw/cleaned content) | 90 days | `OM_COMMUNICATION_CHANNELS_MESSAGE_CHANNEL_LINKS_RETENTION_DAYS`, `OM_PAYMENT_GATEWAYS_GATEWAY_TRANSACTIONS_RETENTION_DAYS`, `OM_INBOX_OPS_INBOX_EMAILS_RETENTION_DAYS` | OSS | Shipped (`communication_channels`, `payment_gateways`, `inbox_ops`); clears payload columns while keeping rows. Preserves `pending`/`queued` outbound channel links, active/captured gateway transactions, and inbox emails with `pending`/`partial` proposals. |
+| Resolved and expired notifications (`notifications`) | 90 days | `OM_NOTIFICATIONS_NOTIFICATIONS_RETENTION_DAYS` | OSS | Shipped (`notifications`); deletes `read`, `actioned`, and `dismissed` rows by `created_at` and any status past `expires_at`, and invalidates affected notification caches. |
+| Soft-deleted AI chats, resolved pending actions, and moderation flags (`ai_chat_conversations`, `ai_chat_messages`, `ai_pending_actions`, `ai_moderation_flags`) | 30 days (soft-deleted conversations & messages), 90 days (resolved pending actions), 365 days (moderation flags) | `OM_AI_ASSISTANT_AI_CHAT_CONVERSATIONS_RETENTION_DAYS`, `OM_AI_ASSISTANT_AI_CHAT_MESSAGES_RETENTION_DAYS`, `OM_AI_ASSISTANT_AI_PENDING_ACTIONS_RETENTION_DAYS`, `OM_AI_ASSISTANT_AI_MODERATION_FLAGS_RETENTION_DAYS` | OSS | Shipped (`packages/ai-assistant/src/modules/ai_assistant/lib/retention.ts`); preserves live conversations and `pending` actions. |
+| Unused AI chat draft uploads (`attachments` with `entity_id = 'ai-chat-draft'`) | 30 days | `OM_ATTACHMENTS_AI_CHAT_DRAFTS_RETENTION_DAYS` | OSS | Shipped (`attachments`); releases unreferenced drafts (not cited by any AI message or pending action and not reassigned elsewhere) via `attachmentService.releaseScoped`. |
+| Form submissions and form access audit (`forms_form_submission`, `forms_form_access_audit`) | Per-form `retention_days` (submissions), 365 days (access audit) | `OM_FORMS_SUBMISSION_RETENTION_ENABLED` (default `true`), `OM_FORMS_FORMS_FORM_ACCESS_AUDIT_RETENTION_DAYS` | OSS | Shipped (`forms`); daily system tick runs full-erasure mode across all answers (including soft-deleted forms/submissions and previously sensitive-only anonymized submissions) and prunes aged access audit logs. |
+| Failed queue jobs and local quarantine files (`queue.corrupted.*.json`) | 168 hours (7 days). Set `0` for count-only retention | `QUEUE_FAILED_JOB_RETENTION_HOURS` | OSS | Startup and hourly sweeps prune old records. Use `mercato queue prune-failed` for quiet or retired queues. |
+| Staff sign-in attempts, MFA receipts, notification intents, and known devices | 90 days | `OM_SECURITY_SIGN_IN_RETENTION_DAYS` (1–730 days) | Enterprise | Daily at 03:15 UTC. Preserves pending notification intents and the known devices they reference. |
+
+Enterprise security registers the staff sign-in retention schedule during default setup when the scheduler is available. On an existing deployment, rerun security's default setup through the usual deployment process. Run the `security-sign-in-retention` worker and verify that the scheduled job runs and removes expired records on a disposable deployment. Run the `security-sign-in-notification` worker and its recovery schedule to process pending notification intents. The sign-in retention job covers the security tables listed above. Apply separate expiry controls to event queues, failed jobs, webhook deliveries, and recipient copies. See [Enterprise sign-in history operations](../../framework/events/overview#operate-enterprise-sign-in-history).
+
+### Registering operational schedules on existing installations
+
+New installations register operational schedules during `seedDefaults`. On an existing installation, enable the [Upgrade Actions module](../../framework/modules/configs) and run `configs.register-retention-schedules` (version `0.11.0`) from the backoffice upgrade banner or CLI. Set `UPGRADE_ACTIONS_ENABLED=true` and use an active tenant and organization:
+
+```bash
+yarn mercato upgrade_actions actions up \
+  --action configs.register-retention-schedules \
+  --version 0.11.0 \
+  --tenant <tenantId> \
+  --organization <organizationId> \
+  --allow-tenant-wide
+```
+
+The action reads `operationalRetention` in [module privacy declarations](../../framework/modules/privacy-and-data-exit#retention-policy-and-schedules) for all enabled modules, including external packages such as `webhooks`, `onboarding`, and `ai_assistant`. Schedules are system-scoped and default to daily at 03:00 UTC. Registration is idempotent and preserves administrator-disabled schedules. If the scheduler service is unavailable, no schedules are registered. Enable the scheduler and verify the schedules and queue workers before relying on pruning.
+
+For the day-window variables in the table, unset or empty uses the documented default, `0` disables the individual rule, and invalid input falls back to the default with a warning that names the variable. Use the documented switch for Forms submissions and the separate failed-job retention setting for queues.
+
+### Copies an erasure does not remove
+
+When answering an Art. 15 or Art. 17 request, disclose that per-subject erasure does not scrub operational copies one by one. Instead, they remain until pruned or expired:
+
+- **Scheduled operational tables above:** access logs (7 d / 8 h), expired credentials and tokens (1 d), expired pending onboarding requests (7 d), AI agent runs (30 d), AI token usage (90 d), payment session initializations (24 h), resolved cart sweeps (90 d), integration/webhook/push/indexer/rule-execution/dead-letter logs, Excel upload samples, soft-deleted AI chats, and unused chat draft attachments (30 d), terminal progress jobs, data sync runs, cleared channel/gateway/inbox payloads, read/expired notifications, and resolved AI pending actions (90 d), AI moderation flags and form access audit (365 d), Data Exit reports (90 d), and Privacy inbox intake IPs (90 d).
+- **Operational stores without automatic physical purge yet:** soft-deleted Enterprise record lock and conflict history — bound these with a documented manual maintenance cadence until automated purging ships.
+- **Colleagues' AI chat transcripts:** Live conversations owned by other staff members that quoted the person's CRM/order records are not located by that person's erasure; they remain until deleted by staff (then pruned after 30 d) or bounded by `ai_assistant.retention.conversationDays`.
+- **Backups:** Encrypted database and storage backups hold erased data until the backup expires (see [Backups and restore](./backups-and-restore)).
+
+## Business records
+
+The controller chooses retention periods for business records (commercial orders, completed payments, support tickets, HR/staff records, CRM prospects).
+
+- **Enterprise settings and scheduler:** Open **Data retention** (`/backend/privacy`) as a tenant-wide operator with access to all organizations. Leave a class unset to retain its records. Each class displays the owning module’s label, minimum and any recommendation. A recommendation leaves the setting unset until an operator chooses a value. The settings API rejects a period below the class minimum or above 36500 days. Use `mercato privacy retention` to preview a run or `POST /api/privacy/retention/preview` and `POST /api/privacy/retention/apply` for the HTTP workflow. Installation superadmins can register the system scheduler. Check the returned operation ID with `mercato privacy operation-status <operationId>`.
+- **Manual procedure (OSS and Enterprise today):** Enforce business-record retention through the periodic review procedure below, recording each completed review in your compliance log.
+
+## Periodic review of inactive people (Recital 39)
+
+Schedule a recurring review (for example quarterly or semi-annually) matching the retention periods in your [Records of processing](./records-of-processing):
+
+1. **Staff users (`auth`):** Review staff accounts by `last_login_at`; deactivate and remove accounts of departed staff who no longer require access.
+2. **Customer portal users (`customer_accounts`):** Review inactive portal accounts by `last_login_at`.
+3. **CRM people (`customers`):** Identify CRM people with no open deal, active order, open warranty claim, or interaction within your retention period.
+4. **Delete or anonymize while preserving legally retained commercial records, and record the review:**
+   - **Enterprise (batch erasure — shipped):** Put the reviewed subjects in a newline-delimited file (`kind:id` per line, 1–100 subjects per batch; `packages/enterprise/src/modules/data_exit/cli.ts:483`, `lib/cliArgs.ts:210`), preview first, inspect blockers and `notCovered`, and apply with the signed `planHash` and confirmation phrase:
+     ```bash
+     # 1. Dry-run preview
+     mercato data_exit subject-erase \
+       --tenant <tenantUuid> [--organization <orgUuid>] \
+       --actor <userUuid> \
+       --subjects-file ./inactive-subjects.txt \
+       --mode anonymize
+
+     # 2. Confirm and apply (complete two-person approval if configured)
+     mercato data_exit subject-erase \
+       --tenant <tenantUuid> [--organization <orgUuid>] \
+       --actor <userUuid> \
+       --subjects-file ./inactive-subjects.txt \
+       --mode anonymize \
+       --apply --plan-hash <planHash> \
+       --confirm "ANONYMIZE <N> SUBJECTS" \
+       --out batch-certificate.json
+     ```
+     Record each subject outcome and run ID in your external erasure register.
+   - **OSS:** Use bulk delete on the CRM people list for people with no linked deals; remove or anonymize the remaining records module by module using the [per-module inventory](./records-of-processing#per-module-data-inventory) and record the review outcome.
+
+## Legal and statutory retention
+
+- **VAT and accounting records:** Under [VAT Directive 2006/112/EC Art. 247](https://eur-lex.europa.eu/eli/dir/2006/112/oj), each EU Member State sets its own storage period for invoices and commercial accounting records (for example 5 years from the end of the tax year in Poland, 8–10 years in Germany, 10 years in France).
+- **Employment, EUDR, and sector-specific records:** Labour, payroll, tax, and Regulation (EU) 2023/1115 (EUDR) record-keeping periods vary by jurisdiction and activity.
+- **High-risk AI logs (Enterprise `agent_orchestrator`):** If you deploy agents as part of a high-risk AI system under Annex III of the [EU AI Act (Regulation (EU) 2024/1689)](https://eur-lex.europa.eu/eli/reg/2024/1689/oj), Art. 19(1) and Art. 26(6) require keeping automatically generated logs for **at least six months** (183 days). Do not configure trace or run retention below 183 days in that case.
+
+Document every applicable statutory period in your [Records of processing](./records-of-processing).

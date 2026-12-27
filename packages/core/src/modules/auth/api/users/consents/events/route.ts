@@ -16,7 +16,10 @@ import {
 } from '@open-mercato/core/modules/auth/lib/consentIntegrity'
 import type { ConsentLogService } from '@open-mercato/core/modules/auth/lib/consentLogService'
 import type { ConsentEventItem } from '@open-mercato/core/modules/auth/lib/consentTypes'
-import { assertActorCanAccessUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import {
+  assertActorCanAccessUserTarget,
+  assertActorCanModifySuperAdminUserTarget,
+} from '@open-mercato/core/modules/auth/lib/grantChecks'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 
 export const metadata = {
@@ -85,6 +88,15 @@ export async function GET(req: Request, { auth }: { auth: AuthContext }) {
 
   if (auth.sub) {
     try {
+      await assertActorCanModifySuperAdminUserTarget({
+        em,
+        rbacService,
+        actorUserId: auth.sub,
+        tenantId,
+        organizationId,
+        targetUserId: parsed.data.userId,
+        actorIsSuperAdmin,
+      })
       await assertActorCanAccessUserTarget({
         em,
         rbacService,
@@ -178,9 +190,13 @@ export async function GET(req: Request, { auth }: { auth: AuthContext }) {
     documentKind: event.documentKind ?? null,
     documentVersion: typeof event.documentVersion === 'number' ? event.documentVersion : null,
     documentContentHash: event.documentContentHash ?? null,
+    labelKey: event.labelKey ?? null,
+    labelHash: event.labelHash ?? null,
     integrityValid: verifyConsentEventIntegrityHash(
       {
         subjectRef: event.subjectRef,
+        labelKey: event.labelKey,
+        labelHash: event.labelHash,
         tenantId: event.tenantId ?? null,
         consentType: event.consentType,
         action: event.action,
@@ -210,7 +226,7 @@ export default GET
 const consentEventsGetDoc: OpenApiMethodDoc = {
   summary: 'List user consent history events',
   description:
-    'Returns paginated append-only consent events for a user resolved through the salted subject pseudonym, with cev1 seal verification. Returns an empty list after Art. 17 erasure.',
+    'Returns paginated append-only consent events for a user resolved through the salted subject pseudonym, with consent event seal verification. Returns an empty list after Art. 17 erasure.',
   tags: ['Auth'],
   query: querySchema,
   responses: [

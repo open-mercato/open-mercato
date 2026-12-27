@@ -112,7 +112,11 @@ describe('auth ACL audit commands', () => {
       failInvalidate?: boolean
       failTagPurge?: boolean
       failTargetLookup?: boolean
+      failChannelStatePrune?: boolean
+      withChannelStatePrune?: boolean
       actorFeatures?: string[]
+      actorOrganizations?: string[] | null
+      actorTenantWideFeatures?: string[]
       assignedRoleAcl?: AclRow
       role?: TargetRow | null
       user?: TargetRow | null
@@ -124,6 +128,7 @@ describe('auth ACL audit commands', () => {
     const invalidatedTenants: string[] = []
     const invalidatedUsers: string[] = []
     const deletedTags: string[] = []
+    const prunedChannelStates: Array<{ tenantId: string; userId?: string }> = []
     const order: string[] = []
     const findOneFilters: unknown[] = []
     const targetFilters: unknown[] = []
@@ -178,12 +183,23 @@ describe('auth ACL audit commands', () => {
     } as unknown as EntityManager
 
     const rbacService = {
-      loadAclWithEntityManager: async () => {
+      loadAclWithEntityManager: async (
+        _em: unknown,
+        _userId: string,
+        scope?: { tenantWide?: boolean },
+      ) => {
         calls.actorAclLoads += 1
+        if (scope?.tenantWide && options.actorTenantWideFeatures !== undefined) {
+          return {
+            isSuperAdmin: false,
+            features: options.actorTenantWideFeatures,
+            organizations: options.actorOrganizations ?? null,
+          }
+        }
         return {
           isSuperAdmin: options.actorFeatures === undefined,
           features: options.actorFeatures ?? [],
-          organizations: null,
+          organizations: options.actorOrganizations ?? null,
         }
       },
       invalidateTenantCache: async (id: string) => {
@@ -206,11 +222,25 @@ describe('auth ACL audit commands', () => {
       },
     }
 
+    const clearChannelInboxStates = {
+      clearForThread: async () => undefined,
+      clearForThreads: async () => undefined,
+      clearForMessages: async () => undefined,
+      pruneForTenant: async (_em: unknown, _container: unknown, targetTenantId: string, targetUserId?: string) => {
+        if (options.failChannelStatePrune) throw new Error('prune failed')
+        prunedChannelStates.push({ tenantId: targetTenantId, userId: targetUserId })
+        order.push('pruneChannelInboxStates')
+      },
+    }
+
     const container = {
       resolve: (token: string) => {
         if (token === 'em') return em
         if (token === 'rbacService') return rbacService
         if (token === 'cache') return cache
+        if (token === 'messagesClearChannelInboxStates' && options.withChannelStatePrune) {
+          return clearChannelInboxStates
+        }
         throw new Error(`Unexpected dependency: ${token}`)
       },
     }
@@ -230,6 +260,7 @@ describe('auth ACL audit commands', () => {
       invalidatedTenants,
       invalidatedUsers,
       deletedTags,
+      prunedChannelStates,
       order,
       findOneFilters,
       targetFilters,
@@ -516,7 +547,7 @@ describe('auth ACL audit commands', () => {
       expect(harness.calls.rollback).toBe(1)
     })
 
-    it('loads the actor ACL once when checking the assigned role and existing override', async () => {
+    it('loads the actor ACL once per scope when checking the assigned role and existing override', async () => {
       const features = ['audit_logs.view_self']
       const harness = makeHarness(
         { id: 'user-acl', isSuperAdmin: false, featuresJson: features, tenantId },
@@ -528,7 +559,7 @@ describe('auth ACL audit commands', () => {
 
       await userHandler().execute(userInput, harness.ctx)
 
-      expect(harness.calls.actorAclLoads).toBe(1)
+      expect(harness.calls.actorAclLoads).toBe(2)
       expect(harness.calls.commit).toBe(1)
     })
 
@@ -705,6 +736,58 @@ describe('auth ACL audit commands', () => {
       expect(harness.invalidatedUsers).toEqual([userId])
       expect(harness.deletedTags).toEqual([`rbac:user:${userId}`])
       expect(harness.order).toEqual(['commit', 'invalidateUser', 'deleteByTags'])
+    })
+
+    it('prunes channel inbox states after role and user ACL updates and survives prune failures', async () => {
+      const roleHarness = makeHarness(null, { withChannelStatePrune: true })
+      await roleHandler().execute(roleInput, roleHarness.ctx)
+      expect((roleHarness as unknown as { prunedChannelStates: Array<{ tenantId: string; userId?: string }> }).prunedChannelStates).toEqual([
+        { tenantId, userId: undefined },
+      ])
+
+      const userHarness = makeHarness(null, { withChannelStatePrune: true })
+      await userHandler().execute(userInput, userHarness.ctx)
+      expect((userHarness as unknown as { prunedChannelStates: Array<{ tenantId: string; userId?: string }> }).prunedChannelStates).toEqual([
+        { tenantId, userId },
+      ])
+
+      const failingHarness = makeHarness(null, { withChannelStatePrune: true, failChannelStatePrune: true })
+      await expect(userHandler().execute(userInput, failingHarness.ctx)).resolves.toMatchObject({
+        resourceId: userId,
+        tenantId,
+      })
+    })
+
+    it('allows a restricted admin to edit a deny-all user override (organizations: []) while refusing the same empty list on a role ACL', async () => {
+      const existingDenyAll: AclRow = {
+        id: 'acl-deny-all',
+        isSuperAdmin: false,
+        featuresJson: ['audit_logs.view_self'],
+        organizationsJson: [],
+        tenantId,
+      }
+      const restrictedActor = {
+        actorFeatures: ['audit_logs.view_self'],
+        actorOrganizations: ['org-1'],
+        actorTenantWideFeatures: [],
+      }
+
+      const userHarness = makeHarness(existingDenyAll, restrictedActor)
+      await expect(userHandler().execute({
+        ...userInput,
+        features: ['audit_logs.view_self'],
+        organizations: [],
+      }, userHarness.ctx)).resolves.toMatchObject({
+        resourceId: userId,
+        tenantId,
+      })
+
+      const roleHarness = makeHarness(existingDenyAll, restrictedActor)
+      await expect(roleHandler().execute({
+        ...roleInput,
+        features: ['audit_logs.view_self'],
+        organizations: [],
+      }, roleHarness.ctx)).rejects.toMatchObject({ status: 403 })
     })
   })
 

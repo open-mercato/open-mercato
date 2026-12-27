@@ -77,3 +77,45 @@ it('resolves API key grants as the key principal', async () => {
   await resolveAiToolScope({ ...ctx, apiKeyId: 'key-1' })
   expect(rbac.loadAcl).toHaveBeenCalledWith('api_key:key-1', { tenantId: TENANT, organizationId: null })
 })
+
+it('denies a selected organization when the required tool feature is only granted in another organization (#13872)', async () => {
+  const { ctx, rbac } = makeContext([ORG_A, ORG_B], ORG_A)
+  rbac.resolveFeatureOrganizationAccess.mockResolvedValue({
+    unrestricted: false,
+    filterOrganizationIds: (candidates: Array<{ id: string }>) =>
+      candidates.filter((c) => c.id === ORG_B).map((c) => c.id),
+  })
+  const scope = await resolveAiToolScope({ ...ctx, tool: { requiredFeatures: ['catalog.products.view'] } })
+  expect(scope.denyAll).toBe(true)
+  expect(scope.organizationIds).toEqual([])
+})
+
+it('denies a selected parent organization when the required tool feature is only granted on its child (#13872)', async () => {
+  const rbac = {
+    loadAcl: jest.fn().mockResolvedValue({ isSuperAdmin: false, features: ['catalog.products.view'], organizations: null }),
+    resolveFeatureOrganizationAccess: jest.fn().mockResolvedValue({
+      unrestricted: false,
+      filterOrganizationIds: (candidates: Array<{ id: string }>) =>
+        candidates.filter((c) => c.id === ORG_B).map((c) => c.id),
+    }),
+  }
+  const em = {
+    find: jest.fn(async () => [
+      { id: ORG_A, descendantIds: [ORG_B], ancestorIds: [] },
+      { id: ORG_B, descendantIds: [], ancestorIds: [ORG_A] },
+    ]),
+  }
+  const container = {
+    resolve: (name: string) => ({ em, rbacService: rbac })[name as 'em' | 'rbacService'],
+  } as unknown as AwilixContainer
+  const scope = await resolveAiToolScope({
+    container,
+    tenantId: TENANT,
+    organizationId: ORG_A,
+    userId: 'user-1',
+    tool: { requiredFeatures: ['catalog.products.view'] },
+  })
+  expect(scope.denyAll).toBe(true)
+  expect(scope.organizationId).toBeNull()
+  expect(scope.organizationIds).toEqual([])
+})

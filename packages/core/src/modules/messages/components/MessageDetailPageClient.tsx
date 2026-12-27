@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { hasFeature } from '@open-mercato/shared/security/features'
-import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useBackendChrome, useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { extensionPoints } from '@open-mercato/core/modules/messages/extension-points'
 import { MessageComposer } from '@open-mercato/ui/backend/messages'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
@@ -24,6 +24,7 @@ import {
   MessageListComponent,
   MessageHeader,
   MessageDetailMetaSection,
+  MessageDetailScheduledAlert,
   MessageDetailObjectsSection,
 } from './message-detail/detail-panels'
 import type { MessageDetailDeletion } from './message-detail/types'
@@ -54,6 +55,8 @@ function MessageConversationDetailItem({
 }) {
   const state = useMessageDetails(messageId, deletion)
   const messageUiRegistry = React.useMemo(() => getMessageUiComponentRegistry(), [])
+  const chromePolicy = useBackendChromePolicy()
+  const canExecuteActions = chromePolicy.state === 'ready' && hasFeature(chromePolicy.features, 'messages.actions')
 
   if (state.isLoadingDetail) {
     return (
@@ -111,7 +114,15 @@ function MessageConversationDetailItem({
             data={state.detail}
           />
 
-          <MessageDetailMetaSection detail={state.detail} />
+          {state.detail.status === 'scheduled' ? (
+            <MessageDetailScheduledAlert
+              detail={state.detail}
+              onEdit={() => state.setEditOpen(true)}
+              onChanged={() => state.refreshDetailWithoutAutoMarkRead()}
+            />
+          ) : null}
+
+          <MessageDetailMetaSection detail={state.detail} onResent={() => state.refreshDetailWithoutAutoMarkRead()} />
 
           {/* UMES — channel sidebar widgets (channel info panel, contact preview, delivery status).
               `userFeatures` lets feature-gated widgets (e.g. the channel reassignment editor,
@@ -125,6 +136,7 @@ function MessageConversationDetailItem({
 
         <MessageDetailActionsSection
           detail={state.detail}
+          canExecuteActions={canExecuteActions}
           messageActions={state.messageActions}
           executingActionId={state.executingActionId}
           ActionsComponent={ActionsComponent}
@@ -134,6 +146,7 @@ function MessageConversationDetailItem({
 
         <MessageDetailObjectsSection
           detail={state.detail}
+          canExecuteActions={canExecuteActions}
           objectActionsByObjectId={state.objectActionsByObjectId}
           onExecuteAction={state.handleExecuteAction}
         />
@@ -150,11 +163,10 @@ function MessageConversationDetailItem({
         attachments={state.attachments}
         editOpen={canCompose && state.editOpen}
         setEditOpen={state.setEditOpen}
-        onRefresh={state.refetchDetail}
       />
 
       <MessageDetailDialogs
-        pendingActionConfirmation={state.pendingActionConfirmation}
+        pendingActionConfirmation={canExecuteActions ? state.pendingActionConfirmation : null}
         setPendingActionConfirmation={state.setPendingActionConfirmation}
         executingActionId={state.executingActionId}
         handleConfirmPendingAction={state.handleConfirmPendingAction}
@@ -241,6 +253,7 @@ export function MessageDetailPageClient({ id }: { id: string }) {
   return (
     <div className="space-y-3">
       <MainMessageHeader
+        backHref={state.listHref}
         subject={detail.subject}
         priority={(detail.priority as 'low' | 'normal' | 'high' | 'urgent') ?? 'normal'}
         canCompose={canCompose}

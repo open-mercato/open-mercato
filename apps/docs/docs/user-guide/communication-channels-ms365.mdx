@@ -123,6 +123,8 @@ The default OAuth scopes follow the Graph host automatically (`https://graph.mic
 
 One raw message download is capped at 50 MB (`OM_CHANNEL_MS365_MAX_MIME_BYTES` overrides the byte count). A larger message is skipped with a warning in the logs; the rest of the mailbox keeps syncing.
 
+One sync call holds at most 100 MB of raw mail (`OM_CHANNEL_MS365_MAX_PAGE_BYTES` overrides the byte count). When a page of large messages goes over it, the rest of the page is picked up by the next call, so nothing is skipped.
+
 ---
 
 ## Related

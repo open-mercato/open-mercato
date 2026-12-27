@@ -113,6 +113,7 @@ describe('sales.quotes.convert_to_order — document number generation (#919)', 
     flush: jest.fn().mockResolvedValue(undefined),
     fork: jest.fn(),
     nativeDelete: jest.fn().mockResolvedValue(0),
+    nativeUpdate: jest.fn().mockResolvedValue(0),
     getConnection: jest.fn().mockReturnValue({
       execute: jest.fn().mockResolvedValue([]),
     }),

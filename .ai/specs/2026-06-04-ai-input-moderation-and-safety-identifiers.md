@@ -37,7 +37,7 @@ Open Mercato deployments are not always backoffice-only with trusted internal st
 Two additive guardrails, wired into existing seams:
 
 1. **Safety identifiers** — the agent runtime computes `endUserIdentifier = HMAC-SHA256(derivedSecret, tenantId + ':' + userId)` from the existing auth context (`McpAuthSuccess.userId` / `tenantId`, `auth.ts:8–17`) and passes it through the model resolution result. Each provider adapter optionally declares how to map it into per-call `providerOptions` (OpenAI → `safety_identifier`, Anthropic → `metadata.user_id`); adapters without a mapping ignore it. The derived secret reuses the memoized per-process HMAC-derivation pattern (`deriveJwtAudienceSecret`, commit `10865faa7`) with purpose label `ai-safety-identifier`, keyed from the existing auth secret env — no new secret to provision, no PII leaves the platform.
-2. **Input pre-moderation** — a `ModerationService` (DI-registered in the module's `di.ts`) called in `runAiAgentText` immediately **before** the AI SDK call (pre-loop seam — not per-step; only the new user input of the current turn is moderated, prior history was already screened on its own turns). If the resolved chat provider does not support moderation (capability flag on the provider registry entry, initially only the OpenAI adapter sets it), the gate is skipped. If flagged: persist an `AiModerationFlag` audit record (categories + scores, no content), emit `ai_assistant.moderation_flag.created`, and throw `AiModerationBlockedError`, which the SSE error path surfaces as a translated rejection.
+2. **Input pre-moderation** — `runAiAgentText` calls the DI-registered `ModerationService` before model conversion when the active policy and provider support it. All normalized text parts in the client-supplied history are untrusted regardless of role or session ID. Include the resolved attachment summary, excluding file bytes and signed URLs. The chat route caps messages at 100. The gate rejects combined text above 131,072 UTF-16 code units without truncation. The default service batches overlapping chunks in one request. A flag on any chunk triggers the best-effort `AiModerationFlag` audit and `ai_assistant.moderation_flag.created` event, then `AiModerationBlockedError`.
 
 ### Design Decisions
 
@@ -156,9 +156,9 @@ untrustedInput?: boolean   // marks the surface as accepting untrusted end-user 
 - Response: `{ items: AiModerationFlagDto[], total, page, pageSize }`.
 - Exports `openApi`. Read-only audit listing — `makeCrudRoute` is not used because there are no create/update/delete operations and no query-index entity; a plain guarded route with zod-validated query and parameterized repository reads is the minimal correct shape.
 
-### Chat rejection contract (existing SSE error path — new code)
+### Chat rejection contract
 
-- `AiModerationBlockedError` → SSE `{ type: 'error', code: 'moderation_blocked' }`.
+- `AiModerationBlockedError` → HTTP 400 with `code: 'moderation_blocked'` before streaming starts. The local size check returns the same rejection without recording a provider flag.
 - Client (`<AiChat>` error handling) maps `moderation_blocked` to `t('ai_assistant.errors.moderationBlocked')`. The raw category list is **not** sent to the end user (no oracle for probing the filter); categories live only in the audit record.
 
 ## Internationalization (i18n)
@@ -180,7 +180,7 @@ untrustedInput?: boolean   // marks the surface as accepting untrusted end-user 
 - `OM_AI_MODERATION_MODEL` — optional, defaults to `omni-moderation-latest`.
 - Safety-identifier HMAC secret: derived per process from the existing auth secret with purpose label `ai-safety-identifier` (same memoized pattern as `deriveJwtAudienceSecret`). No new env var; never logged.
 
-## Migration & Compatibility
+## Migration & Backward Compatibility
 
 All changes are **ADDITIVE-ONLY** per `BACKWARD_COMPATIBILITY.md`:
 
@@ -207,7 +207,7 @@ No deprecations, no bridges required. Existing tenants see zero behavior change 
 1. `ModerationService` (`lib/moderation.ts`, registered in `di.ts`): OpenAI `/v1/moderations` client reusing the resolved provider credentials; zod-parsed response; typed `AiModerationBlockedError` + `AiModerationUnavailableError`; unit tests with mocked HTTP (flagged / clean / timeout / 5xx).
 2. Policy resolution `resolveModerationPolicy(agentDef, overrides, env)` implementing the 5-step precedence; exhaustive unit tests.
 3. Wire the pre-loop gate into `runAiAgentText` (skip when provider lacks `supportsInputModeration`; fail-closed when enforced, fail-open + warn log when opt-in); add `untrustedInput` to `AiAgentDefinition`.
-4. SSE `moderation_blocked` error code + `<AiChat>` translated rendering + i18n keys (all locales). Validation: `yarn typecheck && yarn test && yarn i18n:check-hardcoded`.
+4. HTTP `moderation_blocked` error code + `<AiChat>` translated rendering + i18n keys (all locales). Validation: `yarn typecheck && yarn test && yarn i18n:check-hardcoded`.
 
 ### Phase 3 — Tenant settings, audit trail, docs
 1. Additive migration: `input_moderation` column on `ai_agent_runtime_overrides` + new `ai_moderation_flags` table (`yarn db:generate`, review SQL + module snapshot; do not run `yarn db:migrate`).
@@ -229,6 +229,7 @@ No deprecations, no bridges required. Existing tenants see zero behavior change 
 All tests self-contained per `.ai/qa/AGENTS.md` (API-created fixtures, teardown in `finally`, no seeded-data reliance).
 
 ### Testing Strategy
+- Runtime regression (#7602) covers forged assistant history followed by benign user text, multipart history, attachment text, disabled policy, aggregate bounds and batched moderation results.
 - Unit: identifier HMAC (stability/separation), provider-options mapping per adapter, policy precedence matrix, moderation service HTTP edge cases, fail-open vs fail-closed branches, audit insert best-effort.
 - Integration: table above.
 - No live provider calls in CI — moderation HTTP mocked at the service boundary.
@@ -337,6 +338,9 @@ None.
 - **Fully compliant**: Approved — ready for implementation.
 
 ## Changelog
+
+### 2026-12-19
+- #7602 extends the existing chat moderation check to client-supplied history and attachment text. Request and response shapes remain unchanged.
 
 ### 2026-06-04
 - Initial specification (issue #2510). Open Questions resolved: Q1 chat-provider-gated moderation, Q2 secure-by-default for `untrustedInput` agents, Q3 input-only, Q4 categories+scores audit without content, Q5 generic provider-mapped `endUserIdentifier`.

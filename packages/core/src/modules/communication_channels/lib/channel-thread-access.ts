@@ -47,10 +47,12 @@ export type ChannelThreadAccess = {
  * from DI (mirroring `communicationChannelsResolveChannelType`) instead of
  * reaching into these entities.
  *
- * Thread-wide access requires access to every mapped channel. An explicit
- * external conversation resolves its own channel. Both checks reuse
- * {@link assertCanAccessChannel}, including its owner-only mailbox policy.
- * Returns `null` when no mapped channel resolves in scope.
+ * Thread-wide access requires access to every mapped channel and rejects
+ * threads assigned to another operator (`assignedUserId` set to someone other
+ * than `actor.userId`). An explicit external conversation resolves its own
+ * channel. Both checks reuse {@link assertCanAccessChannel}, including its
+ * owner-only mailbox policy. Returns `null` when no mapped channel resolves in
+ * scope.
  *
  * Always tenant/organization scoped: a thread that does not resolve inside the
  * caller's scope reads as not channel-linked rather than being looked up
@@ -97,13 +99,19 @@ export async function resolveChannelThreadAccess(
   const channel = mapping && channelsById.get(mapping.channelId)
   if (!mapping || !channel) return null
 
-  let canAccess = channelsById.size === channelIds.length
-  try {
-    for (const mappedChannel of channelsById.values()) {
-      assertCanAccessChannel(mappedChannel, actor.userId, actor.features)
+  const actorUserId = actor.userId?.toLowerCase() ?? null
+  const assignedToOther = mappings.some(
+    (candidate) => candidate.assignedUserId != null && candidate.assignedUserId.toLowerCase() !== actorUserId,
+  )
+  let canAccess = channelsById.size === channelIds.length && !assignedToOther
+  if (canAccess) {
+    try {
+      for (const mappedChannel of channelsById.values()) {
+        assertCanAccessChannel(mappedChannel, actor.userId, actor.features)
+      }
+    } catch {
+      canAccess = false
     }
-  } catch {
-    canAccess = false
   }
 
   return {

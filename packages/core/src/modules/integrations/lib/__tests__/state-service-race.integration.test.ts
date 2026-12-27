@@ -6,7 +6,7 @@ import {
   Migration20261027090000_integrations,
 } from '../../migrations/Migration20261027090000_integrations'
 import { IntegrationState } from '../../data/entities'
-import { createIntegrationStateService } from '../state-service'
+import { createIntegrationStateService, type IntegrationStateService } from '../state-service'
 
 jest.mock('@open-mercato/shared/lib/encryption/kms', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/encryption/kms'),
@@ -237,6 +237,47 @@ describeWithPostgres('integration state upsert against real PostgreSQL', () => {
     expect((await service.resolveState(INTEGRATION_ID, scope)).apiVersion).toBe('v2')
     expect(await service.resolveApiVersion(INTEGRATION_ID, scope)).toBe('v2')
     expect(await readRows(INTEGRATION_ID, scope)).toEqual([expect.objectContaining({ api_version: 'v2', is_enabled: true })])
+  }, CASE_TIMEOUT_MS)
+
+  it('resolves many enabled states in one SQL statement, scoped to the tenant and organization', async () => {
+    const scope = createScope()
+    const otherScope = createScope()
+    const writer = createIntegrationStateService(writers().em.fork())
+    await writer.upsert('test_batch_on', { isEnabled: true }, scope)
+    await writer.upsert('test_batch_off', { isEnabled: false }, scope)
+    await writer.upsert('test_batch_absent', { isEnabled: true }, otherScope)
+    const integrationIds = ['test_batch_on', 'test_batch_off', 'test_batch_absent', 'test_batch_a', 'test_batch_b', 'test_batch_c']
+
+    async function countStatements(work: (service: IntegrationStateService) => Promise<unknown>): Promise<number> {
+      const em = writers().em.fork()
+      const connection = em.getConnection()
+      const executeQuery = jest.spyOn(connection, 'executeQuery')
+      try {
+        await work(createIntegrationStateService(em))
+        return executeQuery.mock.calls.length
+      } finally {
+        executeQuery.mockRestore()
+      }
+    }
+
+    let states = new Map<string, boolean>()
+    const batchedStatements = await countStatements(async (service) => {
+      states = await service.resolveEnabledStates(integrationIds, scope)
+    })
+    const perIntegrationStatements = await countStatements(async (service) => {
+      for (const integrationId of integrationIds) await service.isEnabled(integrationId, scope)
+    })
+
+    expect(batchedStatements).toBe(1)
+    expect(perIntegrationStatements).toBe(integrationIds.length)
+    expect(Object.fromEntries(states)).toEqual({
+      test_batch_on: true,
+      test_batch_off: false,
+      test_batch_absent: false,
+      test_batch_a: false,
+      test_batch_b: false,
+      test_batch_c: false,
+    })
   }, CASE_TIMEOUT_MS)
 
   it('migration keeps the newest active row per scope and then enforces one active row', async () => {

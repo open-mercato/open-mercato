@@ -62,7 +62,11 @@ When multiple price rows match the same context, `selectBestPrice` resolves ties
 
 Per-line resolver (`resolveLinePrice`) for `cart`/`sales` call sites — winning row, derived net/gross, quantity tiers, `priceIsPromotional`. **`ecommerce/lib/storefrontPricing.ts` deliberately does NOT call this**: it has no shared cache across a page's targets, and calling it once per product/variant regressed the Storefront Public API's O(1)-queries-per-page invariant (3.4 Part A, owner decision 2026-10-16, permanent exemption — see that file's header comment).
 
-Both paths MUST derive a missing net/gross side (`deriveBuyerPriceSide`) and select a fallback tax rate (`selectBuyerTaxRate`) through `lib/buyerPriceDerivation.ts`. Callers pass precision explicitly and keep their own query, caching, and error contracts: the storefront gates on `hasPositiveBuyerTaxFactor` and returns `null` for an unusable rate or out-of-range result, while `resolveLinePrice` does not gate and lets those errors throw. Changing either contract is a behavior change, not a refactor. Never reimplement this math in a caller.
+Both paths MUST derive a missing net/gross side (`deriveBuyerPriceSide`) and select a fallback tax rate (`selectBuyerTaxRate`) through `lib/buyerPriceDerivation.ts`. The storefront gates on `hasPositiveBuyerTaxFactor` and returns `null` for an unusable derivation. `resolveLinePrice` returns an unpriced line for negative applicable rates or out-of-range derivation on the winning row, and suppresses tier advertising if a tier cannot be priced. Both paths pass precision explicitly. Never reimplement this math in a caller.
+
+### Catalog reads for other modules (`services/catalogPriceRowService.ts`)
+
+DI key `catalogPriceRowService`, used by `product_configurator` instead of reading catalog tables. Every method takes the caller's `EntityManager` first and filters by tenant and organization: `resolveProducts`, `resolveSkus` (at most 500 SKUs; a SKU on both a product and a variant is `ambiguous`; `unit` is the base unit tiers use), `resolvePriceKinds` and `findPriceRows` (product items get product-level rows only, variant items add their own rows via `filterRowsForVariant`). Changes must stay additive.
 
 ### Resolver-chain tie-break
 
@@ -106,6 +110,10 @@ Both paths MUST derive a missing net/gross side (`deriveBuyerPriceSide`) and sel
 Key events follow the standard pattern in `events.ts`:
 - `catalog.product.created/updated/deleted` — CRUD events
 - `catalog.pricing.resolve.before/after` — pricing lifecycle (excluded from workflow triggers)
+
+## CLI Commands
+
+- `mercato catalog seed-perf` — deterministic performance-test dataset seeder (`lib/perfSeed/`), intended for dedicated test tenants (refuses non-empty tenants with `catalog_products > 0` unless `--allow-non-empty` or `--resume` is passed). It bulk-inserts rows (honoring `TenantDataEncryptionService` when enabled) and writes `manifest.json` + `catalog.json`, without running reindexing; run `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` afterwards.
 
 ## AI Agents in This Module
 

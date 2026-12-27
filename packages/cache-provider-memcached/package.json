@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/cache-provider-memcached",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "description": "Open Mercato cache provider for a self-hosted Memcached server (fixed CAS buckets with tag invalidation)",
   "type": "module",

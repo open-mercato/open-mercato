@@ -18,6 +18,7 @@ test.describe('TC-MSG-004: Forward Message With Attachments', () => {
     let selectedMessageId: string | null = null;
     let futureMessageId: string | null = null;
     let forwardedMessageId: string | null = null;
+    let replyAuthorToken: string | null = null;
     let adminToken: string | null = null;
 
     const timestamp = Date.now();
@@ -28,18 +29,19 @@ test.describe('TC-MSG-004: Forward Message With Attachments', () => {
 
     try {
       const fixture = await composeInternalMessage(request, {
+        recipientRole: 'superadmin',
         subject: `QA TC-MSG-004 ${timestamp}`,
       });
       rootMessageId = fixture.messageId;
       adminToken = fixture.senderToken;
-      const employeeUserId = decodeJwtSubject(fixture.recipientToken);
+      replyAuthorToken = fixture.recipientToken;
 
       await uploadAttachmentToMessage(request, fixture.senderToken, rootMessageId, {
         fileName: rootAttachmentName,
       });
 
       const selectedReplyResponse = await apiRequest(request, 'POST', `/api/messages/${rootMessageId}/reply`, {
-        token: fixture.recipientToken,
+        token: replyAuthorToken,
         data: {
           body: `Reply used for forward anchor ${timestamp}`,
           sendViaEmail: false,
@@ -50,8 +52,7 @@ test.describe('TC-MSG-004: Forward Message With Attachments', () => {
       expect(typeof selectedReplyPayload.id).toBe('string');
       selectedMessageId = selectedReplyPayload.id as string;
 
-      // recipientToken is the employee who lacks attachments.manage; use senderToken (admin) instead.
-      await uploadAttachmentToMessage(request, fixture.senderToken, selectedMessageId, {
+      await uploadAttachmentToMessage(request, replyAuthorToken, selectedMessageId, {
         fileName: selectedAttachmentName,
       });
 
@@ -74,7 +75,7 @@ test.describe('TC-MSG-004: Forward Message With Attachments', () => {
       const forwardResponse = await apiRequest(request, 'POST', `/api/messages/${selectedMessageId}/forward`, {
         token: fixture.senderToken,
         data: {
-          recipients: [{ userId: employeeUserId, type: 'to' }],
+          recipients: [{ userId: decodeJwtSubject(replyAuthorToken), type: 'to' }],
           body: forwardedBody,
           includeAttachments: true,
           sendViaEmail: false,
@@ -96,7 +97,7 @@ test.describe('TC-MSG-004: Forward Message With Attachments', () => {
     } finally {
       await deleteMessageIfExists(request, adminToken, forwardedMessageId);
       await deleteMessageIfExists(request, adminToken, futureMessageId);
-      await deleteMessageIfExists(request, adminToken, selectedMessageId);
+      await deleteMessageIfExists(request, replyAuthorToken, selectedMessageId);
       await deleteMessageIfExists(request, adminToken, rootMessageId);
     }
   });

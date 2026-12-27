@@ -201,6 +201,16 @@ describe('FieldDefinitionsEditor', () => {
   })
 
 
+  it('declares every editor action button as type="button" so it never submits a host form', () => {
+    const source = readEditorSource()
+    const buttonOpenings = source.match(/<Button\b[^>]*>/g) ?? []
+
+    expect(buttonOpenings.length).toBeGreaterThan(0)
+    for (const opening of buttonOpenings) {
+      expect(opening).toMatch(/\btype="button"/)
+    }
+  })
+
   it('adds a select option without submitting its enclosing form', () => {
     const handleSubmit = jest.fn((event: { preventDefault: () => void }) => event.preventDefault())
     const handleDefinitionChange = jest.fn()

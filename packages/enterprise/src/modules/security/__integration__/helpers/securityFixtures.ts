@@ -51,6 +51,18 @@ type PasskeyEnrollmentResult = {
   challenge: string
 }
 
+const fixturePasswords = new Map<string, string>()
+const fixtureSudoTokens = new Map<string, string>()
+
+export function registerFixturePassword(userId: string, password: string): void {
+  fixturePasswords.set(userId, password)
+}
+
+export function clearFixtureCredentials(userId: string): void {
+  fixturePasswords.delete(userId)
+  fixtureSudoTokens.delete(userId)
+}
+
 export function decodeJwtPayload(token: string): JwtPayload {
   const [, payload] = token.split('.')
   if (!payload) {
@@ -88,6 +100,7 @@ export async function createUserFixture(
   expect(response.status(), `failed to create user fixture for ${email}`).toBe(201)
   const body = (await response.json()) as { id?: string }
   expect(typeof body.id).toBe('string')
+  fixturePasswords.set(body.id as string, password)
   return {
     id: body.id as string,
     email,
@@ -101,6 +114,7 @@ export async function deleteUserFixture(
   userId: string | null,
 ): Promise<void> {
   if (!adminToken || !userId) return
+  clearFixtureCredentials(userId)
   await apiRequest(request, 'DELETE', `/api/auth/users?id=${encodeURIComponent(userId)}`, {
     token: adminToken,
   }).catch(() => undefined)
@@ -113,7 +127,14 @@ export async function loginViaApi(
 ): Promise<LoginSuccessResponse> {
   const response = await postForm(request, '/api/auth/login', { email, password })
   expect(response.status(), `login failed for ${email}`).toBe(200)
-  return await response.json() as LoginSuccessResponse
+  const body = await response.json() as LoginSuccessResponse
+  if (typeof body.token === 'string') {
+    const userId = decodeJwtPayload(body.token).sub
+    if (typeof userId === 'string' && userId.length > 0) {
+      fixturePasswords.set(userId, password)
+    }
+  }
+  return body
 }
 
 export async function setAuthCookie(target: BrowserContext | Page, token: string, baseUrl = BASE_URL): Promise<void> {
@@ -145,16 +166,64 @@ export async function fetchJson<T>(
   path: string,
   options: { token: string; data?: unknown; headers?: Record<string, string>; baseUrl?: string },
 ): Promise<{ status: number; body: T }> {
-  const response = await request.fetch(`${options.baseUrl ?? BASE_URL}${path}`, {
+  const userId = decodeJwtPayload(options.token).sub
+  const selfManagement = (method === 'PUT' && path.startsWith('/api/security/mfa/provider/'))
+    || (method === 'DELETE' && path.startsWith('/api/security/mfa/methods/'))
+    || (method === 'POST' && path === '/api/security/mfa/recovery-codes/regenerate')
+  const explicitSudoHeader = Object.keys(options.headers ?? {}).some((key) => key.toLowerCase() === 'x-sudo-token')
+  const cachedSudo = typeof userId === 'string' && selfManagement && !explicitSudoHeader
+    ? fixtureSudoTokens.get(userId)
+    : undefined
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${options.token}`,
+    ...(method === 'GET' ? {} : { 'content-type': 'application/json' }),
+    ...(cachedSudo ? { 'x-sudo-token': cachedSudo } : {}),
+    ...(options.headers ?? {}),
+  }
+  const send = () => request.fetch(`${options.baseUrl ?? BASE_URL}${path}`, {
     method,
-    headers: {
-      authorization: `Bearer ${options.token}`,
-      ...(method === 'GET' ? {} : { 'content-type': 'application/json' }),
-      ...(options.headers ?? {}),
-    },
+    headers,
     ...(options.data === undefined ? {} : { data: options.data }),
   })
-  const body = await response.json() as T
+  let response = await send()
+  let body = await response.json() as T
+  if (
+    selfManagement
+    && !explicitSudoHeader
+    && response.status() === 403
+    && typeof body === 'object'
+    && body !== null
+    && 'error' in body
+    && body.error === 'sudo_required'
+    && typeof userId === 'string'
+  ) {
+    fixtureSudoTokens.delete(userId)
+    const password = fixturePasswords.get(userId)
+    if (password) {
+      const challenge = await fetchJson<{ sessionId: string; method: string }>(request, 'POST', '/api/security/sudo', {
+        token: options.token,
+        data: { targetIdentifier: 'security.mfa.self.manage' },
+        baseUrl: options.baseUrl,
+      })
+      expect(challenge.status).toBe(200)
+      expect(challenge.body.method, 'obtain fixture sudo before enrolling the first factor').toBe('password')
+      const verified = await fetchJson<{ sudoToken: string }>(request, 'POST', '/api/security/sudo/verify', {
+        token: options.token,
+        data: {
+          sessionId: challenge.body.sessionId,
+          targetIdentifier: 'security.mfa.self.manage',
+          methodType: 'password',
+          payload: { password },
+        },
+        baseUrl: options.baseUrl,
+      })
+      expect(verified.status).toBe(200)
+      fixtureSudoTokens.set(userId, verified.body.sudoToken)
+      headers['x-sudo-token'] = verified.body.sudoToken
+      response = await send()
+      body = await response.json() as T
+    }
+  }
   return {
     status: response.status(),
     body,
@@ -197,7 +266,7 @@ export async function enrollOtpEmail(
   request: APIRequestContext,
   token: string,
 ): Promise<OtpEmailEnrollmentResult> {
-  const setup = await fetchJson<{ setupId: string }>(
+  const setup = await fetchJson<{ setupId: string; clientData: { code?: string } }>(
     request,
     'POST',
     '/api/security/mfa/provider/otp_email',
@@ -212,7 +281,7 @@ export async function enrollOtpEmail(
       token,
       data: {
         setupId: setup.body.setupId,
-        payload: {},
+        payload: { code: setup.body.clientData.code },
       },
     },
   )

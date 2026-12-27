@@ -157,7 +157,7 @@ describe('Phase 3: Scheduler external queue qualification', () => {
     await resetSchedulerTriggerProviderRuntimeForTests()
     const bullmqReg = makeTriggerRegistration({
       id: 'open-mercato/bullmq',
-      packageName: '@open-mercato/scheduler-trigger-bullmq',
+      packageName: '@open-mercato/scheduler-provider-bullmq',
       activeClock: false,
       executionTransport: 'baseline-only',
     })
@@ -171,7 +171,7 @@ describe('Phase 3: Scheduler external queue qualification', () => {
     await resetSchedulerTriggerProviderRuntimeForTests()
     const pgReg = makeTriggerRegistration({
       id: 'open-mercato/postgres',
-      packageName: '@open-mercato/scheduler-trigger-postgres',
+      packageName: '@open-mercato/scheduler-provider-postgres',
       activeClock: true,
       executionTransport: 'routed-queue',
     })
@@ -213,6 +213,7 @@ describe('Phase 3: Scheduler external queue qualification', () => {
           live_organization_id: ORG_ID,
         }]
       }
+      if (sql.includes('returning attempt_count')) return [{ attempt_count: 2 }]
       if (sql.includes('returning id')) {
         return [{ id: OCC_ID }]
       }
@@ -450,6 +451,7 @@ describe('Phase 3: Scheduler external queue qualification', () => {
           live_organization_id: null,
         }]
       }
+      if (sql.includes('returning attempt_count')) return [{ attempt_count: 2 }]
       if (sql.includes('returning id')) return [{ id: OCC_ID }]
       if (sql.includes('oldest_pending_at')) return [{ oldest_pending_at: null, pending_count: 0, attention_required_count: 0 }]
       return []

@@ -1,12 +1,22 @@
 import { GenericContainer, getContainerRuntimeClient, type InspectResult, type StartedTestContainer } from 'testcontainers'
 import { LoopbackPostgresContainer } from '../loopback-postgres-container'
+import { createNativeLifecycle, NativeLifecycleError } from '../native-lifecycle'
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: jest.fn(() => undefined) }))
 
 jest.mock('testcontainers', () => ({
-  ...jest.requireActual('testcontainers'),
+  GenericContainer: class {
+    hostConfig: { PortBindings?: Record<string, { HostIp: string; HostPort: string }[]> } = {}
+    constructor(_image: string) {}
+    withExposedPorts() { return this }
+    async start(): Promise<never> { throw new Error('Unmocked driver start is forbidden in resource-free tests') }
+  },
   getContainerRuntimeClient: jest.fn(),
 }))
 
 class InspectablePostgresContainer extends LoopbackPostgresContainer {
+  recordCreated(id: string) { return this.containerCreated(id) }
+
   async preparePortBindings() {
     await this.beforeContainerCreated()
     return this.hostConfig.PortBindings
@@ -33,7 +43,7 @@ describe('native ephemeral PostgreSQL loopback publication', () => {
   })
 
   it.each(['localhost', '127.0.0.1', '::1'])('starts against a local Docker runtime host: %s', async (host) => {
-    const container = { stop: jest.fn() } as unknown as StartedTestContainer
+    const container = { getId: () => 'started-driver-id', stop: jest.fn() } as unknown as StartedTestContainer
     jest.mocked(getContainerRuntimeClient).mockResolvedValue({
       info: { containerRuntime: { host } },
     } as Awaited<ReturnType<typeof getContainerRuntimeClient>>)
@@ -91,7 +101,7 @@ describe('native ephemeral PostgreSQL loopback publication', () => {
   })
 
   it('retries up to 3 times on Testcontainers host port binding timeout', async () => {
-    const container = { stop: jest.fn() } as unknown as StartedTestContainer
+    const container = { getId: () => 'started-driver-id', stop: jest.fn() } as unknown as StartedTestContainer
     jest.mocked(getContainerRuntimeClient).mockResolvedValue({
       info: { containerRuntime: { host: 'localhost' } },
     } as Awaited<ReturnType<typeof getContainerRuntimeClient>>)
@@ -118,4 +128,133 @@ describe('native ephemeral PostgreSQL loopback publication', () => {
     await expect(createContainer().start()).rejects.toThrow('No space left on device')
     expect(start).toHaveBeenCalledTimes(1)
   })
+
+  const mockKnownRuntime = () => {
+    const nativeContainer = { id: 'real-hook-id' }
+    const client = {
+      info: { containerRuntime: { host: 'localhost' } },
+      container: {
+        getById: jest.fn(() => nativeContainer),
+        stop: jest.fn(async () => undefined),
+        remove: jest.fn(async () => undefined),
+      },
+    }
+    jest.mocked(getContainerRuntimeClient).mockResolvedValue(client as unknown as Awaited<ReturnType<typeof getContainerRuntimeClient>>)
+    return client
+  }
+
+  it('uses exactly one underlying driver call for the optional policy', async () => {
+    mockKnownRuntime()
+    const error = new Error('Timed out waiting for container ports to be bound to the host')
+    const start = jest.spyOn(GenericContainer.prototype, 'start').mockRejectedValue(error)
+    const container = new InspectablePostgresContainer('fixture', { maxStartAttempts: 1 })
+    await expect(container.start()).rejects.toBe(error)
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(container.getLifecycleSnapshot().fullNativeCoverage).toBe(false)
+  })
+
+  it('cleans an observed early-failure ID even when stop fails, retaining both failures', async () => {
+    const client = mockKnownRuntime()
+    const primary = new Error('driver failed after created hook')
+    const stopError = new Error('native stop failed')
+    client.container.stop.mockRejectedValue(stopError)
+    jest.spyOn(GenericContainer.prototype, 'start').mockImplementation(async function(this: GenericContainer) {
+      await (this as InspectablePostgresContainer).recordCreated('real-hook-id')
+      throw primary
+    })
+    const container = new InspectablePostgresContainer('fixture', { maxStartAttempts: 1 })
+    const failure = await container.start().catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(NativeLifecycleError)
+    expect((failure as NativeLifecycleError).cause).toBe(primary)
+    expect(client.container.stop).toHaveBeenCalledTimes(1)
+    expect(client.container.remove).toHaveBeenCalledWith({ id: 'real-hook-id' }, { removeVolumes: true })
+    const cleanupError = (failure as NativeLifecycleError).failures[1].error as NativeLifecycleError
+    expect(cleanupError.failures.map((entry) => entry.error)).toEqual([stopError])
+    await expect(container.cleanupObservedContainers()).rejects.toBeInstanceOf(NativeLifecycleError)
+    expect(client.container.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('records a real created ID before an observer failure and still cleans it', async () => {
+    const client = mockKnownRuntime()
+    const observerError = new Error('created observer failed')
+    const lifecycle = createNativeLifecycle({ onEvent: (event) => { if (event.phase === 'database-container-created') throw observerError } })
+    jest.spyOn(GenericContainer.prototype, 'start').mockImplementation(async function(this: GenericContainer) {
+      await (this as InspectablePostgresContainer).recordCreated('real-hook-id')
+      throw new Error('must not reach consumer')
+    })
+    const container = new InspectablePostgresContainer('fixture', { maxStartAttempts: 1, lifecycle })
+    await expect(container.start()).rejects.toBe(observerError)
+    expect(lifecycle.snapshot().events).toContainEqual(expect.objectContaining({ phase: 'database-container-created', resourceId: 'real-hook-id' }))
+    expect(client.container.stop).toHaveBeenCalledTimes(1)
+    expect(client.container.remove).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not invent an ID or native cleanup for pre-hook/lost-response failure', async () => {
+    const client = mockKnownRuntime()
+    const original = new Error('no create response or hook')
+    jest.spyOn(GenericContainer.prototype, 'start').mockRejectedValue(original)
+    const container = new InspectablePostgresContainer('fixture', { maxStartAttempts: 1 })
+    await expect(container.start()).rejects.toBe(original)
+    expect(client.container.getById).not.toHaveBeenCalled()
+    expect(container.getLifecycleSnapshot().fullNativeCoverage).toBe(false)
+  })
+
+  it('tolerates real 404 absence responses without resetting or retrying cleanup', async () => {
+    const client = mockKnownRuntime()
+    client.container.stop.mockRejectedValue({ statusCode: 404 })
+    client.container.remove.mockRejectedValue({ statusCode: 404 })
+    const original = new Error('driver failure')
+    jest.spyOn(GenericContainer.prototype, 'start').mockImplementation(async function(this: GenericContainer) {
+      await (this as InspectablePostgresContainer).recordCreated('real-hook-id')
+      throw original
+    })
+    const container = new InspectablePostgresContainer('fixture', { maxStartAttempts: 1 })
+    await expect(container.start()).rejects.toBe(original)
+    await container.cleanupObservedContainers()
+    expect(client.container.stop).toHaveBeenCalledTimes(1)
+    expect(client.container.remove).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains the binding rejection when the handle stop also fails', async () => {
+    const cleanupError = new Error('handle stop failed')
+    const handle = { stop: jest.fn(async () => { throw cleanupError }) } as unknown as StartedTestContainer
+    const failure = await createContainer().verifyBindings(handle, {}).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(NativeLifecycleError)
+    expect((failure as NativeLifecycleError).cause).toEqual(new Error('[internal] Ephemeral PostgreSQL must be published only on IPv4 loopback.'))
+    expect((failure as NativeLifecycleError).failures[1].error).toBe(cleanupError)
+  })
+
+
+  it('does not retry a timeout after known-resource cleanup failed', async () => {
+    const client = mockKnownRuntime()
+    client.container.stop.mockRejectedValue(new Error('owned stop failed'))
+    const original = new Error('Timed out waiting for container ports to be bound to the host')
+    const start = jest.spyOn(GenericContainer.prototype, 'start').mockImplementation(async function(this: GenericContainer) {
+      await (this as InspectablePostgresContainer).recordCreated('real-hook-id')
+      throw original
+    })
+    const failure = await new InspectablePostgresContainer('fixture').start().catch((error: unknown) => error)
+    expect((failure as NativeLifecycleError).cause).toBe(original)
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(client.container.remove).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains the returned driver ID before exposing successful startup', async () => {
+    mockKnownRuntime()
+    const handle = { getId: () => 'returned-driver-id', stop: jest.fn() } as unknown as StartedTestContainer
+    jest.spyOn(GenericContainer.prototype, 'start').mockResolvedValue(handle)
+    const container = new InspectablePostgresContainer('fixture')
+    await expect(container.start()).resolves.toBe(handle)
+    expect(container.getLifecycleSnapshot().events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ phase: 'database-container-created', outcome: 'OBSERVED', resourceId: 'returned-driver-id' }),
+      expect.objectContaining({ phase: 'database-driver-start', outcome: 'SUCCEEDED' }),
+    ]))
+  })
+
+  it('rejects invalid attempt policy before any runtime call', () => {
+    const calls = jest.mocked(getContainerRuntimeClient).mock.calls.length
+    expect(() => new InspectablePostgresContainer('fixture', { maxStartAttempts: 2 as 1 })).toThrow('must be 1 or 3')
+    expect(getContainerRuntimeClient).toHaveBeenCalledTimes(calls)
+  })
+
 })

@@ -1,3 +1,10 @@
+import type { TranslateFn } from '@open-mercato/shared/lib/i18n/context'
+import type { GalleryEntry } from './types'
+
+export function galleryEntryTitle(entry: GalleryEntry, translate: TranslateFn): string {
+  return translate(`design_system.gallery.entryTitles.${entry.id}`, entry.title)
+}
+
 export const fullWidthEntryIds: ReadonlySet<string> = new Set([
   'source-library',
 
@@ -29,6 +36,7 @@ export const fullWidthEntryIds: ReadonlySet<string> = new Set([
   'accordion',
   'payment-icon',
   'table',
+  'data-table',
   'activity-feed',
   'marketing-widgets',
   'bar-chart',
@@ -55,6 +63,26 @@ export const fullWidthEntryIds: ReadonlySet<string> = new Set([
   'schedule-grid',
   'schedule-agenda',
   'email-threads-panel',
+  'stack',
+  'entity-header',
+  'key-value',
+  'timeline',
+  'kanban',
+  'list-toolbar',
+  'bulk-action-bar',
+  'form-save-bar',
+  'stage-path',
+  'comment-thread',
+  'decision-panel',
+  'record-list',
+  'section',
+  'stat-strip',
+  'wizard',
+  'screen-record-list',
+  'screen-record-detail',
+  'screen-record-form',
+  'screen-board',
+  'screen-setup-wizard',
 ])
 
 export const assetBrowserEntryIds: ReadonlySet<string> = new Set([
