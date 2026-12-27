@@ -19,3 +19,9 @@
 - Checkout 1409 pass, cart 1299 pass, typecheck, i18n sync/usage, money, R8, coupling, generate green; module-facts.bc-guard CPU cap fails under load (pre-existing, not raised).
 - Decisions logged by executors: resume check runs right after the scoped link load (spec §4.3 step 1); the route reads the body before the rate limiter to key the no-IP bucket by slug (429 still precedes 400); the delivery routes translate labelKey only when no link label replaces it; the Phase A preview of a simple_checkout link also answers 404.
 - TC-CHKT-060 not run locally (shared DB unmigrated) — CI first run.
+
+## 2026-12-27T09:57:40Z — final gate
+- Merged origin/main (50 commits, clean, 821545f2bb). Coupling check flagged checkout→catalog and checkout→sales from the form pickers; fixed by declaring both in `optionalRequires` and guarding the loaders with `useModuleEnabled` (bfde08da7e).
+- Full gate: build/generate/i18n/typecheck/build:app pass; `yarn test` red only in cli/core/customer-groups/create-mercato-app (pre-existing locale, CPU-cap and bwrap failures, each passing in isolation).
+- Integration: TC-CHKT-060 9/9; TC-CHKT-061 pass (one flaky retry). UI screenshots posted.
+- Code size ~2,445 non-test lines, past the R2 ~2,200 mark; owner chose one PR (RL-76 = B).
