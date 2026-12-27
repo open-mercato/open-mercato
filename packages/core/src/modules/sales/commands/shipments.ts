@@ -671,8 +671,8 @@ async function restoreShipmentWithGuards(
     if (isCancelledOrderStatus(order.status) && isBlockingShipment({ status: snapshot.status })) {
       throw new CrudHttpError(409, {
         error: translate(
-          'sales.orders.errors.cancel_has_shipments',
-          'This order has shipments. Cancel or return them before cancelling the order.',
+          'sales.shipments.undo_order_cancelled',
+          'This shipment cannot be restored because the order is cancelled.',
         ),
       })
     }
@@ -995,7 +995,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await em.transactional(async (tx) => {
       const scope = { tenantId: after.tenantId, organizationId: after.organizationId }
-      await lockSalesDocumentRow(tx, 'sales_orders', after.orderId, scope)
+      const locked = await lockSalesDocumentRow(tx, 'sales_orders', after.orderId, scope)
       const existing = await findOneWithDecryption(
         tx,
         SalesShipment,
@@ -1005,11 +1005,12 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       )
       if (!existing) return
       const order = existing.order as SalesOrder | null
-      await deleteShipmentWithItems(tx, existing)
-      if (order) {
-        await recomputeFulfilledQuantities(tx, order, { orderLocked: true })
-        await tx.flush()
+      if (!locked || !order || order.deletedAt) {
+        throw notFound('sales.shipments.not_found')
       }
+      await deleteShipmentWithItems(tx, existing)
+      await recomputeFulfilledQuantities(tx, order, { orderLocked: true })
+      await tx.flush()
     })
   },
   redo: async ({ ctx, logEntry }) => {
@@ -1074,7 +1075,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
       const initialShipment = await findOneWithDecryption(
         tx,
         SalesShipment,
-        { id: input.id },
+        { id: input.id, deletedAt: null },
         { populate: ['order'] },
         { tenantId: input.tenantId, organizationId: input.organizationId },
       )

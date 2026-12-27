@@ -507,7 +507,9 @@ describe('shipment undo/redo and update quantity guards (issue #13977)', () => {
       expect(lineLockCall).toBeDefined()
       expect(tx.flush).not.toHaveBeenCalled()
     })
+  })
 
+  describe('restoreShipmentWithGuards — edge cases and order guards', () => {
     it('aggregates duplicate orderLineId entries in restored snapshots against remaining capacity', async () => {
       const line = { id: LINE_ID, lineNumber: 1, quantity: '10', fulfilledQuantity: '4', serviceId: null }
       setupWorld({
@@ -570,7 +572,7 @@ describe('shipment undo/redo and update quantity guards (issue #13977)', () => {
         } as never),
       ).rejects.toMatchObject({
         status: 409,
-        body: { error: 'sales.orders.errors.cancel_has_shipments' },
+        body: { error: 'sales.shipments.undo_order_cancelled' },
       })
       expect(txCancelled.flush).not.toHaveBeenCalled()
 
@@ -585,6 +587,56 @@ describe('shipment undo/redo and update quantity guards (issue #13977)', () => {
         status: 404,
       })
       expect(txDeletedOrder.flush).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('createShipmentCommand.undo locking and deleted-order guard', () => {
+    it('locks sales_orders before deleting the shipment and recomputing fulfilled quantities', async () => {
+      const order = buildOrder()
+      const line = { id: LINE_ID, lineNumber: 1, quantity: '10', fulfilledQuantity: '10', serviceId: null }
+      const existing = {
+        id: SHIPMENT_A_ID,
+        status: 'shipped',
+        order,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      }
+      setupWorld({ order, lines: [line], shipments: [], items: [], targetShipment: existing })
+      const tx = buildTx()
+
+      await commandRegistry.get('sales.shipments.create')!.undo!({
+        logEntry: { commandPayload: { undo: { after: buildSnapshot() } } },
+        ctx: buildCtx(tx),
+      } as never)
+
+      expect(tx.lockCalls).toEqual([{ table: 'sales_orders', mode: 'forNoKeyUpdate' }])
+      expect(tx.executeTakeFirst.mock.invocationCallOrder[0]).toBeLessThan(tx.remove.mock.invocationCallOrder[0])
+      expect(tx.remove).toHaveBeenCalledWith(existing)
+      expect(tx.flush).toHaveBeenCalled()
+    })
+
+    it('rejects with 404 without mutating when the shipment exists but its parent order is soft-deleted or unlocked', async () => {
+      const order = buildOrder()
+      const existing = {
+        id: SHIPMENT_A_ID,
+        status: 'shipped',
+        order,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      }
+      setupWorld({ order, lines: [], shipments: [], items: [], targetShipment: existing })
+      const tx = buildTx()
+      tx.executeTakeFirst.mockResolvedValueOnce(undefined)
+
+      await expect(
+        commandRegistry.get('sales.shipments.create')!.undo!({
+          logEntry: { commandPayload: { undo: { after: buildSnapshot() } } },
+          ctx: buildCtx(tx),
+        } as never),
+      ).rejects.toMatchObject({ status: 404 })
+
+      expect(tx.remove).not.toHaveBeenCalled()
+      expect(tx.flush).not.toHaveBeenCalled()
     })
   })
 })

@@ -439,8 +439,8 @@ describeWithPostgres('sales.shipments quantity and refund guards against concurr
     ])
 
     const outcomes = [outcomeA, outcomeB]
-    expect(outcomes.filter((o) => o.ok)).toHaveLength(1)
-    expect(outcomes.filter((o) => !o.ok)).toEqual([
+    expect(outcomes.filter((outcome) => outcome.ok)).toHaveLength(1)
+    expect(outcomes.filter((outcome) => !outcome.ok)).toEqual([
       expect.objectContaining({
         ok: false,
         error: expect.objectContaining({ status: 400 }),
