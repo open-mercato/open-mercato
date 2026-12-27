@@ -33,6 +33,7 @@ import { QuoteSentEmail, type QuoteSentEmailCopy } from '../../../emails/QuoteSe
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveDateLocaleSettingsForScope } from '@open-mercato/shared/lib/date-locale/registry'
 import { formatQuoteValidUntil } from '../../../lib/quoteEmailDates'
+import { resolveQuoteSenderUserId } from '../../../lib/quoteAcceptanceRecipient'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
@@ -314,7 +315,14 @@ export async function POST(req: Request) {
         organizationId: quote.organizationId,
         value: 'sent',
       })
-      quote.metadata = { ...(normalizeRecord(quote.metadata) ?? {}), recipients: { cc } }
+      const existingMetadata = { ...(normalizeRecord(quote.metadata) ?? {}) }
+      delete existingMetadata.sentByUserId
+      const senderUserId = resolveQuoteSenderUserId(ctx.auth)
+      quote.metadata = {
+        ...existingMetadata,
+        recipients: { cc },
+        ...(senderUserId ? { sentByUserId: senderUserId } : {}),
+      }
       quote.updatedAt = now
       tx.persist(quote)
       return { quote, email, cc, recurrence, validUntil }

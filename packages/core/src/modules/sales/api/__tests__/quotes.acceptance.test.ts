@@ -3,7 +3,8 @@ import { POST as sendQuote } from '@open-mercato/core/modules/sales/api/quotes/s
 import { GET as getPublicQuote } from '@open-mercato/core/modules/sales/api/quotes/public/[token]/route'
 import { POST as acceptQuote } from '@open-mercato/core/modules/sales/api/quotes/accept/route'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
-import { SalesOrder, SalesQuote, SalesQuoteRecurrence, SalesSettings } from '@open-mercato/core/modules/sales/data/entities'
+import { SalesChannel, SalesOrder, SalesQuote, SalesQuoteRecurrence, SalesSettings } from '@open-mercato/core/modules/sales/data/entities'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { LockMode } from '@mikro-orm/core'
@@ -1824,5 +1825,245 @@ describe('accept - re-checks the approval bound to a checkout quote', () => {
   test('accepts lowered goods with raised delivery while the total stays within the ceiling (#9084)', async () => {
     mockApprovalService.getApproval.mockResolvedValue(makeApproval())
     await expectAccepted(makeFlaggedQuote({ grandTotalGrossAmount: '620.00', totalsSnapshot: { shippingGrossAmount: 20 } }), 'order-approval-6')
+  })
+})
+
+describe('quote acceptance seller notification isolation (#13975)', () => {
+  const ACCEPTANCE_TOKEN = '00000000-0000-4000-8000-000000013975'
+  const TENANT_ID = '00000000-0000-4000-8000-000000000000'
+  const ORG_ID = '11111111-1111-4111-8111-111111111111'
+  const SELLER_USER_ID = '33333333-3333-4333-8333-333333333333'
+  const FORGED_USER_ID = '44444444-4444-4444-8444-444444444444'
+  const CHANNEL_ID = '55555555-5555-4555-8555-555555555555'
+  const originalAdminEmail = process.env.ADMIN_EMAIL
+
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    process.env.ADMIN_EMAIL = 'operator-admin@instance.test'
+    mockEm.fork.mockReturnValue(mockEm)
+    mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
+    const { resolveOrganizationScopeForRequest } = await import('@open-mercato/core/modules/directory/utils/organizationScope')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
+    ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+    setRateLimiterResolver(() => mockRateLimiterService as never)
+    ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+    })
+  })
+
+  afterAll(() => {
+    if (originalAdminEmail === undefined) delete process.env.ADMIN_EMAIL
+    else process.env.ADMIN_EMAIL = originalAdminEmail
+  })
+
+  test('send records authenticated human sender UUID and strips spoofed sentByUserId for API keys', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const makeDraftQuote = () => ({
+      id: '22222222-2222-4222-8222-222222222299',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      quoteNumber: 'SQ-13975-SEND',
+      currencyCode: 'USD',
+      grandTotalGrossAmount: '10',
+      status: 'draft',
+      statusEntryId: null,
+      customerSnapshot: { customer: { primaryEmail: 'buyer@example.test' } },
+      metadata: { sentByUserId: FORGED_USER_ID } as Record<string, unknown>,
+      updatedAt: new Date(),
+      validUntil: null,
+      sentAt: null,
+      acceptanceToken: null,
+    })
+
+    const humanQuote = makeDraftQuote()
+    mockEm.findOne.mockImplementation(async (cls: unknown) => {
+      if (cls === SalesQuote) return humanQuote
+      if (cls === Dictionary) return { id: 'dict-1' }
+      if (cls === DictionaryEntry) return { id: 'entry-sent' }
+      return null
+    })
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValueOnce({
+      sub: SELLER_USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_ID,
+      roles: ['admin'],
+    })
+
+    const humanRes = await sendQuote(makeRequest({ quoteId: humanQuote.id, validForDays: 14 }))
+    expect(humanRes.status).toBe(200)
+    expect(humanQuote.metadata).toEqual({
+      sentByUserId: SELLER_USER_ID,
+      recipients: { cc: [] },
+    })
+
+    const apiKeyQuote = makeDraftQuote()
+    mockEm.findOne.mockImplementation(async (cls: unknown) => {
+      if (cls === SalesQuote) return apiKeyQuote
+      if (cls === Dictionary) return { id: 'dict-1' }
+      if (cls === DictionaryEntry) return { id: 'entry-sent' }
+      return null
+    })
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValueOnce({
+      sub: SELLER_USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_ID,
+      isApiKey: true,
+      roles: ['admin'],
+    })
+
+    const apiKeyRes = await sendQuote(makeRequest({ quoteId: apiKeyQuote.id, validForDays: 14 }))
+    expect(apiKeyRes.status).toBe(200)
+    expect(apiKeyQuote.metadata).toEqual({ recipients: { cc: [] } })
+  })
+
+  test('accept notifies the quote sender and never mails process.env.ADMIN_EMAIL', async () => {
+    const quote = {
+      id: '22222222-2222-4222-8222-222222222291',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      quoteNumber: 'SQ-13975-1',
+      status: 'sent',
+      statusEntryId: null,
+      validUntil: new Date(Date.now() + 60_000),
+      updatedAt: new Date(),
+      metadata: { sentByUserId: SELLER_USER_ID },
+      channelId: null,
+    }
+    mockEm.findOne.mockImplementation(async (cls: unknown, where: Record<string, unknown>) => {
+      if (cls === SalesQuote) return quote
+      if (cls === Dictionary) return { id: 'dict-1' }
+      if (cls === DictionaryEntry) return { id: 'entry-confirmed' }
+      if (cls === SalesOrder) return { id: 'order-13975-1', orderNumber: 'SO-13975-1', deletedAt: null }
+      if (cls === User && where?.id === SELLER_USER_ID && where?.tenantId === TENANT_ID) {
+        return { id: SELLER_USER_ID, email: 'seller@tenant-a.test', organizationId: ORG_ID }
+      }
+      return null
+    })
+    mockCommandBus.execute.mockResolvedValue({ result: { orderId: 'order-13975-1' } })
+
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+    expect(res.status).toBe(200)
+
+    const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+    expect(sendEmail).toHaveBeenCalledTimes(1)
+    expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'seller@tenant-a.test',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    }))
+    expect(sendEmail).not.toHaveBeenCalledWith(expect.objectContaining({
+      to: 'operator-admin@instance.test',
+    }))
+  })
+
+  test('accept falls back to the quote channel contactEmail and never mails ADMIN_EMAIL', async () => {
+    const quote = {
+      id: '22222222-2222-4222-8222-222222222292',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      quoteNumber: 'SQ-13975-2',
+      status: 'sent',
+      statusEntryId: null,
+      validUntil: new Date(Date.now() + 60_000),
+      updatedAt: new Date(),
+      metadata: null,
+      channelId: CHANNEL_ID,
+    }
+    mockEm.findOne.mockImplementation(async (cls: unknown, where: Record<string, unknown>) => {
+      if (cls === SalesQuote) return quote
+      if (cls === Dictionary) return { id: 'dict-1' }
+      if (cls === DictionaryEntry) return { id: 'entry-confirmed' }
+      if (cls === SalesOrder) return { id: 'order-13975-2', orderNumber: 'SO-13975-2', deletedAt: null }
+      if (cls === SalesChannel && where?.id === CHANNEL_ID && where?.tenantId === TENANT_ID) {
+        return { id: CHANNEL_ID, contactEmail: 'channel-sales@tenant-a.test' }
+      }
+      return null
+    })
+    mockCommandBus.execute.mockResolvedValue({ result: { orderId: 'order-13975-2' } })
+
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+    expect(res.status).toBe(200)
+
+    const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+    expect(sendEmail).toHaveBeenCalledTimes(1)
+    expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({
+      to: 'channel-sales@tenant-a.test',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    }))
+  })
+
+  test('accept sends no email when no tenant-scoped seller exists even if ADMIN_EMAIL is set', async () => {
+    const quote = {
+      id: '22222222-2222-4222-8222-222222222293',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      quoteNumber: 'SQ-13975-3',
+      status: 'sent',
+      statusEntryId: null,
+      validUntil: new Date(Date.now() + 60_000),
+      updatedAt: new Date(),
+      metadata: null,
+      channelId: null,
+    }
+    mockEm.findOne.mockImplementation(async (cls: unknown) => {
+      if (cls === SalesQuote) return quote
+      if (cls === Dictionary) return { id: 'dict-1' }
+      if (cls === DictionaryEntry) return { id: 'entry-confirmed' }
+      if (cls === SalesOrder) return { id: 'order-13975-3', orderNumber: 'SO-13975-3', deletedAt: null }
+      return null
+    })
+    mockCommandBus.execute.mockResolvedValue({ result: { orderId: 'order-13975-3' } })
+
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+    expect(res.status).toBe(200)
+
+    const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+    expect(sendEmail).not.toHaveBeenCalled()
+  })
+
+  test('accept still returns 200 and reports telemetry error when seller email delivery fails', async () => {
+    const quote = {
+      id: '22222222-2222-4222-8222-222222222294',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      quoteNumber: 'SQ-13975-4',
+      status: 'sent',
+      statusEntryId: null,
+      validUntil: new Date(Date.now() + 60_000),
+      updatedAt: new Date(),
+      metadata: { sentByUserId: SELLER_USER_ID },
+      channelId: null,
+    }
+    mockEm.findOne.mockImplementation(async (cls: unknown, where: Record<string, unknown>) => {
+      if (cls === SalesQuote) return quote
+      if (cls === Dictionary) return { id: 'dict-1' }
+      if (cls === DictionaryEntry) return { id: 'entry-confirmed' }
+      if (cls === SalesOrder) return { id: 'order-13975-4', orderNumber: 'SO-13975-4', deletedAt: null }
+      if (cls === User && where?.id === SELLER_USER_ID) {
+        return { id: SELLER_USER_ID, email: 'seller@tenant-a.test', organizationId: ORG_ID }
+      }
+      return null
+    })
+    mockCommandBus.execute.mockResolvedValue({ result: { orderId: 'order-13975-4' } })
+    const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+    const deliveryError = new Error('SMTP delivery failed')
+    ;(sendEmail as jest.Mock).mockRejectedValueOnce(deliveryError)
+
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+    expect(res.status).toBe(200)
+    expect(mockReportError).toHaveBeenCalledWith(
+      deliveryError,
+      expect.objectContaining({
+        module: 'sales',
+        code: 'sales.quotes_accept_seller_email_failed',
+        attributes: { quoteId: quote.id },
+      }),
+    )
   })
 })
