@@ -2,8 +2,15 @@
  * Shared helpers for forms runtime API routes.
  */
 
+import { isIP } from 'node:net'
 import { NextResponse, type NextRequest } from 'next/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { readRateLimitTrustProxyDepth } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  getRawClientIp,
+  resolveRateLimiterService,
+  type RateLimiterContainer,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
 import { SubmissionServiceError, isSubmissionServiceError } from '../services/submission-service'
 import { DistributionServiceError, isDistributionServiceError } from '../services/distribution-service'
 import { readEmbedSettings } from '../lib/embed-frame-policy'
@@ -71,13 +78,91 @@ export async function mapDistributionError(error: unknown): Promise<NextResponse
   return mapSubmissionError(error)
 }
 
+export type ResolveTrustedFormsClientIpOptions = {
+  container?: RateLimiterContainer | null
+  trustProxyDepth?: number
+}
+
+function normalizeValidatedIp(raw: string | null | undefined): string | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+
+  let candidate = trimmed
+  if (candidate.startsWith('[')) {
+    const closing = candidate.indexOf(']')
+    if (closing > 1) {
+      const rest = candidate.slice(closing + 1)
+      if (rest === '' || (/^:\d+$/.test(rest) && Number(rest.slice(1)) <= 65535)) {
+        candidate = candidate.slice(1, closing)
+      }
+    }
+  } else {
+    const colonCount = candidate.split(':').length - 1
+    if (colonCount === 1) {
+      const colonIdx = candidate.indexOf(':')
+      const host = candidate.slice(0, colonIdx)
+      const port = candidate.slice(colonIdx + 1)
+      if (/^\d+$/.test(port) && Number(port) <= 65535 && isIP(host) === 4) {
+        candidate = host
+      }
+    }
+  }
+
+  if (candidate.includes(':')) {
+    const zoneIdx = candidate.indexOf('%')
+    if (zoneIdx > 0) candidate = candidate.slice(0, zoneIdx)
+  }
+
+  return isIP(candidate) !== 0 ? candidate : null
+}
+
+/**
+ * Resolves the trusted client IP for forms signing metadata and staff
+ * access-audit rows.
+ *
+ * Uses `getRawClientIp` (preserving full host IPv6 addresses rather than
+ * `/64` rate-limit buckets) with the configured trusted proxy depth
+ * (`rateLimiterService.trustProxyDepth`, falling back to
+ * `RATE_LIMIT_TRUST_PROXY_DEPTH`, default `0`).
+ *
+ * Returns `null` when no trusted proxy is configured (`depth <= 0`), when the
+ * forwarding chain is shorter than `depth`, or when the extracted entry is not
+ * a valid IPv4/IPv6 literal (e.g. `'unknown'` or arbitrary header text).
+ */
+export function resolveTrustedFormsClientIp(
+  req: Request,
+  options?: ResolveTrustedFormsClientIpOptions,
+): string | null {
+  let trustProxyDepth = options?.trustProxyDepth
+  if (trustProxyDepth === undefined) {
+    try {
+      const limiter = resolveRateLimiterService(
+        options?.container !== undefined ? { container: options.container } : undefined,
+      )
+      trustProxyDepth = limiter?.trustProxyDepth
+    } catch {
+      trustProxyDepth = undefined
+    }
+  }
+  if (trustProxyDepth === undefined) {
+    trustProxyDepth = readRateLimitTrustProxyDepth()
+  }
+  const raw = getRawClientIp(req, trustProxyDepth)
+  return normalizeValidatedIp(raw)
+}
+
 /**
  * Builds the authoritative submit metadata recorded on `form_submission`.
  *
  * Signing audit (CN-3): the IP, user-agent, and UTC submit timestamp are
- * derived SERVER-SIDE here — the client cannot forge them. Any client-supplied
- * `submit_metadata` (e.g. locale, timezone hints) is preserved but the
- * server-derived `ip` / `userAgent` / `serverSubmittedAt` always win.
+ * derived SERVER-SIDE here, never from the request body. The IP is resolved
+ * through `resolveTrustedFormsClientIp` using the configured trusted proxy
+ * depth (`RATE_LIMIT_TRUST_PROXY_DEPTH`, default `0`), recording `null` when
+ * no trusted proxy address is available so a client-sent `X-Forwarded-For` or
+ * `X-Real-IP` cannot forge it. Any client-supplied `submit_metadata` (e.g.
+ * locale, timezone hints) is preserved, while the server-derived `ip`,
+ * `userAgent`, and `serverSubmittedAt` always win.
  *
  * Together with the version-pinned (immutable) schema and the encrypted,
  * append-only revision answers (which carry the signature payload incl. the
@@ -87,9 +172,9 @@ export async function mapDistributionError(error: unknown): Promise<NextResponse
 export function buildSubmitMetadata(
   req: NextRequest,
   clientMetadata: Record<string, unknown> | null | undefined,
+  options?: ResolveTrustedFormsClientIpOptions,
 ): Record<string, unknown> {
-  const forwardedFor = req.headers.get('x-forwarded-for')
-  const ip = forwardedFor?.split(',')[0]?.trim() || req.headers.get('x-real-ip') || null
+  const ip = resolveTrustedFormsClientIp(req, options)
   const userAgent = req.headers.get('user-agent') || null
   return {
     ...(clientMetadata ?? {}),
