@@ -113,7 +113,7 @@ test.describe('TC-WF-13993: parallel retry and rerun-step race on FAILED workflo
         request,
         'PUT',
         `/api/workflows/definitions/${encodeURIComponent(definitionId)}`,
-        { token, data: fixedPayload },
+        { token, data: { definition: fixedPayload.definition } },
       )
       expect(updateRes.status(), `PUT definition should succeed (got ${updateRes.status()})`).toBe(200)
 
@@ -210,13 +210,13 @@ test.describe('TC-WF-13993: parallel retry and rerun-step race on FAILED workflo
         activityId: 'set_done',
         activityName: 'Set Done',
         activityType: 'SET_VARIABLE',
-        config: { assignments: { retried: true } },
+        config: { assignments: [{ path: 'retried', value: true }] },
       })
       const updateRes = await apiRequest(
         request,
         'PUT',
         `/api/workflows/definitions/${encodeURIComponent(definitionId)}`,
-        { token, data: fixedPayload },
+        { token, data: { definition: fixedPayload.definition } },
       )
       expect(updateRes.status()).toBe(200)
 
