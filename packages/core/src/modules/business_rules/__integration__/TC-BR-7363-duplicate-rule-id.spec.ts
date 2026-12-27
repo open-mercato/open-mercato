@@ -19,14 +19,13 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
     { locale: 'en', dict: enDict },
     { locale: 'pl', dict: plDict },
   ] as const) {
-    test(`shows field-level 409 conflicts on create, edit, and soft-deleted Rule ID reuse (${locale})`, async ({ page }) => {
+    test(`shows field-level 409 conflicts for active Rule IDs and permits reuse after deletion (${locale})`, async ({ page }) => {
       test.setTimeout(60_000)
       const token = await getAuthToken(page.request, 'admin')
       const suffix = randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()
       const ruleKeyA = `QA7363_A_${suffix}`
       const ruleKeyB = `QA7363_B_${suffix}`
       const expectedActiveConflict = interpolateRuleId(dict['business_rules.errors.duplicateRuleId'], ruleKeyA)
-      const expectedDeletedConflict = interpolateRuleId(dict['business_rules.errors.duplicateDeletedRuleId'], ruleKeyA)
 
       let ruleAId: string | null = null
       let ruleBId: string | null = null
@@ -117,7 +116,8 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
           page.locator('[data-crud-field-id="ruleId"]').getByText(expectedActiveConflict, { exact: true }),
         ).toBeVisible()
 
-        // 3. Soft-delete Rule A, then attempt to reuse its Rule ID on both Create and Edit
+        // The active-organization index releases a soft-deleted Rule ID for reuse.
+        const deletedId = ruleAId
         const deleteAResp = await apiRequest(
           page.request,
           'DELETE',
@@ -127,7 +127,7 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
         expect(deleteAResp.status()).toBe(200)
         ruleAId = null
 
-        // 3a. Create with deleted Rule ID -> 409 with distinct deleted-reserved message on ruleId field
+        // 3a. Creating with that identifier writes a new record and leaves the original deleted.
         await page.goto('/backend/rules/create')
         const createDeletedRuleIdInput = page.locator('[data-crud-field-id="ruleId"] input')
         await expect(createDeletedRuleIdInput).toBeVisible()
@@ -143,18 +143,15 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
         )
         await page.locator('button[type="submit"]').first().click()
         const createDeletedResp = await createDeletedRespPromise
-        expect(createDeletedResp.status()).toBe(409)
-        const createDeletedBody = (await createDeletedResp.json()) as {
-          error?: string
-          fieldErrors?: Record<string, string>
-        }
-        expect(createDeletedBody?.error).toBe(expectedDeletedConflict)
-        expect(createDeletedBody?.fieldErrors).toEqual({ ruleId: expectedDeletedConflict })
-        await expect(
-          page.locator('[data-crud-field-id="ruleId"]').getByText(expectedDeletedConflict, { exact: true }),
-        ).toBeVisible()
+        expect(createDeletedResp.status()).toBe(201)
+        ruleAId = expectId(((await createDeletedResp.json()) as { id?: string }).id, 'Replacement rule id')
+        expect(ruleAId).not.toBe(deletedId)
+        await expect(page).toHaveURL((url) => url.pathname === `/backend/rules/${ruleAId}`)
+        await expect(createDeletedRuleIdInput).toHaveValue(ruleKeyA)
+        const original = await apiRequest(page.request, 'GET', `/api/business_rules/rules/${deletedId}`, { token })
+        expect(original.status()).toBe(404)
 
-        // 3b. Edit Rule B to deleted Rule A's Rule ID -> 409 (never 500) with distinct deleted-reserved message on ruleId field
+        // 3b. When active and deleted rows share the ID, only the active one conflicts.
         await page.goto(`/backend/rules/${ruleBId}`)
         const editAfterDeleteInput = page.locator('[data-crud-field-id="ruleId"] input')
         await expect(editAfterDeleteInput).toHaveValue(ruleKeyB)
@@ -170,11 +167,29 @@ test.describe('TC-BR-7363: Duplicate and deleted Rule ID conflict handling', () 
           error?: string
           fieldErrors?: Record<string, string>
         }
-        expect(editDeletedBody?.error).toBe(expectedDeletedConflict)
-        expect(editDeletedBody?.fieldErrors).toEqual({ ruleId: expectedDeletedConflict })
+        expect(editDeletedBody?.error).toBe(expectedActiveConflict)
+        expect(editDeletedBody?.fieldErrors).toEqual({ ruleId: expectedActiveConflict })
         await expect(
-          page.locator('[data-crud-field-id="ruleId"]').getByText(expectedDeletedConflict, { exact: true }),
+          page.locator('[data-crud-field-id="ruleId"]').getByText(expectedActiveConflict, { exact: true }),
         ).toBeVisible()
+
+        // 3c. Removing the replacement releases the identifier for a rename as well.
+        const removeReplacement = await apiRequest(
+          page.request, 'DELETE', `/api/business_rules/rules?id=${encodeURIComponent(ruleAId)}`, { token },
+        )
+        expect(removeReplacement.status()).toBe(200)
+        ruleAId = null
+        await page.reload()
+        await expect(editAfterDeleteInput).toHaveValue(ruleKeyB)
+        await fillControlledInput(editAfterDeleteInput, ruleKeyA)
+        const rename = page.waitForResponse(
+          (res) => new URL(res.url()).pathname === '/api/business_rules/rules' && res.request().method() === 'PUT',
+        )
+        await page.locator('button[type="submit"]').first().click()
+        expect((await rename).status()).toBe(200)
+        const renamed = await apiRequest(page.request, 'GET', `/api/business_rules/rules/${ruleBId}`, { token })
+        expect(renamed.status()).toBe(200)
+        expect(await readJsonSafe(renamed)).toMatchObject({ id: ruleBId, ruleId: ruleKeyA })
       } finally {
         await page.request.post('/api/auth/locale', { data: { locale: 'en' } }).catch(() => undefined)
         await deleteBusinessRuleIfExists(page.request, token, ruleAId)

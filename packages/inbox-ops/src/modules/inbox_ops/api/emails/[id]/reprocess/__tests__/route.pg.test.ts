@@ -3,8 +3,8 @@ import extract from '../../../../../subscribers/extractionWorker'
 import { createHmac, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { asValue, createContainer } from 'awilix'
+import { EntitySchema } from '@mikro-orm/core'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
-import { Entity, PrimaryKey, Property } from '@mikro-orm/decorators/legacy'
 import type { StartedTestContainer } from 'testcontainers'
 import { InboxEmail, InboxSettings, InboxProposal, InboxProposalAction, InboxDiscrepancy } from '../../../../../data/entities'
 import { executeAction } from '../../../../../lib/executionEngine'
@@ -17,6 +17,21 @@ const userId = randomUUID()
 const mockContainer = createContainer()
 const mockReadActions = jest.fn()
 const mockEmit = jest.fn()
+
+// Only the linked form's receipt and scope columns are read by the completion route.
+function linkedEntitySchema(name: string, tableName: string) {
+  return new EntitySchema<{ id: string; tenantId: string; organizationId: string; deletedAt?: Date | null }>({
+    name, tableName,
+    properties: {
+      id: { type: 'uuid', primary: true },
+      tenantId: { type: 'uuid' },
+      organizationId: { type: 'uuid' },
+      deletedAt: { type: 'datetime', nullable: true },
+    },
+  })
+}
+const salesOrder = linkedEntitySchema('SalesOrder', 'sales_orders')
+const catalogProduct = linkedEntitySchema('CatalogProduct', 'catalog_products')
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveAuthorizedOrganizationIdForRequest: async () => scope.organizationId,
@@ -42,36 +57,6 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => {
   }
 })
 
-@Entity({ tableName: 'test_sales_orders' })
-class TestSalesOrder {
-  @PrimaryKey({ type: 'uuid' })
-  id!: string
-
-  @Property({ name: 'tenant_id', type: 'uuid' })
-  tenantId!: string
-
-  @Property({ name: 'organization_id', type: 'uuid' })
-  organizationId!: string
-
-  @Property({ name: 'deleted_at', type: 'timestamptz', nullable: true })
-  deletedAt?: Date | null = null
-}
-
-@Entity({ tableName: 'test_catalog_products' })
-class TestCatalogProduct {
-  @PrimaryKey({ type: 'uuid' })
-  id!: string
-
-  @Property({ name: 'tenant_id', type: 'uuid' })
-  tenantId!: string
-
-  @Property({ name: 'organization_id', type: 'uuid' })
-  organizationId!: string
-
-  @Property({ name: 'deleted_at', type: 'timestamptz', nullable: true })
-  deletedAt?: Date | null = null
-}
-
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
 describeWithPostgres('Inbox delivery and retirement concurrency', () => {
@@ -89,15 +74,14 @@ describeWithPostgres('Inbox delivery and retirement concurrency', () => {
       .start()
     orm = await MikroORM.init({
       driver: PostgreSqlDriver,
-      entities: [InboxEmail, InboxSettings, InboxProposal, InboxProposalAction, InboxDiscrepancy, TestSalesOrder, TestCatalogProduct],
+      entities: [InboxEmail, InboxSettings, InboxProposal, InboxProposalAction, InboxDiscrepancy, salesOrder, catalogProduct],
       host: postgres.getHost(), port: postgres.getMappedPort(5432), dbName: 'postgres', user: 'postgres',
     })
     await orm.schema.create()
     mockContainer.register({
       em: asValue(orm.em.fork()), eventBus: asValue(null),
       rbacService: asValue({ userHasAllFeatures: async () => true }),
-      SalesOrder: asValue(TestSalesOrder),
-      CatalogProduct: asValue(TestCatalogProduct),
+      SalesOrder: asValue(salesOrder), CatalogProduct: asValue(catalogProduct),
     })
     process.env.INBOX_OPS_WEBHOOK_SECRET = secret
   }, 120_000)
@@ -153,7 +137,7 @@ describeWithPostgres('Inbox delivery and retirement concurrency', () => {
     await recover({ id: ctx.jobId, createdAt: new Date().toISOString(), payload: {} }, ctx)
     const pending = await em.fork().findOneOrFail(InboxEmail, { ...scope, id: abandoned.id })
     expect(pending.status).toBe('received')
-    expect(pending.metadata).toEqual({ source: 'text_extract' })
+    expect(pending.metadata).toEqual({ source: 'text_extract', extractionRetries: 1 })
     const pickup = (email: InboxEmail) => extract({
       ...scope, emailId: email.id, forwardedByAddress: email.forwardedByAddress, subject: email.subject,
     }, ctx)
@@ -163,7 +147,8 @@ describeWithPostgres('Inbox delivery and retirement concurrency', () => {
     await pickup(pending)
     const failed = await em.fork().findOneOrFail(InboxEmail, { ...scope, id: abandoned.id })
     expect(failed.status).toBe('failed')
-    expect(failed.metadata).toEqual({ source: 'text_extract' })
+    expect(failed.processingError).toBe('No text content found in email')
+    expect(failed.metadata).toEqual({ source: 'text_extract', extractionRetries: 1 })
   })
 
   it.each(['order', 'product'])('reserves one %s form across creation, reprocessing and receipt replay', async (kind) => {
@@ -191,17 +176,26 @@ describeWithPostgres('Inbox delivery and retirement concurrency', () => {
     // Pause the winning form between claiming the action and submitting its receipt.
     const retired = await reprocess(new Request(`http://localhost/api/inbox_ops/emails/${email.id}/reprocess`, { method: 'POST' }))
     expect(retired.status).toBe(409)
-    const createdEntityId = randomUUID()
-    if (kind === 'order') {
-      em.create(TestSalesOrder, { ...scope, id: createdEntityId })
-    } else {
-      em.create(TestCatalogProduct, { ...scope, id: createdEntityId })
+    const receipt = { reservationId, createdEntityId: randomUUID(), createdEntityType: kind === 'order' ? 'sales_order' : 'catalog_product' }
+    const target = kind === 'order' ? salesOrder : catalogProduct
+    const alternateId = randomUUID()
+    const outsideOrgId = randomUUID()
+    const deletedId = randomUUID()
+    await em.insertMany(target, [
+      { ...scope, id: receipt.createdEntityId },
+      { ...scope, id: alternateId },
+      { ...scope, id: outsideOrgId, organizationId: randomUUID() },
+      { ...scope, id: deletedId, deletedAt: new Date() },
+    ])
+    for (const createdEntityId of [randomUUID(), outsideOrgId, deletedId]) {
+      expect((await patch({ ...receipt, createdEntityId })).status).toBe(404)
     }
-    await em.flush()
-    const receipt = { reservationId, createdEntityId, createdEntityType: kind === 'order' ? 'sales_order' : 'catalog_product' }
+    expect(await em.fork().findOneOrFail(InboxProposalAction, action.id)).toMatchObject({
+      status: 'processing', createdEntityId: null, metadata: { externalReservation: { id: reservationId } },
+    })
     expect((await patch(receipt)).status).toBe(200)
     expect((await patch(receipt)).status).toBe(200)
-    expect((await patch({ ...receipt, createdEntityId: randomUUID() })).status).toBe(409)
+    expect((await patch({ ...receipt, createdEntityId: alternateId })).status).toBe(409)
     expect(await em.fork().findOneOrFail(InboxProposalAction, action.id)).toMatchObject({
       status: 'executed', createdEntityId: receipt.createdEntityId, executionError: null,
     })

@@ -211,6 +211,7 @@ describe('scheduler.jobs.update target-change detection (#5213 N1)', () => {
     await expect(update.execute({
       id: schedule.id,
       targetQueue: safeQueueRow.targetQueue,
+      targetPayload: { message: 'corrected' },
       isEnabled: true,
     }, ctx)).resolves.toEqual({ ok: true })
     expect(schedule).toMatchObject({ isEnabled: true, targetQueue: safeQueueRow.targetQueue })

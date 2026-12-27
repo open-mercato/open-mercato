@@ -24,23 +24,32 @@ export default function NewSchedulePage() {
   const router = useRouter()
   const [isEnabled, setIsEnabled] = React.useState(true)
 
-  const { loadQueueOptions, loadCommandOptions } = React.useMemo(
+  const [allowSystem, setAllowSystem] = React.useState(false)
+  const { loadQueueOptions, loadCommandOptions, loadTargetOptions } = React.useMemo(
     () => createTargetOptionsLoader(apiCall),
     []
   )
 
+  React.useEffect(() => {
+    let current = true
+    void loadTargetOptions().then((options) => {
+      if (current) setAllowSystem(options.canManageSystem === true)
+    })
+    return () => { current = false }
+  }, [loadTargetOptions])
+
   const formSchema = React.useMemo(() => scheduledJobFormSchema(t), [t])
 
   const fields = React.useMemo(
-    () => scheduledJobFields(t, { loadQueueOptions, loadCommandOptions, loadTimezoneOptions }),
-    [t, loadQueueOptions, loadCommandOptions]
+    () => scheduledJobFields(t, { loadQueueOptions, loadCommandOptions, loadTimezoneOptions }, { allowSystem }),
+    [t, loadQueueOptions, loadCommandOptions, allowSystem]
   )
 
   const groups = React.useMemo(() => scheduledJobGroups(t), [t])
 
   const initialValues = React.useMemo<Partial<ScheduleFormValues>>(
     () => ({
-      scopeType: 'tenant',
+      scopeType: 'organization',
       scheduleType: 'cron',
       targetType: 'queue',
       isEnabled: true,

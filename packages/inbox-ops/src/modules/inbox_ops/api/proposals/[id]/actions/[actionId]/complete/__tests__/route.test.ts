@@ -52,8 +52,8 @@ const store: {
 
 function buildAction(status: string): StoredAction {
   return {
-    id: 'action-1',
-    proposalId: 'proposal-1',
+    id: '22222222-2222-4222-8222-222222222222',
+    proposalId: '11111111-1111-4111-8111-111111111111',
     actionType: 'create_order',
     payload: {},
     tenantId: 'tenant-1',
@@ -69,6 +69,11 @@ function buildAction(status: string): StoredAction {
   }
 }
 
+const mockTranslate = jest.fn((key: string, fallback?: string) => fallback ?? key)
+jest.mock('../../../../../../../lib/errorTranslate', () => ({
+  resolveErrorTranslate: async () => mockTranslate,
+}))
+
 const mockFindOneWithDecryption = jest.fn(async (_em: unknown, entity: unknown, where?: Record<string, unknown>) => {
   if (entity === InboxProposalAction) {
     store.actionReads += 1
@@ -81,7 +86,7 @@ const mockFindOneWithDecryption = jest.fn(async (_em: unknown, entity: unknown, 
     return row.deletedAt === null ? row : null
   }
   if (entity === InboxProposal) {
-    return { id: 'proposal-1', isActive: true, status: 'pending' }
+    return { id: '11111111-1111-4111-8111-111111111111', isActive: true, status: 'pending' }
   }
   const records = store.linkedRecords.get(entity)
   if (
@@ -182,7 +187,7 @@ jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/executionEngine', () =>
   ACTION_EXECUTABLE_STATUSES: ['pending', 'failed'],
   ensureUserCanExecuteAction: (...args: unknown[]) => mockEnsureUserCanExecuteAction(...args),
   RETRY_RECONCILIATION: 'Retry linking',
-  lockActiveProposal: jest.fn(async () => ({ id: 'proposal-1' })),
+  lockActiveProposal: jest.fn(async () => ({ id: '11111111-1111-4111-8111-111111111111' })),
   reconcileCompletedAction: (...args: unknown[]) => mockRecalculateProposalStatus(...args),
 }))
 
@@ -190,13 +195,13 @@ const SALES_ORDER_ID = 'd290f1ee-6c54-4b01-90e6-d701748f0851'
 const OTHER_ORDER_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
 
 function requestBody(body: Record<string, unknown>) {
-  return new Request('http://localhost/api/inbox_ops/proposals/proposal-1/actions/action-1/complete', {
+  return new Request('http://localhost/api/inbox_ops/proposals/11111111-1111-4111-8111-111111111111/actions/22222222-2222-4222-8222-222222222222/complete', {
     method: 'PATCH', body: JSON.stringify(body),
   })
 }
 
 function makeRequest(createdEntityId: string = SALES_ORDER_ID, expectedUpdatedAt?: string) {
-  return new Request('http://localhost/api/inbox_ops/proposals/proposal-1/actions/action-1/complete', {
+  return new Request('http://localhost/api/inbox_ops/proposals/11111111-1111-4111-8111-111111111111/actions/22222222-2222-4222-8222-222222222222/complete', {
     method: 'PATCH',
     body: JSON.stringify({ createdEntityId, createdEntityType: 'sales_order', expectedUpdatedAt }),
   })
@@ -205,6 +210,7 @@ function makeRequest(createdEntityId: string = SALES_ORDER_ID, expectedUpdatedAt
 describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockTranslate.mockImplementation((key: string, fallback?: string) => fallback ?? key)
     mockFindWithDecryption.mockResolvedValue([])
     mockEnsureUserCanExecuteAction.mockResolvedValue(['sales.orders.manage'])
     store.action = buildAction('pending')
@@ -227,7 +233,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     expect(response.status).toBe(200)
     expect(payload.ok).toBe(true)
     expect(payload.action).toEqual(expect.objectContaining({
-      id: 'action-1',
+      id: '22222222-2222-4222-8222-222222222222',
       status: 'executed',
       createdEntityId: SALES_ORDER_ID,
       createdEntityType: 'sales_order',
@@ -249,17 +255,17 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
       actorUserId: 'user-1',
       commandId: 'inbox_ops.action.executed',
       resourceKind: 'inbox_ops.create_order',
-      resourceId: 'action-1',
+      resourceId: '22222222-2222-4222-8222-222222222222',
       commandPayload: {
-        proposalId: 'proposal-1',
+        proposalId: '11111111-1111-4111-8111-111111111111',
         actionType: 'create_order',
         createdEntityId: SALES_ORDER_ID,
         createdEntityType: 'sales_order',
       },
     }, mockTransaction)
     expect(mockEmit).toHaveBeenCalledWith('inbox_ops.action.executed', {
-      actionId: 'action-1',
-      proposalId: 'proposal-1',
+      actionId: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       createdEntityId: SALES_ORDER_ID,
       createdEntityType: 'sales_order',
@@ -329,6 +335,42 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     }))
     expect(response.status).toBe(422)
     expect(mockNativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('checks blocking review errors even without a reservation with localized message', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { actionId: store.action.id, resolved: false, type: 'duplicate_order', severity: 'error' },
+    ])
+    mockTranslate.mockImplementationOnce((key: string) => 'localized:' + key)
+    const response = await PATCH(makeRequest())
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toEqual({ error: 'localized:inbox_ops.action.accept_blocked' })
+    expect(mockNativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('leaves the action pending with localized error when the target is missing from this scope', async () => {
+    const unknownId = '11111111-1111-4111-8111-111111111111'
+    mockTranslate.mockImplementationOnce((key: string) => 'localized:' + key)
+    const response = await PATCH(makeRequest(unknownId))
+    expect(response.status).toBe(404)
+    await expect(response.json()).resolves.toEqual({ error: 'localized:inbox_ops.errors.linkedEntityNotFound' })
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      mockTransaction,
+      MockSalesOrder,
+      { id: unknownId, tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null },
+      { fields: ['id'] },
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(mockNativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('validates action ids before reading the proposal', async () => {
+    const request = makeRequest()
+    const invalid = new Request(request.url.replace(store.action.id, 'invalid'), {
+      method: 'PATCH', body: await request.text(),
+    })
+    expect((await PATCH(invalid)).status).toBe(400)
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
   })
 
   it('checks the version again under the action lock', async () => {
@@ -420,7 +462,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
   })
 
   it('rejects an invalid body without touching the action', async () => {
-    const response = await PATCH(new Request('http://localhost/api/inbox_ops/proposals/proposal-1/actions/action-1/complete', {
+    const response = await PATCH(new Request('http://localhost/api/inbox_ops/proposals/11111111-1111-4111-8111-111111111111/actions/22222222-2222-4222-8222-222222222222/complete', {
       method: 'PATCH',
       body: JSON.stringify({ createdEntityId: 'not-a-uuid', createdEntityType: 'sales_order' }),
     }))
@@ -545,7 +587,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
       mockTransaction,
       MockSalesOrder,
       { id: unknownId, tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null },
-      undefined,
+      { fields: ['id'] },
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
   })
