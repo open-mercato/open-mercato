@@ -5,7 +5,7 @@ import { mfaVerifySchema } from '../../../data/validators'
 import { GET as lookupChallenge, openApi as challengeOpenApi } from '../challenge/route'
 import { POST as prepareChallenge } from '../prepare/route'
 import { POST as verifyChallenge, openApi as verifyOpenApi } from '../verify/route'
-import { POST as verifyRecovery } from '../recovery/route'
+import { POST as verifyRecovery, openApi as recoveryOpenApi } from '../recovery/route'
 import { MfaVerificationService } from '../../../services/MfaVerificationService'
 import {
   completeMfaDeviceRecognition,
@@ -259,6 +259,65 @@ describe('security MFA challenge routes', () => {
     expect(response.status).toBe(401)
   })
 
+  test('documents optional challenge UUID and lockout errors in recovery OpenAPI', () => {
+    expect(zodToJsonSchema(recoveryOpenApi.methods?.POST?.requestBody?.schema)).toMatchObject({
+      properties: {
+        code: { type: 'string' },
+        challengeId: { type: 'string', format: 'uuid' },
+      },
+      required: ['code'],
+    })
+    expect(recoveryOpenApi.methods?.POST?.errors?.map((entry) => entry.status)).toEqual(
+      expect.arrayContaining([400, 401, 403, 410, 429]),
+    )
+  })
+
+  test('recovery route passes actorTenantId when superadmin selected tenant overrides tenantId', async () => {
+    const context = buildContext({
+      auth: {
+        sid: 'session-1',
+        tenantId: 'selected-tenant',
+        actorTenantId: 'home-tenant',
+        isSuperAdmin: true,
+        mfa_challenge_id: challengeId,
+      },
+    })
+    mockedResolveMfaRequestContext.mockResolvedValue(context)
+
+    const response = await verifyRecovery(new Request('https://example.test/api/security/mfa/recovery', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: 'ABCDE12345' }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(context.mfaVerificationService.verifyStaffRecoveryChallenge).toHaveBeenCalledWith('user-1', 'ABCDE12345', {
+      challengeId,
+      tenantId: 'home-tenant',
+      sessionId: 'session-1',
+    })
+  })
+
+  test.each(['', null, 123, 'not-a-uuid'])(
+    'recovery route fails closed with 410 when mfa_challenge_id claim is malformed (%j)',
+    async (badClaim) => {
+      const verifyStaffRecoveryChallenge = jest.fn()
+      mockedResolveMfaRequestContext.mockResolvedValue(buildContext({
+        auth: { sid: 'session-1', mfa_challenge_id: badClaim },
+        verifyStaffRecoveryChallenge,
+      }))
+
+      const response = await verifyRecovery(new Request('https://example.test/api/security/mfa/recovery', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: 'ABCDE12345', challengeId }),
+      }))
+
+      expect(response.status).toBe(410)
+      expect(verifyStaffRecoveryChallenge).not.toHaveBeenCalled()
+    },
+  )
+
   test('recovery route passes the authenticated session and token challenge id and issues a verified cookie', async () => {
     const context = buildContext({ auth: { sid: 'session-1', mfa_challenge_id: challengeId } })
     mockedResolveMfaRequestContext.mockResolvedValue(context)
@@ -405,6 +464,7 @@ describe('security MFA challenge routes', () => {
       { type: 'user', id: 'user-1' },
       'ABCDE12345',
       txEm,
+      'tenant-1',
     )
     expect(mockedIssueVerifiedMfaToken).toHaveBeenCalledWith(context.auth, ['totp'])
     expect(mockedSetAuthCookie).toHaveBeenCalledWith(expect.any(NextResponse), 'verified-token')

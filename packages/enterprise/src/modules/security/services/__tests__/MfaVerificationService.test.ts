@@ -891,6 +891,44 @@ describe('MfaVerificationService', () => {
     expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
   })
 
+  test('verifyStaffRecoveryChallenge legacy fallback inspects only the latest challenge and never hops past a spent one', async () => {
+    const { service, mfaService, challenges } = createServiceContext()
+    await service.createChallenge('user-1')
+    await service.createChallenge('user-1')
+    challenges[1].verifiedAt = new Date()
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'gone' })
+
+    expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
+    expect(challenges[0].verifiedAt).toBeNull()
+  })
+
+  test('verifyStaffRecoveryChallenge preserves committed verification and lockout when post-commit event emission fails', async () => {
+    const { service, mfaService } = createServiceContext({
+      ...defaultSecurityModuleConfig,
+      mfa: { ...defaultSecurityModuleConfig.mfa, maxAttempts: 1 },
+    })
+    const verifiedChallenge = await service.createChallenge('user-1')
+    mfaService.claimRecoveryCode.mockResolvedValueOnce(true)
+    mfaService.emitRecoveryCodeUsed.mockRejectedValueOnce(new Error('event bus down'))
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      challengeId: verifiedChallenge.challengeId,
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'verified' })
+
+    const lockedChallenge = await service.createChallenge('user-1')
+    mfaService.claimRecoveryCode.mockResolvedValueOnce(false)
+    mockedEmitSecurityEvent.mockRejectedValueOnce(new Error('lock event failed'))
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', '0123456789', {
+      challengeId: lockedChallenge.challengeId,
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'invalid', attemptsRemaining: 0 })
+  })
+
   test('markChallengeVerified is single-use', async () => {
     const { service } = createServiceContext()
     const created = await service.createChallenge('user-1')

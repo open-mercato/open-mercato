@@ -636,9 +636,13 @@ describe('MfaService', () => {
     em.find.mockClear()
     em.execute.mockClear()
 
-    await expect(service.claimRecoveryCode({ type: 'user', id: 'user-1' }, code, transactionalEm as never)).resolves.toBe(true)
+    await expect(service.claimRecoveryCode({ type: 'user', id: 'user-1' }, code, transactionalEm as never, 'tenant-1')).resolves.toBe(true)
 
-    expect(transactionalEm.find).toHaveBeenCalledTimes(1)
+    expect(transactionalEm.find).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ userId: 'user-1', principalType: 'user', tenantId: 'tenant-1', isUsed: false }),
+      expect.anything(),
+    )
     expect(transactionalEm.execute).toHaveBeenCalledWith(
       expect.stringContaining('UPDATE mfa_recovery_codes SET is_used = true'),
       expect.any(Array),

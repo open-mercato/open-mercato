@@ -9,7 +9,7 @@ const MFA_CHALLENGE_GONE_MESSAGE = 'This sign-in attempt is no longer valid. Ple
 const MFA_TOO_MANY_FAILURES_MESSAGE = 'Too many failed attempts. Try again later.'
 
 const requestSchema = z.object({
-  code: z.string().min(1),
+  code: z.string().trim().min(1),
   challengeId: mfaChallengeIdSchema.optional(),
 })
 
@@ -50,12 +50,9 @@ export async function POST(req: Request) {
     bodyChallengeId = parsedChallengeId.data
   }
 
-  const rawTokenChallengeId = typeof context.auth.mfa_challenge_id === 'string'
-    ? context.auth.mfa_challenge_id.trim()
-    : ''
   let tokenChallengeId: string | null = null
-  if (rawTokenChallengeId.length > 0) {
-    const parsedTokenChallengeId = mfaChallengeIdSchema.safeParse(rawTokenChallengeId)
+  if (context.auth.mfa_challenge_id !== undefined) {
+    const parsedTokenChallengeId = mfaChallengeIdSchema.safeParse(context.auth.mfa_challenge_id)
     if (!parsedTokenChallengeId.success) {
       return securityApiError(410, MFA_CHALLENGE_GONE_MESSAGE, { attemptsRemaining: 0 })
     }
@@ -66,11 +63,14 @@ export async function POST(req: Request) {
   }
 
   const challengeId = tokenChallengeId ?? bodyChallengeId
+  const actorTenantId = typeof context.auth.actorTenantId === 'string'
+    ? context.auth.actorTenantId
+    : (context.auth.tenantId ?? null)
 
   try {
     const result = await context.mfaVerificationService.verifyStaffRecoveryChallenge(context.auth.sub, code, {
       challengeId,
-      tenantId: context.auth.tenantId ?? null,
+      tenantId: actorTenantId,
       sessionId: typeof context.auth.sid === 'string' ? context.auth.sid : null,
     })
     if (result.status === 'gone') {

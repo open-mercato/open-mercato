@@ -1,6 +1,8 @@
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { ZodError } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   EnforcementAudience,
   MfaChallenge,
@@ -106,6 +108,25 @@ export class MfaVerificationServiceError extends Error {
 }
 
 class SignInReceiptWriteError extends Error {}
+
+const verificationLogger = createLogger('security').child({ component: 'mfa-verification' })
+
+function reportPostCommitMfaEventFailure(
+  error: unknown,
+  code: 'security.mfa_verification_locked_event_failed' | 'security.mfa_recovery_used_event_failed',
+  message: string,
+): void {
+  try {
+    verificationLogger.warn(message, { err: error, code })
+  } catch {
+    // Never let a logger fault fail a committed MFA state transition.
+  }
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'security', code })
+  } catch {
+    // Degrade gracefully when telemetry reporting fails.
+  }
+}
 
 export class MfaVerificationService {
   constructor(
@@ -508,10 +529,9 @@ export class MfaVerificationService {
     scope: StaffRecoveryChallengeScope = {},
   ): Promise<StaffRecoveryChallengeResult> {
     const principal = toMfaPrincipal(userId)
-    const now = new Date()
     let lockTenantId = scope.tenantId ?? null
     if (!lockTenantId) {
-      const initialChallenge = await this.findStaffRecoveryChallenge(this.em, principal, scope, now)
+      const initialChallenge = await this.findStaffRecoveryChallenge(this.em, principal, scope)
       if (!initialChallenge) return { status: 'gone' }
       lockTenantId = initialChallenge.tenantId
     }
@@ -529,7 +549,6 @@ export class MfaVerificationService {
         transactionalEm,
         principal,
         scope,
-        txNow,
         LockMode.PESSIMISTIC_WRITE,
       )
       if (
@@ -552,7 +571,7 @@ export class MfaVerificationService {
         state.resetAt = new Date(txNow.getTime() + this.securityConfig.mfa.challengeTtlMs)
       }
 
-      const claimed = await this.mfaService.claimRecoveryCode(principal, code, transactionalEm)
+      const claimed = await this.mfaService.claimRecoveryCode(principal, code, transactionalEm, challenge.tenantId)
       if (!claimed) {
         const failure = this.registerFailedAttempt(challenge, state, txNow)
         if (failure.lockedUntil) {
@@ -579,16 +598,32 @@ export class MfaVerificationService {
     })
 
     if (outcome.status === 'invalid' && outcome.lockedUntil) {
-      await emitSecurityEvent('security.mfa.verification_locked', {
-        userId: principal.id,
-        principalType: principal.type,
-        tenantId: outcome.tenantId,
-        lockedUntil: outcome.lockedUntil.toISOString(),
-      })
+      try {
+        await emitSecurityEvent('security.mfa.verification_locked', {
+          userId: principal.id,
+          principalType: principal.type,
+          tenantId: outcome.tenantId,
+          lockedUntil: outcome.lockedUntil.toISOString(),
+        })
+      } catch (error) {
+        reportPostCommitMfaEventFailure(
+          error,
+          'security.mfa_verification_locked_event_failed',
+          'Failed to emit security.mfa.verification_locked after committing staff recovery lockout',
+        )
+      }
     }
 
     if (outcome.status === 'verified') {
-      await this.mfaService.emitRecoveryCodeUsed(principal)
+      try {
+        await this.mfaService.emitRecoveryCodeUsed(principal)
+      } catch (error) {
+        reportPostCommitMfaEventFailure(
+          error,
+          'security.mfa_recovery_used_event_failed',
+          'Failed to emit security.recovery.used after committing staff recovery verification',
+        )
+      }
       await this.recordVerifiedChallenge(outcome.challenge, 'recovery')
       return { status: 'verified' }
     }
@@ -604,7 +639,6 @@ export class MfaVerificationService {
     em: EntityManager,
     principal: MfaPrincipal,
     scope: StaffRecoveryChallengeScope,
-    now: Date,
     lockMode?: LockMode.PESSIMISTIC_WRITE,
   ): Promise<MfaChallenge | null> {
     const decryptScope = scope.tenantId ? { tenantId: scope.tenantId } : undefined
@@ -655,8 +689,6 @@ export class MfaVerificationService {
         ...(scope.tenantId ? { tenantId: scope.tenantId } : {}),
         signInAttemptId: null,
         step: MfaChallengeStep.CHALLENGE,
-        verifiedAt: null,
-        expiresAt: { $gt: now },
       },
       { refresh: true, orderBy: { createdAt: 'desc' }, lockMode },
       decryptScope,

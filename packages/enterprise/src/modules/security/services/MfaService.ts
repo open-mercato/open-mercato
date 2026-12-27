@@ -463,7 +463,12 @@ export class MfaService {
     return true
   }
 
-  async claimRecoveryCode(principal: MfaPrincipal, code: string, em: EntityManager = this.em): Promise<boolean> {
+  async claimRecoveryCode(
+    principal: MfaPrincipal,
+    code: string,
+    em: EntityManager = this.em,
+    tenantId?: string | null,
+  ): Promise<boolean> {
     const userId = principal.id
     const normalizedCode = normalizeRecoveryCode(code)
     if (!normalizedCode) {
@@ -474,6 +479,7 @@ export class MfaService {
       MfaRecoveryCode,
       {
         ...principalFilter(principal),
+        ...(tenantId ? { tenantId } : {}),
         isUsed: false,
       },
       {
