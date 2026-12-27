@@ -80,6 +80,8 @@ function codeWorkflow(
 function fakeEntityManager(runningInstances = 0): EntityManager {
   const em = {
     count: jest.fn().mockResolvedValue(runningInstances),
+    execute: jest.fn().mockResolvedValue([{ locked: true }]),
+    transactional: jest.fn(async (cb: (txEm: unknown) => Promise<unknown>) => cb(em)),
     fork: jest.fn(() => em),
   }
   return em as unknown as EntityManager
