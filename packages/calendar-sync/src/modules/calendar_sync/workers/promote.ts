@@ -76,12 +76,14 @@ export default async function handle(
     return
   }
 
-  // Pick eligible non-private external link that is not suppressed
+  // Pick eligible non-private external link from a sharing-enabled connection that is not suppressed
   const candidate = links.find(
     (l) =>
       l.placement === 'external' &&
       !l.isPrivate &&
+      l.connection.deletedAt == null &&
       l.connection.status !== 'paused' &&
+      l.connection.shareEventDetails === true &&
       !(l.autoPromoteSuppressedAt && arraysEqualSorted(l.autoPromoteSuppressedHashes, l.attendeeEmailHashes)),
   )
   if (!candidate) return

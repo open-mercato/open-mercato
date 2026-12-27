@@ -49,15 +49,46 @@ function isUniqueConstraintError(err: unknown): boolean {
   return e.code === '23505' || e.cause?.code === '23505'
 }
 
+function isAutomaticTrigger(trigger: PromoteExternalEventInput['trigger']): boolean {
+  return trigger === 'match' || trigger === 'person_created'
+}
+
+function isHiddenOrPrivate(input: Pick<PromoteExternalEventInput, 'connection' | 'externalEvent' | 'link'>): boolean {
+  return (
+    input.connection.shareEventDetails !== true ||
+    input.externalEvent.isPrivate ||
+    input.link.isPrivate
+  )
+}
+
 export async function promoteExternalEvent(
   deps: ApplyEventDeps,
   input: PromoteExternalEventInput,
 ): Promise<PromoteExternalEventResult> {
+  if (isHiddenOrPrivate(input)) {
+    if (isAutomaticTrigger(input.trigger)) {
+      throw new Error('Cannot auto-promote hidden or private calendar event')
+    }
+    if (input.actorUserId !== input.connection.userId) {
+      throw new Error('Only the calendar owner can promote a hidden or private calendar event')
+    }
+  }
   const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, input.personIds)
-  return promoteWithPeople(deps, input, people)
+  const result = await promoteWithPeople(deps, input, people)
+  if (!result) {
+    throw new Error('Cannot auto-promote hidden or private calendar event')
+  }
+  return result
 }
 
 export async function promoteMatchedExternalEvent(deps: ApplyEventDeps, input: PromoteExternalEventInput) {
+  if (
+    isHiddenOrPrivate(input) ||
+    input.connection.deletedAt != null ||
+    input.connection.status === 'paused'
+  ) {
+    return
+  }
   const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, input.personIds, 'skipMissing')
   if (people.length === 0) return
   await promoteWithPeople(deps, input, people)
@@ -67,7 +98,7 @@ async function promoteWithPeople(
   deps: ApplyEventDeps,
   input: PromoteExternalEventInput,
   people: Awaited<ReturnType<typeof resolvePersonLinks>>,
-): Promise<PromoteExternalEventResult> {
+): Promise<PromoteExternalEventResult | null> {
   const now = (deps.now ?? (() => new Date()))()
   const { tenantId, organizationId, externalEvent, link, connection, trigger } = input
   const icalUid = link.icalUid ?? `provider:${connection.providerKey}:${connection.id}:${link.externalEventId ?? link.id}`
@@ -78,10 +109,36 @@ async function promoteWithPeople(
   // (a) Reserve primary link in one short transaction
   let winnerInteractionId: string | null = null
   let reserved = false
+  let blockedAutoPromote = false
 
   try {
     await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
       await acquireMeetingLock(trx, organizationId, icalUid)
+
+      const persisted = await trx.findOne(
+        CalendarEventLink,
+        { id: link.id, tenantId, organizationId, deletedAt: null },
+        { populate: ['connection'] },
+      )
+      if (
+        isAutomaticTrigger(trigger) &&
+        (!persisted ||
+          persisted.isPrivate ||
+          persisted.connection.deletedAt != null ||
+          persisted.connection.status === 'paused' ||
+          persisted.connection.shareEventDetails !== true)
+      ) {
+        blockedAutoPromote = true
+        return
+      }
+      if (
+        !isAutomaticTrigger(trigger) &&
+        persisted &&
+        (persisted.isPrivate || persisted.connection.shareEventDetails !== true) &&
+        input.actorUserId !== persisted.connection.userId
+      ) {
+        throw new Error('Only the calendar owner can promote a hidden or private calendar event')
+      }
 
       const existingPrimary = await trx.findOne(CalendarEventLink, {
         tenantId,
@@ -98,7 +155,6 @@ async function promoteWithPeople(
         return
       }
 
-      const persisted = await trx.findOne(CalendarEventLink, { id: link.id, deletedAt: null })
       if (!persisted || persisted.placement !== 'external' || persisted.state !== 'linked' ||
           persisted.tenantId !== tenantId || persisted.organizationId !== organizationId ||
           persisted.connection.id !== connection.id) return
@@ -120,6 +176,10 @@ async function promoteWithPeople(
     } else {
       throw err
     }
+  }
+
+  if (blockedAutoPromote) {
+    return null
   }
 
   // If another promotion won the race, attach to winner and union requested personIds
@@ -329,7 +389,12 @@ async function promoteWithPeople(
       { populate: ['connection'] },
     )
     for (const sib of siblings) {
-      if (sib.connection.status === 'paused' || sib.connection.deletedAt != null) continue
+      if (
+        sib.isPrivate ||
+        sib.connection.status === 'paused' ||
+        sib.connection.deletedAt != null ||
+        sib.connection.shareEventDetails !== true
+      ) continue
       sib.placement = 'interaction'
       sib.interactionId = reservedInteractionId
       sib.isPrimary = false

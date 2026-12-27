@@ -556,6 +556,7 @@ export async function applyNormalizedEvent(
     const liveOk = await isPlacementLiveAndConsistent(
       deps,
       existingLink,
+      connection,
       organizationId,
       resolvedIcalUid,
       instanceKey,
@@ -618,7 +619,7 @@ export async function applyNormalizedEvent(
   if (sharedCheck.uidCollision) {
     resolvedIcalUid = computeSyntheticIcalUid(connection.providerKey, connection.id, event.externalId)
     uidCollisionError = 'uid_collision'
-  } else if (sharedCheck.targetInteractionId) {
+  } else if (sharedCheck.targetInteractionId && connection.shareEventDetails === true) {
     return attachToSharedInteraction(deps, {
       connection,
       existingLink,
@@ -659,6 +660,25 @@ export async function applyNormalizedEvent(
 
   // 7. Private event -> EXTERNAL
   if (event.isPrivate) {
+    return placeExternal(deps, {
+      connection,
+      existingLink,
+      event,
+      startDate,
+      updatedAtDate,
+      organizerFlag,
+      icalUid: resolvedIcalUid,
+      instanceKey,
+      contentHash,
+      attendeeHashes,
+      lastError: uidCollisionError,
+      fence,
+      now,
+    })
+  }
+
+  // 7b. Sharing disabled on connection -> EXTERNAL (never auto-promote into team-visible interaction)
+  if (connection.shareEventDetails !== true) {
     return placeExternal(deps, {
       connection,
       existingLink,
@@ -1149,6 +1169,7 @@ async function tryAdoptOwnPush(
 async function isPlacementLiveAndConsistent(
   deps: ApplyEventDeps,
   link: CalendarEventLink,
+  connection: Pick<CalendarConnection, 'shareEventDetails'>,
   organizationId: string,
   icalUid: string,
   instanceKey: string,
@@ -1157,6 +1178,7 @@ async function isPlacementLiveAndConsistent(
   if (link.placement === 'external') {
     const ext = await findOneExternalEventForLink(em, link)
     if (!ext) return false
+    if (connection.shareEventDetails !== true) return true
     const sharedPrimary = await em.findOne(CalendarEventLink, {
       tenantId: link.tenantId,
       organizationId,
@@ -1703,7 +1725,12 @@ async function finalizeInteractionPromotion(
       { populate: ['connection'] },
     )
     for (const sib of sameKeyExternalLinks) {
-      if (sib.connection.status === 'paused' || sib.connection.deletedAt != null) continue
+      if (
+        sib.isPrivate ||
+        sib.connection.status === 'paused' ||
+        sib.connection.deletedAt != null ||
+        sib.connection.shareEventDetails !== true
+      ) continue
       sib.placement = 'interaction'
       sib.interactionId = interactionId
       sib.isPrimary = false
