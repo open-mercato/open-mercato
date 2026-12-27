@@ -96,7 +96,7 @@ export async function startMcpHttpServer(
 ): Promise<McpHttpServerHandle> {
   const port = await findFreePort()
   const baseUrl = `http://127.0.0.1:${port}`
-  // Invoke the same app CLI as stdio directly. Yarn's Windows .cmd shim cannot be spawned without a shell.
+  // Use Node directly, as in the stdio helper, so the app CLI needs no shell on Windows.
   const args = ['scripts/mercato-cli.mjs', 'ai_assistant', 'mcp:serve-http', '--port', String(port), '--host', '127.0.0.1']
   if (options.mutationMode) {
     args.push('--mutation-mode', options.mutationMode)
