@@ -1765,6 +1765,7 @@ jobs:
       - name: Generate test encryption key
         run: |
           encryption_key=$(openssl rand -hex 32)
+          echo "::add-mask::$encryption_key"
           printf 'FORMS_ENCRYPTION_MASTER_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
 
       - name: Compute shard metadata

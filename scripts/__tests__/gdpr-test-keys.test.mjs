@@ -11,7 +11,7 @@ for (const [file, variable] of [
   ['ci.yml', 'FORMS_ENCRYPTION_MASTER_KEY'],
   ['npm-snapshot-preview.yml', 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY'],
 ]) {
-  test(`${file} generates a fresh test encryption key and exports it silently`, () => {
+  test(`${file} generates a fresh test encryption key and masks it before exporting it`, () => {
     const workflow = readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), 'utf8')
     assert.doesNotMatch(workflow, new RegExp(`^\\s*${variable}[:=]`, 'm'))
 
@@ -29,9 +29,9 @@ for (const [file, variable] of [
           encoding: 'utf8',
           timeout: 5000,
         })
-        assert.equal(stdout.length, 0)
         const entry = readFileSync(envFile, 'utf8')
         assert.ok(new RegExp(`^${variable}=[0-9a-f]{64}\\n$`).test(entry))
+        assert.ok(stdout === `::add-mask::${entry.trim().split('=')[1]}\n`, 'the step prints only the mask command')
         return entry
       })
       assert.ok(values[0] !== values[1], 'each invocation generates a fresh key')
