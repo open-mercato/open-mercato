@@ -61,7 +61,7 @@ const COLLEAGUE_ID = 'user-2'
 const TASK_ID = '11111111-2222-4333-8444-555555555555'
 const MISSING_ID = '11111111-2222-4333-8444-999999999999'
 
-type MockEm = { findOne: jest.Mock; getConnection: () => { execute: jest.Mock } }
+type MockEm = { transactional<T>(run: (tx: unknown) => Promise<T>): Promise<T>; findOne: jest.Mock; getConnection: () => { execute: jest.Mock } }
 
 let mockEm: MockEm
 let stubs: TaskVisibilityRouteStubs
@@ -156,6 +156,7 @@ beforeEach(() => {
 
   taskRow = null
   mockEm = {
+    transactional<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
     findOne: jest.fn(async (entity: unknown) => (entity === UserTask ? taskRow : null)),
     getConnection: () => ({ execute: jest.fn() }),
   }

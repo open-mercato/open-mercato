@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { isValidScheduleInterval } from '@open-mercato/shared/lib/schedule/interval'
+import { isValidBoundedScheduleInterval } from '@open-mercato/shared/lib/schedule/interval'
 import { SCHEDULE_VALUE_FIELD, SCHEDULE_VALUE_FORMAT_MESSAGES } from '../lib/schedule-value'
 
 /**
@@ -68,7 +68,7 @@ function refineScheduleValueFormat(
   ctx: z.RefinementCtx,
 ): void {
   if (value.scheduleType !== 'interval' || typeof value.scheduleValue !== 'string') return
-  if (isValidScheduleInterval(value.scheduleValue)) return
+  if (isValidBoundedScheduleInterval(value.scheduleValue)) return
   ctx.addIssue({
     code: 'custom',
     path: [SCHEDULE_VALUE_FIELD],

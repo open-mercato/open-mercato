@@ -1,3 +1,5 @@
+import { resolveAgentRunCaller } from '../../../agent-run-caller'
+import { reportAiAssistantError } from '../../../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -9,7 +11,6 @@ import {
   agentRunAuthError,
   agentRunJsonError,
   canReadAgentRun,
-  resolveAgentRunCaller,
   serializeAgentRunDetail,
   serializeAgentRunStep,
   serializeAgentRunToolCall,
@@ -103,6 +104,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
       links: { conversationId: run.conversationId ?? null, pendingActionIds },
     })
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.ai_runs_get_failed')
     logger.error('AI agent run detail GET — Failure', { err: error })
     return agentRunJsonError(500, 'Failed to load agent run.', 'internal_error')
   }

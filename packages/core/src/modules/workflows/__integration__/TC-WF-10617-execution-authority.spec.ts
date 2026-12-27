@@ -10,6 +10,9 @@ import {
   deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
+import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { openWorkflowStudio, workflowInspector, workflowNodeByTitle } from '@open-mercato/core/helpers/integration/workflowsUi'
+import translations from '../i18n/en.json' with { type: 'json' }
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   cancelWorkflowInstanceIfExists,
@@ -129,4 +132,72 @@ test('workflow editing and manual advancement enforce execution authority by rol
       await deleteOrganizationIfExists(provisioning, superadmin, foreignOrganization)
     }
   })
+})
+
+
+test('Studio explains a non-author execution refusal and retains the private edit', async ({ request, page }) => {
+  const admin = await getAuthToken(request, 'admin')
+  const editor = await createMinimalRoleUser(request, {
+    label: 'wf-author-refusal',
+    features: ['workflows.definitions.view', 'workflows.definitions.edit'],
+  })
+  let definitionId: string | null = null
+
+  try {
+    definitionId = await createWorkflowDefinitionFixture(request, admin, {
+      workflowId: `qa-wf-author-refusal-${randomUUID()}`,
+      workflowName: 'QA workflow author refusal',
+      version: 1,
+      definition: {
+        steps: [
+          { stepId: 'start', stepName: 'Start', stepType: 'START' },
+          { stepId: 'review', stepName: 'Review', stepType: 'AUTOMATED', activities: [] },
+          { stepId: 'end', stepName: 'End', stepType: 'END' },
+        ],
+        transitions: [
+          { transitionId: 'advance', fromStepId: 'start', toStepId: 'review', trigger: 'manual' },
+          { transitionId: 'finish', fromStepId: 'review', toStepId: 'end', trigger: 'manual' },
+        ],
+      },
+    })
+    const readDefinition = async () => {
+      const response = await apiRequest(request, 'GET', definitionPath(definitionId!), { token: admin })
+      expect(response.status()).toBe(200)
+      return (await readJsonSafe<{ data?: unknown }>(response))?.data
+    }
+    const before = await readDefinition()
+    expect(before).toMatchObject({ id: definitionId })
+    await editor.openSession(page, { locale: 'en' })
+    await openWorkflowStudio(page, definitionId)
+    await workflowNodeByTitle(page, 'Review').dblclick()
+    const inspector = workflowInspector(page)
+    const editedName = 'Unpublished review title'
+    await inspector.getByPlaceholder(translations['workflows.form.placeholders.stepName']).fill(editedName)
+    await inspector.getByRole('button', { name: translations['workflows.form.saveStep'], exact: true }).click()
+
+    const refusal = page.waitForResponse(response => response.request().method() === 'PUT'
+      && new URL(response.url()).pathname === definitionPath(definitionId!))
+    await page.getByRole('button', { name: 'Update', exact: true }).first().click()
+    const response = await refusal
+    expect(response.status()).toBe(403)
+    const refusalBody: unknown = await response.json()
+    expect(refusalBody).toMatchObject({ code: 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED' })
+    await expect(page.getByText(translations['workflows.errors.executionAuthorRequired'], { exact: true })).toBeVisible()
+    expect(await readDefinition()).toEqual(before)
+    await expect.poll(async () => {
+      const draftResponse = await apiRequest(request, 'GET', `${definitionPath(definitionId!)}/draft`, { token: editor.token })
+      if (draftResponse.status() !== 200) return null
+      const draft = await readJsonSafe<{ data?: { definition?: { steps?: Array<{ stepId: string; stepName: string }> } } }>(draftResponse)
+      return draft?.data?.definition?.steps?.find(step => step.stepId === 'review')?.stepName ?? null
+    }).toBe(editedName)
+  } finally {
+    try {
+      if (definitionId) {
+        await apiRequest(request, 'DELETE', `${definitionPath(definitionId)}/draft`, { token: editor.token })
+        await deleteWorkflowDefinitionIfExists(request, admin, definitionId)
+      }
+    } finally {
+      await editor.cleanup()
+    }
+  }
 })

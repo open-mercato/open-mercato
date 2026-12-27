@@ -77,3 +77,33 @@ it('reports rejected PostgreSQL dispatches without passing tenant details to tel
     await new Promise((resolve) => setImmediate(resolve))
   }
 })
+
+it('EVT-12: reports cross-process listener errors and malformed payloads to telemetry', async () => {
+  const report = jest.fn()
+  const unregister = registerTelemetryErrorReporter(report)
+  const listenerErr = new Error('listener crashed')
+  const listener = jest.fn(async () => { throw listenerErr })
+  const unsubscribe = registerCrossProcessEventListener(listener)
+  try {
+    await new Promise((resolve) => setImmediate(resolve))
+    client.emit('notification', { channel: 'om_event_bridge', payload: '{not-valid-json' })
+    client.emit('notification', {
+      channel: 'om_event_bridge',
+      payload: JSON.stringify({ event: 'fixture.updated', payload: {}, options: { tenantId: tenantB } }),
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(report).toHaveBeenCalledWith(
+      new Error('Failed to parse cross-process bridge payload'),
+      { module: 'events', code: 'events.postgres_payload_parse_failed' },
+    )
+    expect(report).toHaveBeenCalledWith(listenerErr, {
+      module: 'events',
+      code: 'events.cross_process_listener_failed',
+      attributes: { event: 'fixture.updated' },
+    })
+  } finally {
+    unregister()
+    unsubscribe()
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+})

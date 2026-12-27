@@ -16,8 +16,8 @@ const mockExecuteActivities = jest.fn()
 const mockReconcileWorkflowAfterActivities = jest.fn()
 const mockReportError = jest.fn()
 
-jest.mock('@open-mercato/telemetry', () => ({
-  reportError: (...args: unknown[]) => mockReportError(...args),
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 jest.mock('../activity-executor', () => ({
   executeActivities: (...args: unknown[]) => mockExecuteActivities(...args),

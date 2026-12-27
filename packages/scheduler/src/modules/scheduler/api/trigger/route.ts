@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { type AuthContext, getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { getCommandInterceptorHttpRejection, isCommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
 import { scheduleTriggerSchema } from '../../data/validators.js'
 import type { TriggerScheduleResult } from '../../commands/trigger.js'
 import type { ScheduleTriggerInput } from '../../data/validators.js'
@@ -33,9 +33,9 @@ export const metadata = {
  * attributed to the caller. Expected refusals come back as an `outcome`, never as
  * an exception, because a throwing handler would skip the audit write entirely.
  */
-export async function POST(req: NextRequest) {
+export async function POST(req: NextRequest, context?: { auth?: AuthContext }) {
   const { translate } = await resolveTranslations()
-  const auth = await getAuthFromRequest(req)
+  const auth = context?.auth === undefined ? await getAuthFromRequest(req) : context.auth
   // No actor means nothing to attribute, so this is the one path that
   // legitimately leaves no action-log entry.
   if (!auth?.sub) {
@@ -108,8 +108,8 @@ export async function POST(req: NextRequest) {
 
     if (result.outcome === 'failed') {
       return NextResponse.json(
-        { error: result.error ?? translate('scheduler.error.trigger_failed', 'Failed to trigger schedule') },
-        { status: 400 }
+        { error: translate('scheduler.error.trigger_failed', 'Failed to trigger schedule') },
+        { status: 500 }
       )
     }
 
@@ -120,21 +120,19 @@ export async function POST(req: NextRequest) {
     })
 
   } catch (error) {
-    // A command interceptor that blocked with an explicit status is a deliberate
-    // business rejection, not a malformed request — surface its status and body
-    // instead of flattening it to the generic 400 below.
     const interceptorRejection = getCommandInterceptorHttpRejection(error)
-    if (interceptorRejection) {
+    if (interceptorRejection && interceptorRejection.status < 500) {
       logger.warn('Manual trigger blocked by interceptor', { err: error })
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     }
-    // The action log is written after the enqueue, and the bus does not guard that
-    // write, so a failing audit store surfaces here with the job already queued.
-    // Record it loudly: the run stays traceable even when its entry was lost.
+    if (error instanceof z.ZodError || error instanceof SyntaxError || (!interceptorRejection && isCommandInterceptorError(error))) {
+      return NextResponse.json({ error: translate('scheduler.error.trigger_failed', 'Failed to trigger schedule') }, { status: 400 })
+    }
     logger.error('Manual trigger failed', { err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'scheduler', code: 'scheduler.trigger_failed' })
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : translate('scheduler.error.trigger_failed', 'Failed to trigger schedule') },
-      { status: 400 }
+      { error: translate('scheduler.error.trigger_failed', 'Failed to trigger schedule') },
+      { status: 500 }
     )
   }
 }
@@ -183,7 +181,7 @@ export const openApi: OpenApiRouteDoc = {
             'Trigger deliberately blocked by a before command interceptor. The interceptor chooses the status (any 4xx/5xx) and may replace the body.',
           schema: errorResponseSchema,
         },
-        { status: 500, description: 'Failed to resolve organization scope', schema: errorResponseSchema },
+        { status: 500, description: 'Unable to resolve scope or enqueue the job', schema: errorResponseSchema },
       ],
     },
   },
