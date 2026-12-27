@@ -538,4 +538,83 @@ describeWithPostgres('sales.shipments quantity and refund guards against concurr
     )
     expect(Number(active.quantity)).toBe(10)
   })
+
+  it('commits valid delete.undo and update.undo on real PostgreSQL and persists itemsSnapshot and fulfilled_quantity', async () => {
+    const seed = await seedPaidOrder()
+    const scope = { tenantId: seed.tenantId, organizationId: seed.organizationId }
+    const em = rootEm()
+    await em.nativeUpdate(SalesOrder, seed.orderId, { paidTotalAmount: '0' })
+    await em.nativeUpdate(SalesOrderLine, seed.lineId, { quantity: '10' })
+
+    const create = commandRegistry.get('sales.shipments.create')!
+    const update = commandRegistry.get('sales.shipments.update')!
+    const del = commandRegistry.get('sales.shipments.delete')!
+    const { loadShipmentSnapshot } = await import('../shipments')
+
+    const { shipmentId } = await create.execute(
+      { ...scope, orderId: seed.orderId, items: [{ orderLineId: seed.lineId, quantity: 6 }] },
+      commandCtx(seed),
+    )
+    const beforeUpdate = await loadShipmentSnapshot(rootEm(), shipmentId)
+    expect(beforeUpdate).not.toBeNull()
+
+    await update.execute(
+      { ...scope, id: shipmentId, orderId: seed.orderId, items: [{ orderLineId: seed.lineId, quantity: 2 }] },
+      commandCtx(seed),
+    )
+    expect((await readState(seed)).fulfilled).toBe(2)
+
+    await update.undo!({
+      logEntry: { payload: { undo: { before: beforeUpdate } } } as unknown as CommandUndoLogEntry,
+      ctx: commandCtx(seed),
+    })
+    expect((await readState(seed)).fulfilled).toBe(6)
+    const afterUpdateUndo = await rootEm().findOneOrFail(SalesShipment, shipmentId)
+    expect(afterUpdateUndo.itemsSnapshot).toEqual(
+      expect.arrayContaining([expect.objectContaining({ orderLineId: seed.lineId, quantity: 6 })]),
+    )
+
+    const beforeDelete = await loadShipmentSnapshot(rootEm(), shipmentId)
+    await del.execute({ ...scope, id: shipmentId, orderId: seed.orderId }, commandCtx(seed))
+    expect(await readState(seed)).toEqual({ shipments: 0, fulfilled: 0 })
+
+    await del.undo!({
+      logEntry: { payload: { undo: { before: beforeDelete } } } as unknown as CommandUndoLogEntry,
+      ctx: commandCtx(seed),
+    })
+    expect(await readState(seed)).toEqual({ shipments: 1, fulfilled: 6 })
+  })
+
+  it('serializes concurrent shipment update and delete without AB-BA deadlock on real PostgreSQL', async () => {
+    const seed = await seedPaidOrder()
+    const scope = { tenantId: seed.tenantId, organizationId: seed.organizationId }
+    const em = rootEm()
+    await em.nativeUpdate(SalesOrder, seed.orderId, { paidTotalAmount: '0' })
+    await em.nativeUpdate(SalesOrderLine, seed.lineId, { quantity: '10' })
+
+    const create = commandRegistry.get('sales.shipments.create')!
+    const update = commandRegistry.get('sales.shipments.update')!
+    const del = commandRegistry.get('sales.shipments.delete')!
+
+    const { shipmentId } = await create.execute(
+      { ...scope, orderId: seed.orderId, items: [{ orderLineId: seed.lineId, quantity: 4 }] },
+      commandCtx(seed),
+    )
+
+    const [updateOutcome, deleteOutcome] = await Promise.all([
+      settle(update.execute(
+        { ...scope, id: shipmentId, orderId: seed.orderId, items: [{ orderLineId: seed.lineId, quantity: 7 }] },
+        commandCtx(seed),
+      )),
+      settle(del.execute({ ...scope, id: shipmentId, orderId: seed.orderId }, commandCtx(seed))),
+    ])
+
+    // Regardless of commit order, delete succeeds and neither errors with a PostgreSQL deadlock (40P01).
+    expect(deleteOutcome).toEqual({ ok: true })
+    if (!updateOutcome.ok) {
+      expect(updateOutcome.error).toBeInstanceOf(CrudHttpError)
+      expect((updateOutcome.error as CrudHttpError).status).toBe(404)
+    }
+    expect(await readState(seed)).toEqual({ shipments: 0, fulfilled: 0 })
+  })
 })

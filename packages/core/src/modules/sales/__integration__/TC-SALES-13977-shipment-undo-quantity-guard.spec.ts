@@ -35,7 +35,7 @@ export const integrationMeta = { dependsOnModules: ['audit_logs'] }
  */
 
 type ShipmentItemRow = { orderLineId?: string; quantity?: number | string }
-type ShipmentRow = { id?: string; items?: ShipmentItemRow[]; itemsSnapshot?: ShipmentItemRow[]; items_snapshot?: ShipmentItemRow[] }
+type ShipmentRow = { id?: string; status?: string | null; items?: ShipmentItemRow[]; itemsSnapshot?: ShipmentItemRow[]; items_snapshot?: ShipmentItemRow[] }
 
 async function sumShippedQuantity(
   request: APIRequestContext,
@@ -54,6 +54,8 @@ async function sumShippedQuantity(
   const shipments = Array.isArray(body?.items) ? body.items : []
   let total = 0
   for (const shipment of shipments) {
+    const normalizedStatus = typeof shipment.status === 'string' ? shipment.status.trim().toLowerCase() : null
+    if (normalizedStatus === 'canceled' || normalizedStatus === 'cancelled') continue
     const rows = Array.isArray(shipment.items) && shipment.items.length
       ? shipment.items
       : Array.isArray(shipment.itemsSnapshot) && shipment.itemsSnapshot.length

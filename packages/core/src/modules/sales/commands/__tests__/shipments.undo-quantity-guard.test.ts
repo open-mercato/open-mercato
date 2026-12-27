@@ -507,5 +507,84 @@ describe('shipment undo/redo and update quantity guards (issue #13977)', () => {
       expect(lineLockCall).toBeDefined()
       expect(tx.flush).not.toHaveBeenCalled()
     })
+
+    it('aggregates duplicate orderLineId entries in restored snapshots against remaining capacity', async () => {
+      const line = { id: LINE_ID, lineNumber: 1, quantity: '10', fulfilledQuantity: '4', serviceId: null }
+      setupWorld({
+        lines: [line],
+        shipments: [{ id: SHIPMENT_B_ID, status: 'shipped' }],
+        items: [{ id: 'item-b', shipment: { id: SHIPMENT_B_ID }, orderLine: { id: LINE_ID }, quantity: '4' }],
+      })
+      const tx = buildTx()
+      // Two items referencing the same line: 4 + 3 = 7; 7 + 4 (already shipped) = 11 > 10
+      const snapshot = buildSnapshot({
+        items: [
+          { id: 'item-a1', orderLineId: LINE_ID, orderLineName: 'Widget', orderLineNumber: 1, quantity: 4, metadata: null },
+          { id: 'item-a2', orderLineId: LINE_ID, orderLineName: 'Widget', orderLineNumber: 1, quantity: 3, metadata: null },
+        ],
+      })
+
+      await expect(
+        commandRegistry.get('sales.shipments.delete')!.undo!({
+          logEntry: { commandPayload: { undo: { before: snapshot } } },
+          ctx: buildCtx(tx),
+        } as never),
+      ).rejects.toMatchObject({
+        status: 409,
+        body: { error: 'sales.shipments.undo_quantity_exceeded' },
+      })
+      expect(tx.flush).not.toHaveBeenCalled()
+    })
+
+    it('refuses delete.undo and update.undo when the order has been fully refunded or cancelled or soft-deleted', async () => {
+      const refundedOrder = {
+        ...buildOrder(),
+        paidTotalAmount: '100',
+        refundedTotalAmount: '100',
+        grandTotalGrossAmount: '100',
+      }
+      const line = { id: LINE_ID, lineNumber: 1, quantity: '10', fulfilledQuantity: '0', serviceId: null }
+      setupWorld({ order: refundedOrder, lines: [line], shipments: [], items: [] })
+      const txRefunded = buildTx()
+      const snapshot = buildSnapshot()
+
+      await expect(
+        commandRegistry.get('sales.shipments.delete')!.undo!({
+          logEntry: { commandPayload: { undo: { before: snapshot } } },
+          ctx: buildCtx(txRefunded),
+        } as never),
+      ).rejects.toMatchObject({
+        status: 422,
+        body: { error: 'sales.shipments.create_order_refunded' },
+      })
+      expect(txRefunded.flush).not.toHaveBeenCalled()
+
+      const cancelledOrder = { ...buildOrder(), status: 'cancelled' }
+      setupWorld({ order: cancelledOrder, lines: [line], shipments: [], items: [] })
+      const txCancelled = buildTx()
+
+      await expect(
+        commandRegistry.get('sales.shipments.update')!.undo!({
+          logEntry: { commandPayload: { undo: { before: snapshot } } },
+          ctx: buildCtx(txCancelled),
+        } as never),
+      ).rejects.toMatchObject({
+        status: 409,
+        body: { error: 'sales.orders.errors.cancel_has_shipments' },
+      })
+      expect(txCancelled.flush).not.toHaveBeenCalled()
+
+      const txDeletedOrder = buildTx()
+      txDeletedOrder.executeTakeFirst.mockResolvedValueOnce(undefined)
+      await expect(
+        commandRegistry.get('sales.shipments.delete')!.undo!({
+          logEntry: { commandPayload: { undo: { before: snapshot } } },
+          ctx: buildCtx(txDeletedOrder),
+        } as never),
+      ).rejects.toMatchObject({
+        status: 404,
+      })
+      expect(txDeletedOrder.flush).not.toHaveBeenCalled()
+    })
   })
 })
