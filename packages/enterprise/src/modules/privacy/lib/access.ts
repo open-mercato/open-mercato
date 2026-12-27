@@ -34,7 +34,7 @@ export function isValidUuid(value: string | null | undefined): value is string {
 }
 
 export type RbacLike = {
-  loadAcl(userId: string, scope: { tenantId: string | null; organizationId: string | null }): Promise<{
+  loadAcl(userId: string, scope: { tenantId: string | null; organizationId: string | null; tenantWide?: boolean }): Promise<{
     isSuperAdmin: boolean
     features: string[]
     organizations: string[] | null
@@ -523,6 +523,7 @@ export async function resolveActorCurrentAccess(
   const acl = await rbac.loadAcl(input.userId, {
     tenantId: input.tenantId,
     organizationId: input.organizationId,
+    ...(input.organizationId === null ? { tenantWide: true } : {}),
   })
   const isSuperAdmin = acl.isSuperAdmin && !input.isApiKey
   const allowedOrganizationIds = await resolveScopedOrganizations(
