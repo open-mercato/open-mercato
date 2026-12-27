@@ -1,8 +1,9 @@
 ---
+pr: 14531
 spec: .ai/specs/implemented/SPEC-057-2026-03-04-webhooks-module.md
 ---
 
-## Require trusted organization scope for outbound webhook dispatch
+## Require trusted organization scope for outbound webhook dispatch (#14531)
 
 No database migration.
 
