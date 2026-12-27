@@ -135,6 +135,7 @@ function seedTransaction(
     unifiedStatus: fields.status,
     amount: '100.0000',
     capturedAmount: fields.status === 'captured' ? '100.0000' : '0.0000',
+    refundedAmount: '0.0000',
     currencyCode: 'PLN',
     gatewayMetadata: {},
     gatewayRefundId: null,

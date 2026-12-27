@@ -507,6 +507,167 @@ describe('checkAuthRateLimit', () => {
       ;(process.env as Record<string, string | undefined>).NODE_ENV = originalNodeEnv
     }
   })
+
+  it('enforces optional per-account limit after compound limit and returns accountKey', async () => {
+    const accountConfig: RateLimitConfig = { points: 15, duration: 300, blockDuration: 60, keyPrefix: 'login-account' }
+    const accountError = NextResponse.json({ error: 'Too many requests' }, { status: 429 })
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 1 }))
+    mockGetClientIp.mockReturnValue('2001:db8:1:2::')
+    mockCheckRateLimit
+      .mockResolvedValueOnce(null) // IP layer passes
+      .mockResolvedValueOnce(null) // compound layer passes
+      .mockResolvedValueOnce(accountError) // account layer fails
+
+    const result = await checkAuthRateLimit({
+      req: makeRequest(),
+      ipConfig,
+      compoundConfig,
+      accountConfig,
+      compoundIdentifier: 'staff@example.com',
+    })
+
+    expect(result).toEqual({
+      error: accountError,
+      compoundKey: '2001:db8:1:2:::hash_staff@example.com',
+      accountKey: 'hash_staff@example.com',
+    })
+    expect(mockCheckRateLimit.mock.calls.map(([, config, key]) => [config, key])).toEqual([
+      [ipConfig, '2001:db8:1:2::'],
+      [compoundConfig, '2001:db8:1:2:::hash_staff@example.com'],
+      [accountConfig, 'hash_staff@example.com'],
+    ])
+  })
+
+  it('does not consume accountConfig when compoundConfig already rejected the request', async () => {
+    const accountConfig: RateLimitConfig = { points: 15, duration: 300, blockDuration: 60, keyPrefix: 'login-account' }
+    const compoundError = NextResponse.json({ error: 'Too many requests' }, { status: 429 })
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 1 }))
+    mockGetClientIp.mockReturnValue('2001:db8:1:2::')
+    mockCheckRateLimit
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(compoundError)
+
+    const result = await checkAuthRateLimit({
+      req: makeRequest(),
+      ipConfig,
+      compoundConfig,
+      accountConfig,
+      compoundIdentifier: 'staff@example.com',
+    })
+
+    expect(result.error).toBe(compoundError)
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(2)
+  })
+
+  it('bypasses accountConfig for a returning browser presenting a valid email-bound om_rl_client cookie', async () => {
+    const accountConfig: RateLimitConfig = { points: 15, duration: 300, blockDuration: 60, keyPrefix: 'login-account' }
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 1 }))
+    mockGetClientIp.mockReturnValue('203.0.113.55')
+    mockCheckRateLimit.mockResolvedValue(null)
+
+    const token = createAuthRateLimitClientToken('staff@example.com')!
+    const req = new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { cookie: `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${token}` },
+    })
+
+    const result = await checkAuthRateLimit({
+      req,
+      ipConfig,
+      compoundConfig,
+      accountConfig,
+      compoundIdentifier: 'staff@example.com',
+      bypassAccountLimitWithSignedClientCookie: true,
+    })
+
+    expect(result).toEqual({
+      error: null,
+      compoundKey: '203.0.113.55:hash_staff@example.com',
+      accountKey: 'hash_staff@example.com',
+    })
+    expect(mockCheckRateLimit.mock.calls.map(([, config, key]) => [config, key])).toEqual([
+      [ipConfig, '203.0.113.55'],
+      [compoundConfig, '203.0.113.55:hash_staff@example.com'],
+    ])
+  })
+
+  it('still enforces accountConfig when om_rl_client cookie is forged or bound to another email', async () => {
+    const accountConfig: RateLimitConfig = { points: 15, duration: 300, blockDuration: 60, keyPrefix: 'login-account' }
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 1 }))
+    mockGetClientIp.mockReturnValue('203.0.113.55')
+    mockCheckRateLimit.mockResolvedValue(null)
+
+    const otherToken = createAuthRateLimitClientToken('attacker@example.com')!
+    const req = new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { cookie: `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${otherToken}` },
+    })
+
+    const result = await checkAuthRateLimit({
+      req,
+      ipConfig,
+      compoundConfig,
+      accountConfig,
+      compoundIdentifier: 'victim@example.com',
+      bypassAccountLimitWithSignedClientCookie: true,
+    })
+
+    expect(result.error).toBeNull()
+    expect(mockCheckRateLimit.mock.calls.map(([, config, key]) => [config, key])).toEqual([
+      [ipConfig, '203.0.113.55'],
+      [compoundConfig, '203.0.113.55:hash_victim@example.com'],
+      [accountConfig, 'hash_victim@example.com'],
+    ])
+  })
+
+  it('skips compound and account buckets for whitespace-only identifiers', async () => {
+    const accountConfig: RateLimitConfig = { points: 15, duration: 300, blockDuration: 60, keyPrefix: 'login-account' }
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 1 }))
+    mockGetClientIp.mockReturnValue('203.0.113.55')
+    mockCheckRateLimit.mockResolvedValue(null)
+
+    const result = await checkAuthRateLimit({
+      req: makeRequest(),
+      ipConfig,
+      compoundConfig,
+      accountConfig,
+      compoundIdentifier: '   ',
+    })
+
+    expect(result).toEqual({ error: null, compoundKey: null, accountKey: null })
+    expect(mockComputeEmailHash).not.toHaveBeenCalled()
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(1)
+  })
+
+  it('propagates requireShared to accountConfig and returns 503 when degraded', async () => {
+    const accountConfig: RateLimitConfig = { points: 15, duration: 300, blockDuration: 60, keyPrefix: 'login-account' }
+    const outage = NextResponse.json({ error: 'Unavailable' }, { status: 503 })
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 1 }))
+    mockGetClientIp.mockReturnValue('203.0.113.55')
+    mockCheckRateLimit
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(outage)
+
+    const result = await checkAuthRateLimit({
+      req: makeRequest(),
+      requireShared: true,
+      ipConfig,
+      compoundConfig,
+      accountConfig,
+      compoundIdentifier: 'staff@example.com',
+    })
+
+    expect(result.error?.status).toBe(503)
+    expect(mockCheckRateLimit).toHaveBeenNthCalledWith(
+      3,
+      expect.anything(),
+      expect.objectContaining({ ...accountConfig, requireShared: true }),
+      'hash_staff@example.com',
+      expect.any(String),
+      expect.objectContaining({ failClosed: true }),
+    )
+  })
 })
 
 describe('resetAuthRateLimit', () => {
