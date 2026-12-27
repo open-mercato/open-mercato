@@ -145,7 +145,7 @@ function refreshGeneralDraft(draft: GeneralDraft, previous: SsoConfigDetail | un
   const identityChanged = base.issuer !== incoming.issuer
     || base.clientId !== incoming.clientId
     || previous.hasClientSecret !== next.hasClientSecret
-  if (draft.newClientSecret && identityChanged) conflict = true
+  if (draft.newClientSecret && (identityChanged || previous.updatedAt !== next.updatedAt)) conflict = true
   return { ...merged, newClientSecret: draft.newClientSecret, conflict }
 }
 
