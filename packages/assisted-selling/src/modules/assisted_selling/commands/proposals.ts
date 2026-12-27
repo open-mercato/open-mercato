@@ -350,7 +350,9 @@ async function writeAuthoredProposal(
     ],
     { transaction: true, label: 'assisted_selling.proposal.author' },
   )
-  return outcome as unknown as AuthorWriteOutcome
+  const finished = outcome as AuthorWriteOutcome | null
+  if (!finished) throw new Error('[internal] proposal authoring finished without an outcome')
+  return finished
 }
 
 /** One retry after a lost participant race (#9359): the winner's row is read under the lock. */
@@ -528,16 +530,32 @@ export async function claimProposalWithdrawn(
   return claimedAt
 }
 
-async function readProposalStatus(ctx: CommandRuntimeContext, proposal: AssistedSellingProposal): Promise<string> {
-  // Read the committed status outside the identity map that still holds the stale row.
-  const current = await findOneWithDecryption(
+async function readCommittedProposal(
+  ctx: CommandRuntimeContext,
+  proposal: Pick<AssistedSellingProposal, 'id' | 'tenantId' | 'organizationId'>,
+): Promise<AssistedSellingProposal | null> {
+  // Read the committed row outside any identity map that may still hold a stale copy.
+  return findOneWithDecryption(
     forkEm(ctx),
     AssistedSellingProposal,
     { id: proposal.id, tenantId: proposal.tenantId, organizationId: proposal.organizationId },
     undefined,
     scopeOf(proposal),
   )
+}
+
+async function readProposalStatus(ctx: CommandRuntimeContext, proposal: AssistedSellingProposal): Promise<string> {
+  const current = await readCommittedProposal(ctx, proposal)
   return current?.status ?? proposal.status
+}
+
+async function emitProposalWithdrawn(proposal: Pick<AssistedSellingProposal, 'id' | 'tenantId' | 'organizationId' | 'threadId'>): Promise<void> {
+  const scope = scopeOf(proposal)
+  await emitAssistedSellingEvent(
+    'assisted_selling.proposal.withdrawn',
+    { threadId: proposal.threadId, proposalId: proposal.id, ...scope },
+    scope,
+  )
 }
 
 export type AssistedSellingProposalWithdrawInput = AssistedSellingCallerScope & {
@@ -571,12 +589,7 @@ const withdrawProposalCommand: CommandHandler<AssistedSellingProposalWithdrawInp
     const claimedAt = await claimProposalWithdrawn(forkEm(ctx), proposal)
     if (!claimedAt) throw proposalNotLive(await readProposalStatus(ctx, proposal))
 
-    const scope = scopeOf(proposal)
-    await emitAssistedSellingEvent(
-      'assisted_selling.proposal.withdrawn',
-      { threadId: proposal.threadId, proposalId: proposal.id, ...scope },
-      scope,
-    )
+    await emitProposalWithdrawn(proposal)
     return {
       proposalId: proposal.id,
       threadId: proposal.threadId,
@@ -659,23 +672,37 @@ async function emitProposalSuperseded(oldProposal: ProposalRef): Promise<void> {
   )
 }
 
+/** Whether the committed old row already points at this successor (a same-key request linked it). */
+async function isLinkedTo(ctx: CommandRuntimeContext, oldProposal: ProposalRef, successorProposalId: string): Promise<boolean> {
+  const current = await readCommittedProposal(ctx, oldProposal)
+  return current?.supersededByProposalId === successorProposalId
+}
+
 /**
  * A replayed re-author: the successor committed, but the old row may still lack its link. Re-runs
  * the compare-and-swap and finishes what the first attempt never reached. An `accepted` old row is
- * never linked (its lines are in the buyer's basket).
+ * never linked (its lines are in the buyer's basket), and a successor that was discarded is never
+ * linked. Returns whether the replayed answer still stands: `false` when the first attempt ended
+ * without a linked successor.
  */
 async function completeReplayedSupersede(
   ctx: CommandRuntimeContext,
   oldProposal: AssistedSellingProposal,
   successorProposalId: string,
-): Promise<void> {
-  if (oldProposal.supersededByProposalId || oldProposal.id === successorProposalId) return
-  if (oldProposal.status === 'accepted') return
+): Promise<boolean> {
+  if (oldProposal.id === successorProposalId) return true
+  if (oldProposal.supersededByProposalId) return oldProposal.supersededByProposalId === successorProposalId
+  if (oldProposal.status === 'accepted') return true
+  const successor = await readCommittedProposal(ctx, { id: successorProposalId, ...scopeOf(oldProposal) })
+  if (!successor || successor.status !== 'published') return isLinkedTo(ctx, oldProposal, successorProposalId)
   const wasLive = oldProposal.status === 'published'
   const linked = await linkSuccessorAtomically(ctx, oldProposal, oldProposal.status, successorProposalId)
-  if (!linked || !wasLive) return
-  await rejectProposalCartBestEffort(ctx, scopeOf(oldProposal), oldProposal.proposalCartId)
-  await emitProposalSuperseded(oldProposal)
+  if (!linked) return isLinkedTo(ctx, oldProposal, successorProposalId)
+  if (wasLive) {
+    await rejectProposalCartBestEffort(ctx, scopeOf(oldProposal), oldProposal.proposalCartId)
+    await emitProposalSuperseded(oldProposal)
+  }
+  return true
 }
 
 /**
@@ -688,14 +715,11 @@ async function discardUnlinkedSuccessor(
   successor: AssistedSellingProposalSnapshot,
 ): Promise<void> {
   await rejectProposalCartBestEffort(ctx, scopeOf(thread), successor.proposalCartId)
+  const ref = { id: successor.proposalId, ...scopeOf(thread), threadId: thread.id }
   try {
     // A fresh unit of work for the claim, apart from the identity map of the failed link.
-    await claimProposalWithdrawn(
-      forkEm(ctx),
-      { id: successor.proposalId, ...scopeOf(thread), threadId: thread.id },
-      {},
-      'assisted_selling.proposal.discard_successor',
-    )
+    const claimedAt = await claimProposalWithdrawn(forkEm(ctx), ref, {}, 'assisted_selling.proposal.discard_successor')
+    if (claimedAt) await emitProposalWithdrawn(ref)
   } catch (error) {
     logger.error('could not withdraw an unlinked successor proposal', { proposalId: successor.proposalId, err: error })
     getTelemetryRuntime()?.reportError(error, { module: 'assisted_selling', code: 'assisted_selling.proposal_successor_discard_failed' })
@@ -710,7 +734,13 @@ async function discardUnlinkedSuccessor(
 async function withdrawRejectedOldProposal(ctx: CommandRuntimeContext, oldProposal: ProposalRef): Promise<void> {
   try {
     // A fresh unit of work: the failed authoring attempt may have left a rolled-back identity map.
-    await claimProposalWithdrawn(forkEm(ctx), oldProposal, { supersededByProposalId: null }, 'assisted_selling.proposal.withdraw_rejected_old')
+    const claimedAt = await claimProposalWithdrawn(
+      forkEm(ctx),
+      oldProposal,
+      { supersededByProposalId: null },
+      'assisted_selling.proposal.withdraw_rejected_old',
+    )
+    if (claimedAt) await emitProposalWithdrawn(oldProposal)
   } catch (error) {
     logger.error('could not withdraw a rejected proposal after a failed re-author', { proposalId: oldProposal.id, err: error })
     getTelemetryRuntime()?.reportError(error, { module: 'assisted_selling', code: 'assisted_selling.proposal_withdraw_compensation_failed' })
@@ -721,8 +751,9 @@ type SupersedeOutcome = { result: AssistedSellingProposalAuthorResult; linked: b
 
 /**
  * Spec §6.4 saga after the guards and pre-checks: reject a live old cart first, author the
- * successor, link it with a compare-and-swap. A lost compare-and-swap discards only this call's
- * own successor and reports `linked: false`.
+ * successor, link it with a compare-and-swap. A compare-and-swap lost to a same-key request that
+ * linked this very successor counts as linked; one lost to another successor discards only this
+ * call's own successor and reports `linked: false`.
  */
 async function supersedeProposal(
   params: Omit<PerformAuthorProposalParams, 'requestDigest'> & {
@@ -743,8 +774,7 @@ async function supersedeProposal(
     throw error
   }
   if (result.replayed) {
-    await completeReplayedSupersede(ctx, oldProposal, result.proposalId)
-    return { result, linked: true }
+    return { result, linked: await completeReplayedSupersede(ctx, oldProposal, result.proposalId) }
   }
 
   let linked: boolean
@@ -752,9 +782,11 @@ async function supersedeProposal(
     linked = await linkSuccessorAtomically(ctx, oldProposal, originalStatus, result.proposalId)
   } catch (error) {
     await discardUnlinkedSuccessor(ctx, thread, result)
+    if (wasLive) await withdrawRejectedOldProposal(ctx, oldProposal)
     throw error
   }
   if (!linked) {
+    if (await isLinkedTo(ctx, oldProposal, result.proposalId)) return { result, linked: true }
     await discardUnlinkedSuccessor(ctx, thread, result)
     return { result, linked: false }
   }
@@ -815,7 +847,7 @@ const reauthorProposalCommand: CommandHandler<AssistedSellingProposalReauthorInp
     const existing = await findProposalByIdempotencyKey(forkEm(ctx), thread, input.idempotencyKey)
     if (existing) {
       const replay = replayOrMismatch(existing, requestDigest)
-      await completeReplayedSupersede(ctx, oldProposal, existing.id)
+      if (!(await completeReplayedSupersede(ctx, oldProposal, existing.id))) throw proposalAlreadySuperseded()
       return { ...replay, ...previous }
     }
 
@@ -876,6 +908,7 @@ export type AssistedSellingMergeReauthorResult = AssistedSellingProposalAuthorRe
  */
 export async function reauthorProposalForMergeRetarget(params: AssistedSellingMergeReauthorParams): Promise<AssistedSellingMergeReauthorResult> {
   const { ctx, oldProposal, thread, lines, targetCartId, targetBuyer, idempotencyKey } = params
+  if (oldProposal.status === 'accepted') throw proposalAlreadyAccepted()
   const { result, linked } = await supersedeProposal({
     ctx,
     thread,

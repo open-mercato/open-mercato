@@ -807,6 +807,9 @@ describe('assisted_selling.proposal.reauthor', () => {
     expect(oldRow(store).supersededByProposalId).toBe('c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3')
     expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(1)
     expect(mockEmit.mock.calls.map((call) => call[0])).not.toContain('assisted_selling.proposal.superseded')
+    expect(mockEmit.mock.calls.filter((call) => call[0] === 'assisted_selling.proposal.withdrawn').map((call) => (call[1] as { proposalId: string }).proposalId)).toEqual([
+      successors(store)[0].id,
+    ])
   })
 
   it('discards its successor and rethrows when the link itself fails', async () => {
@@ -819,6 +822,56 @@ describe('assisted_selling.proposal.reauthor', () => {
 
     expect(error).toBe(failure)
     expect(successors(store)).toEqual([expect.objectContaining({ status: 'withdrawn' })])
+    expect(oldRow(store)).toMatchObject({ status: 'withdrawn', supersededByProposalId: null })
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(0)
+    const withdrawn = mockEmit.mock.calls.filter((call) => call[0] === 'assisted_selling.proposal.withdrawn').map((call) => (call[1] as { proposalId: string }).proposalId)
+    expect(withdrawn.sort()).toEqual([OLD_ID, successors(store)[0].id].sort())
+  })
+
+  it('keeps its successor when a same-key request linked that very successor first', async () => {
+    const store = seeded()
+    const deps = makeServices()
+    store.beforeNextNativeUpdate(() => {
+      const [successor] = successors(store)
+      Object.assign(oldRow(store), { status: 'superseded', supersededByProposalId: successor.id })
+      store.rows(AssistedSellingThread)[0].liveProposalCount = Number(store.rows(AssistedSellingThread)[0].liveProposalCount) - 1
+    })
+
+    const result = await reauthorProposalCommand.execute(reauthorInput, makeActionCtx({ em: store.em, services: deps.services }))
+
+    expect(result).toMatchObject({ replayed: false, proposalCartId: NEW_CART_ID })
+    expect(successors(store)).toEqual([expect.objectContaining({ id: result.proposalId, status: 'published' })])
+    expect(oldRow(store)).toMatchObject({ status: 'superseded', supersededByProposalId: result.proposalId })
+    expect(deps.rejects().map((call) => call.input.proposalCartId)).toEqual([OLD_CART])
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(1)
+    expect(mockEmit.mock.calls.map((call) => call[0])).not.toContain('assisted_selling.proposal.withdrawn')
+  })
+
+  it('answers 409 to a replay whose successor was discarded and never links it', async () => {
+    const successorId = 'd4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4'
+    const store = seeded({
+      proposals: [proposal(successorId, THREAD_ID, { status: 'withdrawn', idempotencyKey: reauthorInput.idempotencyKey, requestDigest: reauthorDigest, responseSnapshot: { proposalId: successorId } })],
+    })
+    const deps = makeServices()
+
+    const error = await rejection(reauthorProposalCommand.execute(reauthorInput, makeActionCtx({ em: store.em, services: deps.services })))
+
+    expect(error).toMatchObject({ status: 409, body: { code: 'proposal_already_superseded' } })
+    expect(oldRow(store)).toMatchObject({ status: 'published', supersededByProposalId: null })
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(1)
+    expect(deps.calls).toEqual([])
+  })
+
+  it('answers 409 to a replay when the old row points at another successor', async () => {
+    const successorId = 'd4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4'
+    const store = seeded({
+      old: { status: 'superseded', supersededByProposalId: 'c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3' },
+      proposals: [proposal(successorId, THREAD_ID, { status: 'withdrawn', idempotencyKey: reauthorInput.idempotencyKey, requestDigest: reauthorDigest, responseSnapshot: { proposalId: successorId } })],
+    })
+
+    const error = await rejection(reauthorProposalCommand.execute(reauthorInput, makeActionCtx({ em: store.em, services: makeServices().services })))
+
+    expect(error).toMatchObject({ status: 409, body: { code: 'proposal_already_superseded' } })
   })
 
   it('answers a replay with the stored snapshot, completing a missing link', async () => {
@@ -911,6 +964,16 @@ describe('reauthorProposalForMergeRetarget', () => {
     expect(rows().find((row) => row.id === OLD_ID)).toMatchObject({ status: 'superseded', supersededByProposalId: result.proposalId })
     expect(store.rows(AssistedSellingMessage)[0]).toMatchObject({ body: '', participantId: '12121212-1212-4121-8121-121212121212' })
     expect(mockEmit.mock.calls.map((call) => call[0])).not.toContain('assisted_selling.participant.joined')
+  })
+
+  it('refuses an accepted old proposal before any cart call', async () => {
+    const { store, deps, rows, ctx } = setup()
+    Object.assign(rows()[0], { status: 'accepted' })
+
+    const error = await run(ctx, store).catch((err: unknown) => err)
+
+    expect(error).toMatchObject({ status: 409, body: { code: 'proposal_already_accepted' } })
+    expect(deps.calls).toEqual([])
   })
 
   it('discards only its own successor and does not throw when it loses the compare-and-swap', async () => {
