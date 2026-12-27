@@ -155,6 +155,17 @@ export type SubmitArgs = Scope & {
   submittedByPortalCustomer?: boolean
 }
 
+export type SubmitOptions = {
+  /**
+   * Optional hook invoked inside the submit transaction after the submission
+   * row is locked and all submission invariants (status, active actor,
+   * base_revision_id) are verified, and before the submission is marked
+   * submitted and flushed. Throwing here rolls back the transaction (for
+   * example, atomic distribution response-cap enforcement).
+   */
+  beforeCommit?: (trx: EntityManager) => Promise<void>
+}
+
 export type ReopenArgs = Scope & {
   submissionId: string
   reopenedBy: string
@@ -741,7 +752,7 @@ export class SubmissionService {
   // Lifecycle: submit
   // --------------------------------------------------------------------------
 
-  async submit(args: SubmitArgs): Promise<FormSubmission> {
+  async submit(args: SubmitArgs, options?: SubmitOptions): Promise<FormSubmission> {
     const em = this.emFactory()
     const result = await em.transactional(async (trx) => {
       const submission = await trx.findOne(
@@ -752,7 +763,7 @@ export class SubmissionService {
           tenantId: args.tenantId,
           deletedAt: null,
         },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       )
       if (!submission) {
         throw new SubmissionServiceError('NOT_FOUND', 'Submission not found.', 404)
@@ -789,13 +800,14 @@ export class SubmissionService {
           currentRevisionId: submission.currentRevisionId,
         })
       }
+      await options?.beforeCommit?.(trx)
       submission.status = 'submitted'
       submission.submittedAt = this.now()
       submission.submittedBy = args.submittedBy
       if (args.submitMetadata) submission.submitMetadata = args.submitMetadata
       await trx.flush()
       return submission
-    })
+    }, { clear: true })
 
     await this.safeEmit('forms.submission.submitted', { submissionId: result.id })
     return result
