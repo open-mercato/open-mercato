@@ -17,6 +17,7 @@ import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fix
 import { deserializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 import tools from '../../ai-tools/opportunity-pack'
 import type { CustomersToolContext } from '../../ai-tools/types'
+import { CustomerDeal, CustomerPipeline, CustomerPipelineStage } from '../../data/entities'
 import { makeCtx } from './shared'
 
 const dealId = 'c0dd37ae-4665-4295-a33a-f62ac9924f10'
@@ -137,6 +138,133 @@ describe('deal creation and partial updates', () => {
   })
 })
 
+describe('deal stage approval', () => {
+  function stageFixture(reopen = false) {
+    const stored = {
+      ...deal, status: reopen ? 'lost' : 'open', closureOutcome: reopen ? 'lost' : null,
+      pipelineStageId: null as string | null, probability: 25,
+    }
+    const target = { ...stage, defaultProbability: 10 }
+    const pipeline = { id: pipelineId, stageProbabilitiesEnabled: true }
+    findOne.mockImplementation(async (_em, entity) => {
+      if (entity === CustomerDeal) return stored
+      if (entity === CustomerPipelineStage) return target
+      if (entity === CustomerPipeline) return pipeline
+      return null
+    })
+    findMany.mockResolvedValue([{ id: personId }])
+    // The detail API can display a fallback ID even when no stage is stored.
+    run.mockImplementation(async ({ method }) => method === 'GET'
+      ? success({ deal: { ...stored, pipelineStageId } })
+      : success({ id: dealId }))
+    return { stored, target, pipeline }
+  }
+
+  it.each(['create_deal', 'update_deal', 'reopen_deal'])(
+    'pins the effective stage probability through raw MCP review and confirmation for %s',
+    async (name) => {
+      const { checkRecordVersion } = await import('@open-mercato/ai-assistant/modules/ai_assistant/lib/pending-action-recheck')
+      const { target } = stageFixture(name === 'reopen_deal')
+      const writer = tool(name)
+      const create = name === 'create_deal'
+      const recordId = create ? 'new' : dealId
+      const raw = create ? { title: 'Field equipment', personIds: [personId], pipelineStageId } : { dealId, pipelineStageId }
+      const ctx = context()
+      const preview = await writer.loadBeforeRecord!(raw, ctx)
+      expect(preview).toMatchObject({
+        recordId,
+        before: create ? {} : { probability: 25 },
+        after: { pipelineStageId, probability: 10 },
+        display: { fieldLabels: { probability: 'Probability' }, after: { probability: '10%' } },
+      })
+      if (!create) expect(preview?.display?.before).toMatchObject({ probability: '25%' })
+      const version = preview!.recordVersion!
+      expect(version).toMatch(new RegExp(`^${create ? 'new' : updatedAt}:[a-f0-9]{64}$`))
+      const action = {
+        channel: 'mcp', agentId: 'ai_assistant.raw_tool', normalizedInput: raw, targetRecordId: recordId,
+        recordVersion: version, records: null,
+      } as unknown as import('@open-mercato/ai-assistant/modules/ai_assistant/data/entities').AiPendingAction
+      const recheck = () => checkRecordVersion(
+        action, writer as unknown as import('@open-mercato/ai-assistant/modules/ai_assistant/lib/types').AiToolDefinition,
+        { ...scope, userId: 'user-1', container: ctx.container, userFeatures: ctx.userFeatures, isSuperAdmin: false },
+      )
+      await expect(recheck()).resolves.toMatchObject({ ok: true })
+      const approved = { ...ctx, approvedPendingActionId, expectedRecordVersions: { [recordId]: version } }
+      await expect(writer.handler(raw, approved)).resolves.toMatchObject({ after: { probability: 10 } })
+      const request = run.mock.calls.at(-1)?.[0]
+      expect(request).toMatchObject({
+        method: name === 'update_deal' ? 'PUT' : 'POST',
+        query: { expectedDealStageVersion: version.slice(-64) },
+        body: { pipelineStageId },
+      })
+      expect(request.body).not.toHaveProperty('probability')
+      expect(request.expectedUpdatedAt).toBe(create ? undefined : updatedAt)
+      run.mockClear()
+      target.defaultProbability = 90
+      await expect(recheck()).resolves.toMatchObject({ ok: false, status: 412, code: 'stale_version' })
+      await expect(writer.handler(raw, approved)).rejects.toMatchObject({ status: 412 })
+      await expect(writer.handler(raw, { ...ctx, approvedPendingActionId })).rejects.toMatchObject({ status: 412 })
+      expect(run.mock.calls.filter(([request]) => request.method !== 'GET')).toHaveLength(0)
+    },
+  )
+
+  it.each([0, null])('preserves an explicitly supplied probability of %s when the stage default changes', async (probability) => {
+    const { target } = stageFixture()
+    for (const name of ['create_deal', 'update_deal']) {
+      const raw = name === 'create_deal'
+        ? { title: 'Field equipment', personIds: [personId], pipelineStageId, probability }
+        : { dealId, pipelineStageId, probability }
+      const writer = tool(name)
+      const preview = await writer.loadBeforeRecord!(raw, context())
+      expect(preview?.after).toMatchObject({ probability })
+      target.defaultProbability += 10
+      const approved = context({ approvedPendingActionId, expectedRecordVersions: { [preview!.recordId]: preview!.recordVersion! } })
+      await writer.handler(raw, approved)
+      expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ body: expect.objectContaining({ probability }) }))
+      await expect(writer.handler({ ...raw, probability: 45 }, approved)).rejects.toMatchObject({ status: 412 })
+    }
+    expect(findOne.mock.calls.some(([, entity]) => entity === CustomerPipeline)).toBe(false)
+  })
+
+  it('keeps a manual probability on the same stored stage and when stage defaults are disabled', async () => {
+    const { stored, pipeline } = stageFixture()
+    const update = tool('update_deal')
+    const raw = { dealId, pipelineStageId }
+    stored.pipelineStageId = pipelineStageId
+    expect((await update.loadBeforeRecord!(raw, context()))?.after).not.toHaveProperty('probability')
+    stored.pipelineStageId = null
+    pipeline.stageProbabilitiesEnabled = false
+    const preview = await update.loadBeforeRecord!(raw, context())
+    expect(preview?.after).not.toHaveProperty('probability')
+    pipeline.stageProbabilitiesEnabled = true
+    const approved = context({ approvedPendingActionId, expectedRecordVersions: { [dealId]: preview!.recordVersion! } })
+    await expect(update.handler(raw, approved)).rejects.toMatchObject({ status: 412 })
+  })
+
+  it('refuses to combine a deal detail preview and a stored stage from different versions', async () => {
+    stageFixture()
+    run.mockResolvedValueOnce(success({ deal: { ...deal, updatedAt: lineUpdatedAt } }))
+    await expect(tool('update_deal').loadBeforeRecord!({ dealId, pipelineStageId }, context()))
+      .rejects.toMatchObject({ status: 412, body: { code: 'stale_version' } })
+  })
+
+  it('does not disclose a hidden default on the new deal preview', async () => {
+    stageFixture()
+    const fixture = createRecordAccessFixture({ fieldLevels: { 'customers:customer_deal': { probability: 'hidden' } } })
+    const ctx = makeCtx({ userFeatures: ['customers.*'] })
+    ctx.container.resolve.mockImplementation((name: string) => {
+      if (name === 'em') return ctx.em
+      if (name === 'accessScopeQueryHook') return fixture.queryHook
+      if (name === 'accessScopeFieldHook') return fixture.fieldHook
+      return undefined
+    })
+    const raw = { title: 'Field equipment', personIds: [personId], pipelineStageId }
+    await expect(tool('create_deal').loadBeforeRecord!(raw, ctx as unknown as CustomersToolContext))
+      .rejects.toMatchObject({ status: 403 })
+    expect(run).not.toHaveBeenCalled()
+  })
+})
+
 describe('reopen and deal history', () => {
   const reopen = tool('reopen_deal')
   const lost = { ...deal, status: 'lost', closedAt: updatedAt, closureOutcome: 'lost', lossNotes: 'Budget' }
@@ -144,12 +272,13 @@ describe('reopen and deal history', () => {
 
   it('clears closure metadata via the dedicated permission-gated operation', async () => {
     expect(reopen.requiredFeatures).toEqual(['customers.deals.manage', 'sales.reopen'])
-    findOne.mockResolvedValueOnce(lost).mockResolvedValueOnce(stage)
-      .mockResolvedValueOnce(lost).mockResolvedValueOnce(stage)
+    findOne.mockResolvedValueOnce(lost).mockResolvedValueOnce(stage).mockResolvedValueOnce(stage)
+      .mockResolvedValueOnce(lost).mockResolvedValueOnce(stage).mockResolvedValueOnce(stage)
     const ctx = context()
     const preview = await reopen.loadBeforeRecord!(input, ctx)
     expect(preview).toMatchObject({
-      recordVersion: updatedAt, before: { lossNotes: 'Budget', closureOutcome: 'lost', closedAt: updatedAt },
+      recordVersion: expect.stringMatching(new RegExp(`^${updatedAt}:[a-f0-9]{64}$`)),
+      before: { lossNotes: 'Budget', closureOutcome: 'lost', closedAt: updatedAt },
       after: { pipelineStageId, status: 'open', closureOutcome: null, closedAt: null, lossNotes: null, lossReasonId: null },
     })
     expect(run).not.toHaveBeenCalled()

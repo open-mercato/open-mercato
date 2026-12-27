@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { expectedRecordVersionFor } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isNegativeMoney, moneyInputSchema, resolveCurrency, resolveMoney, serializeMoney } from '@open-mercato/shared/lib/money'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
@@ -10,11 +11,13 @@ import { CustomerEntity, CustomerPipeline, CustomerPipelineStage } from '../data
 import { dealCreateSchema, dealUpdateSchema } from '../data/validators'
 import { isTerminalPipelineOutcomeLabel } from '../components/detail/pipelineStageUtils'
 import { dealReopenFeatures, dealReopenValues, isDealClosedForReopen } from '../lib/dealReopen'
+import { staleDealStageApproval } from '../lib/dealStageApproval'
 import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
 import { resolveEffectivePipelineStage } from '../lib/effectiveDealPipelineStage'
 import { requireInteractionUsersInScope } from '../lib/interactionUsers'
 import { loadDealForScope, projectDealStageSnapshot, resolveEm, toIso } from './_shared'
 import { runCustomerApi } from './api-operation'
+import { prepareDealStageApproval } from './deal-stage-approval'
 import dealLines from './deal-lines'
 import { listDealLossReasons } from './deal-loss-reasons'
 import dealReporting from './deal-reporting'
@@ -30,7 +33,7 @@ const dealFields = dealCreateSchema.pick({
   title: z.string().trim().min(1).max(200),
   ownerUserId: uuid.nullish().describe('Eligible auth user ID from customers.list_assignable_owners. Null explicitly unassigns.'),
   pipelineId: uuid.optional(),
-  pipelineStageId: uuid.optional().describe('Canonical stage ID returned by customers.list_pipeline_stages.'),
+  pipelineStageId: uuid.optional().describe('Canonical stage ID from customers.list_pipeline_stages. Entering a stage can set its default probability unless you specify probability.'),
   expectedCloseAt: z.string().datetime({ offset: true }).nullish().describe('Forecast close timestamp with offset. Actual close is recorded by the CRM.'),
   value: moneyInputSchema.nullish().describe('Manual amount as an exact decimal string and currencyCode. Null explicitly clears the amount.'),
   valueCurrency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).optional().describe('Currency-only changes, including setting a currency before adding lines.'),
@@ -72,13 +75,23 @@ async function pipelineStage(ctx: CustomersToolContext, scope: Scope, pipelineId
   const em = resolveEm(ctx)
   if (stageId) {
     const stage = await findOneWithDecryption(em, CustomerPipelineStage, { ...scope, id: stageId }, undefined, scope)
-    if (!stage || (pipelineId && stage.pipelineId !== pipelineId)) throw new Error('Choose a stage in this deal’s pipeline.')
+    if (!stage || (pipelineId && stage.pipelineId !== pipelineId)) throw new CrudHttpError(422, 'Choose a stage in this deal’s pipeline.')
     return stage
   }
   if (pipelineId && !await findOneWithDecryption(em, CustomerPipeline, { ...scope, id: pipelineId }, undefined, scope)) {
     throw new Error('Choose a pipeline in the active organization.')
   }
   return null
+}
+
+// The detail route can display a fallback stage. The command compares the stored stage ID.
+async function loadStageDeal(ctx: CustomersToolContext, scope: Scope, id: string, access: ReturnType<typeof resolveAiToolRecordReadGuard>) {
+  const deal = await loadDealForScope(resolveEm(ctx), {
+    ...scope, where: { tenantId: scope.tenantId, organizationId: { $in: [scope.organizationId] } },
+    organizationIds: [scope.organizationId], denyAll: false,
+  }, id, access)
+  if (!deal) throw new CrudHttpError(404, 'The deal is unavailable in this organization.')
+  return deal
 }
 
 async function checkLinks(ctx: CustomersToolContext, scope: Scope, input: DealInput) {
@@ -132,16 +145,19 @@ async function prepareDeal(raw: unknown, ctx: CustomersToolContext, tool: Custom
   }
   const stage = await pipelineStage(ctx, scope, input.pipelineId ?? (input.pipelineStageId ? current?.pipelineId : undefined), input.pipelineStageId)
   if (stage && !input.pipelineId && !current?.pipelineId) changes.pipelineId = stage.pipelineId
+  let approval: Awaited<ReturnType<typeof prepareDealStageApproval>> | undefined
   if (stage) {
     const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, scope.tenantId)
     if (isTerminalPipelineOutcomeLabel(stage.label, vocabulary)) {
-      throw new Error('Use customers.update_deal_stage to review the closure and any loss details.')
+      throw new CrudHttpError(422, 'Use customers.update_deal_stage to review the closure and any loss details.')
     }
-    if (current && isDealClosedForReopen({
-      status: typeof current.status === 'string' ? current.status : null,
-      closureOutcome: typeof current.closureOutcome === 'string' ? current.closureOutcome : null,
-      closedAt: toIso(current.closedAt),
-    }, vocabulary)) throw new Error('Use customers.reopen_deal to move a closed deal to an open stage.')
+    const access = resolveAiToolRecordReadGuard(ctx, tool.requiredFeatures)
+    const deal = id ? await loadStageDeal(ctx, scope, id, access) : null
+    if (deal && toIso(deal.updatedAt) !== recordVersion) throw await staleDealStageApproval()
+    if (deal && isDealClosedForReopen(deal, vocabulary)) {
+      throw new CrudHttpError(422, 'Use customers.reopen_deal to move a closed deal to an open stage.')
+    }
+    approval = await prepareDealStageApproval(ctx, access, { scope, deal, vocabulary, stage, probability: input.probability })
   }
   const before = current ? previewFields(current, changes) : {}
   if (detail && input.customFields) before.customFields = previewFields(detail.customFields ?? {}, input.customFields)
@@ -154,7 +170,22 @@ async function prepareDeal(raw: unknown, ctx: CustomersToolContext, tool: Custom
     if (action === 'unlink' && linked && people.length + companies.length <= 1) throw new Error('Keep at least one person or company linked to this deal.')
     before.linkChange = { kind, entityId, linked }
   }
-  return { id, scope, changes, before, recordVersion, stage }
+  const change = approval?.change
+  return {
+    id, scope, changes,
+    before: { ...before, ...change?.before },
+    after: { ...changes, ...change?.after },
+    display: {
+      fieldLabels: {
+        pipelineStageId: 'Pipeline stage', ownerUserId: 'Owner', expectedCloseAt: 'Forecast close',
+        ...change?.display.fieldLabels,
+      },
+      ...(change && id ? { before: change.display.before } : {}),
+      after: { ...(stage ? { pipelineStageId: stage.label } : {}), ...change?.display.after },
+    },
+    recordVersion: approval?.recordVersion ?? recordVersion,
+    writeOptions: approval?.writeOptions ?? (id ? { expectedUpdatedAt: expectedRecordVersionFor(ctx, id) ?? recordVersion } : {}),
+  }
 }
 
 function dealWriter(action: 'create' | 'update'): CustomersAiToolDefinition {
@@ -164,33 +195,31 @@ function dealWriter(action: 'create' | 'update'): CustomersAiToolDefinition {
     displayName: create ? 'Create deal' : 'Update deal',
     description: create
       ? 'Open one deal linked to personIds or companyIds in the active organization. Use an eligible owner, source, canonical pipeline and stage IDs, forecast close, probability as a percent, value with currency, and provided custom fields.'
-      : 'Change only specified deal fields or one person/company link. Omitted values remain unchanged. A manual value changes the value source. Use update_deal_stage for closure and reopen_deal for recovery.',
+      : 'Change specified deal fields or one person/company link. A stage move may apply its default probability. A manual value changes the value source. Use update_deal_stage for closure and reopen_deal for recovery.',
     inputSchema: create ? createInput : updateInput,
     requiredFeatures: create ? ['customers.deals.manage'] : ['customers.deals.view', 'customers.deals.manage'],
     tags: ['write', 'customers'],
     isMutation: true,
     approvalInput: 'parsed',
     async loadBeforeRecord(raw, ctx) {
-      const { id, scope, changes, before, recordVersion, stage } = await prepareDeal(raw, ctx, tool, create)
+      const { id, scope, before, after, recordVersion, display } = await prepareDeal(raw, ctx, tool, create)
       return {
-        recordId: id ?? 'new', entityType: 'customers.deal', recordVersion, before,
-        after: create ? { ...changes, organizationId: scope.organizationId } : changes,
-        display: { fieldLabels: { pipelineStageId: 'Pipeline stage', ownerUserId: 'Owner', expectedCloseAt: 'Forecast close' },
-          after: stage ? { pipelineStageId: stage.label } : {} },
+        recordId: id ?? 'new', entityType: 'customers.deal', recordVersion, before, display,
+        after: create ? { ...after, organizationId: scope.organizationId } : after,
       }
     },
     async handler(raw, ctx) {
-      const { id, scope, changes, recordVersion } = await prepareDeal(raw, ctx, tool, create)
+      const { id, scope, changes, after, writeOptions } = await prepareDeal(raw, ctx, tool, create)
       const result = await runCustomerApi<{ id?: string; ignoredFields?: unknown[] }>(ctx, {
         method: create ? 'POST' : 'PUT', path: dealPath,
         body: { ...scope, ...changes, ...(id ? { id } : {}) },
-        ...(id ? { expectedUpdatedAt: expectedRecordVersionFor(ctx, id) ?? recordVersion } : {}),
+        ...writeOptions,
       }, tool)
       const recordId = id ?? result.id
       if (!recordId) throw new Error('[internal] Missing created deal ID')
       return {
         commandName: 'customers.deals.' + action, recordId,
-        after: result.ignoredFields?.length ? { id: recordId, ignoredFields: result.ignoredFields } : { id: recordId, ...changes },
+        after: result.ignoredFields?.length ? { id: recordId, ignoredFields: result.ignoredFields } : { id: recordId, ...after },
       }
     },
   }
@@ -202,54 +231,57 @@ const reopenInput = z.strictObject({
   pipelineStageId: uuid.nullable().describe('An open stage in the current pipeline. Use null only if there is no pipeline.'),
 })
 
-async function reopenPreview(raw: unknown, ctx: CustomersToolContext) {
+async function prepareReopen(raw: unknown, ctx: CustomersToolContext) {
   const { dealId, pipelineStageId } = reopenInput.parse(raw)
   if (!authorizeFeatures(dealReopenFeatures, { grantedFeatures: ctx.userFeatures, unrestricted: ctx.isSuperAdmin })) {
     throw new Error('Reopening this deal requires customers.deals.manage and sales.reopen.')
   }
   const scope = await activeScope(ctx, reopenDeal)
   const access = resolveAiToolRecordReadGuard(ctx, reopenDeal.requiredFeatures)
-  const em = resolveEm(ctx)
-  const deal = await loadDealForScope(em, {
-    ...scope, where: { tenantId: scope.tenantId, organizationId: { $in: [scope.organizationId] } },
-    organizationIds: [scope.organizationId], denyAll: false,
-  }, dealId, access)
-  if (!deal) throw new Error('The deal is unavailable in this organization.')
+  const deal = await loadStageDeal(ctx, scope, dealId, access)
   const { vocabulary } = await resolveDealStatusVocabulary(ctx.container, scope.tenantId)
   if (!isDealClosedForReopen(deal, vocabulary)) throw new Error('The deal is already open.')
-  const pipelineId = deal.pipelineId ?? (await resolveEffectivePipelineStage(em, deal, scope))?.pipelineId
+  const pipelineId = deal.pipelineId ?? (await resolveEffectivePipelineStage(resolveEm(ctx), deal, scope))?.pipelineId
   if (Boolean(pipelineId) !== Boolean(pipelineStageId)) throw new Error('Choose an open stage in the current pipeline.')
   const stage = await pipelineStage(ctx, scope, pipelineId, pipelineStageId)
-  if (stage && isTerminalPipelineOutcomeLabel(stage.label, vocabulary)) throw new Error('Choose an open stage in the current pipeline.')
+  if (stage && isTerminalPipelineOutcomeLabel(stage.label, vocabulary)) throw new CrudHttpError(422, 'Choose an open stage in the current pipeline.')
   const recordVersion = toIso(deal.updatedAt)
   if (!recordVersion) throw new Error('[internal] Missing deal version')
+  const approval = stage ? await prepareDealStageApproval(ctx, access, { scope, deal, vocabulary, stage }) : null
+  const change = approval?.change
   const visible = await projectDealStageSnapshot(access, deal)
   const { closedAt } = await access.projectRecord(E.customers.customer_deal, { id: deal.id, closedAt: toIso(deal.closedAt) })
   return {
-    recordId: dealId,
-    entityType: 'customers.deal',
-    recordVersion,
-    before: { ...visible, closedAt: closedAt ?? null },
-    after: { ...dealReopenValues, closedAt: null, pipelineStageId, pipelineStage: stage?.label ?? null },
+    preview: {
+      recordId: dealId,
+      entityType: 'customers.deal',
+      recordVersion: approval?.recordVersion ?? recordVersion,
+      before: { ...visible, closedAt: closedAt ?? null, ...change?.before },
+      after: { ...dealReopenValues, closedAt: null, pipelineStageId, pipelineStage: stage?.label ?? null, ...change?.after },
+      ...(change ? { display: change.display } : {}),
+    },
+    writeOptions: approval?.writeOptions ?? { expectedUpdatedAt: expectedRecordVersionFor(ctx, dealId) ?? recordVersion },
   }
 }
 
 const reopenDeal: CustomersAiToolDefinition = {
   name: 'customers.reopen_deal',
   displayName: 'Reopen deal',
-  description: 'Reopen a closed deal in its existing pipeline. Clears closure, actual close date, loss reason and notes. Preserves forecast close. Requires sales.reopen. Check get_deal_history afterward.',
+  description: 'Reopen a closed deal in its existing pipeline. Clears closure, actual close date, loss reason and notes. Preserves forecast close. A stage move may apply its default probability. Requires sales.reopen. Check get_deal_history afterward.',
   inputSchema: reopenInput,
   requiredFeatures: [...dealReopenFeatures],
   tags: ['write', 'customers'],
   isMutation: true,
-  loadBeforeRecord: reopenPreview,
+  async loadBeforeRecord(raw, ctx) {
+    return (await prepareReopen(raw, ctx)).preview
+  },
   async handler(raw, ctx) {
     const { dealId, pipelineStageId } = reopenInput.parse(raw)
-    const preview = await reopenPreview(raw, ctx)
+    const { preview, writeOptions } = await prepareReopen(raw, ctx)
     await runCustomerApi(ctx, {
       method: 'POST', path: dealPath + '/reopen',
       body: { id: dealId, pipelineStageId },
-      expectedUpdatedAt: expectedRecordVersionFor(ctx, dealId) ?? preview.recordVersion,
+      ...writeOptions,
     }, reopenDeal)
     return { commandName: 'customers.deals.reopen', recordId: dealId, after: preview.after }
   },

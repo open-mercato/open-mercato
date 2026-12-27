@@ -200,7 +200,7 @@ describe('customers.list_people', () => {
       expect(query).toMatchObject({ search: 'west', tagIds: tag })
       const batch = parseIdsParam(query?.ids)
       expect(batch.join(',')).toBe(query?.ids)
-      const matches = batch.filter((id) => visible.has(id)).sort()
+      const matches = batch.filter((id) => visible.has(id)).sort((a, b) => a.localeCompare(b))
       const start = (Number(query?.page) - 1) * Number(query?.pageSize)
       const items = matches.slice(start, start + Number(query?.pageSize)).map((id) => ({ id }))
       return { success: true, statusCode: 200, data: { items, total: matches.length } }

@@ -164,7 +164,6 @@ async function listPeoplePage(ctx: AiToolExecutionContext, input: ListPeopleInpu
   const items: ListPeopleApiItem[] = []
   let total = 0
   let totalIsCapped = false
-  ids.sort()
   for (let start = 0; start < ids.length; start += batchSize) {
     const batch = ids.slice(start, start + batchSize)
     const result = await readPage(batch, 1, batchSize)

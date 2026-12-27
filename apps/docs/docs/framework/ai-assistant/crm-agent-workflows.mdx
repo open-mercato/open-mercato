@@ -149,8 +149,8 @@ All tool names in this section use the `customers.` prefix unless shown otherwis
   and `manage_deal_line_item` for participants, dates and value. For example, pass
   `value: { amount: "1250.00", currencyCode: "USD" }` to a deal writer. Keep decimal amounts as strings.
   Use `update_deal_stage` with `toPipelineStageId` for a named stage. Review the resolved stage and any
-  probability change. A changed target or default requires a fresh preview, as do outstanding stage
-  proposals from before this upgrade. Preserve loss reasons and notes.
+  probability change, including when creating, updating or reopening a deal. A changed target or default
+  requires a fresh preview, as do outstanding stage proposals from before this upgrade. Preserve loss reasons and notes.
   `list_deal_loss_reasons` needs `dictionaries.view`. Reopening a closed deal needs `sales.reopen`.
   Verify the transition with `get_deal_history` and the audit log.
 - **Work.** Use `list_overdue_interactions`, `check_interaction_conflicts`, `schedule_interaction`,

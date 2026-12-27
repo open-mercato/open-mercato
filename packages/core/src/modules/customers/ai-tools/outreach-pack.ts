@@ -160,7 +160,9 @@ async function reviewEmail(ctx: CustomersToolContext, person: OutreachPerson, in
     senderUserId: person.actor.userId, senderAddress: decision.senderAddress, senderGeneration: decision.senderGeneration,
     personUpdatedAt: person.updatedAt,
     parentMessageId: parentMessageId ?? null,
-    inboundVersion: digest(inbound.map((message) => [message.id, message.sentAt]).sort()),
+    inboundVersion: digest(inbound
+      .sort((left, right) => left.id.localeCompare(right.id))
+      .map((message) => [message.id, message.sentAt])),
   }
   if ('messageId' in input) {
     if (!original?.deliveryFailureId) return { eligible: false, reasonCode: 'RETRY_UNAVAILABLE' }

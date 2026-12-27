@@ -17,12 +17,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { E } from '#generated/entities.ids.generated'
 import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
 import {
   createAiApiOperationRunner,
-  expectedRecordVersionFor,
   type AiApiOperationRequest,
   type AiToolExecutionContext,
 } from '@open-mercato/shared/lib/ai/api-operation-runner'
@@ -43,8 +40,7 @@ import {
 import { canonicalDealStatus, getDealStatusAliases } from '../lib/dealStatus'
 import { resolveDealClosure } from '../lib/dealClosure'
 import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
-import { dealStageApprovalDigest } from '../lib/dealStageApproval'
-import { resolveStageDefaultProbability } from '../lib/stageDefaultProbability'
+import { prepareDealStageApproval } from './deal-stage-approval'
 import { dealFilters, dealListQuery, readDealRow, type DealListPage } from './deal-read'
 import { buildDealCitationLabel } from '../lib/recordLinks'
 import {
@@ -470,42 +466,9 @@ async function stageChange(
     throw new CrudHttpError(422, 'The requested closureOutcome would move the deal to a different terminal stage.')
   }
   const target = stage ?? terminalStage
-  const defaultProbability = target && target.id !== deal.pipelineStageId
-    ? await resolveStageDefaultProbability(resolveEm(ctx), {
-      stageId: target.id, tenantId: deal.tenantId, organizationId: deal.organizationId,
-    })
-    : null
-  const digest = dealStageApprovalDigest(vocabulary, target, defaultProbability)
-  const updatedAt = recordVersionFromUpdatedAt(deal.updatedAt)
-  const recordVersion = `${updatedAt ?? 'unversioned'}:${digest}`
-  const approvedVersion = expectedRecordVersionFor(ctx, deal.id)
-  if ((ctx.approvedPendingActionId && (!approvedVersion || !updatedAt)) || (approvedVersion && approvedVersion !== recordVersion)) {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(412, {
-      code: 'stale_version',
-      error: translate('ai_assistant.pendingActions.errors.stale_version', 'The record changed after this action was proposed. Ask for a fresh proposal.'),
-    })
-  }
-  const probabilityChanged = defaultProbability !== null && defaultProbability !== deal.probability
-  if (probabilityChanged) {
-    const [before, after] = await access.projectRows(E.customers.customer_deal, [
-      { id: deal.id, probability: deal.probability ?? null },
-      { id: deal.id, probability: defaultProbability },
-    ])
-    if (before?.probability !== (deal.probability ?? null) || after?.probability !== defaultProbability) {
-      const { translate } = await resolveTranslations()
-      throw new CrudHttpError(403, translate('customers.errors.access_denied', 'Access denied'))
-    }
-  }
+  const approval = await prepareDealStageApproval(ctx, access, { scope: deal, deal, vocabulary, stage: target })
   const reason = input.lossReasonId ? await resolveDealLossReason(ctx, deal.organizationId, input.lossReasonId) : null
-  return { status, closure, reason, stage: target, probabilityChanged, defaultProbability, recordVersion, updatedAt, digest }
-}
-
-function recordVersionFromUpdatedAt(updatedAt: Date | null | undefined): string | null {
-  if (!updatedAt) return null
-  const value = updatedAt instanceof Date ? updatedAt : new Date(updatedAt)
-  if (Number.isNaN(value.getTime())) return null
-  return value.toISOString()
+  return { status, closure, reason, stage: target, ...approval }
 }
 
 function titleStatus(value: string | null | undefined): string | undefined {
@@ -552,11 +515,8 @@ const updateDealStageTool: CustomersAiToolDefinition = {
     const access = resolveAiToolRecordReadGuard(ctx, updateDealStageTool.requiredFeatures)
     const deal = await loadDealForScope(em, scope, input.dealId, access)
     if (!deal) return null
-    const { status, closure, reason, stage, probabilityChanged, defaultProbability, recordVersion } =
+    const { status, closure, reason, stage, change, recordVersion } =
       await stageChange(ctx, input, deal, access)
-    const probabilityLabel = probabilityChanged
-      ? (await resolveTranslations()).translate('customers.deals.detail.fields.probability', 'Probability')
-      : null
     const visible = await projectDealStageSnapshot(access, deal)
     const afterStatus = status ?? visible.status
     const afterPipelineStageId = stage?.id ?? visible.pipelineStageId
@@ -578,7 +538,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       before: {
         status: beforeStatus,
         pipelineStageId: beforePipelineStageId,
-        ...(probabilityChanged ? { probability: deal.probability ?? null } : {}),
+        ...change?.before,
         closureOutcome: beforeClosureOutcome,
         lossReasonId: beforeLossReasonId,
         lossNotes: beforeLossNotes,
@@ -586,7 +546,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       after: {
         status: afterStatus,
         pipelineStageId: afterPipelineStageId,
-        ...(probabilityChanged ? { probability: defaultProbability } : {}),
+        ...change?.after,
         closureOutcome: afterClosureOutcome,
         lossReasonId: afterLossReasonId,
         lossNotes: afterLossNotes,
@@ -595,7 +555,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
         fieldLabels: {
           status: 'Status',
           pipelineStageId: 'Pipeline stage',
-          ...(probabilityLabel ? { probability: probabilityLabel } : {}),
+          ...change?.display.fieldLabels,
           closureOutcome: 'Closure outcome',
           lossReasonId: 'Loss reason',
           lossNotes: 'Loss notes',
@@ -603,7 +563,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
         before: {
           ...(beforeStatus ? { status: titleStatus(beforeStatus) } : {}),
           ...(beforePipelineStageLabel ? { pipelineStageId: beforePipelineStageLabel } : {}),
-          ...(probabilityChanged ? { probability: deal.probability == null ? '—' : `${deal.probability}%` } : {}),
+          ...change?.display.before,
           ...(beforeClosureOutcome ? { closureOutcome: titleStatus(beforeClosureOutcome) } : {}),
           ...(beforeLossReasonId ? { lossReasonId: beforeLossReasonId } : {}),
           ...(beforeLossNotes ? { lossNotes: beforeLossNotes } : {}),
@@ -611,7 +571,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
         after: {
           ...(afterStatus ? { status: titleStatus(afterStatus) } : {}),
           ...(afterPipelineStageLabel ? { pipelineStageId: afterPipelineStageLabel } : {}),
-          ...(probabilityChanged ? { probability: `${defaultProbability}%` } : {}),
+          ...change?.display.after,
           ...(afterClosureOutcome
             ? { closureOutcome: titleStatus(afterClosureOutcome) }
             : closureOutcomeCleared
@@ -638,7 +598,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
       throw new Error(`Deal "${input.dealId}" has no organization scope.`)
     }
 
-    const { status, digest, updatedAt } = await stageChange(ctx, input, deal, access)
+    const { status, writeOptions } = await stageChange(ctx, input, deal, access)
     const visibleBefore = await projectDealStageSnapshot(access, deal)
     const before = {
       status: visibleBefore.status,
@@ -661,8 +621,7 @@ const updateDealStageTool: CustomersAiToolDefinition = {
     const response = await runner.run({
       method: 'PUT',
       path: '/customers/deals',
-      expectedUpdatedAt: updatedAt,
-      ...(ctx.approvedPendingActionId ? { query: { expectedDealStageVersion: digest } } : {}),
+      ...writeOptions,
       body,
     })
     if (!response.success) {

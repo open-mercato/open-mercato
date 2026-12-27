@@ -1,6 +1,6 @@
 # Agent-operated CRM workflow
 
-**Status** Implemented, validation in progress • **Owner** Customers • **Issue** [#14569](https://github.com/open-mercato/open-mercato/issues/14569)
+**Status** Implemented • **Owner** Customers • **Issue** [#14569](https://github.com/open-mercato/open-mercato/issues/14569)
 
 ## TLDR
 
@@ -47,7 +47,7 @@ Deal writers use the shared money contract and decimal strings. The analyzer inc
 | `ai_assistant.get_pending_action` | Verify the original requester and API key against live scope and permissions. Expose status and result to that caller. Approval remains a separate operation. |
 | Customers tools | Use the existing people, companies, affiliations, identifiers, address, tag, role, deal, pipeline, line item, interaction and email routes. Strict payloads retain the route shape. The runner supplies scope and version metadata independently. |
 | List pagination | Non-aligned offsets span at most two API pages. Scan company memberships in bounded windows in ID order, project visible records through CRM and return a continuation when needed. |
-| Stage approval | Bind the resolved pipeline stage, label, vocabulary and probability default as well as the record timestamp. A changed target requires fresh consent. |
+| Stage approval | Bind the resolved pipeline stage, label, vocabulary and probability default on create, edit, move and reopen. Preserve explicit overrides and check the existing record timestamp. A changed target requires fresh consent. |
 | Delivery | For newly approved email and retries, carry the server's review cutoff through the queue. Recheck eligibility and CRM-visible replies before every dispatch, including automatic retries. |
 | Address matching | Resolve exact people and company addresses within the selected organization using CRM lookup hashes and scoped decryption. Retain every visible duplicate up to the review limit. An unreadable match candidate stops the lookup. |
 | Personal reads | The existing channel and email-thread GET routes recognize an in-process verified session user while retaining the original key as the ACL subject. An ordinary key cannot inherit a personal mailbox. |
@@ -62,7 +62,7 @@ The [operator guide](../../apps/docs/docs/framework/ai-assistant/crm-agent-workf
 2. Connect typed CRM operations for intake, work, communication and opportunity management. Compare approval evidence, route payloads, permissions and the resulting records.
 3. Run a synthetic lead twice and after interruption. Compare IDs, links, follow-ups, approvals and command correlation with an independent read. Reconcile affected deals against the existing filtered summaries. Exercise suppression, reply and delivery outcomes with synthetic mailboxes. Document worker readiness, audit correlation and deployment prerequisites.
 
-## Compatibility and rollout
+## Migration & Backward Compatibility
 
 All new tool names and effect metadata are additive. Existing clients keep the default approval behavior. Explicit direct mode still requires review for commercial Inbox Ops actions and approved mail. Integrations that previously accepted these proposals directly must use the approval workflow. No change to public decision routes, boot-time default mutation mode or the right to approve. Run generators, build packages and verify the generated discovery path before enabling the worker. Re-propose pending stage changes from previous versions. Reconcile already queued messages without a reply cutoff before resuming the worker. Pause the worker before rollback and reconcile outstanding actions by ID.
 
@@ -93,5 +93,5 @@ Each persisted effect uses a domain command or existing proposal execution path.
 
 ## Changelog
 
-- 2026-12-27 — Bound company membership reads, verified non-aligned offsets, pinned stage settings at preview and command time and added a fresh reply check at dispatch.
+- 2026-12-27 — Bound company membership reads, verified non-aligned offsets, pinned stage settings at preview and command time across all four deal writers and added a fresh reply check at dispatch. Added a synthetic mailbox scenario for visibility, preview and reply handling.
 - 2026-12-27 — Defined the supervised CRM journey and its verification boundary. Recorded the scope review and clarified reporting, replay and commercial approval requirements. Integrated request-scoped authorization from #14415 and documented stdio lifetime and verification backoff. Added current-link checks, primary-contact selection, explicit stage consent, reconciliation for uncertain delivery and separate Sales review of unversioned changes.

@@ -80,7 +80,7 @@ import { isTerminalPipelineOutcomeLabel } from '../components/detail/pipelineSta
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveStageDefaultProbability } from '../lib/stageDefaultProbability'
-import { dealStageApprovalDigest } from '../lib/dealStageApproval'
+import { dealStageApprovalDigest, staleDealStageApproval } from '../lib/dealStageApproval'
 import { isApprovedAiMutation } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { requireInteractionUsersInScope } from '../lib/interactionUsers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -764,6 +764,21 @@ async function syncDealCompanies(
   if (stampLockToken) touchDealLockToken(deal)
 }
 
+async function assertApprovedDealStage(
+  ctx: CommandRuntimeContext,
+  vocabulary: DealStatusVocabulary,
+  stage: PipelineStageSnapshot | null,
+  defaultProbability: number | null,
+  probability: number | null | undefined,
+) {
+  if (!ctx.request || !isApprovedAiMutation(ctx.request)) return
+  const expected = new URL(ctx.request.url).searchParams.get('expectedDealStageVersion')
+  if (expected === null && !stage) return
+  if (expected !== dealStageApprovalDigest(vocabulary, stage, defaultProbability, probability)) {
+    throw await staleDealStageApproval()
+  }
+}
+
 const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
   id: 'customers.deals.create',
   outputSchema: dealCommandOutputSchema,
@@ -833,6 +848,7 @@ const createDealCommand: CommandHandler<DealCreateInput, { dealId: string }> = {
             organizationId: parsed.organizationId,
           })
           : null
+        await assertApprovedDealStage(ctx, vocabulary, stageSnapshot, stageDefaultProbability, parsed.probability)
       },
       async () => {
         deal = em.create(CustomerDeal, {
@@ -1230,17 +1246,9 @@ const updateDealCommand = {
               organizationId: record.organizationId,
             })
             : null
-          const expectedStage = ctx.request && isApprovedAiMutation(ctx.request)
-            ? new URL(ctx.request.url).searchParams.get('expectedDealStageVersion')
-            : null
-          if (expectedStage !== null && (parsed.probability !== undefined || expectedStage !== dealStageApprovalDigest(
-            vocabulary, pipelineStageAssignmentChanged ? nextStageSnapshot : null, stageDefaultProbability,
-          ))) {
-            throw new CrudHttpError(412, {
-              code: 'stale_version',
-              error: translate('ai_assistant.pendingActions.errors.stale_version', 'The record changed after this action was proposed. Ask for a fresh proposal.'),
-            })
-          }
+          await assertApprovedDealStage(
+            ctx, vocabulary, pipelineStageAssignmentChanged ? nextStageSnapshot : null, stageDefaultProbability, parsed.probability,
+          )
         },
         () => {
           if (parsed.title !== undefined) record.title = parsed.title
