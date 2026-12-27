@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { CustomerEntity } from '../../data/entities'
-import { readCustomerDisplayReferences } from '../customerReferenceReader'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CustomerAddress, CustomerEntity } from '../../data/entities'
+import { customerReferenceReader, readCustomerDisplayReferences } from '../customerReferenceReader'
 
 jest.mock('@open-mercato/shared/lib/encryption/find')
 const em = {} as EntityManager
@@ -38,4 +38,15 @@ it('limits demo seeds to a bounded list of companies without email', async () =>
     scope,
   )
   expect(values).toEqual([{ id: 'one', kind: 'company', displayName: 'Example', primaryEmail: null }])
+})
+
+it('preserves the CRM delivery contact when Sales requests a saved address', async () => {
+  const address = {
+    id: 'address', addressLine1: '10 Main Street', companyName: 'Fixture',
+    phone: '+49 30 123456', recipientName: 'Erika',
+  }
+  jest.mocked(findOneWithDecryption).mockResolvedValueOnce(address)
+  const snapshot = await customerReferenceReader.resolveAddressSnapshot(em, scope, address.id)
+  expect(findOneWithDecryption).toHaveBeenCalledWith(em, CustomerAddress, { ...scope, id: address.id }, undefined, scope)
+  expect(snapshot).toMatchObject(address)
 })

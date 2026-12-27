@@ -3,6 +3,7 @@ import { resolvePersonLinks } from './person-links'
 import { findOneExternalEventForLink, findExternalEventsForLink } from './external-event-reads'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   CalendarConnection,
   CalendarEventLink,
@@ -15,6 +16,7 @@ import {
 import { readCalendarSyncConfig } from './config'
 import {
   arraysEqualSorted,
+  attendeeLookupCandidates,
   computeEventContentHash,
   computeIdempotencyKey,
   computeSyntheticIcalUid,
@@ -220,6 +222,15 @@ function computeDurationMinutes(start: Date, end: Date): number {
   return Math.max(1, Math.round(diffMs / 60_000))
 }
 
+function attendeeParticipant(attendee: NormalizedCalendarAttendee) {
+  return {
+    email: attendee.email.trim().toLowerCase(),
+    name: attendee.name?.trim().slice(0, 200) || undefined,
+    role: attendee.organizer ? 'organizer' : 'attendee',
+    rsvpStatus: attendee.status,
+  }
+}
+
 function mapInteractionFieldsFromEvent(
   event: NormalizedCalendarEvent,
   connection: CalendarConnection,
@@ -237,10 +248,7 @@ function mapInteractionFieldsFromEvent(
   const participants: Array<Record<string, unknown>> = event.attendees
     .filter((a) => !a.resource)
     .map((a) => ({
-      email: a.email.trim().toLowerCase(),
-      name: a.name?.trim().slice(0, 200) || undefined,
-      role: a.organizer ? 'organizer' : 'attendee',
-      rsvpStatus: a.status,
+      ...attendeeParticipant(a),
       ...(a.self ? { userId } : {}),
     }))
 
@@ -295,7 +303,12 @@ function mergeUserParticipant(
   const selfAtt = event.attendees.find((a) => a.self)
   const rsvpStatus = selfAtt?.status ?? 'accepted'
   const role = isEventOrganizer(event) ? 'organizer' : 'attendee'
-  const idx = list.findIndex((p) => p.userId === userId)
+  const selfEmail = selfAtt?.email.trim().toLowerCase()
+  let idx = list.findIndex((participant) => participant.userId === userId)
+  if (idx === -1 && selfEmail) {
+    idx = list.findIndex((participant) => !participant.userId && typeof participant.email === 'string' &&
+      participant.email.trim().toLowerCase() === selfEmail)
+  }
   if (idx === -1) {
     list.push({
       userId,
@@ -307,38 +320,49 @@ function mergeUserParticipant(
     return { participants: list, changed: true }
   }
   const current = list[idx]
-  if (current.rsvpStatus === rsvpStatus && current.role === role) {
+  const missingEmail = selfEmail && !current.email
+  if (!missingEmail && current.userId === userId && current.rsvpStatus === rsvpStatus && current.role === role) {
     return { participants: list, changed: false }
   }
-  list[idx] = { ...current, role, rsvpStatus }
+  list[idx] = { ...current, userId, role, rsvpStatus, ...(missingEmail ? { email: selfEmail } : {}) }
   return { participants: list, changed: true }
 }
 
-function reconcileProviderParticipants(
-  existing: InteractionSnapshotRow['participants'], userId: string, event: NormalizedCalendarEvent,
-  previousHashes: readonly string[] | null | undefined,
+function reconcilePrimaryParticipants(
+  row: InteractionSnapshotRow,
+  userId: string,
+  event: NormalizedCalendarEvent,
+  previousHashes: readonly string[],
 ) {
-  // A colleague's own calendar remains authoritative for their user RSVP.
-  // Remove only participants known to belong to the previous provider copy.
-  const previous = new Set(previousHashes)
-  const incoming = new Map(event.attendees.filter(a => !a.resource && !a.self)
-    .map(a => [a.email.trim().toLowerCase(), a]))
-  const participants = mergeUserParticipant(existing, userId, event).participants.filter(person => {
-    const email = typeof person.email === 'string' ? person.email.trim().toLowerCase() : null
-    if (!email) return true
-    if (person.userId) {
-      incoming.delete(email)
-      return true
+  const { participants } = mergeUserParticipant(row.participants, userId, event)
+  const managed = new Set(previousHashes)
+  const incoming = new Map(getEligibleAttendees(event.attendees).map((guest) => [guest.email, guest]))
+  const userEmails = new Set<string>()
+  for (const participant of participants) {
+    if (participant.userId && typeof participant.email === 'string') {
+      userEmails.add(participant.email.trim().toLowerCase())
     }
-    return !incoming.has(email) && !previous.has(hashAttendeeEmail(email))
-  })
-  for (const [email, attendee] of incoming) {
-    participants.push({
-      email, name: attendee.name?.trim().slice(0, 200) || undefined,
-      role: attendee.organizer ? 'organizer' : 'attendee', rsvpStatus: attendee.status,
-    })
   }
-  return participants
+  const result: Array<Record<string, unknown>> = []
+  for (const participant of participants) {
+    if (participant.userId || typeof participant.email !== 'string') {
+      result.push(participant)
+      continue
+    }
+    const email = participant.email.trim().toLowerCase()
+    if (userEmails.has(email)) continue
+    const guest = incoming.get(email)
+    if (guest) {
+      result.push({ ...participant, ...attendeeParticipant(guest) })
+      incoming.delete(email)
+    } else if (!attendeeLookupCandidates(email).some((hash) => managed.has(hash))) {
+      result.push(participant)
+    }
+  }
+  for (const [email, guest] of incoming) {
+    if (!userEmails.has(email)) result.push(attendeeParticipant(guest))
+  }
+  return result
 }
 
 function participantPatch(row: InteractionSnapshotRow, userId: string, event: NormalizedCalendarEvent) {
@@ -563,7 +587,6 @@ export async function applyNormalizedEvent(
       updatedAtDate,
       contentHash,
       attendeeHashes,
-      runMode,
       fence,
       now,
     })
@@ -603,6 +626,7 @@ export async function applyNormalizedEvent(
       existingLink,
       event,
       startDate,
+      endDate,
       updatedAtDate,
       organizerFlag,
       targetInteractionId: sharedCheck.targetInteractionId,
@@ -834,6 +858,7 @@ export async function applyNormalizedEvent(
         existingLink,
         event,
         startDate,
+        endDate,
         updatedAtDate,
         organizerFlag,
         targetInteractionId: winner.interactionId,
@@ -1061,6 +1086,7 @@ async function tryAdoptOwnPush(
     link.externalIdentityAt = now
     link.pendingExternalEventId = null
     link.externalVersion = event.version ?? null
+    link.attendeeEmailHashes = buildAttendeeHashes(event.attendees)
     link.externalUpdatedAt = updatedAtDate
     link.externalStatus = event.status
     link.htmlLink = sanitizeExternalHttpUrl(event.htmlLink ?? link.htmlLink)
@@ -1372,6 +1398,7 @@ async function attachToSharedInteraction(
     existingLink: CalendarEventLink | null
     event: NormalizedCalendarEvent
     startDate: Date
+    endDate: Date
     updatedAtDate: Date
     organizerFlag: boolean
     targetInteractionId: string
@@ -1420,6 +1447,7 @@ async function attachToSharedInteraction(
     let link = existingLink
       ? await trx.findOne(CalendarEventLink, { id: existingLink.id, deletedAt: null })
       : null
+    const newPlacement = link?.placement !== 'interaction' || link.interactionId !== targetInteractionId
     if (!link) {
       link = trx.create(CalendarEventLink, {
         tenantId: connection.tenantId,
@@ -1440,13 +1468,8 @@ async function attachToSharedInteraction(
         isOrganizer: organizerFlag,
         isPrivate: event.isPrivate,
         externalStatus: event.status,
-        externalVersion: event.version ?? null,
-        externalUpdatedAt: updatedAtDate,
-        contentHash,
-        attendeeEmailHashes: attendeeHashes,
         htmlLink: sanitizeExternalHttpUrl(event.htmlLink),
         lastSeenAt: now,
-        lastSyncedAt: now,
       })
       trx.persist(link)
     } else {
@@ -1461,15 +1484,10 @@ async function attachToSharedInteraction(
       link.isOrganizer = organizerFlag
       link.isPrivate = event.isPrivate
       link.externalStatus = event.status
-      link.externalVersion = event.version ?? null
-      link.externalUpdatedAt = updatedAtDate
-      link.contentHash = contentHash
-      link.attendeeEmailHashes = attendeeHashes
       link.htmlLink = sanitizeExternalHttpUrl(event.htmlLink)
       link.detachedFromInteractionId = null
       link.statusAtDetach = null
       link.lastSeenAt = now
-      link.lastSyncedAt = now
     }
     await trx.flush()
 
@@ -1477,8 +1495,7 @@ async function attachToSharedInteraction(
     for (const ext of extRows) ext.deletedAt = now
     await trx.flush()
 
-    if (
-      !winnerStillPromoting &&
+    const shouldTakeOver =
       !isSeriesAttach &&
       isEligiblePrimaryLink(link) &&
       (!currentPrimary ||
@@ -1487,14 +1504,44 @@ async function attachToSharedInteraction(
           instanceKey: currentPrimary.instanceKey,
         }) &&
           comparePrimaryRank(link, currentPrimary) < 0))
-    ) {
-      await swapPrimaryTwoPhase(trx, currentPrimary, link)
+    if (shouldTakeOver) {
+      if (newPlacement) {
+        link.externalVersion = null
+        link.externalUpdatedAt = null
+        link.contentHash = null
+        link.lastSyncedAt = null
+      }
+      if (currentPrimary) link.attendeeEmailHashes = [...currentPrimary.attendeeEmailHashes]
+      if (winnerStillPromoting) {
+        link.replaceRequestedAt = now
+        link.replaceNextAt = now
+        link.replaceAttempts = 0
+        link.replaceFailedAt = null
+        await trx.flush()
+      } else {
+        await swapPrimaryTwoPhase(trx, currentPrimary, link)
+      }
+    } else {
+      link.externalVersion = event.version ?? null
+      link.externalUpdatedAt = updatedAtDate
+      link.contentHash = contentHash
+      link.attendeeEmailHashes = attendeeHashes
+      link.lastSyncedAt = now
+      await trx.flush()
     }
 
-    return { linkId: link.id, winnerStillPromoting }
+    return { linkId: link.id, winnerStillPromoting, shouldTakeOver, link }
   })
 
   if (attached.winnerStillPromoting) {
+    if (attached.shouldTakeOver) {
+      await deps.queues.enqueueReplace({ connectionId: connection.id, tenantId: connection.tenantId, organizationId, linkId: attached.linkId })
+    }
+    return { action: 'attached', linkId: attached.linkId, interactionId: targetInteractionId }
+  }
+
+  if (attached.link.isPrimary) {
+    await applyUpdateToExistingInteractionLink(deps, { ...input, link: attached.link })
     return { action: 'attached', linkId: attached.linkId, interactionId: targetInteractionId }
   }
 
@@ -1729,7 +1776,6 @@ async function applyUpdateToExistingInteractionLink(
     updatedAtDate: Date
     contentHash: string
     attendeeHashes: string[]
-    runMode: 'incremental' | 'full'
     fence?: HubFenceSpec
     now: Date
   },
@@ -1737,6 +1783,14 @@ async function applyUpdateToExistingInteractionLink(
   const { connection, link, event, startDate, endDate, updatedAtDate, contentHash, attendeeHashes, fence, now } = input
   const organizationId = connection.organizationId!
   const interactionId = link.interactionId!
+
+  if (!link.isPrimary && link.replaceRequestedAt) {
+    const scope = { tenantId: connection.tenantId, organizationId }
+    const primary = await findOneWithDecryption(deps.em, CalendarEventLink, {
+      ...scope, interactionId, isPrimary: true, deletedAt: null,
+    }, { disableIdentityMap: true }, scope)
+    if (primary?.state === 'promoting' || primary?.id === link.id) throw new CalendarHubConflictError()
+  }
 
   const row = await deps.interactions.findById({
     interactionId,
@@ -1899,6 +1953,15 @@ async function applyUpdateToExistingInteractionLink(
   const crmEdited = !isEffectivelyPristine(row, link, deps.interactions.toStoredSyncedFields)
 
   if (!providerChanged) {
+    if (link.contentHash == null && link.externalUpdatedAt == null) {
+      await executeInteractionUpdateWithWatermark(deps, {
+        connection,
+        interactionId,
+        updatePatch: current => participantPatch(current, connection.userId, event),
+        expectedRow: row,
+        fence,
+      })
+    }
     if (crmEdited && link.pushEnabled) {
       await deps.queues.enqueueOutbound({
         connectionId: connection.id,
@@ -1999,7 +2062,7 @@ async function applyUpdateToExistingInteractionLink(
     updatePatch: current => ({
       ...updatePatch,
       ...mergePersonLinks(current, people).patch,
-      participants: reconcileProviderParticipants(current.participants, connection.userId, event, link.attendeeEmailHashes),
+      participants: reconcilePrimaryParticipants(current, connection.userId, event, link.attendeeEmailHashes),
     }),
     maxRetries: 1,
     expectedRow: row,
