@@ -1,23 +1,23 @@
 # Handoff — 2026-12-27-r5-as3-proposal-authoring
 
-**Last updated:** 2026-12-27T09:30:00Z
+**Last updated:** 2026-12-27T09:50:05Z
 **Branch:** feat/r5-as3-proposal-authoring
-**PR:** not yet opened
-**Current phase/step:** Phase 1 Step 1.1
-**Last commit:** run folder
+**PR:** #14570 (draft) https://github.com/open-mercato/open-mercato/pull/14570
+**Current phase/step:** Phase 3 Step 3.1
+**Last commit:** Step 2.6 routes
 
 ## What just happened
-- Run folder and plan created; prerequisites (AS5 #14190 markers included) verified on origin/main 9d74be3db1.
+- Steps 1.1–2.6 landed: spec rev 6.10, requireActorId (D-AS3-2), libs/validators/i18n, author, withdraw, re-author + reauthorProposalForMergeRetarget, the three routes and the route enumeration test. Checkpoint 1 green (checkpoint-1-checks.md).
 
 ## Next concrete action
-- Step 1.1 (spec rev 6.10).
+- Step 3.1: `__integration__/TC-ASSIST-010-proposal-authoring.spec.ts` (part AS3.md "TC-ASSIST-<n>-proposal-authoring" list), then 3.2 TC-ASSIST-011 races, then 3.3 upgrade note, then the final gate.
 
 ## Blockers / open questions
 - none
 
 ## Environment caveats
-- Dev runtime runnable: unknown
-- Browser / UI checks: skipped (no UI in this card; API-only Playwright specs)
+- Dev runtime runnable: not started; ephemeral integration runner only for own TC-ASSIST specs (never --keep)
+- Browser / UI checks: skipped (no UI in this card)
 - Database/migration state: clean (no migration in this card)
 
 ## Worktree
