@@ -4,7 +4,8 @@ import { getRouteFeatureContext } from '../../access/routeContext'
 import { resolveAuthFromRequestDetailed, type AuthContext } from '../../auth/server'
 import { CrudHttpError } from '../../crud/errors'
 import { registerApiInterceptors } from '../../crud/interceptor-registry'
-import { createAiApiOperationRunner } from '../api-operation-runner'
+import { createAiApiOperationRunner, isApprovedAiMutation } from '../api-operation-runner'
+import { resolveSessionReadUserId } from '../session-user'
 
 function makeScopedContainer(options: {
   allowed?: boolean
@@ -72,11 +73,16 @@ describe('staff API operation runner authentication boundaries', () => {
     expect(handler).not.toHaveBeenCalled()
   })
 
-  it('preserves principalApiKeyId identity and binds route feature context on POST mutations and featureless GETs', async () => {
+  it.each([
+    { approval: undefined, expected: false },
+    { approval: 'pending-1', expected: true },
+  ])('keeps the key and viewer distinct, marking only a confirmed POST (approved: $expected)', async ({ approval, expected }) => {
     const { container, authorizeFeatureRead } = makeScopedContainer({ selectedId: 'org-2', allowedIds: ['org-2'] })
     const capturedAuths: Array<AuthContext> = []
+    const approvals: boolean[] = []
     const capturedRouteCtxs: Array<ReturnType<typeof getRouteFeatureContext>> = []
     const handler = jest.fn(async (req: Request) => {
+      approvals.push(isApprovedAiMutation(req))
       capturedAuths.push((await resolveAuthFromRequestDetailed(req)).auth)
       capturedRouteCtxs.push(getRouteFeatureContext(req))
       return Response.json({ ok: true })
@@ -88,6 +94,7 @@ describe('staff API operation runner authentication boundaries', () => {
       organizationId: 'org-2',
       userId: 'staff-1',
       principalApiKeyId: 'sess-key-1',
+      approvedPendingActionId: approval,
       apiKeyUserId: 'staff-1',
       userFeatures: ['example.records.manage'],
       isSuperAdmin: false,
@@ -129,8 +136,10 @@ describe('staff API operation runner authentication boundaries', () => {
     })
 
     expect(authorizeFeatureRead).toHaveBeenCalledTimes(1)
+    expect(approvals).toEqual([expected, false])
     expect(capturedAuths).toHaveLength(2)
     for (const auth of capturedAuths) {
+      expect(auth && resolveSessionReadUserId(auth)).toBe('staff-1')
       expect(auth).toMatchObject({
         sub: 'api_key:sess-key-1',
         isApiKey: true,
