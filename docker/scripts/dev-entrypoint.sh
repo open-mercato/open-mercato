@@ -3,10 +3,32 @@
 # Ensure node_modules volume has all workspace symlinks (handles new packages added after volume creation)
 cd /app
 
+exec_dev() {
+  # Authorize dev.mjs migrations/provisioning only for the bundled Compose
+  # PostgreSQL service on port 5432; external DATABASE_URL hosts stay blocked.
+  allow_db_arg="$(
+    COMPOSE_EXPECTED_DB_HOST="mercato-postgres-${DEPLOY_ENV:-local}" \
+    node --input-type=module -e '
+      import path from "node:path"
+      import { resolveComposeDatabaseAllowArg } from "./scripts/dev-database-write-guard.mjs"
+      const arg = resolveComposeDatabaseAllowArg({
+        expectedHost: process.env.COMPOSE_EXPECTED_DB_HOST,
+        projectDir: path.join(process.cwd(), "apps", "mercato"),
+        env: process.env,
+      })
+      if (arg) process.stdout.write(arg)
+    ' 2>/dev/null || true
+  )"
+  if [ -n "$allow_db_arg" ]; then
+    exec yarn dev "$allow_db_arg"
+  fi
+  exec yarn dev
+}
+
 if [ -f /tmp/docker-exec-skip-rebuilt.skip ]; then
   echo "Skipping rebuild for this restart..."
   rm -f /tmp/docker-exec-skip-rebuilt.skip
-  exec yarn dev
+  exec_dev
 fi
 
 # Seed the named volumes from the prebuilt image artifacts (/opt/prebuilt,
@@ -77,4 +99,4 @@ if ! (run_setup); then
   exit 1
 fi
 
-exec yarn dev
+exec_dev

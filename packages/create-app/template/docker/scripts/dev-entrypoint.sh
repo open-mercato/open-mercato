@@ -92,4 +92,24 @@ fi
 
 sh /app/docker/scripts/init-or-migrate.sh
 
-exec yarn dev
+exec_dev() {
+  # Authorize dev.mjs migrations/provisioning only for the bundled Compose
+  # PostgreSQL service on port 5432; external DATABASE_URL hosts stay blocked.
+  allow_db_arg="$(
+    node --input-type=module -e '
+      import { resolveComposeDatabaseAllowArg } from "./scripts/dev-database-write-guard.mjs"
+      const arg = resolveComposeDatabaseAllowArg({
+        expectedHost: "postgres",
+        projectDir: process.cwd(),
+        env: process.env,
+      })
+      if (arg) process.stdout.write(arg)
+    ' 2>/dev/null || true
+  )"
+  if [ -n "$allow_db_arg" ]; then
+    exec yarn dev "$allow_db_arg"
+  fi
+  exec yarn dev
+}
+
+exec_dev
