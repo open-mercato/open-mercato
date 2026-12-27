@@ -70,7 +70,7 @@ export async function GET(req: Request) {
   const { translate } = await resolveTranslations()
 
   if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0) {
-    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+    return NextResponse.json({ error: 'Organization access denied' }, { status: 403 })
   }
 
   if (scope.selectionRejected) {
@@ -92,7 +92,7 @@ export async function GET(req: Request) {
   }
 
   if (isExplicitlyEmptyOrganizationScope(scope)) {
-    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+    return NextResponse.json({ error: 'Organization access denied' }, { status: 403 })
   }
 
   let organizationId: string | null = null
