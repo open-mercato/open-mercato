@@ -40,6 +40,10 @@ async function resolveRecipientContext(
     return { response: Response.json({ error: 'Access denied' }, { status: 403 }) }
   }
 
+  if (message.isDraft) {
+    return { response: Response.json({ error: 'Access denied' }, { status: 403 }) }
+  }
+
   const recipient =
     (await em.findOne(MessageRecipient, {
       messageId: id,

@@ -54,6 +54,7 @@ import type {
   CommandRuntimeContext,
 } from '@open-mercato/shared/lib/commands'
 import { lockReplayAuthorizationState } from '@open-mercato/core/modules/auth/lib/commandReplay'
+import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { registerEntityIds, getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import type { EntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -257,6 +258,7 @@ function makeHarness(
     setCustomFields: jest.fn(async () => undefined),
   }
   const container = {
+    hasRegistration: (name: string) => ['em', 'rbacService', 'actionLogService', 'dataEngine', 'cache', 'tenantEncryptionService'].includes(name),
     resolve: (name: string) => {
       if (name === 'em') return em
       if (name === 'rbacService') return rbacService
@@ -1094,7 +1096,7 @@ describe('auth command replay authorization', () => {
     expect(harness.actionLogService.log).not.toHaveBeenCalled()
   })
 
-  it.each(['Asia/Tokyo', null, undefined])('restores the personal time zone %s when undoing a hard delete and permits redo', async (timezone) => {
+  it.each(['Asia/Tokyo', null, undefined])('restores the email lookup hash and personal time zone %s when undoing a hard delete and permits redo', async (timezone) => {
     const harness = makeHarness({ user: null })
     const before = userSnapshot({ timezone })
     const handler = commandRegistry.get('auth.users.delete') as CommandHandler
@@ -1113,7 +1115,7 @@ describe('auth command replay authorization', () => {
 
     expect(harness.state.user?.timezone).toBe(timezone ?? null)
     expect(harness.dataEngine.createOrmEntity).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ timezone: timezone ?? null }),
+      data: expect.objectContaining({ emailHash: computeEmailHash(before.email), timezone: timezone ?? null }),
     }))
     await expect(handler.authorizeReplay!({
       operation: 'redo',
@@ -1203,5 +1205,83 @@ describe('auth command replay authorization', () => {
     expect(metadata?.payload).toBeUndefined()
     expect(JSON.stringify(metadata)).not.toContain('new-secret-password')
     expect(JSON.stringify(metadata)).not.toContain('hash-before')
+  })
+
+  it('denies cross-organization user update undo when actor only holds auth.users.edit in the selected organization (#13872)', async () => {
+    const handler = commandRegistry.get('auth.users.update') as CommandHandler<
+      Record<string, unknown>,
+      User
+    >
+    const harness = makeHarness({
+      user: userSnapshot({ organizationId: organizationA, tenantId: tenantA, name: 'After' }),
+    })
+    harness.ctx.selectedOrganizationId = organizationB
+    harness.ctx.organizationScope = {
+      tenantId: tenantA,
+      selectedId: organizationB,
+      filterIds: [organizationB],
+      allowedIds: [organizationA, organizationB],
+    }
+    harness.rbacService.userHasAllFeaturesWithEntityManager.mockImplementation(
+      async (_em: unknown, _sub: string, _features: string[], scope: { organizationId: string | null }) =>
+        scope.organizationId === organizationB,
+    )
+
+    const logEntry = {
+      id: 'log-cross-org-undo',
+      commandId: 'auth.users.update',
+      resourceId: userId,
+      tenantId: tenantA,
+      organizationId: organizationA,
+      commandPayload: {
+        __redoInput: { id: userId, name: 'After' },
+        undo: {
+          before: userSnapshot({ organizationId: organizationA, tenantId: tenantA, name: 'Before' }),
+          after: userSnapshot({ organizationId: organizationA, tenantId: tenantA, name: 'After' }),
+        },
+      },
+    }
+
+    await expect(
+      handler.undo!({ input: {}, logEntry: logEntry as never, ctx: harness.ctx }),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(harness.updateOrmEntity).not.toHaveBeenCalled()
+  })
+
+  it('denies cross-organization user delete undo when actor lacks auth.users.create in the restored organization (#13872)', async () => {
+    const handler = commandRegistry.get('auth.users.delete') as CommandHandler<
+      Record<string, unknown>,
+      User
+    >
+    const harness = makeHarness({ user: null })
+    harness.ctx.selectedOrganizationId = organizationB
+    harness.ctx.organizationScope = {
+      tenantId: tenantA,
+      selectedId: organizationB,
+      filterIds: [organizationB],
+      allowedIds: [organizationA, organizationB],
+    }
+    harness.rbacService.userHasAllFeaturesWithEntityManager.mockImplementation(
+      async (_em: unknown, _sub: string, _features: string[], scope: { organizationId: string | null }) =>
+        scope.organizationId === organizationB,
+    )
+
+    const logEntry = {
+      id: 'log-cross-org-delete-undo',
+      commandId: 'auth.users.delete',
+      resourceId: userId,
+      tenantId: tenantA,
+      organizationId: organizationA,
+      commandPayload: {
+        undo: {
+          before: userSnapshot({ organizationId: organizationA, tenantId: tenantA, name: 'Deleted Org A User' }),
+        },
+      },
+    }
+
+    await expect(
+      handler.undo!({ input: {}, logEntry: logEntry as never, ctx: harness.ctx }),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(harness.dataEngine.createOrmEntity).not.toHaveBeenCalled()
   })
 })

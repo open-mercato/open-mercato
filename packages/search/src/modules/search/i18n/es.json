@@ -220,6 +220,8 @@
   "search.settings.reindexErrorLabel": "La reindexación falló",
   "search.settings.reindexInProgress": "Reindexación en progreso",
   "search.settings.reindexInProgressDetails": "Hay una operación de reindexación en curso. Por favor, espere.",
+  "search.settings.reindexQueuedLabel": "Reindexación iniciada ({{count}} trabajos en cola)",
+  "search.settings.reindexSuccessCountLabel": "{{label}}: {{count}} documentos indexados",
   "search.settings.reindexSuccessLabel": "Reindexación completada",
   "search.settings.status.configured": "Búsqueda vectorial configurada",
   "search.settings.status.notConfigured": "Búsqueda vectorial no configurada",

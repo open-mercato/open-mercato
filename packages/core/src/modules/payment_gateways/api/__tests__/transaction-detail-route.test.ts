@@ -26,7 +26,9 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 describe('GET /api/payment_gateways/transactions/[id]', () => {
-  const em = {}
+  const em = {
+    transactional: <Result>(read: (readEm: object) => Promise<Result>) => read(em),
+  }
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -45,18 +47,19 @@ describe('GET /api/payment_gateways/transactions/[id]', () => {
 
   it('surfaces durable reconciliation operations in the scoped detail response without leaking internal keys', async () => {
     const updatedAt = new Date('2026-12-17T12:00:00.000Z')
-    mockFindOneWithDecryption.mockResolvedValue({
+    mockFindOneWithDecryption.mockResolvedValueOnce({
       id: 'txn-1',
       paymentId: 'pay-1',
       providerKey: 'mock',
       unifiedStatus: 'cancelled',
       amount: '100',
+      capturedAmount: '100',
       currencyCode: 'EUR',
       gatewayMetadata: null,
       webhookLog: [],
       createdAt: updatedAt,
       updatedAt,
-    })
+    }).mockResolvedValueOnce(null)
     mockFindWithDecryption.mockResolvedValue([
       {
         operationId: 'op-reconcile',
@@ -124,5 +127,101 @@ describe('GET /api/payment_gateways/transactions/[id]', () => {
     expect(response.status).toBe(404)
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
     expect(mockLogQuery).not.toHaveBeenCalled()
+  })
+
+  it('strips raw provider buyer PII and client secrets from gatewayMetadata while retaining safe operational fields (#13911)', async () => {
+    const updatedAt = new Date('2026-12-17T12:00:00.000Z')
+    mockFindOneWithDecryption.mockResolvedValueOnce({
+      id: 'txn-pii',
+      paymentId: 'pay-pii',
+      providerKey: 'stripe',
+      providerSessionId: 'pi_test_13911',
+      unifiedStatus: 'captured',
+      gatewayStatus: 'payment_intent.succeeded',
+      amount: '50.00',
+      capturedAmount: '50.00',
+      currencyCode: 'USD',
+      clientSecret: 'pi_test_13911_secret_column',
+      gatewayMetadata: JSON.stringify({
+        id: 'ch_test_13911',
+        object: 'charge',
+        payment_intent: 'pi_test_13911',
+        paymentIntentId: 'pi_test_13911',
+        publishableKey: 'pk_test_13911',
+        status: 'succeeded',
+        amount: 5000,
+        amount_captured: 5000,
+        currency: 'usd',
+        captured: true,
+        client_secret: 'pi_test_13911_secret_webhook',
+        clientSession: {
+          type: 'embedded',
+          rendererKey: 'stripe',
+          payload: {
+            clientSecret: 'pi_test_13911_secret_session',
+            publishableKey: 'pk_test_13911',
+          },
+        },
+        billing_details: {
+          name: 'Alice Buyer',
+          email: 'alice.buyer@example.com',
+          phone: '+15550199',
+          address: {
+            line1: '123 Secret Street',
+            city: 'Warsaw',
+            postal_code: '00-001',
+            country: 'PL',
+          },
+        },
+        receipt_email: 'alice.buyer@example.com',
+        shipping: {
+          name: 'Alice Buyer',
+          phone: '+15550199',
+          address: { line1: '123 Secret Street' },
+        },
+        customer_details: {
+          email: 'alice.buyer@example.com',
+          name: 'Alice Buyer',
+        },
+        captureResult: {
+          chargeId: 'ch_test_13911',
+          billing_details: { email: 'nested@example.com' },
+        },
+      }),
+      webhookLog: [],
+      createdAt: updatedAt,
+      updatedAt,
+    }).mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+    mockFindWithDecryption.mockResolvedValue([])
+
+    const req = { method: 'GET', url: 'http://localhost/api/payment_gateways/transactions/txn-pii', headers: new Headers() } as unknown as Request
+    const response = await GET(req, { params: { id: 'txn-pii' } })
+
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.transaction.gatewayMetadata).toEqual({
+      id: 'ch_test_13911',
+      object: 'charge',
+      payment_intent: 'pi_test_13911',
+      paymentIntentId: 'pi_test_13911',
+      publishableKey: 'pk_test_13911',
+      status: 'succeeded',
+      amount: 5000,
+      amount_captured: 5000,
+      currency: 'usd',
+      captured: true,
+      captureResult: { chargeId: 'ch_test_13911' },
+    })
+    const serialized = JSON.stringify(body)
+    expect(serialized).not.toContain('alice.buyer@example.com')
+    expect(serialized).not.toContain('Alice Buyer')
+    expect(serialized).not.toContain('+15550199')
+    expect(serialized).not.toContain('123 Secret Street')
+    expect(serialized).not.toContain('billing_details')
+    expect(serialized).not.toContain('receipt_email')
+    expect(serialized).not.toContain('customer_details')
+    expect(serialized).not.toContain('client_secret')
+    expect(serialized).not.toContain('clientSession')
+    expect(serialized).not.toContain('pi_test_13911_secret')
   })
 })

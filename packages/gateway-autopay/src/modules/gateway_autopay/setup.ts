@@ -32,7 +32,7 @@ export const setup: ModuleSetupConfig = {
     admin: ['gateway_autopay.view', 'gateway_autopay.configure'],
   },
 
-  async onTenantCreated({ em, organizationId, tenantId }) {
+  async applyIntegrationPresets({ em, organizationId, tenantId }) {
     try {
       await applyAutopayEnvPreset({
         credentialsService: createCredentialsService(em),

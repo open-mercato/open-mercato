@@ -91,8 +91,8 @@ jest.mock('@open-mercato/ui/primitives/select', () => {
 jest.mock('@open-mercato/ui/backend/CrudForm', () => {
   const ReactLib = require('react') as typeof import('react')
   return {
-    CrudForm: ({ formId, resourceKind, resourceId, onSubmit }: {
-      formId?: string; resourceKind?: string; resourceId?: string; onSubmit: SubmitHandler
+    CrudForm: ({ formId, resourceKind, resourceId, onSubmit, onSubmitSuccess }: {
+      formId?: string; resourceKind?: string; resourceId?: string; onSubmit: SubmitHandler; onSubmitSuccess?: () => Promise<void> | void
     }) => {
       const [name, setName] = ReactLib.useState('')
       capturedSubmit = onSubmit
@@ -104,6 +104,7 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => {
             const guard = await mockTriggerEvent('onBeforeSave', values, { formId, resourceKind, resourceId })
             if (!guard.ok) return
             await mockWithHeaders(guard.requestHeaders ?? {}, () => onSubmit(values))
+            await onSubmitSuccess?.()
           }
           void submit().catch(() => {})
         }}>

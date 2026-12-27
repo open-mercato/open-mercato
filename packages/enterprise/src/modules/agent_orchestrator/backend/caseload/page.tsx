@@ -120,6 +120,7 @@ const SEGMENT_DISPOSITIONS: Record<SegmentKey, string | null> = {
 type QueueRow = {
   id: string
   agentLabel: string
+  hasAgentName: boolean
   /** Tenant-configured agent icon (lucide name) + kind for the avatar glyph. */
   agentIcon: string | null
   agentResultKind: 'research' | 'proposal' | 'artifact'
@@ -250,7 +251,7 @@ function matchesSearch(row: QueueRow, query: string): boolean {
   return row.claim.toLowerCase().includes(q) || row.agentLabel.toLowerCase().includes(q) || row.proposes.toLowerCase().includes(q)
 }
 function matchesFilters(row: QueueRow, agentFilters: string[], proposesFilters: string[]): boolean {
-  if (agentFilters.length > 0 && !agentFilters.includes(row.agentLabel)) return false
+  if (agentFilters.length > 0 && (!row.hasAgentName || !agentFilters.includes(row.agentLabel))) return false
   if (proposesFilters.length > 0 && (!row.proposesType || !proposesFilters.includes(row.proposesType))) return false
   return true
 }
@@ -414,7 +415,8 @@ export default function AgentCaseloadPage() {
         for (const item of agents) {
           const agent = mapAgent(item)
           if (!agent) continue
-          labels.set(agent.id, agent.label || agent.id)
+          const label = agent.label.trim()
+          if (label && label !== agent.id) labels.set(agent.id, label)
           if (agent.facts) facts.set(agent.id, agent.facts)
         }
         setAgentLabels(labels)
@@ -477,6 +479,7 @@ export default function AgentCaseloadPage() {
   const pageRows = React.useMemo<QueueRow[]>(() => {
     const now = Date.now()
     return proposals.map((proposal) => {
+      const agentName = agentLabels.get(proposal.agentId)
       const agentIconInfo = agentIcons.get(proposal.agentId)
       const waiting = waitingFrom(proposal.createdAt, now)
       const confidencePct = confidencePctOf(proposal.confidence)
@@ -494,7 +497,8 @@ export default function AgentCaseloadPage() {
       const options = rankProposalOptions(normalizeProposalEnvelope(proposal.payload).options)
       return {
         id: proposal.id,
-        agentLabel: agentLabels.get(proposal.agentId) || proposal.agentId,
+        agentLabel: agentName ?? t('agent_orchestrator.caseload.agentNameUnavailable'),
+        hasAgentName: agentName !== undefined,
         agentIcon: agentIconInfo?.icon ?? null,
         agentResultKind: agentIconInfo?.resultKind ?? 'research',
         claim: runClaims.get(proposal.runId) || shortCaseId(proposal.id),
@@ -526,7 +530,10 @@ export default function AgentCaseloadPage() {
     () => pageRows.filter((row) => matchesSearch(row, search) && matchesFilters(row, agentFilters, proposesFilters)),
     [pageRows, search, agentFilters, proposesFilters],
   )
-  const agentOptions = React.useMemo(() => Array.from(new Set(pageRows.map((row) => row.agentLabel))).sort((a, b) => a.localeCompare(b)), [pageRows])
+  const agentOptions = React.useMemo(() => {
+    const labels = pageRows.filter((row) => row.hasAgentName).map((row) => row.agentLabel)
+    return Array.from(new Set(labels)).sort((first, second) => first.localeCompare(second))
+  }, [pageRows])
   // Decision filter options are the distinct humanized ACTION TYPES — a
   // bounded vocabulary, never prose (spec 4 Phase 4); tooltips keep the raw type.
   const proposesOptions = React.useMemo(
@@ -1718,7 +1725,11 @@ function DecisionPane({
             </span>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-semibold text-foreground">{headlineOf(row)}</p>
-              <p className="truncate text-xs text-muted-foreground">{t('agent_orchestrator.caseload.inbox.recommends', undefined, { agent: row.agentLabel })}</p>
+              <p className="truncate text-xs text-muted-foreground">
+                {row.hasAgentName
+                  ? t('agent_orchestrator.caseload.inbox.recommends', undefined, { agent: row.agentLabel })
+                  : row.agentLabel}
+              </p>
             </div>
             {row.confidencePct != null ? (
               <div className="flex items-center gap-1.5">

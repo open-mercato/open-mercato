@@ -1,6 +1,7 @@
 /**
  * The reservation lifecycle of `availability` (§4.1, §4.1b): `availability.reserve`,
- * `availability.release` and `availability.commit`. The expiry sweep is a later step.
+ * `availability.release` and `availability.commit`. The expiry sweep and the drift check
+ * (`lib/reservationSweep.ts`) reuse the helpers marked `@internal`.
  *
  * `availability` never imports `wms`. The `wms` service is soft-resolved and typed by the
  * duck types below, which name only the methods and fields this file uses.
@@ -78,16 +79,22 @@ export type CommitAvailabilityResult = {
   shortfall: AvailabilityShortfallLine[]
 }
 
-type WmsReservationRowLike = {
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export type WmsReservationRowLike = {
   id: string
   status: string
   sourceType: string
   sourceId: string
   catalogVariantId: string
   warehouse?: { id: string } | null
+  metadata?: Record<string, unknown> | null
 }
 
-type WmsConvertResultLike = {
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export type WmsScopedReservationRowLike = WmsReservationRowLike & { tenantId: string; organizationId: string }
+
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export type WmsConvertResultLike = {
   reservationId: string
   reservationEntity: WmsReservationRowLike | null
   outcome: 'converted' | 'already_converted' | 'covered_released' | 'not_convertible'
@@ -96,7 +103,8 @@ type WmsConvertResultLike = {
   releasedQuantity?: string
 }
 
-type WmsSideEffectsLike = {
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export type WmsSideEffectsLike = {
   reservations?: Array<{ entity: unknown; action: 'created' | 'updated' }>
   balances?: Array<{ entity: unknown; action: 'updated' }>
   released?: Array<{ reservationId: string; warehouseId: string; catalogVariantId: string; quantity: string }>
@@ -114,7 +122,8 @@ type GateLineResult = { key: string; sellable: number; heldQuantity: number; res
 type GateShortfallLine = { key: string; requested: number; sellable: number }
 type GateResult = { ok: true; lines: GateLineResult[]; sideEffects: WmsSideEffectsLike } | { ok: false; lines: GateShortfallLine[] }
 
-type WmsReservationServiceLike = {
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export type WmsReservationServiceLike = {
   reserveLinesForCheckout(
     trx: EntityManager,
     ctx: CommandRuntimeContext,
@@ -167,10 +176,15 @@ type WmsReservationServiceLike = {
       warehouseIds?: string[] | null
     },
   ): Promise<Map<string, number>>
+  listActiveReservationsBySourceType(
+    trx: EntityManager,
+    input: { tenantId: string; sourceType: string; createdBefore: Date; cursor?: string | null; limit: number },
+  ): Promise<WmsScopedReservationRowLike[]>
   emitSideEffects(ctx: CommandRuntimeContext, sideEffects: WmsSideEffectsLike): Promise<void>
 }
 
-type Resolver = CommandRuntimeContext['container']
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export type Resolver = CommandRuntimeContext['container']
 
 type NormalizedItem = { catalogProductId: string; catalogVariantId: string | null; quantity: number }
 
@@ -214,7 +228,8 @@ function runAfterCommit(
   return Promise.resolve()
 }
 
-async function emitSafely(eventId: AvailabilityEventId, payload: Record<string, unknown>, scope: ReservationScope): Promise<void> {
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export async function emitSafely(eventId: AvailabilityEventId, payload: Record<string, unknown>, scope: ReservationScope): Promise<void> {
   try {
     await emitAvailabilityEvent(eventId, payload, {
       persistent: true,
@@ -226,7 +241,8 @@ async function emitSafely(eventId: AvailabilityEventId, payload: Record<string, 
   }
 }
 
-function buildServiceCtx(container: Resolver, scope: ReservationScope, reason: string): CommandRuntimeContext {
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export function buildServiceCtx(container: Resolver, scope: ReservationScope, reason: string): CommandRuntimeContext {
   const { ctx } = buildTrustedCommandContext({
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
@@ -386,7 +402,8 @@ class ReserveShortfallSignal extends Error {
   }
 }
 
-function heldLinesPayload(lines: Array<Pick<AvailabilityReservationLine, 'catalogProductId' | 'catalogVariantId' | 'heldQuantity'>>) {
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export function heldLinesPayload(lines: Array<Pick<AvailabilityReservationLine, 'catalogProductId' | 'catalogVariantId' | 'heldQuantity'>>) {
   return lines.map((line) => ({
     catalogProductId: line.catalogProductId,
     catalogVariantId: line.catalogVariantId,
@@ -593,6 +610,37 @@ export async function reserveAvailability(
 }
 
 /**
+ * @internal — shared with `lib/reservationSweep.ts`; not part of the module contract.
+ * Releases the listed `wms` rows of a hold on the caller's transaction, in the given (stored)
+ * order, so every path locks balances in the gate's variant order. A row that is no longer
+ * `active` adds no side effect (RL-12); every released row adds its `released` entry.
+ */
+export async function releaseHoldRowsInTransaction(
+  trx: EntityManager,
+  wmsService: WmsReservationServiceLike,
+  serviceCtx: CommandRuntimeContext,
+  input: { scope: ReservationScope; reservationIds: string[]; reason: string; sideEffects: CollectedSideEffects },
+): Promise<void> {
+  for (const reservationId of input.reservationIds) {
+    const result = await wmsService.releaseInTransaction(trx, serviceCtx, {
+      tenantId: input.scope.tenantId,
+      organizationId: input.scope.organizationId,
+      reservationId,
+      reason: input.reason,
+    })
+    if (result.alreadyReleased) continue
+    input.sideEffects.reservations.push({ entity: result.reservationEntity, action: 'updated' })
+    for (const balance of result.touchedBalances) input.sideEffects.balances.push({ entity: balance, action: 'updated' })
+    input.sideEffects.released.push({
+      reservationId: result.reservationId,
+      warehouseId: result.warehouseId,
+      catalogVariantId: result.catalogVariantId,
+      quantity: result.quantity,
+    })
+  }
+}
+
+/**
  * `availability.release` (§4.1, A21). CAS `active → released` and the hold's `wms` rows released
  * in the same transaction. A hold that is not `active`, or an unknown key, changes nothing. A `wms`
  * row that is already released adds no side effect (RL-12). Only the CAS winner emits
@@ -618,7 +666,7 @@ export async function releaseAvailability(
 
   const wmsService = tryResolve<WmsReservationServiceLike>(container, 'wmsReservationService')
   const serviceCtx = buildServiceCtx(container, scope, 'availability.release')
-  const sideEffects: Required<WmsSideEffectsLike> = { reservations: [], balances: [], released: [] }
+  const sideEffects = emptySideEffects()
 
   const transition = await em.transactional(async (trx): Promise<{ released: boolean; status: AvailabilityReservationStatus }> => {
     const affected = await trx.nativeUpdate(
@@ -640,23 +688,12 @@ export async function releaseAvailability(
     if (!wmsService) {
       throw new Error('[internal] availability.release: the hold owns wms rows but wmsReservationService is not registered')
     }
-    for (const reservationId of hold.wmsReservationIds) {
-      const result = await wmsService.releaseInTransaction(trx, serviceCtx, {
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        reservationId,
-        reason: input.reason,
-      })
-      if (result.alreadyReleased) continue
-      sideEffects.reservations.push({ entity: result.reservationEntity, action: 'updated' })
-      for (const balance of result.touchedBalances) sideEffects.balances.push({ entity: balance, action: 'updated' })
-      sideEffects.released.push({
-        reservationId: result.reservationId,
-        warehouseId: result.warehouseId,
-        catalogVariantId: result.catalogVariantId,
-        quantity: result.quantity,
-      })
-    }
+    await releaseHoldRowsInTransaction(trx, wmsService, serviceCtx, {
+      scope,
+      reservationIds: hold.wmsReservationIds,
+      reason: input.reason,
+      sideEffects,
+    })
     return { released: true, status: 'released' }
   })
 
@@ -700,9 +737,11 @@ class CommitRecoveryRollback extends Error {
   }
 }
 
-type CollectedSideEffects = Required<WmsSideEffectsLike>
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export type CollectedSideEffects = Required<WmsSideEffectsLike>
 
-type StockManagedLine = { key: string; catalogProductId: string; catalogVariantId: string; heldQuantity: number }
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export type StockManagedLine = { key: string; catalogProductId: string; catalogVariantId: string; heldQuantity: number }
 
 type CommitContext = {
   container: Resolver
@@ -714,21 +753,25 @@ type CommitContext = {
   orderId: string
 }
 
-function emptySideEffects(): CollectedSideEffects {
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export function emptySideEffects(): CollectedSideEffects {
   return { reservations: [], balances: [], released: [] }
 }
 
-function hasSideEffects(sideEffects: CollectedSideEffects): boolean {
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export function hasSideEffects(sideEffects: CollectedSideEffects): boolean {
   return sideEffects.reservations.length > 0 || sideEffects.balances.length > 0 || sideEffects.released.length > 0
 }
 
-function mergeSideEffects(target: CollectedSideEffects, source: WmsSideEffectsLike): void {
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export function mergeSideEffects(target: CollectedSideEffects, source: WmsSideEffectsLike): void {
   target.reservations.push(...(source.reservations ?? []))
   target.balances.push(...(source.balances ?? []))
   target.released.push(...(source.released ?? []))
 }
 
-function addConvertSideEffects(target: CollectedSideEffects, result: WmsConvertResultLike): void {
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export function addConvertSideEffects(target: CollectedSideEffects, result: WmsConvertResultLike): void {
   if (result.outcome !== 'converted' && result.outcome !== 'covered_released') return
   const row = result.reservationEntity
   if (row) target.reservations.push({ entity: row, action: 'updated' })
@@ -743,7 +786,8 @@ function addConvertSideEffects(target: CollectedSideEffects, result: WmsConvertR
   }
 }
 
-function stockManagedLines(hold: AvailabilityReservation): StockManagedLine[] {
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export function stockManagedLines(hold: AvailabilityReservation): StockManagedLine[] {
   return hold.items.flatMap((item) => {
     if (item.outcome !== 'held' && item.outcome !== 'backorder') return []
     if (!item.catalogVariantId || item.heldQuantity <= 0) return []
@@ -756,7 +800,8 @@ function stockManagedLines(hold: AvailabilityReservation): StockManagedLine[] {
   })
 }
 
-function lockLines(lines: StockManagedLine[]): Array<{ catalogProductId: string; catalogVariantId: string }> {
+/** @internal — shared with `lib/reservationSweep.ts`; not part of the module contract. */
+export function lockLines(lines: StockManagedLine[]): Array<{ catalogProductId: string; catalogVariantId: string }> {
   return lines.map((line) => ({ catalogProductId: line.catalogProductId, catalogVariantId: line.catalogVariantId }))
 }
 

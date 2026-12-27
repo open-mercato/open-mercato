@@ -37,6 +37,7 @@ import { buildStartedAtRange } from '../../lib/instance-date-filter'
 import { isWorkflowRunOutcome } from '../../lib/run-outcome'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { stripReservedSubWorkflowLabels } from '../../lib/sub-workflow-labels'
 
 const logger = createLogger('workflows')
 
@@ -329,10 +330,14 @@ export async function POST(request: NextRequest) {
     }
 
     // Server-authoritative actor; do not trust client-supplied metadata.initiatedBy.
-    // The step-through marker is engine-owned for the same reason: it is set
-    // ONLY from the feature-gated flag above, never from client metadata.
+    // The step-through marker and sub-workflow parent linkage labels are
+    // engine-owned for the same reason: they are set ONLY by the engine,
+    // never from client metadata.
+    const { labels: rawLabels, ...restMetadata } = input.metadata ?? {}
+    const sanitizedLabels = stripReservedSubWorkflowLabels(rawLabels)
     const metadata = {
-      ...input.metadata,
+      ...restMetadata,
+      ...(sanitizedLabels ? { labels: sanitizedLabels } : {}),
       initiatedBy: auth.sub,
       ...(input.stepThrough ? { stepThrough: { enabled: true as const, releaseStepId: null } } : {}),
     }

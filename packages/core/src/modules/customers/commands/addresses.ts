@@ -6,7 +6,7 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { CustomerAddress } from '../data/entities'
-import { addressCreateSchema, addressUpdateSchema, type AddressCreateInput, type AddressUpdateInput } from '../data/validators'
+import { ADDRESS_OWNER_CHANGED_ERROR_CODE, addressCreateSchema, addressUpdateCommandSchema, type AddressCreateInput, type AddressUpdateCommandInput } from '../data/validators'
 import {
   findScopedCustomerCommandRecord,
   findScopedCustomerCommandTarget,
@@ -418,13 +418,13 @@ const updateAddressCommand = {
   id: 'customers.addresses.update',
   prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
-    const parsed = addressUpdateSchema.parse(rawInput)
+    const parsed = addressUpdateCommandSchema.parse(rawInput)
     const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
     const snapshot = await loadAddressSnapshot(em, parsed.id, ctx, false)
     return snapshot ? { before: snapshot } : {}
   },
-  async execute(rawInput: AddressUpdateInput, ctx: CommandRuntimeContext, replayBefore?: AddressSnapshot): Promise<AddressCommandResult> {
-    const parsed = addressUpdateSchema.parse(rawInput)
+  async execute(rawInput: AddressUpdateCommandInput, ctx: CommandRuntimeContext, replayBefore?: AddressSnapshot): Promise<AddressCommandResult> {
+    const parsed = addressUpdateCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let address!: CustomerAddress
     const result: AddressCommandResult = { addressId: parsed.id }
@@ -435,6 +435,13 @@ const updateAddressCommand = {
         if (!record) throw notFound('Address not found')
         ensureTenantScope(ctx, record.tenantId)
         ensureOrganizationScope(ctx, record.organizationId)
+        if (parsed.expectedEntityId !== undefined && resolveAddressEntityId(record) !== parsed.expectedEntityId) {
+          const { translate } = await resolveTranslations()
+          throw new CrudHttpError(409, {
+            error: translate('customers.errors.address_owner_changed'),
+            code: ADDRESS_OWNER_CHANGED_ERROR_CODE,
+          })
+        }
         if (replayBefore) {
           ensureSameScope(record, replayBefore.organizationId, replayBefore.tenantId)
           if (record.id !== replayBefore.id) await throwStaleAddressReplay()
@@ -646,7 +653,7 @@ const updateAddressCommand = {
     const redoInput = before?.addressCustomValues === undefined ? { ...input, customValues: undefined } : input
     return updateAddressCommand.execute(redoInput, ctx, before)
   },
-} satisfies CommandHandler<AddressUpdateInput, AddressCommandResult>
+} satisfies CommandHandler<AddressUpdateCommandInput, AddressCommandResult>
 
 const deleteAddressCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { addressId: string }> =
   {

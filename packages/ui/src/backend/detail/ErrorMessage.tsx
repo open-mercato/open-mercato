@@ -31,7 +31,7 @@ export function ErrorMessage({ label, description, action, className, iconClassN
   return (
     <div
       className={cn(
-        'flex items-start gap-3 rounded border border-destructive/50 bg-destructive/5 px-3 py-2 text-sm text-destructive',
+        'flex items-start gap-3 rounded border border-status-error-border bg-status-error-bg px-3 py-2 text-sm text-status-error-text',
         className
       )}
       role="alert"

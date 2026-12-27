@@ -17,12 +17,13 @@ type WidgetItem = { id: string; orderNumber?: string; quoteNumber?: string; gros
 type WidgetResult = { items: WidgetItem[]; total: number }
 
 for (const kind of ['orders', 'quotes'] as const) {
-  test(`TC-SALES-WIDGET-DESCENDANT-ACCESS: new ${kind} excludes a denied child after explicit parent selection`, async ({ request, playwright }, testInfo) => {
+  test(`TC-SALES-WIDGET-DESCENDANT-ACCESS: new ${kind} includes descendants but excludes siblings after narrowing a parent grant`, async ({ request, playwright }, testInfo) => {
     expect(process.env.DATABASE_URL, 'Hierarchy assertions require the native runner database').toBeTruthy()
     const superadminToken = await getAuthToken(request, 'superadmin')
     const features = ['dashboards.view', `sales.widgets.new-${kind}`, `sales.${kind}.view`]
     const actor = await createMinimalRoleUser(request, { label: `widget-descendant-${kind}`, features })
     let parentId: string | null = null
+    let siblingId: string | null = null
     let childId: string | null = null
     const documents: Array<{ id: string; organizationId: string }> = []
     const anonymous = await playwright.request.newContext({ baseURL: process.env.BASE_URL })
@@ -34,6 +35,9 @@ for (const kind of ['orders', 'quotes'] as const) {
       childId = await createOrganizationFixture(request, superadminToken, {
         tenantId: actor.tenantId, parentId, name: `Widget child ${randomUUID()}`,
       })
+      siblingId = await createOrganizationFixture(request, superadminToken, {
+        tenantId: actor.tenantId, name: `Widget sibling ${randomUUID()}`,
+      })
       expect(parentId).not.toBe(actor.homeOrgId)
       const hierarchy = await withClient((client) => client.query<{
         id: string; parent_id: string | null; ancestor_ids: string[]; descendant_ids: string[];
@@ -41,7 +45,7 @@ for (const kind of ['orders', 'quotes'] as const) {
       expect(hierarchy.rows.find((row) => row.id === parentId)?.descendant_ids).toContain(childId)
       expect(hierarchy.rows.find((row) => row.id === childId)).toMatchObject({ parent_id: parentId, ancestor_ids: [parentId] })
 
-      for (const [organizationId, amount] of [[parentId, 17], [childId, 29]] as const) {
+      for (const [organizationId, amount] of [[parentId, 17], [childId, 29], [siblingId, 43]] as const) {
         const created = await apiRequestWithSelectedOrg(request, 'POST', `/api/sales/${kind}`, {
           token: superadminToken, selectedOrgId: organizationId,
           data: {
@@ -59,19 +63,16 @@ for (const kind of ['orders', 'quotes'] as const) {
       const selectedOptions = { token: actor.token, selectedOrgId: parentId }
       const allOptions = { token: actor.token, selectedOrgId: '__all__' }
       const parentPath = `${path}?organizationId=${parentId}&limit=20`
-      await setUserAclVisibility(request, superadminToken, { userId: actor.userId, organizations: [parentId, childId], features })
+      await setUserAclVisibility(request, superadminToken, { userId: actor.userId, organizations: [parentId, siblingId], features })
       const broad = await apiRequestWithSelectedOrg(request, 'GET', `${path}?limit=20`, allOptions)
       expect(broad.status()).toBe(200)
       const broadBody = await readJsonSafe<WidgetResult>(broad)
-      expect(broadBody?.total).toBe(2)
+      expect(broadBody?.total).toBe(3)
       expect(broadBody?.items.map((item) => item.id).sort()).toEqual(documents.map((document) => document.id).sort())
-      const childDocument = broadBody?.items.find((item) => item.id === documents[1].id)
-      expect(childDocument?.grossAmount).toBe('29')
-      const childNumber = childDocument?.orderNumber ?? childDocument?.quoteNumber
-      expect(childNumber).toBeTruthy()
-      expect(broadBody?.items.find((item) => item.id === documents[0].id)).not.toMatchObject(
-        kind === 'orders' ? { orderNumber: childNumber } : { quoteNumber: childNumber },
-      )
+      const siblingDocument = broadBody?.items.find((item) => item.id === documents[2].id)
+      expect(siblingDocument?.grossAmount).toBe('43')
+      const siblingNumber = siblingDocument?.orderNumber ?? siblingDocument?.quoteNumber
+      expect(siblingNumber).toBeTruthy()
       const broadParent = await apiRequestWithSelectedOrg(request, 'GET', parentPath, selectedOptions)
       expect(broadParent.status()).toBe(200)
       const broadParentBody = await readJsonSafe<WidgetResult>(broadParent)
@@ -91,27 +92,30 @@ for (const kind of ['orders', 'quotes'] as const) {
         })
         expect(check.status()).toBe(200)
         const body = await readJsonSafe<{ ok: boolean }>(check)
-        expect(body?.ok).toBe(organizationId === parentId)
+        expect(body?.ok).toBe(true)
         capabilities.push({ organizationId, ok: body?.ok === true })
       }
 
       const narrowed = await apiRequestWithSelectedOrg(request, 'GET', `${path}?limit=20`, allOptions)
       expect(narrowed.status()).toBe(200)
       const narrowedBody = await readJsonSafe<WidgetResult>(narrowed)
-      expect(narrowedBody?.total).toBe(1)
-      expect(narrowedBody?.items).toEqual([expect.objectContaining({ id: documents[0].id, grossAmount: '17' })])
+      expect(narrowedBody?.total).toBe(2)
+      expect(narrowedBody?.items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: documents[0].id, grossAmount: '17' }),
+        expect.objectContaining({ id: documents[1].id, grossAmount: '29' }),
+      ]))
       const serialized = JSON.stringify(narrowedBody)
-      expect(serialized).not.toContain(documents[1].id)
-      expect(serialized).not.toContain(childNumber)
-      expect(serialized).not.toContain('"grossAmount":"29"')
+      expect(serialized).not.toContain(documents[2].id)
+      expect(serialized).not.toContain(siblingNumber)
+      expect(serialized).not.toContain('"grossAmount":"43"')
 
-      const child = await apiRequestWithSelectedOrg(request, 'GET', `${path}?organizationId=${childId}`, selectedOptions)
-      expect(child.status()).toBe(403)
+      const sibling = await apiRequestWithSelectedOrg(request, 'GET', `${path}?organizationId=${siblingId}`, selectedOptions)
+      expect(sibling.status()).toBe(403)
       const selectedParent = await apiRequestWithSelectedOrg(request, 'GET', parentPath, selectedOptions)
       expect(selectedParent.status()).toBe(200)
       const selectedParentBody = await readJsonSafe<WidgetResult>(selectedParent)
       expect(selectedParentBody?.total).toBe(1)
-      expect(selectedParentBody?.items).toEqual(narrowedBody?.items)
+      expect(selectedParentBody?.items).toEqual(broadParentBody?.items)
       const foreignTenant = await apiRequestWithSelectedOrg(request, 'GET', `${parentPath}&tenantId=${randomUUID()}`, selectedOptions)
       expect(foreignTenant.status()).toBe(403)
       const unauthenticated = await anonymous.get(parentPath)
@@ -119,7 +123,7 @@ for (const kind of ['orders', 'quotes'] as const) {
 
       await testInfo.attach('persisted-direct-acl-boundary', {
         contentType: 'application/json',
-        body: JSON.stringify({ kind, hierarchy: hierarchy.rows, directAcl: directAcl.rows, capabilities, broadAllOrganizations: broadBody, broadSelectedParent: broadParentBody, narrowedAllOrganizations: narrowedBody, narrowedSelectedParent: selectedParentBody, childStatus: child.status(), tenantForgeryStatus: foreignTenant.status(), anonymousStatus: unauthenticated.status() }, null, 2),
+        body: JSON.stringify({ kind, hierarchy: hierarchy.rows, directAcl: directAcl.rows, capabilities, broadAllOrganizations: broadBody, broadSelectedParent: broadParentBody, narrowedAllOrganizations: narrowedBody, narrowedSelectedParent: selectedParentBody, siblingStatus: sibling.status(), tenantForgeryStatus: foreignTenant.status(), anonymousStatus: unauthenticated.status() }, null, 2),
       })
     } finally {
       for (const document of documents.reverse()) {
@@ -130,6 +134,7 @@ for (const kind of ['orders', 'quotes'] as const) {
       }
       await deleteUserAclInDb(actor.userId)
       await actor.cleanup()
+      await deleteOrganizationIfExists(request, superadminToken, siblingId)
       await deleteOrganizationIfExists(request, superadminToken, childId)
       await deleteOrganizationIfExists(request, superadminToken, parentId)
       await anonymous.dispose()

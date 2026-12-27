@@ -277,6 +277,7 @@ export async function runPendingActionCleanup(
 
 type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string) => T
+  container?: { resolve: <T = unknown>(name: string) => T }
 }
 
 export default async function handle(
@@ -286,6 +287,6 @@ export default async function handle(
   const em = ctx.resolve<EntityManager>('em')
   await runPendingActionCleanup({
     em,
-    container: { resolve: (name: string) => ctx.resolve(name) },
+    container: ctx.container ?? { resolve: (name: string) => ctx.resolve(name) },
   })
 }

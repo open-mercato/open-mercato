@@ -24,7 +24,7 @@ export const openApi: OpenApiRouteDoc = {
       description:
         'Returns a page of tenant/organization-scoped agent runs, newest first. Without ' +
         '`ai_assistant.runs.view_all` only the caller\'s own runs and runs of conversations ' +
-        'the caller owns, participates in, or that are organization-visible are listed. Rows ' +
+        'the caller owns or actively participates in are listed. Rows ' +
         'carry metadata only (no input/output text, prompts, citations or error text). ' +
         'Filters: `agentId`, `channel`, `status`, `userId`, `conversationId`, `from`, `to` ' +
         '(ISO dates on `startedAt`). `pageSize` defaults to 25 and is capped at 100.',

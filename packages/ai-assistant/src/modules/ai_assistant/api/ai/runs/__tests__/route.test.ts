@@ -304,9 +304,9 @@ describe('AI agent runs API', () => {
   })
 
   describe('GET /runs', () => {
-    it('lists own runs plus shared-participant and org-visible conversation runs, never others', async () => {
+    it('lists own runs plus shared-participant conversation runs, never org-visible non-participant or other runs', async () => {
       const ids = await listIds()
-      expect(ids.sort()).toEqual([ownRun.id, sharedRun.id, orgVisibleRun.id].sort())
+      expect(ids.sort()).toEqual([ownRun.id, sharedRun.id].sort())
     })
 
     it('lists every run of the tenant/org with runs.view_all, never other orgs, tenants or deleted rows', async () => {
@@ -315,10 +315,16 @@ describe('AI agent runs API', () => {
       expect(ids.sort()).toEqual([ownRun.id, otherPrivateRun.id, sharedRun.id, orgVisibleRun.id].sort())
     })
 
-    it('scopes a participant to their conversations', async () => {
+    it('scopes a participant to their conversations and excludes org-visible non-participant runs', async () => {
       signIn(USER_C)
-      expect(await listIds()).toEqual(expect.arrayContaining([otherPrivateRun.id, orgVisibleRun.id]))
+      expect(await listIds()).toEqual([otherPrivateRun.id])
       expect(await listIds()).not.toContain(ownRun.id)
+      expect(await listIds()).not.toContain(orgVisibleRun.id)
+    })
+
+    it('allows the owner of an organization-visible conversation to list its runs', async () => {
+      signIn(USER_B)
+      expect(await listIds('?conversationId=conv-b-org')).toEqual([orgVisibleRun.id])
     })
 
     it('omits content fields and returns updatedAt', async () => {
@@ -420,8 +426,16 @@ describe('AI agent runs API', () => {
       expect((await detail(otherPrivateRun.id as string)).status).toBe(404)
     })
 
-    it('returns 200 for runs of shared (participant) and org-visible conversations', async () => {
+    it('returns 200 for runs of shared (participant) conversations and 404 for non-participant org-visible conversations', async () => {
       expect((await detail(sharedRun.id as string)).status).toBe(200)
+      expect((await detail(orgVisibleRun.id as string)).status).toBe(404)
+    })
+
+    it('returns 200 for the owner or an active participant of an org-visible conversation', async () => {
+      signIn(USER_B)
+      expect((await detail(orgVisibleRun.id as string)).status).toBe(200)
+      signIn(USER_A)
+      participants.push({ tenantId: TENANT, organizationId: ORG, conversationId: 'conv-b-org', userId: USER_A, deletedAt: null })
       expect((await detail(orgVisibleRun.id as string)).status).toBe(200)
     })
 
@@ -453,8 +467,10 @@ describe('AI agent runs API', () => {
       expect(body.items[0]).not.toHaveProperty('inputText')
     })
 
-    it('allows participants and org-visible conversations', async () => {
+    it('allows active participants and denies non-participants on org-visible conversations', async () => {
       expect((await conversationRuns('conv-b-shared')).status).toBe(200)
+      expect((await conversationRuns('conv-b-org')).status).toBe(404)
+      participants.push({ tenantId: TENANT, organizationId: ORG, conversationId: 'conv-b-org', userId: USER_A, deletedAt: null })
       expect((await conversationRuns('conv-b-org')).status).toBe(200)
     })
 

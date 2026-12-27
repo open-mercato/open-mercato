@@ -11,7 +11,7 @@ const mockCache = new Map<string, unknown>()
 const mockEm = {}
 const mockContainer = createContainer().register({
   em: asValue(mockEm),
-  rbacService: asValue({ getGrantedFeatures: async () => ['customers.companies.view'] }),
+  rbacService: asValue({ getGrantedFeatures: async () => ['customers.companies.view'], userHasAllFeatures: async () => false }),
 })
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => mockContainer }))

@@ -67,6 +67,9 @@ describe('CLI binary bootstrap', () => {
       '@open-mercato/shared/lib/telemetry/runtime': `
         export const isTelemetryBackendEnabled = () => false
         export const getTelemetryRuntime = () => undefined
+        export const hasTelemetryJobObserver = () => false
+        export const hasTelemetryMetricConsumer = () => false
+        export const recordTelemetryJobExecution = () => false
         export const recordTelemetryMetric = () => false
         export const reportTelemetryError = () => {}
       `,

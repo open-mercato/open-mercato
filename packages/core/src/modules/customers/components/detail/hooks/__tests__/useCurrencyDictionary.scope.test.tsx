@@ -2,7 +2,8 @@
  * @jest-environment jsdom
  */
 
-import { QueryClient } from '@tanstack/react-query'
+import * as React from 'react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { ensureCurrencyDictionary, useCurrencyDictionary } from '../useCurrencyDictionary'
@@ -14,14 +15,22 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 describe('useCurrencyDictionary organization scope', () => {
-  beforeEach(() => { readApiResultOrThrow.mockReset() })
+  let client: QueryClient
+  const wrapper = ({ children }: React.PropsWithChildren) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  )
+
+  beforeEach(() => {
+    readApiResultOrThrow.mockReset()
+    client = new QueryClient()
+  })
+  afterEach(() => client.clear())
 
   it('shares a preload with the hook and isolates a reused query client across switches', async () => {
-    const client = new QueryClient()
     emitOrganizationScopeChanged({ organizationId: 'preload-a', tenantId: 'tenant-a' })
     readApiResultOrThrow.mockResolvedValueOnce({ id: 'first', entries: [] })
     await ensureCurrencyDictionary(client)
-    const { result, unmount } = renderHook(() => useCurrencyDictionary())
+    const { result, unmount } = renderHook(() => useCurrencyDictionary(), { wrapper })
     expect(result.current.data?.id).toBe('first')
     unmount()
 
@@ -29,7 +38,6 @@ describe('useCurrencyDictionary organization scope', () => {
     readApiResultOrThrow.mockResolvedValueOnce({ id: 'second', entries: [] })
     await expect(ensureCurrencyDictionary(client)).resolves.toMatchObject({ id: 'second' })
     expect(readApiResultOrThrow).toHaveBeenCalledTimes(2)
-    client.clear()
   })
 
   it('fetches the dictionary again after the organization changes', async () => {
@@ -39,7 +47,7 @@ describe('useCurrencyDictionary organization scope', () => {
     act(() => {
       emitOrganizationScopeChanged({ organizationId: 'org-a', tenantId: 'tenant-a' })
     })
-    const { result } = renderHook(() => useCurrencyDictionary())
+    const { result } = renderHook(() => useCurrencyDictionary(), { wrapper })
     await waitFor(() => expect(result.current.data?.id).toBe('dict-a'))
 
     act(() => {
@@ -48,5 +56,31 @@ describe('useCurrencyDictionary organization scope', () => {
     await waitFor(() => expect(result.current.data?.id).toBe('dict-b'))
     expect(result.current.data?.entries.map((entry) => entry.value)).toEqual(['PLN'])
     expect(readApiResultOrThrow).toHaveBeenCalledTimes(2)
+  })
+
+  it('shares reads between consumers and reloads a dictionary after eviction', async () => {
+    readApiResultOrThrow.mockResolvedValue({ id: 'eur', entries: [{ value: 'eur' }] })
+    const first = renderHook(() => [useCurrencyDictionary(), useCurrencyDictionary()], { wrapper })
+    await waitFor(() => expect(first.result.current.every(({ data }) => data?.id === 'eur')).toBe(true))
+    expect(readApiResultOrThrow).toHaveBeenCalledTimes(1)
+    first.unmount()
+    client.removeQueries()
+
+    const { result } = renderHook(() => useCurrencyDictionary(), { wrapper })
+    await waitFor(() => expect(result.current.isLoading).toBe(false))
+    expect(result.current.data?.entries[0].value).toBe('EUR')
+    expect(readApiResultOrThrow).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips disabled reads and recovers after a rejection through explicit retry', async () => {
+    readApiResultOrThrow.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ id: 'usd', entries: [] })
+    const { result, rerender } = renderHook((enabled) => useCurrencyDictionary(enabled), { wrapper, initialProps: false })
+    expect(result.current.isLoading).toBe(false)
+    expect(readApiResultOrThrow).not.toHaveBeenCalled()
+    rerender(true)
+    await waitFor(() => expect(result.current.isError).toBe(true))
+    await act(async () => { await result.current.refetch() })
+    await waitFor(() => expect(result.current.data?.id).toBe('usd'))
+    expect(result.current.error).toBeNull()
   })
 })

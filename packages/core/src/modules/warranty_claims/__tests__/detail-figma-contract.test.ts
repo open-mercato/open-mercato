@@ -40,7 +40,7 @@ describe('warranty claim detail Figma hierarchy', () => {
 
   it('renders header risk signals on their own full-width row, not inside the SLA grid cell', () => {
     const slaIndicator = detailSource.indexOf('<ClaimSlaIndicator')
-    const slaCellEnd = detailSource.indexOf('</div>', detailSource.indexOf('atRiskThresholdPct={slaAtRiskThresholdPct}', slaIndicator))
+    const slaCellEnd = detailSource.indexOf('</div>', detailSource.indexOf('slaAtRiskAt={claim.slaAtRiskAt}', slaIndicator))
     const riskRow = detailSource.indexOf('data-testid="warranty-claim-risk-signals"')
     const headerRiskChips = detailSource.indexOf('<RiskSignalChips signals={riskSignals}')
     const stage = detailSource.indexOf('<ClaimStageProgress')

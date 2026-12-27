@@ -1,4 +1,4 @@
-import type { AdapterContext, AdapterModule, SearchAdapter } from '../contract/adapter'
+import type { AdapterContext, AdapterHostCapabilities, AdapterModule, SearchAdapter } from '../contract/adapter'
 import { silentLogger, type HttpClient, type HttpResponse } from '../contract/http'
 import { isSupportedContractVersion } from '../contract/version'
 import type { SearchRequest } from '../contract/results'
@@ -46,11 +46,13 @@ export const SAMPLE_REQUEST: SearchRequest = { query: 'open mercato', limit: 5 }
 
 const VALID_STATUSES = ['ok', 'empty', 'unavailable', 'blocked', 'timeout', 'error']
 
-export type AdapterContractCase<TOptions> = {
+export type AdapterContractCase<TOptions, THost = AdapterHostCapabilities> = {
   /** Options that leave the adapter deliberately unconfigured. */
   readonly unconfiguredOptions?: TOptions
   /** Options sufficient for the adapter to consider itself ready. */
   readonly configuredOptions: TOptions
+  /** Host-supplied capabilities passed outside `optionsSchema`. */
+  readonly hostCapabilities?: THost
   /** Context used for the "returns results" probe; stub the HTTP client here. */
   readonly context?: () => AdapterContext
 }
@@ -71,12 +73,16 @@ type TestApi = {
  * an adapter reports rather than throws, because a throwing adapter would
  * otherwise take down an entire search.
  */
-export function describeAdapterContract<TOptions>(
-  module: AdapterModule<TOptions>,
-  testCase: AdapterContractCase<TOptions>,
+export function describeAdapterContract<TOptions, THost = AdapterHostCapabilities>(
+  module: AdapterModule<TOptions, THost>,
+  testCase: AdapterContractCase<TOptions, THost>,
   api: TestApi,
 ): void {
   const { describe, it, expect } = api
+  const createConfigured = (): SearchAdapter =>
+    testCase.hostCapabilities === undefined
+      ? module.createAdapter(testCase.configuredOptions)
+      : module.createAdapter(testCase.configuredOptions, testCase.hostCapabilities)
 
   describe(`${module.id} adapter contract`, () => {
     it('declares the contract version it was built against', () => {
@@ -95,7 +101,7 @@ export function describeAdapterContract<TOptions>(
     })
 
     it('reports readiness without performing I/O', () => {
-      const adapter = module.createAdapter(testCase.configuredOptions)
+      const adapter = createConfigured()
       const readiness = adapter.readiness()
       expect(typeof readiness.ready).toBe('boolean')
     })
@@ -116,7 +122,7 @@ export function describeAdapterContract<TOptions>(
     // The contract is "never throws", not "always fails when HTTP does" — a model
     // or browser adapter may not touch the HTTP client at all.
     it('returns an outcome rather than throwing when egress fails', async () => {
-      const adapter = module.createAdapter(testCase.configuredOptions)
+      const adapter = createConfigured()
       const context = createTestContext({
         http: createStubHttpClient(() => {
           throw new Error('network exploded')
@@ -127,7 +133,7 @@ export function describeAdapterContract<TOptions>(
     })
 
     it('honours an already-aborted signal without hanging', async () => {
-      const adapter = module.createAdapter(testCase.configuredOptions)
+      const adapter = createConfigured()
       const controller = new AbortController()
       controller.abort()
       const outcome = await adapter.search(SAMPLE_REQUEST, createTestContext({ signal: controller.signal }))
@@ -135,7 +141,7 @@ export function describeAdapterContract<TOptions>(
     })
 
     it('never returns a result without a url', async () => {
-      const adapter: SearchAdapter = module.createAdapter(testCase.configuredOptions)
+      const adapter: SearchAdapter = createConfigured()
       const context = testCase.context ? testCase.context() : createTestContext()
       const outcome = await adapter.search(SAMPLE_REQUEST, context)
       if (outcome.status !== 'ok') return
@@ -150,7 +156,7 @@ export function describeAdapterContract<TOptions>(
     // teardown for every other adapter in the same engine. This is the surface
     // that leaked a browser sidecar and a Chromium per tool call.
     it('tears down cleanly even when it was never used', async () => {
-      const adapter = module.createAdapter(testCase.configuredOptions)
+      const adapter = createConfigured()
       if (!adapter.dispose) return
       await adapter.dispose()
       await adapter.dispose()
@@ -158,7 +164,7 @@ export function describeAdapterContract<TOptions>(
     })
 
     it('answers a health check without throwing', async () => {
-      const adapter = module.createAdapter(testCase.configuredOptions)
+      const adapter = createConfigured()
       if (!adapter.healthCheck) return
       const context = createTestContext({
         http: createStubHttpClient(() => {

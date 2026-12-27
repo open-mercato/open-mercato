@@ -125,7 +125,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
     if (code === 'INSTANCE_NOT_FOUND') {
       return NextResponse.json({ error: error.message }, { status: 404 })
     }
-    if (code === 'WORKFLOW_NOT_PAUSED' || code === 'NOT_WAITING_FOR_SIGNAL') {
+    if (
+      code === 'WORKFLOW_NOT_PAUSED' ||
+      code === 'NOT_WAITING_FOR_SIGNAL' ||
+      code === 'NO_BRANCH_AWAITING_SIGNAL'
+    ) {
       return NextResponse.json({ error: error.message }, { status: 409 })
     }
     if (code === 'SIGNAL_NAME_MISMATCH') {

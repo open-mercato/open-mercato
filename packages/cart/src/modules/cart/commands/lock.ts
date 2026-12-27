@@ -11,6 +11,8 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
+import { serializeMoney } from '@open-mercato/shared/lib/money/serialization'
 import type { PromotionsService } from '@open-mercato/promotions/modules/promotions/lib/types'
 import { E } from '#generated/entities.ids.generated'
 import { Cart, CartLine, CartPromotionApplication } from '../data/entities'
@@ -21,6 +23,13 @@ import { recordBasketMutationActivity } from '../lib/cartActivity'
 import { warnMissingSessionBinding } from '../lib/sessionBinding'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
 import { assertCartCurrencyUnchanged, resolveCartCurrencyDecimalPlaces } from '../lib/exactPricing'
+import {
+  approvalForCart,
+  approvalQualifies,
+  computeGoodsGrossExact,
+  tryResolveTransactionBoundApprovalService,
+} from '../lib/approvalGate'
+import { resolveQuoteConversionApprovalDecision, withdrawAndClearCartApproval } from '../lib/approvalLifecycle'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { resolveCartLockTimeoutMs } from '../lib/sweepConfig'
 import { assertCartNotLocked } from '../lib/lockGuard'
@@ -163,7 +172,8 @@ export type CartLockInput = {
   lockTtlMs?: number
   /**
    * §9.1 (rev 10.1 — D-R5-CA3): persisted as `lock_purpose` by a fresh lock; an extend keeps
-   * the stored purpose. Default `'order'`.
+   * the stored purpose. Default `'order'`. (rev 10.19 — RL-62) On this holder's live lock with a
+   * different stored purpose, the call switches the purpose after the fresh-lock checks.
    */
   purpose?: CartLockPurpose
   /**
@@ -191,6 +201,40 @@ const TERMINAL_LOCK_STATUSES = new Set(['merged', 'expired', 'converted'])
 type LockAcquisitionSource =
   | { status: 'active' }
   | (ReturnType<typeof lockHolderWhere> & { lockExpiresAt: { $lte: Date } })
+  | (ReturnType<typeof lockHolderWhere> & { lockExpiresAt: { $gt: Date }; lockPurpose: CartLockPurpose })
+
+function requestedLockPurpose(purpose: CartLockPurpose | undefined): CartLockPurpose {
+  return purpose === 'quote' ? 'quote' : 'order'
+}
+
+/**
+ * §9.1 (rev 10.19 — RL-62): the stored purpose this call switches away from, when the cart is this
+ * holder's live lock with a non-null `lock_purpose` other than the requested one; otherwise `null`.
+ */
+function resolvePurposeSwitch(
+  cart: Cart,
+  holder: CartLockHolder,
+  purpose: CartLockPurpose,
+  now: Date,
+): CartLockPurpose | null {
+  if (!isLockHeldBy(cart, holder) || !isLockLive(cart, now)) return null
+  const stored = cart.lockPurpose ?? null
+  return stored && stored !== purpose ? stored : null
+}
+
+/** Under the cart lock: still this holder's live lock with the old purpose, else the losing answers. */
+function assertPurposeSwitchable(
+  cart: Cart,
+  holder: CartLockHolder,
+  purpose: CartLockPurpose,
+  switchFrom: CartLockPurpose,
+  now: Date,
+): void {
+  if (resolvePurposeSwitch(cart, holder, purpose, now) === switchFrom) return
+  if (TERMINAL_LOCK_STATUSES.has(cart.status)) throw cartNotActive(cart.status)
+  if (cart.status === 'locked' && !isLockHeldBy(cart, holder)) assertCartNotLocked(cart)
+  throw cartLockConflict()
+}
 
 function cartNotActive(status: string): CrudHttpError {
   return new CrudHttpError(409, { error: '[internal] cart_not_active', code: 'cart_not_active', status })
@@ -222,15 +266,18 @@ function resolveFreshLockRouteContext(
  * §9.1 "Order of checks": a fresh lock reaches the route-context check only for a storefront
  * cart it can still take. An `extendOnly` call, this holder's live lock and every refusal the
  * command answers first need no context, so the `cartService` facade resolves none for them.
+ * A purpose switch on this holder's live lock re-prices, so it needs one (RL-62).
  */
 export function freshLockNeedsRouteContext(
   cart: Cart,
-  input: { checkoutSessionId: string; checkoutAttempt?: number; extendOnly?: boolean },
+  input: { checkoutSessionId: string; checkoutAttempt?: number; extendOnly?: boolean; purpose?: CartLockPurpose },
   now: Date,
 ): boolean {
   if (input.extendOnly || cart.channel !== 'storefront') return false
   const holder = toLockHolder(input)
-  if (isLockHeldBy(cart, holder) && isLockLive(cart, now)) return false
+  if (isLockHeldBy(cart, holder) && isLockLive(cart, now)) {
+    return resolvePurposeSwitch(cart, holder, requestedLockPurpose(input.purpose), now) !== null
+  }
   try {
     assertFreshLockable(cart, holder, now)
   } catch (error) {
@@ -314,6 +361,47 @@ async function extendLiveLock(
   return true
 }
 
+/**
+ * §9a.3 on a fresh `purpose: 'order'` lock, judged on the totals and `requiresApproval` just
+ * recomputed under the cart lock and on the buyer after the stored-buyer refresh. The approval
+ * is read on the lock's `em` (#8414); without the factory no approval qualifies. Returns the
+ * refusal, or `null` when the cart may lock.
+ */
+async function findApprovalGateRefusal(
+  container: SoftResolver,
+  em: EntityManager,
+  cart: Cart,
+  scope: CartLockScope,
+): Promise<CrudHttpError | null> {
+  if (!cart.requiresApproval) return null
+  if (!cart.customerUserId) {
+    return new CrudHttpError(409, {
+      error: '[internal] approval_requires_identified_buyer',
+      code: 'approval_requires_identified_buyer',
+    })
+  }
+  const goodsGrossExact = computeGoodsGrossExact(cart.totals)
+  const approvalService = tryResolveTransactionBoundApprovalService(container, em)
+  const approval = cart.approvalId && approvalService
+    ? approvalForCart(await approvalService.getApproval({ scope, approvalId: cart.approvalId }), cart.id)
+    : null
+  if (approvalQualifies({ approval, cartCurrencyCode: cart.currencyCode, goodsGrossExact })) return null
+  return new CrudHttpError(409, {
+    error: '[internal] cart_requires_approval',
+    code: 'cart_requires_approval',
+    approval: approval
+      ? {
+          id: approval.id,
+          status: approval.status,
+          amountGross: serializeMoney(approval.amountGross).amount,
+          currencyCode: approval.amountGross.currency.code,
+        }
+      : null,
+    amountGross: goodsGrossExact,
+    currencyCode: cart.currencyCode,
+  })
+}
+
 function extendedLockResult(cart: Cart): CartLockResult {
   return { cart: toCartSummary(cart), priceChanges: [], extended: true }
 }
@@ -334,10 +422,12 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
       if (await extendLiveLock(em, cart, scope, holder, lockTtlMs)) return extendedLockResult(cart)
       throw cartLockLost()
     }
-    if (isLockHeldBy(cart, holder) && isLockLive(cart, new Date())) {
+    const purpose = requestedLockPurpose(input.purpose)
+    const switchFrom = resolvePurposeSwitch(cart, holder, purpose, new Date())
+    if (!switchFrom && isLockHeldBy(cart, holder) && isLockLive(cart, new Date())) {
       if (await extendLiveLock(em, cart, scope, holder, lockTtlMs)) return extendedLockResult(cart)
     }
-    assertFreshLockable(cart, holder, new Date())
+    if (!switchFrom) assertFreshLockable(cart, holder, new Date())
     const routeContext = resolveFreshLockRouteContext(cart, scope, input.routeContext)
     // §6a.4 lock row (D-R5-CA19, TRUST-06): resolved before the cart lock, so no network call
     // runs under it; a refusal writes nothing and leaves the cart as it is.
@@ -346,7 +436,6 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
         ? await refreshStoredBuyerIdentity(ctx.container, cart, 'lock')
         : null
     const refreshedBuyer = { customerId: cart.customerId ?? null, customerUserId: cart.customerUserId ?? null }
-    const purpose: CartLockPurpose = input.purpose === 'quote' ? 'quote' : 'order'
     // Resolved before the locked transaction, so it never needs a second pooled connection.
     const expectedCurrencyCode = cart.currencyCode
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
@@ -364,7 +453,10 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
     // Taken again once the lock is held, so a wait for the lock never shortens the lock's TTL.
     let now = new Date()
     let lockedFrom: LockAcquisitionSource = { status: 'active' }
-    const locked: { plan?: CartRepricePlan; hasUnavailableLines: boolean } = { hasUnavailableLines: false }
+    const locked: { plan?: CartRepricePlan; hasUnavailableLines: boolean; approvalRefusal: CrudHttpError | null } = {
+      hasUnavailableLines: false,
+      approvalRefusal: null,
+    }
 
     // §8.1 (rev 10.1 — I1): the re-price, the flagged-line check and the transition all run
     // from one read taken under the `cart:lines:<cartId>` lock every line write, merge and
@@ -377,7 +469,8 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
         async () => {
           now = new Date()
           if (!(await em.refresh(cart))) throw notFound('[internal] cart not found')
-          assertFreshLockable(cart, holder, now)
+          if (switchFrom) assertPurposeSwitchable(cart, holder, purpose, switchFrom, now)
+          else assertFreshLockable(cart, holder, now)
           resolveFreshLockRouteContext(cart, scope, routeContext)
           assertCartCurrencyUnchanged(cart, expectedCurrencyCode)
           if (buyerRefresh?.status === 'refreshed') {
@@ -388,8 +481,9 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
             applyStoredBuyerIdentity(cart, buyerRefresh.fields)
           }
           if (cart.status === 'abandoned') await recordBasketMutationActivity(em, cart, now)
-          lockedFrom =
-            cart.status === 'locked'
+          lockedFrom = switchFrom
+            ? { ...lockHolderWhere(holder), lockExpiresAt: { $gt: now }, lockPurpose: switchFrom }
+            : cart.status === 'locked'
               ? { ...lockHolderWhere(holder), lockExpiresAt: { $lte: now } }
               : { status: 'active' }
           const lines = await loadCartRepriceLines(em, cart)
@@ -403,6 +497,11 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
           if (locked.plan?.lines.some((line) => line.flagState != null)) {
             locked.hasUnavailableLines = true
             return
+          }
+          // §9a.3: refused like a flagged line, so the re-price and `requiresApproval` commit.
+          if (purpose === 'order') {
+            locked.approvalRefusal = await findApprovalGateRefusal(ctx.container, em, cart, scope)
+            if (locked.approvalRefusal) return
           }
           // Compare-and-set on the status read under the lock (`active`, or this holder's lapsed
           // lock): a writer that changes status without this lock still cannot be overwritten.
@@ -433,6 +532,7 @@ const lockCartCommand: CommandHandler<CartLockInput, CartLockResult> = {
     if (locked.hasUnavailableLines) {
       throw new CrudHttpError(409, { error: '[internal] cart_has_unavailable_lines', code: 'cart_has_unavailable_lines' })
     }
+    if (locked.approvalRefusal) throw locked.approvalRefusal
     await emitCartEvent('cart.lock.acquired', {
       cartId: cart.id,
       tenantId: cart.tenantId,
@@ -682,6 +782,29 @@ async function releaseConvertedCartCodes(ctx: CommandRuntimeContext, cart: Cart,
 }
 
 /**
+ * §9a.4 (RL-37): a quote-outcome conversion withdraws the cart's pending approval after commit,
+ * unless `cartQuoteConversionApprovalPolicy` keeps it. The order outcome never calls this.
+ */
+async function settleQuoteConversionApproval(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  cart: Cart,
+  salesQuoteId: string,
+): Promise<void> {
+  const approvalId = cart.approvalId
+  if (!approvalId) return
+  const decision = await resolveQuoteConversionApprovalDecision(ctx.container, {
+    tenantId: cart.tenantId,
+    organizationId: cart.organizationId,
+    cartId: cart.id,
+    approvalId,
+    salesQuoteId,
+  })
+  if (decision === 'keep') return
+  await withdrawAndClearCartApproval(ctx.container, em, cart, 'cart_converted_as_quote')
+}
+
+/**
  * §9.1 "Conversion replay" (D-R5-CA12): the same session, attempt (`converted_checkout_attempt`,
  * both null when unversioned) and document kind and id as the recorded conversion.
  */
@@ -777,6 +900,7 @@ const markConvertedCommand: CommandHandler<CartMarkConvertedInput, CartMarkConve
     )
     if (replay) return { cart: toCartSummary(cart), alreadyConverted: true }
     await releaseConvertedCartCodes(ctx, cart, codeIds)
+    if (document?.kind === 'quote') await settleQuoteConversionApproval(ctx, em, cart, document.id)
 
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     await emitCrudSideEffects({

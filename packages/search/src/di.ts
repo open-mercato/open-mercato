@@ -7,7 +7,11 @@ import { asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import type { Kysely } from 'kysely'
 import type { FullTextSearchDriver } from './fulltext/types'
 import { SearchService } from './service'
-import { TokenSearchStrategy } from './strategies/token.strategy'
+import {
+  TokenSearchStrategy,
+  type TokenStrategyReadDatabase,
+  type TokenStrategyWriteDatabase,
+} from './strategies/token.strategy'
 import { VectorSearchStrategy, type EmbeddingService } from './strategies/vector.strategy'
 import { FullTextSearchStrategy } from './strategies/fulltext.strategy'
 import { createFulltextDriver } from './fulltext/drivers'
@@ -31,14 +35,16 @@ import type { VectorIndexJobPayload } from './queue/vector-indexing'
 import type { EncryptionMapEntry } from './lib/field-policy'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
-import { createPresenterEnricher } from './lib/presenter-enricher'
-import { createEncryptionMapResolver } from './lib/encryption-map-resolver'
+import { createPresenterEnricher, type PresenterEnricherDatabase } from './lib/presenter-enricher'
+import { createEncryptionMapResolver, type EncryptionMapsDatabase } from './lib/encryption-map-resolver'
+import { resolveFulltextEncryptionPolicy } from './lib/fulltext-encryption'
 import {
   createEncryptedCustomFieldKeysResolver,
   type CustomFieldDefinitionsDatabase,
   type EncryptedCustomFieldKeysResolver,
 } from './lib/encrypted-custom-field-resolver'
 import { reportSearchError } from './lib/debug'
+import { runOutsideReadRouting } from '@open-mercato/shared/lib/db/read-routing'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import {
   ACCESS_SCOPE_FIELD_HOOK_DI_KEY,
@@ -54,7 +60,28 @@ export {
 } from './lib/encrypted-custom-field-resolver'
 
 type KyselyEntityManager = {
-  getKysely<Database>(): Kysely<Database>
+  getKysely<Database>(options?: { type?: 'read' | 'write' }): Kysely<Database>
+}
+
+function assertKyselyEntityManager(em: unknown): KyselyEntityManager {
+  if (!em || typeof (em as { getKysely?: unknown }).getKysely !== 'function') {
+    throw new Error('EntityManager does not expose getKysely()')
+  }
+  return em as KyselyEntityManager
+}
+
+function resolveReadKysely<Database>(em: KyselyEntityManager): Kysely<Database> {
+  return em.getKysely<Database>({ type: 'read' })
+}
+
+function createLazyEncryptionMapResolver(em: KyselyEntityManager): (entityId: EntityId) => Promise<EncryptionMapEntry[]> {
+  return (entityId) =>
+    // Encryption maps always read from the primary without pinning a read-replica scope.
+    createEncryptionMapResolver(runOutsideReadRouting(() => em.getKysely<EncryptionMapsDatabase>()))(entityId)
+}
+
+function createLazyEncryptedCustomFieldKeysResolver(em: KyselyEntityManager): EncryptedCustomFieldKeysResolver {
+  return (...args) => createEncryptedCustomFieldKeysResolver(em.getKysely<CustomFieldDefinitionsDatabase>())(...args)
 }
 
 const FULLTEXT_DRIVER_KEY = '__omSearchFulltextDriver__'
@@ -69,16 +96,6 @@ type GenerationFulltextDriverCache = SearchModuleGlobals & {
 
 function getSearchModuleGlobals(): SearchModuleGlobals {
   return globalThis as unknown as SearchModuleGlobals
-}
-
-/**
- * Check if encrypted fields should be excluded from search indexing.
- * Controlled by SEARCH_EXCLUDE_ENCRYPTED_FIELDS environment variable.
- * Default: false (index all fields including decrypted data)
- */
-function shouldExcludeEncryptedFields(): boolean {
-  const raw = (process.env.SEARCH_EXCLUDE_ENCRYPTED_FIELDS ?? '').toLowerCase()
-  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on'
 }
 
 function createUnavailableEncryptedCustomFieldKeysResolver(): EncryptedCustomFieldKeysResolver {
@@ -219,9 +236,12 @@ function createSearchServices(
   // Token strategy (always available unless explicitly skipped)
   if (!options?.skipTokens) {
     try {
-      const em = container.resolve<any>('em')
-      const db = em.getKysely() as Kysely<any>
-      strategies.push(new TokenSearchStrategy(db, { encryptionService, kmsService }))
+      const em = assertKyselyEntityManager(container.resolve<unknown>('em'))
+      strategies.push(new TokenSearchStrategy(() => em.getKysely<TokenStrategyWriteDatabase>(), {
+        encryptionService,
+        kmsService,
+        readDb: () => resolveReadKysely<TokenStrategyReadDatabase>(em),
+      }))
     } catch {
       // Kysely not available via em, skipping TokenSearchStrategy
     }
@@ -260,10 +280,10 @@ function createSearchServices(
   if (!options?.skipFulltext && options?.fulltextProvider) {
     const { driver, definition } = options.fulltextProvider
     let encryptionMapResolver: ((entityId: EntityId) => Promise<EncryptionMapEntry[]>) | undefined
-    if (shouldExcludeEncryptedFields()) {
+    if (resolveFulltextEncryptionPolicy().value) {
       try {
-        const em = container.resolve<EntityManager>('em')
-        encryptionMapResolver = createEncryptionMapResolver(em.getKysely())
+        const em = assertKyselyEntityManager(container.resolve<EntityManager>('em'))
+        encryptionMapResolver = createLazyEncryptionMapResolver(em)
       } catch (error) {
         reportSearchError('SearchModule', error, 'search.encryption_map_resolver_unavailable')
         encryptionMapResolver = createUnavailableEncryptionMapResolver()
@@ -274,7 +294,7 @@ function createSearchServices(
       encryptionMapResolver,
     }, definition.capabilities, options.fulltextProvider.probe))
   } else if (!options?.skipFulltext && options?.fulltextProvider === undefined) {
-    const excludeEncrypted = shouldExcludeEncryptedFields()
+    const excludeEncrypted = resolveFulltextEncryptionPolicy().value
     const singletonCacheEnabled = (cacheFulltextDriver || !!generationFulltextDriverCache)
       && process.env.SEARCH_DISABLE_SINGLETON_CACHE !== '1'
     const g = generationFulltextDriverCache ?? getSearchModuleGlobals()
@@ -293,9 +313,8 @@ function createSearchServices(
       let encryptionMapResolver: ((entityId: EntityId) => Promise<EncryptionMapEntry[]>) | undefined
       if (excludeEncrypted) {
         try {
-          const em = container.resolve<any>('em')
-          const db = em.getKysely() as Kysely<any>
-          encryptionMapResolver = createEncryptionMapResolver(db)
+          const em = assertKyselyEntityManager(container.resolve<unknown>('em'))
+          encryptionMapResolver = createLazyEncryptionMapResolver(em)
         } catch {
           encryptionMapResolver = createUnavailableEncryptionMapResolver()
         }
@@ -333,9 +352,13 @@ function createSearchServices(
   // Create presenter enricher for database-based presenter resolution
   let presenterEnricher: PresenterEnricherFn | undefined
   try {
-    const em = container.resolve<any>('em')
-    const db = em.getKysely() as Kysely<any>
-    presenterEnricher = createPresenterEnricher(db, entityConfigMap, queryEngine, encryptionService)
+    const em = assertKyselyEntityManager(container.resolve<unknown>('em'))
+    presenterEnricher = createPresenterEnricher(
+      () => resolveReadKysely<PresenterEnricherDatabase>(em),
+      entityConfigMap,
+      queryEngine,
+      encryptionService,
+    )
   } catch {
     // Kysely not available, presenter enrichment disabled
   }
@@ -385,10 +408,8 @@ function createSearchServices(
 
   let encryptedCustomFieldKeysResolver: EncryptedCustomFieldKeysResolver
   try {
-    const em = container.resolve<KyselyEntityManager>('em')
-    encryptedCustomFieldKeysResolver = createEncryptedCustomFieldKeysResolver(
-      em.getKysely<CustomFieldDefinitionsDatabase>(),
-    )
+    const em = assertKyselyEntityManager(container.resolve<KyselyEntityManager>('em'))
+    encryptedCustomFieldKeysResolver = createLazyEncryptedCustomFieldKeysResolver(em)
   } catch (error) {
     reportSearchError('SearchModule', error, 'search.custom_field_definitions_unavailable')
     encryptedCustomFieldKeysResolver = createUnavailableEncryptedCustomFieldKeysResolver()

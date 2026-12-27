@@ -24,6 +24,7 @@ import {
   type AiAgentRunDispatcher,
 } from '../../../lib/agent-run-dispatcher'
 import { resolveToolPrincipalIds } from '../../../lib/api-key-principal'
+import { resolveAttachmentAllowedOrganizationIds } from '../../../lib/attachment-parts'
 
 const logger = createLogger('ai_assistant')
 
@@ -338,6 +339,17 @@ export async function POST(req: NextRequest): Promise<Response> {
       return jsonError(statusForDenyCode(decision.code), decision.message, decision.code)
     }
 
+    const principalIds = await resolveToolPrincipalIds(container, auth)
+    const allowedOrganizationIds = await resolveAttachmentAllowedOrganizationIds({
+      container,
+      tenantId: auth.tenantId ?? null,
+      organizationId: auth.orgId ?? null,
+      userId: auth.sub,
+      principalApiKeyId: principalIds?.principalApiKeyId ?? null,
+      isSuperAdmin: acl.isSuperAdmin,
+      requiredFeatures: ['ai_assistant.view', ...(decision.agent.requiredFeatures ?? [])],
+    })
+
     const result = await runAiAgentObject({
       agentId: bodyResult.data.agent,
       input: bodyResult.data.messages as unknown as UIMessage[],
@@ -352,8 +364,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       authContext: {
         tenantId: auth.tenantId ?? null,
         organizationId: auth.orgId ?? null,
+        ...(allowedOrganizationIds !== undefined ? { allowedOrganizationIds } : {}),
         userId: auth.sub,
-        ...(await resolveToolPrincipalIds(container, auth)),
+        ...(principalIds ?? {}),
         features: acl.features,
         isSuperAdmin: acl.isSuperAdmin,
       },
@@ -407,10 +420,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       )
     }
     logger.error('AI Run Object — Dispatch failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Agent object dispatch failed.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.run_object_dispatch_failed')
+    return jsonError(500, 'Agent object dispatch failed.', 'internal_error')
   }
 }

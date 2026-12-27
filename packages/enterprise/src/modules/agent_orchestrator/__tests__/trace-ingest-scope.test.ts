@@ -72,6 +72,8 @@ const organizationQueries: Array<Record<string, unknown>> = []
 
 function makeContainer(em: EntityManager, workflowExecutor?: unknown) {
   return {
+    hasRegistration: (name: string) =>
+      name === 'em' || (name === 'workflowExecutor' && workflowExecutor !== undefined),
     resolve: (name: string) => {
       if (name === 'em') return em
       if (name === 'tenantEncryptionService') return undefined

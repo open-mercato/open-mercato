@@ -4,7 +4,7 @@ import { MikroORM } from '@mikro-orm/core'
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import * as entities from '../../data/entities'
-import { Message } from '../../../messages/data/entities'
+import { Message, MessageExternalParticipant } from '../../../messages/data/entities'
 import { EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE } from '../../../messages/lib/messageSourceEntityTypes'
 import deliverOutboundMessageCommand from '../deliver-outbound-message'
 import ingestInboundMessageCommand from '../ingest-inbound-message'
@@ -12,6 +12,7 @@ import processInboundReactionCommand from '../process-inbound-reaction'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { AcceptedOutboundPersistenceError } from '../../lib/accepted-outbound-delivery'
 import { resolveOutboundReplyExternalId } from '../../lib/outbound-reply-ref'
+import { matchThread } from '../../lib/thread-matcher'
 
 const mockFindOneHook: { afterRead: ((entity: unknown) => Promise<void>) | null } = { afterRead: null }
 
@@ -34,6 +35,7 @@ jest.mock('../../events', () => ({
 }))
 
 jest.mock('../../lib/thread-matcher', () => ({
+  ...jest.requireActual('../../lib/thread-matcher'),
   matchThread: jest.fn(async () => null),
 }))
 
@@ -83,6 +85,7 @@ describeWithPostgres('deliver_outbound when the provider copy is ingested before
       entities: [
         ...(Object.values(entities).filter((value) => typeof value === 'function') as never[]),
         Message as never,
+        MessageExternalParticipant as never,
       ],
       debug: false,
       pool: { min: 0, max: 8 },
@@ -597,5 +600,210 @@ describeWithPostgres('deliver_outbound when the provider copy is ingested before
       ctxFor(composeBus) as never,
     )
     expect(reaction).toMatchObject({ status: 'added', messageId: message.id })
+  }, 60_000)
+
+  it('sends once on concurrent redelivery and dedups Gmail SENT copy during and after failed read-back (#9077)', async () => {
+    const em = rootEm()
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const channel = em.create(CommunicationChannel, {
+      providerKey: 'gmail',
+      channelType: 'email',
+      externalIdentifier: 'alice@gmail.com',
+      displayName: 'Alice Gmail',
+      userId: randomUUID(),
+      isActive: true,
+      tenantId,
+      organizationId,
+    } as never)
+    await em.flush()
+    const threadId = randomUUID()
+    const placeholderRef = `outbound:${threadId}`
+    const conversation = em.create(ExternalConversation, {
+      channelId: channel.id,
+      externalConversationId: placeholderRef,
+      tenantId,
+      organizationId,
+    } as never)
+    await em.flush()
+    const message = em.create(Message, {
+      senderUserId: channel.userId,
+      subject: 'Proposal',
+      body: 'Please find details attached',
+      threadId,
+      sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
+      sourceEntityId: conversation.id,
+      tenantId,
+      organizationId,
+    } as never)
+    await em.flush()
+    em.create(ChannelThreadMapping, {
+      externalConversationId: conversation.id,
+      messageThreadId: threadId,
+      channelId: channel.id,
+      providerKey: 'gmail',
+      externalThreadRef: placeholderRef,
+      tenantId,
+      organizationId,
+    } as never)
+    const link = em.create(MessageChannelLink, {
+      messageId: message.id,
+      externalConversationId: conversation.id,
+      providerKey: 'gmail',
+      channelType: 'email',
+      direction: 'outbound',
+      deliveryStatus: 'pending',
+      channelMetadata: { to: ['bob@example.com'], subject: 'Proposal', inReplyTo: null },
+      tenantId,
+      organizationId,
+    } as never)
+    await em.flush()
+
+    const scope = { tenantId, organizationId }
+    const gmailThreadRef = 'gmail-thread:gm-9077'
+    let releaseReadBack: () => void = () => undefined
+    const readBackHeld = new Promise<void>((resolve) => {
+      releaseReadBack = resolve
+    })
+    let sendStarted: () => void = () => undefined
+    const firstInSend = new Promise<void>((resolve) => {
+      sendStarted = resolve
+    })
+    const sendMessage = jest.fn(async () => {
+      sendStarted()
+      await readBackHeld
+      return {
+        status: 'sent' as const,
+        externalMessageId: '<client-built@gmail.com>',
+        conversationId: gmailThreadRef,
+        metadata: { gmailMessageId: 'gm-msg-9077', providerMessageId: 'gm-msg-9077' },
+      }
+    })
+    const adapter = {
+      providerKey: 'gmail',
+      channelType: 'email',
+      capabilities: {},
+      convertOutbound: jest.fn(async ({ body, channelMetadata }: { body: string; channelMetadata: Record<string, unknown> }) => ({
+        content: { text: body },
+        metadata: { ...channelMetadata, messageId: '<client-built@gmail.com>' },
+      })),
+      sendMessage,
+    }
+    const ctxFor = () => {
+      const root = rootEm()
+      return {
+        auth: null,
+        organizationScope: null,
+        selectedOrganizationId: organizationId,
+        organizationIds: [organizationId],
+        container: {
+          resolve: (name: string) => {
+            if (name === 'em') return root
+            if (name === 'channelAdapterRegistry') return { get: () => adapter }
+            if (name === 'commandBus') return { execute: jest.fn(async () => ({ result: { id: randomUUID(), threadId } })) }
+            throw new Error(`[internal] unexpected resolve ${name}`)
+          },
+        },
+      } as never
+    }
+
+    const delivery1 = deliverOutboundMessageCommand.execute({ messageId: message.id, scope } as never, ctxFor())
+    await firstInSend
+
+    // Concurrent redelivery while delivery 1 is still inside the read-back window.
+    const delivery2 = await deliverOutboundMessageCommand.execute({ messageId: message.id, scope } as never, ctxFor())
+    expect(delivery2).toEqual({ status: 'already_delivered', messageId: message.id, channelLinkId: link.id })
+    expect(sendMessage).toHaveBeenCalledTimes(1)
+
+    // Poll lands during the read-back window and sees Gmail's SENT copy.
+    jest.mocked(matchThread).mockResolvedValueOnce({
+      messageThreadId: threadId,
+      matchedBy: 'token-references',
+      confidence: 'high',
+    })
+    const pollDuringReadBack = await ingestInboundMessageCommand.execute(
+      {
+        channelId: channel.id,
+        providerKey: 'gmail',
+        channelType: 'email',
+        scope,
+        message: {
+          externalMessageId: 'gmail-minted@mail.gmail.com',
+          externalConversationId: gmailThreadRef,
+          senderIdentifier: 'alice@gmail.com',
+          subject: 'Proposal',
+          body: 'Please find details attached',
+          bodyFormat: 'text',
+          timestamp: new Date(),
+          channelPayload: { to: [{ address: 'bob@example.com' }] },
+          channelContentType: 'email/mime',
+          channelMetadata: {
+            messageId: 'gmail-minted@mail.gmail.com',
+            providerMessageId: 'gm-msg-9077',
+            isSentCopy: true,
+          },
+        },
+      } as never,
+      ctxFor(),
+    )
+    expect(pollDuringReadBack).toMatchObject({
+      status: 'duplicate',
+      conversationId: conversation.id,
+      channelLinkId: link.id,
+      existingDirection: 'outbound',
+    })
+
+    // Delivery 1 finishes after failed read-back (no Gmail Message-ID, only providerMessageId).
+    releaseReadBack()
+    const delivery1Result = await delivery1
+    expect(delivery1Result).toMatchObject({ status: 'delivered', channelLinkId: link.id })
+
+    // Next poll after failed read-back still dedups via providerMessageId.
+    const pollAfterFailedReadBack = await ingestInboundMessageCommand.execute(
+      {
+        channelId: channel.id,
+        providerKey: 'gmail',
+        channelType: 'email',
+        scope,
+        message: {
+          externalMessageId: 'gmail-minted@mail.gmail.com',
+          externalConversationId: gmailThreadRef,
+          senderIdentifier: 'alice@gmail.com',
+          subject: 'Proposal',
+          body: 'Please find details attached',
+          bodyFormat: 'text',
+          timestamp: new Date(),
+          channelPayload: { to: [{ address: 'bob@example.com' }] },
+          channelContentType: 'email/mime',
+          channelMetadata: {
+            messageId: 'gmail-minted@mail.gmail.com',
+            providerMessageId: 'gm-msg-9077',
+            isSentCopy: true,
+          },
+        },
+      } as never,
+      ctxFor(),
+    )
+    expect(pollAfterFailedReadBack).toMatchObject({
+      status: 'duplicate',
+      conversationId: conversation.id,
+      channelLinkId: link.id,
+      existingDirection: 'outbound',
+    })
+
+    const check = rootEm()
+    const storedConvs = await check.find(ExternalConversation, { channelId: channel.id })
+    expect(storedConvs).toHaveLength(1)
+    expect(storedConvs[0].externalConversationId).toBe(gmailThreadRef)
+    const storedMsgs = await check.find(ExternalMessage, { channelId: channel.id })
+    expect(storedMsgs).toHaveLength(1)
+    const storedLink = await check.findOneOrFail(MessageChannelLink, { id: link.id })
+    expect(storedLink.deliveryStatus).toBe('sent')
+    expect(storedLink.channelMetadata).toMatchObject({
+      messageId: 'client-built@gmail.com',
+      providerMessageId: 'gm-msg-9077',
+    })
+    expect(storedLink.channelMetadata).not.toHaveProperty('deliveryClaimToken')
+    expect(storedLink.channelMetadata).not.toHaveProperty('deliveryClaimExpiresAt')
   }, 60_000)
 })

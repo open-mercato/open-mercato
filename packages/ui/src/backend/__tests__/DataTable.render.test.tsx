@@ -64,7 +64,7 @@ describe('DataTable SSR render', () => {
       rerender(
         <QueryClientProvider client={queryClient}>
           <I18nProvider locale="en" dict={{}}>
-            <DataTable columns={columns} data={[]} title="People" titleHeadingLevel={1} embedded />
+            <DataTable columns={columns} data={[]} title="People" titleHeadingLevel={1} />
           </I18nProvider>
         </QueryClientProvider>,
       )

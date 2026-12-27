@@ -29,7 +29,7 @@ seed_prebuilt() {
   fi
   for pkg in core shared ui cli cache content checkout events onboarding queue search scheduler ai-assistant create-app documents \
     assisted-selling availability cart customer-groups ecommerce ledger promotions \
-    cache-provider-jsonfile cache-provider-kit cache-provider-memory cache-provider-redis-legacy cache-provider-sqlite kms-driver-vault fulltext-meilisearch search-token-provider-postgres scheduler-provider-bullmq scheduler-provider-local scheduler-provider-postgres scheduler-trigger-bullmq scheduler-trigger-postgres \
+    cache-provider-jsonfile cache-provider-kit cache-provider-memory cache-provider-redis-legacy cache-provider-sqlite kms-driver-vault fulltext-meilisearch search-token-provider-postgres scheduler-provider-bullmq scheduler-provider-local scheduler-provider-postgres \
     queue-provider-bullmq queue-provider-kit queue-provider-local \
     storage-provider-local \
     event-transport-provider-postgres \

@@ -1,3 +1,4 @@
+import { reportAiAssistantError } from '../../../../lib/report-ai-assistant-error'
 import { z } from 'zod'
 import type { AiAgentDefinition } from '../../../../lib/ai-agent-definition'
 import type { AiToolDefinition } from '../../../../lib/types'
@@ -15,6 +16,8 @@ const runAiAgentTextMock = jest.fn()
 const createOrGetConversationMock = jest.fn()
 const appendConversationMessageMock = jest.fn()
 
+jest.mock('../../../../lib/report-ai-assistant-error')
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
 }))
@@ -23,6 +26,12 @@ const resolveToolPrincipalIdsMock = jest.fn()
 
 jest.mock('../../../../lib/api-key-principal', () => ({
   resolveToolPrincipalIds: (...args: unknown[]) => resolveToolPrincipalIdsMock(...args),
+}))
+
+const resolveAiToolScopeMock = jest.fn()
+
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  resolveAiToolScope: (...args: unknown[]) => resolveAiToolScopeMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -489,6 +498,34 @@ describe('POST /api/ai/chat', () => {
     )
   })
 
+  it('returns 403 conversation_read_only and does not invoke runAiAgentText when createOrGet throws AiChatConversationAccessError', async () => {
+    seedAgentRegistryForTests([
+      makeAgent({
+        id: 'customers.assistant',
+        moduleId: 'customers',
+      }),
+    ])
+    const accessError = new Error('Conversation is not accessible to the caller.')
+    accessError.name = 'AiChatConversationAccessError'
+    createOrGetConversationMock.mockRejectedValueOnce(accessError)
+
+    const response = await POST(
+      buildRequest({
+        agent: 'customers.assistant',
+        body: {
+          conversationId: 'conv-other-user',
+          messages: [{ id: 'msg-user-1', role: 'user', content: 'Trying to reply to shared chat' }],
+        },
+      }) as any,
+    )
+
+    expect(response.status).toBe(403)
+    const json = await response.json()
+    expect(json.code).toBe('conversation_read_only')
+    expect(runAiAgentTextMock).not.toHaveBeenCalled()
+    expect(appendConversationMessageMock).not.toHaveBeenCalled()
+  })
+
 
   it('persists the end-of-turn citations chunk as a citations ui part', async () => {
     seedAgentRegistryForTests([makeAgent({ id: 'customers.assistant', moduleId: 'customers' })])
@@ -541,6 +578,21 @@ describe('POST /api/ai/chat', () => {
     expect(response.status).toBe(400)
     expect(await response.json()).toMatchObject({ code: 'baseurl_not_allowlisted' })
     expect(appendConversationMessageMock).not.toHaveBeenCalled()
+  })
+
+  it('returns a generic 500 and reports an unexpected dispatch failure', async () => {
+    seedAgentRegistryForTests([makeAgent({ id: 'customers.assistant', moduleId: 'customers' })])
+    const failure = new Error('Mock runtime failure')
+    runAiAgentTextMock.mockRejectedValueOnce(failure)
+
+    const response = await POST(buildRequest({
+      agent: 'customers.assistant',
+      body: { messages: [{ role: 'user', content: 'Test message' }] },
+    }) as Parameters<typeof POST>[0])
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'Agent dispatch failed.', code: 'internal_error' })
+    expect(reportAiAssistantError).toHaveBeenCalledWith(failure, 'ai_assistant.chat_dispatch_failed')
   })
 
   it('maps AgentPolicyError thrown by the runtime to the canonical HTTP status', async () => {
@@ -1033,6 +1085,125 @@ describe('POST /api/ai/chat', () => {
       const response = await POST(buildRequestWithLoopBudget('tight') as any)
 
       expect(response.status).toBe(200)
+    })
+  })
+
+  describe('organization allowlist resolution for org-less callers (#13997)', () => {
+    it('passes resolved allowedOrganizationIds to runAiAgentText for an org-less API key', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'catalog.assistant',
+          moduleId: 'catalog',
+          requiredFeatures: ['catalog.products.view'],
+        }),
+      ])
+      authMock.mockResolvedValueOnce({
+        sub: 'api_key:key-org-b',
+        tenantId: 'tenant-1',
+        orgId: null,
+        isApiKey: true,
+        keyId: 'key-org-b',
+      })
+      loadAclMock.mockResolvedValueOnce({
+        features: ['ai_assistant.view', 'catalog.products.view'],
+        isSuperAdmin: false,
+      })
+      resolveToolPrincipalIdsMock.mockResolvedValueOnce({ principalApiKeyId: 'key-org-b' })
+      resolveAiToolScopeMock.mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        organizationIds: ['org-b'],
+        denyAll: false,
+        where: { tenantId: 'tenant-1', organizationId: { $in: ['org-b'] } },
+      })
+
+      const response = await POST(
+        buildRequest({
+          agent: 'catalog.assistant',
+          body: {
+            messages: [{ role: 'user', content: 'Inspect attachment' }],
+            attachmentIds: ['att-org-a'],
+          },
+        }) as any,
+      )
+
+      expect(response.status).toBe(200)
+      expect(resolveAiToolScopeMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId: 'tenant-1',
+          organizationId: null,
+          userId: 'api_key:key-org-b',
+          principalApiKeyId: 'key-org-b',
+          tool: { requiredFeatures: ['ai_assistant.view', 'catalog.products.view'] },
+        }),
+      )
+      const callArg = runAiAgentTextMock.mock.calls[0][0] as {
+        authContext: { allowedOrganizationIds?: string[] | null }
+      }
+      expect(callArg.authContext.allowedOrganizationIds).toEqual(['org-b'])
+    })
+
+    it('passes allowedOrganizationIds: [] when resolveAiToolScope denies an org-less API key', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({ id: 'catalog.assistant', moduleId: 'catalog' }),
+      ])
+      authMock.mockResolvedValueOnce({
+        sub: 'api_key:key-empty',
+        tenantId: 'tenant-1',
+        orgId: null,
+        isApiKey: true,
+        keyId: 'key-empty',
+      })
+      resolveToolPrincipalIdsMock.mockResolvedValueOnce({ principalApiKeyId: 'key-empty' })
+      resolveAiToolScopeMock.mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        organizationIds: [],
+        denyAll: true,
+        where: { tenantId: 'tenant-1', organizationId: { $in: [] } },
+      })
+
+      const response = await POST(
+        buildRequest({
+          agent: 'catalog.assistant',
+          body: { messages: [{ role: 'user', content: 'hi' }], attachmentIds: ['att-1'] },
+        }) as any,
+      )
+
+      expect(response.status).toBe(200)
+      const callArg = runAiAgentTextMock.mock.calls[0][0] as {
+        authContext: { allowedOrganizationIds?: string[] | null }
+      }
+      expect(callArg.authContext.allowedOrganizationIds).toEqual([])
+    })
+
+    it('does not restrict allowedOrganizationIds for a superadmin with orgId: null', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({ id: 'catalog.assistant', moduleId: 'catalog' }),
+      ])
+      authMock.mockResolvedValueOnce({
+        sub: 'api_key:key-super',
+        tenantId: 'tenant-1',
+        orgId: null,
+        isApiKey: true,
+        keyId: 'key-super',
+      })
+      loadAclMock.mockResolvedValueOnce({ features: ['*'], isSuperAdmin: true })
+      resolveToolPrincipalIdsMock.mockResolvedValueOnce({ principalApiKeyId: 'key-super' })
+
+      const response = await POST(
+        buildRequest({
+          agent: 'catalog.assistant',
+          body: { messages: [{ role: 'user', content: 'hi' }], attachmentIds: ['att-1'] },
+        }) as any,
+      )
+
+      expect(response.status).toBe(200)
+      expect(resolveAiToolScopeMock).not.toHaveBeenCalled()
+      const callArg = runAiAgentTextMock.mock.calls[0][0] as {
+        authContext: { allowedOrganizationIds?: string[] | null }
+      }
+      expect(callArg.authContext.allowedOrganizationIds).toBeUndefined()
     })
   })
 })

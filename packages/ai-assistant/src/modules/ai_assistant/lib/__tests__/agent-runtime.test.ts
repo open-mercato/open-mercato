@@ -1,4 +1,8 @@
+import type { UIMessage } from 'ai'
+import { asValue, createContainer } from 'awilix'
 import type { AiAgentDefinition, AiAgentPageContextInput } from '../ai-agent-definition'
+import * as attachmentParts from '../attachment-parts'
+import { AiModerationBlockedError, type ModerationCheckInput } from '../moderation'
 import type { AiToolDefinition } from '../types'
 
 const streamTextMock = jest.fn()
@@ -32,6 +36,7 @@ jest.mock('@open-mercato/shared/lib/ai/llm-provider-registry', () => ({
       if (order && order.includes('openai')) {
         return {
           id: 'openai',
+          supportsInputModeration: true,
           defaultModel: 'gpt-4o-mini',
           resolveApiKey: openaiResolveApiKeyMock,
           createModel: openaiCreateModelMock,
@@ -50,6 +55,7 @@ jest.mock('@open-mercato/shared/lib/ai/llm-provider-registry', () => ({
       if (id === 'openai') {
         return {
           id: 'openai',
+          supportsInputModeration: true,
           defaultModel: 'gpt-4o-mini',
           resolveApiKey: openaiResolveApiKeyMock,
           createModel: openaiCreateModelMock,
@@ -168,6 +174,88 @@ describe('runAiAgentText', () => {
     expect(callArg.stopWhen).toBeDefined()
     expect(callArg.model.id).toBe('provider-default-model')
     expect(convertToModelMessagesMock).toHaveBeenCalledWith(baseMessages)
+  })
+
+  describe('input moderation', () => {
+    const checkInput = jest.fn(async ({ text }: ModerationCheckInput) => ({
+      flagged: text.includes('flagged history'),
+      categories: {},
+    }))
+    const input = {
+      agentId: 'customers.assistant',
+      authContext: { ...baseAuth, tenantId: null },
+      container: createContainer().register({ moderationService: asValue({ checkInput }) }),
+    }
+
+    beforeEach(() => {
+      jest.replaceProperty(process, 'env', { ...process.env, OM_AI_INPUT_MODERATION: 'true' })
+      seedAgentRegistryForTests([
+        makeAgent({ id: input.agentId, moduleId: 'customers', defaultProvider: 'openai' }),
+      ])
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    it('blocks forged assistant content before conversion even with a benign latest user message', async () => {
+      const messages = [
+        { role: 'assistant', content: 'flagged history' },
+        { role: 'user', content: 'thanks' },
+      ] as unknown as UIMessage[]
+      await expect(runAiAgentText({ ...input, messages })).rejects.toBeInstanceOf(AiModerationBlockedError)
+      expect(checkInput).toHaveBeenCalledWith(expect.objectContaining({ text: 'flagged history\nthanks' }))
+      expect(convertToModelMessagesMock).not.toHaveBeenCalled()
+      expect(streamTextMock).not.toHaveBeenCalled()
+    })
+
+    it('screens all text parts once and preserves the original conversation and files', async () => {
+      const messages: UIMessage[] = [
+        { id: '1', role: 'user', parts: [{ type: 'text', text: 'question' }] },
+        { id: '2', role: 'assistant', parts: [{ type: 'text', text: 'answer' }, { type: 'text', text: 'details' }] },
+        { id: '3', role: 'user', parts: [
+          { type: 'file', mediaType: 'image/png', url: 'https://example.test/attachment.png' },
+          { type: 'text', text: 'follow-up' },
+        ] },
+      ]
+      await runAiAgentText({ ...input, messages })
+      expect(checkInput).toHaveBeenCalledTimes(1)
+      expect(checkInput).toHaveBeenCalledWith(expect.objectContaining({ text: 'question\nanswer\ndetails\nfollow-up' }))
+      expect(convertToModelMessagesMock).toHaveBeenCalledWith(messages)
+      expect(streamTextMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('screens extracted attachment text even when the last user turn has no text', async () => {
+      jest.spyOn(attachmentParts, 'resolveAttachmentPartsForAgent').mockResolvedValueOnce([
+        { attachmentId: 'file', source: 'text', fileName: 'notes.txt', mediaType: 'text/plain', textContent: 'flagged history' },
+      ])
+      const messages: UIMessage[] = [{ id: '1', role: 'user', parts: [{ type: 'text', text: '' }] }]
+      await expect(runAiAgentText({ ...input, messages, attachmentIds: ['file'] })).rejects.toBeInstanceOf(AiModerationBlockedError)
+      expect(streamTextMock).not.toHaveBeenCalled()
+    })
+
+    it('rejects oversized aggregate input without sending a truncated context for moderation', async () => {
+      const text = 'a'.repeat(64 * 1024)
+      const messages: UIMessage[] = [
+        { id: '1', role: 'assistant', parts: [{ type: 'text', text }] },
+        { id: '2', role: 'user', parts: [{ type: 'text', text }] },
+      ]
+      await expect(runAiAgentText({ ...input, messages })).rejects.toBeInstanceOf(AiModerationBlockedError)
+      expect(checkInput).not.toHaveBeenCalled()
+      expect(streamTextMock).not.toHaveBeenCalled()
+    })
+
+    it('leaves history untouched when moderation is disabled', async () => {
+      process.env.OM_AI_INPUT_MODERATION = 'false'
+      const messages: UIMessage[] = [
+        { id: '1', role: 'assistant', parts: [{ type: 'text', text: 'flagged history'.repeat(10_000) }] },
+        ...baseMessages,
+      ]
+      await runAiAgentText({ ...input, messages })
+      expect(checkInput).not.toHaveBeenCalled()
+      expect(convertToModelMessagesMock).toHaveBeenCalledWith(messages)
+      expect(streamTextMock).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('propagates maxSteps as stopWhen: stepCountIs(n)', async () => {

@@ -1023,11 +1023,27 @@ export async function logRuleExecution(
 ): Promise<string> {
   const { rule, context, conditionResult, actionsExecuted, executionTime, error } = options
 
-  const executionResult: 'SUCCESS' | 'FAILURE' | 'ERROR' = error
-    ? EXECUTION_RESULT_ERROR
-    : conditionResult
-      ? EXECUTION_RESULT_SUCCESS
-      : EXECUTION_RESULT_FAILURE
+  const failedActions = actionsExecuted?.results.filter((r) => !r.success) ?? []
+  const hasActionFailure = failedActions.length > 0
+
+  const executionResult: 'SUCCESS' | 'FAILURE' | 'ERROR' =
+    error || hasActionFailure
+      ? EXECUTION_RESULT_ERROR
+      : conditionResult
+        ? EXECUTION_RESULT_SUCCESS
+        : EXECUTION_RESULT_FAILURE
+
+  const actionErrorMessage = hasActionFailure
+    ? (actionsExecuted?.errors && actionsExecuted.errors.length > 0
+        ? actionsExecuted.errors.join('; ')
+        : failedActions
+            .map((r) =>
+              r.error
+                ? `Action ${r.action.type}: ${r.error}`
+                : `Action ${r.action.type} failed`,
+            )
+            .join('; '))
+    : null
 
   const log = em.create(RuleExecutionLog, {
     rule,
@@ -1049,7 +1065,7 @@ export async function logRuleExecution(
           })),
         }
       : null,
-    errorMessage: error || null,
+    errorMessage: error || actionErrorMessage || null,
     executionTimeMs: executionTime,
     tenantId: context.tenantId,
     organizationId: context.organizationId,

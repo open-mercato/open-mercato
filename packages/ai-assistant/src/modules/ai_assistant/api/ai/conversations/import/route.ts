@@ -10,6 +10,7 @@ import {
   createConversationStorage,
   serializeAiChatConversation,
 } from '../../../../lib/conversation-storage'
+import { reportAiAssistantError } from '../../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -116,10 +117,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       return jsonError(404, error.message, 'conversation_not_found')
     }
     logger.error('AI Conversation Import — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to import conversation.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.conversation_import_failed')
+    return jsonError(500, 'Failed to import conversation.', 'internal_error')
   }
 }

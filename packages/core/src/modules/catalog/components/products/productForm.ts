@@ -5,6 +5,10 @@ import { formatLocaleNumberInput, parseLocaleNumber } from "@open-mercato/shared
 import type { ReferenceUnitCode } from "@open-mercato/shared/lib/units/unitCodes";
 import {
   CATALOG_CONFIGURABLE_PRODUCT_TYPES,
+  CATALOG_SKU_FORMAT_ERROR_KEY,
+  CATALOG_SKU_MAX_LENGTH,
+  isCatalogSkuFormatValid,
+  isUnchangedCatalogSku,
   type CatalogProductOptionSchema,
   type CatalogProductType,
 } from "../../data/types";
@@ -219,12 +223,9 @@ export const productFormSchema = z
       .optional(),
     sku: z
       .string()
+      .refine(isCatalogSkuFormatValid, "catalog.products.validation.skuFormat")
       .trim()
-      .regex(
-        /^[A-Za-z0-9\-_\.]*$/,
-        "catalog.products.validation.skuFormat",
-      )
-      .max(191)
+      .max(CATALOG_SKU_MAX_LENGTH)
       .optional(),
     productType: z.string().optional(),
     description: z.string().optional(),
@@ -353,7 +354,56 @@ export const productFormSchema = z
       !data.availableUntil ||
       new Date(data.availableUntil) >= new Date(data.availableFrom),
     { message: 'catalog.products.validation.availabilityDateRange', path: ['availableUntil'] }
-  );
+  )
+  .superRefine((data, ctx) => {
+    if (!Array.isArray(data.variants)) return;
+    data.variants.forEach((variant, index) => {
+      if (!variant || typeof variant !== "object") return;
+      const rawSku = (variant as { sku?: unknown }).sku;
+      if (typeof rawSku !== "string" || rawSku.length === 0) return;
+      if (!isCatalogSkuFormatValid(rawSku)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["variants", index, "sku"],
+          message: CATALOG_SKU_FORMAT_ERROR_KEY,
+        });
+        return;
+      }
+      if (rawSku.trim().length > CATALOG_SKU_MAX_LENGTH) {
+        ctx.addIssue({
+          code: "too_big",
+          maximum: CATALOG_SKU_MAX_LENGTH,
+          origin: "string",
+          inclusive: true,
+          path: ["variants", index, "sku"],
+        });
+      }
+    });
+  });
+
+export function validateProductEditFormValues(
+  formValues: ProductFormValues,
+  initialSku: string | null | undefined,
+  locale?: string,
+) {
+  const skuUnchanged = isUnchangedCatalogSku(formValues.sku, initialSku);
+  const canonicalValues = withCanonicalUomFields(formValues, locale);
+  const validationInput = skuUnchanged
+    ? { ...canonicalValues, sku: undefined }
+    : canonicalValues;
+  return {
+    parsed: productFormSchema.safeParse(validationInput),
+    skuUnchanged,
+  };
+}
+
+export function buildProductSkuUpdateField(
+  submittedSku: string | null | undefined,
+  skuUnchanged: boolean,
+): { sku?: string | null } {
+  if (skuUnchanged) return {};
+  return { sku: submittedSku?.trim() || null };
+}
 
 // The UoM fields below stay raw locale-typed text while the user is editing them
 // (`ProductUomSection`, issue #5828), so `z.coerce.number()` — which only accepts a dot

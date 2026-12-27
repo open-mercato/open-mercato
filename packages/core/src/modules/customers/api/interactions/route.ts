@@ -21,7 +21,7 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { CustomerDeal, CustomerInteraction, type CustomerInteractionMeetingDetails } from '../../data/entities'
+import { CustomerDeal, CustomerEntity, CustomerInteraction, type CustomerInteractionMeetingDetails } from '../../data/entities'
 import { interactionUserKey, loadInteractionAuthors } from '../../lib/interactionUsers'
 import { calendarTimezoneSchema, interactionBodyFormatSchema, interactionCreateSchema, interactionMeetingDetailsSchema, interactionUpdateSchema, type InteractionBodyFormat } from '../../data/validators'
 import { parseScopedCommandInput } from '../utils'
@@ -36,6 +36,7 @@ import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decry
 import { type EncryptedSortCandidate, matchesDecryptedActor, matchesDecryptedSearch, resolveEncryptedSearchMaxRows, resolveEncryptedSortPage } from './encryptedSortPage'
 import { createDecryptedFieldsOverlay } from './decryptedFields'
 import { resolveEncryptedFieldsAcrossOrganizations } from './encryptedScopeFields'
+import { resolveInteractionCreateOrganization } from './createOrganization'
 import { resolveCanonicalActivityTargetId } from '../../lib/legacyActivityBridge'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -115,7 +116,11 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(interactionCreateSchema, raw ?? {}, ctx, translate)
+        const normalizedRaw =
+          raw && typeof raw === 'object'
+            ? await resolveInteractionCreateOrganization(raw as Record<string, unknown>, ctx)
+            : {}
+        return parseScopedCommandInput(interactionCreateSchema, normalizedRaw, ctx, translate)
       },
       response: ({ result }) => ({ id: result?.interactionId ?? result?.id ?? null }),
       status: 201,
@@ -379,11 +384,12 @@ const INTERACTION_LIST_COLUMNS = [
 
 const appointmentStart = sql<Date>`coalesce(occurred_at, scheduled_at)`
 const appointmentDuration = sql`make_interval(mins => coalesce(duration_minutes, 30))`
+const allDaySpan = sql`make_interval(days => greatest(1, round(duration_minutes / 1440.0)::integer))`
 
 function appointmentOverlap(from: Date, to: Date, fallbackTimezone: string) {
   return sql<boolean>`case when all_day then (
     select least(default_start, case when (alternate_start at time zone event_zone) = local_day then alternate_start end) < ${to}
-      and least(default_end, case when (alternate_end at time zone event_zone) = local_day + interval '1 day' then alternate_end end) > ${from}
+      and least(default_end, case when (alternate_end at time zone event_zone) = local_end then alternate_end end) > ${from}
     from (values (array(select lower(name) from pg_catalog.pg_timezone_names))) as known(zone_names)
     cross join lateral (values (
       case
@@ -395,11 +401,12 @@ function appointmentOverlap(from: Date, to: Date, fallbackTimezone: string) {
     cross join lateral (values (
       date_trunc('day', ${appointmentStart} at time zone event_zone)
     )) as boundary(local_day)
+    cross join lateral (values (local_day + ${allDaySpan})) as span(local_end)
     cross join lateral (values (
       local_day at time zone event_zone,
       ((local_day - interval '1 day') at time zone event_zone) + interval '24 hours',
-      (local_day + interval '1 day') at time zone event_zone,
-      (local_day at time zone event_zone) + interval '24 hours'
+      local_end at time zone event_zone,
+      ((local_end - interval '1 day') at time zone event_zone) + interval '24 hours'
     )) as candidates(default_start, alternate_start, default_end, alternate_end)
   ) else (
     coalesce(duration_minutes, 30) > 0 and ${appointmentStart} < ${to} and ${appointmentStart} + ${appointmentDuration} > ${from}
@@ -463,7 +470,7 @@ function applyInteractionListFilters(
   }
   if (query.overlap === 'true' && query.from && query.to) {
     if (query.recurrenceMasters === 'true') {
-      const recurrenceTail = sql`case when all_day then interval '2 days' else ${appointmentDuration} + interval '1 day' end`
+      const recurrenceTail = sql`(case when all_day then ${allDaySpan} else ${appointmentDuration} end) + interval '1 day'`
       return q.where('recurrence_rule', 'is not', null)
         .where(sql<boolean>`${appointmentStart} < ${query.to}`)
         .where(sql<boolean>`(recurrence_end is null or recurrence_end + ${recurrenceTail} > ${query.from})`)
@@ -553,7 +560,12 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
     }
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const { organizationIds: readableOrganizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+    const { organizationIds: scopedOrganizationIds, rbacOrganizationId } = resolveOrganizationScopeFilter(scope, auth)
+    // Preserve descendant organizations in `scope.filterIds` when a parent org is
+    // selected (while keeping empty `filterIds: []` as an explicit deny-all scope).
+    const readableOrganizationIds = Array.isArray(scope?.filterIds)
+      ? scope.filterIds
+      : scopedOrganizationIds
     if (query.organizationId) {
       const withinReadScope = (scope.filterIds ?? readableOrganizationIds)?.includes(query.organizationId) ?? true
       const canView = withinReadScope && await container.resolve<RbacService>('rbacService').userHasAllFeatures(

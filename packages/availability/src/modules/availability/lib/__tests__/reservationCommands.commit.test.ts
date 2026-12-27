@@ -5,7 +5,6 @@ import {
   beginTransactionLifetime,
   completeTransactionLifetime,
 } from '@open-mercato/shared/lib/commands/transaction-lifetime'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { AvailabilityReservation } from '../../data/entities'
 import { commitAvailability } from '../reservationCommands'
 
@@ -542,21 +541,20 @@ describe('commitAvailability', () => {
     expect(store.casUpdates.at(-2)?.where).toMatchObject({ status: 'expired' })
   })
 
-  it('surfaces the gate error for a deleted variant during recovery and writes nothing', async () => {
+  it('marks the hold stock_lost when the recovery re-gate answers a deleted variant as a shortfall line', async () => {
     const store = createHoldStore(makeHold({ status: 'expired' }))
     const wms = createWms(store.calls, {
-      gate: () => {
-        throw new CrudHttpError(409, { error: 'insufficient_stock' })
-      },
+      gate: () => ({ ok: false, lines: [{ key: LINE_ONE, requested: 3, sellable: 0 }] }),
     })
-    const { container } = createContainer(store.em, wms)
+    const { container, createForFeature } = createContainer(store.em, wms)
 
-    await expect(commitAvailability(container, commitInput(), callerCtx(container))).rejects.toMatchObject({
-      status: 409,
-      body: { error: 'insufficient_stock' },
-    })
-    expect(store.state.hold).toMatchObject({ status: 'expired', orderId: null })
-    expect(eventIds()).toEqual([])
+    const result = await commitAvailability(container, commitInput(), callerCtx(container))
+
+    const shortfall = [{ catalogProductId: PRODUCT_ID, catalogVariantId: VARIANT_ID, requested: 3, available: 0 }]
+    expect(result).toEqual({ reservationId: HOLD_ID, status: 'stock_lost', shortfall })
+    expect(store.state.hold).toMatchObject({ status: 'stock_lost', orderId: ORDER_ID, shortfall })
+    expect(eventIds()).toEqual(['availability.shortfall.detected'])
+    expect(createForFeature).toHaveBeenCalledTimes(1)
   })
 
   it('defers the committed work to the caller lifetime and drops it on rollback', async () => {

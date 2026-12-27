@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { sendEmail } from '@open-mercato/shared/lib/email/send'
+import { sendEmail, sendEmailWithResult, type EmailSendResult } from '@open-mercato/shared/lib/email/send'
 import { resolveDefaultEmailFromAddress } from '@open-mercato/shared/lib/email/config'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { defaultLocale } from '@open-mercato/shared/lib/i18n/config'
@@ -196,19 +196,21 @@ export async function sendMessageEmailToRecipient(params: {
     attachments: emailAttachments,
     tenantId: message.tenantId,
     organizationId: message.organizationId ?? null,
+    delivery: 'sync',
   })
 }
 
 export async function sendMessageEmailToExternal(params: {
   em?: EntityManager
   message: Message
-  email: string
+  email: string | string[]
+  sendSeparately?: boolean
   sender: SenderIdentity
   objects: MessageObject[]
   attachments: MessageEmailAttachment[]
   attachmentAccess?: MessageEmailAttachmentAccess
-}): Promise<void> {
-  const { message, email, sender, objects, attachments, attachmentAccess } = params
+}): Promise<EmailSendResult> {
+  const { message, email, sendSeparately, sender, objects, attachments, attachmentAccess } = params
   const copy = await buildEmailCopy(message.sentAt ?? new Date())
   const bodyHtml = await buildEmailBodyHtml(message)
   const emailAttachments = await mapAttachmentsForEmail(message, attachments, attachmentAccess)
@@ -219,8 +221,9 @@ export async function sendMessageEmailToExternal(params: {
     from: resolveDefaultEmailFromAddress() ?? null,
   })
 
-  await sendEmail({
+  const result = await sendEmailWithResult({
     to: email,
+    sendSeparately,
     subject: message.subject,
     react: MessageEmail({
       subject: message.subject,
@@ -241,4 +244,5 @@ export async function sendMessageEmailToExternal(params: {
     messageId: message.id,
     email,
   })
+  return result
 }

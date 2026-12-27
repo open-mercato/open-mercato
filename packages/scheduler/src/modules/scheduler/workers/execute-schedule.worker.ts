@@ -97,7 +97,7 @@ function startOccurrenceRenewal(em: EntityManager, authority: OccurrenceAuthorit
   }
 }
 
-type HandlerContext = { resolve: <T = unknown>(name: string) => T }
+type HandlerContext = { resolve: <T = unknown>(name: string) => T; container?: AppContainer }
 type RbacServiceLike = {
   tenantHasFeature(
     tenantId: string | null | undefined,
@@ -602,7 +602,7 @@ async function dispatchScheduleTarget(
 
     // Build the schedule-scoped command context after the allowlist/RBAC gate.
     // The gate authorized `actorUserId`; this must execute as that same identity.
-    const commandCtx = buildScheduledCommandContext(schedule, ctx as unknown as AppContainer, {
+    const commandCtx = buildScheduledCommandContext(schedule, (ctx.container ?? ctx) as unknown as AppContainer, {
       triggeredByUserId,
     })
     

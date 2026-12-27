@@ -35,7 +35,7 @@ export const metadata: WorkerMeta = {
   concurrency: envConcurrency ? parseInt(envConcurrency, 10) : DEFAULT_CONCURRENCY,
 }
 
-type HandlerContext = { resolve: <T = unknown>(name: string) => T }
+type HandlerContext = { resolve: <T = unknown>(name: string) => T; container?: AwilixContainer }
 
 /**
  * Process an invoke_agent job.
@@ -64,9 +64,8 @@ export default async function handle(
 
   const em = ctx.resolve<EntityManager>('em')
 
-  // Create a container-like object from ctx.resolve for the agent handler.
-  // The ctx already has the resolve method we need, we just need to cast it
-  const container = ctx as unknown as AwilixContainer
+  // Prefer the real per-job DI container when supplied by the worker runner.
+  const container = (ctx.container ?? ctx) as unknown as AwilixContainer
 
   await handleInvokeAgentJob(em, container, payload)
 }

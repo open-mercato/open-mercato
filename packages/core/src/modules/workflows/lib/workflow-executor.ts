@@ -33,6 +33,11 @@ import {
 } from './async-activity-wait'
 import { WORKFLOW_ENGINE_VERSION, isEngineVersionSupported } from './engine-version'
 import {
+  hasAnySubWorkflowParentLabel,
+  isSubWorkflowUuid,
+  readSubWorkflowParentLinkage,
+} from './sub-workflow-labels'
+import {
   WORKFLOW_ERROR_CONTEXT_KEY,
   buildErrorContextEntry,
   resolveStepFailureHandling,
@@ -51,7 +56,9 @@ import { scheduleWorkflowErrorHandler } from './error-handler'
 import { resolveRunOutcome } from './run-outcome'
 import { collectRunOutcomeEvidence } from './run-outcome-evidence'
 import { findWorkflowDefinition, findDefinitionForInstance } from './find-definition'
+import { normalizeWorkflowUserId } from './unattended-initiator'
 import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
+import { reportErrorSafely } from './report-error-safely'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitInstanceLifecycleEvent, emitInstanceParkTransition } from './instance-lifecycle-events'
 import { DRY_RUN_EVENT_TYPES } from './dry-run'
@@ -167,13 +174,6 @@ export interface WorkflowEventSummary {
   eventType: string
   occurredAt: Date
   data?: any
-}
-
-function normalizeWorkflowUserId(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.startsWith('trigger:')) return null
-  return trimmed
 }
 
 function resolveWorkflowExecutionUserId(
@@ -529,7 +529,7 @@ export async function executeWorkflow(
     const errors: string[] = []
 
     try {
-      const instance = await getWorkflowInstanceForExecution(trx, instanceId)
+      const instance = await getWorkflowInstanceForExecution(trx, instanceId, { refresh: true })
       if (!instance) {
         throw new WorkflowExecutionError(
           `Workflow instance not found: ${instanceId}`,
@@ -549,9 +549,9 @@ export async function executeWorkflow(
         return skipInitialExecution()
       }
 
-      if (instance.status === 'COMPLETED') {
+      if (instance.status === 'COMPLETED' || instance.status === 'FAILED' || instance.status === 'COMPENSATED') {
         return {
-          status: 'COMPLETED',
+          status: instance.status,
           currentStep: instance.currentStepId,
           context: instance.context,
           events: [],
@@ -1777,7 +1777,7 @@ async function completeWorkflowInstance(
         // step — otherwise a parent parked on this child stays PAUSED forever.
         // From the parent's perspective the sub-workflow did not succeed, so this
         // mirrors the normal-path enqueue below but always signals FAILED.
-        await enqueueSubWorkflowParentResume(instance, 'FAILED')
+        await enqueueSubWorkflowParentResume(em, instance, 'FAILED')
         // Terminal signal for external projections: the run did not succeed,
         // regardless of whether compensation left it COMPENSATED or FAILED
         // (payload `status` carries the actual post-compensation status).
@@ -1900,27 +1900,72 @@ async function completeWorkflowInstance(
     // resume the parent on the worker's own connection (never inline inside the
     // child's transaction — lock-ordering hazard). The worker guard skips the job
     // when the parent never parked (fully-synchronous fast path).
-    await enqueueSubWorkflowParentResume(instance, status)
+    await enqueueSubWorkflowParentResume(em, instance, status)
   }
 }
 
 /**
  * Enqueue a `resume_subworkflow_parent` job when a terminating instance carries a
- * parent linkage. Best-effort: a queue hiccup must not undo the just-persisted
- * terminal status, so failures are logged rather than thrown. The small delay
- * lets the parent's PAUSED flush become visible before the worker runs.
+ * verified parent linkage. Best-effort: a queue hiccup must not undo the
+ * just-persisted terminal status, so failures are logged rather than thrown.
+ * The small delay lets the parent's PAUSED flush become visible before the worker runs.
  */
 async function enqueueSubWorkflowParentResume(
+  em: EntityManager,
   instance: WorkflowInstance,
   childStatus: 'COMPLETED' | 'FAILED'
 ): Promise<void> {
   const labels = instance.metadata?.labels
-  const parentInstanceId = labels?.parentInstanceId
-  const parentStepId = labels?.parentStepId
-  const parentStepInstanceId = labels?.parentStepInstanceId
-  if (!parentInstanceId || !parentStepId || !parentStepInstanceId) return
+  const linkage = readSubWorkflowParentLinkage(labels)
+  if (!linkage) {
+    if (hasAnySubWorkflowParentLabel(labels)) {
+      logger.warn('skipping parent-resume enqueue — incomplete or malformed sub-workflow parent labels', {
+        childInstanceId: instance.id,
+      })
+    }
+    return
+  }
+  const { parentInstanceId, parentStepId, parentStepInstanceId } = linkage
+
+  if (!isSubWorkflowUuid(instance.id)) {
+    logger.warn('skipping parent-resume enqueue — invalid child instance id', {
+      childInstanceId: instance.id,
+      parentInstanceId,
+    })
+    return
+  }
 
   try {
+    // Verify that the claimed parent step actually launched this child instance
+    // (defense in depth against forged or stale parent linkage labels).
+    const startedEvent = await findOneWithDecryption(
+      em as PostgreSqlEntityManager,
+      WorkflowEvent,
+      {
+        workflowInstanceId: parentInstanceId,
+        stepInstanceId: parentStepInstanceId,
+        eventType: 'SUB_WORKFLOW_STARTED',
+        tenantId: instance.tenantId,
+        organizationId: instance.organizationId,
+      },
+      { orderBy: { occurredAt: 'DESC', id: 'DESC' } },
+      { tenantId: instance.tenantId, organizationId: instance.organizationId },
+    )
+    const expectedChildInstanceId =
+      typeof startedEvent?.eventData?.childInstanceId === 'string'
+        ? startedEvent.eventData.childInstanceId
+        : null
+    if (!expectedChildInstanceId || expectedChildInstanceId !== instance.id) {
+      logger.warn('skipping parent-resume enqueue — child instance does not match parent SUB_WORKFLOW_STARTED event', {
+        childInstanceId: instance.id,
+        parentInstanceId,
+        parentStepId,
+        parentStepInstanceId,
+        expectedChildInstanceId,
+      })
+      return
+    }
+
     const { createModuleQueue } = await import('@open-mercato/queue')
     const { WORKFLOW_ACTIVITIES_QUEUE_NAME } = await import('./activity-queue-types')
     const { INVOKE_AGENT_ENQUEUE_DELAY_MS } = await import('./activity-executor')
@@ -1947,6 +1992,10 @@ async function enqueueSubWorkflowParentResume(
       parentInstanceId,
       error: error instanceof Error ? error.message : String(error),
     })
+    reportErrorSafely(error, {
+      module: 'workflows',
+      code: 'workflows.sub_workflow_parent_resume_enqueue_failed',
+    })
   }
 }
 
@@ -1960,12 +2009,26 @@ async function enqueueSubWorkflowParentResume(
  * @param container - DI container
  * @param instanceId - Workflow instance ID
  */
-export async function resumeWorkflowAfterActivities(
+export type AsyncActivityReconcileOutcome = 'resumed' | 'failed' | 'pending' | 'not_waiting' | 'error'
+
+export interface AsyncActivityReconcileResult {
+  outcome: AsyncActivityReconcileOutcome
+  waitCleared: boolean
+  error?: unknown
+}
+
+/**
+ * Reconcile a WAITING_FOR_ACTIVITIES instance or branch after its async jobs
+ * may have finished without throwing on expected pending/not-waiting states.
+ * Tracks `waitCleared` before invoking `executeWorkflow` so callers can tell
+ * a post-commit execution error apart from a pre-commit failure.
+ */
+export async function reconcileWorkflowAfterActivities(
   em: EntityManager,
   container: AwilixContainer,
   instanceId: string,
-  branchInstanceId?: string | null
-): Promise<void> {
+  branchInstanceId?: string | null,
+): Promise<AsyncActivityReconcileResult> {
   const transactionalEm = em as EntityManager & {
     transactional?: <TResult>(callback: (trx: EntityManager) => Promise<TResult>) => Promise<TResult>
   }
@@ -1974,24 +2037,39 @@ export async function resumeWorkflowAfterActivities(
   // instance) is WAITING_FOR_ACTIVITIES. Resume just that branch, then let the
   // interleaved loop continue. Missing branchInstanceId → legacy instance path.
   if (branchInstanceId) {
-    const { resumeBranchAfterActivities } = await import('./parallel-handler')
-    const branchResume = typeof transactionalEm.transactional === 'function'
-      ? await transactionalEm.transactional((trx) => resumeBranchAfterActivities(trx, container, instanceId, branchInstanceId))
-      : await resumeBranchAfterActivities(em, container, instanceId, branchInstanceId)
-    if (branchResume.continueExecution) {
+    let waitCleared = false
+    try {
+      const { resumeBranchAfterActivities } = await import('./parallel-handler')
+      const branchResume = typeof transactionalEm.transactional === 'function'
+        ? await transactionalEm.transactional((trx) => resumeBranchAfterActivities(trx, container, instanceId, branchInstanceId))
+        : await resumeBranchAfterActivities(em, container, instanceId, branchInstanceId)
+      if (!branchResume.continueExecution) {
+        return { outcome: 'pending', waitCleared: false }
+      }
+      waitCleared = true
       await executeWorkflow(em, container, instanceId)
+      return { outcome: 'resumed', waitCleared: true }
+    } catch (error) {
+      return { outcome: waitCleared ? 'resumed' : 'error', waitCleared, error }
     }
-    return
   }
 
-  const runResume = async (trx: EntityManager): Promise<{ continueExecution: boolean }> => {
+  const runResume = async (trx: EntityManager): Promise<{
+    outcome: 'resumed' | 'failed' | 'pending' | 'not_waiting'
+    waitCleared: boolean
+    continueExecution: boolean
+  }> => {
+    // Lock by id without filtering on status: under PostgreSQL READ COMMITTED,
+    // `WHERE id = $1 AND status = 'WAITING_FOR_ACTIVITIES' FOR UPDATE` skips
+    // waiting on a writer holding the lock on the pre-commit RUNNING row and
+    // returns null immediately, dropping the resume if the last async job
+    // finishes before the transition transaction commits.
     const instance = await trx.findOne(WorkflowInstance, {
       id: instanceId,
-      status: 'WAITING_FOR_ACTIVITIES',
-    }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
 
-    if (!instance) {
-      throw new Error('Workflow instance not waiting for activities')
+    if (!instance || instance.status !== 'WAITING_FOR_ACTIVITIES') {
+      return { outcome: 'not_waiting', waitCleared: false, continueExecution: false }
     }
 
     const pendingJobIds = readPendingAsyncJobIds(instance.context._pendingAsyncActivities)
@@ -2010,7 +2088,7 @@ export async function resumeWorkflowAfterActivities(
     const wait = resolveAsyncActivityWait(pendingJobIds, outcomeEvents)
 
     if (!wait.settled) {
-      throw new Error('Activities still pending')
+      return { outcome: 'pending', waitCleared: false, continueExecution: false }
     }
 
     const completedEvents = wait.completed
@@ -2042,7 +2120,7 @@ export async function resumeWorkflowAfterActivities(
         organizationId: instance.organizationId,
       })
 
-      return { continueExecution: false }
+      return { outcome: 'failed', waitCleared: true, continueExecution: false }
     }
 
     for (const event of completedEvents) {
@@ -2074,7 +2152,7 @@ export async function resumeWorkflowAfterActivities(
         organizationId: instance.organizationId,
       })
 
-      return { continueExecution: true }
+      return { outcome: 'resumed', waitCleared: true, continueExecution: true }
     }
 
     logger.debug('Completing pending transition', {
@@ -2145,7 +2223,7 @@ export async function resumeWorkflowAfterActivities(
     )
 
     if (stepResult.status === 'FAILED') {
-      return await handleExecutedStepFailure(trx, container, instance, {
+      const handled = await handleExecutedStepFailure(trx, container, instance, {
         failedStepId: pendingTransition.toStepId,
         fromStepId: resumedFromStepId,
         error: stepResult.error,
@@ -2154,17 +2232,50 @@ export async function resumeWorkflowAfterActivities(
         userId: resumeUserId,
         definition,
       })
+      return {
+        outcome: handled.continueExecution ? 'resumed' : 'failed',
+        waitCleared: true,
+        continueExecution: handled.continueExecution,
+      }
     }
 
-    return { continueExecution: true }
+    return { outcome: 'resumed', waitCleared: true, continueExecution: true }
   }
 
-  const resumeResult = typeof transactionalEm.transactional === 'function'
-    ? await transactionalEm.transactional((trx) => runResume(trx))
-    : await runResume(em)
+  let waitCleared = false
+  let resumeOutcome: AsyncActivityReconcileOutcome = 'error'
+  try {
+    const resumeResult = typeof transactionalEm.transactional === 'function'
+      ? await transactionalEm.transactional((trx) => runResume(trx))
+      : await runResume(em)
 
-  if (resumeResult.continueExecution) {
-    await executeWorkflow(em, container, instanceId)
+    waitCleared = resumeResult.waitCleared
+    resumeOutcome = resumeResult.outcome
+
+    if (resumeResult.continueExecution) {
+      await executeWorkflow(em, container, instanceId)
+    }
+    return { outcome: resumeResult.outcome, waitCleared: resumeResult.waitCleared }
+  } catch (error) {
+    return { outcome: waitCleared ? resumeOutcome : 'error', waitCleared, error }
+  }
+}
+
+export async function resumeWorkflowAfterActivities(
+  em: EntityManager,
+  container: AwilixContainer,
+  instanceId: string,
+  branchInstanceId?: string | null
+): Promise<void> {
+  const result = await reconcileWorkflowAfterActivities(em, container, instanceId, branchInstanceId)
+  if (result.error !== undefined) throw result.error
+  if (!branchInstanceId) {
+    if (result.outcome === 'not_waiting') {
+      throw new Error('Workflow instance not waiting for activities')
+    }
+    if (result.outcome === 'pending') {
+      throw new Error('Activities still pending')
+    }
   }
 }
 

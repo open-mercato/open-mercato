@@ -209,7 +209,7 @@ describe('startLazyWorkerSupervisor', () => {
       for (let cycle = 0; cycle < 3; cycle += 1) {
         const children: ChildProcess[] = []
         const spawnFn = jest.fn(() => {
-          const child = new ChildProcess()
+          const child = Object.assign(new ChildProcess(), { pid: 1000 + children.length })
           jest.spyOn(child, 'kill').mockReturnValue(true)
           children.push(child)
           return child

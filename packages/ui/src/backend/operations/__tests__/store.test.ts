@@ -2,15 +2,30 @@
  * @jest-environment jsdom
  */
 
+import * as React from 'react'
+import { act, render, screen } from '@testing-library/react'
 import {
   coalesceLastOperations,
   dismissOperation,
   getLastOperation,
+  getOperationStorageKey,
+  markUndoRefused,
   markUndoSuccess,
   pushOperation,
   clearAllOperations,
   operationStackConstants,
+  setOperationOwner,
+  useOperationStorageKey,
+  useRefusedUndoTokens,
 } from '../store'
+import { workspaceStorageKey } from '../../utils/workspaceStorage'
+
+const scope = { tenantId: 'tenant', organizationId: 'organization' }
+const storageKey = workspaceStorageKey('last-operations:v1', 'user', scope)!
+
+beforeEach(() => {
+  setOperationOwner('user', scope)
+})
 
 function makeMeta(id: string, undoToken: string, commandId = 'customers.companies.delete') {
   return {
@@ -39,7 +54,7 @@ describe('operations store — bulk coalesce', () => {
       actionLabel: 'Delete 3 companies',
     })
 
-    const state = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
     expect(state.stack).toHaveLength(1)
     const synthetic = state.stack[0]
     expect(synthetic.bulkUndoTokens).toEqual(['tk-1', 'tk-2', 'tk-3'])
@@ -50,7 +65,7 @@ describe('operations store — bulk coalesce', () => {
   it('is a no-op when count is 1 or less', () => {
     pushOperation(makeMeta('op-1', 'tk-1'))
     coalesceLastOperations(1, { commandId: 'customers.companies.delete' })
-    const state = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
     expect(state.stack).toHaveLength(1)
     expect(state.stack[0].bulkUndoTokens).toBeUndefined()
   })
@@ -60,7 +75,7 @@ describe('operations store — bulk coalesce', () => {
     pushOperation(makeMeta('op-2', 'tk-2', 'customers.people.delete'))
 
     coalesceLastOperations(2, { commandId: 'customers.companies.delete' })
-    const state = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
     expect(state.stack).toHaveLength(2)
     expect(state.stack[1].bulkUndoTokens).toBeUndefined()
   })
@@ -75,7 +90,7 @@ describe('operations store — bulk coalesce', () => {
       actionLabel: 'Delete 2 companies',
     })
 
-    const state = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
     expect(state.stack).toHaveLength(2)
     expect(state.stack[0].id).toBe('earlier')
     expect(state.stack[1].bulkCount).toBe(2)
@@ -96,7 +111,7 @@ describe('markUndoSuccess — bulk-aware', () => {
     })
 
     markUndoSuccess(['tk-1', 'tk-2'])
-    const state = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
     expect(state.stack).toHaveLength(0)
     expect(state.undone).toHaveLength(1)
     expect(state.undone[0].bulkUndoTokens).toEqual(['tk-1', 'tk-2'])
@@ -112,7 +127,7 @@ describe('markUndoSuccess — bulk-aware', () => {
     })
 
     markUndoSuccess(['tk-2', 'tk-3'])
-    const state = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
     expect(state.stack).toHaveLength(1)
     expect(state.stack[0].bulkUndoTokens).toEqual(['tk-1'])
     expect(state.stack[0].bulkCount).toBe(1)
@@ -129,7 +144,7 @@ describe('markUndoSuccess — bulk-aware', () => {
       actionLabel: 'Delete 2 companies',
     })
 
-    const state = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
     expect(state.stack[0].id).not.toBe('op-1')
     expect(state.stack[0].id).not.toBe('op-2')
     expect(state.stack[0].id).toMatch(/^bulk:/)
@@ -139,7 +154,7 @@ describe('markUndoSuccess — bulk-aware', () => {
   it('accepts a single string for legacy callers', () => {
     pushOperation(makeMeta('op-solo', 'tk-solo'))
     markUndoSuccess('tk-solo')
-    const state = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
     expect(state.stack).toHaveLength(0)
   })
 })
@@ -156,7 +171,7 @@ describe('banner dismissal includes earlier operations (#8865)', () => {
     dismissOperation('latest-token', { includeEarlier: true })
 
     expect(getLastOperation()).toBeNull()
-    expect(JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)).toEqual({ stack: [], undone: [] })
+    expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toEqual({ stack: [], undone: [], refusedUndoTokens: [] })
   })
 
   it('preserves a newer operation when an earlier banner timer fires', () => {
@@ -167,7 +182,7 @@ describe('banner dismissal includes earlier operations (#8865)', () => {
     dismissOperation('displayed-token', { includeEarlier: true })
 
     expect(getLastOperation()?.id).toBe('newer')
-    expect(JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)).toMatchObject({
+    expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toMatchObject({
       stack: [{ id: 'newer' }],
       undone: [],
     })
@@ -203,7 +218,7 @@ describe('banner dismissal includes earlier operations (#8865)', () => {
     dismissOperation(batchToken, { includeEarlier: true })
 
     expect(getLastOperation()).toBeNull()
-    expect(JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)).toEqual({ stack: [], undone: [] })
+    expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toEqual({ stack: [], undone: [], refusedUndoTokens: [] })
   })
 
   it('retains existing redo history', () => {
@@ -213,7 +228,7 @@ describe('banner dismissal includes earlier operations (#8865)', () => {
 
     dismissOperation('latest-token', { includeEarlier: true })
 
-    expect(JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)).toMatchObject({
+    expect(JSON.parse(window.localStorage.getItem(storageKey)!)).toMatchObject({
       stack: [],
       undone: [{ id: 'undone' }],
     })
@@ -231,7 +246,7 @@ describe('dismissOperation — auto-dismiss without redo pollution', () => {
 
     dismissOperation('tk-2')
 
-    const state = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
     expect(state.stack).toHaveLength(1)
     expect(state.stack[0].undoToken).toBe('tk-1')
     expect(state.undone).toHaveLength(0)
@@ -245,12 +260,12 @@ describe('dismissOperation — auto-dismiss without redo pollution', () => {
       actionLabel: 'Delete 2 companies',
     })
 
-    const before = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
+    const before = JSON.parse(window.localStorage.getItem(storageKey)!)
     const bulkToken = before.stack[0].undoToken as string
 
     dismissOperation(bulkToken)
 
-    const after = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
+    const after = JSON.parse(window.localStorage.getItem(storageKey)!)
     expect(after.stack.find((entry: { undoToken: string }) => entry.undoToken === bulkToken)).toBeUndefined()
     expect(after.undone).toHaveLength(0)
   })
@@ -266,7 +281,7 @@ describe('dismissOperation — auto-dismiss without redo pollution', () => {
 
     dismissOperation(['tk-2', 'tk-3'])
 
-    const state = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
     expect(state.stack).toHaveLength(1)
     expect(state.stack[0].bulkUndoTokens).toEqual(['tk-1'])
     expect(state.stack[0].bulkCount).toBe(1)
@@ -278,7 +293,7 @@ describe('dismissOperation — auto-dismiss without redo pollution', () => {
 
     dismissOperation('tk-missing')
 
-    const state = JSON.parse(window.localStorage.getItem('om:last-operations:v1')!)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
     expect(state.stack).toHaveLength(1)
     expect(state.stack[0].undoToken).toBe('tk-1')
     expect(state.undone).toHaveLength(0)
@@ -350,5 +365,77 @@ describe('LAST_OPERATION_AUTO_DISMISS_MS — env override (NEXT_PUBLIC_OM_UNDO_B
   it('falls back to the default when the env value is negative', () => {
     const mod = loadStoreWithEnv('-1000')
     expect(mod.operationStackConstants.LAST_OPERATION_AUTO_DISMISS_MS).toBe(10_000)
+  })
+})
+
+describe('markUndoRefused', () => {
+  beforeEach(() => clearAllOperations())
+
+  it('persists refusal without creating a redo candidate', () => {
+    pushOperation(makeMeta('stale', 'stale-token'))
+    markUndoRefused('stale-token', storageKey)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
+    expect(state.stack).toEqual([])
+    expect(state.undone).toEqual([])
+    expect(state.refusedUndoTokens).toEqual(['stale-token'])
+    pushOperation(makeMeta('fresh', 'fresh-token'))
+    const afterPush = JSON.parse(window.localStorage.getItem(storageKey)!)
+    expect(afterPush.refusedUndoTokens).toEqual(['stale-token'])
+    clearAllOperations()
+    expect(JSON.parse(window.localStorage.getItem(storageKey)!).refusedUndoTokens).toEqual([])
+  })
+
+  it('removes only the refused token from a bulk operation', () => {
+    pushOperation(makeMeta('first', 'first-token'))
+    pushOperation(makeMeta('second', 'second-token'))
+    coalesceLastOperations(2)
+    markUndoRefused('second-token', storageKey)
+    const state = JSON.parse(window.localStorage.getItem(storageKey)!)
+    expect(state.stack[0].bulkUndoTokens).toEqual(['first-token'])
+    expect(state.undone).toEqual([])
+  })
+
+  it('retires a late refusal in the workspace that initiated the undo', () => {
+    pushOperation(makeMeta('stale', 'stale-token'))
+    const initiatingWorkspace = getOperationStorageKey()
+
+    const otherScope = { ...scope, organizationId: 'other-organization' }
+    setOperationOwner('user', otherScope)
+    clearAllOperations()
+    pushOperation(makeMeta('current', 'current-token'))
+    markUndoRefused('stale-token', initiatingWorkspace)
+
+    const otherKey = workspaceStorageKey('last-operations:v1', 'user', otherScope)!
+    expect(JSON.parse(window.localStorage.getItem(otherKey)!).refusedUndoTokens).toEqual([])
+    expect(getLastOperation()?.undoToken).toBe('current-token')
+
+    setOperationOwner('user', scope)
+    expect(getLastOperation()).toBeNull()
+    expect(JSON.parse(window.localStorage.getItem(storageKey)!).refusedUndoTokens).toEqual(['stale-token'])
+  })
+
+  it('keeps useOperationStorageKey null until setOperationOwner hydrates persisted refusals even when scope cookies exist', () => {
+    markUndoRefused('stale-token', storageKey)
+    document.cookie = 'om_selected_tenant=tenant; path=/'
+    document.cookie = 'om_selected_org=organization; path=/'
+    try {
+      setOperationOwner('user', { tenantId: null, organizationId: null })
+
+      function Probe() {
+        const key = useOperationStorageKey()
+        const refused = useRefusedUndoTokens()
+        return React.createElement('div', { 'data-testid': 'probe' }, `${key ?? 'null'}|${refused.join(',')}`)
+      }
+
+      render(React.createElement(Probe))
+      expect(getOperationStorageKey()).toBe(storageKey)
+      expect(screen.getByTestId('probe').textContent).toBe('null|')
+
+      act(() => setOperationOwner('user', scope))
+      expect(screen.getByTestId('probe').textContent).toBe(`${storageKey}|stale-token`)
+    } finally {
+      document.cookie = 'om_selected_tenant=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/'
+      document.cookie = 'om_selected_org=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/'
+    }
   })
 })

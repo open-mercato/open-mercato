@@ -3,10 +3,26 @@ import { toQueryValueList } from './query-params'
 
 export const MAX_IDS_PER_REQUEST = 200
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+// Matches Zod 4 z.uuid() (RFC 9562 versions 1-8 plus lowercase nil and max UUIDs).
+const UUID_REGEX = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/
 
-function isUuid(value: unknown): value is string {
+// Matches Zod 4 z.guid() (any 8-4-4-4-12 hex UUID shape).
+const UUID_SHAPE_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+
+/**
+ * Checks whether a value is a strict UUID matching Zod's `z.uuid()`
+ * (versions 1-8 with RFC variant bits, plus lowercase nil and max UUIDs).
+ */
+export function isUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_REGEX.test(value)
+}
+
+/**
+ * Checks whether a value has the 8-4-4-4-12 hexadecimal UUID shape matching
+ * Zod's `z.guid()`, regardless of version or variant bits.
+ */
+export function isGuidShape(value: unknown): value is string {
+  return typeof value === 'string' && UUID_SHAPE_REGEX.test(value)
 }
 
 function canonicalizeUuid(value: unknown): string | null {
@@ -60,8 +76,6 @@ export function parseIdsParam(raw: unknown, maxIds: number = MAX_IDS_PER_REQUEST
   return parsed.slice(0, safeMax)
 }
 
-const UUID_SHAPE_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
 /**
  * Splits a comma-separated id list query param into its trimmed, non-empty entries.
  */
@@ -81,7 +95,7 @@ export function splitIdListParam(raw: unknown): string[] {
 export function isUuidListParam(raw: unknown): boolean {
   if (raw === undefined) return true
   if (typeof raw !== 'string') return false
-  return splitIdListParam(raw).every((value) => UUID_SHAPE_REGEX.test(value))
+  return splitIdListParam(raw).every(isGuidShape)
 }
 
 /**

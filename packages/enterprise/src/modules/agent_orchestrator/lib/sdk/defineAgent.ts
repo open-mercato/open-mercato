@@ -119,11 +119,18 @@ export interface DefineAgentInput {
    */
   allowRuntimeOverride?: boolean
   /**
-   * Runtime the agent executes on. `defineAgent` only ever produces agents for
-   * the native in-process runner (registered as `'native'`), so this is
-   * reserved for future use and kept additive.
+   * Runtime the agent executes on. Omitted (or `'native'` / `'in-process'`) runs
+   * on the native in-process runner. `'external'` hands the run to the hosted
+   * runtime registered under `externalRunner` (see `lib/runtime/runnerRegistry.ts`).
+   * `'opencode'` is reserved for file agents and is refused here.
    */
   runtime?: AgentRuntime
+  /**
+   * Key of the registered `AgentRuntimeRunner` (e.g. `'elevenlabs'`). Required
+   * with `runtime: 'external'`, refused otherwise. An agent whose runner is not
+   * registered fails at invocation with `external_runner_unavailable`.
+   */
+  externalRunner?: string
   /** Zod from data/validators.ts; IS the output.schema (single source). */
   result: { kind: AgentResultKind; schema: ZodTypeAny }
   /**
@@ -266,6 +273,8 @@ export interface AgentRegistryEntry {
   loop?: { maxSteps?: number }
   /** Runtime the agent executes on. Always set (`'native'` for `defineAgent` agents). */
   runtime: AgentRuntime
+  /** Registered runner key for `runtime: 'external'` agents; undefined otherwise. */
+  externalRunner?: string
   /** Optional Playground "Insert sample" input (see DefineAgentInput). */
   sampleInput?: unknown
   /**
@@ -336,6 +345,27 @@ export function parseAgentModelSettings(
   return Object.keys(parsed.data).length ? parsed.data : undefined
 }
 
+const EXTERNAL_RUNNER_KEY_PATTERN = /^[a-z][a-z0-9_-]{0,49}$/
+
+function resolveDefinedAgentRuntime(
+  input: Pick<DefineAgentInput, 'id' | 'runtime' | 'externalRunner'>,
+): { runtime: AgentRuntime; externalRunner?: string } {
+  if (input.runtime === 'external') {
+    const key = input.externalRunner?.trim()
+    if (!key || !EXTERNAL_RUNNER_KEY_PATTERN.test(key)) {
+      throw new Error(`[internal] agent "${input.id}" declares runtime 'external' without a valid externalRunner key`)
+    }
+    return { runtime: 'external', externalRunner: key }
+  }
+  if (input.externalRunner !== undefined) {
+    throw new Error(`[internal] agent "${input.id}" declares externalRunner without runtime 'external'`)
+  }
+  if (input.runtime === 'opencode') {
+    throw new Error(`[internal] agent "${input.id}" cannot declare runtime 'opencode'; use a file agent`)
+  }
+  return { runtime: 'native' }
+}
+
 export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
   if (registry.has(input.id)) {
     throw new Error(`[internal] duplicate agent id "${input.id}"`)
@@ -366,6 +396,7 @@ export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
   const untrustedInputs = parseAgentUntrustedInputs(input.id, input.untrustedInputs)
   const modelSettings = parseAgentModelSettings(input.id, input.modelSettings)
   const evalRubrics = parseAgentEvalRubrics(input.id, input.evalRubrics)
+  const runtimeSelection = resolveDefinedAgentRuntime(input)
 
   registry.set(input.id, {
     id: input.id,
@@ -387,7 +418,8 @@ export function defineAgent(input: DefineAgentInput): AiAgentDefinition {
     defaultModel: input.defaultModel,
     ...(modelSettings ? { modelSettings } : {}),
     loop: input.loop,
-    runtime: 'native',
+    runtime: runtimeSelection.runtime,
+    ...(runtimeSelection.externalRunner ? { externalRunner: runtimeSelection.externalRunner } : {}),
     sampleInput: input.sampleInput,
     facts: input.facts,
     requiredFeatures,

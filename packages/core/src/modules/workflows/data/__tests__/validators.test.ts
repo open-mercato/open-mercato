@@ -1514,7 +1514,6 @@ describe('Workflows Validators', () => {
       errorData: null,
       enteredAt: new Date('2025-01-01T10:00:00Z'),
       exitedAt: null,
-      executionTimeMs: null,
       retryCount: 0,
       tenantId: '123e4567-e89b-12d3-a456-426614174000',
       organizationId: '123e4567-e89b-12d3-a456-426614174001',
@@ -1541,6 +1540,11 @@ describe('Workflows Validators', () => {
 
       const result = createStepInstanceSchema.parse(minimal)
       expect(result.retryCount).toBe(0)
+    })
+
+    test('should still accept deprecated executionTimeMs during the 0.12.0 bridge window', () => {
+      expect(createStepInstanceSchema.parse({ ...validStepInstance, executionTimeMs: 250 }).executionTimeMs).toBe(250)
+      expect(createStepInstanceSchema.parse({ ...validStepInstance, executionTimeMs: null }).executionTimeMs).toBeNull()
     })
   })
 

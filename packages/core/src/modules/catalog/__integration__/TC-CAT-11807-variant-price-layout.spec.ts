@@ -16,7 +16,7 @@ for (const priceKindCount of [2, 6]) {
     }))
     await page.goto('/backend/catalog/products/create', { waitUntil: 'domcontentloaded' })
     await page.getByRole('button', { name: 'Warianty', exact: true }).click()
-    const inputs = page.getByPlaceholder('0.00', { exact: true })
+    const inputs = page.getByPlaceholder('0,00', { exact: true })
     await expect(inputs).toHaveCount(priceKindCount)
     for (const width of [1440, 1024, 390]) {
       await page.setViewportSize({ width, height: 900 })

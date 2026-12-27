@@ -32,6 +32,18 @@ describe('useDealStatusVocabulary', () => {
     mockReadApiResultOrThrow.mockReset()
   })
 
+  it('defers the vocabulary request until the consumer needs status filters', async () => {
+    mockReadApiResultOrThrow.mockResolvedValue({ vocabulary: tenantVocabulary, source: 'tenant', updatedAt: null })
+    const { result, rerender } = renderHook((enabled) => useDealStatusVocabulary({ enabled }), {
+      initialProps: false,
+      wrapper: createWrapper(),
+    })
+    expect(mockReadApiResultOrThrow).not.toHaveBeenCalled()
+    rerender(true)
+    await waitFor(() => expect(result.current.vocabulary).toEqual(tenantVocabulary))
+    expect(mockReadApiResultOrThrow).toHaveBeenCalledTimes(1)
+  })
+
   it('loads authenticated configuration and shares the request between consumers', async () => {
     mockReadApiResultOrThrow.mockResolvedValue({
       vocabulary: tenantVocabulary,

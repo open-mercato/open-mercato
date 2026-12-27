@@ -4,11 +4,21 @@ import { act, render, waitFor } from '@testing-library/react'
 import { SalesDocumentAdjustmentsSection } from '../AdjustmentsSection'
 import type { AdjustmentSubmitPayload } from '../AdjustmentDialog'
 
-const mockRunDocumentMutation = jest.fn(async (operation: () => Promise<unknown>) => operation())
+const mockRunDocumentMutation = jest.fn(async (
+  operation: () => Promise<unknown>,
+  _payload?: Record<string, unknown>,
+  options?: { onSuccess?: () => Promise<void> | void },
+) => {
+  const result = await operation()
+  await options?.onSuccess?.()
+  return result
+})
 const mockCreateCrud = jest.fn(async () => ({ ok: true }))
 const mockUpdateCrud = jest.fn(async () => ({ ok: true }))
 const mockTranslate = (_key: string, fallback?: string) => fallback ?? _key
 let submitAdjustment: ((values: AdjustmentSubmitPayload) => Promise<void>) | null = null
+let submitAdjustmentSuccess: (() => Promise<void> | void) | null = null
+let capturedDialogDocumentId: string | null | undefined
 
 jest.mock('../useSalesDocumentMutation', () => ({
   useSalesDocumentMutation: (kind: string, documentId: string) => {
@@ -18,8 +28,18 @@ jest.mock('../useSalesDocumentMutation', () => ({
   },
 }))
 jest.mock('../AdjustmentDialog', () => ({
-  AdjustmentDialog: ({ onSubmit }: { onSubmit: (values: AdjustmentSubmitPayload) => Promise<void> }) => {
+  AdjustmentDialog: ({
+    documentId,
+    onSubmit,
+    onSubmitSuccess,
+  }: {
+    documentId?: string | null
+    onSubmit: (values: AdjustmentSubmitPayload) => Promise<void>
+    onSubmitSuccess?: () => Promise<void> | void
+  }) => {
+    capturedDialogDocumentId = documentId
     submitAdjustment = onSubmit
+    submitAdjustmentSuccess = onSubmitSuccess ?? null
     return null
   },
 }))
@@ -41,24 +61,42 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({ DataTable: () => null }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
-jest.mock('../optimisticLock', () => ({ handleSectionMutationError: () => false }))
+jest.mock('../optimisticLock', () => ({
+  handleSectionMutationError: () => false,
+  salesDocumentMutationVersion: ({ updatedAt }: { updatedAt?: string | null }) => updatedAt,
+}))
 
 describe('quote adjustment aggregate session', () => {
-  beforeEach(() => { jest.clearAllMocks(); submitAdjustment = null })
+  beforeEach(() => {
+    jest.clearAllMocks()
+    submitAdjustment = null
+    submitAdjustmentSuccess = null
+    capturedDialogDocumentId = undefined
+  })
 
-  it.each([undefined, 'adjustment-id'])('guards a shipping adjustment before its create/update write (%s)', async (id) => {
-    render(<SalesDocumentAdjustmentsSection documentId="quote-id" kind="quote" currencyCode="USD" />)
+  it.each([undefined, 'adjustment-id'])('binds AdjustmentDialog to the canonical quote documentId and performs create/update without nesting a second guard (%s)', async (id) => {
+    const onDocumentChanged = jest.fn().mockResolvedValue(undefined)
+    render(
+      <SalesDocumentAdjustmentsSection
+        documentId="quote-id"
+        kind="quote"
+        currencyCode="USD"
+        onDocumentChanged={onDocumentChanged}
+      />,
+    )
     await waitFor(() => expect(submitAdjustment).not.toBeNull())
+    expect(capturedDialogDocumentId).toBe('quote-id')
     await act(async () => {
       await submitAdjustment?.({ id, kind: 'shipping', label: 'Shipping', amountNet: 15, amountGross: 18.45 })
     })
-    expect(mockRunDocumentMutation).toHaveBeenCalledTimes(1)
-    expect(mockRunDocumentMutation).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({
-      quoteId: 'quote-id', kind: 'shipping', amountNet: 15,
-    }))
+    expect(mockRunDocumentMutation).not.toHaveBeenCalled()
     const action = id ? mockUpdateCrud : mockCreateCrud
     expect(action).toHaveBeenCalledWith('sales/quote-adjustments', expect.objectContaining({
       quoteId: 'quote-id', ...(id ? { id } : {}),
     }), expect.any(Object))
+    await act(async () => {
+      await submitAdjustmentSuccess?.()
+    })
+    expect(onDocumentChanged).toHaveBeenCalledTimes(1)
   })
 })

@@ -219,12 +219,11 @@ test('no workflow reads legacy repository-level NPM_TOKEN or RELEASE_APP_PRIVATE
   )
 })
 
-test('backport never runs with secrets on a fork event and pins its action', () => {
+test('backport uses a merged-only base event and pins its action', () => {
   const { parsed, source } = readWorkflow(backportPath)
 
-  assert.ok(parsed.on.pull_request, 'Backport must use pull_request')
-  assert.equal(parsed.on.pull_request_target, undefined, 'pull_request_target would hand secrets to fork events')
-  assert.match(parsed.jobs.backport.if, /head\.repo\.full_name == github\.repository/)
+  assert.deepEqual(parsed.on, { pull_request_target: { types: ['closed', 'labeled'] } })
+  assert.match(parsed.jobs.backport.if, /!github\.event\.repository\.fork/)
   assert.match(source, /korthout\/backport-action@[0-9a-f]{40} /, 'A third-party action given a write token is pinned by SHA')
   assert.match(source, /label_pattern: '\^backport \(main\|release\/v\\d\+\\\.\\d\+\\\.x\)\$'/)
   const copied = new RegExp(parsed.jobs.backport.steps.find((step) => step.with?.copy_labels_pattern).with.copy_labels_pattern)
@@ -307,5 +306,43 @@ test('generated release notes config parses and groups by category label', () =>
   const grouped = config.changelog.categories.flatMap((category) => category.labels)
   for (const label of ['feature', 'security', 'bug', 'enterprise', 'refactor', 'dependencies', 'documentation', '*']) {
     assert.ok(grouped.includes(label), `${label} must have a section`)
+  }
+})
+
+
+test('backport admits merged fork contributions and rejects unmerged or unrelated events', () => {
+  const { parsed } = readWorkflow(backportPath)
+  const evaluate = new Function('github', 'contains', 'join', 'startsWith',
+    `return (${parsed.jobs.backport.if.replace('pull_request.labels.*.name', 'pull_request.labels.map(label => label.name)')})`)
+  const eligible = ({ merged = true, fork = false, action = 'closed', label = 'backport release/v0.11.x', headRepo = 'contributor/fork' } = {}) =>
+    evaluate({ repository: 'open-mercato/open-mercato', event: {
+      repository: { fork }, action, label: { name: label },
+      pull_request: { merged, head: { repo: { full_name: headRepo } }, labels: [{ name: label }] },
+    } }, (value, search) => value.includes(search), (values, separator) => values.join(separator), (value, prefix) => value.startsWith(prefix))
+
+  assert.equal(eligible(), true, 'Merged fork PR #10635 must reach backport processing')
+  assert.equal(eligible({ action: 'labeled' }), true, 'Existing merged fork PRs can be retriggered by label')
+  assert.equal(eligible({ headRepo: 'open-mercato/open-mercato' }), true)
+  assert.equal(eligible({ merged: false }), false, 'Closed without merge is ineligible')
+  assert.equal(eligible({ merged: false, action: 'labeled' }), false)
+  assert.equal(eligible({ fork: true }), false, 'A fork repository must not mint release tokens')
+  assert.equal(eligible({ label: 'bug' }), false)
+  assert.equal(eligible({ action: 'synchronize' }), false)
+})
+
+test('privileged backport job never executes contributor checkout content', () => {
+  const { parsed } = readWorkflow(backportPath)
+  const job = parsed.jobs.backport
+  const checkout = job.steps.filter(step => step.uses?.startsWith('actions/checkout@'))
+  assert.equal(checkout.length, 1)
+  assert.equal(checkout[0].with.ref, '${{ github.event.repository.default_branch }}')
+  assert.deepEqual(parsed.permissions, { contents: 'read' })
+  assert.equal(job.environment, 'release-automation')
+  for (const step of job.steps) {
+    if (step.uses) assert.match(step.uses, /^(actions\/(create-github-app-token|checkout)|korthout\/backport-action)@/)
+    if (step.run) {
+      assert.equal(step.name, 'Mark backport PRs ready for review')
+      assert.doesNotMatch(step.run, /\$\{\{|(?:node|npm|yarn|bash|source|eval)\s|\.\//)
+    }
   }
 })

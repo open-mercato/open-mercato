@@ -56,8 +56,18 @@ test.describe('TC-PRIVACY-CASCADE-004: person delete removes company roles and e
     let softDeletedTargetEntityRoleId: string | null = null
     let controlEntityRoleId: string | null = null
     let companyEntityRoleId: string | null = null
+    const createdRoleTypeIds: string[] = []
 
     try {
+      for (const value of [`cascade_owner_${stamp}`, `cascade_archived_${stamp}`, `company_owner_${stamp}`]) {
+        const dictRes = await apiRequest(request, 'POST', '/api/customers/dictionaries/person-company-roles', {
+          token,
+          data: { value, label: value },
+        })
+        expect(dictRes.status(), await dictRes.text()).toBe(201)
+        const dictId = (await readJsonSafe<{ id?: string }>(dictRes))?.id
+        if (dictId) createdRoleTypeIds.push(dictId)
+      }
       companyId = await createCompanyFixture(request, token, `TC-PRIVACY-CASCADE-004 Co ${stamp}`)
       targetPersonId = await createPersonFixture(request, token, {
         firstName: 'Cascade',
@@ -216,6 +226,9 @@ test.describe('TC-PRIVACY-CASCADE-004: person delete removes company roles and e
           await client.query('delete from customer_entity_roles where id = any($1::uuid[])', [roleIds])
         }
       })
+      for (const roleTypeId of createdRoleTypeIds) {
+        await apiRequest(request, 'DELETE', `/api/customers/dictionaries/person-company-roles/${encodeURIComponent(roleTypeId)}`, { token }).catch(() => {})
+      }
       await deleteEntityIfExists(request, token, '/api/customers/people', controlPersonId)
       await deleteEntityIfExists(request, token, '/api/customers/people', targetPersonId)
       await deleteEntityIfExists(request, token, '/api/customers/companies', companyId)

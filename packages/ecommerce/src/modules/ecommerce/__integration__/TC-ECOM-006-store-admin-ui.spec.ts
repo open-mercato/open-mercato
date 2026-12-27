@@ -328,7 +328,10 @@ test.describe('TC-ECOM-006: store admin UI', () => {
       await page.getByRole('button', { name: 'Add domain binding' }).first().click();
       let dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible({ timeout: UI_TIMEOUT });
-      await selectRadixOption(page, crudField(dialog, 'domainMappingId').getByRole('combobox'), new RegExp(`^${escapeRegExp(activeHost)}`));
+      const activeDomainField = crudField(dialog, 'domainMappingId');
+      await expect(activeDomainField.locator(`select[aria-hidden="true"] option[value="${activeMappingId}"]`))
+        .toBeAttached({ timeout: UI_TIMEOUT });
+      await selectRadixOption(page, activeDomainField.getByRole('combobox'), new RegExp(`^${escapeRegExp(activeHost)}`));
       await expect(dialog.getByText(/Only an active domain serves, so the store does not answer/)).toHaveCount(0);
       await dialog.getByRole('button', { name: 'Add binding' }).click();
       await expect(page.getByText('Domain binding added').first()).toBeVisible({ timeout: UI_TIMEOUT });
@@ -337,7 +340,10 @@ test.describe('TC-ECOM-006: store admin UI', () => {
       await page.getByRole('button', { name: 'Add domain binding' }).first().click();
       dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible({ timeout: UI_TIMEOUT });
-      await selectRadixOption(page, crudField(dialog, 'domainMappingId').getByRole('combobox'), new RegExp(`^${escapeRegExp(verifiedHost)}`));
+      const verifiedDomainField = crudField(dialog, 'domainMappingId');
+      await expect(verifiedDomainField.locator(`select[aria-hidden="true"] option[value="${verifiedMappingId}"]`))
+        .toBeAttached({ timeout: UI_TIMEOUT });
+      await selectRadixOption(page, verifiedDomainField.getByRole('combobox'), new RegExp(`^${escapeRegExp(verifiedHost)}`));
       await expect(
         dialog.getByText(`Only an active domain serves, so the store does not answer at ${verifiedHost} yet.`, { exact: false }),
       ).toBeVisible({ timeout: UI_TIMEOUT });

@@ -23,6 +23,7 @@ import { AgentPolicyError } from '../../../lib/agent-tools'
 import type { AiAgentRunChannel } from '../../../lib/agent-call-contract'
 import { CORRELATION_ID_HEADER, resolveCorrelationId } from '../../../lib/mcp-audit'
 import { resolveToolPrincipalIds } from '../../../lib/api-key-principal'
+import { resolveAttachmentAllowedOrganizationIds } from '../../../lib/attachment-parts'
 import { AiModerationBlockedError, AiModerationUnavailableError } from '../../../lib/moderation'
 import {
   isBaseurlAllowlisted,
@@ -187,7 +188,11 @@ export const openApi: OpenApiRouteDoc = {
             '`baseurl_not_allowlisted` (the requested or selected saved base URL is outside the allowlist).',
         },
         { status: 401, description: 'Unauthenticated caller.' },
-        { status: 403, description: 'Caller lacks agent-level or tool-level required features.' },
+        {
+          status: 403,
+          description:
+            'Caller lacks agent-level or tool-level required features, or attempted to post to a conversation owned by another user (`code: "conversation_read_only"`).',
+        },
         { status: 404, description: 'Unknown agent id.' },
         { status: 409, description: 'Agent/tool/execution-mode policy violation.' },
         { status: 500, description: 'Internal runtime failure.' },
@@ -702,8 +707,22 @@ export async function POST(req: NextRequest): Promise<Response> {
       if (error instanceof Error && error.name === 'AiChatConversationOrgNotFoundError') {
         return jsonError(400, error.message, 'organization_not_found')
       }
+      if (error instanceof Error && error.name === 'AiChatConversationAccessError') {
+        return jsonError(403, error.message, 'conversation_read_only')
+      }
       logger.error('AI Chat Agent — Failed to persist user message', { err: error })
     }
+
+    const principalIds = await resolveToolPrincipalIds(container, auth)
+    const allowedOrganizationIds = await resolveAttachmentAllowedOrganizationIds({
+      container,
+      tenantId: auth.tenantId ?? null,
+      organizationId: auth.orgId ?? null,
+      userId: auth.sub,
+      principalApiKeyId: principalIds?.principalApiKeyId ?? null,
+      isSuperAdmin: acl.isSuperAdmin,
+      requiredFeatures: ['ai_assistant.view', ...(agentDef.requiredFeatures ?? [])],
+    })
 
     const runId = randomUUID()
     const response = await runAiAgentText({
@@ -722,8 +741,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       authContext: {
         tenantId: auth.tenantId ?? null,
         organizationId: auth.orgId ?? null,
+        ...(allowedOrganizationIds !== undefined ? { allowedOrganizationIds } : {}),
         userId: auth.sub,
-        ...(await resolveToolPrincipalIds(container, auth)),
+        ...(principalIds ?? {}),
         features: acl.features,
         isSuperAdmin: acl.isSuperAdmin,
       },
@@ -770,10 +790,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       return jsonError(503, 'Content safety check temporarily unavailable.', 'moderation_unavailable')
     }
     logger.error('AI Chat Agent — Dispatch failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Agent dispatch failed.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.chat_dispatch_failed')
+    return jsonError(500, 'Agent dispatch failed.', 'internal_error')
   }
 }

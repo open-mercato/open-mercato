@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import * as React from 'react'
 import { render, act, screen } from '@testing-library/react'
 import type { SortingState } from '@tanstack/react-table'
@@ -182,7 +182,7 @@ describe('SalesDocumentsTable Date column (issue #9625)', () => {
     ['order', { createdAt: '2026-11-16T00:00:00.000Z' }, '2026-11-16T00:00:00.000Z'],
     ['quote', { validUntil: '2026-11-16T23:30:00.000Z' }, '2026-11-16T23:30:00.000Z'],
     ['quote', {}, null],
-  ] as const)('preserves the %s fallback display for %j', async (kind, dates, timestamp) => {
+  ] as const)('formats the %s fallback date with the same date-only display for %j (#11810)', async (kind, dates, timestamp) => {
     mockApiCall.mockResolvedValue({
       ok: true,
       result: { items: [{ id: 'doc-1', ...dates }] },
@@ -192,6 +192,6 @@ describe('SalesDocumentsTable Date column (issue #9625)', () => {
       render(<SalesDocumentsTable kind={kind} />)
     })
 
-    expect(screen.getByText(timestamp ? formatDisplayDateTime(timestamp, 'pl') : '—')).toBeInTheDocument()
+    expect(screen.getByText(timestamp ? formatDisplayDate(timestamp, 'pl') : '—')).toBeInTheDocument()
   })
 })

@@ -39,6 +39,7 @@ jest.mock('@open-mercato/core/modules/directory/components/TenantSelect', () => 
 jest.mock('@open-mercato/shared/lib/frontend/organizationEvents', () => ({
   confirmOrganizationSwitch: () => confirmOrganizationSwitchMock(),
   emitOrganizationScopeChanged: (...args: unknown[]) => emitOrganizationScopeChangedMock(...args),
+  subscribeOrganizationScopeSync: jest.fn(() => () => {}),
 }))
 
 import OrganizationSwitcher from '../OrganizationSwitcher'

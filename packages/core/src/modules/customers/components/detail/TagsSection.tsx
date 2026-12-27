@@ -7,6 +7,7 @@ import {
   type TagsSectionLabels,
   type TagOption,
 } from '@open-mercato/ui/backend/detail'
+import { useEffectiveDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
@@ -31,10 +32,11 @@ export function TagsSection({
   onChange,
   isSubmitting = false,
   canEdit = true,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   title,
   controllerRef,
 }: TagsSectionProps) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const t = useT()
   const { payload: chrome, isReady } = useBackendChrome()
   const canManageTags =

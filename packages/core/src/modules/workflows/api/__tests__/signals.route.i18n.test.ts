@@ -34,8 +34,14 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: jest.fn(),
 }))
 
+jest.mock('../../lib/parallel-handler', () => ({
+  resumeBranch: jest.fn(),
+}))
+
+import { POST as sendToInstance } from '../instances/[id]/signal/route'
 import { POST as sendByCorrelationKey } from '../signals/route'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resumeBranch } from '../../lib/parallel-handler'
 import { sendSignalByCorrelationResponseSchema } from '../openapi'
 
 const testTenantId = 'tenant-1'
@@ -111,5 +117,102 @@ describe('POST /api/workflows/signals — localized SIGNAL_DELIVERY_FAILED', () 
       code: 'SIGNAL_DELIVERY_FAILED',
       message: en['workflows.signals.errors.deliveryFailed'],
     })
+  })
+})
+
+describe('POST /api/workflows/instances/[id]/signal — localized declined branch conflict (#13222)', () => {
+  const previousForcedLocale = process.env.OM_FORCE_LOCALE
+  const branchInstanceId = '33333333-3333-4333-8333-333333333333'
+  const mockLogWorkflowEvent = jest.fn()
+  const mockExecuteWorkflow = jest.fn()
+
+  beforeAll(() => {
+    registerModules([{ id: 'workflows', translations: { en, pl } } as unknown as Module])
+  })
+
+  afterEach(() => {
+    if (previousForcedLocale === undefined) delete process.env.OM_FORCE_LOCALE
+    else process.env.OM_FORCE_LOCALE = previousForcedLocale
+  })
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    const mockEm = {
+      find: jest.fn().mockResolvedValue([{ id: branchInstanceId, currentStepId: 'wait_branch_a' }]),
+      findOne: jest.fn().mockResolvedValue({ id: 'step-instance-1' }),
+      transactional: jest.fn(<T,>(work: (manager: unknown) => Promise<T>) => work({})),
+    }
+    const rbac = { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
+    const { createRequestContainer } = require('@open-mercato/shared/lib/di/container')
+    createRequestContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'em') return mockEm
+        if (name === 'rbacService') return rbac
+        if (name === 'eventLogger') return { logWorkflowEvent: mockLogWorkflowEvent }
+        if (name === 'stepHandler') return {}
+        if (name === 'transitionHandler') return {}
+        if (name === 'workflowExecutor') return { executeWorkflow: mockExecuteWorkflow }
+        return null
+      },
+    })
+    const { getAuthFromRequest } = require('@open-mercato/shared/lib/auth/server')
+    getAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: testTenantId, orgId: testOrgId })
+    const { resolveOrganizationScopeForRequest } = require('@open-mercato/core/modules/directory/utils/organizationScope')
+    resolveOrganizationScopeForRequest.mockResolvedValue({ selectedId: testOrgId })
+
+    ;(findOneWithDecryption as jest.Mock)
+      .mockResolvedValueOnce({
+        id: failedInstanceId,
+        definitionId: 'def-branch',
+        status: 'FORKED',
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      })
+      .mockResolvedValueOnce({
+        id: 'def-branch',
+        definition: {
+          steps: [
+            {
+              stepId: 'wait_branch_a',
+              stepType: 'WAIT_FOR_SIGNAL',
+              signalConfig: { signalName: 'approval_granted' },
+            },
+          ],
+          transitions: [],
+        },
+      })
+    jest.mocked(resumeBranch).mockResolvedValueOnce(false)
+  })
+
+  async function deliverDeclinedBranchSignal() {
+    const request = new NextRequest(`http://localhost/api/workflows/instances/${failedInstanceId}/signal`, {
+      method: 'POST',
+      body: JSON.stringify({ signalName: 'approval_granted', payload: { approved: true } }),
+    })
+    const response = await sendToInstance(request, { params: Promise.resolve({ id: failedInstanceId }) })
+    return { status: response.status, body: await response.json() }
+  }
+
+  it('returns 409 with the localized Polish conflict message without logging or continuing', async () => {
+    process.env.OM_FORCE_LOCALE = 'pl'
+
+    const { status, body } = await deliverDeclinedBranchSignal()
+
+    expect(status).toBe(409)
+    expect(body).toEqual({ error: pl['workflows.instances.errors.alreadyResumed'] })
+    expect(body.error).not.toBe(en['workflows.instances.errors.alreadyResumed'])
+    expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
+    expect(mockExecuteWorkflow).not.toHaveBeenCalled()
+  })
+
+  it('returns 409 with the localized English conflict message for the default locale', async () => {
+    process.env.OM_FORCE_LOCALE = 'en'
+
+    const { status, body } = await deliverDeclinedBranchSignal()
+
+    expect(status).toBe(409)
+    expect(body).toEqual({ error: en['workflows.instances.errors.alreadyResumed'] })
+    expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
+    expect(mockExecuteWorkflow).not.toHaveBeenCalled()
   })
 })

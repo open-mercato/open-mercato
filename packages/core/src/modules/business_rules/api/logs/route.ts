@@ -7,6 +7,7 @@ import { RuleExecutionLog } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { executionResultSchema } from '../../data/validators'
 import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { extractLogEventType, serializeLogRule } from '../../lib/execution-log'
 
 const querySchema = z.looseObject({
   id: z.coerce.bigint().optional(),
@@ -23,13 +24,23 @@ const querySchema = z.looseObject({
   sortDir: z.enum(['asc', 'desc']).optional().default('desc'),
 })
 
+const logRuleSummarySchema = z.object({
+  id: z.string().uuid(),
+  ruleId: z.string(),
+  ruleName: z.string(),
+  ruleType: z.string(),
+  entityType: z.string(),
+})
+
 const logListItemSchema = z.object({
   id: z.string(),
   ruleId: z.string(),
   ruleName: z.string(),
   ruleType: z.string(),
+  rule: logRuleSummarySchema.nullable().optional(),
   entityId: z.string().uuid(),
   entityType: z.string(),
+  eventType: z.string().nullable().optional(),
   executionResult: executionResultSchema,
   inputContext: z.any().nullable(),
   outputContext: z.any().nullable(),
@@ -136,23 +147,28 @@ export async function GET(req: Request) {
     { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
   )
 
-  const items = rows.map((log) => ({
-    id: String(log.id),
-    ruleId: log.rule.id,
-    ruleName: log.rule.ruleName,
-    ruleType: log.rule.ruleType,
-    entityId: log.entityId,
-    entityType: log.entityType,
-    executionResult: log.executionResult,
-    inputContext: log.inputContext ?? null,
-    outputContext: log.outputContext ?? null,
-    errorMessage: log.errorMessage ?? null,
-    executionTimeMs: log.executionTimeMs,
-    executedAt: log.executedAt.toISOString(),
-    tenantId: log.tenantId,
-    organizationId: log.organizationId ?? null,
-    executedBy: log.executedBy ?? null,
-  }))
+  const items = rows.map((log) => {
+    const rule = serializeLogRule(log.rule)
+    return {
+      id: String(log.id),
+      ruleId: rule?.id ?? '',
+      ruleName: rule?.ruleName ?? '',
+      ruleType: rule?.ruleType ?? '',
+      rule,
+      entityId: log.entityId,
+      entityType: log.entityType,
+      eventType: extractLogEventType(log.inputContext),
+      executionResult: log.executionResult,
+      inputContext: log.inputContext ?? null,
+      outputContext: log.outputContext ?? null,
+      errorMessage: log.errorMessage ?? null,
+      executionTimeMs: log.executionTimeMs,
+      executedAt: log.executedAt.toISOString(),
+      tenantId: log.tenantId,
+      organizationId: log.organizationId ?? null,
+      executedBy: log.executedBy ?? null,
+    }
+  })
 
   const totalPages = Math.max(1, Math.ceil(count / pageSize))
 

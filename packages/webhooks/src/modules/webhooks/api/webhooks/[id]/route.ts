@@ -43,7 +43,7 @@ const webhookDetailResponseSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   customHeaders: z.record(z.string(), z.string()).nullable().describe(
-    'Credential-like header values are returned as •••••••• unless the caller has webhooks.secrets. Sending •••••••• back on update keeps the stored value.',
+    'All custom header values are returned as •••••••• unless the caller has webhooks.secrets for the webhook organization. Sending •••••••• back on update keeps the stored value.',
   ),
   strategyConfig: z.record(z.string(), z.unknown()).nullable().describe(
     'Strategy settings, including any destination, require webhooks.secrets for the webhook organization. Omit this field when updating an unrelated setting.',

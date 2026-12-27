@@ -34,6 +34,9 @@ export const privacy: PrivacyModuleDeclaration = {
     warranty_claim_sla_signals: {
       reason: 'Operational SLA notification outbox; age-bounded, no standalone personal archive.',
     },
+    warranty_claim_return_label_operations: {
+      reason: 'Operational return-label provider idempotency and reconciliation records; no standalone personal archive.',
+    },
     warranty_claim_troubleshooting_guides: {
       reason: 'Troubleshooting guide catalog; no personal data.',
     },

@@ -105,6 +105,7 @@ function makeRepoStub(initialRow: AiPendingAction) {
   return {
     setStatus,
     getById: jest.fn(async () => row),
+    getByIdForApprover: jest.fn(async () => row),
     get current() {
       return row
     },
@@ -177,6 +178,30 @@ describe('executePendingActionConfirm', () => {
     } finally {
       requestHeaders.acceptLanguage = ''
     }
+  })
+
+  it('returns the localized lost-claim result when an approver loses a non-agent confirm race', async () => {
+    const repo = makeRepoStub(makeAction({ channel: 'mcp' as never, status: 'expired' }))
+    const handler = jest.fn()
+    const emitEvent = jest.fn()
+    const result = await executePendingActionConfirm({
+      action: makeAction({ channel: 'mcp' as never, status: 'pending' }),
+      agent: null,
+      tool: makeTool({ handler }),
+      ctx: { ...makeCtx(), userId: 'approver-2' },
+      repo: repo as unknown as AiPendingActionRepository,
+      emitEvent,
+    })
+    expect(result.ok).toBe(false)
+    expect(result.action.status).toBe('expired')
+    expect(result.executionResult.error?.code).toBe('invalid_status')
+    expect(repo.getByIdForApprover).toHaveBeenCalledWith(
+      'pa_1',
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+      { userId: 'approver-2', canApproveAny: true },
+    )
+    expect(handler).not.toHaveBeenCalled()
+    expect(emitEvent).not.toHaveBeenCalled()
   })
 
   it('transitions pending → confirmed → executing → confirmed on handler success and emits typed ai.action.confirmed', async () => {
@@ -562,5 +587,47 @@ describe('executePendingActionConfirm', () => {
     expect(result.ok).toBe(true)
     const finalExtra = repo.setStatus.mock.calls[2][3] as Record<string, unknown>
     expect(finalExtra.failedRecords).toBeNull()
+  })
+
+  it('skips finalization and event emit when the row was reconciled out of executing mid-flight', async () => {
+    const initial = makeAction()
+    const repo = makeRepoStub(initial)
+    const emitEvent = jest.fn().mockResolvedValue(undefined)
+    const reconciledRow = makeAction({
+      status: 'failed',
+      executionResult: {
+        error: { code: 'reconciled_not_applied', message: 'Reconciled' },
+        reconciliation: {
+          outcome: 'not_applied',
+          auditVerified: true,
+          reconciledByUserId: 'approver-1',
+          reconciledAt: '2026-04-18T10:40:00.000Z',
+        },
+      },
+    })
+    repo.setStatus.mockImplementationOnce(async () => makeAction({ status: 'confirmed' }))
+    repo.setStatus.mockImplementationOnce(async () => makeAction({ status: 'executing' }))
+    repo.setStatus.mockImplementationOnce(async () => {
+      throw new AiPendingActionStateError('failed', 'confirmed')
+    })
+    ;(repo as unknown as { getByIdForApprover: jest.Mock }).getByIdForApprover = jest.fn(async () => reconciledRow)
+
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const result = await executePendingActionConfirm({
+        action: initial,
+        agent: makeAgent(),
+        tool: makeTool(),
+        ctx: makeCtx(),
+        repo: repo as unknown as never,
+        emitEvent,
+      })
+      expect(result.ok).toBe(false)
+      expect(result.action.status).toBe('failed')
+      expect(result.executionResult.reconciliation?.outcome).toBe('not_applied')
+      expect(emitEvent).not.toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

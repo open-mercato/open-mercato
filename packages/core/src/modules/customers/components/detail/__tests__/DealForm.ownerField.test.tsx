@@ -41,7 +41,7 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   },
 }))
 
-import { DealForm, resetDealPipelineMetadataCacheForTests } from '../DealForm'
+import { DealForm } from '../DealForm'
 
 function renderDealForm(mode: 'create' | 'edit', extra: Record<string, unknown> = {}) {
   const { initialValues, ...rest } = extra
@@ -57,7 +57,6 @@ function renderDealForm(mode: 'create' | 'edit', extra: Record<string, unknown> 
 
 describe('DealForm owner field', () => {
   beforeEach(() => {
-    resetDealPipelineMetadataCacheForTests()
     captured.props = null
     ownerSelectRenders.length = 0
     mockCurrentUserId = ''

@@ -191,6 +191,7 @@ type AssignmentsEditorProps = {
   labels: {
     title: string
     description: string
+    empty?: string
     type: string
     id: string
     href: string
@@ -202,6 +203,7 @@ type AssignmentsEditorProps = {
 }
 
 export function AttachmentAssignmentsEditor({ value, onChange, labels, disabled }: AssignmentsEditorProps) {
+  const t = useT()
   const handleChange = React.useCallback(
     (index: number, patch: Partial<AssignmentDraft>) => {
       onChange(value.map((entry, idx) => (idx === index ? { ...entry, ...patch } : entry)))
@@ -228,7 +230,9 @@ export function AttachmentAssignmentsEditor({ value, onChange, labels, disabled 
       </div>
       <div className="space-y-3">
         {value.length === 0 ? (
-          <div className="text-xs text-muted-foreground">No assignments yet.</div>
+          <div className="text-xs text-muted-foreground">
+            {labels.empty ?? t('attachments.library.upload.assignments.empty', 'No assignments yet.')}
+          </div>
         ) : (
           value.map((entry, index) => (
             <div key={index} className="rounded border p-3 space-y-2">
@@ -469,6 +473,7 @@ function AttachmentUploadForm({ partitions, availableTags, onUploaded, onCancel 
         'attachments.library.upload.assignments.description',
         'Optionally link this file to existing records now or add them later.',
       ),
+      empty: t('attachments.library.upload.assignments.empty', 'No assignments yet.'),
       type: t('attachments.library.upload.assignments.type', 'Type'),
       id: t('attachments.library.upload.assignments.id', 'Record ID'),
       href: t('attachments.library.upload.assignments.href', 'Link'),

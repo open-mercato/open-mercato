@@ -118,7 +118,12 @@ export async function POST(req: Request) {
       await bus.emitEvent(
         'query_index.vectorize_purge',
         { entityType, tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
-        { persistent: true, deliverInline: false },
+        {
+          persistent: true,
+          deliverInline: false,
+          tenantId: auth.tenantId ?? null,
+          organizationId: auth.orgId ?? null,
+        },
       )
     } catch {
       // Best effort: a failed purge leaves stale vectors, which the orphan sweep still prunes.

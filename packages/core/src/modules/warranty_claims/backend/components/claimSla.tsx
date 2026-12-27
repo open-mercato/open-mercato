@@ -14,8 +14,6 @@ export type ClaimSlaState = {
   pausedAt: Date | null
 }
 
-export const CLAIM_SLA_DEFAULT_AT_RISK_PCT = 75
-
 const SLA_TERMINAL_STATUSES = new Set(['draft', 'resolved', 'closed', 'rejected', 'cancelled'])
 const SLA_CLOCK_INTERVAL_MS = 30_000
 const slaClockListeners = new Set<() => void>()
@@ -53,9 +51,8 @@ function parseDate(value: string | null | undefined): Date | null {
 export function computeClaimSlaState(input: {
   slaDueAt?: string | null
   slaPausedAt?: string | null
-  submittedAt?: string | null
+  slaAtRiskAt?: string | null
   status?: string | null
-  atRiskThresholdPct?: number
   now?: number
 }): ClaimSlaState {
   const dueAt = parseDate(input.slaDueAt)
@@ -67,12 +64,8 @@ export function computeClaimSlaState(input: {
   if (pausedAt) return { tier: 'paused', dueAt, pausedAt }
   const now = input.now ?? Date.now()
   if (now >= dueAt.getTime()) return { tier: 'overdue', dueAt, pausedAt }
-  const submittedAt = parseDate(input.submittedAt)
-  if (submittedAt && dueAt.getTime() > submittedAt.getTime()) {
-    const thresholdPct = input.atRiskThresholdPct ?? CLAIM_SLA_DEFAULT_AT_RISK_PCT
-    const elapsedPct = ((now - submittedAt.getTime()) / (dueAt.getTime() - submittedAt.getTime())) * 100
-    if (elapsedPct >= thresholdPct) return { tier: 'at_risk', dueAt, pausedAt }
-  }
+  const slaAtRiskAt = parseDate(input.slaAtRiskAt)
+  if (slaAtRiskAt && now >= slaAtRiskAt.getTime()) return { tier: 'at_risk', dueAt, pausedAt }
   return { tier: 'ok', dueAt, pausedAt }
 }
 
@@ -85,22 +78,20 @@ const SLA_TIER_TEXT_CLASSES: Record<Exclude<ClaimSlaTier, 'none' | 'paused'>, st
 export function ClaimSlaIndicator({
   slaDueAt,
   slaPausedAt,
-  submittedAt,
+  slaAtRiskAt,
   status,
-  atRiskThresholdPct,
   className,
 }: {
   slaDueAt?: string | null
   slaPausedAt?: string | null
-  submittedAt?: string | null
+  slaAtRiskAt?: string | null
   status?: string | null
-  atRiskThresholdPct?: number
   className?: string
 }) {
   const t = useT()
   const locale = useLocale()
   const now = useSlaClock()
-  const state = computeClaimSlaState({ slaDueAt, slaPausedAt, submittedAt, status, atRiskThresholdPct, now })
+  const state = computeClaimSlaState({ slaDueAt, slaPausedAt, slaAtRiskAt, status, now })
   if (state.tier === 'none') {
     return <span className={className ?? 'text-sm text-muted-foreground'}>{t('warranty_claims.common.noValue')}</span>
   }

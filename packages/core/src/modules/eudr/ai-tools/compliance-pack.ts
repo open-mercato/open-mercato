@@ -9,9 +9,7 @@ import { E } from '#generated/entities.ids.generated'
 import {
   EudrDueDiligenceStatement,
   EudrEvidenceSubmission,
-  EudrMitigationAction,
   EudrProductMapping,
-  EudrRiskAssessment,
 } from '../data/entities'
 import {
   EUDR_COMMODITIES,
@@ -25,11 +23,8 @@ import {
   getCountryRiskTier,
   suggestCommodityForHsCode,
 } from '../lib/reference-data'
-import {
-  evaluateSubmissionGate,
-  type GateAssessmentView,
-  type GateSubmissionView,
-} from '../lib/statement-lifecycle'
+import { fetchReviewsDueQueue } from '../lib/review-queue'
+import { readPackets } from '../lib/statement-packet'
 import { assertTenantScope, type EudrAiToolDefinition, type EudrToolContext } from './types'
 import {
   CATALOG_PRODUCT_ENTITY_ID,
@@ -58,13 +53,6 @@ type CatalogProductRecord = Record<string, unknown> & {
   name?: unknown
   sku?: unknown
   hs_code?: unknown
-}
-
-type ReadinessGap = {
-  submissionId: string
-  status: string
-  completenessScore: number
-  missingFields: string[]
 }
 
 const logger = createLogger('eudr').child({ component: 'ai-tools/compliance-pack' })
@@ -188,119 +176,18 @@ async function fetchAverageCompleteness(em: EntityManager, scope: Scope): Promis
   return Number.isFinite(parsed) ? parsed : null
 }
 
-function hasConcernAnswers(criteria: Record<string, { answer?: string }>): boolean {
-  return Object.values(criteria).some((entry) => entry.answer === 'concern')
-}
-
-function buildReadinessGaps(submissions: EudrEvidenceSubmission[]): ReadinessGap[] {
-  return submissions
-    .filter((submission) => submission.status !== 'verified' || asNumber(submission.completenessScore) !== 100)
-    .map((submission) => ({
-      submissionId: submission.id,
-      status: submission.status,
-      completenessScore: asNumber(submission.completenessScore),
-      missingFields: stringArray(submission.missingFields),
-    }))
-}
-
-function riskSummary(assessment: EudrRiskAssessment | null) {
-  if (!assessment) return null
-  return {
-    conclusion: assessment.conclusion,
-    overallTier: assessment.overallTier,
-    reviewDueAt: toIsoString(assessment.reviewDueAt),
-  }
-}
-
-async function loadSubmissionsForStatements(
-  em: EntityManager,
-  statementIds: string[],
-  scope: Scope,
-): Promise<Map<string, EudrEvidenceSubmission[]>> {
-  const byStatement = new Map<string, EudrEvidenceSubmission[]>()
-  if (!statementIds.length) return byStatement
-  const submissions = await findWithDecryption(
-    em,
-    EudrEvidenceSubmission,
-    {
-      statementId: { $in: statementIds },
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      deletedAt: null,
-    } as FilterQuery<EudrEvidenceSubmission>,
-    { orderBy: { createdAt: 'ASC' } },
-    scope,
-  )
-  for (const submission of submissions) {
-    if (!submission.statementId) continue
-    const existing = byStatement.get(submission.statementId) ?? []
-    existing.push(submission)
-    byStatement.set(submission.statementId, existing)
-  }
-  return byStatement
-}
-
-async function loadLatestAssessmentsForStatements(
-  em: EntityManager,
-  statementIds: string[],
-  scope: Scope,
-): Promise<Map<string, EudrRiskAssessment>> {
-  const latestByStatement = new Map<string, EudrRiskAssessment>()
-  if (!statementIds.length) return latestByStatement
-  const assessments = await findWithDecryption(
-    em,
-    EudrRiskAssessment,
-    {
-      statementId: { $in: statementIds },
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      deletedAt: null,
-    } as FilterQuery<EudrRiskAssessment>,
-    { orderBy: { assessedAt: 'DESC', createdAt: 'DESC' } },
-    scope,
-  )
-  for (const assessment of assessments) {
-    if (latestByStatement.has(assessment.statementId)) continue
-    latestByStatement.set(assessment.statementId, assessment)
-  }
-  return latestByStatement
-}
-
-async function buildGateAssessment(
-  em: EntityManager,
-  assessment: EudrRiskAssessment | null,
-  scope: Scope,
-): Promise<GateAssessmentView> {
-  if (!assessment) return null
-  const completedMitigationCount = await em.count(EudrMitigationAction, {
-    riskAssessmentId: assessment.id,
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    status: 'completed',
-    deletedAt: null,
-  })
-  return {
-    conclusion: assessment.conclusion,
-    countryRisks: assessment.countryRisks.map((risk) => ({ country: risk.country, tier: risk.tier })),
-    reviewDueAt: assessment.reviewDueAt ?? null,
-    hasConcernAnswers: hasConcernAnswers(assessment.criteria),
-    hasCompletedMitigation: completedMitigationCount > 0,
-  }
-}
-
 const GATE_REASON_TEXT: Record<string, string> = {
   referencedStatementsRequired: 'Referenced due diligence statement numbers are required for SME trader statements.',
+  manualReview: 'Review transaction, supplier role and undertaking size manually.',
+  filingDataMissing: 'Provide positive statement mass and mapped HS codes.',
+  evidenceMismatch: 'Reconcile evidence commodity, supplier and origin.',
   noSubmissions: 'No evidence submissions are linked to this statement.',
   submissionsNotReady: 'All linked evidence submissions must be verified and 100% complete.',
   originCountryMissing: 'Every linked evidence submission must include an origin country.',
-  riskConclusionMissing: 'A latest negligible-risk assessment is required unless all origin countries are low risk.',
-  riskAssessmentStale: 'The latest risk assessment does not cover the current set of origin countries.',
+  riskConclusionMissing: 'Document all criteria and conclude negligible risk.',
+  riskAssessmentStale: 'The latest assessment does not cover the current evidence. Create a new assessment.',
   riskReviewOverdue: 'The latest risk assessment review date is overdue.',
-  mitigationIncomplete: 'At least one completed mitigation action is required for concern answers.',
-}
-
-function gateReasonKey(reason: string): string {
-  return `eudr.gate.${reason}`
+  mitigationIncomplete: 'Complete all outstanding mitigation actions and document mitigation for every concern.',
 }
 
 function gateReasonText(reason: string): string {
@@ -361,7 +248,6 @@ const getComplianceOverviewTool: EudrAiToolDefinition = {
     const scope = assertTenantScope(ctx)
     const em = resolveEm(ctx)
     const now = new Date()
-    const reviewWindowEnd = new Date(now.getTime() + 30 * DAY_MS)
 
     const [
       mappingsInScope,
@@ -393,11 +279,7 @@ const getComplianceOverviewTool: EudrAiToolDefinition = {
         status: { $in: ['submitted', 'available'] },
         referenceNumber: null,
       } as FilterQuery<EudrDueDiligenceStatement>),
-      forked(em).count(EudrRiskAssessment, {
-        ...scope,
-        deletedAt: null,
-        reviewDueAt: { $gte: now, $lte: reviewWindowEnd },
-      } as FilterQuery<EudrRiskAssessment>),
+      fetchReviewsDueQueue(forked(em), scope, now, 1).then(({ total }) => total),
     ])
 
     return {
@@ -449,51 +331,28 @@ const listStatementReadinessTool: EudrAiToolDefinition = {
           deletedAt: null,
           status: { $ne: 'archived' },
         }
-    const statements = await em.find(EudrDueDiligenceStatement, statementWhere, {
+    const statements = await findWithDecryption(em, EudrDueDiligenceStatement, statementWhere, {
       orderBy: { updatedAt: 'DESC', createdAt: 'DESC' },
       limit: input.statementId ? 1 : input.limit,
+    }, scope)
+    const packets = await readPackets(em, statements, scope)
+    const items = statements.map((statement, index) => {
+      const { readiness, riskAssessment } = packets[index]
+      return {
+        id: statement.id,
+        title: statement.title,
+        status: statement.status,
+        commodity: statement.commodity,
+        readiness,
+        latestRisk: riskAssessment && {
+          conclusion: riskAssessment.conclusion,
+          overallTier: riskAssessment.overallTier,
+          reviewDueAt: riskAssessment.reviewDueAt,
+        },
+        gateReasons: readiness.reasons,
+        gateReasonsPlainText: readiness.reasons.map((key) => gateReasonText(key.slice('eudr.gate.'.length))),
+      }
     })
-    const statementIds = statements.map((statement) => statement.id)
-    const submissionsByStatement = await loadSubmissionsForStatements(em, statementIds, scope)
-    const latestRiskByStatement = await loadLatestAssessmentsForStatements(em, statementIds, scope)
-
-    const items = await Promise.all(
-      statements.map(async (statement) => {
-        const submissions = submissionsByStatement.get(statement.id) ?? []
-        const latestAssessment = latestRiskByStatement.get(statement.id) ?? null
-        const readinessGaps = buildReadinessGaps(submissions)
-        const gateSubmissions: GateSubmissionView[] = submissions.map((submission) => ({
-          status: submission.status,
-          completenessScore: asNumber(submission.completenessScore),
-          originCountry: submission.originCountry ?? null,
-        }))
-        const gate = evaluateSubmissionGate({
-          actorRole: statement.actorRole ?? null,
-          referencedStatementsCount: Array.isArray(statement.referencedStatements)
-            ? statement.referencedStatements.length
-            : 0,
-          submissions: gateSubmissions,
-          latestAssessment: await buildGateAssessment(forked(em), latestAssessment, scope),
-        })
-
-        return {
-          id: statement.id,
-          title: statement.title,
-          status: statement.status,
-          commodity: statement.commodity,
-          readiness: {
-            ready: submissions.length > 0 && readinessGaps.length === 0,
-            submissionCount: submissions.length,
-            verifiedCount: submissions.filter((submission) => submission.status === 'verified').length,
-            completeCount: submissions.filter((submission) => asNumber(submission.completenessScore) === 100).length,
-            gaps: readinessGaps,
-          },
-          latestRisk: riskSummary(latestAssessment),
-          gateReasons: gate.reasons.map(gateReasonKey),
-          gateReasonsPlainText: gate.reasons.map(gateReasonText),
-        }
-      }),
-    )
 
     if (ctx.citationCandidates) {
       emitCitations(

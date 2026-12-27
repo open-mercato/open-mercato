@@ -32,6 +32,12 @@ jest.mock('../lib/opencode-client', () => ({
   createOpenCodeClient: () => mockOpenCodeClient,
 }))
 
+const mockReportAiAssistantError = jest.fn()
+
+jest.mock('../lib/report-ai-assistant-error', () => ({
+  reportAiAssistantError: (...args: unknown[]) => mockReportAiAssistantError(...args),
+}))
+
 const mockFindApiKeyByOpencodeSessionId = jest.fn()
 
 jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
@@ -292,6 +298,23 @@ describe('handleOpenCodeAnswer — question ownership guard', () => {
 
     expect(mockOpenCodeClient.answerQuestion).not.toHaveBeenCalled()
     expect(events).toContainEqual({ type: 'error', error: 'Session not available' })
+  })
+
+  it('sanitizes unexpected answer errors and reports them to telemetry', async () => {
+    const failure = new Error('Sensitive internal DB details')
+    mockOpenCodeClient.getPendingQuestions.mockResolvedValueOnce([
+      { id: 'q-1', sessionID: 'ses_alice' },
+    ])
+    mockFindApiKeyByOpencodeSessionId.mockResolvedValueOnce(aliceRow('ses_alice'))
+    mockOpenCodeClient.answerQuestion.mockRejectedValueOnce(failure)
+
+    const events: OpenCodeStreamEvent[] = []
+    await handleOpenCodeAnswer('q-1', 0, 'ses_alice', async (e) => {
+      events.push(e)
+    }, { auth: aliceAuth, em: fakeEm })
+
+    expect(events).toContainEqual({ type: 'error', error: 'Failed to answer question' })
+    expect(mockReportAiAssistantError).toHaveBeenCalledWith(failure, 'ai_assistant.opencode_answer_failed')
   })
 })
 

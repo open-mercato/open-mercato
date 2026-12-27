@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { RETENTION_PRUNE_QUEUE } from '../prune'
+import { isGuidShape, isUuid } from '../../crud/ids'
 import {
   buildRetentionScheduleRegistration,
   DEFAULT_RETENTION_SCHEDULE_CRON,
@@ -8,6 +9,7 @@ import {
   registerModuleRetentionSchedules,
   registerRetentionSchedule,
   stableScheduleUuid,
+  stableScheduleUuidV5,
   type RetentionScheduleContainer,
   type RetentionScheduleRegistration,
 } from '../schedule'
@@ -27,6 +29,88 @@ describe('retention schedule helpers', () => {
     it('rejects empty keys', () => {
       expect(() => stableScheduleUuid('')).toThrow('[internal]')
       expect(() => stableScheduleUuid('   ')).toThrow('[internal]')
+    })
+
+    it('matches the legacy unversioned SHA-256 output byte-for-byte for every migrated caller key', () => {
+      const legacyUnversioned = (stableKey: string): string => {
+        const hex = createHash('sha256').update(stableKey).digest('hex')
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+      }
+      const tenantId = '11111111-2222-4333-8444-555555555555'
+      const orgId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+      const callerKeys = [
+        `example:todos-bulk-dispatch:${tenantId}:${orgId}`,
+        'ai_assistant:pending-action-cleanup',
+        'ai_assistant:token-usage-prune',
+        'ai_assistant:agent-run-prune',
+        `cart:mark-abandoned:${tenantId}`,
+        `cart:expire:${tenantId}`,
+        `cart:release-stale-locks:${tenantId}`,
+        `cart:purge-expired:${tenantId}`,
+        `communication_channels:poll-tick:${orgId}`,
+        `communication_channels:gmail-renew-watch:${orgId}`,
+        `communication_channels:push-renew-watch:${orgId}`,
+        `calendar_sync:poll-tick:${orgId}`,
+        `calendar_sync:horizon-roll:${orgId}`,
+        `calendar_sync:status-cleanup:${orgId}`,
+        `payment_gateways:session-initialization-prune:${tenantId}:${orgId}`,
+        `push_notifications:reclaim-stuck:${tenantId}`,
+        `translations:reindex-outbox:${tenantId}`,
+        `warranty_claims:sla-sweep:${orgId}`,
+        `workflows:definition-metric-rollup:${orgId}`,
+        `customer_groups:expire-approvals:${tenantId}`,
+        `agent_orchestrator:trace-content-retention:${orgId}`,
+        `agent_orchestrator:metric-rollup:${orgId}`,
+        'agent_orchestrator:pricing-sync',
+        `promotions:code-reservation-sweep:${tenantId}`,
+      ]
+
+      for (const key of callerKeys) {
+        const actual = stableScheduleUuid(key)
+        expect(actual).toBe(legacyUnversioned(key))
+        expect(isGuidShape(actual)).toBe(true)
+      }
+    })
+  })
+
+  describe('stableScheduleUuidV5', () => {
+    it('matches both legacy checkout byte and gateway-tpay hex v5 formulas byte-for-byte', () => {
+      const legacyCheckoutV5 = (input: string): string => {
+        const bytes = createHash('sha256').update(input).digest().subarray(0, 16)
+        bytes[6] = (bytes[6] & 0x0f) | 0x50
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        const hex = Buffer.from(bytes).toString('hex')
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+      }
+      const legacyTpayV5 = (stableKey: string): string => {
+        const hex = createHash('sha256').update(stableKey).digest('hex')
+        const version = `5${hex.slice(13, 16)}`
+        const variant = `${((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16)}${hex.slice(17, 20)}`
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${version}-${variant}-${hex.slice(20, 32)}`
+      }
+
+      const tenantId = '11111111-2222-4333-8444-555555555555'
+      const orgId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+      const v5Keys = [
+        `checkout:expire-checkout-sessions:${tenantId}:${orgId}`,
+        `checkout:transaction-expiry:${tenantId}:${orgId}`,
+        `gateway_tpay:status-poller:${tenantId}:${orgId}`,
+      ]
+
+      for (const key of v5Keys) {
+        const actual = stableScheduleUuidV5(key)
+        expect(actual).toBe(legacyCheckoutV5(key))
+        expect(actual).toBe(legacyTpayV5(key))
+        expect(actual[14]).toBe('5')
+        expect(['8', '9', 'a', 'b']).toContain(actual[19])
+        expect(isUuid(actual)).toBe(true)
+        expect(isGuidShape(actual)).toBe(true)
+      }
+    })
+
+    it('rejects empty keys', () => {
+      expect(() => stableScheduleUuidV5('')).toThrow('[internal]')
+      expect(() => stableScheduleUuidV5('   ')).toThrow('[internal]')
     })
   })
 

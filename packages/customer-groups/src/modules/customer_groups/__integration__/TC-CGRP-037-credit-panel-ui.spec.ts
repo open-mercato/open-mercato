@@ -93,6 +93,46 @@ async function adjustViaApi(
 }
 
 test.describe('TC-CGRP-037: credit panel on customer pages', () => {
+  test('credit sections receive the viewed customer after a successful read', async ({ page, request }, testInfo) => {
+    test.setTimeout(60_000);
+    const token = await getAuthToken(request, 'admin');
+    const companyId = await createCompanyFixture(request, token, `QA Credit section ${uniqueStamp()}`);
+    try {
+      await page.addInitScript(() => {
+        const widgetId = 'customer_groups.injection.credit-section-probe';
+        const moduleId = 'customer_groups';
+        const appendFixture = (name: string, fixture: object) => {
+          let registry: unknown[] | undefined;
+          Object.defineProperty(window, name, {
+            configurable: true,
+            get: () => registry,
+            set: (entries: unknown[]) => {
+              registry = entries.includes(fixture) ? entries : [...entries, fixture];
+            },
+          });
+        };
+        appendFixture('__openMercatoCoreInjectionTables__', {
+          moduleId, table: { 'detail:customer_groups.credit:sections': [widgetId] },
+        });
+        appendFixture('__openMercatoCoreInjectionWidgetEntries__', {
+          moduleId, key: widgetId, widgetId, source: 'app',
+          loader: async () => ({
+            metadata: { id: widgetId, title: 'Credit section probe', features: ['customer_groups.credit.view'] },
+            Widget: ({ context }: { context: { customerId: string } }) => `Credit section for ${context.customerId}`,
+          }),
+        });
+      });
+      await setAuthSessionCookies(page, token, { locale: 'en' });
+      await openCustomerCredit(page, `/backend/customers/companies-v2/${companyId}`);
+      await expect(page.getByText('No credit account', { exact: true })).toBeVisible();
+      const panel = page.getByRole('tabpanel', { name: 'Credit', exact: true });
+      await expect(panel).toContainText(`Credit section for ${companyId}`);
+      await testInfo.attach('company-credit-section', { body: await panel.screenshot(), contentType: 'image/png' });
+    } finally {
+      await deleteEntityIfExists(request, token, COMPANIES_PATH, companyId);
+    }
+  });
+
   test('company: create, adjust with undo bar, decimal comma, warnings, edit validation, conflict and hold', async ({
     page,
     request,

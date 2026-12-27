@@ -159,7 +159,7 @@ export async function syncScheduleNextRunAt(
       const selection = resolveSchedulerTriggerSelection()
       if (
         selection.providerId !== 'open-mercato/bullmq'
-        && selection.providerId !== '@open-mercato/scheduler-trigger-bullmq'
+        && selection.providerId !== '@open-mercato/scheduler-provider-bullmq'
       ) {
         return
       }

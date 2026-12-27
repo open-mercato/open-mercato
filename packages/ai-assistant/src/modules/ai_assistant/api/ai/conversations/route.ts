@@ -13,6 +13,7 @@ import {
   createConversationStorage,
   serializeAiChatConversation,
 } from '../../../lib/conversation-storage'
+import { reportAiAssistantError } from '../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -172,17 +173,16 @@ export async function GET(req: NextRequest): Promise<Response> {
       },
     )
     return NextResponse.json({
-      items: result.items.map((row) => serializeAiChatConversation(row)),
+      items: result.items.map((row) =>
+        serializeAiChatConversation(row, { callerUserId: callerCtx.userId }),
+      ),
       nextCursor: result.nextCursor,
       nextPageToken: result.nextPageToken,
     })
   } catch (error) {
     logger.error('AI Conversations GET — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to list conversations.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.conversation_list_failed')
+    return jsonError(500, 'Failed to list conversations.', 'internal_error')
   }
 }
 
@@ -241,10 +241,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       return jsonError(404, error.message, 'conversation_not_found')
     }
     logger.error('AI Conversations POST — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to create conversation.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.conversation_create_failed')
+    return jsonError(500, 'Failed to create conversation.', 'internal_error')
   }
 }

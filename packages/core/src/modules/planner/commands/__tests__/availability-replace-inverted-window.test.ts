@@ -2,6 +2,12 @@
 
 import { createContainer, asValue, InjectionMode } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import {
+  PLANNER_DATE_SPECIFIC_MAX_DATES,
+  PLANNER_DATE_SPECIFIC_MAX_RULES,
+  PLANNER_DATE_SPECIFIC_MAX_WINDOWS,
+  plannerAvailabilityDateSpecificReplaceSchema,
+} from '../../data/validators'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -68,8 +74,9 @@ const badWindows = [
 ]
 
 const invalidWindowError = { status: 400, body: { error: 'planner.availability.errors.invalidWindow' } }
+const replacementLimitError = { status: 400, body: { error: 'planner.availability.errors.dateSpecificReplacementLimit' } }
 
-describe('availability replace commands with a window whose end is not after its start', () => {
+describe('availability replacement validation', () => {
   beforeAll(async () => {
     commandRegistry.clear?.()
     await import('../availability-weekly')
@@ -115,6 +122,74 @@ describe('availability replace commands with a window whose end is not after its
     await handler!.execute({ ...scope, dates: ['2026-06-15'], kind: 'unavailability', windows: [{ start: '17:00', end: '09:00' }] }, ctx)
 
     expect(em.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('enforces dates and windows bounds in plannerAvailabilityDateSpecificReplaceSchema', () => {
+    const validDates = Array.from({ length: PLANNER_DATE_SPECIFIC_MAX_DATES }, (_date, index) => new Date(Date.UTC(2028, 0, index + 1)).toISOString().slice(0, 10))
+    const validWindows = Array.from({ length: PLANNER_DATE_SPECIFIC_MAX_WINDOWS }, (_window, index) => ({
+      start: `${String(index).padStart(2, '0')}:00`,
+      end: `${String(index).padStart(2, '0')}:30`,
+    }))
+
+    expect(plannerAvailabilityDateSpecificReplaceSchema.safeParse({ ...scope, dates: validDates, windows: [{ start: '08:00', end: '10:00' }] }).success).toBe(true)
+    expect(plannerAvailabilityDateSpecificReplaceSchema.safeParse({ ...scope, dates: ['2026-06-15'], windows: validWindows }).success).toBe(true)
+
+    const duplicateDatesOverLimit = Array.from({ length: PLANNER_DATE_SPECIFIC_MAX_DATES + 1 }, () => '2026-06-15')
+    expect(plannerAvailabilityDateSpecificReplaceSchema.safeParse({ ...scope, dates: duplicateDatesOverLimit, windows: [] }).success).toBe(false)
+
+    const windowsOverLimit = [...validWindows, { start: '23:30', end: '23:59' }]
+    expect(plannerAvailabilityDateSpecificReplaceSchema.safeParse({ ...scope, dates: ['2026-06-15'], kind: 'unavailability', windows: windowsOverLimit }).success).toBe(false)
+
+    const fiveWindows = validWindows.slice(0, 5)
+    expect(plannerAvailabilityDateSpecificReplaceSchema.safeParse({ ...scope, dates: validDates, windows: fiveWindows }).success).toBe(false)
+    expect(plannerAvailabilityDateSpecificReplaceSchema.safeParse({ ...scope, dates: validDates, kind: 'unavailability', windows: fiveWindows }).success).toBe(true)
+  })
+
+  it('refuses replacements across more than 366 dates or 24 windows before reading snapshots', async () => {
+    const { em, ctx } = setup(ONCE_RULE)
+    const handler = commandRegistry.get('planner.availability.date-specific.replace')
+    const dates = Array.from({ length: PLANNER_DATE_SPECIFIC_MAX_DATES }, (_date, index) => new Date(Date.UTC(2028, 0, index + 1)).toISOString().slice(0, 10))
+    const input = { ...scope, dates, kind: 'unavailability' }
+
+    await expect(handler!.prepare!(input, ctx)).resolves.toHaveProperty('before')
+    expect(em.find).toHaveBeenCalledTimes(1)
+    em.find.mockClear()
+
+    await expect(handler!.prepare!({ ...input, dates: [...dates, '2029-01-01'] }, ctx)).rejects.toMatchObject(replacementLimitError)
+    expect(em.find).not.toHaveBeenCalled()
+
+    const tooManyWindows = Array.from({ length: PLANNER_DATE_SPECIFIC_MAX_WINDOWS + 1 }, (_window, index) => ({
+      start: `${String(Math.min(index, 23)).padStart(2, '0')}:00`,
+      end: `${String(Math.min(index, 23)).padStart(2, '0')}:30`,
+    }))
+    await expect(handler!.prepare!({ ...scope, dates: ['2026-06-15'], kind: 'unavailability', windows: tooManyWindows }, ctx)).rejects.toMatchObject(replacementLimitError)
+    expect(em.find).not.toHaveBeenCalled()
+  })
+
+  it('allows up to 1500 generated rules and refuses replacements above 1500 rules before modifying existing hours', async () => {
+    const { rule, em, ctx } = setup(ONCE_RULE)
+    const handler = commandRegistry.get('planner.availability.date-specific.replace')
+    const dates = Array.from({ length: PLANNER_DATE_SPECIFIC_MAX_DATES }, (_date, index) => new Date(Date.UTC(2028, 0, index + 1)).toISOString().slice(0, 10))
+    const fourWindows = [
+      { start: '08:00', end: '10:00' },
+      { start: '10:30', end: '12:30' },
+      { start: '13:00', end: '15:00' },
+      { start: '15:30', end: '17:30' },
+    ]
+    const fiveWindows = [...fourWindows, { start: '18:00', end: '20:00' }]
+
+    expect(dates.length * fourWindows.length).toBeLessThanOrEqual(PLANNER_DATE_SPECIFIC_MAX_RULES)
+    expect(dates.length * fiveWindows.length).toBeGreaterThan(PLANNER_DATE_SPECIFIC_MAX_RULES)
+
+    await expect(handler!.prepare!({ ...scope, dates, windows: fourWindows }, ctx)).resolves.toHaveProperty('before')
+    em.find.mockClear()
+
+    await expect(handler!.prepare!({ ...scope, dates, windows: fiveWindows }, ctx)).rejects.toMatchObject(replacementLimitError)
+    expect(em.find).not.toHaveBeenCalled()
+
+    await expect(handler!.execute({ ...scope, dates, windows: fiveWindows }, ctx)).rejects.toMatchObject(replacementLimitError)
+    expect(rule.deletedAt).toBeNull()
+    expect(em.transactional).not.toHaveBeenCalled()
   })
 
   it('weekly replace still swaps the existing rule for a valid window', async () => {

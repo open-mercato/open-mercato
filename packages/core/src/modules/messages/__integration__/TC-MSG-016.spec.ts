@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext } from '@playwright/test';
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
+import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFixtures';
 import { decodeJwtSubject, deleteMessageIfExists } from './helpers';
 
 // A registered command id that no message/object type declares as an action,
@@ -26,40 +29,78 @@ async function composeMessage(
 }
 
 /**
- * TC-MSG-016: Message Action CommandId Allowlist Guard
- * Source: GitHub issue #3670 (follow-up from PR #3559, fixes #3488)
+ * TC-MSG-016: Message Action CommandId Allowlist & Provenance Guard
+ * Source: GitHub issues #3670 / #3488 / #13916
  *
- * Locks in the confused-deputy guard end-to-end: a composer-supplied action
- * whose `commandId` is not declared by any code-side message/object type is
- * refused with 403 before any terminal claim is reserved, while a legitimately
- * allowlisted action (`messages.confirmations.confirm`) still executes.
+ * Locks in the confused-deputy guard end-to-end: composer-supplied `commandId`
+ * is refused at HTTP compose time (400), pre-existing stored rows carrying a
+ * composer-supplied `commandId` are refused with 403 before any terminal claim
+ * is reserved and omitted from detail actions, while a legitimately declared
+ * `type_default` action (`messages.confirmations.confirm`) still executes.
  */
 test.describe('TC-MSG-016: Message Action CommandId Allowlist Guard', () => {
-  test('should refuse an undeclared action commandId with 403 and still run a declared one', async ({ request }) => {
+  test('should refuse composer commandId at compose (400) and stored click time (403) while still running a declared type action', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin');
     const adminUserId = decodeJwtSubject(adminToken);
+    const scope = getTokenScope(adminToken);
     const timestamp = Date.now();
 
-    let maliciousMessageId: string | null = null;
+    let storedMaliciousMessageId: string | null = null;
     let confirmationMessageId: string | null = null;
 
     try {
-      maliciousMessageId = await composeMessage(request, adminToken, {
-        type: 'default',
-        recipients: [{ userId: adminUserId, type: 'to' }],
-        subject: `QA TC-MSG-016 malicious ${timestamp}`,
-        body: 'Composer-controlled action carrying an undeclared command id',
-        sendViaEmail: false,
-        actionData: {
-          actions: [
-            {
-              id: 'acknowledge',
-              label: 'Acknowledge',
-              commandId: UNDECLARED_COMMAND_ID,
-              isTerminal: true,
-            },
-          ],
+      // HTTP compose refuses any composer-supplied commandId (#13916).
+      const composeRefusal = await apiRequest(request, 'POST', '/api/messages', {
+        token: adminToken,
+        data: {
+          type: 'default',
+          recipients: [{ userId: adminUserId, type: 'to' }],
+          subject: `QA TC-MSG-016 malicious ${timestamp}`,
+          body: 'Composer-controlled action carrying an undeclared command id',
+          sendViaEmail: false,
+          actionData: {
+            actions: [
+              {
+                id: 'acknowledge',
+                label: 'Acknowledge',
+                commandId: UNDECLARED_COMMAND_ID,
+                isTerminal: true,
+              },
+            ],
+          },
         },
+      });
+      expect(composeRefusal.status()).toBe(400);
+
+      // Seed a pre-existing stored message to verify click-time enforcement as well.
+      storedMaliciousMessageId = randomUUID();
+      await withClient(async (client) => {
+        await client.query(
+          `insert into messages (id, type, visibility, thread_id, sender_user_id, subject, body, body_format, priority, status, is_draft, sent_at, action_data, send_via_email, tenant_id, organization_id, created_at, updated_at)
+           values ($1, 'default', 'internal', $1, $2, $3, 'Stored malicious action', 'text', 'normal', 'sent', false, now(), $4::jsonb, false, $5, $6, now(), now())`,
+          [
+            storedMaliciousMessageId,
+            adminUserId,
+            `QA TC-MSG-016 stored malicious ${timestamp}`,
+            JSON.stringify({
+              actions: [
+                {
+                  id: 'acknowledge',
+                  label: 'Acknowledge',
+                  commandId: UNDECLARED_COMMAND_ID,
+                  isTerminal: true,
+                },
+              ],
+            }),
+            scope.tenantId,
+            scope.organizationId,
+          ],
+        );
+        await client.query(
+          `insert into message_recipients (id, message_id, recipient_user_id, recipient_type, status, created_at)
+           values ($1, $2, $3, 'to', 'unread', now())`,
+          [randomUUID(), storedMaliciousMessageId, adminUserId],
+        );
       });
 
       confirmationMessageId = await composeMessage(request, adminToken, {
@@ -70,30 +111,29 @@ test.describe('TC-MSG-016: Message Action CommandId Allowlist Guard', () => {
         sendViaEmail: false,
       });
 
-      // Guard (the fix): the undeclared command id is refused with 403.
+      // Guard (click time): the stored composer-supplied command id is refused with 403.
       const guardResponse = await apiRequest(
         request,
         'POST',
-        `/api/messages/${maliciousMessageId}/actions/acknowledge`,
+        `/api/messages/${storedMaliciousMessageId}/actions/acknowledge`,
         { token: adminToken, data: {} },
       );
       expect(guardResponse.status()).toBe(403);
       const guardBody = (await guardResponse.json()) as ActionResultBody;
       expect(guardBody.error).toBe('Action command is not allowed');
 
-      // The guard runs before the terminal claim, so the message is unmutated:
-      // `actionTaken` stays null and the action is still present.
+      // The guard runs before the terminal claim, so the message is unmutated
+      // and the disallowed command action is omitted from detail output.
       const detailResponse = await apiRequest(
         request,
         'GET',
-        `/api/messages/${maliciousMessageId}`,
+        `/api/messages/${storedMaliciousMessageId}`,
         { token: adminToken },
       );
       expect(detailResponse.status()).toBe(200);
       const detailBody = (await detailResponse.json()) as MessageDetailBody;
       expect(detailBody.actionTaken).toBeNull();
-      const actionIds = (detailBody.actionData?.actions ?? []).map((entry) => entry.id);
-      expect(actionIds).toContain('acknowledge');
+      expect(detailBody.actionData).toBeNull();
 
       // No regression: the allowlisted confirmation action still executes.
       const confirmResponse = await apiRequest(
@@ -107,7 +147,12 @@ test.describe('TC-MSG-016: Message Action CommandId Allowlist Guard', () => {
       expect(confirmBody.ok).toBe(true);
       expect(confirmBody.result?.confirmed).toBe(true);
     } finally {
-      await deleteMessageIfExists(request, adminToken, maliciousMessageId);
+      if (storedMaliciousMessageId) {
+        await withClient(async (client) => {
+          await client.query('delete from message_recipients where message_id = $1', [storedMaliciousMessageId]);
+          await client.query('delete from messages where id = $1', [storedMaliciousMessageId]);
+        });
+      }
       await deleteMessageIfExists(request, adminToken, confirmationMessageId);
     }
   });

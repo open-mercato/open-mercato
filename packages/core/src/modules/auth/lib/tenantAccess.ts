@@ -9,6 +9,8 @@ type TenantGuardCtx = {
     sub?: string | null
     tenantId?: string | null
     orgId?: string | null
+    actorTenantId?: string | null
+    actorOrgId?: string | null
     roles?: string[]
     isSuperAdmin?: boolean
   } | null
@@ -36,17 +38,19 @@ export async function resolveIsSuperAdmin(ctx: TenantGuardCtx): Promise<boolean>
     cacheStore[SUPER_ADMIN_SYMBOL] = false
     return false
   }
-  if (auth.isSuperAdmin === true) {
-    cacheStore[SUPER_ADMIN_SYMBOL] = true
-    return true
-  }
   try {
     const rbac = (ctx.container.resolve('rbacService') as RbacService)
+    const tenantId = auth.actorTenantId !== undefined
+      ? (normalizeTenantId(auth.actorTenantId) ?? null)
+      : (normalizeTenantId(auth.tenantId) ?? null)
+    const organizationId = auth.actorOrgId !== undefined
+      ? (normalizeTenantId(auth.actorOrgId) ?? null)
+      : (normalizeTenantId(auth.orgId) ?? null)
     const acl = await rbac.loadAcl(auth.sub, {
-      tenantId: auth.tenantId ?? null,
-      organizationId: auth.orgId ?? null,
+      tenantId,
+      organizationId,
     })
-    const value = !!acl?.isSuperAdmin
+    const value = acl?.isSuperAdmin === true
     cacheStore[SUPER_ADMIN_SYMBOL] = value
     return value
   } catch (error) {
@@ -58,7 +62,9 @@ export async function resolveIsSuperAdmin(ctx: TenantGuardCtx): Promise<boolean>
 
 export async function enforceTenantSelection(ctx: TenantGuardCtx, requested: unknown): Promise<string | null> {
   const normalized = normalizeTenantId(requested)
-  const actorTenant = normalizeTenantId(ctx.auth?.tenantId ?? null) ?? null
+  const actorTenant = ctx.auth?.actorTenantId !== undefined
+    ? (normalizeTenantId(ctx.auth.actorTenantId) ?? null)
+    : (normalizeTenantId(ctx.auth?.tenantId ?? null) ?? null)
   const isSuperAdmin = await resolveIsSuperAdmin(ctx)
 
   if (isSuperAdmin) {

@@ -4,7 +4,7 @@ import { MikroORM } from '@mikro-orm/postgresql'
 import { expect, test } from '@playwright/test'
 import { createContainer } from 'awilix'
 import { z } from 'zod'
-import { resolveIntegrationDatabaseUrl } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { resolveIntegrationDatabaseUrl, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { AiPendingAction } from '@open-mercato/ai-assistant/modules/ai_assistant/data/entities'
 import { AiPendingActionRepository } from '@open-mercato/ai-assistant/modules/ai_assistant/data/repositories/AiPendingActionRepository'
 import { executePendingActionConfirm } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/pending-action-executor'
@@ -110,6 +110,52 @@ test('cleanup and competing approvals cannot replay a slow or interrupted mutati
       .toMatchObject({ reused: true, row: { id: orphan.id, status: 'executing', executionResult: null } })
     expect(handlerCalls).toBe(1)
     expect(await orm.em.getConnection().execute('select id from effects')).toHaveLength(2)
+
+    await test.step('PostgreSQL permits only one overlapping pending-to-confirmed claim', async () => {
+      const { row: approval } = await repo().create({ ...input, idempotencyKey: randomUUID() }, scope)
+      const outcomes = await withClient(async (locker) => {
+        const { rows: [{ pid: lockerPid }] } = await locker.query<{ pid: number }>('select pg_backend_pid() as pid')
+        await locker.query('begin')
+        let claims: Promise<PromiseSettledResult<AiPendingAction>[]> | null = null
+        try {
+          const locked = await locker.query(
+            `select id from "${schema}".ai_pending_actions
+             where id = $1 and tenant_id = $2 and organization_id = $3
+             for update`,
+            [approval.id, scope.tenantId, scope.organizationId],
+          )
+          expect(locked.rowCount).toBe(1)
+          const claim = () => repo().setStatus(approval.id, 'confirmed', scope, { expectedStatus: 'pending', now })
+          claims = Promise.allSettled([claim(), claim()])
+          await withClient(async (observer) => {
+            await expect.poll(async () => {
+              const { rows } = await observer.query<{ count: number }>(
+                `with recursive blocked(pid) as (
+                   select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))
+                   union
+                   select activity.pid from pg_stat_activity activity
+                   join blocked on blocked.pid = any(pg_blocking_pids(activity.pid))
+                 )
+                 select count(*)::int as count from blocked`,
+                [lockerPid],
+              )
+              return rows[0].count
+            }, { message: 'Both claim transactions are waiting on the approval row', timeout: 5_000 }).toBe(2)
+          })
+        } finally {
+          await locker.query('rollback')
+          if (claims) await claims
+        }
+        return claims
+      })
+
+      expect(outcomes.find((result) => result.status === 'fulfilled')?.value)
+        .toMatchObject({ id: approval.id, status: 'confirmed' })
+      const rejected = outcomes.find((result) => result.status === 'rejected')
+      expect(rejected?.reason).toBeInstanceOf(AiPendingActionStateError)
+      expect(rejected?.reason).toMatchObject({ from: 'confirmed', to: 'confirmed' })
+      expect(await repo().getById(approval.id, scope)).toMatchObject({ status: 'confirmed' })
+    })
   } finally {
     await container.dispose()
     try {

@@ -8,7 +8,8 @@ export const integrationMeta = {
 
 /**
  * TC-STAFF-014: Dashboard Widget Data + Self-scope via API
- * Covers: POST /api/dashboards/widgets/data with admin vs employee tokens, self-scope enforcement
+ * Covers: POST /api/dashboards/widgets/data and POST /api/dashboards/widgets/data/batch with admin vs
+ * employee tokens, self-scope enforcement on both routes
  */
 test.describe('TC-STAFF-014: Dashboard Widget Data + Self-scope via API', () => {
   test('should return grouped hours for admin and enforce self-scope for employee', async ({ request }) => {
@@ -177,6 +178,41 @@ test.describe('TC-STAFF-014: Dashboard Widget Data + Self-scope via API', () => 
         typeof employeeWidgetBody.value === 'number' && employeeWidgetBody.value < (adminWidgetBody.value ?? 0),
         'Employee total should be less than admin total (self-scope enforcement)',
       ).toBeTruthy();
+
+      // Step 3: the batch route must apply the same self-scope as the single route. The date range
+      // differs from the one above so neither answer can come from the other route's cache entry.
+      type BatchResult = {
+        id: string;
+        ok: boolean;
+        error?: string;
+        data?: { value?: number | null; data?: Array<{ groupKey?: unknown; value?: number | null }> };
+      };
+      const batchPayload = {
+        requests: [
+          { id: 'hours', request: { ...widgetPayload, dateRange: { field: 'date', preset: 'this_month' } } },
+        ],
+      };
+      const readProjectMinutes = async (token: string, actor: string): Promise<number> => {
+        const response = await apiRequest(request, 'POST', '/api/dashboards/widgets/data/batch', {
+          token,
+          data: batchPayload,
+        });
+        expect(response.ok(), `${actor} batch widget data should succeed`).toBeTruthy();
+        const body = (await response.json()) as { results?: BatchResult[] };
+        const result = body.results?.find((entry) => entry.id === 'hours');
+        expect(result?.ok, `${actor} batch entry should resolve, got ${JSON.stringify(result)}`).toBe(true);
+        const group = result?.data?.data?.find((item) => item.groupKey === projectId);
+        return typeof group?.value === 'number' ? group.value : 0;
+      };
+
+      expect(
+        await readProjectMinutes(adminToken, 'Admin'),
+        'Admin batch value should include both entries (330 minutes)',
+      ).toBe(330);
+      expect(
+        await readProjectMinutes(employeeToken, 'Employee'),
+        'Employee batch value should include only the own entry (90 minutes), never the admin entry',
+      ).toBe(90);
     } finally {
       // Clean up entries
       if (adminToken && createdEntryIds.length > 0) {

@@ -143,6 +143,15 @@ function selectMatchingPolicy(
   return candidates[0] ?? null
 }
 
+export function canAutomaticallyRecoverWarranty(claim: {
+  claimType: string
+  status: string
+  resolvedAt?: Date | null
+}): boolean {
+  return claim.claimType === 'warranty'
+    && (claim.status === 'resolved' || (claim.status === 'closed' && claim.resolvedAt != null))
+}
+
 export function isWarrantyClaimResolvedForVendorRecovery(claim: VendorRecoveryClaimInput): boolean {
   return claim.claimType === 'warranty' && (claim.status === 'resolved' || claim.status === 'closed')
 }

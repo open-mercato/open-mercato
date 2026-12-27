@@ -3,8 +3,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { runBusinessRuleWrite } from '../write'
 import { RuleSet } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
@@ -144,150 +143,15 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-
-  let body: any
-  try {
-    body = await req.json()
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
-  }
-
-  const payload = {
-    ...body,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-    createdBy: auth.sub ?? auth.email ?? null,
-  }
-
-  const parsed = createRuleSetSchema.safeParse(payload)
-  if (!parsed.success) {
-    const errors = parsed.error.issues.map(e => `${e.path.join('.')}: ${e.message}`)
-    return NextResponse.json({ error: `Validation failed: ${errors.join(', ')}` }, { status: 400 })
-  }
-
-  const ruleSet = em.create(RuleSet, parsed.data)
-  await em.persist(ruleSet).flush()
-
-  return NextResponse.json({ id: ruleSet.id }, { status: 201 })
+  return runBusinessRuleWrite(req, 'business_rules.rule_set.create')
 }
 
 export async function PUT(req: Request) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-
-  let body: any
-  try {
-    body = await req.json()
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
-  }
-
-  if (!body.id) {
-    return NextResponse.json({ error: 'Rule set id is required' }, { status: 400 })
-  }
-
-  const payload = {
-    ...body,
-    updatedBy: auth.sub ?? auth.email ?? null,
-  }
-  delete (payload as Record<string, unknown>).tenantId
-  delete (payload as Record<string, unknown>).organizationId
-  delete (payload as Record<string, unknown>).createdBy
-
-  const parsed = updateRuleSetSchema.safeParse(payload)
-  if (!parsed.success) {
-    const errors = parsed.error.issues.map(e => `${e.path.join('.')}: ${e.message}`)
-    return NextResponse.json({ error: `Validation failed: ${errors.join(', ')}` }, { status: 400 })
-  }
-
-  const ruleSet = await em.findOne(RuleSet, {
-    id: parsed.data.id,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-    deletedAt: null,
-  })
-
-  if (!ruleSet) {
-    return NextResponse.json({ error: 'Rule set not found' }, { status: 404 })
-  }
-
-  try {
-    await enforceCommandOptimisticLockWithGuards(container, {
-      resourceKind: 'business_rules.ruleSet',
-      resourceId: ruleSet.id,
-      current: ruleSet.updatedAt ?? null,
-      request: req,
-    })
-  } catch (err) {
-    if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
-    }
-    throw err
-  }
-
-  em.assign(ruleSet, parsed.data)
-  await em.persist(ruleSet).flush()
-
-  return NextResponse.json({ ok: true })
+  return runBusinessRuleWrite(req, 'business_rules.rule_set.update')
 }
 
 export async function DELETE(req: Request) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
-
-  const url = new URL(req.url)
-  const id = url.searchParams.get('id')
-
-  if (!id) {
-    return NextResponse.json({ error: 'Rule set id is required' }, { status: 400 })
-  }
-
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-
-  const ruleSet = await em.findOne(RuleSet, {
-    id,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-    deletedAt: null,
-  })
-
-  if (!ruleSet) {
-    return NextResponse.json({ error: 'Rule set not found' }, { status: 404 })
-  }
-
-  try {
-    await enforceCommandOptimisticLockWithGuards(container, {
-      resourceKind: 'business_rules.ruleSet',
-      resourceId: ruleSet.id,
-      current: ruleSet.updatedAt ?? null,
-      request: req,
-    })
-  } catch (err) {
-    if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
-    }
-    throw err
-  }
-
-  ruleSet.deletedAt = new Date()
-  await em.persist(ruleSet).flush()
-
-  return NextResponse.json({ ok: true })
+  return runBusinessRuleWrite(req, 'business_rules.rule_set.delete')
 }
 
 export const openApi: OpenApiRouteDoc = {

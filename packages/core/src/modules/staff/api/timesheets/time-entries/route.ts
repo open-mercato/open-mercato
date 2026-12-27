@@ -613,6 +613,7 @@ const timeEntryListItemSchema = z.object({
   roundedMinutes: z.number().nullable().optional(),
   isLocked: z.boolean().optional(),
   lockedReportId: z.string().uuid().nullable().optional(),
+  staffMemberName: z.string().nullable().optional(),
   tags: z.array(timeEntryTagSchema).optional(),
   /** Present only for a caller holding `staff.timesheets.rates.view`; `null` when non-billable. */
   cost: z.number().nullable().optional(),

@@ -341,6 +341,12 @@ export const updateRuleSetMemberSchema = z.object({
 
 export type UpdateRuleSetMemberInput = z.infer<typeof updateRuleSetMemberSchema>
 
+export const addMemberRequestSchema = createRuleSetMemberSchema.pick({ ruleId: true, sequence: true, enabled: true })
+export const updateMemberRequestSchema = updateRuleSetMemberSchema.omit({ id: true }).extend({ memberId: uuid })
+export const updateMemberCommandSchema = updateMemberRequestSchema.extend({ ruleSetId: uuid })
+export const removeMemberCommandSchema = z.object({ ruleSetId: uuid, memberId: z.string().min(1) })
+export const deleteRecordSchema = z.object({ id: z.string().min(1) })
+
 // RuleSetMember Query/Filter Schema
 export const ruleSetMemberFilterSchema = z.object({
   ruleSetId: uuid.optional(),

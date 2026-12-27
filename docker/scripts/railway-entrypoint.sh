@@ -10,6 +10,6 @@ STORAGE_DIR="/app/apps/mercato/storage"
 MARKER_FILE="${STORAGE_DIR}/.initialized"
 
 sudo -n /usr/local/sbin/om-init-storage
-INIT_MARKER_FILE="${MARKER_FILE}" INIT_COMMAND="yarn mercato init" sh /app/docker/scripts/init-or-migrate.sh
+INIT_MARKER_FILE="${MARKER_FILE}" INIT_COMMAND="yarn mercato init --no-examples --no-demo-users" sh /app/docker/scripts/init-or-migrate.sh
 
 exec yarn start

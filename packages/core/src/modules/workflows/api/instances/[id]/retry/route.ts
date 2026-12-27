@@ -6,6 +6,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { raw } from '@mikro-orm/core'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -19,7 +20,12 @@ import { workflowInstanceResponseSchema, workflowExecutionResultSchema } from '.
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { WorkflowBusinessKeyHeldError, reopenWorkflowInstance } from '../../../../lib/business-key-ownership'
+import {
+  WorkflowBusinessKeyHeldError,
+  WorkflowInstanceStatusChangedError,
+  reopenWorkflowInstance,
+} from '../../../../lib/business-key-ownership'
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
 
 const logger = createLogger('workflows')
 
@@ -124,6 +130,7 @@ export async function POST(
     const previousErrorDetails = instance.errorDetails
 
     await reopenWorkflowInstance(em, instance, {
+      expectedStatus: 'FAILED',
       reopen: () => {
         instance.status = 'RUNNING'
         instance.retryCount = (instance.retryCount || 0) + 1
@@ -137,11 +144,47 @@ export async function POST(
     try {
       result = await workflowExecutor.executeWorkflow(em, container, instance.id)
     } catch (executionError) {
-      instance.status = 'FAILED'
-      instance.errorMessage = previousErrorMessage
-      instance.errorDetails = previousErrorDetails
-      instance.updatedAt = new Date()
-      await em.flush()
+      // Only revert if the run is still RUNNING from this exact retry claim
+      // (pinned by retryCount); never overwrite a concurrent CANCELLED/COMPLETED
+      // transition, a newer FAILED verdict, or a subsequent retry attempt.
+      const revertTimestamp = new Date()
+      try {
+        // Fork a clean EM when available so a tainted execution EM never blocks the revert write.
+        const revertEm = typeof em.fork === 'function' ? em.fork() : em
+        const reverted = await revertEm.nativeUpdate(
+          WorkflowInstance,
+          {
+            id: instance.id,
+            tenantId,
+            organizationId,
+            status: 'RUNNING',
+            deletedAt: null,
+            ...(typeof instance.retryCount === 'number' ? { retryCount: instance.retryCount } : {}),
+          },
+          {
+            status: 'FAILED',
+            errorMessage: previousErrorMessage ?? null,
+            errorDetails: previousErrorDetails ?? null,
+            updatedAt: revertTimestamp,
+            waitVersion: raw('wait_version + 1'),
+          },
+        )
+        if (reverted > 0) {
+          instance.status = 'FAILED'
+          instance.errorMessage = previousErrorMessage
+          instance.errorDetails = previousErrorDetails
+          instance.updatedAt = revertTimestamp
+        }
+      } catch (revertError) {
+        logger.error('Failed to revert workflow instance status after retry error', {
+          instanceId: instance.id,
+          err: revertError,
+        })
+        reportErrorSafely(revertError, {
+          module: 'workflows',
+          code: 'workflows.retry.revert_failed',
+        })
+      }
       throw executionError
     }
 
@@ -156,6 +199,19 @@ export async function POST(
     })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (error instanceof WorkflowInstanceStatusChangedError) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          error: translate(
+            'workflows.instances.errors.statusChanged',
+            'This workflow instance is no longer in a retryable state because another request already updated it.',
+          ),
+          code: error.code,
+        },
+        { status: 409 }
+      )
+    }
     if (error instanceof WorkflowBusinessKeyHeldError) {
       const { translate } = await resolveTranslations()
       return NextResponse.json(
@@ -230,11 +286,11 @@ export const openApi = {
         },
         {
           status: 409,
-          description: 'Another open run holds this instance\'s business key; finish or cancel it first',
+          description: 'The workflow instance is no longer in FAILED status (e.g. a concurrent retry already claimed it), or another open run holds its business key',
           schema: z.object({
             error: z.string(),
-            code: z.literal('WORKFLOW_BUSINESS_KEY_HELD'),
-            holderInstanceId: z.string().uuid().nullable(),
+            code: z.enum(['WORKFLOW_BUSINESS_KEY_HELD', 'WORKFLOW_INSTANCE_STATUS_CHANGED']),
+            holderInstanceId: z.string().uuid().nullable().optional(),
           }),
         },
         {

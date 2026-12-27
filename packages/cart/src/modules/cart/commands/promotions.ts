@@ -152,11 +152,27 @@ async function releaseUnheldReservation(
  * per promotion in that case — the entity is keyed by promotionId specifically so this is
  * representable without inventing a new column).
  */
-async function resolvePromotionIdsForCode(
+function isPromotionWithinScheduleWindow(
+  promotion: Pick<Promotion, 'startsAt' | 'endsAt'>,
+  now: Date,
+): boolean {
+  const nowMs = now.getTime()
+  if (promotion.startsAt != null) {
+    const startsAtMs = promotion.startsAt instanceof Date ? promotion.startsAt.getTime() : new Date(promotion.startsAt).getTime()
+    if (Number.isNaN(startsAtMs) || nowMs < startsAtMs) return false
+  }
+  if (promotion.endsAt != null) {
+    const endsAtMs = promotion.endsAt instanceof Date ? promotion.endsAt.getTime() : new Date(promotion.endsAt).getTime()
+    if (Number.isNaN(endsAtMs) || nowMs > endsAtMs) return false
+  }
+  return true
+}
+
+async function resolveActivePromotionsForCode(
   em: EntityManager,
   codeId: string,
   scope: CartPromotionsScope,
-): Promise<string[]> {
+): Promise<Array<Pick<Promotion, 'id' | 'startsAt' | 'endsAt'>>> {
   const codeRules = await em.find(Rule, {
     ruleType: 'code',
     tenantId: scope.tenantId,
@@ -166,14 +182,13 @@ async function resolvePromotionIdsForCode(
     new Set(codeRules.filter((rule) => rule.config?.codeId === codeId).map((rule) => rule.promotionId)),
   )
   if (promotionIds.length === 0) return []
-  const activePromotions = await em.find(Promotion, {
+  return em.find(Promotion, {
     id: { $in: promotionIds },
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     active: true,
     deletedAt: null,
   })
-  return activePromotions.map((promotion) => promotion.id)
 }
 
 function toCommandResult(result: CartRepriceResult): CartPromotionsCommandResult {
@@ -246,19 +261,19 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
     }
 
     const createdPromotionIds: string[] = []
-    const locked: { plan?: CartRepricePlan } = {}
+    const locked: { plan?: CartRepricePlan; appliedAt?: Date } = {}
 
     // Any failure from here on — the promotion lookup, the reservation read, the refused or
     // failed locked write — releases the reservation this call created (§8.1 (c)).
     try {
-      const promotionIds = await resolvePromotionIdsForCode(em, reserved.codeId, scope)
-      if (promotionIds.length === 0) {
-        // The code itself is valid (reservation succeeded) but no active promotion's rule
-        // tree references it — a data/authoring gap, not a buyer error. Release the
-        // reservation just taken rather than leak one for a code that can never produce a
-        // discount, and report the same uniform 409 (documented judgment call, Step 7.2 —
-        // neither the spec nor SPEC-055 names this specific edge case). The release runs in
-        // the catch below, which never releases a code the cart held before this call.
+      const preLockNow = new Date()
+      const activePromotions = await resolveActivePromotionsForCode(em, reserved.codeId, scope)
+      if (!activePromotions.some((promotion) => isPromotionWithinScheduleWindow(promotion, preLockNow))) {
+        // The code itself is valid (reservation succeeded) but no active, in-window
+        // promotion's rule tree references it (either unlinked or outside startsAt/endsAt).
+        // Release the reservation just taken rather than leak one for a code that cannot
+        // produce a discount, and report the same uniform 409. The release runs in the
+        // catch below, which never releases a code the cart held before this call.
         throw codeReservationUnavailableError()
       }
 
@@ -293,6 +308,17 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
               await recordBasketMutationActivity(em, cart)
             }
             assertCartActiveUnderLock(cart)
+            // Capture one timestamp under the lock and reuse it for both the schedule-window
+            // re-check and `prepareCartReprice` so a promotion that expires while waiting on
+            // the cart lock cannot slip past admission into an empty placeholder row.
+            const appliedAt = new Date()
+            locked.appliedAt = appliedAt
+            const promotionIds = activePromotions
+              .filter((promotion) => isPromotionWithinScheduleWindow(promotion, appliedAt))
+              .map((promotion) => promotion.id)
+            if (promotionIds.length === 0) {
+              throw codeReservationUnavailableError()
+            }
             // THE KEY DESIGN DECISION (full reasoning lives on `lib/promotionContext.ts`'s
             // sync loop): the placeholder row is persisted (and flushed at this phase's
             // boundary) BEFORE the reprice phases below read `CartPromotionApplication`, so
@@ -305,7 +331,6 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
               scope,
             )) as CartPromotionApplication[]
             const existingPromotionIds = new Set(existingForCode.map((application) => application.promotionId))
-            const appliedAt = new Date()
             for (const promotionId of promotionIds) {
               // Idempotent per (cart, code) — a double-click or a replayed apply with no
               // `Idempotency-Key` must not create a second placeholder row; `reserveCode`
@@ -341,7 +366,7 @@ const applyPromotionCommand: CommandHandler<CartPromotionsApplyInput, CartPromot
               cart,
               lines,
               input: { cartId: cart.id, tenantId: scope.tenantId, organizationId: scope.organizationId, trigger: 'promotion_applied', routeContext: input.routeContext },
-              now: new Date(),
+              now: locked.appliedAt ?? new Date(),
               currencyDecimalPlaces,
             })
             locked.plan = plan

@@ -67,7 +67,7 @@ const ORDERS_API_BASE = '/api/sales/orders'
 const commentFieldContainer = (page: import('@playwright/test').Page) =>
   page
     .locator('[data-component-handle="section:ui.detail.DetailFieldsSection"] div.group', {
-      has: page.getByText(/^Comment$/),
+      has: page.getByText(/^Document note$/),
     })
     .first()
 

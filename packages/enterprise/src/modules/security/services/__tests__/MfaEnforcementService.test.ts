@@ -1189,6 +1189,73 @@ describe('MfaEnforcementService', () => {
       await expect(service.resolveEffectivePolicy('tenant-1', null, EnforcementAudience.PORTAL)).resolves.toBeNull()
     })
 
+    test('a disabled portal tenant policy cannot cancel platform enforcement', async () => {
+      const { service, policies } = createContext()
+      policies.push(
+        policyRow({ id: 'portal-platform', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.PLATFORM, isEnforced: true }),
+        policyRow({
+          id: 'portal-tenant',
+          audience: EnforcementAudience.PORTAL,
+          scope: EnforcementScope.TENANT,
+          tenantId: 'tenant-1',
+          isEnforced: false,
+        }),
+      )
+
+      await expect(service.resolveEffectivePolicy('tenant-1', 'org-1', EnforcementAudience.PORTAL))
+        .resolves.toMatchObject({ id: 'portal-platform', isEnforced: true })
+      await expect(service.isEnforced('tenant-1', 'org-1', EnforcementAudience.PORTAL))
+        .resolves.toMatchObject({ enforced: true, policy: { id: 'portal-platform' } })
+    })
+
+    test('a disabled portal organisation policy cannot cancel tenant enforcement', async () => {
+      const { service, policies } = createContext()
+      policies.push(
+        policyRow({
+          id: 'portal-tenant',
+          audience: EnforcementAudience.PORTAL,
+          scope: EnforcementScope.TENANT,
+          tenantId: 'tenant-1',
+          isEnforced: true,
+        }),
+        policyRow({
+          id: 'portal-org',
+          audience: EnforcementAudience.PORTAL,
+          scope: EnforcementScope.ORGANISATION,
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          isEnforced: false,
+        }),
+      )
+
+      await expect(service.resolveEffectivePolicy('tenant-1', 'org-1', EnforcementAudience.PORTAL))
+        .resolves.toMatchObject({ id: 'portal-tenant', isEnforced: true })
+    })
+
+    test('portal resolution still reports the most specific policy when nothing is enforced', async () => {
+      const { service, policies } = createContext()
+      policies.push(
+        policyRow({
+          id: 'portal-tenant',
+          audience: EnforcementAudience.PORTAL,
+          scope: EnforcementScope.TENANT,
+          tenantId: 'tenant-1',
+          isEnforced: false,
+        }),
+        policyRow({
+          id: 'portal-org',
+          audience: EnforcementAudience.PORTAL,
+          scope: EnforcementScope.ORGANISATION,
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          isEnforced: false,
+        }),
+      )
+
+      await expect(service.resolveEffectivePolicy('tenant-1', 'org-1', EnforcementAudience.PORTAL))
+        .resolves.toMatchObject({ id: 'portal-org', isEnforced: false })
+    })
+
     test('getEffectivePolicyForUser never sees a portal policy', async () => {
       const { service, policies } = createContext()
       policies.push(policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }))
@@ -1517,5 +1584,66 @@ describe('MfaEnforcementService', () => {
       audience: EnforcementAudience.BACKOFFICE,
       allowedMethods: ['otp_email'],
     })
+  })
+
+  test('enforces allowedOrganizationIds across create, update, and delete policies', async () => {
+    const { service } = createContext()
+    const unrestricted = { tenantId: 'tenant-1', organizationId: null, isSuperAdmin: false, allowedOrganizationIds: null }
+    const restrictedToOrgB = { tenantId: 'tenant-1', organizationId: null, isSuperAdmin: false, allowedOrganizationIds: ['org-b'] }
+
+    await expect(service.createPolicy({
+      scope: EnforcementScope.TENANT,
+      tenantId: 'tenant-1',
+      isEnforced: false,
+    }, 'admin-restricted', restrictedToOrgB)).rejects.toMatchObject({ statusCode: 403 })
+
+    await expect(service.createPolicy({
+      scope: EnforcementScope.ORGANISATION,
+      tenantId: 'tenant-1',
+      organizationId: 'org-a',
+      isEnforced: false,
+    }, 'admin-restricted', restrictedToOrgB)).rejects.toMatchObject({ statusCode: 403 })
+
+    const orgBPolicy = await service.createPolicy({
+      scope: EnforcementScope.ORGANISATION,
+      tenantId: 'tenant-1',
+      organizationId: 'org-b',
+      isEnforced: false,
+    }, 'admin-restricted', restrictedToOrgB)
+
+    await expect(service.updatePolicy(orgBPolicy.id, {
+      scope: EnforcementScope.TENANT,
+      tenantId: 'tenant-1',
+    }, 'admin-restricted', restrictedToOrgB)).rejects.toMatchObject({ statusCode: 403 })
+
+    await expect(service.updatePolicy(orgBPolicy.id, {
+      organizationId: 'org-a',
+    }, 'admin-restricted', restrictedToOrgB)).rejects.toMatchObject({ statusCode: 403 })
+
+    const tenantPolicy = await service.createPolicy({
+      scope: EnforcementScope.TENANT,
+      tenantId: 'tenant-1',
+      isEnforced: false,
+    }, 'admin-unrestricted', unrestricted)
+
+    const orgAPolicy = await service.createPolicy({
+      scope: EnforcementScope.ORGANISATION,
+      tenantId: 'tenant-1',
+      organizationId: 'org-a',
+      isEnforced: false,
+    }, 'admin-unrestricted', unrestricted)
+
+    await expect(service.updatePolicy(tenantPolicy.id, { isEnforced: true }, 'admin-restricted', restrictedToOrgB))
+      .rejects.toMatchObject({ statusCode: 403 })
+    await expect(service.deletePolicy(tenantPolicy.id, restrictedToOrgB))
+      .rejects.toMatchObject({ statusCode: 403 })
+    await expect(service.deletePolicy(orgAPolicy.id, restrictedToOrgB))
+      .rejects.toMatchObject({ statusCode: 403 })
+
+    await expect(service.updatePolicy(orgBPolicy.id, { isEnforced: true }, 'admin-restricted', restrictedToOrgB))
+      .resolves.toMatchObject({ id: orgBPolicy.id, isEnforced: true })
+    await expect(service.deletePolicy(orgBPolicy.id, restrictedToOrgB)).resolves.toBeUndefined()
+    await expect(service.deletePolicy(orgAPolicy.id, unrestricted)).resolves.toBeUndefined()
+    await expect(service.deletePolicy(tenantPolicy.id, unrestricted)).resolves.toBeUndefined()
   })
 })

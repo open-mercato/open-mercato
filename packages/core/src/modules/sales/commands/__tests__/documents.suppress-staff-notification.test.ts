@@ -113,11 +113,12 @@ function buildHarness() {
     rollback: async () => { inTransaction = false },
     getReference: (_entity: unknown, id: unknown) => ({ id }),
   })
+  const emit = jest.fn(async () => undefined)
   const container = createContainer({ injectionMode: InjectionMode.PROXY })
   container.register({
     em: asValue(em),
     dataEngine: asValue({}),
-    eventBus: asValue({ emit: async () => undefined, emitEvent: jest.fn(async () => undefined) }),
+    eventBus: asValue({ emit, emitEvent: jest.fn(async () => undefined) }),
     salesCalculationService: asValue(new DefaultSalesCalculationService(null)),
     salesDocumentNumberGenerator: asValue({ generate: jest.fn(async () => ({ number: 'DOC-1' })) }),
   })
@@ -129,7 +130,7 @@ function buildHarness() {
     organizationIds: [TEST_ORG_ID],
   }
   const createdOrder = () => created.find((record) => record.orderNumber === 'DOC-1' && 'paidTotalAmount' in record)
-  return { ctx, createdOrder }
+  return { ctx, createdOrder, emit }
 }
 
 const line = {
@@ -174,48 +175,62 @@ describe('sales.orders.create — suppressStaffNotification', () => {
   })
 
   it('notifies at create without the flag, exactly as before', async () => {
-    const { ctx, createdOrder } = buildHarness()
+    const { ctx, createdOrder, emit } = buildHarness()
 
     await createHandler().execute(buildInput({ statusEntryId: DRAFT_ENTRY_ID }) as never, ctx)
 
-    expect(mockCreateForFeature).toHaveBeenCalledTimes(1)
-    expect(mockCreateForFeature).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'sales.order.created', requiredFeature: 'sales.orders.manage' }),
-      { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID },
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith(
+      'sales.order.staff_notification.requested',
+      expect.objectContaining({
+        orderNumber: 'DOC-1',
+        tenantId: TEST_TENANT_ID,
+        organizationId: TEST_ORG_ID,
+      }),
+      { persistent: true, tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID },
     )
+    expect(mockCreateForFeature).not.toHaveBeenCalled()
     expect(createdOrder()?.staffNotificationDeferred).toBeUndefined()
   })
 
   it('defers the notification of a suppressed draft and records it on the order', async () => {
-    const { ctx, createdOrder } = buildHarness()
+    const { ctx, createdOrder, emit } = buildHarness()
 
     await createHandler().execute(
       buildInput({ statusEntryId: DRAFT_ENTRY_ID, suppressStaffNotification: true }) as never,
       ctx,
     )
 
+    expect(emit).not.toHaveBeenCalled()
     expect(mockCreateForFeature).not.toHaveBeenCalled()
     expect(createdOrder()?.staffNotificationDeferred).toBe(true)
   })
 
   it('defers the notification of a suppressed order created without a status', async () => {
-    const { ctx, createdOrder } = buildHarness()
+    const { ctx, createdOrder, emit } = buildHarness()
 
     await createHandler().execute(buildInput({ suppressStaffNotification: true }) as never, ctx)
 
+    expect(emit).not.toHaveBeenCalled()
     expect(mockCreateForFeature).not.toHaveBeenCalled()
     expect(createdOrder()?.staffNotificationDeferred).toBe(true)
   })
 
   it('notifies at create when a suppressed order is created confirmed: that is its first confirmation', async () => {
-    const { ctx, createdOrder } = buildHarness()
+    const { ctx, createdOrder, emit } = buildHarness()
 
     await createHandler().execute(
       buildInput({ statusEntryId: CONFIRMED_ENTRY_ID, suppressStaffNotification: true }) as never,
       ctx,
     )
 
-    expect(mockCreateForFeature).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith(
+      'sales.order.staff_notification.requested',
+      expect.objectContaining({ orderNumber: 'DOC-1', tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID }),
+      { persistent: true, tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID },
+    )
+    expect(mockCreateForFeature).not.toHaveBeenCalled()
     expect(createdOrder()?.staffNotificationDeferred).toBeUndefined()
   })
 
@@ -250,7 +265,7 @@ describe('sales.orders.create — suppressStaffNotification', () => {
   })
 
   it('notifies nothing on a creation-key replay', async () => {
-    const { ctx } = buildHarness()
+    const { ctx, emit } = buildHarness()
     mockedFind.mockResolvedValue({
       id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
       tenantId: TEST_TENANT_ID,
@@ -269,6 +284,92 @@ describe('sales.orders.create — suppressStaffNotification', () => {
     )
 
     expect(result).toEqual({ orderId: RECORDED_ID, duplicate: true })
+    expect(emit).not.toHaveBeenCalled()
+    expect(mockCreateForFeature).not.toHaveBeenCalled()
+  })
+})
+
+describe('sales.orders.create redo — restores the undone order, not a new one (#13308)', () => {
+  const LOGGED_LINE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const loggedLine = { ...line, id: LOGGED_LINE_ID, lineNumber: 1, kind: 'product' }
+
+  beforeAll(async () => {
+    await import('../documents')
+  })
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockedFind.mockResolvedValue(null)
+    emitSalesEventMock.mockResolvedValue(undefined)
+  })
+
+  async function redo(statusEntryId: string) {
+    const { ctx, createdOrder, emit } = buildHarness()
+    const input = buildInput({ statusEntryId })
+    const result = await createHandler().redo!({
+      input: input as never,
+      ctx,
+      logEntry: {
+        payload: {
+          undo: {
+            after: { order: { id: RECORDED_ID, tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID, orderNumber: 'DOC-1', currencyCode: 'USD' }, lines: [loggedLine] },
+            lineIds: [LOGGED_LINE_ID],
+          },
+        },
+      } as never,
+    })
+    return { result, order: createdOrder(), emit }
+  }
+
+  it.each([
+    ['confirmed', CONFIRMED_ENTRY_ID, ['sales.order.revived', 'sales.order.confirmed']],
+    ['draft', DRAFT_ENTRY_ID, ['sales.order.revived']],
+    ['canceled', CANCELED_ENTRY_ID, ['sales.order.cancelled']],
+  ])('a %s order emits what the undo of a delete emits', async (status, statusEntryId, expected) => {
+    const { result } = await redo(statusEntryId)
+
+    expect(result).toMatchObject({ orderId: RECORDED_ID })
+    expect(emitSalesEventMock.mock.calls.map(([eventId]) => eventId)).toEqual(expected)
+    expect(emitSalesEventMock).toHaveBeenCalledWith(
+      expected[0],
+      expect.objectContaining({ orderId: RECORDED_ID, previousStatus: null, status }),
+      expect.objectContaining({ persistent: true, tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID }),
+    )
+  })
+
+  it('sends no staff notification and no sales.order.created CRUD event, but re-indexes the order', async () => {
+    const { emitCrudSideEffects } = jest.requireMock('@open-mercato/shared/lib/commands/helpers') as {
+      emitCrudSideEffects: jest.Mock
+    }
+
+    const { emit } = await redo(CONFIRMED_ENTRY_ID)
+
+    expect(emit).not.toHaveBeenCalled()
+    expect(mockCreateForFeature).not.toHaveBeenCalled()
+    const orderSideEffect = emitCrudSideEffects.mock.calls
+      .map(([args]) => args as Record<string, unknown>)
+      .find((args) => (args.indexer as { entityType?: string } | undefined)?.entityType === 'sales.sales_order')
+    expect(orderSideEffect).toMatchObject({ action: 'created', identifiers: expect.objectContaining({ id: RECORDED_ID }) })
+    expect(orderSideEffect?.events).toBeUndefined()
+  })
+
+  it('keeps the deferred staff notification of a suppressed draft for its first confirmation', async () => {
+    const { ctx, createdOrder, emit } = buildHarness()
+    await createHandler().redo!({
+      input: buildInput({ statusEntryId: DRAFT_ENTRY_ID, suppressStaffNotification: true }) as never,
+      ctx,
+      logEntry: {
+        payload: {
+          undo: {
+            after: { order: { id: RECORDED_ID, tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID, orderNumber: 'DOC-1', currencyCode: 'USD' }, lines: [loggedLine] },
+            lineIds: [LOGGED_LINE_ID],
+          },
+        },
+      } as never,
+    })
+
+    expect(createdOrder()?.staffNotificationDeferred).toBe(true)
+    expect(emit).not.toHaveBeenCalled()
     expect(mockCreateForFeature).not.toHaveBeenCalled()
   })
 })

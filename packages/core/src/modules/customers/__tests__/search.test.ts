@@ -31,6 +31,40 @@ describe('customers search config', () => {
     })).toBe(false)
   })
 
+  test('AI email thread summaries are policy-only: never searchable, never indexed', async () => {
+    const config = searchConfig.entities.find((entity) => entity.entityId === 'customers:customer_email_thread_summary')
+    expect(config).toBeDefined()
+    expect(config?.enabled).toBe(false)
+    expect(config?.aclFeatures).toEqual(['customers.interactions.view'])
+    expect(config?.fieldPolicy?.excluded).toEqual(['summary'])
+    expect(config?.fieldPolicy?.searchable ?? []).toEqual([])
+    expect(config?.buildSource).toBeUndefined()
+    expect(config?.formatResult).toBeUndefined()
+    expect(await config?.shouldIndex?.({
+      record: { id: 'summary-row', summary: 'Alice wants an offer by Friday.', sentiment: 'positive' },
+      customFields: {},
+    })).toBe(false)
+  })
+
+  test('the email thread summary epoch counter is policy-only too', async () => {
+    const config = searchConfig.entities.find((entity) => entity.entityId === 'customers:customer_email_thread_summary_epoch')
+    expect(config).toBeDefined()
+    expect(config?.enabled).toBe(false)
+    expect(config?.aclFeatures).toEqual(['customers.interactions.view'])
+    expect(config?.buildSource).toBeUndefined()
+    expect(config?.formatResult).toBeUndefined()
+    expect(await config?.shouldIndex?.({
+      record: { id: 'epoch-row', epoch: 3 },
+      customFields: {},
+    })).toBe(false)
+  })
+
+  test('each email thread summary entity has exactly one search policy entry', () => {
+    const entityIds = searchConfig.entities.map((entity) => entity.entityId)
+    expect(entityIds.filter((entityId) => entityId === 'customers:customer_email_thread_summary')).toHaveLength(1)
+    expect(entityIds.filter((entityId) => entityId === 'customers:customer_email_thread_summary_epoch')).toHaveLength(1)
+  })
+
   test('exclusions override searchable custom fields across supported key spellings', async () => {
     const config = searchConfig.entities.find((entity) => entity.entityId === 'customers:customer_company_profile')!
     const originalPolicy = config.fieldPolicy

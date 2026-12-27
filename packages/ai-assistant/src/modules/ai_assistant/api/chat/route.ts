@@ -394,10 +394,8 @@ export async function POST(req: NextRequest) {
         )
       } catch (error) {
         logger.error('AI Chat — OpenCode error', { err: error })
-        await writeSSE({
-          type: 'error',
-          error: error instanceof Error ? error.message : 'OpenCode request failed',
-        })
+        reportAiAssistantError(error, 'ai_assistant.opencode_stream_failed')
+        await writeSSE({ type: 'error', error: 'OpenCode request failed' })
       } finally {
         const durationMs = Date.now() - chatStartTime
         logger.info('Chat complete', {
@@ -421,6 +419,7 @@ export async function POST(req: NextRequest) {
     })
   } catch (error) {
     logger.error('AI Chat — Error', { err: error })
+    reportAiAssistantError(error, 'ai_assistant.legacy_chat_request_failed')
     return NextResponse.json({ error: 'Chat request failed' }, { status: 500 })
   }
 }

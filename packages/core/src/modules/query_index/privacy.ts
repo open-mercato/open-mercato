@@ -14,7 +14,7 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'query_index.entity_indexes',
-      retentionPolicy: { mode: 'derived_cleanup', reason: 'Indexes are derived from source records and cleaned up with the source lifecycle.' },
+      retentionPolicy: { mode: 'derived_cleanup', reason: 'Indexes and search tokens are derived from source records. Hard-delete callers can purge both stores using the deleted IDs and their exact scope.' },
       subjectKinds: [],
       tables: ['entity_indexes'],
       handler: 'queryIndexPrivacyHandler',

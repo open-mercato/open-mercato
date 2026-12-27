@@ -681,8 +681,9 @@ export function register(container: AppContainer): void {
 
 `setup.ts` registers the adapter at import time as well — the registry is process-wide, so guard with
 `hasChannelAdapter` to stay idempotent across dev-mode HMR and repeated test imports — and is where
-`defaultRoleFeatures` and any `onTenantCreated` work (such as applying an env preset through the
-standard credentials service) belong.
+`defaultRoleFeatures` and any `applyIntegrationPresets` work (such as applying a deployment env preset
+through the standard credentials service, which runs only for operator-initialized or allowlisted
+tenants and never for self-service sign-ups) belong.
 
 ### 9. Add a connect surface
 

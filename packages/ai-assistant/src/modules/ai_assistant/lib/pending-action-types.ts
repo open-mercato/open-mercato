@@ -124,6 +124,16 @@ export type AiPendingActionExecutionErrorDetails = {
   [key: string]: unknown
 }
 
+export type AiPendingActionReconciliationOutcome = 'applied' | 'not_applied'
+
+export type AiPendingActionReconciliationMetadata = {
+  outcome: AiPendingActionReconciliationOutcome
+  auditVerified: true
+  reconciledByUserId: string
+  reconciledAt: string
+  reason?: string
+}
+
 export type AiPendingActionExecutionResult = {
   recordId?: string
   commandName?: string
@@ -135,6 +145,7 @@ export type AiPendingActionExecutionResult = {
     input?: unknown
     stack?: string
   }
+  reconciliation?: AiPendingActionReconciliationMetadata
 }
 
 /**
@@ -226,6 +237,26 @@ export function resolveMcpPendingActionTtlSeconds(
   const parsed = Number.parseInt(String(raw), 10)
   if (!Number.isFinite(parsed) || parsed <= 0) {
     return MCP_PENDING_ACTION_DEFAULT_TTL_SECONDS
+  }
+  return parsed
+}
+
+/**
+ * Conservative default age threshold before an unresolved `executing` pending
+ * action becomes eligible for explicit, audit-verified operator reconciliation.
+ * Elapsed time alone never transitions, expires, cancels, or replays a row.
+ */
+export const AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS = 1800
+export const AI_PENDING_ACTION_EXECUTING_STALE_ENV_VAR = 'AI_PENDING_ACTION_EXECUTING_STALE_SECONDS'
+
+export function resolveAiPendingActionExecutingStaleSeconds(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const raw = env[AI_PENDING_ACTION_EXECUTING_STALE_ENV_VAR]
+  if (raw == null) return AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS
+  const parsed = Number.parseInt(String(raw), 10)
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return AI_PENDING_ACTION_EXECUTING_STALE_DEFAULT_SECONDS
   }
   return parsed
 }

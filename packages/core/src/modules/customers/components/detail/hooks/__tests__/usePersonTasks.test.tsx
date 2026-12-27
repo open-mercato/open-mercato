@@ -62,6 +62,24 @@ describe('usePersonTasks load-more termination', () => {
     readApiResultOrThrowMock.mockReset()
   })
 
+  it('keeps loaded legacy pages on a rerender with omitted initial tasks and resets for another person', async () => {
+    readApiResultOrThrowMock
+      .mockResolvedValueOnce({ items: makeRows(PAGE_SIZE), page: 1, pageSize: PAGE_SIZE })
+      .mockResolvedValueOnce({ items: makeRows(1, PAGE_SIZE), page: 2, pageSize: PAGE_SIZE })
+      .mockResolvedValueOnce({ items: makeRows(1, 10), page: 1, pageSize: PAGE_SIZE })
+    const { result, rerender } = renderHook((entityId) =>
+      usePersonTasks({ entityId, pageSize: PAGE_SIZE, useLegacyReadEndpoint: true }),
+    { initialProps: 'person-1' })
+    await waitFor(() => expect(result.current.hasMore).toBe(true))
+    await act(() => result.current.loadMore())
+    rerender('person-1')
+    expect(result.current.tasks).toHaveLength(4)
+    expect(readApiResultOrThrowMock).toHaveBeenCalledTimes(2)
+    rerender('person-2')
+    await waitFor(() => expect(result.current.tasks.map((task) => task.id)).toEqual(['link-11']))
+    expect(readApiResultOrThrowMock.mock.calls[2][0]).toBe('/api/customers/todos?page=1&pageSize=3&entityId=person-2')
+  })
+
   it('offers more on a full page even when totalPages reports a single page', async () => {
     readApiResultOrThrowMock.mockResolvedValue({
       items: makeRows(PAGE_SIZE),

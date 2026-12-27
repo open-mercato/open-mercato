@@ -78,6 +78,7 @@ describeWithPostgres('directory tenants list paging against PostgreSQL', () => {
     if (!activeOrm) throw new Error('[internal] PostgreSQL test ORM unavailable')
     mockGetAuth.mockResolvedValue({ sub: randomUUID(), tenantId: randomUUID(), isSuperAdmin: true })
     mockResolve.mockImplementation((key: string) => {
+      if (key === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: true }) }
       if (key === 'em') return activeOrm.em.fork({ clear: true })
       throw new Error(`[internal] unexpected resolve(${key})`)
     })
