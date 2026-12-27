@@ -100,8 +100,6 @@ test.describe('TC-CHKT-061: link form cart lines', () => {
 
       await login(page, 'admin')
       await page.goto('/backend/checkout/pay-links/create', { waitUntil: 'domcontentloaded' })
-      await fillControlledInput(page.getByPlaceholder('January consulting session'), linkName)
-      await page.locator('select:has(option[value="mock"])').first().selectOption('mock')
       await page.getByRole('button', { name: 'Simple checkout' }).click()
       await expect(page.getByText('Cart lines', { exact: true }).first()).toBeVisible()
       await expect(page.getByRole('button', { name: 'Fixed price' })).toHaveCount(0)
@@ -109,6 +107,10 @@ test.describe('TC-CHKT-061: link form cart lines', () => {
       const firstLine = await addLineWithProduct(page, firstTitle)
       await firstLine.getByLabel('Fixed gross price of line 1').fill('10.00')
       await addLineWithProduct(page, secondTitle)
+      await fillControlledInput(page.getByPlaceholder('January consulting session'), linkName)
+      const gatewaySelect = page.locator('select:has(option[value="mock"])').first()
+      await gatewaySelect.selectOption('mock')
+      await expect(gatewaySelect).toHaveValue('mock')
 
       const createResponse = page.waitForResponse((response) =>
         response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/checkout/links')
