@@ -10,6 +10,7 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   CalendarConnection,
   CalendarEventLink,
@@ -59,7 +60,11 @@ async function createEventLinkReplayForbiddenError() {
   try {
     const { translate } = await resolveTranslations()
     message = translate('api.errors.forbidden', fallback)
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'calendar_sync',
+      code: 'calendar_sync.event_link_replay_error_translation_failed',
+    })
     message = fallback
   }
   return forbidden(message)
@@ -146,13 +151,13 @@ async function authorizeEventLinkReplay({
     }
   }
 
-  for (const connectionId of connectionIds) {
-    const conn = await em.findOne(CalendarConnection, {
-      id: connectionId,
+  if (connectionIds.size > 0) {
+    const connections = await em.find(CalendarConnection, {
+      id: { $in: Array.from(connectionIds) },
       tenantId,
       ...(organizationId !== null ? { organizationId } : {}),
     })
-    if (conn) {
+    for (const conn of connections) {
       const connOwnerId = normalizeUserId(conn.userId)
       if (!connOwnerId || connOwnerId !== actorUserId) {
         throw await createEventLinkReplayForbiddenError()

@@ -30,6 +30,15 @@ function createEm(store: {
       }
       return null
     }),
+    find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === CalendarConnection) {
+        const ids = (where.id as { $in?: string[] } | undefined)?.$in
+        return store.connections.filter(
+          (conn) => conn.tenantId === where.tenantId && (!ids || ids.includes(conn.id)),
+        )
+      }
+      return []
+    }),
     fork: jest.fn(),
   }
   em.fork.mockReturnValue(em)

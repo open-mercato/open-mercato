@@ -23,6 +23,11 @@ function createEm(store: {
       if (entity === CalendarSyncSettings) return store.settings ?? null
       return null
     }),
+    find: jest.fn(async (entity: unknown) => {
+      if (entity === CalendarConnection) return store.connection ? [store.connection] : []
+      if (entity === CalendarSyncSettings) return store.settings ? [store.settings] : []
+      return []
+    }),
     create: jest.fn((entity: new () => Record<string, unknown>, data: Record<string, unknown>) => {
       const obj = Object.assign(new entity(), data)
       if (!obj.id) obj.id = '55555555-5555-4555-8555-555555555555'

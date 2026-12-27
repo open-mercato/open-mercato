@@ -3,13 +3,13 @@ import { Message, MessageRecipient } from '@open-mercato/core/modules/messages/d
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isTechnicalSenderMessage } from '@open-mercato/core/modules/messages/lib/technicalSender'
 
-const mockRegisteredCommands = new Map<string, CommandHandler<any, any>>()
-const mockRegisterCommand = jest.fn((command: CommandHandler<any, any>) => {
+const mockRegisteredCommands = new Map<string, CommandHandler<unknown, unknown>>()
+const mockRegisterCommand = jest.fn((command: CommandHandler<unknown, unknown>) => {
   mockRegisteredCommands.set(command.id, command)
 })
 
 jest.mock('@open-mercato/shared/lib/commands', () => ({
-  registerCommand: (command: CommandHandler<any, any>) => mockRegisterCommand(command),
+  registerCommand: (command: CommandHandler<unknown, unknown>) => mockRegisterCommand(command),
 }))
 
 jest.mock('@open-mercato/core/modules/messages/events', () => ({

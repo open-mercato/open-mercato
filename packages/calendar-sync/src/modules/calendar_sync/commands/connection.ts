@@ -11,6 +11,7 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CalendarConnection } from '../data/entities'
 import {
   calendarConnectionUpdateSchema,
@@ -59,7 +60,11 @@ async function createConnectionReplayForbiddenError() {
   try {
     const { translate } = await resolveTranslations()
     message = translate('api.errors.forbidden', fallback)
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'calendar_sync',
+      code: 'calendar_sync.connection_replay_error_translation_failed',
+    })
     message = fallback
   }
   return forbidden(message)
@@ -131,19 +136,17 @@ async function authorizeConnectionReplay({
 
   // Isolated read context when authorizeReplay runs outside an ambient transaction.
   const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-  for (const connectionId of connectionIds) {
-    const conn = await em.findOne(CalendarConnection, {
-      id: connectionId,
-      tenantId,
-      ...(organizationId !== null ? { organizationId } : {}),
-    })
-    if (conn) {
-      const liveOwnerId = normalizeUserId(conn.userId)
-      if (!liveOwnerId || liveOwnerId !== actorUserId) {
-        throw await createConnectionReplayForbiddenError()
-      }
-      ownerIds.add(liveOwnerId)
+  const connections = await em.find(CalendarConnection, {
+    id: { $in: Array.from(connectionIds) },
+    tenantId,
+    ...(organizationId !== null ? { organizationId } : {}),
+  })
+  for (const conn of connections) {
+    const liveOwnerId = normalizeUserId(conn.userId)
+    if (!liveOwnerId || liveOwnerId !== actorUserId) {
+      throw await createConnectionReplayForbiddenError()
     }
+    ownerIds.add(liveOwnerId)
   }
 
   if (ownerIds.size === 0) {

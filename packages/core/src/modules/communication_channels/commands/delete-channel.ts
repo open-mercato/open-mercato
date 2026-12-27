@@ -5,8 +5,9 @@ import type { CommandHandler, CommandReplayAuthorizationArgs } from '@open-merca
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CommunicationChannel } from '../data/entities'
 import { clearChannelInboxStatesForChannel } from '../lib/clear-channel-inbox-states'
 import {
@@ -61,7 +62,11 @@ async function createDeleteChannelReplayForbiddenError() {
   try {
     const { translate } = await resolveTranslations()
     message = translate('api.errors.forbidden', fallback)
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'communication_channels',
+      code: 'communication_channels.delete_replay_error_translation_failed',
+    })
     message = fallback
   }
   return forbidden(message)
@@ -129,21 +134,19 @@ async function authorizeDeleteChannelReplay({
 
   // Isolated read context when authorizeReplay runs outside an ambient transaction.
   const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
-  for (const channelId of channelIds) {
-    const channel = await findOneWithDecryption(
-      em,
-      CommunicationChannel,
-      { id: channelId, tenantId },
-      undefined,
-      { tenantId, organizationId: logEntry.organizationId ?? null },
-    )
-    if (channel) {
-      const channelOwnerId = normalizeUserId(channel.userId)
-      if (!channelOwnerId || channelOwnerId !== actorUserId) {
-        throw await createDeleteChannelReplayForbiddenError()
-      }
-      ownerIds.add(channelOwnerId)
+  const channels = await findWithDecryption(
+    em,
+    CommunicationChannel,
+    { id: { $in: Array.from(channelIds) }, tenantId },
+    undefined,
+    { tenantId, organizationId: logEntry.organizationId ?? null },
+  )
+  for (const channel of channels) {
+    const channelOwnerId = normalizeUserId(channel.userId)
+    if (!channelOwnerId || channelOwnerId !== actorUserId) {
+      throw await createDeleteChannelReplayForbiddenError()
     }
+    ownerIds.add(channelOwnerId)
   }
 
   if (ownerIds.size === 0) {

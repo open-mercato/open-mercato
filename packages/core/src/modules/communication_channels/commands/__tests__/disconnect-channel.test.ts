@@ -299,6 +299,7 @@ describe('disconnectChannelCommand authorizeReplay', () => {
   }) {
     const em = {
       findOne: jest.fn(async () => options.channel ?? null),
+      find: jest.fn(async () => (options.channel ? [options.channel] : [])),
     }
     return {
       container: {

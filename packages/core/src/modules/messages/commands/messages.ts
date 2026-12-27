@@ -386,7 +386,11 @@ async function createMessageReplayForbiddenError() {
   try {
     const { translate } = await resolveTranslations()
     message = translate('messages.errors.accessDenied', fallback)
-  } catch {
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'messages',
+      code: 'messages.replay_error_translation_failed',
+    })
     message = fallback
   }
   return forbidden(message)
@@ -554,7 +558,10 @@ async function authorizeDeleteForActorReplay(
     const scopeTenantId = logEntry.tenantId ?? ctx.auth!.tenantId!
     const scopeOrganizationId = logEntry.organizationId ?? null
     if (before.recipientId) {
-      const recipient = await em.findOne(MessageRecipient, { id: before.recipientId })
+      const recipient = await em.findOne(MessageRecipient, {
+        id: before.recipientId,
+        messageId: before.messageId,
+      })
       if (recipient) {
         const recipientOwnerId = normalizeOwnerId(recipient.recipientUserId)
         if (!recipientOwnerId || recipientOwnerId !== actorUserId) {
