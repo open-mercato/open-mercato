@@ -215,6 +215,7 @@ export function buildSearchTokensSubquery<
   alias: string
   entity: string
   field: string
+  fields?: readonly string[]
   tokens?: readonly string[]
   legacyHashes: readonly string[]
   recordIdIsUuid?: boolean
@@ -227,6 +228,7 @@ export function buildSearchTokensSubquery<
     alias: params.alias,
     entity: params.entity,
     field: params.field,
+    fields: params.fields,
     tokens: params.tokens,
     legacyHashes: params.legacyHashes,
     recordIdIsUuid: params.recordIdIsUuid,
@@ -250,6 +252,7 @@ export function buildSearchTokensInPredicate<
   alias: string
   entity: string
   field: string
+  fields?: readonly string[]
   tokens?: readonly string[]
   legacyHashes: readonly string[]
   recordIdColumn: string
@@ -263,6 +266,7 @@ export function buildSearchTokensInPredicate<
     alias: params.alias,
     entity: params.entity,
     field: params.field,
+    fields: params.fields,
     tokens: params.tokens,
     legacyHashes: params.legacyHashes,
     recordIdColumn: params.recordIdColumn,

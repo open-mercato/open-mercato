@@ -168,6 +168,7 @@ export interface SearchTokenSubqueryInput<Q = any> {
   alias: string
   entity: string
   field: string
+  fields?: readonly string[]
   tokens?: readonly string[]
   legacyHashes: readonly string[]
   recordIdIsUuid?: boolean
