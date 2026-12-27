@@ -87,6 +87,8 @@ function makeHarness(overrides?: {
     begin: jest.fn(async () => {}),
     commit: jest.fn(async () => {}),
     rollback: jest.fn(async () => {}),
+    transactional: async (work: (manager: unknown) => Promise<unknown>) => work(em),
+    execute: jest.fn(async () => [{ live: 1 }]),
     findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
       if (entity === Organization) return organizations.find((row) => matchesWhere(row, where)) ?? null
       if (entity === CustomerEntity) return entities.find((row) => matchesWhere(row, where)) ?? null

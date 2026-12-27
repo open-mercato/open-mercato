@@ -38,6 +38,12 @@ jest.mock('../../lib/emailThreadSummaryStore', () => ({
   lockSummaryEpoch: (...args: unknown[]) => mockLockSummaryEpoch(...args),
 }))
 
+const mockLockLiveEntityReference = jest.fn()
+jest.mock('@open-mercato/shared/lib/entities/reference-lock', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/entities/reference-lock'),
+  lockLiveEntityReference: (...args: unknown[]) => mockLockLiveEntityReference(...args),
+}))
+
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { isWorkflowSafeCommandId, listWorkflowSafeCommands } from '@open-mercato/shared/modules/workflows/safe-commands'
 import { CustomerEmailThreadSummary } from '../../data/entities'
@@ -174,6 +180,7 @@ beforeEach(() => {
   mockIsTenantDataEncryptionEnabled.mockReset().mockReturnValue(false)
   mockEnsureEncryptionMapFields.mockReset().mockResolvedValue([])
   mockInvalidateEncryptionMapScopes.mockReset().mockResolvedValue(undefined)
+  mockLockLiveEntityReference.mockReset().mockResolvedValue(true)
   mockLockSummaryEpoch.mockReset().mockResolvedValue(EXPECTED_EPOCH)
 })
 
@@ -243,6 +250,19 @@ describe('customers.email_thread_summaries.create — insert under the epoch loc
     expect(harness.forkedEm.upsert).not.toHaveBeenCalled()
     expect(harness.forkedEm.nativeInsert).not.toHaveBeenCalled()
     expect(harness.forkedEm.execute).not.toHaveBeenCalled()
+  })
+
+  it('persists nothing and answers stale when the customer was deleted or merged away', async () => {
+    const harness = buildHarness()
+    mockLockLiveEntityReference.mockResolvedValue(false)
+
+    expect(await execute(harness)).toEqual({ id: null, inserted: false, reason: 'stale' })
+    expect(mockLockLiveEntityReference).toHaveBeenCalledWith(
+      harness.transactionEm,
+      { entityId: 'customers:customer_entity', recordId: ENTITY_ID, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID },
+      expect.any(Function),
+    )
+    expectNothingPersisted(harness)
   })
 
   it.each([EXPECTED_EPOCH + 1, EXPECTED_EPOCH - 1, 0])(

@@ -25,6 +25,8 @@
   "customer_groups.audit.memberships.delete": "Remove customer group member",
   "customer_groups.audit.memberships.update": "Update customer group membership",
   "customer_groups.audit.terms.upsert": "Save customer group terms",
+  "customer_groups.customerMerge.creditAccount": "The record that will be retired has a credit account and cannot be retired. Keep that record instead.",
+  "customer_groups.customerMerge.participantLabel": "Customer group memberships",
   "customer_groups.errors.adoptAllOrganizationsRequired": "Adopting orphaned customer groups requires access to all organizations.",
   "customer_groups.errors.adoptConflict": "Another change affected customer groups while adopting. Reload and try again.",
   "customer_groups.errors.approvalAccessForbidden": "You do not have permission for this purchase-approval action.",

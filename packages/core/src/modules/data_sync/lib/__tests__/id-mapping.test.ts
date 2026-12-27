@@ -141,6 +141,26 @@ describe('createExternalIdMappingService', () => {
       })
     })
 
+    it('retires the mapping of a deleted customer without the live-customer check', async () => {
+      const existing = { id: 'mapping-1', internalEntityId: 'customer-gone', deletedAt: null as Date | null }
+      ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(existing)
+
+      const execute = jest.fn().mockResolvedValue([])
+      const em = { flush: jest.fn().mockResolvedValue(undefined), execute, isInTransaction: () => true }
+      const service = createExternalIdMappingService(em as never)
+      const result = await service.deleteExternalIdMapping(
+        'sync_crm',
+        'customer_person',
+        'customer-gone',
+        { organizationId: 'org-1', tenantId: 'tenant-1' },
+      )
+
+      expect(result).toBe(true)
+      expect(existing.deletedAt).toBeInstanceOf(Date)
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(execute.mock.calls[0][0]).toContain('pg_advisory_xact_lock')
+    })
+
     it('returns false and does not flush when no mapping exists', async () => {
       ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(null)
 
@@ -213,5 +233,27 @@ describe('createExternalIdMappingService', () => {
       expect(result).toBe(0)
       expect(em.flush).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('CRM mapping merge locking', () => {
+  it('holds old and new CRM reference locks through flush and rejects a moved owner', async () => {
+    const oldId = '11111111-1111-4111-8111-111111111111'
+    const newId = '22222222-2222-4222-8222-222222222222'
+    const row = { id: 'mapping', internalEntityId: oldId }
+    jest.mocked(findOneWithDecryption).mockReset().mockResolvedValueOnce(null).mockResolvedValueOnce(row as never)
+    const em = {
+      isInTransaction: jest.fn().mockReturnValue(true),
+      execute: jest.fn().mockResolvedValue([{ present: 1 }]),
+      refresh: jest.fn(async () => { row.internalEntityId = 'moved-owner' }),
+      flush: jest.fn(),
+    }
+    await expect(createExternalIdMappingService(em as never).storeExternalIdMapping('sync', 'customers.person', newId, 'external', { tenantId: 'tenant', organizationId: 'org' })).rejects.toMatchObject({ status: 409 })
+    const locks = em.execute.mock.calls.filter(([statement]) => statement.includes('pg_advisory_xact_lock'))
+    expect(locks.map(([, parameters]) => parameters[0])).toEqual([
+      `entity-reference:customers:customer_entity:tenant:org:${oldId}`,
+      `entity-reference:customers:customer_entity:tenant:org:${newId}`,
+    ])
+    expect(em.flush).not.toHaveBeenCalled()
   })
 })

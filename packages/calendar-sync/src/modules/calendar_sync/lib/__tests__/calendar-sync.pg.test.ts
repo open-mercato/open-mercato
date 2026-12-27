@@ -12,6 +12,7 @@ import {
 } from '../../data/entities'
 import { createCalendarSyncPrivacyHandler } from '../actorPrivacy'
 import { Migration20261215123000_calendar_sync } from '../../migrations/Migration20261215123000_calendar_sync'
+import { mergeCalendarEventLinks, previewCalendarEventLinks } from '../customer-merge-participant'
 import { createAutoCreatePeopleHandler } from '../auto-create-people'
 import type { HubCommandRunner } from '../demotion'
 
@@ -36,6 +37,29 @@ describePostgres('calendar sync on PostgreSQL', () => {
     } finally {
       await orm?.close(true)
     }
+  })
+
+  it('re-points managed people to the merge survivor without duplicates', async () => {
+    await orm.em.fork().transactional(async transaction => {
+      await transaction.execute(`create temporary table calendar_sync_event_links (
+        id uuid, tenant_id uuid, organization_id uuid, managed_person_ids jsonb, updated_at timestamptz
+      ) on commit drop`)
+      const [tenantId, organizationId, sourceId, survivorId, otherId] = Array.from({ length: 5 }, () => randomUUID())
+      const insert = async (organization: string, people: string[]) => {
+        const id = randomUUID()
+        await transaction.execute('insert into calendar_sync_event_links values (?, ?, ?, ?::jsonb, null)', [id, tenantId, organization, JSON.stringify(people)])
+        return id
+      }
+      const both = await insert(organizationId, [otherId, sourceId, survivorId])
+      const sourceOnly = await insert(organizationId, [sourceId])
+      const foreign = await insert(randomUUID(), [sourceId])
+      const input = { em: transaction, entityId: 'customers:customer_entity', tenantId, organizationId, sourceId, survivorId }
+      expect(await previewCalendarEventLinks(input)).toMatchObject({ sourceCount: 2, survivorCount: 1, overlapCount: 1 })
+      expect(await mergeCalendarEventLinks(input)).toEqual({ moved: 2, deduplicated: 0 })
+      const rows = await transaction.execute<Array<{ id: string; managed_person_ids: string[] }>>('select id, managed_person_ids from calendar_sync_event_links')
+      const people = Object.fromEntries(rows.map(row => [row.id, row.managed_person_ids]))
+      expect(people).toEqual({ [both]: [otherId, survivorId], [sourceOnly]: [survivorId], [foreign]: [sourceId] })
+    })
   })
 
   it('backfills all protected external event fields once for an existing tenant', async () => {

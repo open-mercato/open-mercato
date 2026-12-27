@@ -110,6 +110,7 @@
   "cart.audit.merge": "Merge cart",
   "cart.audit.proposal.create": "Author proposal cart",
   "cart.audit.proposal.reject": "Reject proposal cart",
+  "cart.customerMerge.participantLabel": "Carts",
   "cart.errors.busy": "Cart is busy. Please try again.",
   "cart.errors.code_requires_identified_customer": "This code requires an account linked to a customer. Sign in with a linked account or contact support to link your account.",
   "cart.errors.quantity_invalid": "Quantity must be greater than zero, at most 999999999999.9999, and have no more than four decimal places.",

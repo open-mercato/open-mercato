@@ -173,7 +173,7 @@ function TimelineEntry({
             <div className="flex min-w-32 flex-1 flex-wrap items-center gap-1.5">
               <div
                 className={cn(
-                  'block text-xs font-semibold leading-tight',
+                  'block min-w-0 break-words text-xs font-semibold leading-tight',
                   isCanceled ? 'text-muted-foreground line-through' : 'text-foreground',
                 )}
               >
@@ -228,7 +228,7 @@ function TimelineEntry({
               <EmailThreadSummaryView summary={visibleSummary} />
             </div>
           ) : activity.body && activity.title ? (
-            <div className="text-xs leading-snug text-muted-foreground">
+            <div className="break-words whitespace-pre-line text-xs leading-snug text-muted-foreground">
               <ActivityBodyPreview activity={activity} />
             </div>
           ) : null}

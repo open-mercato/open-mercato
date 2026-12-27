@@ -267,6 +267,7 @@ it('keeps the profile flush inside the failed role transaction and suppresses su
   mockEm.findOne.mockResolvedValueOnce(stored)
   const tx = {
     ...mockEm,
+    execute: jest.fn(async () => [{ person_entity_id: null, customer_entity_id: null }]),
     findOne: jest.fn(async () => pending),
     find: jest.fn(async () => [{ id: roleId }]),
     flush: jest.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('role write failed')),

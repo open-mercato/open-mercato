@@ -7,6 +7,8 @@
   "integrations.credentials.errors.sealedWhileDisabled": "Die gespeicherten Zugangsdaten wurden verschlüsselt gespeichert, die Verschlüsselung ist jetzt deaktiviert. Bitten Sie Ihren Systembetreiber, sie wieder zu aktivieren. Eine erneute Eingabe speichert sie unverschlüsselt.",
   "integrations.credentials.errors.unavailable": "Die Zugangsdaten der Integration können derzeit weder gelesen noch gespeichert werden. Versuchen Sie es später erneut.",
   "integrations.credentials.errors.undecryptable": "Die gespeicherten Zugangsdaten lassen sich mit keinem verfügbaren Verschlüsselungsschlüssel mehr öffnen. Geben Sie alle Geheimnisse erneut ein und speichern Sie den vollständigen Satz.",
+  "integrations.customerMerge.bothMapped": "Beide Datensätze sind derselben Integration ({integration}) zugeordnet. Klären Sie die Zuordnungen vor dem Zusammenführen.",
+  "integrations.customerMerge.participantLabel": "Externe Integrationszuordnungen",
   "integrations.detail.analytics.errorRate": "Fehlerrate (30 T.): {rate}",
   "integrations.detail.analytics.lastActivity": "Letzte Aktivität",
   "integrations.detail.analytics.never": "Keine Aktivität in den letzten 30 Tagen",

@@ -1,6 +1,8 @@
 "use client"
 
 import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
+import { buildEntityMergeHref } from '@open-mercato/core/modules/customers/components/merge/entityMerge'
+import { useEntityMergePermission } from '@open-mercato/core/modules/customers/components/merge/useEntityMergePermission'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
@@ -298,6 +300,7 @@ export default function CustomersPeoplePage() {
     ? { ...peopleDictionaries, [RELATIONSHIP_HEALTH_ROUTE_KIND]: healthDictionary.map }
     : peopleDictionaries, [peopleDictionaries, healthDictionary, scopeVersion])
   const t = useT()
+  const canMerge = useEntityMergePermission('people')
   const locale = useLocale()
   const router = useRouter()
   const handlePageSizeChange = React.useCallback((newSize: number) => {
@@ -1024,6 +1027,15 @@ export default function CustomersPeoplePage() {
           sorting={sorting}
           onSortingChange={handleSortingChange}
           bulkActions={canManagePeople ? [
+            ...(canMerge ? [{
+              id: 'merge',
+              label: t('customers.people.merge.action'),
+              onExecute: (rows: PersonRow[]) => {
+                const href = buildEntityMergeHref('people', rows)
+                if (href) router.push(href)
+                else flash(t('customers.merge.invalidSelection'), 'error')
+              },
+            }] : []),
             {
               id: 'delete',
               label: t('customers.people.list.bulkDelete.action', 'Delete selected'),

@@ -110,6 +110,7 @@
   "cart.audit.merge": "장바구니 병합",
   "cart.audit.proposal.create": "제안 장바구니 작성",
   "cart.audit.proposal.reject": "제안 장바구니 거절",
+  "cart.customerMerge.participantLabel": "장바구니",
   "cart.errors.busy": "장바구니가 사용 중입니다. 다시 시도해 주세요.",
   "cart.errors.code_requires_identified_customer": "이 코드를 사용하려면 고객과 연결된 계정이 필요합니다. 연결된 계정으로 로그인하거나 지원팀에 계정 연결을 요청하세요.",
   "cart.errors.quantity_invalid": "수량은 0보다 크고 999999999999.9999 이하여야 하며 소수점 이하 네 자리까지만 허용됩니다.",

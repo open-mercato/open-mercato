@@ -468,6 +468,7 @@
   "sales.configuration.form.submitUpdate": "Änderungen speichern",
   "sales.configuration.table.refresh": "Aktualisieren",
   "sales.configuration.table.search": "Datensätze durchsuchen",
+  "sales.customerMerge.participantLabel": "Verkaufsdokumente",
   "sales.document.address.not_found": "Diese Adresse wurde entfernt oder ist nicht mehr verfügbar. Die Liste wird aktualisiert.",
   "sales.documents.adjustments.add": "Anpassung hinzufügen",
   "sales.documents.adjustments.addTitle": "Anpassung hinzufügen",

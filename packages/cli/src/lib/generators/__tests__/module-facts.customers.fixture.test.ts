@@ -55,7 +55,7 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
   })
 
   it('locks customers events, acl, search, and notification surfaces', () => {
-    expect(facts.events).toHaveLength(57)
+    expect(facts.events).toHaveLength(60)
     expect(facts.events.map((event) => event.id)).toEqual(expect.arrayContaining([
       'customers.company_identifier.created',
       'customers.company_identifier.updated',
@@ -66,7 +66,7 @@ describe('module-facts customers fixture (T1 anti-drift guard)', () => {
     ]))
     // +1: CRM email thread summary added `customers.email.summarize` (generating a
     // summary; reading a stored one needs only `customers.interactions.view`).
-    expect(facts.aclFeatures).toHaveLength(24)
+    expect(facts.aclFeatures).toHaveLength(26)
     expect(facts.aclFeatures).toContain('customers.email.summarize')
     expect(facts.aclFeatures).toContain('sales.reopen')
     // `customers:customer_entity` and `customers:customer_interaction` are policy-only

@@ -1,3 +1,5 @@
+import { lockEntityReferences } from '@open-mercato/shared/lib/entities/reference-lock'
+import { lockCustomerReferences } from '../lib/customerReferenceLocks'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -449,7 +451,9 @@ const deleteTagCommand: CommandHandler<{ body?: Record<string, unknown>; query?:
     const tag = existingTag ?? em.create(CustomerTag, { id: before.id, ...scope, slug: before.slug, label: before.label })
     const restoredAssignments: CustomerTagAssignment[] = []
     await withAtomicFlush(em, [
-      () => {
+      async () => {
+        const ids = (before.assignments ?? []).filter((row) => row.tenantId === before.tenantId && row.organizationId === before.organizationId).map((row) => row.entityId)
+        await lockEntityReferences(em, ids.map((recordId) => ({ ...scope, entityId: 'customers:customer_entity', recordId })))
         tag.slug = before.slug
         tag.label = before.label
         tag.color = before.color
@@ -512,23 +516,27 @@ const assignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: strin
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-  const tag = await em.findOne(CustomerTag, { id: parsed.tagId, tenantId: parsed.tenantId, organizationId: parsed.organizationId })
-  if (!tag) throw notFound('Tag not found')
-  const entity = await requireCustomerEntity(em, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, undefined, 'Customer not found')
-  ensureSameScope(entity, parsed.organizationId, parsed.tenantId)
-  const tagIds = await loadEntityTagIds(em, entity)
-    if (tagIds.includes(parsed.tagId)) {
-      throw new CrudHttpError(409, { error: 'Tag already assigned' })
-    }
+    const assignment = await em.transactional(async (em) => {
+      await lockCustomerReferences(em, parsed, [parsed.entityId])
+    const tag = await em.findOne(CustomerTag, { id: parsed.tagId, tenantId: parsed.tenantId, organizationId: parsed.organizationId })
+    if (!tag) throw notFound('Tag not found')
+    const entity = await requireCustomerEntity(em, parsed.entityId, { tenantId: parsed.tenantId, organizationId: parsed.organizationId }, undefined, 'Customer not found')
+    ensureSameScope(entity, parsed.organizationId, parsed.tenantId)
+    const tagIds = await loadEntityTagIds(em, entity)
+      if (tagIds.includes(parsed.tagId)) {
+        throw new CrudHttpError(409, { error: 'Tag already assigned' })
+      }
 
-    const assignment = em.create(CustomerTagAssignment, {
-      tag,
-      entity,
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
+      const assignment = em.create(CustomerTagAssignment, {
+        tag,
+        entity,
+        organizationId: parsed.organizationId,
+        tenantId: parsed.tenantId,
+      })
+      em.persist(assignment)
+      await em.flush()
+      return assignment
     })
-    em.persist(assignment)
-    await em.flush()
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -588,11 +596,14 @@ const assignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: strin
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    await em.nativeDelete(CustomerTagAssignment, {
-      tag: before.tagId,
-      entity: before.entityId,
-      tenantId: before.tenantId,
-      organizationId: before.organizationId,
+    await em.transactional(async (em) => {
+      await lockCustomerReferences(em, before, [before.entityId])
+      await em.nativeDelete(CustomerTagAssignment, {
+        tag: before.tagId,
+        entity: before.entityId,
+        tenantId: before.tenantId,
+        organizationId: before.organizationId,
+      })
     })
   },
   redo: async ({ logEntry, ctx }) => {
@@ -603,28 +614,32 @@ const assignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: strin
     }
     const assignmentId = logEntry?.resourceId ?? null
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tag = await em.findOne(CustomerTag, { id: before.tagId })
-    if (!tag) throw notFound('Tag not found')
-    const entity = await requireCustomerEntity(em, before.entityId, { tenantId: before.tenantId, organizationId: before.organizationId }, undefined, 'Customer not found')
-    ensureSameScope(entity, before.organizationId, before.tenantId)
+    const assignment = await em.transactional(async (em) => {
+      await lockCustomerReferences(em, before, [before.entityId])
+      const tag = await em.findOne(CustomerTag, { id: before.tagId })
+      if (!tag) throw notFound('Tag not found')
+      const entity = await requireCustomerEntity(em, before.entityId, { tenantId: before.tenantId, organizationId: before.organizationId }, undefined, 'Customer not found')
+      ensureSameScope(entity, before.organizationId, before.tenantId)
 
-    let assignment = await em.findOne(CustomerTagAssignment, {
-      tag,
-      entity,
-      tenantId: before.tenantId,
-      organizationId: before.organizationId,
-    })
-    if (!assignment) {
-      assignment = em.create(CustomerTagAssignment, {
-        ...(assignmentId ? { id: assignmentId } : {}),
+      let assignment = await em.findOne(CustomerTagAssignment, {
         tag,
         entity,
-        organizationId: before.organizationId,
         tenantId: before.tenantId,
+        organizationId: before.organizationId,
       })
-      em.persist(assignment)
-      await em.flush()
-    }
+      if (!assignment) {
+        assignment = em.create(CustomerTagAssignment, {
+          ...(assignmentId ? { id: assignmentId } : {}),
+          tag,
+          entity,
+          organizationId: before.organizationId,
+          tenantId: before.tenantId,
+        })
+        em.persist(assignment)
+        await em.flush()
+      }
+      return assignment
+    })
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -658,14 +673,18 @@ const unassignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: str
     ensureOrganizationScope(ctx, parsed.organizationId)
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const existing = await em.findOne(CustomerTagAssignment, {
-      tag: parsed.tagId,
-      entity: parsed.entityId,
-      tenantId: parsed.tenantId,
-      organizationId: parsed.organizationId,
+    const existing = await em.transactional(async (em) => {
+      await lockCustomerReferences(em, parsed, [parsed.entityId])
+      const existing = await em.findOne(CustomerTagAssignment, {
+        tag: parsed.tagId,
+        entity: parsed.entityId,
+        tenantId: parsed.tenantId,
+        organizationId: parsed.organizationId,
+      })
+      if (!existing) throw notFound('Tag assignment not found')
+      await em.remove(existing).flush()
+      return existing
     })
-    if (!existing) throw notFound('Tag assignment not found')
-    await em.remove(existing).flush()
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -715,26 +734,29 @@ const unassignTagCommand: CommandHandler<TagAssignmentInput, { assignmentId: str
     const before = payload?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const tag = await em.findOne(CustomerTag, { id: before.tagId })
-    const entity = await requireCustomerEntity(em, before.entityId, { tenantId: before.tenantId, organizationId: before.organizationId }, undefined, 'Customer not found')
-    ensureSameScope(entity, before.organizationId, before.tenantId)
-    if (!tag) throw notFound('Tag not found')
-    const existing = await em.findOne(CustomerTagAssignment, {
-      tag,
-      entity,
-      tenantId: before.tenantId,
-      organizationId: before.organizationId,
-    })
-    if (!existing) {
-      const assignment = em.create(CustomerTagAssignment, {
+    await em.transactional(async (em) => {
+      await lockCustomerReferences(em, before, [before.entityId])
+      const tag = await em.findOne(CustomerTag, { id: before.tagId })
+      const entity = await requireCustomerEntity(em, before.entityId, { tenantId: before.tenantId, organizationId: before.organizationId }, undefined, 'Customer not found')
+      ensureSameScope(entity, before.organizationId, before.tenantId)
+      if (!tag) throw notFound('Tag not found')
+      const existing = await em.findOne(CustomerTagAssignment, {
         tag,
         entity,
         tenantId: before.tenantId,
         organizationId: before.organizationId,
       })
-      em.persist(assignment)
-      await em.flush()
-    }
+      if (!existing) {
+        const assignment = em.create(CustomerTagAssignment, {
+          tag,
+          entity,
+          tenantId: before.tenantId,
+          organizationId: before.organizationId,
+        })
+        em.persist(assignment)
+        await em.flush()
+      }
+    })
   },
 }
 

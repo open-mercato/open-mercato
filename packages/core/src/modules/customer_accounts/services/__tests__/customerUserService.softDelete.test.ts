@@ -55,6 +55,7 @@ function makeUser(overrides: Partial<CustomerUser> = {}): CustomerUser {
 
 function makeEm() {
   const tx = {
+    execute: jest.fn(async () => []),
     nativeDelete: jest.fn(async () => 1),
     nativeUpdate: jest.fn(async () => 0),
     flush: jest.fn(async () => undefined),

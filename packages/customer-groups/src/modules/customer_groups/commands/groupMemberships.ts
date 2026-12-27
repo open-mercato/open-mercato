@@ -21,6 +21,7 @@ import { ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { enforceCommandOptimisticLockWithGuards, enforceRecordGoneIsConflict } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import { lockEntityReferences } from '@open-mercato/shared/lib/entities/reference-lock'
 import { lockCustomerGroups, lockCustomerGroupMembership } from '../lib/groupLock'
 import { afterCustomerGroupCommit, assertCustomerGroupReplayFeature, assertReplayVersion, indexCustomerGroupChange, writeManager } from './writeSupport'
 
@@ -304,6 +305,32 @@ function membershipMissing(translate: Translate) {
   return notFound(translate('customer_groups.errors.membershipNotFound', 'Customer group membership not found.'))
 }
 
+// Takes the shared customer locks a customer merge holds, before any group or membership row
+// lock, so a membership can never be written for a customer that is being merged away.
+async function lockMembershipCustomers(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  target: { membershipId?: string; customerId?: string },
+): Promise<void> {
+  const { tenantId } = membershipScopeFromContext(ctx)
+  const membership = target.membershipId
+    ? await em.findOne(CustomerGroupMembership, { id: target.membershipId, tenantId })
+    : null
+  const customerId = membership?.customerId
+  const references: Parameters<typeof lockEntityReferences>[1] = []
+  for (const recordId of new Set([customerId, target.customerId])) {
+    if (!recordId) continue
+    const customer = await findCustomerInScope(em, recordId, { tenantId, organizationIds: ctx.organizationIds }, { includeDeleted: true })
+    if (customer?.organizationId) {
+      references.push({ entityId: 'customers:customer_entity', recordId, tenantId, organizationId: customer.organizationId })
+    }
+  }
+  await lockEntityReferences(em, references)
+  if (!membership) return
+  await em.refresh(membership)
+  if (membership.customerId !== customerId) throw new CrudHttpError(409, { code: 'customer_reference_changed' })
+}
+
 async function lockMembership(
   em: EntityManager, tenantId: string, id: string, destination: string | undefined, deleted: boolean,
 ): Promise<CustomerGroupMembership | null> {
@@ -351,6 +378,7 @@ function membershipCommand(operation: MembershipOperation): Omit<CommandHandler<
       let redoInput: Record<string, unknown>
       if (operation === 'create') {
         const parsed = parseCreateInput(raw, ctx)
+        await lockMembershipCustomers(em, ctx, { customerId: parsed.customerId })
         const organizationId = await assertMembershipCustomerInScope(em, ctx, parsed.customerId, translate)
         await assertMembershipGroupExists(em, scope, parsed.groupId, translate)
         await assertMembershipUnique(em, scope, parsed.groupId, parsed.customerId, null, translate)
@@ -360,6 +388,7 @@ function membershipCommand(operation: MembershipOperation): Omit<CommandHandler<
       } else {
         const parsed = operation === 'update' ? parseUpdateInput(raw, ctx) : z.object({ id: uuidSchema }).parse(raw)
         const update = operation === 'update' ? parsed as CustomerGroupMembershipUpdateInput : null
+        await lockMembershipCustomers(em, ctx, { membershipId: parsed.id, customerId: update?.customerId })
         const existing = await lockMembership(em, scope.tenantId, parsed.id, update?.groupId, false)
         if (!existing) {
           enforceRecordGoneIsConflict({ resourceKind: MEMBERSHIP_RESOURCE_KIND, resourceId: parsed.id, request: ctx.request })
@@ -421,6 +450,7 @@ function membershipCommand(operation: MembershipOperation): Omit<CommandHandler<
       ensureTenantScope(ctx, tenantId)
       const em = writeManager(ctx)
       const { translate } = await resolveTranslations()
+      await lockMembershipCustomers(em, ctx, { membershipId: id, customerId: undo.before?.fields.customerId })
       const row = await lockMembership(em, tenantId, id, undo.before?.fields.groupId, operation === 'delete')
       if (!row) throw membershipMissing(translate)
       await assertExistingMembershipInScope(em, ctx, row, translate)
@@ -429,7 +459,7 @@ function membershipCommand(operation: MembershipOperation): Omit<CommandHandler<
       if (undo.before) {
         const fields = undo.before.fields
         await assertMembershipGroupExists(em, { tenantId }, fields.groupId, translate)
-        const customer = await findCustomerInScope(em, fields.customerId, { tenantId, organizationIds: ctx.organizationIds }, { includeDeleted: true })
+        const customer = await findCustomerInScope(em, fields.customerId, { tenantId, organizationIds: ctx.organizationIds }, { includeDeleted: fields.customerId === row.customerId })
         if (!customer) throw membershipMissing(translate)
         await assertMembershipUnique(em, { tenantId }, fields.groupId, fields.customerId, row.id, translate)
         em.assign(row, { ...fields, organizationId: customer.organizationId, deletedAt: null })

@@ -1,4 +1,9 @@
 /** @jest-environment node */
+jest.mock('../../../lib/customer-reference-lock', () => ({
+  lockPortalCustomerReferences: jest.fn(async () => undefined),
+  lockStoredPortalUserReferences: jest.fn(async () => undefined),
+}))
+
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import '@open-mercato/core/modules/customer_accounts/commands'
 import { LockMode } from '@mikro-orm/core'
@@ -14,7 +19,7 @@ const mockEmFindOne = jest.fn()
 const mockEmCreate = jest.fn()
 const mockEmPersist = jest.fn()
 const mockEmFlush = jest.fn()
-const mockEmNativeUpdate = jest.fn()
+const mockEmNativeUpdate = jest.fn(async () => 1)
 const mockEmNativeDelete = jest.fn()
 const mockInvalidateUserCache = jest.fn()
 const mockSoftDelete = jest.fn()

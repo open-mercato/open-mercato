@@ -99,6 +99,8 @@
   "documents.comments.title": "Comentarios",
   "documents.content.notFound": "No se encontró el contenido del documento.",
   "documents.content.tooLarge": "El documento es demasiado grande para procesarlo de forma segura.",
+  "documents.customerMerge.participantLabel": "Enlaces de documentos",
+  "documents.dealMerge.participantLabel": "Documentos",
   "documents.doctor.disabled": "La colaboración está desactivada.",
   "documents.doctor.ephemeral": "En desarrollo se utiliza una clave de firma temporal proporcionada por el proceso supervisor.",
   "documents.doctor.invalid": "Revisa la configuración de colaboración.",

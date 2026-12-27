@@ -73,18 +73,27 @@ function context(em: EntityManager) {
 function beforeFirstWrite(em: EntityManager, beforeWrite: () => Promise<void>) {
   let firstWrite = true
   const affectedRows: number[] = []
-  const nativeUpdate: EntityManager['nativeUpdate'] = async (entity, where, updates, options) => {
-    if (firstWrite) {
-      firstWrite = false
-      await beforeWrite()
+  const transactional: EntityManager['transactional'] = (run, options) => em.transactional((transactionEm) => {
+    const nativeUpdate: EntityManager['nativeUpdate'] = async (entity, where, updates, updateOptions) => {
+      if (firstWrite) {
+        firstWrite = false
+        await beforeWrite()
+      }
+      const affected = await transactionEm.nativeUpdate(entity, where, updates, updateOptions)
+      affectedRows.push(affected)
+      return affected
     }
-    const affected = await em.nativeUpdate(entity, where, updates, options)
-    affectedRows.push(affected)
-    return affected
-  }
+    return run(new Proxy(transactionEm, {
+      get(target, property) {
+        if (property === 'nativeUpdate') return nativeUpdate
+        const value = Reflect.get(target, property)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    }))
+  }, options)
   const subscriberEm = new Proxy(em, {
     get(target, property) {
-      if (property === 'nativeUpdate') return nativeUpdate
+      if (property === 'transactional') return transactional
       const value = Reflect.get(target, property)
       return typeof value === 'function' ? value.bind(target) : value
     },

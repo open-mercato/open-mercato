@@ -43,6 +43,7 @@
   "calendar_sync.connections.syncNow": "Sync now",
   "calendar_sync.connections.syncQueued": "Calendar sync queued",
   "calendar_sync.connections.viewIntegrationLogs": "View logs",
+  "calendar_sync.customerMerge.participantLabel": "Calendar event links",
   "calendar_sync.editor.connectionLabel": "Calendar connection",
   "calendar_sync.editor.createConference": "Create video meeting link",
   "calendar_sync.editor.creatingConference": "Creating video meeting link…",

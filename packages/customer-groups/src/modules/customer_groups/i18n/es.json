@@ -25,6 +25,8 @@
   "customer_groups.audit.memberships.delete": "Quitar miembro del grupo de clientes",
   "customer_groups.audit.memberships.update": "Actualizar pertenencia al grupo de clientes",
   "customer_groups.audit.terms.upsert": "Guardar condiciones del grupo de clientes",
+  "customer_groups.customerMerge.creditAccount": "El registro que se retiraría tiene una cuenta de crédito y no se puede retirar. Conserve ese registro.",
+  "customer_groups.customerMerge.participantLabel": "Pertenencia a grupos de clientes",
   "customer_groups.errors.adoptAllOrganizationsRequired": "Adoptar grupos de clientes huérfanos requiere acceso a todas las organizaciones.",
   "customer_groups.errors.adoptConflict": "Otro cambio afectó a los grupos de clientes durante la adopción. Recarga e inténtalo de nuevo.",
   "customer_groups.errors.approvalAccessForbidden": "No tienes permiso para esta acción de aprobación de compra.",

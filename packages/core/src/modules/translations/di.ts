@@ -1,3 +1,4 @@
+import { registerCustomerTranslationMergeParticipant } from './lib/customer-merge-participant'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { defineProcessDiRegistrar, registerProcessActivation } from '@open-mercato/shared/lib/di/process-registrar'
 import { registerTranslatableFields } from '@open-mercato/shared/lib/localization/translatable-fields'
@@ -21,6 +22,8 @@ import { resolveTenantSupportedLocales } from './lib/supported-locales'
 // un-narrowed set. `di.generated.ts` imports this module statically from the app
 // bootstrap, so the slot is filled at import time instead.
 registerSupportedLocalesResolver(resolveTenantSupportedLocales)
+
+registerCustomerTranslationMergeParticipant()
 
 export function register() {
   registerDeletedTranslationHooks(deletedTranslationHooks)

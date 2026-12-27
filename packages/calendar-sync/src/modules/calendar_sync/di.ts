@@ -1,5 +1,6 @@
 import { asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
 import { createCalendarSyncPrivacyHandler } from './lib/actorPrivacy'
+import { registerCalendarSyncCustomerMergeParticipant } from './lib/customer-merge-participant'
 import { asValue } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -65,6 +66,8 @@ const readSyncSettingsUpdatedAt: OptimisticLockCurrentReader = async (
   )
   return row?.updatedAt instanceof Date ? row.updatedAt.toISOString() : null
 }
+
+registerCalendarSyncCustomerMergeParticipant()
 
 registerOptimisticLockReaders({
   'calendar_sync.connection': readConnectionSettingsUpdatedAt,

@@ -47,6 +47,7 @@ function createDocumentRowLock() {
   }
 }
 
+const createTransaction = () => ({ execute: async () => [] })
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('attachment upload commit-boundary recheck vs. concurrent Documents mutations (#8975)', () => {
@@ -147,11 +148,11 @@ describe('attachment upload commit-boundary recheck vs. concurrent Documents mut
   it('blocks the commit-boundary recheck until a concurrent revoke commits, then denies on the now-revoked share', async () => {
     let releaseRevoke: () => void
     const revokeReleaseSignal = new Promise<void>((resolve) => { releaseRevoke = resolve })
-    const revokePromise = runConcurrentShareRevoke('tx-revoke', revokeReleaseSignal)
+    const revokePromise = runConcurrentShareRevoke(createTransaction(), revokeReleaseSignal)
     await delay(5) // let the revoke acquire the lock and soft-delete the share first
 
     let uploadSettled = false
-    const uploadPromise = runUploadCommitBoundaryCheck('tx-upload').then((decision) => {
+    const uploadPromise = runUploadCommitBoundaryCheck(createTransaction()).then((decision) => {
       uploadSettled = true
       return decision
     })
@@ -170,14 +171,14 @@ describe('attachment upload commit-boundary recheck vs. concurrent Documents mut
     let releaseUpload: () => void
     const uploadReleaseSignal = new Promise<void>((resolve) => { releaseUpload = resolve })
     let uploadSettled = false
-    const uploadPromise = runUploadCommitBoundaryCheck('tx-upload', uploadReleaseSignal).then((decision) => {
+    const uploadPromise = runUploadCommitBoundaryCheck(createTransaction(), uploadReleaseSignal).then((decision) => {
       uploadSettled = true
       return decision
     })
     await delay(5) // let the upload acquire the lock and obtain its decision first
 
     let revokeSettled = false
-    const revokePromise = runConcurrentShareRevoke('tx-revoke').then(() => { revokeSettled = true })
+    const revokePromise = runConcurrentShareRevoke(createTransaction()).then(() => { revokeSettled = true })
     await delay(5)
     expect(revokeSettled).toBe(false) // queued behind the still-open upload transaction
     expect(shareRow.deletedAt).toBeNull() // not yet applied

@@ -20,6 +20,7 @@ import { CustomerSessionService } from './customerSessionService'
 import { CustomerTokenService } from './customerTokenService'
 import { DELETION_CLEANUP_LEASE_MS, erasedEmailForCustomerUser } from '../lib/deletionCleanup'
 import { lockCustomerForPasswordChange } from '../lib/lockCustomerForPasswordChange'
+import { lockStoredPortalUserReferences } from '../lib/customer-reference-lock'
 
 const MAX_FAILED_ATTEMPTS = 5
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000 // 15 minutes
@@ -433,6 +434,8 @@ export class CustomerUserService {
         { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined },
       )
       if (!user) return false
+      // An owner transaction may already hold CRM row locks, so taking reference locks there could deadlock with a merge.
+      if (!ownerTx) await lockStoredPortalUserReferences(tx, user, user.id)
 
       const emailHashes = Array.from(new Set([
         ...(typeof user.email === 'string' ? lookupHashCandidates(user.email) : []),

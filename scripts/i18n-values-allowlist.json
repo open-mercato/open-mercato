@@ -154,7 +154,10 @@
       "security.admin.portalMfa.fields.status": "Status",
       "security.admin.portalMfa.methods.passkey": "Passkey",
       "security.portal.methods.passkey": "Passkey",
-      "ui.blocks.decisionPanel.commentOptional": "(optional)"
+      "ui.blocks.decisionPanel.commentOptional": "(optional)",
+      "customers.deals.merge.field.status": "Status",
+      "customers.merge.fields.domain": "Domain",
+      "customers.merge.fields.status": "Status"
     },
     "es": {
       "agent_orchestrator.costs.col.p50": "p50",
@@ -190,7 +193,10 @@
       "elevenlabs.credentials.region.default": "Global (api.elevenlabs.io)",
       "elevenlabs.credentials.region.in": "India",
       "elevenlabs.wizard.steps.variables": "Variables",
-      "ui.blocks.entityHeader.count": "Total: {count}"
+      "ui.blocks.entityHeader.count": "Total: {count}",
+      "customers.deals.merge.boolean.false": "No",
+      "customers.merge.fields.seniority": "Seniority",
+      "customers.merge.no": "No"
     },
     "ko": {
       "agent_orchestrator.costs.col.p50": "p50",
@@ -272,7 +278,9 @@
       "elevenlabs.wizard.steps.agent": "Agent",
       "finance_previews.screen.dashboardPlan": "Plan",
       "finance_previews.summary.bank": "Bank",
-      "security.admin.portalMfa.fields.status": "Status"
+      "security.admin.portalMfa.fields.status": "Status",
+      "customers.deals.merge.field.status": "Status",
+      "customers.merge.fields.status": "Status"
     }
   }
 }

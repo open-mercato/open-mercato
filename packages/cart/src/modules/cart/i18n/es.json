@@ -110,6 +110,7 @@
   "cart.audit.merge": "Fusionar carrito",
   "cart.audit.proposal.create": "Crear carrito de propuesta",
   "cart.audit.proposal.reject": "Rechazar carrito de propuesta",
+  "cart.customerMerge.participantLabel": "Carritos",
   "cart.errors.busy": "El carrito está ocupado. Inténtalo de nuevo.",
   "cart.errors.code_requires_identified_customer": "Este código requiere una cuenta vinculada a un cliente. Inicia sesión con una cuenta vinculada o contacta con soporte para vincular tu cuenta.",
   "cart.errors.quantity_invalid": "La cantidad debe ser mayor que cero, como máximo 999999999999.9999 y tener como máximo cuatro decimales.",

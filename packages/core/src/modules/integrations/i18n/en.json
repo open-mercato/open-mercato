@@ -7,6 +7,8 @@
   "integrations.credentials.errors.sealedWhileDisabled": "Stored credentials were saved with encryption, which is now turned off. Ask your system operator to turn it back on. Entering them again stores them unencrypted.",
   "integrations.credentials.errors.unavailable": "Integration credentials cannot be read or saved right now. Try again later.",
   "integrations.credentials.errors.undecryptable": "The stored credentials can no longer be opened with any available encryption key. Enter every secret again and save the full set.",
+  "integrations.customerMerge.bothMapped": "Both records are mapped to the same integration ({integration}). Resolve these mappings before merging.",
+  "integrations.customerMerge.participantLabel": "External integration mappings",
   "integrations.detail.analytics.errorRate": "Error rate (30d): {rate}",
   "integrations.detail.analytics.lastActivity": "Last activity",
   "integrations.detail.analytics.never": "No activity in the last 30 days",

@@ -1,5 +1,5 @@
 import { test, expect, type APIRequestContext } from '@playwright/test';
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api';
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api';
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
 import {
   createCompanyFixture,
@@ -267,10 +267,7 @@ test.describe('TC-CRM-082: Deals KPI summary endpoint', () => {
       }
 
       // --- Scoping / auth: the endpoint must reject unauthenticated access ---
-      const noTokenResponse = await request.fetch(
-        (process.env.BASE_URL?.trim() || '') + SUMMARY_PATH,
-        { method: 'GET' },
-      );
+      const noTokenResponse = await withCredentialIsolatedRequest((anon) => anon.get(SUMMARY_PATH));
       expect(noTokenResponse.status(), 'GET summary without a token should be 401').toBe(401);
     } finally {
       // Deals first (soft-delete), then stage, pipeline, company — FK-safe order.

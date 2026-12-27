@@ -1,4 +1,9 @@
 /** @jest-environment node */
+jest.mock('../../../../lib/customer-reference-lock', () => ({
+  lockPortalCustomerReferences: jest.fn(async () => undefined),
+  lockStoredPortalUserReferences: jest.fn(async () => undefined),
+}))
+
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import '@open-mercato/core/modules/customer_accounts/commands'
 
@@ -23,7 +28,7 @@ const mockFindMetadata = jest.fn()
 const mockEm = {
   transactional: jest.fn(async <Result>(work: (manager: typeof mockEm) => Promise<Result>): Promise<Result> => work(mockEm)),
   getMetadata: () => ({ find: mockFindMetadata }),
-  nativeUpdate: jest.fn(async (_entity: unknown, _where: unknown, _updates: Record<string, unknown>) => undefined),
+  nativeUpdate: jest.fn(async (_entity: unknown, _where: unknown, _updates: Record<string, unknown>) => 1),
   nativeDelete: jest.fn(async () => undefined),
   create: jest.fn(() => ({})),
   persist: jest.fn().mockReturnThis(),

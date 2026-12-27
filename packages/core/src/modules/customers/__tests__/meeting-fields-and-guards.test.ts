@@ -136,14 +136,17 @@ describe('customers:customer_interaction encryption map', () => {
 describe('customers.interactions cancel/delete beforeTransactionalWrite support', () => {
   function createTransactionalHarness(interactionRow: Record<string, unknown>) {
     const order: string[] = []
+    let inTransaction = false
     const em = {
-      isInTransaction: jest.fn(() => false),
+      isInTransaction: jest.fn(() => inTransaction),
       getTransactionContext: jest.fn(() => null),
-      begin: jest.fn(async () => { order.push('begin') }),
-      commit: jest.fn(async () => { order.push('commit') }),
-      rollback: jest.fn(async () => { order.push('rollback') }),
+      begin: jest.fn(async () => { inTransaction = true; order.push('begin') }),
+      commit: jest.fn(async () => { inTransaction = false; order.push('commit') }),
+      rollback: jest.fn(async () => { inTransaction = false; order.push('rollback') }),
       flush: jest.fn(async () => { order.push('flush') }),
       findOne: jest.fn(async () => interactionRow),
+      find: jest.fn(async () => []),
+      execute: jest.fn(async () => [{ entity_id: null, updated_at: interactionRow.updatedAt }]),
       fork: jest.fn(),
     }
     em.fork.mockReturnValue(em)
