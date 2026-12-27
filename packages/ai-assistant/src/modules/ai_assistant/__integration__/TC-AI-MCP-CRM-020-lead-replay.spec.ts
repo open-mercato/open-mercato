@@ -38,7 +38,8 @@ async function connectWorker(secret: string) {
     stderr: 'ignore',
   })
   try {
-    await client.connect(transport)
+    // A cold worker loads every generated module before answering initialize.
+    await test.step('Initialize the stdio worker', () => client.connect(transport, { timeout: 120_000 }))
     return client
   } catch (error) {
     await transport.close()
@@ -199,6 +200,9 @@ test('TC-AI-MCP-CRM-020: replay one approved inquiry after a lost stdio response
     expect(await tool('match_lead', { email: lead.email.toUpperCase(), companyId: ready.companyId })).toMatchObject({
       people: [{ id: ready.personId, matchedBy: ['email'], matchesCompany: true }],
       companies: [], needsReview: false,
+    })
+    expect(await tool('list_people', { companyId: ready.companyId, limit: 1 })).toMatchObject({
+      items: [{ id: ready.personId }], total: 1, totalIsCapped: false,
     })
     const selection = { dealIds: [ready.dealId] }
     expect(await tool('aggregate_deals', selection)).toMatchObject({ totalMatched: 1 })

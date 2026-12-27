@@ -1,6 +1,6 @@
 import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { CustomerEntity, CustomerPersonProfile } from '../../data/entities'
+import { CustomerEntity, CustomerInteraction, CustomerPersonProfile } from '../../data/entities'
 import { CRM_OUTREACH_POLICY_ID, evaluateCrmOutreachSuppression } from '../outreachSuppression'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -272,6 +272,41 @@ describe('CRM outreach suppression evaluator (WP8)', () => {
     })
     expect(decision).toMatchObject({ allowed: false, reasonCode: 'RECIPIENT_UNRESOLVED' })
     expect(findOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('does not count outbound activity as a reply and checks subsequent batches of linked email', async () => {
+    const { container } = createContainer(() => [])
+    const input = {
+      tenantId: TENANT_ID, organizationId: ORG_ID, senderUserId: PERSON_B, channel: 'email', container,
+      recipients: [], requiredPolicyIds: [CRM_OUTREACH_POLICY_ID],
+      policyContext: { version: 1 as const, personId: PERSON_A, stopOnReplySince: '2026-01-01T10:00:00.000Z' },
+    }
+    const outbound = Array.from({ length: 100 }, (_, index) => ({ id: String(index), externalMessageId: `out-${index}` }))
+    findWithDecryptionMock.mockResolvedValueOnce(outbound)
+      .mockResolvedValueOnce([{ id: '100', externalMessageId: 'reply' }])
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'reply' })
+    await expect(evaluateCrmOutreachSuppression(input)).resolves.toMatchObject({ allowed: false })
+    expect(findWithDecryptionMock).toHaveBeenLastCalledWith(
+      expect.anything(), CustomerInteraction, expect.objectContaining({ id: { $gt: '99' } }),
+      expect.objectContaining({ limit: 100 }), { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    findWithDecryptionMock.mockResolvedValueOnce(outbound.slice(0, 1))
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(null)
+    await expect(evaluateCrmOutreachSuppression(input)).resolves.toMatchObject({ allowed: true })
+  })
+
+  it.each([
+    { senderUserId: undefined, stopOnReplySince: '2026-01-01T10:00:00.000Z' },
+    { senderUserId: PERSON_B, stopOnReplySince: 'unreadable' },
+    { senderUserId: PERSON_B, stopOnReplySince: '2999-01-01T10:00:00.000Z' },
+  ])('refuses invalid reply evidence %j', async ({ senderUserId, stopOnReplySince }) => {
+    const { container } = createContainer(() => [])
+    await expect(evaluateCrmOutreachSuppression({
+      tenantId: TENANT_ID, organizationId: ORG_ID, senderUserId, channel: 'email', container,
+      recipients: [], requiredPolicyIds: [CRM_OUTREACH_POLICY_ID],
+      policyContext: { version: 1, personId: PERSON_A, stopOnReplySince },
+    })).resolves.toMatchObject({ allowed: false })
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
   })
 
   it('fails closed when organizationId is null and CRM outreach policy is explicitly required', async () => {

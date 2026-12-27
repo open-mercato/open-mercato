@@ -62,7 +62,11 @@ const retrySchema = z.object({
   deliveryFailureId: z.string().uuid(),
 }).strict()
 const emailRequestSchema = z.union([composeSchema, retrySchema])
-const approvedEmailRequestSchema = z.union([composeSchema.safeExtend({ dealId: z.string().uuid().optional() }), retrySchema])
+const reviewFields = { stopOnReplySince: z.string().datetime().optional() }
+const approvedEmailRequestSchema = z.union([
+  composeSchema.safeExtend({ ...reviewFields, dealId: z.string().uuid().optional() }),
+  retrySchema.extend(reviewFields),
+])
 
 type RbacService = {
   userHasAllFeatures: (
@@ -191,7 +195,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const parentError = await validateParent(originalParentMessageId)
   if (parentError) return parentError
 
-  const approvedBody = approved ? requestSchema.parse(body) : null
+  const approvedBody = approved ? approvedEmailRequestSchema.parse(body) : null
   const guardResult = await runRouteMutationGuards({
     container,
     req,
@@ -238,6 +242,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     'communicationChannelsSendAsUser',
   ) as SendAsUserService
 
+  const replyCheck = approvedBody ? { stopOnReplySince: approvedBody.stopOnReplySince ?? new Date().toISOString() } : {}
   const sendResult = await sendAsUserService(
     container,
     { userId: auth.sub as string, tenantId: auth.tenantId as string, organizationId, auth },
@@ -248,6 +253,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         personId,
         requiredPolicyId: CRM_OUTREACH_POLICY_ID,
         deliveryFailureId: body.deliveryFailureId,
+        ...replyCheck,
       },
     } : {
       userChannelId: body.userChannelId,
@@ -269,6 +275,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         version: 1,
         channel: 'email',
         personId,
+        ...replyCheck,
         ...(body.dealId ? { objects: [{ entityModule: 'customers', entityType: 'deal', entityId: body.dealId }] } : {}),
       },
     },

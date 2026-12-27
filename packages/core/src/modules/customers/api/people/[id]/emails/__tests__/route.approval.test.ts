@@ -38,6 +38,7 @@ const personId = '44444444-4444-4444-8444-444444444444'
 const userChannelId = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
 const dealId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const otherId = 'cccccccc-cccc-4ccc-accc-cccccccccccc'
+const stopOnReplySince = '2026-01-01T10:00:00.000Z'
 const draft = { userChannelId, to: ['reviewed@example.test'], subject: 'Demo', body: 'Hello', bodyFormat: 'text', dealId }
 const retry = { userChannelId, retryMessageId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', deliveryFailureId: otherId }
 
@@ -72,7 +73,7 @@ it.each([
   { to: ['changed@example.test'] }, { cc: ['changed@example.test'] }, { bcc: ['changed@example.test'] },
   { subject: 'Different' }, { body: 'Different' }, { bodyFormat: 'html' }, { visibility: 'shared' },
   { userChannelId: otherId }, { parentMessageId: otherId }, { inReplyTo: 'other' }, { references: ['other'] },
-  { scheduledAt: '2027-01-01T10:00:00.000Z' }, { dealId: otherId },
+  { scheduledAt: '2027-01-01T10:00:00.000Z' }, { dealId: otherId }, { stopOnReplySince },
 ])('rejects a guard change to reviewed email fields %j', async (modifiedPayload) => {
   mockValidate.mockResolvedValueOnce({ ok: true, modifiedPayload, shouldRunAfterSuccess: true })
   await expect(dispatch(draft)).resolves.toMatchObject({ statusCode: 409, details: { code: 'stale_version' } })
@@ -80,7 +81,7 @@ it.each([
   expect(mockAfter).not.toHaveBeenCalled()
 })
 
-it.each([{ userChannelId: otherId }, { deliveryFailureId: dealId }, { retryMessageId: otherId }])(
+it.each([{ userChannelId: otherId }, { deliveryFailureId: dealId }, { retryMessageId: otherId }, { stopOnReplySince }])(
   'refuses a change to reviewed retry identifiers %j', async (modifiedPayload) => {
     mockValidate.mockResolvedValueOnce({ ok: true, modifiedPayload })
     await expect(dispatch(retry)).resolves.toMatchObject({ statusCode: 409 })
@@ -99,16 +100,19 @@ it('detects an in-place change to a reviewed recipient list', async () => {
 
 it('keeps the approved deal on delivery metadata and runs callbacks for unchanged payloads', async () => {
   mockValidate.mockResolvedValueOnce({ ok: true, modifiedPayload: { ...draft }, shouldRunAfterSuccess: true })
-  await expect(dispatch(draft)).resolves.toMatchObject({ statusCode: 200 })
+  await expect(dispatch({ ...draft, stopOnReplySince })).resolves.toMatchObject({ statusCode: 200 })
   expect(mockSend).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({
     channelMetadata: { crmVisibility: 'private', crmPersonId: personId },
     policyContext: {
-      version: 1, channel: 'email', personId,
+      version: 1, channel: 'email', personId, stopOnReplySince,
       objects: [{ entityModule: 'customers', entityType: 'deal', entityId: dealId }],
     },
   }))
   expect(mockAfter).toHaveBeenCalledTimes(1)
-  await expect(dispatch(retry)).resolves.toMatchObject({ statusCode: 200 })
+  await expect(dispatch({ ...retry, stopOnReplySince })).resolves.toMatchObject({ statusCode: 200 })
+  expect(mockSend).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({
+    retryFailed: expect.objectContaining({ personId, stopOnReplySince }),
+  }))
   expect(mockAfter).toHaveBeenCalledTimes(2)
 })
 
@@ -119,6 +123,7 @@ it('preserves guard refusals and ordinary compose rewrites outside the approval 
   expect(mockSend).not.toHaveBeenCalled()
   mockValidate.mockResolvedValueOnce({ ok: true, modifiedPayload: { body: 'Updated' }, shouldRunAfterSuccess: true })
   const { dealId: _dealId, ...personal } = draft
+  await expect(dispatch({ ...personal, stopOnReplySince }, false)).resolves.toMatchObject({ statusCode: 422 })
   await expect(dispatch(personal, false)).resolves.toMatchObject({ statusCode: 200 })
   expect(mockSend).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ body: { plain: 'Updated' } }))
   expect(mockAfter).toHaveBeenCalledTimes(1)

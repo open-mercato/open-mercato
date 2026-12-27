@@ -186,6 +186,24 @@ describe('sendAsUser — existing message', () => {
       expect(enqueueMock).not.toHaveBeenCalled()
     })
 
+    it.each([undefined, '2026-01-01T10:00:00.000Z'])('retains the earliest approved reply cutoff (%s) on a manual retry', async (original) => {
+      const stopOnReplySince = '2026-02-01T10:00:00.000Z'
+      const retryLink = {
+        id: 'link-1', externalConversationId: 'conv-1', deliveryStatus: 'failed',
+        channelMetadata: {
+          ...channelMetadata,
+          outboundPolicyContext: { ...channelMetadata.outboundPolicyContext, stopOnReplySince: original },
+        },
+      }
+      prime({ message, retryLink })
+      const { container } = makeContainer()
+      await expect(sendAsUser(container, actor, { ...input, retryFailed: { ...retryFailed, stopOnReplySince } }))
+        .resolves.toMatchObject({ ok: true })
+      expect(retryLink.channelMetadata.outboundPolicyContext).toEqual({
+        ...channelMetadata.outboundPolicyContext, stopOnReplySince: original ?? stopOnReplySince,
+      })
+    })
+
     it.each(['sent', 'failed'])('reuses the %s link under lock and consumes the failure once', async (deliveryStatus) => {
       const retryLink = { id: 'link-1', externalConversationId: 'conv-1', deliveryStatus, channelMetadata }
       prime({ message, retryLink })

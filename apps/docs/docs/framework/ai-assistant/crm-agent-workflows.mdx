@@ -106,7 +106,7 @@ Ordinary calls without the metadata retain their existing deduplication behavior
 
 The stdio server rechecks the credential on each request. When verification is busy, the server can return
 JSON-RPC error `-32029` before dispatch. Honor `error.data.retryAfterMs` before repeating the same request.
-The example waits for the full advertised interval and retries at most twice. It leaves longer waits
+The example waits for the advertised interval with limits of five retries and ten seconds of total waiting. It leaves longer waits
 (over ten seconds), transport timeouts and all other failures to the queue consumer for reconciliation.
 
 ```json
@@ -139,14 +139,18 @@ All tool names in this section use the `customers.` prefix unless shown otherwis
   A masked, missing or changed candidate requires review. A `companyId` search includes every visible
   active affiliation, including secondary links.
   Check secondary affiliations. Ask a reviewer to resolve partial, conflicting or truncated results.
-  Use `list_people` and `list_companies` with selected `ids` in groups of up to 100. Verify identity before
-  `update_person`, `update_company` or `manage_person_company_link`. Check role, address and tag permissions
+  Use `list_people` and `list_companies` with selected `ids` in groups of up to 100. For large company lists,
+  copy `nextPage` into the next `list_people` request with the same filters, even after an empty page.
+  Each call examines up to 300 memberships in ID order. A capped total counts visible matches in that window.
+  Verify identity before `update_person`, `update_company` or `manage_person_company_link`. Check role, address and tag permissions
   separately. Use single assignments to preserve other links. The identifier check is a read-only POST and
   requires both company view and manage.
 - **Opportunity.** Get canonical IDs with `list_pipeline_stages`. Use `update_deal`, `list_deal_line_items`
   and `manage_deal_line_item` for participants, dates and value. For example, pass
   `value: { amount: "1250.00", currencyCode: "USD" }` to a deal writer. Keep decimal amounts as strings.
-  Use `update_deal_stage` with `toPipelineStageId` for a named stage. Preserve loss reasons and notes.
+  Use `update_deal_stage` with `toPipelineStageId` for a named stage. Review the resolved stage and any
+  probability change. A changed target or default requires a fresh preview, as do outstanding stage
+  proposals from before this upgrade. Preserve loss reasons and notes.
   `list_deal_loss_reasons` needs `dictionaries.view`. Reopening a closed deal needs `sales.reopen`.
   Verify the transition with `get_deal_history` and the audit log.
 - **Work.** Use `list_overdue_interactions`, `check_interaction_conflicts`, `schedule_interaction`,
@@ -186,7 +190,9 @@ Use `customers.people.view` and `customers.email.compose` for outreach. Mailbox 
    `customers.send_email`. A separate confirmed proposal is mandatory. If a business rule changes the
    reviewed recipient, content or other send parameters, obtain a fresh preview and decision.
 3. Reconcile `executionResult.recordId` as the message ID with `customers.get_email_delivery`.
-   Queue acceptance does not prove delivery. The worker checks suppression at dispatch.
+   Queue acceptance does not prove delivery. The worker checks suppression and new visible replies
+   before dispatch and on automatic retries. Review messages queued before the upgrade separately.
+   Those messages lack the review timestamp until an agent requests a newly approved retry.
    If a reply arrives, stop the sequence and review scheduled work. A lost provider response can mean
    the message was already sent. `unknown` is ineligible for retry. Reconcile with the provider.
 4. For a retryable failure, use the exact returned `retryInput` with `customers.retry_email` and request fresh approval.

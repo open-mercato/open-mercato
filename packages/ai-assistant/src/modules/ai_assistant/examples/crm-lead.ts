@@ -89,13 +89,19 @@ const throttle = z.object({
 
 /** Retry only when verification explicitly stopped the call before dispatch. */
 export async function callCrmTool(client: Pick<Client, 'callTool'>, params: Parameters<Client['callTool']>[0]) {
+  // Concurrent copies can hit both the in-flight and recovery limits.
+  // Limit cumulative waiting as well as attempts, even on repeated short waits.
+  let waitBudgetMs = 10_000
   for (let attempt = 0; ; attempt++) {
     try {
       return await client.callTool(params)
     } catch (error) {
       const capacity = throttle.safeParse(error)
-      if (!capacity.success || attempt >= 2) throw error
-      await delay(capacity.data.data.retryAfterMs)
+      if (!capacity.success || attempt >= 5) throw error
+      const { retryAfterMs } = capacity.data.data
+      if (retryAfterMs > waitBudgetMs) throw error
+      waitBudgetMs -= retryAfterMs
+      await delay(retryAfterMs)
     }
   }
 }

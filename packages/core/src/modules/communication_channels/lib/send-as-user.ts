@@ -176,7 +176,7 @@ export type SendAsUserInput = {
 export type SendAsUserExistingMessageInput = {
   userChannelId: string
   messageId: string
-  retryFailed?: { personId: string; requiredPolicyId: string; deliveryFailureId: string }
+  retryFailed?: { personId: string; requiredPolicyId: string; deliveryFailureId: string; stopOnReplySince?: string }
   channelMetadata?: Record<string, unknown>
   /** The scheduled release claim (`scheduledReleaseAttempts`) the caller holds; the hand-off is refused once another claim took over. */
   expectedReleaseAttempts?: number
@@ -387,6 +387,7 @@ export async function sendAsUser(
       tenantId,
       organizationId,
       messageId: draft?.messageId ?? null,
+      ...(mergedPolicyContext.stopOnReplySince !== undefined ? { senderUserId: actor.userId } : {}),
       channel: channel.channelType,
       recipients: normalizeOutboundRecipients({ to: input.to, cc: input.cc, bcc: input.bcc }),
       requiredPolicyIds,
@@ -903,6 +904,9 @@ async function retryFailedRecipients(
     )
     if (!reset) return false
     const { deliveryFailureId: _consumed, ...originalMetadata } = metadata
+    if (retry.stopOnReplySince && policy.policyContext.stopOnReplySince === undefined) {
+      originalMetadata[OUTBOUND_POLICY_CONTEXT_METADATA_KEY] = { ...policy.policyContext, stopOnReplySince: retry.stopOnReplySince }
+    }
     link.channelMetadata = originalMetadata
     link.deliveryStatus = 'pending'
     await trx.flush()

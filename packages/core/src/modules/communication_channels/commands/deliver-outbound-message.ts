@@ -839,17 +839,20 @@ const deliverOutboundMessageCommand: CommandHandler<
         const requiredObjects = storedRequiredPolicyIds.length && Array.isArray(storedPolicyContext?.objects)
           ? storedPolicyContext.objects
           : []
+        const stopOnReplySince = storedPolicyContext?.stopOnReplySince
         const policyDecision = await evaluateOutboundPolicies({
           tenantId: input.scope.tenantId,
           organizationId: input.scope.organizationId ?? null,
           messageId: message.id,
+          ...(stopOnReplySince !== undefined ? { senderUserId: message.senderUserId } : {}),
           channel: channel.channelType,
           recipients: normalizeOutboundRecipients(participantRouting ?? { to: effectiveTo, cc: ccList, bcc: bccList }),
           requiredPolicyIds: storedRequiredPolicyIds,
           policyContext: {
             version: 1,
             channel: channel.channelType,
-            ...(requiredObjects.length ? { personId: storedPolicyContext?.personId } : {}),
+            ...(requiredObjects.length || stopOnReplySince !== undefined ? { personId: storedPolicyContext?.personId } : {}),
+            ...(stopOnReplySince !== undefined ? { stopOnReplySince } : {}),
             personIds: Array.from(personIdSet),
             objects: [
               ...requiredObjects,

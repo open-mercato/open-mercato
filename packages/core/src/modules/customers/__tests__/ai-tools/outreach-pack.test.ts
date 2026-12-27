@@ -216,7 +216,7 @@ it('cannot send a directly invoked, tampered, unapproved or differently approved
   await expect(send.handler(input, { ...approved(input), expectedRecordVersions: {} })).rejects.toThrow('approval')
   for (const patch of [
     { body: 'Changed' }, { recipient: 'other@example.test' }, { to: ['other@example.test'] },
-    { scheduledAt: createdAt }, { bcc: ['other@example.test'] }, { visibility: 'shared' },
+    { scheduledAt: createdAt }, { bcc: ['other@example.test'] }, { visibility: 'shared' }, { stopOnReplySince: createdAt },
   ]) await expect(send.handler({ ...input, ...patch }, approved(input))).rejects.toThrow()
   expect(writes()).toHaveLength(0)
 })
@@ -245,6 +245,7 @@ it('builds a meaningful review and queues a plain-text reply only after approval
     method: 'POST', path: `/customers/people/${personId}/emails`,
     body: {
       userChannelId, to: [recipient], subject: draft.subject, body: draft.body, bodyFormat: 'text', visibility: 'private',
+      stopOnReplySince: expect.any(String),
       parentMessageId: messageId, inReplyTo: outbound.rfcMessageId, references: [...outbound.references, outbound.rfcMessageId],
     },
   }])
@@ -288,8 +289,26 @@ it('uses the original delivery failure and never resubmits a body or recipient l
   await expect(retry.handler({ ...input, deliveryFailureId: messageId }, approved(input))).rejects.toThrow('Stale')
   await retry.handler(input, approved(input))
   expect(writes()).toEqual([{
-    method: 'POST', path: `/customers/people/${personId}/emails`, body: { userChannelId, retryMessageId: messageId, deliveryFailureId },
+    method: 'POST', path: `/customers/people/${personId}/emails`,
+    body: { userChannelId, retryMessageId: messageId, deliveryFailureId, stopOnReplySince: expect.any(String) },
   }])
+})
+
+it('reuses the stored reply cutoff before offering or executing a retry', async () => {
+  setupRecords({
+    link: { ...original, channelMetadata: {
+      ...original.channelMetadata, outboundPolicyContext: { personId, stopOnReplySince: createdAt },
+    } },
+  })
+  const { retryInput } = await delivery()
+  expect(policy).toHaveBeenCalledWith(expect.objectContaining({
+    senderUserId: owner, policyContext: expect.objectContaining({ personId, stopOnReplySince: createdAt }),
+  }))
+  expect(retryInput).not.toHaveProperty('stopOnReplySince')
+  policy.mockResolvedValue({ allowed: false, reasonCode: 'RECIPIENT_UNRESOLVED', evaluatedAt: createdAt, decisionRefs: [] })
+  await expect(delivery()).resolves.toMatchObject({ retryable: false, reasonCode: 'RECIPIENT_UNRESOLVED' })
+  await expect(tool('retry_email').handler(retryInput, approved(retryInput))).rejects.toThrow('RECIPIENT_UNRESOLVED')
+  expect(writes()).toHaveLength(0)
 })
 
 it('marks an ambiguous delivery unknown and refuses even a previously reviewed retry', async () => {
@@ -327,7 +346,7 @@ it('binds the open deal and its version to a reviewed email and retains it on th
     after: { dealId, dealUpdatedAt: createdAt, recipient, body: draft.body },
   })
   await expect(retry.handler(retryInput, approved(retryInput))).resolves.toMatchObject({ status: 'queued', dealId })
-  expect(writes()[1].body).toEqual({ userChannelId, retryMessageId: messageId, deliveryFailureId })
+  expect(writes()[1].body).toEqual({ userChannelId, retryMessageId: messageId, deliveryFailureId, stopOnReplySince: expect.any(String) })
 })
 
 it('refuses changes to the deal binding and version on both initial sends and retries', async () => {

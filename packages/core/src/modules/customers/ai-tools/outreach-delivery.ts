@@ -25,6 +25,7 @@ const metadataSchema = z.object({
   lastError: z.string().nullish(),
   outboundPolicyContext: z.object({
     personId: z.string().uuid(),
+    stopOnReplySince: z.string().datetime().optional(),
     objects: z.array(z.object({ entityModule: z.string(), entityType: z.string(), entityId: z.string() })).optional(),
   }),
   outboundRequiredPolicyIds: z.array(z.string()),
@@ -83,7 +84,7 @@ export async function readOutreachDelivery(
     && !link.channelPayload?.html && !!original.body && projected.body === original.body && projected.subject === original.subject
     && !!person.recipient && person.recipient.toLowerCase() === participant.email.toLowerCase()
   return {
-    messageId, userChannelId, personId, dealId,
+    messageId, userChannelId, personId, dealId, stopOnReplySince: metadata.outboundPolicyContext.stopOnReplySince,
     threadId: message.threadId ?? messageId, parentMessageId: message.parentMessageId,
     status, sentAt: toIso(participant.sentAt), nextAttemptAt: toIso(participant.nextAttemptAt),
     attemptedAt: toIso(link.createdAt), recipient: participant.email,

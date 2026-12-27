@@ -109,6 +109,15 @@ describe('customers.list_people', () => {
     expect(operation.query.search).toBeUndefined()
   })
 
+  it('reads both adjacent pages when offset is not a multiple of limit', async () => {
+    const ids = Array.from({ length: 11 }, (_, i) => ({ id: 'p' + i }))
+    runMock.mockResolvedValueOnce({ success: true, data: { items: ids.slice(0, 6), total: 11 } })
+      .mockResolvedValueOnce({ success: true, data: { items: ids.slice(6), total: 11 } })
+    const result = await tool.handler({ offset: 3, limit: 6 }, makeCtx() as unknown as CustomersToolContext)
+    expect(result).toMatchObject({ items: ids.slice(3, 9), total: 11, limit: 6, offset: 3 })
+    expect(runMock.mock.calls.map(([op]) => op.query.page)).toEqual([1, 2])
+  })
+
   it('translates q/limit/offset/tags inputs to API query params', async () => {
     runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
     const ctx = makeCtx()
@@ -133,17 +142,11 @@ describe('customers.list_people', () => {
 
   it('unions legacy and active secondary affiliations within allowed organizations and deduplicates linked people', async () => {
     findWithDecryptionMock.mockResolvedValueOnce([
-      { entity: { id: 'p1' }, tenantId: 'tenant-1', organizationId: 'org-1' },
-      { entity: 'p2', tenantId: 'tenant-1', organizationId: 'org-1' },
-      { entity: null, tenantId: 'tenant-1', organizationId: 'org-1' },
-      { entity: 'p3', tenantId: 'tenant-1', organizationId: 'org-2' },
-    ]).mockResolvedValueOnce([
-      { person: 'p2', tenantId: 'tenant-1', organizationId: 'org-1', employmentStatus: 'active' },
-      { person: { id: 'p4' }, tenantId: 'tenant-1', organizationId: 'org-1', isPrimary: false, employmentStatus: 'active' },
-      { person: 'p5', tenantId: 'tenant-1', organizationId: 'org-1', employmentStatus: 'ended' },
-      { person: 'p6', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: new Date() },
-      { person: 'p7', tenantId: 'tenant-1', organizationId: 'org-2' },
-      { person: 'p8', tenantId: 'tenant-2', organizationId: 'org-1' },
+      { id: 'p1', tenantId: 'tenant-1', organizationId: 'org-1' },
+      { id: 'p2', tenantId: 'tenant-1', organizationId: 'org-1' },
+      { id: 'p3', tenantId: 'tenant-1', organizationId: 'org-2' },
+      { id: 'p4', tenantId: 'tenant-1', organizationId: 'org-1' },
+      { id: 'p5', tenantId: 'tenant-2', organizationId: 'org-1' },
     ])
     runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
     const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
@@ -157,12 +160,13 @@ describe('customers.list_people', () => {
       company: '33333333-3333-3333-3333-333333333333',
     }
     expect(findWithDecryptionMock.mock.calls[0][2]).toMatchObject({
-      ...scopedCompany,
-      entity: { personCompanyLinks: { $none: { ...scopedCompany, employmentStatus: 'ended', deletedAt: null } } },
+      kind: 'person', tenantId: 'tenant-1', organizationId: { $in: ['org-1'] }, deletedAt: null,
+      $or: [
+        { personCompanyLinks: { $some: { ...scopedCompany, employmentStatus: 'active', deletedAt: null } } },
+        { personProfile: scopedCompany, personCompanyLinks: { $none: { ...scopedCompany, employmentStatus: 'ended', deletedAt: null } } },
+      ],
     })
-    expect(findWithDecryptionMock.mock.calls[1][2]).toEqual({
-      ...scopedCompany, employmentStatus: 'active', deletedAt: null,
-    })
+    expect(findWithDecryptionMock.mock.calls[0][3]).toMatchObject({ limit: 301, offset: 0, orderBy: { id: 'asc' } })
     const operation = runMock.mock.calls[0][0]
     expect(operation.query.ids).toBe('p1,p2,p4')
   })
@@ -173,14 +177,11 @@ describe('customers.list_people', () => {
     const outside = '37971547-c7ea-4fd7-930f-d65e8c1f6192'
     const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
     const ctx = makeCtx({ userFeatures: ['customers.*'] }) as unknown as CustomersToolContext
-    findWithDecryptionMock.mockResolvedValueOnce([{ ...scope, entity: outside }])
-      .mockResolvedValueOnce([{ ...scope, person: selected, isPrimary: false }])
-      .mockResolvedValueOnce([{ ...scope, entity: outside }])
-      .mockResolvedValueOnce([])
+    findWithDecryptionMock.mockResolvedValueOnce([{ ...scope, id: outside }, { ...scope, id: selected }])
+      .mockResolvedValueOnce([{ ...scope, id: outside }])
     runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
     await tool.handler({ companyId, ids: [selected] }, ctx)
-    expect(findWithDecryptionMock.mock.calls[0][2].entity.id).toEqual({ $in: [selected] })
-    expect(findWithDecryptionMock.mock.calls[1][2].person).toEqual({ $in: [selected] })
+    expect(findWithDecryptionMock.mock.calls[0][2].id).toEqual({ $in: [selected] })
     expect(runMock.mock.calls[0][0].query.ids).toBe(selected)
     await tool.handler({ companyId, ids: [selected] }, ctx)
     expect(runMock.mock.calls[1][0].query.ids).toBe('00000000-0000-0000-0000-000000000000')
@@ -192,8 +193,7 @@ describe('customers.list_people', () => {
     const ids = Array.from({ length: MAX_IDS_PER_REQUEST + 25 }, (_, index) =>
       `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`)
     const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
-    const profiles = ids.slice(0, MAX_IDS_PER_REQUEST).reverse().map((entity) => ({ ...scope, entity }))
-    const links = ids.slice(MAX_IDS_PER_REQUEST - 1).reverse().map((person) => ({ ...scope, person, isPrimary: false }))
+    const members = ids.map((id) => ({ ...scope, id }))
     const visible = new Set(ids.filter((_id, index) => index % 4 === 0))
     runMock.mockImplementation(async ({ path, query }: AiApiOperationRequest) => {
       expect(path).toBe('/customers/people')
@@ -207,7 +207,7 @@ describe('customers.list_people', () => {
     })
     const ctx = makeCtx() as unknown as CustomersToolContext
     for (const offset of [48, 53, 54, 60]) {
-      findWithDecryptionMock.mockResolvedValueOnce(profiles).mockResolvedValueOnce(links)
+      findWithDecryptionMock.mockResolvedValueOnce(members)
       const result = await tool.handler({ companyId, q: 'west', tags: [tag], limit: 6, offset }, ctx)
       expect(result).toMatchObject({
         items: [...visible].slice(offset, offset + 6).map((id) => ({ id })),
@@ -216,13 +216,37 @@ describe('customers.list_people', () => {
     }
   })
 
+  it('bounds company reads even with sparse matches and lets the client continue after an empty window', async () => {
+    const companyId = 'c198b3bc-5f23-4f2d-ac36-b412bee3fe93'
+    const rows = Array.from({ length: 950 }, (_, index) => ({
+      tenantId: 'tenant-1', organizationId: 'org-1', id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    }))
+    findWithDecryptionMock.mockImplementation(async (_em, _entity, _where, options) => {
+      expect(options.limit).toBe(301)
+      return rows.slice(options.offset, options.offset + options.limit)
+    })
+    runMock.mockImplementation(async ({ query }: AiApiOperationRequest) => {
+      const items = parseIdsParam(query?.ids).filter((id) => id === rows[480].id).map((id) => ({ id }))
+      return { success: true, data: { items, total: items.length } }
+    })
+    const ctx = makeCtx() as unknown as CustomersToolContext
+    const input = { companyId, limit: 1, q: 'west' }
+    const first = await tool.handler(input, ctx)
+    expect(first).toMatchObject({ items: [], total: 0, totalIsCapped: true, nextPage: { companyWindow: 1, offset: 0 } })
+    expect(runMock).toHaveBeenCalledTimes(3)
+    const second = await tool.handler({ ...input, companyWindow: 1 }, ctx)
+    expect(second).toMatchObject({ items: [{ id: rows[480].id }], total: 1, totalIsCapped: true, nextPage: { companyWindow: 2, offset: 0 } })
+    expect(findWithDecryptionMock.mock.calls[1][3].offset).toBe(300)
+    expect(runMock).toHaveBeenCalledTimes(6)
+  })
+
   it('rejects a partial company list if a later batch fails after the requested page is full', async () => {
     const companyId = 'c198b3bc-5f23-4f2d-ac36-b412bee3fe93'
     const profiles = Array.from({ length: MAX_IDS_PER_REQUEST + 1 }, (_, index) => ({
-      tenantId: 'tenant-1', organizationId: 'org-1', entity: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      tenantId: 'tenant-1', organizationId: 'org-1', id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
     }))
-    findWithDecryptionMock.mockResolvedValueOnce(profiles).mockResolvedValueOnce([])
-    runMock.mockResolvedValueOnce({ success: true, data: { items: [{ id: profiles[0].entity }], total: 1 } })
+    findWithDecryptionMock.mockResolvedValueOnce(profiles)
+    runMock.mockResolvedValueOnce({ success: true, data: { items: [{ id: profiles[0].id }], total: 1 } })
       .mockResolvedValueOnce({ success: false, statusCode: 403, error: 'Forbidden' })
     await expect(tool.handler({ companyId, limit: 1 }, makeCtx() as unknown as CustomersToolContext))
       .rejects.toThrow('Forbidden')

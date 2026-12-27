@@ -1,5 +1,5 @@
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { CustomerDealPersonLink } from '@open-mercato/core/modules/customers/data/entities'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CustomerDealPersonLink, CustomerInteraction } from '@open-mercato/core/modules/customers/data/entities'
 import { crmOutreachOutboundPolicy } from '@open-mercato/core/modules/customers/lib/outreachSuppression'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { resolveOutboundRouting } from '../../lib/outbound-routing'
@@ -90,7 +90,10 @@ describe('deliver-outbound-message suppression enforcement', () => {
       create: jest.fn((_e: unknown, data: Record<string, unknown>) => data),
     }
 
+    const newMail: { id: string; externalMessageId: string }[] = []
+    jest.mocked(findWithDecryption).mockImplementation(async (_em, entity) => entity === CustomerInteraction ? newMail : [])
     findOneWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (String(entity) === 'MessageChannelLink') return newMail.length ? { id: newMail[0].externalMessageId } : null
       if (entity === Message) {
         return {
           id: MESSAGE_ID,
@@ -154,7 +157,7 @@ describe('deliver-outbound-message suppression enforcement', () => {
       },
     }
 
-    return { em, link, convertOutbound, sendMessage, container }
+    return { em, link, convertOutbound, sendMessage, container, newMail }
   }
 
   it('halts delivery permanently with zero adapter calls when outbound policy denies at send time', async () => {
@@ -228,6 +231,44 @@ describe('deliver-outbound-message suppression enforcement', () => {
     )
     expect(result).toMatchObject({ status: 'failed', transient: false })
     expect(link.channelMetadata).toMatchObject({ policyDenied: true, policyReasonCode: 'RECIPIENT_UNRESOLVED' })
+    expect(convertOutbound).not.toHaveBeenCalled()
+    expect(sendMessage).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('stops approved outreach after an inbound reply, including a transient retry (%s)', async (retry) => {
+    registerOutboundPolicy(crmOutreachOutboundPolicy)
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const stopOnReplySince = '2026-01-01T10:00:00.000Z'
+    const { link, convertOutbound, sendMessage, container, newMail, em } = setupFixtures({
+      to: ['reviewed@example.test'], crmPersonId: PERSON_ID,
+      outboundRequiredPolicyIds: [crmOutreachOutboundPolicy.id],
+      outboundPolicyContext: { version: 1, channel: 'email', personId: PERSON_ID, stopOnReplySince },
+    })
+    const attempt = () => deliverOutboundMessageCommand.execute(
+      { messageId: MESSAGE_ID, scope, transientRetryDelayMs: 1000 }, { container } as never,
+    )
+    if (retry) {
+      sendMessage.mockRejectedValueOnce(Object.assign(new Error('Temporary failure'), { transient: true }))
+      await expect(attempt()).resolves.toMatchObject({ status: 'failed', transient: true })
+      expect(sendMessage).toHaveBeenCalledTimes(1)
+      expect(link.channelMetadata).toMatchObject({ outboundPolicyContext: { stopOnReplySince } })
+      sendMessage.mockClear()
+      convertOutbound.mockClear()
+    }
+
+    newMail.push({ id: 'late-reply', externalMessageId: 'inbound-link' })
+    await expect(attempt()).resolves.toMatchObject({ status: 'failed', transient: false })
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      em, CustomerInteraction, expect.objectContaining({
+        ...scope, interactionType: 'email', entity: PERSON_ID, deletedAt: null, createdAt: { $gte: new Date(stopOnReplySince) },
+        $or: expect.arrayContaining([{ authorUserId: '99999999-9999-4999-8999-999999999999' }]),
+      }), expect.objectContaining({ fields: ['id', 'externalMessageId'], disableIdentityMap: true }), scope,
+    )
+    expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
+      em, 'MessageChannelLink', { ...scope, id: { $in: ['inbound-link'] }, direction: 'inbound', channelType: 'email' },
+      { fields: ['id'], disableIdentityMap: true }, scope,
+    )
+    expect(link.channelMetadata).toMatchObject({ policyDenied: true, transient: false })
     expect(convertOutbound).not.toHaveBeenCalled()
     expect(sendMessage).not.toHaveBeenCalled()
   })

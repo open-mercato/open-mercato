@@ -20,6 +20,8 @@ import {
   CustomerPipelineStage,
 } from '../../data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { DEFAULT_DEAL_STATUS_VOCABULARY } from '../../lib/dealStatus'
+import { dealStageApprovalDigest } from '../../lib/dealStageApproval'
 
 const TENANT_ID = '550e8400-e29b-41d4-a716-446655440001'
 const ORG_ID = '550e8400-e29b-41d4-a716-446655440002'
@@ -230,9 +232,33 @@ describe('customers.deals.update — stage default probability', () => {
     )
     expect(deal.title).toBe('Renamed')
     expect(deal.probability).toBe(42)
-    const pipelineLookups = em.findOne.mock.calls.filter(([entity]) => entity === CustomerPipeline)
+    const pipelineLookups = em.findOne.mock.calls.filter(([entity]: unknown[]) => entity === CustomerPipeline)
     expect(pipelineLookups).toHaveLength(1)
   })
+
+  it.each(['id', 'label', 'default probability', 'unchanged'])(
+    'compares the approved terminal stage to the transaction result before writing (%s)',
+    async (change) => {
+      const deal = buildDeal()
+      const target = buildStage(STAGE_B_ID, 'Won', 1, 100)
+      const digest = dealStageApprovalDigest(DEFAULT_DEAL_STATUS_VOCABULARY, target, 100)
+      const request = new Request(`https://example.test/api/customers/deals?expectedDealStageVersion=${digest}`, { method: 'PUT' })
+      Object.defineProperty(request, Symbol.for('open-mercato.ai.approvedMutation'), { value: true })
+      if (change === 'id') target.id = STAGE_C_ID
+      if (change === 'label') target.label = 'Closed Won'
+      if (change === 'default probability') target.defaultProbability = 90
+      const { ctx, em } = setup({ deal, stageProbabilitiesEnabled: true, stages: [target] })
+      em.find.mockImplementation(async (ctor: unknown) => ctor === CustomerPipelineStage ? [target] : [])
+      const execute = getHandler('customers.deals.update').execute!({ id: DEAL_ID, status: 'win' }, { ...ctx, request })
+      if (change === 'unchanged') {
+        await execute
+        expect(deal).toMatchObject({ status: 'win', pipelineStageId: STAGE_B_ID, probability: 100 })
+      } else {
+        await expect(execute).rejects.toMatchObject({ status: 412, body: { code: 'stale_version' } })
+        expect(deal).toMatchObject({ status: 'open', pipelineStageId: STAGE_A_ID, probability: 65 })
+      }
+    },
+  )
 
   it('applies the terminal stage default when a deal is closed as won', async () => {
     const deal = buildDeal()

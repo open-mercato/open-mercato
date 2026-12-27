@@ -10,7 +10,7 @@
  * `GET /api/customers/people`. The `companyId` AI input has no inclusion
  * equivalent on the route (the route exposes `excludeLinkedCompanyId` only)
  * so active affiliations and legacy profile assignments are pre-resolved
- * and threaded through bounded batches of the route's `ids` filter.
+ * in bounded windows and passed through the route's `ids` filter.
  *
  * Phase 3c of the same spec migrates `customers.get_person` to a single
  * in-process call to `GET /api/customers/people/<id>?include=...` (the
@@ -29,10 +29,10 @@ import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
-import { CustomerPersonCompanyLink, CustomerPersonProfile } from '../data/entities'
-import { filterActivePersonCompanyLinks, withActiveCustomerPersonCompanyLinkFilter } from '../lib/personCompanyLinkTable'
+import { CustomerEntity } from '../data/entities'
+import { withActiveCustomerPersonCompanyLinkFilter } from '../lib/personCompanyLinkTable'
 import { assertTenantScope, type CustomersAiToolDefinition } from './types'
-import { selectedCustomerIds } from './intake-selection'
+import { readCustomerPage, selectedCustomerIds } from './intake-selection'
 import { buildPersonCitationLabel } from '../lib/recordLinks'
 import { registerCitations, registerCustomerListCitations, toCustomerCitation } from './_citations'
 import {
@@ -55,6 +55,7 @@ const listPeopleInput = z
     limit: z.number().int().min(1).max(MAX_PEOPLE_PAGE_SIZE).optional().describe('Maximum rows to return (default 50, max 100).'),
     offset: z.number().int().min(0).optional().describe('Number of rows to skip (default 0).'),
     tags: z.array(z.string().uuid()).optional().describe('Restrict to persons carrying at least one of these tag ids.'),
+    companyWindow: z.number().int().min(0).max(7_000_000).optional().describe('Only for companyId. Copy from nextPage together with offset and keep all other filters unchanged.'),
     companyId: z.string().uuid().optional().describe('Restrict to active primary and secondary affiliations, including legacy profile assignments. Requires company view access.'),
   })
   .passthrough()
@@ -95,49 +96,49 @@ type ListPeopleOutput = {
   totalIsCapped: boolean
   limit: number
   offset: number
+  nextPage?: { companyWindow: number; offset: number }
 }
 
-async function activeCompanyPersonIds(ctx: AiToolExecutionContext, companyId: string, selected?: string[]): Promise<string[]> {
+// Bound affiliation work independently of the size of the company. Page over
+// unique people in the database, then let the route apply search, tags, field
+// policies and record access to at most three batches. No unprojected IDs
+// are ever returned to the caller as cursors.
+const COMPANY_WINDOW = 3 * MAX_PEOPLE_PAGE_SIZE
+
+async function activeCompanyPersonIds(ctx: AiToolExecutionContext, companyId: string, window: number, selected?: string[]) {
   const requiredFeatures = ['customers.people.view', 'customers.companies.view']
-  if (!authorizeFeatures(requiredFeatures, { grantedFeatures: ctx.userFeatures, unrestricted: ctx.isSuperAdmin })) return []
+  const empty = { ids: [], more: false }
+  if (!authorizeFeatures(requiredFeatures, { grantedFeatures: ctx.userFeatures, unrestricted: ctx.isSuperAdmin })) return empty
   const scope = await resolveAiToolScope({ ...ctx, tool: { requiredFeatures } })
-  if (scope.denyAll) return []
+  if (scope.denyAll) return empty
   const access = resolveAiToolRecordReadGuard(ctx, requiredFeatures)
-  if (!(await canReadCustomerParents(access, { entityId: companyId }))) return []
+  if (!(await canReadCustomerParents(access, { entityId: companyId }))) return empty
   const em = resolveEm(ctx)
-  const where = { ...scope.where, company: companyId }
-  const active = await withActiveCustomerPersonCompanyLinkFilter(em, {
-    ...where,
-    ...(selected ? { person: { $in: selected } } : {}),
-  }, 'customers.list_people')
-  const [profiles, links] = await Promise.all([
-    findWithDecryption(em, CustomerPersonProfile, {
-      ...where,
-      entity: {
-        ...(selected ? { id: { $in: selected } } : {}),
-        deletedAt: null,
-        personCompanyLinks: { $none: { ...where, deletedAt: null, employmentStatus: 'ended' } },
+  const company = { ...scope.where, company: companyId }
+  const active = await withActiveCustomerPersonCompanyLinkFilter(em, company, 'customers.list_people')
+  const rows = await findWithDecryption(em, CustomerEntity, {
+    ...scope.where,
+    kind: 'person',
+    deletedAt: null,
+    ...(selected ? { id: { $in: selected } } : {}),
+    $or: [
+      { personCompanyLinks: { $some: active } },
+      {
+        personProfile: company,
+        personCompanyLinks: { $none: { ...company, deletedAt: null, employmentStatus: 'ended' } },
       },
-    }, { fields: ['entity', 'tenantId', 'organizationId'] }, scope),
-    findWithDecryption(em, CustomerPersonCompanyLink, active, {
-      fields: ['person', 'tenantId', 'organizationId', 'employmentStatus', 'deletedAt'],
-    }, scope),
-  ])
-  const ids = new Set<string>()
-  const addPerson = (person: string | { id: string } | null | undefined) => {
-    const id = typeof person === 'string' ? person : person?.id
-    if (id && (!selected || selected.includes(id.toLowerCase()))) ids.add(id)
-  }
-  for (const profile of profiles) {
-    if (isInAiToolScope(profile, scope)) addPerson(profile.entity)
-  }
-  for (const link of filterActivePersonCompanyLinks(links)) {
-    if (isInAiToolScope(link, scope)) addPerson(link.person)
-  }
-  return [...ids]
+    ],
+  }, {
+    fields: ['id', 'tenantId', 'organizationId'],
+    orderBy: { id: 'asc' }, offset: window * COMPANY_WINDOW, limit: COMPANY_WINDOW + 1,
+  }, scope)
+  const ids = rows.slice(0, COMPANY_WINDOW)
+    .filter((row) => row.id && isInAiToolScope(row, scope) && (!selected || selected.includes(row.id.toLowerCase())))
+    .map((row) => row.id)
+  return { ids, more: rows.length > COMPANY_WINDOW }
 }
 
-async function listPeoplePage(ctx: AiToolExecutionContext, input: ListPeopleInput, limit: number, offset: number) {
+async function listPeoplePage(ctx: AiToolExecutionContext, input: ListPeopleInput, limit: number, offset: number): Promise<ListPeopleApiResponse & Pick<ListPeopleOutput, 'nextPage'>> {
   const runner = createAiApiOperationRunner(ctx)
   const readPage = async (ids: string[] | undefined, page: number, pageSize: number): Promise<ListPeopleApiResponse> => {
     const query: NonNullable<AiApiOperationRequest['query']> = { page, pageSize }
@@ -149,9 +150,11 @@ async function listPeoplePage(ctx: AiToolExecutionContext, input: ListPeopleInpu
     return response.data ?? {}
   }
   const selected = selectedCustomerIds.parse(input.ids)
-  const ids = input.companyId ? await activeCompanyPersonIds(ctx, input.companyId, selected) : selected
-  if (!ids?.length || (ids.length <= MAX_IDS_PER_REQUEST && offset % limit === 0)) {
-    return readPage(ids, Math.floor(offset / limit) + 1, limit)
+  if (!input.companyId) return readCustomerPage((page) => readPage(selected, page, limit), offset, limit)
+  const companyWindow = input.companyWindow ?? 0
+  const { ids, more } = await activeCompanyPersonIds(ctx, input.companyId, companyWindow, selected)
+  if (!more && !companyWindow && ids.length <= MAX_IDS_PER_REQUEST) {
+    return readCustomerPage((page) => readPage(ids, page, limit), offset, limit)
   }
 
   // The route orders people by ID and caps both page size and incoming IDs.
@@ -174,14 +177,17 @@ async function listPeoplePage(ctx: AiToolExecutionContext, input: ListPeopleInpu
       total++
     }
   }
-  return { items, total, totalIsCapped }
+  const nextPage = offset + limit < total
+    ? { companyWindow, offset: offset + limit }
+    : more ? { companyWindow: companyWindow + 1, offset: Math.max(0, offset - total) } : undefined
+  return { items, total, totalIsCapped: totalIsCapped || more || companyWindow > 0, ...(nextPage && { nextPage }) }
 }
 
 const listPeopleTool = defineAiTool<ListPeopleInput, ListPeopleOutput>({
   name: 'customers.list_people',
   displayName: 'List people',
   description:
-    'Search / list people (CRM persons) for the caller tenant + organization. Returns { items, total, totalIsCapped, limit, offset }. When totalIsCapped is true, total is a floor ("at least N", render it as "N+"), and pagination is exhausted only when a page returns fewer than limit items — never when offset reaches total.',
+    'Search / list people (CRM persons) for the caller tenant + organization. Returns { items, total, totalIsCapped, limit, offset }. For large company lists, copy nextPage into the same query even after a short or empty page. When totalIsCapped is true, total is a lower bound for this window. For other lists continue until a short page.',
   inputSchema: listPeopleInput,
   requiredFeatures: ['customers.people.view'],
   tags: ['read', 'customers', 'citations'],
@@ -204,6 +210,7 @@ const listPeopleTool = defineAiTool<ListPeopleInput, ListPeopleOutput>({
       // A capped count reports a floor: phrase the total as "at least N" and
       // never treat it as proof that pagination is exhausted.
       totalIsCapped: data.totalIsCapped === true,
+      ...(data.nextPage && { nextPage: data.nextPage }),
       limit,
       offset,
     }

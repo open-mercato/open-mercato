@@ -152,7 +152,7 @@ async function reviewEmail(ctx: CustomersToolContext, person: OutreachPerson, in
     return { eligible: false, reasonCode: 'REPLY_RECEIVED' }
   }
 
-  const decision = await checkOutreach(ctx, person, userChannelId)
+  const decision = await checkOutreach(ctx, person, userChannelId, original?.stopOnReplySince)
   if (!decision.eligible) return { eligible: false, reasonCode: decision.reasonCode }
   const evidence = {
     personId, userChannelId, recipient, policyId: CRM_OUTREACH_POLICY_ID,
@@ -215,7 +215,7 @@ const deliveryTool: CustomersAiToolDefinition = {
     const input = deliveryInput.parse(raw)
     const person = await outreachPerson(ctx, input.personId)
     const delivery = await readOutreachDelivery(ctx, person, input.userChannelId, input.messageId)
-    const { retryable, body: _body, subject: _subject, dealId: _dealId, ...status } = delivery
+    const { retryable, body: _body, subject: _subject, dealId: _dealId, stopOnReplySince: _since, ...status } = delivery
     if (!retryable) return { ...status, retryable: false }
     const review = await reviewEmail(ctx, person, delivery)
     if (!review.eligible) return { ...status, retryable: false, reasonCode: review.reasonCode }
@@ -263,9 +263,10 @@ function dispatchTool(
       if (!ctx.approvedPendingActionId || expectedRecordVersionFor(ctx, input.personId) !== input.proposalId) {
         throw new Error('[internal] Explicit approval for this email proposal is required')
       }
+      const stopOnReplySince = new Date().toISOString()
       const review = await verifiedReview(ctx, input)
       const result = await runCustomerApi<EmailResult>(ctx, {
-        method: 'POST', path: `/customers/people/${input.personId}/emails`, body: review.request,
+        method: 'POST', path: `/customers/people/${input.personId}/emails`, body: { ...review.request, stopOnReplySince },
       }, tool)
       return {
         recordId: result.messageId, commandName: name, status: 'queued',

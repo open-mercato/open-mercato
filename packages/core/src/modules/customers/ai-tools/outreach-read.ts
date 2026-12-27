@@ -65,7 +65,7 @@ export async function openOutreachDeal(ctx: CustomersToolContext, person: Outrea
   return { dealId, dealUpdatedAt: target.recordVersion }
 }
 
-export async function checkOutreach(ctx: CustomersToolContext, person: OutreachPerson, userChannelId: string) {
+export async function checkOutreach(ctx: CustomersToolContext, person: OutreachPerson, userChannelId: string, stopOnReplySince?: string) {
   const { actor, personId, recipient, updatedAt } = person
   const { tenantId, organizationId } = actor
   if (!recipient || !updatedAt) return { eligible: false, reasonCode: 'RECIPIENT_UNRESOLVED' }
@@ -77,7 +77,8 @@ export async function checkOutreach(ctx: CustomersToolContext, person: OutreachP
   const decision = await evaluateCrmOutreachSuppression({
     tenantId, organizationId, channel: 'email', container: ctx.container,
     requiredPolicyIds: [CRM_OUTREACH_POLICY_ID],
-    policyContext: { version: 1, channel: 'email', personId },
+    ...(stopOnReplySince ? { senderUserId: actor.userId } : {}),
+    policyContext: { version: 1, channel: 'email', personId, ...(stopOnReplySince ? { stopOnReplySince } : {}) },
     recipients: [{ role: 'to', inputIndex: 0, destination: recipient, personId }],
   })
   return {
