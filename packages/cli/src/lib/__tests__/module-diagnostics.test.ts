@@ -272,6 +272,43 @@ it('reports legacy core activation of moved modules and fails only when the new 
   expect(runModuleDiagnostics('doctor', ['--strict'], resolver)).toBe(1)
 })
 
+it('reads the shipped sources of an installed package instead of its compiled output', () => {
+  fixture('src/modules.ts', [
+    'export const enabledModules = [',
+    "  { id: 'auth', from: '@app' }, { id: 'directory', from: '@app' }, { id: 'api_keys', from: '@app' },",
+    "  { id: 'reader', from: '@app' }, { id: 'orders', from: '@open-mercato/orders' },",
+    ']',
+  ].join('\n'))
+  for (const id of ['auth', 'directory', 'api_keys']) descriptor(id)
+  descriptor('reader', "requires: ['orders']")
+  moduleSource('reader', 'links.ts', [
+    "export const list = '/backend/orders'",
+    "export const detail = '/backend/orders/{sourceEntityId}'",
+    "export const missing = '/backend/orders/missing/page'",
+  ].join('\n'))
+  const packageRoot = 'node_modules/@open-mercato/orders'
+  fixture(`${packageRoot}/package.json`, '{"name":"@open-mercato/orders","version":"2.0.0"}')
+  fixture(`${packageRoot}/dist/modules/orders/index.js`, "const metadata = { name: 'orders', optionalRequires: ['cart'] }; export { metadata }")
+  fixture(`${packageRoot}/dist/modules/orders/backend/orders/page.js`, 'function Page() { return null } export { Page as default }')
+  fixture(`${packageRoot}/dist/modules/orders/backend/orders/[id]/page.js`, 'function Page() { return null } export { Page as default }')
+  fixture(`${packageRoot}/src/modules/orders/index.ts`, "export const metadata = { name: 'orders', optionalRequires: ['cart'] }")
+  fixture(`${packageRoot}/src/modules/orders/i18n/en.json`, '{"orders.optionalRequires.cart":"Cart conversion"}')
+  fixture(`${packageRoot}/src/modules/orders/backend/orders/page.tsx`, 'export default function Page() { return null }')
+  fixture(`${packageRoot}/src/modules/orders/backend/orders/[id]/page.tsx`, 'export default function Page() { return null }')
+  const output = jest.spyOn(console, 'log').mockImplementation(() => {})
+
+  expect(runModuleDiagnostics('doctor', ['--json'], createResolver(root))).toBe(0)
+  const { findings } = JSON.parse(output.mock.calls.at(-1)?.[0] ?? '{}')
+  expect(findings).toEqual([
+    expect.objectContaining({
+      group: 'inactive-optional',
+      module: 'orders',
+      message: 'Cart conversion is inactive. Install @open-mercato/cart (yarn add @open-mercato/cart), then run yarn mercato module enable @open-mercato/cart --module cart',
+    }),
+    expect.objectContaining({ group: 'dangling', module: 'reader', target: '/backend/orders/missing/page' }),
+  ])
+})
+
 it('keeps the app-module scan fallback when the modules config cannot be read', () => {
   descriptor('auth')
   descriptor('directory')

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { resolveModuleIdentity, type ModuleIdentity } from '@open-mercato/shared/modules/module-locators'
 import { extractModuleRequiresFromSource } from './generators/module-registry'
-import { MODULE_CODE_EXTENSIONS } from './generators/scanner'
+import { MODULE_CODE_EXTENSIONS, resolveStandaloneSourceMirrorBase } from './generators/scanner'
 import { discoverModulesInPackage } from './module-package'
 import { createResolver, type ModuleEntry, type PackageResolver } from './resolver'
 
@@ -29,7 +29,9 @@ function readModule(resolver: PackageResolver, entry: ModuleEntry, enabled: bool
   const packageName = entry.from ?? '@open-mercato/core'
   const packageRoot = resolver.getPackageRoot(packageName)
   const { appBase, pkgBase } = resolver.getModulePaths(entry)
-  const roots = existingDirectories(packageName === '@app' ? [appBase] : [appBase, pkgBase])
+  // The static fact readers only understand TypeScript sources, and compiled output has no i18n files.
+  const packageBase = resolveStandaloneSourceMirrorBase(pkgBase) ?? pkgBase
+  const roots = existingDirectories(packageName === '@app' ? [appBase] : [appBase, packageBase])
   const indexFile = moduleIndexFile(roots)
   const requires = indexFile ? extractModuleRequiresFromSource(indexFile) : null
   const optionalRequires = indexFile ? extractModuleRequiresFromSource(indexFile, 'optionalRequires') : null
