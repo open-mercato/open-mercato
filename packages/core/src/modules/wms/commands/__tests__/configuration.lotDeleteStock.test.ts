@@ -4,7 +4,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { InventoryBalance, InventoryLot, InventoryReservation } from '../../data/entities'
+import { InventoryBalance, InventoryLot, InventoryMovement, InventoryReservation } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback?: string) => fallback ?? _key }),
@@ -38,6 +38,7 @@ function createStore(stockedBalance: { id: string } | null, activeHold = false) 
         return stockedBalance
       }
       if (entity === InventoryReservation) return activeHold ? { id: 'hold' } : null
+      if (entity === InventoryMovement) return null
       throw new Error('unexpected entity')
     }),
     flush: jest.fn(async () => undefined),
@@ -114,8 +115,9 @@ describe('inventory lot stock guard', () => {
   })
 
   it.each(['delete', 'update', 'undo create', 'undo update'])('guards %s under the lot lock', async (action) => {
+    const expectedCode = action === 'update' || action === 'undo update' ? 'lot_variant_in_use' : 'lot_has_stock'
     for (const store of [createStore(STOCKED_BALANCE), createStore(null, true)]) {
-      await expect(mutateLot(store, action)).rejects.toMatchObject({ status: 409, body: { code: 'lot_has_stock' } })
+      await expect(mutateLot(store, action)).rejects.toMatchObject({ status: 409, body: { code: expectedCode } })
       expect(store.reads).toContain('lot:lock')
       expect(store.lot.deletedAt).toBeNull()
       expect(store.lot.catalogVariantId).toBe(VARIANT_ID)

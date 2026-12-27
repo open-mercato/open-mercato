@@ -59,6 +59,10 @@ function createStore(referencedBy: ReferenceEntity | null) {
       throw new Error('[internal] unexpected entity')
     }),
     flush: jest.fn(async () => undefined),
+    isInTransaction: () => false,
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
   }
   const ctx = {
     auth: { sub: '9e9e9e9e-9e9e-4e9e-8e9e-9e9e9e9e9e9e', tenantId: TENANT, orgId: ORG },
