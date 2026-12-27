@@ -1,4 +1,8 @@
-## Navigation matches whole path segments
+---
+pr: 14588
+---
+
+## Navigation matches whole path segments (#14588)
 
 No database migration and no action needed for most apps.
 
