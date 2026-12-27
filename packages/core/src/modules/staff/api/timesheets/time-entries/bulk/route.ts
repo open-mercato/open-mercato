@@ -288,7 +288,15 @@ export async function POST(req: Request) {
         { id: { $in: existingIds }, tenantId, organizationId, staffMemberId, deletedAt: null },
         { fields: ['id', 'timeProjectId', 'date'] },
       )
-      for (const entry of resolvedExisting) storedById.set(entry.id, entry)
+      for (const entry of resolvedExisting) {
+        // Store a detached snapshot rather than the managed MikroORM entity:
+        // `em.transactional` carries `em`'s identity map into `trx`, so a later
+        // `refresh: true` lock read hydrates the same instance in place.
+        storedById.set(entry.id, {
+          timeProjectId: entry.timeProjectId ?? null,
+          date: entry.date instanceof Date ? new Date(entry.date.getTime()) : entry.date,
+        })
+      }
       const resolvedIdSet = new Set(resolvedExisting.map((entry) => entry.id))
       const invalidIds = existingIds.filter((id) => !resolvedIdSet.has(id))
       if (invalidIds.length > 0) {

@@ -81,9 +81,15 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn((...args: unknown[]) => mockFindWithDecryption(...args)),
 }))
 
+const mockResolveProjectAccess = jest.fn(async () => ({
+  canManageAll: true,
+  projectIds: [] as string[],
+  staffMemberId: null as string | null,
+}))
+
 jest.mock('../../../../../lib/time-tracking/access', () => ({
   ...jest.requireActual('../../../../../lib/time-tracking/access'),
-  resolveProjectAccess: jest.fn(async () => ({ canManageAll: true, projectIds: [], staffMemberId: null })),
+  resolveProjectAccess: jest.fn((...args: unknown[]) => mockResolveProjectAccess(...args)),
 }))
 
 jest.mock('../../../../guards', () => ({
@@ -155,6 +161,7 @@ describe('POST /api/staff/timesheets/time-entries/bulk lock gate (T4.2 / TC-TT-0
     mockFindOneWithDecryption.mockResolvedValue({ id: STAFF_MEMBER_ID })
     mockFindWithDecryption.mockResolvedValue([])
     mockRunStaffMutationGuards.mockResolvedValue({ ok: true, afterSuccessCallbacks: [] })
+    mockResolveProjectAccess.mockResolvedValue({ canManageAll: true, projectIds: [], staffMemberId: null })
     mockTrxCreate.mockImplementation((_entity: unknown, data: Record<string, unknown>) => ({
       id: CREATED_ENTRY_ID,
       ...data,
@@ -525,6 +532,48 @@ describe('POST /api/staff/timesheets/time-entries/bulk lock gate (T4.2 / TC-TT-0
     )
     expect(unlockedExisting.durationMinutes).toBe(60)
     expect(mockTrxCreate).not.toHaveBeenCalled()
+    expect(mockTrxFlush).not.toHaveBeenCalled()
+  })
+
+  it('re-checks write access inside the transaction when an existing row drifts to an unassigned project in place (#13985)', async () => {
+    mockResolveProjectAccess.mockResolvedValue({
+      canManageAll: false,
+      projectIds: [PROJECT_ID],
+      staffMemberId: STAFF_MEMBER_ID,
+    })
+    const managedEntry = {
+      id: FREE_ENTRY_ID,
+      date: new Date('2026-08-03T00:00:00.000Z'),
+      timeProjectId: PROJECT_ID,
+      durationMinutes: 60,
+      roundedMinutes: 60,
+      notes: null,
+      lockedReportId: null,
+      deletedAt: null,
+    }
+    mockEntityManagerFind.mockImplementation(async (_cls: unknown, where: FindWhere) => {
+      if (where.lockedReportId !== undefined) return []
+      if (where.staffMemberId !== undefined) return [managedEntry]
+      return [{ id: PROJECT_ID }, { id: OTHER_PROJECT_ID }]
+    })
+    mockFindWithDecryption.mockImplementation(async () => {
+      // Simulate MikroORM hydrating the managed entity in place on `refresh: true`
+      // after another writer moved the row to an unassigned project.
+      managedEntry.timeProjectId = OTHER_PROJECT_ID
+      return [managedEntry]
+    })
+    const { POST } = await loadRoute()
+
+    const response = await POST(
+      buildRequest([{ id: FREE_ENTRY_ID, date: '2026-08-03', timeProjectId: PROJECT_ID, durationMinutes: 90 }]),
+    )
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toMatchObject({
+      ok: false,
+      errors: [expect.objectContaining({ path: 'entries[].timeProjectId', value: OTHER_PROJECT_ID, index: 0 })],
+    })
+    expect(managedEntry.durationMinutes).toBe(60)
     expect(mockTrxFlush).not.toHaveBeenCalled()
   })
 
