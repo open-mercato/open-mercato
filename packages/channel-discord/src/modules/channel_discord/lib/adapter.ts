@@ -99,16 +99,22 @@ class DiscordChannelAdapter implements ChannelAdapter {
     }
 
     const meta = (native.metadata ?? {}) as Record<string, unknown>
+    const deliveryId = input.metadata?.deliveryId
+    const nonce = typeof deliveryId === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(deliveryId)
+      ? Buffer.from(deliveryId.replaceAll('-', ''), 'hex').toString('base64url')
+      : undefined
     try {
       const message = await getDiscordRestClient().createMessage(
         { botToken: credentials.botToken },
         {
           channelId: targetChannelId,
+          ...(nonce ? { nonce } : {}),
           content: native.content.text ?? '',
           messageReferenceId: typeof meta.messageReferenceId === 'string' ? meta.messageReferenceId : undefined,
           allowedMentions: (meta.allowedMentions as Record<string, unknown> | undefined) ?? { parse: [] },
         },
       )
+      if (!message?.id) throw new DiscordApiError('delivery_outcome_unknown', 599, 'delivery_outcome_unknown')
       return {
         externalMessageId: message.id,
         conversationId: `${DISCORD_CONVERSATION_PREFIX}${message.channel_id}`,
@@ -120,8 +126,16 @@ class DiscordChannelAdapter implements ChannelAdapter {
         // Protocol sentinel the hub keys on (error-classification.isReauthError).
         return { externalMessageId: '', status: 'failed', error: 'requires_reauth' }
       }
-      const message = error instanceof Error ? error.message : 'Discord send failed'
-      return { externalMessageId: '', status: 'failed', error: message }
+      if (!(error instanceof DiscordApiError) || error.status === 408 || error.status >= 500) {
+        return {
+          externalMessageId: '',
+          status: 'failed',
+          error: 'delivery_outcome_unknown',
+          transient: false,
+          metadata: { deliveryOutcome: 'unknown', nonce },
+        }
+      }
+      return { externalMessageId: '', status: 'failed', error: error.message, transient: error.status === 429 }
     }
   }
 

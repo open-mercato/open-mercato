@@ -11,10 +11,15 @@ import type { AiAgentAcceptedMediaType } from '../ai-agent-definition'
 import type { AiChatRequestContext } from '../attachment-bridge-types'
 
 const findOneWithDecryptionMock = jest.fn()
+const resolveAiToolScopeMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
   findWithDecryption: async () => [],
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  resolveAiToolScope: (...args: unknown[]) => resolveAiToolScopeMock(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/attachments/data/entities', () => ({
@@ -491,7 +496,14 @@ describe('resolveAttachmentParts — tenant / org scope enforcement', () => {
     expect(testLogger.warn).toHaveBeenCalledWith(expect.stringContaining('out of scope'), expect.anything())
   })
 
-  it('lets a tenant-wide caller (null org) read any org within its tenant', async () => {
+  it('lets a verified tenant-wide caller (null org) read any org within its tenant', async () => {
+    resolveAiToolScopeMock.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      organizationId: null,
+      organizationIds: undefined,
+      denyAll: false,
+      where: { tenantId: 'tenant-1' },
+    })
     findOneWithDecryptionMock.mockResolvedValueOnce(
       makeRow({
         id: 'same-tenant-other-org',
@@ -513,6 +525,168 @@ describe('resolveAttachmentParts — tenant / org scope enforcement', () => {
     expect(parts[0].attachmentId).toBe('same-tenant-other-org')
   })
 
+  // Regression for #13997 — org-less API key limited to org B must not load org A's attachment.
+  it('drops attachments from disallowed organizations for an org-less API key limited to specific orgs (#13997)', async () => {
+    resolveAiToolScopeMock.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      organizationId: null,
+      organizationIds: ['org-B'],
+      denyAll: false,
+      where: { tenantId: 'tenant-1', organizationId: { $in: ['org-B'] } },
+    })
+    findOneWithDecryptionMock.mockResolvedValueOnce(
+      makeRow({
+        id: 'org-a-secret',
+        tenantId: 'tenant-1',
+        organizationId: 'org-A',
+        mimeType: 'text/plain',
+        fileSize: 64,
+        content: 'top secret from org A',
+      }),
+    )
+
+    const parts = await resolveAttachmentParts({
+      attachmentIds: ['org-a-secret'],
+      authContext: makeAuth({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        userId: 'api_key:key-1',
+        principalApiKeyId: 'key-1',
+      }),
+      container: makeContainer(),
+    })
+
+    expect(resolveAiToolScopeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        userId: 'api_key:key-1',
+        principalApiKeyId: 'key-1',
+      }),
+    )
+    const whereArg = findOneWithDecryptionMock.mock.calls[0][2]
+    expect(whereArg).toEqual({
+      id: 'org-a-secret',
+      tenantId: 'tenant-1',
+      organizationId: { $in: ['org-B'] },
+    })
+    expect(parts).toEqual([])
+    expect(fsReadFileMock).not.toHaveBeenCalled()
+    expect(testLogger.warn).toHaveBeenCalledWith(expect.stringContaining('out of scope'), expect.anything())
+  })
+
+  it('allows attachments from an authorized organization for an org-less API key (#13997)', async () => {
+    resolveAiToolScopeMock.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      organizationId: null,
+      organizationIds: ['org-B'],
+      denyAll: false,
+      where: { tenantId: 'tenant-1', organizationId: { $in: ['org-B'] } },
+    })
+    findOneWithDecryptionMock.mockResolvedValueOnce(
+      makeRow({
+        id: 'org-b-file',
+        tenantId: 'tenant-1',
+        organizationId: 'org-B',
+        mimeType: 'text/plain',
+        fileSize: 64,
+        content: 'allowed text from org B',
+      }),
+    )
+
+    const parts = await resolveAttachmentParts({
+      attachmentIds: ['org-b-file'],
+      authContext: makeAuth({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        userId: 'api_key:key-1',
+        principalApiKeyId: 'key-1',
+      }),
+      container: makeContainer(),
+    })
+
+    expect(parts).toHaveLength(1)
+    expect(parts[0].attachmentId).toBe('org-b-file')
+    expect(parts[0].textContent).toBe('allowed text from org B')
+  })
+
+  it('drops null-org attachments for an org-less caller restricted to specific organizations (#13997)', async () => {
+    findOneWithDecryptionMock.mockResolvedValueOnce(
+      makeRow({
+        id: 'null-org-row',
+        tenantId: 'tenant-1',
+        organizationId: null,
+        mimeType: 'text/plain',
+        fileSize: 32,
+        content: 'unscoped org content',
+      }),
+    )
+
+    const parts = await resolveAttachmentParts({
+      attachmentIds: ['null-org-row'],
+      authContext: makeAuth({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        allowedOrganizationIds: ['org-B'],
+      }),
+      container: makeContainer(),
+    })
+
+    expect(resolveAiToolScopeMock).not.toHaveBeenCalled()
+    expect(parts).toEqual([])
+  })
+
+  it('fails closed when resolveAiToolScope returns denyAll or throws for an org-less caller (#13997)', async () => {
+    resolveAiToolScopeMock.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      organizationId: null,
+      organizationIds: [],
+      denyAll: true,
+      where: { tenantId: 'tenant-1', organizationId: { $in: [] } },
+    })
+
+    const denied = await resolveAttachmentParts({
+      attachmentIds: ['att-1'],
+      authContext: makeAuth({ tenantId: 'tenant-1', organizationId: null }),
+      container: makeContainer(),
+    })
+    expect(denied).toEqual([])
+    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+
+    resolveAiToolScopeMock.mockRejectedValueOnce(new Error('rbac unavailable'))
+    const errored = await resolveAttachmentParts({
+      attachmentIds: ['att-2'],
+      authContext: makeAuth({ tenantId: 'tenant-1', organizationId: null }),
+      container: makeContainer(),
+    })
+    expect(errored).toEqual([])
+    expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  it('honors pre-resolved allowedOrganizationIds without re-calling resolveAiToolScope', async () => {
+    findOneWithDecryptionMock.mockResolvedValueOnce(
+      makeRow({ id: 'org-b-pre', tenantId: 'tenant-1', organizationId: 'org-B', fileSize: 0 }),
+    )
+
+    const parts = await resolveAttachmentParts({
+      attachmentIds: ['org-b-pre'],
+      authContext: makeAuth({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        allowedOrganizationIds: ['org-B'],
+      }),
+      container: makeContainer(),
+    })
+
+    expect(resolveAiToolScopeMock).not.toHaveBeenCalled()
+    expect(findOneWithDecryptionMock.mock.calls[0][2]).toEqual({
+      id: 'org-b-pre',
+      tenantId: 'tenant-1',
+      organizationId: { $in: ['org-B'] },
+    })
+    expect(parts).toHaveLength(1)
+  })
+
   it('scopes the ORM query by tenant + org for a non super-admin caller', async () => {
     findOneWithDecryptionMock.mockResolvedValueOnce(makeRow({ id: 'att-scope-1', fileSize: 0 }))
 
@@ -526,12 +700,16 @@ describe('resolveAttachmentParts — tenant / org scope enforcement', () => {
     expect(whereArg).toEqual({ id: 'att-scope-1', tenantId: 'tenant-1', organizationId: 'org-1' })
   })
 
-  it('omits org from the ORM query for a tenant-wide caller (null org)', async () => {
+  it('omits org from the ORM query for a verified tenant-wide caller (null org)', async () => {
     findOneWithDecryptionMock.mockResolvedValueOnce(makeRow({ id: 'att-scope-2', fileSize: 0 }))
 
     await resolveAttachmentParts({
       attachmentIds: ['att-scope-2'],
-      authContext: makeAuth({ tenantId: 'tenant-1', organizationId: null }),
+      authContext: makeAuth({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        allowedOrganizationIds: null,
+      }),
       container: makeContainer(),
     })
 

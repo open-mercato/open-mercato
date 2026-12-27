@@ -91,6 +91,14 @@ function refusedTrigger(
   }
 }
 
+type TenantWideTriggerRbacService = {
+  resolveFeatureOrganizationAccess?: (
+    userId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<{ unrestricted: boolean }>
+}
+
 const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerScheduleResult> = {
   id: 'scheduler.jobs.trigger',
   isUndoable: false,
@@ -104,10 +112,72 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
     if (!schedule) return refusedTrigger(input.id, 'not_found')
 
     // Single source of truth for schedule visibility, shared with executions and
-    // queue-jobs. Its `not_found` vs `forbidden` split is deliberate.
-    const access = resolveScheduleAccess(schedule, ctx.auth, ctx.organizationScope)
+    // queue-jobs. Its `not_found` vs `forbidden` split is deliberate; manual runs
+    // of tenant-wide schedules additionally require access to all organizations (#13945).
+    const actor = ctx.auth
+      ? {
+          ...ctx.auth,
+          orgId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
+        }
+      : ctx.auth
+    const access = resolveScheduleAccess(schedule, actor, ctx.organizationScope, {
+      requireAllOrganizationsForTenantScope: true,
+      organizationIds: ctx.organizationIds,
+    })
     if (access === 'not_found') return refusedTrigger(input.id, 'not_found')
     if (access === 'forbidden') return refusedTrigger(input.id, 'forbidden')
+
+    // Defense in depth for multi-role or direct command-bus callers whose
+    // organizationScope was not narrowed by the HTTP route's feature check.
+    if (
+      schedule.scopeType === 'tenant'
+      && schedule.organizationId == null
+      && schedule.tenantId != null
+      && ctx.auth
+      && ctx.auth.isSuperAdmin !== true
+    ) {
+      const subject = typeof ctx.auth.sub === 'string' && ctx.auth.sub.trim().length > 0
+        ? ctx.auth.sub.trim()
+        : null
+      if (subject) {
+        let rbacService: TenantWideTriggerRbacService | null = null
+        try {
+          rbacService = ctx.container.resolve<TenantWideTriggerRbacService>('rbacService')
+        } catch {
+          rbacService = null
+        }
+        if (rbacService && typeof rbacService.resolveFeatureOrganizationAccess === 'function') {
+          try {
+            const featureAccess = await rbacService.resolveFeatureOrganizationAccess(
+              subject,
+              ['scheduler.jobs.trigger'],
+              { tenantId: schedule.tenantId },
+            )
+            if (!featureAccess.unrestricted) {
+              return refusedTrigger(input.id, 'forbidden')
+            }
+          } catch {
+            const message = 'Tenant-wide trigger organization scope check failed'
+            const code = 'scheduler.tenant_wide_trigger_scope_check_failed'
+            logger.error(message, {
+              code,
+              scheduleId: schedule.id,
+            })
+            reportTelemetryError(new Error(message), { module: 'scheduler', code })
+            return {
+              scheduleId: schedule.id,
+              scheduleName: schedule.name ?? null,
+              targetType: schedule.targetType ?? null,
+              target:
+                (schedule.targetType === 'command' ? schedule.targetCommand : schedule.targetQueue) ?? null,
+              outcome: 'failed',
+              queueJobId: null,
+              error: message,
+            }
+          }
+        }
+      }
+    }
 
     const details = {
       scheduleId: schedule.id,

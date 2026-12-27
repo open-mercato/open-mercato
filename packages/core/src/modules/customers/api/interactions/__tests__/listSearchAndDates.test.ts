@@ -222,7 +222,7 @@ describe('interaction appointment filters', () => {
     expect(compiled.sql).toMatch(/where lower\(attendee ->> 'userId'\) = \$\d+/)
     expect(compiled.sql).toMatch(/coalesce\(occurred_at, scheduled_at\) < \$\d+/)
     expect(compiled.sql).toMatch(/make_interval\(mins => coalesce\(duration_minutes, 30\)\) > \$\d+/)
-    expect(compiled.sql).toMatch(/local_day \+ interval '1 day'/)
+    expect(compiled.sql).toContain('local_day + make_interval(days => greatest(1, round(duration_minutes / 1440.0)::integer))')
     expect(compiled.sql).toMatch(/least\(default_start/)
     expect(compiled.sql).toMatch(/least\(default_end/)
     expect(compiled.sql).toMatch(/occurred_at is null and scheduled_at < /)
