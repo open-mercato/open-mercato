@@ -3,6 +3,13 @@ import handleAuthorized from '../gateway-payment-authorized'
 import handleCancelled from '../gateway-payment-cancelled'
 import handleCaptured from '../gateway-payment-captured'
 import handleFailed from '../gateway-payment-failed'
+import handleRefunded from '../gateway-payment-refunded'
+import handlePartiallyRefunded from '../gateway-payment-partially-refunded'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: jest.fn(async () => ({ unifiedStatus: 'captured', capturedAmount: '100', currencyCode: 'PLN' })),
+}))
 
 const executeMock = jest.fn()
 const findOneMock = jest.fn()
@@ -13,6 +20,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: jest.fn((name: string) => {
       if (name === 'em') return { findOne: findOneMock }
+      if (name === 'GatewayTransaction') return class GatewayTransaction {}
       if (name === 'paymentGatewayService') return { refundPayment: refundPaymentMock }
       return { execute: executeMock }
     }),
@@ -40,6 +48,7 @@ const payload = {
   transactionId: 'gw-tx-1',
 }
 
+const payment = { id: payload.paymentId, currencyCode: 'PLN', amount: '100' }
 const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
 
 const subscribers = [
@@ -54,7 +63,7 @@ describe.each(subscribers)('checkout $name subscriber', ({ handle, status, confl
     jest.clearAllMocks()
     executeMock.mockReset()
     findOneMock.mockReset()
-    findOneMock.mockResolvedValue({ status: 'processing' })
+    findOneMock.mockResolvedValue({ ...payment, status: 'processing' })
     refundPaymentMock.mockResolvedValue({ status: 'refunded' })
   })
 
@@ -220,6 +229,71 @@ describe.each(subscribers)('checkout $name subscriber', ({ handle, status, confl
   })
 })
 
+describe('checkout gateway settlement', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    executeMock.mockReset()
+    findOneMock.mockReset()
+  })
+
+  it('uses the linked, scoped gateway state for a historical capture and ignores the repeated refund', async () => {
+    const transaction = { ...payment, status: 'processing', paymentStatus: 'pending', gatewayTransactionId: payload.transactionId }
+    findOneMock.mockResolvedValue(transaction)
+    jest.mocked(findOneWithDecryption).mockResolvedValue({ unifiedStatus: 'refunded' })
+    executeMock.mockImplementation(async (_command, { input }) => Object.assign(transaction, input))
+
+    await handleCaptured(payload, scope)
+    await handleRefunded(payload, scope)
+    await handleCaptured(payload, scope)
+    expect(findOneWithDecryption).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(),
+      { id: payload.transactionId, paymentId: payload.paymentId, ...scope, deletedAt: null },
+      expect.objectContaining({ refresh: true }), scope,
+    )
+    expect(transaction).toMatchObject({ status: 'cancelled', paymentStatus: 'refunded' })
+    expect(executeMock).toHaveBeenCalledTimes(1)
+    expect(refundPaymentMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['processing', 'partially_refunded', 'processing'],
+    ['completed', 'partially_refunded', 'completed'],
+    ['completed', 'refunded', 'completed'],
+    ['expired', 'refunded', 'expired'],
+  ])('keeps %s after %s without another payment operation', async (status, paymentStatus, expectedStatus) => {
+    findOneMock.mockResolvedValue({ ...payment, status, gatewayTransactionId: payload.transactionId })
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ unifiedStatus: paymentStatus })
+    const handle = paymentStatus === 'refunded' ? handleRefunded : handlePartiallyRefunded
+    await handle(payload, scope)
+    expect(executeMock).toHaveBeenCalledWith('checkout.transaction.updateStatus', expect.objectContaining({
+      input: expect.objectContaining({ status: expectedStatus, paymentStatus, ...scope }),
+    }))
+    expect(refundPaymentMock).not.toHaveBeenCalled()
+  })
+
+  it('withholds checkout completion when the provider closes an authorization below the amount due', async () => {
+    findOneMock.mockResolvedValue({ ...payment, status: 'processing', gatewayTransactionId: payload.transactionId })
+    jest.mocked(findOneWithDecryption).mockResolvedValue({ unifiedStatus: 'captured', capturedAmount: '60', currencyCode: 'PLN' })
+    await handleCaptured(payload, scope)
+    await handleCaptured(payload, scope)
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
+  it('does not complete an unlinked, missing, or unsettled transaction', async () => {
+    findOneMock.mockResolvedValueOnce({ ...payment, status: 'processing', gatewayTransactionId: 'other-gateway' })
+      .mockResolvedValue({ ...payment, status: 'processing', gatewayTransactionId: payload.transactionId })
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(null).mockResolvedValueOnce({ unifiedStatus: 'pending' })
+    await handleCaptured(payload, scope)
+    await handleCaptured(payload, scope)
+    await handleCaptured(payload, scope)
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
+  afterEach(() => {
+    jest.mocked(findOneWithDecryption).mockResolvedValue({ unifiedStatus: 'captured', capturedAmount: '100', currencyCode: 'PLN' })
+  })
+})
+
 describe('checkout gateway-payment-captured subscriber after expiry', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -229,7 +303,7 @@ describe('checkout gateway-payment-captured subscriber after expiry', () => {
   })
 
   it('automatically refunds a capture received for an expired checkout transaction', async () => {
-    findOneMock.mockResolvedValueOnce({ status: 'expired' })
+    findOneMock.mockResolvedValueOnce({ ...payment, status: 'expired' })
 
     await expect(handleCaptured(payload, scope)).resolves.toBeUndefined()
 
@@ -252,7 +326,7 @@ describe('checkout gateway-payment-captured subscriber after expiry', () => {
       currentStatus: 'expired',
       requestedStatus: 'completed',
     })
-    findOneMock.mockResolvedValueOnce({ status: 'processing' }).mockResolvedValueOnce({ status: 'expired' })
+    findOneMock.mockResolvedValueOnce({ ...payment, status: 'processing' }).mockResolvedValueOnce({ ...payment, status: 'expired' })
     executeMock.mockRejectedValueOnce(conflict)
 
     await expect(handleCaptured(payload, scope)).resolves.toBeUndefined()

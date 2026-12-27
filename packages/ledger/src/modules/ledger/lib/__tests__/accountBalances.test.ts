@@ -6,12 +6,31 @@ import {
   computeAccountFigures,
   formatCanonicalAmount,
   isIsoDate,
+  resolveReportCurrency,
   signedBalance,
   serializeReportMoney,
 } from '../accountBalances'
 
 const currency = restoreMoney({ amount: '0', currencyCode: 'PLN', currencyDecimalPlaces: 2 }).currency
 const money = (amount: string) => createMoney(amount, currency)
+
+describe('resolveReportCurrency', () => {
+  const scope = { tenantId: 'tenant', organizationId: 'org' }
+  const read = (rows: object[]) => {
+    const container = {} as Parameters<typeof resolveReportCurrency>[0]
+    const em = { execute: jest.fn().mockResolvedValue(rows) } as unknown as Parameters<typeof resolveReportCurrency>[1]
+    return resolveReportCurrency(container, em, scope, 'base-id')
+  }
+
+  it('uses the fenced inactive currency precision for existing history', async () => {
+    await expect(read([{ code: 'PLN', decimal_places: 2, is_active: false }])).resolves.toEqual(currency)
+  })
+
+  it('rejects a missing or invalid currency snapshot', async () => {
+    await expect(read([])).resolves.toBeNull()
+    await expect(read([{ code: '', decimal_places: 2, is_active: false }])).resolves.toBeNull()
+  })
+})
 
 const units = (value: string) => {
   const [whole, fraction = ''] = value.replace('-', '').split('.')
