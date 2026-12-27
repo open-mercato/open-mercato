@@ -96,7 +96,7 @@ async function waitForLockWaiters(
   count: number,
   getEarlySettlement?: () => string | null,
 ): Promise<void> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
+  for (let attempt = 0; attempt < 400; attempt += 1) {
     const settled = getEarlySettlement?.()
     if (settled) {
       throw new Error(`[internal] Competing write settled before queuing behind the entry row lock: ${settled}`)
@@ -148,10 +148,17 @@ async function raceReportFreezeAgainst(
         )
         expect(locked.rows, 'blocker holds the live time entry row').toHaveLength(1)
 
-        pending = send().then((settled) => {
-          earlySettlement ??= `HTTP ${settled.status} ${settled.body}`
-          return settled
-        })
+        pending = send()
+          .then((settled) => {
+            earlySettlement ??= `HTTP ${settled.status} ${settled.body}`
+            return settled
+          })
+          .catch((err) => {
+            earlySettlement ??= err instanceof Error ? err.message : String(err)
+            throw err
+          })
+        // Prevent unhandled rejection if `send()` fails before `await pending`.
+        pending.catch(() => {})
         await waitForLockWaiters(observer, blockerPid, 1, () => earlySettlement)
 
         await blocker.query(
@@ -320,9 +327,10 @@ test.describe('TC-TT-039: time entry writes serialize with report close freeze (
       name: `QA Freeze ${suffix} ${stamp}`,
       code: `QAF${suffix}-${stamp}`,
     })
+    let entryId: string | null = null
     try {
       await assignEmployeeToProjectFixture(request, adminToken, projectId, staffMemberId!)
-      const entryId = await createEntry(employeeRequest, employeeToken, {
+      entryId = await createEntry(employeeRequest, employeeToken, {
         staffMemberId: staffMemberId!,
         timeProjectId: projectId,
         date: today,
@@ -337,6 +345,7 @@ test.describe('TC-TT-039: time entry writes serialize with report close freeze (
       })
       return { projectId, entryId, reportId }
     } catch (error) {
+      await deleteStaffEntityIfExists(request, adminToken, ENTRIES_PATH, entryId)
       await deleteStaffEntityIfExists(request, adminToken, PROJECTS_PATH, projectId)
       throw error
     }

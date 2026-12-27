@@ -422,6 +422,59 @@ describe('staff timesheets lock gate (T4.2 / TC-TT-018)', () => {
       expect(entry.durationMinutes).toBe(60)
       expect(em.flush).not.toHaveBeenCalled()
     })
+
+    it('re-checks project access inside the transaction when the entry moves to an unassigned project before the lock', async () => {
+      const OTHER_PROJECT_ID = '55555555-5555-4555-8555-5555555555ff'
+      mockResolveProjectAccess.mockResolvedValue({
+        canManageAll: false,
+        projectIds: [PROJECT_ID],
+        staffMemberId: STAFF_MEMBER_ID,
+      })
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ timeProjectId: PROJECT_ID })
+      const world: World = { projects: [projectRow()], entries: [entry], created: [] }
+      const em = makeEm(world, entities)
+      em.transactional.mockImplementation(async (cb: (trx: unknown) => Promise<unknown>) => {
+        entry.timeProjectId = OTHER_PROJECT_ID
+        return cb(em)
+      })
+      const { ctx } = makeCtx(em, { manageAll: false })
+
+      const error = await update.execute({ id: ENTRY_ID, durationMinutes: 120 }, ctx).catch((err) => err)
+
+      expect(error).toMatchObject({ status: 403 })
+      expect(entry.durationMinutes).toBe(60)
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it('reloads project currency inside the transaction when an explicit same-project update sees concurrent project drift', async () => {
+      const OTHER_PROJECT_ID = '55555555-5555-4555-8555-5555555555ff'
+      const { update, entities } = await loadCommands()
+      const entry = entryRow({ timeProjectId: PROJECT_ID, rateCurrencyCode: 'PLN' })
+      const world: World = {
+        projects: [
+          projectRow({ id: PROJECT_ID, currencyCode: 'PLN' }),
+          projectRow({ id: OTHER_PROJECT_ID, currencyCode: 'EUR' }),
+        ],
+        entries: [entry],
+        created: [],
+      }
+      const em = makeEm(world, entities)
+      em.transactional.mockImplementation(async (cb: (trx: unknown) => Promise<unknown>) => {
+        // Another writer moved the row to OTHER_PROJECT_ID (EUR) right before lock.
+        entry.timeProjectId = OTHER_PROJECT_ID
+        entry.rateCurrencyCode = 'EUR'
+        return cb(em)
+      })
+      const { ctx } = makeCtx(em)
+
+      await update.execute({ id: ENTRY_ID, timeProjectId: PROJECT_ID, durationMinutes: 90 }, ctx)
+
+      expect(entry.timeProjectId).toBe(PROJECT_ID)
+      expect(entry.rateCurrencyCode).toBe('PLN')
+      expect(entry.durationMinutes).toBe(90)
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe('delete', () => {

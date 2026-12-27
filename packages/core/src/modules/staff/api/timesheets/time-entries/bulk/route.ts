@@ -437,33 +437,43 @@ export async function POST(req: Request) {
       // id-less cell candidates in one ascending-id query serializes with both
       // without deadlocking. Re-checking `lockedReportId` under that lock closes
       // the window where a report closes between pre-flight and this transaction.
+      const uniqueIdlessPairs = Array.from(
+        new Map(
+          idlessRows.map((row) => [
+            `${cellDateKey(row.entry.date)}|${row.timeProjectId}`,
+            { date: row.entry.date, timeProjectId: row.timeProjectId },
+          ]),
+        ).values(),
+      )
       const trxLockWhere: FilterQuery<StaffTimeEntry> | null =
-        existingIds.length > 0 && idlessRows.length > 0
+        existingIds.length > 0 && uniqueIdlessPairs.length > 0
           ? {
               tenantId,
               organizationId,
               staffMemberId,
               deletedAt: null,
-              $or: [
-                { id: { $in: existingIds } },
-                {
-                  date: { $in: idlessRows.map((row) => row.entry.date) },
-                  timeProjectId: { $in: [...new Set(idlessRows.map((row) => row.timeProjectId))] },
-                },
-              ],
+              $or: [{ id: { $in: existingIds } }, ...uniqueIdlessPairs],
             }
           : existingIds.length > 0
             ? { id: { $in: existingIds }, tenantId, organizationId, staffMemberId, deletedAt: null }
-            : idlessRows.length > 0
+            : uniqueIdlessPairs.length === 1
               ? {
                   tenantId,
                   organizationId,
                   staffMemberId,
                   deletedAt: null,
-                  date: { $in: idlessRows.map((row) => row.entry.date) },
-                  timeProjectId: { $in: [...new Set(idlessRows.map((row) => row.timeProjectId))] },
+                  date: uniqueIdlessPairs[0].date,
+                  timeProjectId: uniqueIdlessPairs[0].timeProjectId,
                 }
-              : null
+              : uniqueIdlessPairs.length > 1
+                ? {
+                    tenantId,
+                    organizationId,
+                    staffMemberId,
+                    deletedAt: null,
+                    $or: uniqueIdlessPairs,
+                  }
+                : null
 
       const lockedEntries = trxLockWhere
         ? await findWithDecryption<StaffTimeEntry>(
@@ -492,6 +502,41 @@ export async function POST(req: Request) {
         ? lockedEntries.filter((entry) => existingIdSet.has(entry.id))
         : []
       const existingMap = new Map(existingEntries.map((entry) => [entry.id, entry]))
+
+      // Re-check write access if an existing row's project or date drifted between
+      // pre-flight and acquiring the row lock.
+      const accessErrorsInTrx: BulkRowError[] = []
+      for (const { index, entry } of resolvedRows) {
+        if (!entry.id) continue
+        const existing = existingMap.get(entry.id)
+        if (!existing) continue
+        const preflightStored = storedById.get(entry.id)
+        const existingProjectId = existing.timeProjectId ?? null
+        const drifted =
+          existingProjectId !== (preflightStored?.timeProjectId ?? null) ||
+          cellDateKey(existing.date) !== cellDateKey(preflightStored?.date)
+        if (!drifted) continue
+        const denial = resolveTimeEntryWriteDenial(writeAccess, {
+          projectId: existingProjectId,
+          entryStaffMemberId: staffMemberId,
+          date: existing.date,
+        })
+        if (!denial) continue
+        accessErrorsInTrx.push({
+          path: 'entries[].timeProjectId',
+          message: translateTimeEntryWriteDenial(denial, translate),
+          value: existingProjectId,
+          index,
+          date: cellDateKey(existing.date),
+        })
+      }
+      if (accessErrorsInTrx.length > 0) {
+        throw new CrudHttpError(403, {
+          ok: false,
+          error: accessErrorsInTrx[0].message,
+          errors: accessErrorsInTrx,
+        })
+      }
 
       // Zeroing a cell cascades to the entry's segments. Their read happens here,
       // once for every zeroed row, because the loop below dirties entries as it

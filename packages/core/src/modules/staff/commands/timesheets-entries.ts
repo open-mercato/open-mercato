@@ -2160,6 +2160,8 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
 
     const notes = resolveTimeEntryNotesInput(parsed)
     const requestSpecifiedProject = parsed.timeProjectId !== undefined || task !== null
+    const preflightProjectId = entry.timeProjectId ?? null
+    const preflightTaskId = entry.taskId ?? null
     const preflightDateKey =
       entry.date instanceof Date ? entry.date.toISOString().slice(0, 10) : String(entry.date ?? '')
 
@@ -2188,7 +2190,7 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
       const lockedNextProjectId = requestSpecifiedProject ? nextProjectId : storedProjectId
       const lockedProjectChanged = lockedNextProjectId !== storedProjectId
 
-      if (storedProjectId !== (entry.timeProjectId ?? null) || storedDateKey !== preflightDateKey) {
+      if (storedProjectId !== preflightProjectId || storedDateKey !== preflightDateKey) {
         const storedDenial = resolveTimeEntryWriteDenial(write, {
           projectId: storedProjectId,
           entryStaffMemberId: lockedEntry.staffMemberId,
@@ -2218,7 +2220,7 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
 
       let clearStoredTask = storedTaskLeftBehind
       if (parsed.taskId === undefined && lockedProject && lockedEntry.taskId) {
-        if (lockedEntry.taskId !== entry.taskId || !project || lockedProject.id !== project.id) {
+        if (lockedEntry.taskId !== preflightTaskId || !project || lockedProject.id !== project.id) {
           clearStoredTask = timeEntryStoredTaskLeftBehind(
             await findOneWithDecryption(
               trx,
@@ -2362,11 +2364,14 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
+    const snapshotScope = staffSnapshotScopeFromSnapshot(before)
     const entry = await em.transactional(async (trx) => {
-      const lockedEntry = await trx.findOne(
+      const lockedEntry = await findOneWithDecryption(
+        trx,
         StaffTimeEntry,
-        scopedStaffSnapshotWhere(before.id, staffSnapshotScopeFromSnapshot(before)),
+        scopedStaffSnapshotWhere(before.id, snapshotScope),
         { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        staffSnapshotDecryptionScope(snapshotScope),
       )
       if (!lockedEntry) return null
       assertTimeEntryUnlocked(lockedEntry, translate)
