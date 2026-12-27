@@ -54,3 +54,4 @@ PR: #14586
 - [x] 2.1 Add unit tests for `resolveComposeDatabaseAllowArg` — 7c970c70fb2
 - [x] 2.2 Add entrypoint regression tests for monorepo and template `dev-entrypoint.sh` — e4359319ccb
 - [x] 2.3 Run targeted validation suite — verified (261/261 starter tests, 85/85 guard & entrypoint tests, `sh -n`)
+- [x] Post-review fix: assert end-to-end guard acceptance/refusal for both monorepo and create-app template entrypoints — 5504e76dfce
