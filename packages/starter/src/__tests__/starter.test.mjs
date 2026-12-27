@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { detectDocker, parseComposePsOutput, resolveRepoRoot } from '../compose.mjs'
 import { hostTrustEnv, summarizeProbeResults, writeCaBundle } from '../certs.mjs'
@@ -1203,4 +1205,53 @@ test('infrastructure starting detail is separated from its step heading by a bla
   const detail = messages.findIndex((line) => line.includes('starting: postgres'))
   assert.ok(detail > 0)
   assert.equal(messages[detail - 1], '')
+})
+
+test('ensureEnvFiles populates PLATFORM_PORTAL_BASE_URL for compose.fullapp.dev.yml without overwriting custom values', () => {
+  const repo = makeFakeRepo()
+  const { rootEnv } = ensureEnvFiles(repo, { log() {}, warn() {}, env: {} })
+  assert.equal(readEnvValue(rootEnv, 'PLATFORM_PORTAL_BASE_URL'), 'http://localhost:3000')
+
+  const customRepo = makeFakeRepo()
+  fs.writeFileSync(path.join(customRepo, '.env'), 'APP_PORT=3100\nPLATFORM_PORTAL_BASE_URL=https://portal.example.test\n')
+  const customResult = ensureEnvFiles(customRepo, { log() {}, warn() {}, env: {} })
+  assert.equal(readEnvValue(customResult.rootEnv, 'PLATFORM_PORTAL_BASE_URL'), 'https://portal.example.test')
+
+  const emptyRepo = makeFakeRepo()
+  fs.writeFileSync(path.join(emptyRepo, '.env'), 'APP_PORT=3200\nPLATFORM_PORTAL_BASE_URL=\n')
+  const emptyResult = ensureEnvFiles(emptyRepo, { log() {}, warn() {}, env: {} })
+  assert.equal(readEnvValue(emptyResult.rootEnv, 'PLATFORM_PORTAL_BASE_URL'), 'http://localhost:3200')
+
+  const composeBin = process.env.DOCKER_COMPOSE_BIN || 'docker'
+  const composeArgs = process.env.DOCKER_COMPOSE_BIN ? [] : ['compose']
+  const versionCheck = spawnSync(composeBin, [...composeArgs, 'version', '--short'], { encoding: 'utf8', timeout: 15_000 })
+  if (versionCheck.status === 0) {
+    const monorepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
+    const rendered = spawnSync(
+      composeBin,
+      [
+        ...composeArgs,
+        '--project-directory', monorepoRoot,
+        '--env-file', rootEnv,
+        '-f', path.join(monorepoRoot, 'starters/docker/compose.fullapp.dev.yml'),
+        'config', '--format', 'json',
+      ],
+      {
+        cwd: monorepoRoot,
+        env: {
+          PATH: process.env.PATH,
+          ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
+          ...(process.env.USERPROFILE ? { USERPROFILE: process.env.USERPROFILE } : {}),
+          ...(process.env.DOCKER_CONFIG ? { DOCKER_CONFIG: process.env.DOCKER_CONFIG } : {}),
+          ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+        },
+        encoding: 'utf8',
+        timeout: 30_000,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+    )
+    assert.equal(rendered.status, 0, rendered.error?.message || rendered.stderr)
+    const config = JSON.parse(rendered.stdout)
+    assert.equal(config.services.app.environment.PLATFORM_PORTAL_BASE_URL, 'http://localhost:3000')
+  }
 })

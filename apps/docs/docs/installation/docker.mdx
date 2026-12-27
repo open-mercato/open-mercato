@@ -37,6 +37,10 @@ cd open-mercato
 # Optional: customise environment before first run
 cp apps/mercato/.env.example apps/mercato/.env
 
+# Required Compose variables for the dev stack (or put them in the root .env file)
+export OPENCODE_PASSWORD="$(openssl rand -hex 32)"
+export PLATFORM_PORTAL_BASE_URL="http://localhost:3000"
+
 # Build and start the full dev stack
 docker compose --project-directory . -f starters/docker/compose.fullapp.dev.yml up --build
 ```

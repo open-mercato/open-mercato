@@ -92,6 +92,13 @@ for (const relPath of FULLAPP_STACK_FILES) {
     assert.equal(minimalEnv.PLATFORM_DOMAINS, 'localhost')
     assert.doesNotMatch(minimalEnv.PLATFORM_DOMAINS, /openmercato\.com/i)
 
+    const withEmptyPrimaryHost = runComposeConfig([relPath], {
+      PLATFORM_PORTAL_BASE_URL: portalUrl,
+      PLATFORM_PRIMARY_HOST: '',
+    })
+    assert.equal(withEmptyPrimaryHost.status, 0, withEmptyPrimaryHost.error?.message || withEmptyPrimaryHost.stderr)
+    assert.equal(JSON.parse(withEmptyPrimaryHost.stdout).services.app.environment.PLATFORM_DOMAINS, 'localhost')
+
     const withPrimaryHost = runComposeConfig([relPath], {
       PLATFORM_PORTAL_BASE_URL: portalUrl,
       PLATFORM_PRIMARY_HOST: 'shop.example.test',
@@ -101,8 +108,24 @@ for (const relPath of FULLAPP_STACK_FILES) {
     assert.equal(primaryHostEnv.PLATFORM_PORTAL_BASE_URL, portalUrl)
     assert.equal(primaryHostEnv.PLATFORM_DOMAINS, 'localhost,shop.example.test')
 
+    const emptyDomainsWithPrimaryHost = runComposeConfig([relPath], {
+      PLATFORM_PORTAL_BASE_URL: portalUrl,
+      PLATFORM_DOMAINS: '',
+      PLATFORM_PRIMARY_HOST: 'shop.example.test',
+    })
+    assert.equal(
+      emptyDomainsWithPrimaryHost.status,
+      0,
+      emptyDomainsWithPrimaryHost.error?.message || emptyDomainsWithPrimaryHost.stderr,
+    )
+    assert.equal(
+      JSON.parse(emptyDomainsWithPrimaryHost.stdout).services.app.environment.PLATFORM_DOMAINS,
+      'localhost,shop.example.test',
+    )
+
     const explicitDomains = runComposeConfig([relPath], {
       PLATFORM_PORTAL_BASE_URL: portalUrl,
+      PLATFORM_PRIMARY_HOST: 'shop.example.test',
       PLATFORM_DOMAINS: 'localhost,custom.example.test',
     })
     assert.equal(explicitDomains.status, 0, explicitDomains.error?.message || explicitDomains.stderr)
