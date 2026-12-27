@@ -334,7 +334,7 @@ describe('@open-mercato/enterprise-storage-gcs', () => {
   let workDir: string
 
   beforeEach(async () => {
-    workDir = await fs.mkdtemp(join(tmpdir(), 'om-gcs-driver-test-'))
+    workDir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'om-gcs-driver-test-'))
     await fs.chmod(workDir, 0o700)
   })
 
@@ -1718,7 +1718,7 @@ describe('@open-mercato/enterprise-storage-gcs', () => {
         )
       },
       createWithUnsafeCustodyFile: async () => {
-        conformanceWorkDir = await fs.mkdtemp(join(tmpdir(), 'om-gcs-conf-custody-'))
+        conformanceWorkDir = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'om-gcs-conf-custody-'))
         const looseKey = join(conformanceWorkDir, 'loose-sa.json')
         await fs.writeFile(looseKey, '{}', { mode: 0o644 })
         await fs.chmod(looseKey, 0o644)

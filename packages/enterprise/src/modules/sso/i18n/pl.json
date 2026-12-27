@@ -21,6 +21,7 @@
   "settings.sections.auth": "Autoryzacja",
   "sso.admin.action.activate": "Aktywuj",
   "sso.admin.action.deactivate": "Dezaktywuj",
+  "sso.admin.action.retry": "Spróbuj ponownie",
   "sso.admin.action.test": "Zweryfikuj Discovery",
   "sso.admin.activated": "Konfiguracja SSO aktywowana",
   "sso.admin.activity.empty": "Brak aktywności logowania SSO. Aktywność pojawi się tutaj, gdy użytkownicy zaczną logować się przez SSO.",

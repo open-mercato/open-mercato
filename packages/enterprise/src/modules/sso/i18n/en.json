@@ -21,6 +21,7 @@
   "settings.sections.auth": "Auth",
   "sso.admin.action.activate": "Activate",
   "sso.admin.action.deactivate": "Deactivate",
+  "sso.admin.action.retry": "Retry",
   "sso.admin.action.test": "Verify Discovery",
   "sso.admin.activated": "SSO configuration activated",
   "sso.admin.activity.empty": "No SSO login activity yet. Activity will appear here once users start logging in via SSO.",

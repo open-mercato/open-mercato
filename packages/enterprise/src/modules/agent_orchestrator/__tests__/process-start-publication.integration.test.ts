@@ -199,6 +199,7 @@ describeWithPostgres.each(strategies)('process start recovery with PostgreSQL an
         startPublishAfter: null, startEventPublishedAt: expect.any(Date), starterEnqueuedAt: expect.any(Date),
       })
 
+      await em.nativeUpdate(ProcessDefinition, { id: input.processDefinitionId, ...scope }, { workflowId: 'rebound' })
       interruptBeforeLink = true
       await expect(startJob({ executionId: id })).rejects.toThrow('worker interrupted before linking')
       expect(await em.count(WorkflowInstance, scope)).toBe(0)
@@ -212,6 +213,7 @@ describeWithPostgres.each(strategies)('process start recovery with PostgreSQL an
       })
       const instance = await em.findOneOrFail(WorkflowInstance, scope)
       expect(instance.status).toBe('COMPLETED')
+      expect(instance.workflowId).toBe('process-start-test')
       expect(await em.count(WorkflowInstance, scope)).toBe(1)
       expect(await em.count(WorkflowEvent, { ...scope, eventType: 'WORKFLOW_STARTED' })).toBe(1)
       expect(await em.findOneOrFail(ProcessInstance, { id }, { refresh: true })).toMatchObject({

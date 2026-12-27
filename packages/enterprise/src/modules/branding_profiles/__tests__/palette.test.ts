@@ -71,6 +71,22 @@ describe('branding_profiles/lib/palette', () => {
     expect(result.style!.light['--primary-hover']).not.toBe(result.style!.light['--primary'])
   })
 
+  it.each([
+    ['#767776', false],
+    ['#767775', true],
+  ] as const)('uses unrounded contrast near the text threshold for %s', (accentColor, readable) => {
+    const result = deriveBrandStyle({ accentColor, accentForeground: '#FFFFFF' })
+    const check = result.contrast.find((entry) => entry.mode === 'light' && entry.pair === 'accent-text')
+    expect(contrastRatio('#FFFFFF', accentColor).toFixed(2)).toBe('4.50')
+    expect(check?.status).toBe(readable ? 'pass' : 'fail')
+    expect(result.hasFailingContrast).toBe(!readable)
+    expect(result.valid).toBe(readable)
+    if (!readable) {
+      expect(check?.ratio).toBeLessThan(4.5)
+      expect(check?.suggestedRatio).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
   it('flags explicit unreadable foreground overrides with fail status and suggestion (TC-BRAND-003)', () => {
     const result = deriveBrandStyle({
       primaryColor: '#FFE600',

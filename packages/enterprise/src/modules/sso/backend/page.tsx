@@ -6,8 +6,10 @@ import { useRouter } from 'next/navigation'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
+import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { dismissRecordConflict } from '@open-mercato/ui/backend/conflicts'
@@ -52,6 +54,8 @@ export default function SsoConfigListPage() {
 
   const [data, setData] = React.useState<ListResponse>(fallback)
   const [isLoading, setIsLoading] = React.useState(true)
+  const [loadFailed, setLoadFailed] = React.useState(false)
+  const requestId = React.useRef(0)
   const [page, setPage] = React.useState(1)
   const [search, setSearch] = useUrlSearchState()
   const [mutatingRowId, setMutatingRowId] = React.useState<string | null>(null)
@@ -73,17 +77,30 @@ export default function SsoConfigListPage() {
   const isSuperAdmin = !!data.isSuperAdmin
 
   const fetchData = React.useCallback(async () => {
+    const request = ++requestId.current
     setIsLoading(true)
+    setLoadFailed(false)
     const params = new URLSearchParams()
     params.set('page', String(page))
     params.set('pageSize', '50')
     if (search) params.set('search', search)
 
-    const call = await apiCall<ListResponse>(`/api/sso/config?${params}`, undefined, { fallback })
-    if (call.ok && call.result) {
-      setData(call.result)
+    try {
+      const call = await apiCall<ListResponse>(`/api/sso/config?${params}`)
+      if (request !== requestId.current) return
+      if (call.ok && call.result && Array.isArray(call.result.items)) {
+        setData(call.result)
+      } else {
+        setData(fallback)
+        setLoadFailed(true)
+      }
+    } catch {
+      if (request !== requestId.current) return
+      setData(fallback)
+      setLoadFailed(true)
+    } finally {
+      if (request === requestId.current) setIsLoading(false)
     }
-    setIsLoading(false)
   }, [page, search])
 
   React.useEffect(() => { fetchData() }, [fetchData])
@@ -214,7 +231,7 @@ export default function SsoConfigListPage() {
     ]
 
     return cols
-  }, [t, isSuperAdmin, locale, dateLocaleSettings])
+  }, [t, locale, dateLocaleSettings])
 
   const hasConfigs = data.items.length > 0 || search
   const canCreateNew = isSuperAdmin || data.items.length === 0
@@ -222,20 +239,28 @@ export default function SsoConfigListPage() {
   return (
     <Page>
       <PageBody>
-        {!hasConfigs && !isLoading ? (
-          <div className="flex flex-col items-center justify-center py-16 text-center">
-            <h3 className="text-lg font-semibold mb-2">
-              {t('sso.admin.empty.title', 'No SSO configured')}
-            </h3>
-            <p className="text-muted-foreground mb-4 max-w-md">
-              {t('sso.admin.empty.description', 'Configure Single Sign-On to let your users authenticate with your identity provider.')}
-            </p>
-            <Button asChild>
-              <Link href="/backend/sso/config/new">
-                {t('sso.admin.empty.cta', 'Configure SSO')}
-              </Link>
+        {loadFailed ? (
+          <div className="flex flex-col items-start gap-3">
+            <ErrorMessage label={t('sso.admin.error.loadFailed', 'Failed to load SSO configuration')} />
+            <Button type="button" variant="outline" onClick={() => void fetchData()}>
+              {t('sso.admin.action.retry', 'Retry')}
             </Button>
           </div>
+        ) : isLoading && !data.items.length ? (
+          <LoadingMessage label={t('common.loading', 'Loading...')} />
+        ) : !hasConfigs ? (
+          <EmptyState
+            size="lg"
+            title={t('sso.admin.empty.title', 'No SSO configured')}
+            description={t('sso.admin.empty.description', 'Configure Single Sign-On to let your users authenticate with your identity provider.')}
+            actions={(
+              <Button asChild>
+                <Link href="/backend/sso/config/new">
+                  {t('sso.admin.empty.cta', 'Configure SSO')}
+                </Link>
+              </Button>
+            )}
+          />
         ) : (
           <DataTable<SsoConfigRow>
         title={t('sso.admin.title', 'Single Sign-On')}

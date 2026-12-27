@@ -13,7 +13,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrudFormError, raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import type { BackupSchedulePreset } from '../data/validators'
-import { buildCronFromPresetAndTime, extractTimeFromCron, formatUtcTimestamp } from './format'
+import { buildCronFromPresetAndTime, formatUtcTimestamp, resolveScheduleTiming } from './format'
 import type { BackupScheduleDto, BackupSchedulesResponseDto } from './types'
 
 interface BackupScheduleCardProps {
@@ -83,13 +83,9 @@ export function BackupScheduleCard({
   }, [dirty, incomingSchedules])
 
   const initialValues = React.useMemo<ScheduleFormValues>(() => {
-    const cron = schedule?.cron ?? '0 2 * * *'
-    const preset: BackupSchedulePreset = schedule?.preset ?? 'daily'
     return {
       enabled: Boolean(schedule?.enabled),
-      preset,
-      timeUtc: extractTimeFromCron(cron),
-      customCron: cron,
+      ...resolveScheduleTiming(schedule?.preset ?? 'daily', schedule?.cron ?? '0 2 * * *'),
       verifyAfter: Boolean(schedule?.verifyAfter),
       updatedAt: schedule?.updatedAt,
     }

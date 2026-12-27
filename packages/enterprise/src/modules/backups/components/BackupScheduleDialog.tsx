@@ -33,7 +33,7 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import type { BackupSchedulePreset } from '../data/validators'
-import { buildCronFromPresetAndTime, extractTimeFromCron, formatUtcTimestamp } from './format'
+import { buildCronFromPresetAndTime, formatUtcTimestamp, resolveScheduleTiming } from './format'
 import type {
   BackupDestinationStatusDto,
   BackupScheduleDto,
@@ -140,13 +140,13 @@ export function BackupScheduleDialog({
     setFormError(null)
     setFieldError({})
     if (editingSchedule) {
-      const cron = editingSchedule.cron || '0 2 * * *'
+      const timing = resolveScheduleTiming(editingSchedule.preset, editingSchedule.cron)
       setDestinationId(editingSchedule.destinationId ?? fallbackDestId)
       setLabel(editingSchedule.label ?? '')
       setEnabled(editingSchedule.enabled)
-      setPreset(editingSchedule.preset)
-      setTimeUtc(extractTimeFromCron(cron))
-      setCustomCron(cron)
+      setPreset(timing.preset)
+      setTimeUtc(timing.timeUtc)
+      setCustomCron(timing.customCron)
       setVerifyAfter(editingSchedule.verifyAfter)
     } else {
       const targetDest = destinations.find((d) => d.id === fallbackDestId)

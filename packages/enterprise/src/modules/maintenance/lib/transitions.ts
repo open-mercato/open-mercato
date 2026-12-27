@@ -11,7 +11,13 @@ import {
   type MaintenanceStartedBy,
   type MaintenanceStateV1,
 } from './state'
-import type { MaintenanceStateStore } from './store/types'
+import type { MaintenanceStateStore, StoredStateRead } from './store/types'
+
+export function resolveStoredState(read: StoredStateRead): MaintenanceStateV1 {
+  if (read.kind === 'ok') return read.state
+  if (read.kind === 'unsupported') return { ...createInitialState(), active: true, windowId: 'unknown', epoch: -1 }
+  return createInitialState()
+}
 
 export class MaintenanceStateConflictError extends Error {
   constructor() {

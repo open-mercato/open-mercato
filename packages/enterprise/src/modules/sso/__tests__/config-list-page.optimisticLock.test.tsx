@@ -92,6 +92,31 @@ describe('SSO config list page optimistic locking', () => {
 
   afterEach(dismissRecordConflict)
 
+  it.each(['unavailable', 'interrupted'])('offers retry instead of configuration on an %s initial request', async (failure) => {
+    if (failure === 'unavailable') apiCallMock.mockResolvedValueOnce(respond(null, 503))
+    else apiCallMock.mockRejectedValueOnce(new Error('interrupted'))
+    apiCallMock.mockResolvedValueOnce(respond({ items: [], total: 0, totalPages: 1 }))
+
+    renderWithProviders(<SsoConfigListPage />)
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(screen.getByText('Failed to load SSO configuration')).toBeTruthy()
+    expect(screen.queryByText('Configure SSO')).toBeNull()
+    fireEvent.click(retry)
+    expect(await screen.findByText('No SSO configured')).toBeTruthy()
+    expect(screen.getByText('Configure SSO')).toBeTruthy()
+  })
+
+  it('removes stale rows when an activation succeeds but its refresh fails', async () => {
+    apiCallOrThrowMock.mockResolvedValueOnce(respond({ ok: true }))
+    renderWithProviders(<SsoConfigListPage />)
+    const activate = await screen.findByRole('button', { name: 'Activate' })
+    apiCallMock.mockResolvedValueOnce(respond(null, 503))
+    fireEvent.click(activate)
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy()
+    expect(screen.queryByText(ROW.name)).toBeNull()
+    expect(screen.queryByText('Configure SSO')).toBeNull()
+  })
+
   it('sends row.updatedAt on activation, prevents rapid double-click, and refreshes the list on conflict', async () => {
     const refreshedRow = { ...ROW, updatedAt: '2026-11-01T00:00:00.009Z' }
     apiCallMock

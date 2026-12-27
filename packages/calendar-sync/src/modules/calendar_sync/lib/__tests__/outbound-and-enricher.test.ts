@@ -182,7 +182,7 @@ describe('calendar_sync.event_link.update command', () => {
 })
 
 describe('runOutboundSync', () => {
-  it('inserts new event, writes back conference URL, patches updates, and cancels/deletes cleanly', async () => {
+  function outboundHarness() {
     const conn = Object.assign(new CalendarConnection(), {
       id: randomUUID(),
       tenantId: TENANT_ID,
@@ -215,7 +215,7 @@ describe('runOutboundSync', () => {
       instanceKey: '',
       stateChangedAt: new Date('2026-12-15T12:00:00.000Z'),
     })
-    const { em } = createMockDb(conn, [link])
+    const { em, store } = createMockDb(conn, [link])
     const fake = new FakeCalendarProviderAdapter()
 
     const interactionRow: Record<string, unknown> = {
@@ -272,6 +272,66 @@ describe('runOutboundSync', () => {
       },
     }
 
+    return { deps, em, conn, store, fake, link, interactionRow, commandCalls, sync: () => runOutboundSync(deps, { linkId: link.id, tenantId: TENANT_ID }) }
+  }
+
+  it('requests a missing conference on edit and writes back its URL without asking twice', async () => {
+    const { link, fake, interactionRow, sync } = outboundHarness()
+    link.conferenceRequested = false
+    await sync()
+    expect(interactionRow.meetingUrl).toBeUndefined()
+    const patch = jest.spyOn(fake, 'patchEvent')
+    link.conferenceRequested = true
+    await sync()
+    expect(interactionRow.meetingUrl).toBe(`https://meet.fake.example/${link.externalEventId}`)
+    await sync()
+    expect(patch.mock.calls.map(([, input]) => input.requestConference)).toEqual([true, false])
+  })
+
+  it('does not request another conference while the first is pending', async () => {
+    const { link, fake, interactionRow, sync } = outboundHarness()
+    link.conferenceRequested = false
+    await sync()
+    const existing = await fake.getEvent({}, link.externalEventId!)
+    if (!existing || 'minimal' in existing) throw new Error('[internal] Missing inserted event')
+    const patch = jest.spyOn(fake, 'patchEvent').mockResolvedValueOnce({
+      ...existing, conference: { url: null, provider: 'fake_meet', details: null, pending: true },
+    })
+    link.conferenceRequested = true
+    await sync()
+    expect(link.conferencePending).toBe(true)
+    patch.mockResolvedValueOnce({
+      ...existing, conference: { url: 'https://meet.fake.example/ready', provider: 'fake_meet', details: null, pending: false },
+    })
+    await sync()
+    expect(patch.mock.calls.map(([, input]) => input.requestConference)).toEqual([true, false])
+    expect(link.conferencePending).toBe(false)
+    expect(interactionRow.meetingUrl).toBe('https://meet.fake.example/ready')
+  })
+
+  it('does not acknowledge an undo until the provider returns a live meeting', async () => {
+    const { link, store, fake, interactionRow, sync } = outboundHarness()
+    await sync()
+    interactionRow.status = 'canceled'
+    await sync()
+    const pending = new Date()
+    store.statuses[0].statusPushPendingAt = pending
+    interactionRow.status = 'planned'
+    const cancelled = await fake.getEvent({}, link.externalEventId!)
+    if (!cancelled || 'minimal' in cancelled) throw new Error('[internal] Missing cancelled event')
+    jest.spyOn(fake, 'patchEvent').mockResolvedValueOnce(cancelled)
+
+    await expect(sync()).rejects.toThrow('cancelled event')
+    expect(store.statuses[0]).toMatchObject({ statusBasis: 'cancelled', statusPushPendingAt: pending })
+    expect(link).toMatchObject({ externalStatus: 'cancelled', lastError: 'outbound_sync_failed' })
+
+    await sync()
+    expect(store.statuses[0]).toMatchObject({ statusBasis: 'live', statusPushPendingAt: null })
+    expect(link).toMatchObject({ externalStatus: 'confirmed', lastError: null })
+  })
+
+  it('inserts new event, writes back conference URL, patches updates, and cancels/deletes cleanly', async () => {
+    const { deps, em, conn, fake, link, interactionRow, commandCalls } = outboundHarness()
     const providerError = new CalendarProviderUnavailableError()
     const insertEvent = jest.spyOn(fake, 'insertEvent').mockRejectedValueOnce(providerError)
     const patchEvent = jest.spyOn(fake, 'patchEvent')

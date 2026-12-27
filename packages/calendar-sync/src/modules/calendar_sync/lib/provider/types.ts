@@ -254,6 +254,7 @@ export interface CalendarProviderAdapter {
       externalId: string
       expectedVersion: string
       event: OutboundCalendarEvent
+      requestConference?: boolean
       notifyAttendees: boolean
     },
   ): Promise<NormalizedCalendarEvent>

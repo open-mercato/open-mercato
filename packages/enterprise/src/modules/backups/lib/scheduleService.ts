@@ -124,11 +124,12 @@ export function inferBackupPreset(cron: string): BackupSchedulePreset {
   if (!/^\d{1,2}$/.test(minute)) return 'custom'
   if (dom === '*' && month === '*' && dow === '*') {
     if (/^\d{1,2}$/.test(hour)) return 'daily'
-    if (/^\d{1,2},\d{1,2}$/.test(hour) || /^\*\/12$/.test(hour) || /^\d{1,2}\/12$/.test(hour)) {
+    const pair = /^(\d{1,2}),(\d{1,2})$/.exec(hour)
+    if (pair && Number(pair[2]) - Number(pair[1]) === 12) {
       return 'twice_daily'
     }
   }
-  if (/^\d{1,2}$/.test(hour) && dom === '*' && month === '*' && /^[0-7]$/.test(dow)) {
+  if (/^\d{1,2}$/.test(hour) && dom === '*' && month === '*' && dow === '0') {
     return 'weekly'
   }
   return 'custom'
@@ -194,11 +195,7 @@ function resolveDefaultDestinationId(config: ResolvedBackupConfig): string {
 
 function toScheduleDto(job: ScheduledJobLike, config: ResolvedBackupConfig): BackupScheduleDto {
   const payload = (job.targetPayload ?? {}) as Record<string, unknown>
-  const presetRaw = payload.preset
-  const preset: BackupSchedulePreset =
-    presetRaw === 'daily' || presetRaw === 'twice_daily' || presetRaw === 'weekly' || presetRaw === 'custom'
-      ? presetRaw
-      : inferBackupPreset(job.scheduleValue)
+  const preset = payload.preset === 'custom' ? 'custom' : inferBackupPreset(job.scheduleValue)
   const verifyAfter = payload.verifyAfter === true
   const rawDestId = typeof payload.destinationId === 'string' && payload.destinationId.trim().length > 0
     ? payload.destinationId.trim()

@@ -161,6 +161,9 @@ describe('backups schedule service and cron validation', () => {
     expect(inferBackupPreset('0 2 * * *')).toBe('daily')
     expect(inferBackupPreset('0 2,14 * * *')).toBe('twice_daily')
     expect(inferBackupPreset('0 3 * * 0')).toBe('weekly')
+    expect(inferBackupPreset('0 3 * * 1')).toBe('custom')
+    expect(inferBackupPreset('0 2,17 * * *')).toBe('custom')
+    expect(inferBackupPreset('0 */12 * * *')).toBe('custom')
     expect(inferBackupPreset('0 */4 * * *')).toBe('custom')
   })
 

@@ -43,6 +43,21 @@ describe('process heartbeat and accounting', () => {
     expect(runtime.agent?.kind).toBe('worker')
   })
 
+  it('waits for the last heartbeat before removing its own record on shutdown', async () => {
+    const { store, runtime } = await setup()
+    const write = jest.spyOn(store, 'writeProcess')
+    startMaintenanceAgent('worker', runtime)
+    await stopMaintenanceAgent(runtime)
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(await store.listProcesses()).toEqual([])
+  })
+
+  it('reports the fail-safe gate over HTTP for an unsupported document', async () => {
+    const { store } = await setup()
+    jest.spyOn(store, 'readState').mockResolvedValue({ kind: 'unsupported', reason: 'future version' })
+    expect(await (await statusGet()).json()).toMatchObject({ active: true })
+  })
+
   it('pauses workers while a window is active', async () => {
     const { store } = await setup()
     const gate = createMaintenanceWorkerGate()

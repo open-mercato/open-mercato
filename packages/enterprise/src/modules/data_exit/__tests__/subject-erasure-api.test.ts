@@ -12,6 +12,7 @@ import { POST as submitPost } from '../api/subjects/erasure/route'
 import { POST as approvePost } from '../api/runs/[id]/approve/route'
 import { POST as retryPost } from '../api/runs/[id]/retry/route'
 import { GET as certificateGet } from '../api/runs/[id]/certificate/route'
+import { DataExitRun } from '../data/entities'
 import { DataExitError } from '../lib/tableJsonExporter'
 
 const tenantId = '00000000-0000-4000-8000-000000000001'
@@ -545,6 +546,27 @@ describe('GDPR subject erasure API routes', () => {
 
     expect(em.transactional).not.toHaveBeenCalled()
     expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('returns a conflict without running after-success effects when an erasure retry overlaps', async () => {
+    jest.spyOn(apiContextMod, 'resolveDataExitRequest').mockResolvedValue({ ok: true, ctx: mockCtx() })
+    jest.spyOn(apiContextMod, 'loadAccessibleRun').mockResolvedValue(Object.assign(new DataExitRun(), {
+      id: runId, tenantId, organizationId: orgId, kind: 'subject_delete' as const, status: 'failed' as const,
+    }))
+    jest.spyOn(apiContextMod, 'authorizeRunAction').mockResolvedValue(true)
+    const afterSuccess = jest.fn()
+    jest.spyOn(apiContextMod, 'runDataExitGuards').mockResolvedValue({ ok: true, afterSuccess })
+    const service = subjectServiceMod.createDataExitSubjectErasureService(mockCtx())
+    jest.spyOn(service, 'retryErasure').mockRejectedValue(new DataExitError('already_in_progress'))
+    jest.spyOn(subjectServiceMod, 'createDataExitSubjectErasureService').mockReturnValue(service)
+
+    const result = await retryPost(
+      new Request(`http://localhost/api/data_exit/runs/${runId}/retry`, { method: 'POST' }),
+      { params: Promise.resolve({ id: runId }) },
+    )
+    expect(result.status).toBe(409)
+    expect(await result.json()).toMatchObject({ errorCode: 'data_exit.erasure.already_in_progress' })
+    expect(afterSuccess).not.toHaveBeenCalled()
   })
 
   it('maps unknown_subject_kind to HTTP 422 across preview, submit, batch preview, and batch submit routes', async () => {

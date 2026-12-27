@@ -112,7 +112,7 @@ function buildOutboundPayload(
 
   return {
     icalUid: link.icalUid ?? null,
-    status: row.status === 'canceled' ? 'cancelled' : 'confirmed',
+    status: row.status === 'canceled' ? 'cancelled' : link.externalStatus === 'tentative' ? 'tentative' : 'confirmed',
     title: row.title ?? null,
     description: row.body ? { format: 'text', value: row.body } : null,
     location: row.location ?? null,
@@ -392,6 +392,8 @@ export async function runOutboundSync(
 
     // (6) Insert when no externalEventId yet
     const outboundPayload = buildOutboundPayload(row, link)
+    const requestConference = link.conferenceRequested && Boolean(adapter.capabilities.conference) &&
+      !row.meetingUrl && !link.conferencePending
     if (!link.externalEventId) {
       const idempotencyKey = computeIdempotencyKey(link.id, link.insertGeneration)
       const predictedExternalId = adapter.predictExternalId?.(idempotencyKey) ?? null
@@ -410,9 +412,11 @@ export async function runOutboundSync(
       const created = await adapter.insertEvent(providerCtx, {
         event: outboundPayload,
         idempotencyKey,
-        requestConference: link.conferenceRequested && Boolean(adapter.capabilities.conference),
+        requestConference,
         notifyAttendees: link.notifyAttendees,
       })
+
+      if (created.status === 'cancelled') throw new Error('[internal] Calendar provider returned a cancelled event for a live interaction')
 
       let mergeDuplicateId: string | null = null
       const providerUid = created.icalUid?.trim() || link.icalUid || null
@@ -495,8 +499,13 @@ export async function runOutboundSync(
         externalId: link.externalEventId,
         expectedVersion: link.externalVersion ?? '',
         event: outboundPayload,
+        requestConference,
         notifyAttendees: link.notifyAttendees,
       })
+      if (patched.status === 'cancelled') throw new Error('[internal] Calendar provider returned a cancelled event for a live interaction')
+      if (requestConference && !patched.conference?.url && !patched.conference?.pending) {
+        throw new Error('[internal] Calendar provider did not accept the requested conference')
+      }
 
       await runHubReadCommittedTx(deps.em.fork(), async (trx) => {
         await acquireInteractionLock(trx, interactionId)

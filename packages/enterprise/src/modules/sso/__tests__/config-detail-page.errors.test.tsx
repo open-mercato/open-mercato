@@ -101,6 +101,40 @@ describe('SSO config detail page error surfacing', () => {
 
   afterEach(dismissRecordConflict)
 
+  it.each([false, true])('preserves a pending rename and refreshes the version when toggling active=%s', async (isActive) => {
+    const latest = { ...CONFIG, isActive: !isActive, updatedAt: '2026-11-01T00:00:01.000Z' }
+    apiCallMock.mockResolvedValueOnce(respond({ ...CONFIG, isActive }))
+    apiCallOrThrowMock.mockResolvedValueOnce(respond(latest))
+    renderPage()
+    fireEvent.change(await screen.findByDisplayValue(CONFIG.name), { target: { value: 'Draft name' } })
+    apiCallMock.mockResolvedValueOnce(respond(latest))
+    fireEvent.click(screen.getByRole('button', { name: isActive ? 'Deactivate' : 'Activate' }))
+    await screen.findByRole('button', { name: isActive ? 'Activate' : 'Deactivate' })
+    expect(screen.getByDisplayValue('Draft name')).toBeTruthy()
+    expect(screen.getByTestId('sso-general-unsaved')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(withScopedApiRequestHeaders).toHaveBeenLastCalledWith(
+      { [OPTIMISTIC_LOCK_HEADER_NAME]: latest.updatedAt }, expect.any(Function),
+    ))
+  })
+
+  it('preserves pending General edits while reloading a newly added domain', async () => {
+    const domains = [...CONFIG.allowedDomains, 'other.example.com']
+    apiCallOrThrowMock.mockResolvedValue(respond({ domains }))
+    renderPage()
+    fireEvent.change(await screen.findByDisplayValue(CONFIG.name), { target: { value: 'Draft name' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Domains' }))
+    apiCallMock.mockImplementation(async (url: string) => url.endsWith('/domains')
+      ? respond({ domains, verification: [], ownershipEnforced: true })
+      : respond({ ...CONFIG, allowedDomains: domains }))
+    fireEvent.change(screen.getByPlaceholderText('example.com'), { target: { value: 'other.example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await screen.findByText('other.example.com')
+    fireEvent.click(screen.getByRole('button', { name: 'General' }))
+    expect(screen.getByDisplayValue('Draft name')).toBeTruthy()
+    expect(screen.getByTestId('sso-general-unsaved')).toBeTruthy()
+  })
+
   it('shows the configuration list recovery link for a missing ID', async () => {
     apiCallMock.mockResolvedValueOnce(respond({ error: 'SSO configuration not found.' }, 404))
     renderWithProviders(<SsoConfigDetailPage params={{ id: 'invalid-id' }} />)

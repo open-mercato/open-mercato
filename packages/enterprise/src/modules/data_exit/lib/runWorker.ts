@@ -294,7 +294,7 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
       items: result.items,
       parts: result.parts.length,
       files: result.totals.files,
-      resumable: status === 'cancelled',
+      resumable: status === 'cancelled' || (run.kind === 'subject' && status === 'incomplete' && !run.archiveEncrypted),
       retentionExpiresAt: retentionExpiry(run, config, finishedAt),
       ...(runProfile(run) === 'gdpr_return' ? { gdprReturnSummary: buildGdprReturnSummary(result.manifest) } : {}),
       leaseId,
@@ -312,8 +312,8 @@ export async function processDataExitRun(runId: string, deps: RunWorkerDeps): Pr
       const failed = await ports.finalize(run.id, {
         status: 'failed',
         errorCode: code,
-        resumable: true,
-        retentionExpiresAt: retentionExpiry(run, config, now()),
+        resumable: !isErasureRunKind(run.kind),
+        retentionExpiresAt: isErasureRunKind(run.kind) ? null : retentionExpiry(run, config, now()),
         leaseId,
       })
       await hooks?.onFinished?.(failed, 'failed', code)

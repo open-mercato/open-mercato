@@ -9,6 +9,7 @@ import {
   MaintenanceStoreNotDurableError,
   MaintenanceWriterFenceUnavailableError,
 } from '@open-mercato/shared/lib/maintenance/types'
+import * as events from '../lib/emit'
 import { createMaintenanceCoordinator } from '../lib/coordinator'
 import { createFileMaintenanceStore } from '../lib/store/file'
 import { mutateState } from '../lib/transitions'
@@ -119,6 +120,33 @@ describe('maintenance coordinator holds', () => {
     const hold = await acquiring
     expect(hold.drainReport.drained).toBe(true)
     await hold.release()
+  })
+
+  it('shares each release attempt and confirms only the successful removal', async () => {
+    const { coordinator, store } = setup({ expectedProcesses: { web: 0, worker: 0, scheduler: 0 } })
+    const { windowId } = await coordinator.enter({ operation: 'test' })
+    const hold = await coordinator.acquireHold(holdInput)
+    const emit = jest.spyOn(events, 'emitMaintenanceEventSafely')
+    const write = jest.spyOn(store, 'compareAndSet').mockRejectedValueOnce(new Error('store unavailable'))
+    try {
+      const failed = await Promise.allSettled([hold.release(), hold.release()])
+      expect(failed.map((attempt) => attempt.status)).toEqual(['rejected', 'rejected'])
+      expect(write).toHaveBeenCalledTimes(1)
+      expect(emit).not.toHaveBeenCalled()
+      await hold.assertLive()
+      await expect(coordinator.exit({ windowId, operation: 'test' })).rejects.toBeInstanceOf(MaintenanceHeldError)
+      await Promise.all([hold.release(), hold.release()])
+      await hold.release()
+      expect(write).toHaveBeenCalledTimes(2)
+      expect(emit).toHaveBeenCalledTimes(1)
+      expect(emit).toHaveBeenCalledWith('maintenance.hold.released', expect.objectContaining({ holdId: hold.id }))
+      expect((await coordinator.getState()).hold).toBeNull()
+      await coordinator.exit({ windowId, operation: 'test' })
+      expect((await coordinator.getState()).active).toBe(false)
+    } finally {
+      emit.mockRestore()
+      write.mockRestore()
+    }
   })
 
   it('grants exactly one exclusive hold; a competing acquisition is busy', async () => {

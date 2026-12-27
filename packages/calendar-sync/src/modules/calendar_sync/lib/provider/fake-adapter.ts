@@ -231,6 +231,17 @@ export class FakeCalendarProviderAdapter implements CalendarProviderAdapter {
     return this.events.get(externalId) ?? null
   }
 
+  private createConference(externalId: string): NormalizedCalendarEvent['conference'] {
+    if (!this.capabilities.conference) return null
+    const url = `https://meet.fake.example/${externalId}`
+    return {
+      url,
+      provider: this.capabilities.conference.key,
+      details: { conferenceId: externalId, entryPoints: [{ type: 'video', uri: url }] },
+      pending: false,
+    }
+  }
+
   async insertEvent(
     _ctx: unknown,
     input: {
@@ -251,17 +262,7 @@ export class FakeCalendarProviderAdapter implements CalendarProviderAdapter {
     const icalUid = this.capabilities.clientSuppliedIcalUid && input.event.icalUid
       ? input.event.icalUid
       : this.predictIcalUid(input.idempotencyKey)
-    const conference = input.requestConference && this.capabilities.conference
-      ? {
-          url: `https://meet.fake.example/${externalId}`,
-          provider: this.capabilities.conference.key,
-          details: {
-            conferenceId: externalId,
-            entryPoints: [{ type: 'video' as const, uri: `https://meet.fake.example/${externalId}` }],
-          },
-          pending: false,
-        }
-      : input.event.conference
+    const conference = input.requestConference ? this.createConference(externalId) ?? input.event.conference : input.event.conference
     const created: NormalizedCalendarEvent = {
       externalId,
       seriesExternalId: null,
@@ -299,6 +300,7 @@ export class FakeCalendarProviderAdapter implements CalendarProviderAdapter {
       externalId: string
       expectedVersion: string
       event: OutboundCalendarEvent
+      requestConference?: boolean
       notifyAttendees: boolean
     },
   ): Promise<NormalizedCalendarEvent> {
@@ -321,7 +323,7 @@ export class FakeCalendarProviderAdapter implements CalendarProviderAdapter {
       timezone: input.event.timezone,
       status: input.event.status,
       attendees: input.event.attendees,
-      conference: input.event.conference ?? existing.conference,
+      conference: input.event.conference ?? existing.conference ?? (input.requestConference ? this.createConference(input.externalId) : null),
       crmInteractionId: input.event.crmInteractionId ?? existing.crmInteractionId,
       version: `v${++this.sequence}`,
       updatedAt: new Date().toISOString(),

@@ -249,6 +249,31 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
     expect(okRes.ok).toBe(true)
   })
 
+  it.each([
+    { main: 18, replica: 9, expectedUsed: 18, expectedMax: 20, saturated: true },
+    { main: 5, replica: 9, expectedUsed: 9, expectedMax: 10, saturated: true },
+    { main: 5, replica: 7, expectedUsed: 7, expectedMax: 10, saturated: false },
+    { main: 5, replica: 9, expectedUsed: null, expectedMax: null, saturated: false },
+  ])('pairs usage with capacity in the same window and pool: %j', ({ main, replica, expectedUsed, expectedMax, saturated }) => {
+    const [, used, capacity] = makeSampleRaw().liveSignals
+    const overview = evaluateApmOverview({
+      raw: makeSampleRaw({
+        liveSignals: [
+          { ...used, valSum: main * used.sampleCount },
+          { ...used, targetKey: 'replica', sampleCount: 1, valSum: replica },
+          { ...capacity, targetKey: 'idle-pool' },
+          ...(expectedMax === null ? [] : [capacity, { ...capacity, targetKey: 'replica', sampleCount: 2, valSum: 20, valMax: 10 }]),
+        ],
+        windowSignals: [capacity],
+      }),
+      config: loadApmConfig({ OM_ENABLE_ENTERPRISE_MODULES: 'true', OM_ENABLE_ENTERPRISE_MODULES_APM: 'true' }),
+      collectionEnabled: true,
+      nowMs: Date.parse('2026-12-20T12:00:00.000Z'),
+    })
+    expect(overview.kpis).toMatchObject({ pgPoolUsed: expectedUsed, pgPoolMax: expectedMax })
+    expect(overview.health.reasons.includes('pg_pool_saturation')).toBe(saturated)
+  })
+
   it('evaluates paused precedence, healthy/degraded/critical rules, cache get-only ratio, and excess event loop delay', () => {
     const config = loadApmConfig({
       OM_ENABLE_ENTERPRISE_MODULES: 'true',

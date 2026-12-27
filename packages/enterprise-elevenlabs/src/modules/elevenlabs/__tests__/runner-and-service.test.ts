@@ -266,6 +266,25 @@ describe('conversation lifecycle', () => {
     h.restore()
   })
 
+  it('reports an enqueue failure and retries an ending call without a second transition or delay reset', async () => {
+    const setup = harness()
+    try {
+      setup.enqueuer.enqueuePostCallFallback.mockRejectedValueOnce(new Error('queue offline'))
+      await expect(reportClientEnded(setup.container, conversation('in_progress'))).rejects.toThrow('queue offline')
+      const pending = conversation('ending', { endedAt: new Date(Date.now() - 150_000) })
+      await expect(reportClientEnded(setup.container, pending)).resolves.toEqual({ ok: true, status: 'ending' })
+      expect(setup.enqueuer.enqueuePostCallFallback).toHaveBeenCalledTimes(2)
+      expect(setup.enqueuer.enqueuePostCallFallback).toHaveBeenLastCalledWith(
+        { tenantId: TENANT, organizationId: ORG, conversationId: CONVERSATION_ID }, 0,
+      )
+      expect(setup.commands).toHaveLength(1)
+      expect(setup.runService.progress).toHaveBeenCalledTimes(1)
+      expect(setup.runService.complete).not.toHaveBeenCalled()
+    } finally {
+      setup.restore()
+    }
+  })
+
   it('client-ended moves the conversation to ending and schedules the post-call fallback', async () => {
     const h = harness()
     expect(await reportClientEnded(h.container, conversation('in_progress'))).toEqual({ ok: true, status: 'ending' })
@@ -303,10 +322,33 @@ describe('ring timeout worker', () => {
     retry.restore()
   })
 
-  it('skips an answered conversation and re-schedules an early job', async () => {
-    const answered = harness({ conversation: conversation('in_progress') })
-    expect(await runRingTimeout(answered.container, payload)).toBe('skipped')
-    expect(answered.commands).toHaveLength(0)
+  it('recovers answered calls before the run expires even without another client notification', async () => {
+    const now = new Date()
+    const answered = harness({ conversation: conversation('in_progress', { deadlineAt: new Date(now.getTime() + 900_000) }) })
+    try {
+      await expect(runRingTimeout(answered.container, payload, now)).resolves.toBe('rescheduled')
+      expect(answered.commands).toHaveLength(0)
+      expect(answered.enqueuer.enqueuePostCallFallback).toHaveBeenCalledWith(payload, 720_000, 'timeout')
+    } finally {
+      answered.restore()
+    }
+  })
+
+  it('reuses the client fallback when the call ended before the ring timer fired', async () => {
+    const now = new Date()
+    const ended = harness({ conversation: conversation('ending', { endedAt: new Date(now.getTime() - 15_000) }) })
+    try {
+      ended.enqueuer.enqueuePostCallFallback.mockRejectedValueOnce(new Error('queue offline'))
+      await expect(runRingTimeout(ended.container, payload, now)).rejects.toThrow('queue offline')
+      await expect(runRingTimeout(ended.container, payload, now)).resolves.toBe('rescheduled')
+      expect(ended.enqueuer.enqueuePostCallFallback).toHaveBeenLastCalledWith(payload, 105_000, 'client')
+      expect(ended.commands).toHaveLength(0)
+    } finally {
+      ended.restore()
+    }
+  })
+
+  it('re-schedules an early job and ignores missing calls', async () => {
     const early = harness({ conversation: conversation('requested', { deadlineAt: new Date(Date.now() + 20_000) }) })
     expect(await runRingTimeout(early.container, payload)).toBe('rescheduled')
     expect(early.enqueuer.enqueueRingTimeout).toHaveBeenCalledWith(payload, expect.any(Number))

@@ -167,23 +167,27 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   const [domainVerification, setDomainVerification] = React.useState<DomainVerificationState | null>(null)
   const [domainBusy, setDomainBusy] = React.useState<string | null>(null)
 
-  const fetchConfig = React.useCallback(async () => {
+  const fetchConfig = React.useCallback(async (previous?: SsoConfigDetail) => {
     setIsLoading(true)
     setIsNotFound(false)
     const call = await apiCall<SsoConfigDetail>(`/api/sso/config/${configId}`)
     if (call.ok && call.result) {
-      const c = call.result
-      setConfig(c)
-      setName(c.name ?? '')
-      setIssuer(c.issuer ?? '')
-      setClientId(c.clientId ?? '')
-      setNewClientSecret('')
-      setShowSecretField(false)
-      setJitEnabled(c.jitEnabled)
-      setAutoLinkByEmail(c.autoLinkByEmail)
-      setMfaAcrInput(joinAssuranceValues(c.mfaAssuranceAcrValues))
-      setMfaAmrInput(joinAssuranceValues(c.mfaAssuranceAmrValues))
-      setSaveError(null)
+      const next = call.result
+      setConfig(next)
+      const refreshField = <Value,>(before: Value, after: Value) =>
+        (draft: Value) => previous && before !== draft ? draft : after
+      setName(refreshField(previous?.name ?? '', next.name ?? ''))
+      setIssuer(refreshField(previous?.issuer ?? '', next.issuer ?? ''))
+      setClientId(refreshField(previous?.clientId ?? '', next.clientId ?? ''))
+      setJitEnabled(refreshField(previous?.jitEnabled ?? next.jitEnabled, next.jitEnabled))
+      setAutoLinkByEmail(refreshField(previous?.autoLinkByEmail ?? next.autoLinkByEmail, next.autoLinkByEmail))
+      setMfaAcrInput(refreshField(joinAssuranceValues(previous?.mfaAssuranceAcrValues), joinAssuranceValues(next.mfaAssuranceAcrValues)))
+      setMfaAmrInput(refreshField(joinAssuranceValues(previous?.mfaAssuranceAmrValues), joinAssuranceValues(next.mfaAssuranceAmrValues)))
+      if (!previous) {
+        setNewClientSecret('')
+        setShowSecretField(false)
+        setSaveError(null)
+      }
       setActivationError(null)
       setDomainError('')
       setError(null)
@@ -195,6 +199,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     setIsLoading(false)
   }, [configId, t])
 
+  const refreshConfig = React.useCallback(() => fetchConfig(config ?? undefined), [config, fetchConfig])
   React.useEffect(() => { fetchConfig() }, [fetchConfig])
   React.useEffect(() => () => { dismissRecordConflict() }, [])
 
@@ -343,7 +348,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         'success',
       )
       setShowActivationBanner(false)
-      await fetchConfig()
+      await refreshConfig()
     } catch (err) {
       const message = err instanceof Error ? err.message : ''
       const isNoDomains = message.toLowerCase().includes('no allowed domains')
@@ -441,7 +446,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
       setDomainInput('')
       setDomainError('')
       await handleIssueChallenge(normalized)
-      await fetchConfig()
+      await refreshConfig()
     } catch (err) {
       surfaceSsoAdminError(err, t, t('sso.admin.error.domainAddFailed', 'Failed to add domain'), { onRefresh: fetchConfig })
     } finally {
@@ -469,7 +474,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         { domain },
       )
       dismissRecordConflict()
-      await fetchConfig()
+      await refreshConfig()
     } catch (err) {
       surfaceSsoAdminError(err, t, t('sso.admin.error.domainRemoveFailed', 'Failed to remove domain'), { onRefresh: fetchConfig })
     } finally {
@@ -895,7 +900,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
               <RoleMappingsTab
                 configId={configId}
                 appRoleMappings={config.appRoleMappings ?? {}}
-                onSaved={fetchConfig}
+                onSaved={refreshConfig}
                 runConfigMutation={runConfigMutation}
               />
             </div>
@@ -903,7 +908,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
 
           {activeTab === 'scim' && (
             <div className="rounded-lg border bg-card p-4">
-              <ScimProvisioningTab configId={configId} jitEnabled={config.jitEnabled} issuer={config.issuer ?? undefined} onProvisioningChange={fetchConfig} runMutationWithContext={runMutationWithContext} />
+              <ScimProvisioningTab configId={configId} jitEnabled={config.jitEnabled} issuer={config.issuer ?? undefined} onProvisioningChange={refreshConfig} runMutationWithContext={runMutationWithContext} />
             </div>
           )}
 

@@ -7,6 +7,7 @@ import type { MaintenanceStateStore, StoredStateRead } from './types'
 const STATE_FILE = 'state.json'
 const LOCK_FILE = 'state.lock'
 const PROCESS_DIR = 'processes'
+const LEGACY_PROCESS_TTL_MS = 24 * 60 * 60 * 1000
 const LOCK_WAIT_MS = 3000
 const LOCK_STALE_MS = 10000
 
@@ -28,14 +29,14 @@ function sanitizeProcessId(processId: string): string {
 
 export function createFileMaintenanceStore(stateDir: string): MaintenanceStateStore {
   const statePath = path.join(stateDir, STATE_FILE)
-  const lockPath = path.join(stateDir, LOCK_FILE)
+  const stateLockPath = path.join(stateDir, LOCK_FILE)
   const processDir = path.join(stateDir, PROCESS_DIR)
 
   async function ensureDirs(): Promise<void> {
     await fs.mkdir(processDir, { recursive: true, mode: 0o700 })
   }
 
-  async function withLock<T>(fn: () => Promise<T>): Promise<T> {
+  async function withLock<T>(fn: () => Promise<T>, lockPath = stateLockPath): Promise<T> {
     await ensureDirs()
     const deadline = Date.now() + LOCK_WAIT_MS
     let handle: Awaited<ReturnType<typeof fs.open>> | null = null
@@ -80,6 +81,14 @@ export function createFileMaintenanceStore(stateDir: string): MaintenanceStateSt
     return result.kind === 'ok' ? { kind: 'ok', state: result.state } : result
   }
 
+  async function readProcess(file: string) {
+    const raw = JSON.parse(await fs.readFile(file, 'utf8'))
+    const record = parseProcessRecord(raw)
+    if (!record) return null
+    const expiresAt = Number.isFinite(raw.expiresAt) ? raw.expiresAt : Date.parse(record.heartbeatAt) + LEGACY_PROCESS_TTL_MS
+    return { record, expired: Date.now() > expiresAt }
+  }
+
   return {
     kind: 'file',
     multiHost: false,
@@ -93,9 +102,10 @@ export function createFileMaintenanceStore(stateDir: string): MaintenanceStateSt
         return true
       })
     },
-    async writeProcess(record: MaintenanceProcessRecord): Promise<void> {
-      await ensureDirs()
-      await writeAtomic(path.join(processDir, `${sanitizeProcessId(record.processId)}.json`), JSON.stringify(record))
+    async writeProcess(record: MaintenanceProcessRecord, ttlMs: number): Promise<void> {
+      const file = path.join(processDir, `${sanitizeProcessId(record.processId)}.json`)
+      const expiresAt = Date.parse(record.heartbeatAt) + Math.max(1000, ttlMs)
+      await withLock(() => writeAtomic(file, JSON.stringify({ ...record, expiresAt })), `${file}.lock`)
     },
     async removeProcess(processId: string): Promise<void> {
       await fs.rm(path.join(processDir, `${sanitizeProcessId(processId)}.json`), { force: true })
@@ -112,8 +122,17 @@ export function createFileMaintenanceStore(stateDir: string): MaintenanceStateSt
       for (const entry of entries) {
         if (!entry.endsWith('.json')) continue
         try {
-          const record = parseProcessRecord(JSON.parse(await fs.readFile(path.join(processDir, entry), 'utf8')))
-          if (record) records.push(record)
+          const file = path.join(processDir, entry)
+          let current = await readProcess(file)
+          if (current?.expired) {
+            current = await withLock(async () => {
+              const latest = await readProcess(file)
+              if (!latest?.expired) return latest
+              await fs.rm(file, { force: true })
+              return null
+            }, `${file}.lock`)
+          }
+          if (current) records.push(current.record)
         } catch {
           continue
         }

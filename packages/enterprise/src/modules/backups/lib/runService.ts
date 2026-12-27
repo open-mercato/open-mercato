@@ -42,7 +42,7 @@ import {
   resolveRunDestination,
   withDestinationConfig,
 } from './storageTarget'
-import { reserveBackupVerification } from './verifyAttempt'
+import { hasLiveBackupVerification, reserveBackupVerification } from './verifyAttempt'
 import {
   BackupStorageError,
   createBackupArtifactStorage,
@@ -1643,6 +1643,7 @@ export interface SerializedBackupRun {
   deletionPending: boolean
   resumeUnavailableReason: string | null
   verifyStatus: string
+  verificationStale?: boolean
   verifiedAt: string | null
   retentionExpiresAt: string | null
   errorCode: string | null
@@ -1752,6 +1753,9 @@ export function serializeBackupRun(
     deletionPending: Boolean(run.deletionClaim),
     resumeUnavailableReason: run.resumable && !canResume && !run.deletionClaim ? 'workspace_unavailable' : null,
     verifyStatus: run.verifyStatus,
+    verificationStale: run.verifyStatus === 'running' && options.config
+      ? !hasLiveBackupVerification(run, options.config.heartbeatStaleMs, new Date())
+      : undefined,
     verifiedAt: run.verifiedAt ? run.verifiedAt.toISOString() : null,
     retentionExpiresAt: run.retentionExpiresAt ? run.retentionExpiresAt.toISOString() : null,
     errorCode: run.errorCode ?? null,

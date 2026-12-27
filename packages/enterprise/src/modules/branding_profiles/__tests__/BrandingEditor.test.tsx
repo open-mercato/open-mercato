@@ -154,6 +154,25 @@ describe('BrandingEditor', () => {
     })
   })
 
+  it('shows an actionable failure when an accent contrast just misses the minimum', async () => {
+    mockApiCall.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { profile: null, defaults: { productName: 'Open Mercato' } },
+    })
+    renderWithProviders(<BrandingEditor canManage />)
+    const accent = await screen.findByLabelText('Accent color', { selector: 'input[type="text"]' })
+    fireEvent.change(accent, { target: { value: '#767776' } })
+    const foreground = await screen.findByLabelText('Foreground text', { selector: 'input[type="text"]' })
+    fireEvent.change(foreground, { target: { value: '#FFFFFF' } })
+    const failingRow = await screen.findByRole('row', { name: /accent-text.*4\.49:1.*Fail/ })
+    expect(within(failingRow).getByText(/or adjust the color/)).toBeTruthy()
+    const saveButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Save branding' })
+    expect(saveButton.disabled).toBe(true)
+    fireEvent.change(accent, { target: { value: '#767775' } })
+    await waitFor(() => expect(saveButton.disabled).toBe(false))
+  })
+
   it('renders read-only view when canManage is false', async () => {
     mockApiCall.mockResolvedValueOnce({
       ok: true,

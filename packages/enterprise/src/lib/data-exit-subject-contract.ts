@@ -148,6 +148,12 @@ export type DataExitSubjectRunSummary = {
   retryable: boolean
 }
 
+/** @internal Minimal read model for linked Privacy requests. */
+export type DataExitSubjectRunState = Pick<
+  DataExitSubjectRunSummary,
+  'tenantId' | 'organizationId' | 'runId' | 'action' | 'status' | 'retryable'
+>
+
 export type DataExitSubjectCapabilities = {
   available: boolean
   actions: Record<DataExitSubjectAction, boolean>
@@ -306,6 +312,11 @@ export interface DataExitSubjectService {
     scope: DataExitSubjectScope,
     originKey: string,
   ): Promise<DataExitSubjectRunSummary | null>
+  /** @internal */
+  getRunStates?(
+    actor: DataExitSubjectActor,
+    runs: readonly (DataExitSubjectScope & { runId: string })[],
+  ): Promise<DataExitSubjectRunState[]>
   getRunStatus(
     actor: DataExitSubjectActor,
     scope: DataExitSubjectScope,

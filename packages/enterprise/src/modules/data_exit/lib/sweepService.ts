@@ -92,7 +92,7 @@ export function createExpirePorts(container: AwilixContainer): ExpirePorts {
         select run.id, run.tenant_id as "tenantId", run.organization_id as "organizationId",
                run.status, run.requested_by_user_id as "requestedByUserId", run.attempt
         from data_exit_runs as run
-        where run.deleted_at is null and run.retention_expires_at <= ?
+        where run.deleted_at is null and run.kind in ('scope', 'subject') and run.retention_expires_at <= ?
           and (
             run.status in (?, ?, ?, ?)
             or (run.status = 'expired' and (
@@ -133,6 +133,7 @@ export function createExpirePorts(container: AwilixContainer): ExpirePorts {
           tenantId: candidate.tenantId,
           organizationId: candidate.organizationId,
           deletedAt: null,
+          kind: { $in: ['scope', 'subject'] },
           retentionExpiresAt: { $lte: now },
           status: { $in: [...TERMINAL_WITH_DATA, 'expired'] },
         }, { lockMode: LockMode.PESSIMISTIC_WRITE })

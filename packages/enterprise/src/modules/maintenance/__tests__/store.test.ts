@@ -44,6 +44,25 @@ describe('file maintenance store', () => {
     await expect(mutateState(store, (current) => ({ next: current, result: 1 }))).rejects.toBeInstanceOf(MaintenanceStateUnsupportedError)
   })
 
+  it('prunes abandoned heartbeat files and keeps the latest heartbeat of a returning writer', async () => {
+    const dir = makeTempDir()
+    const store = createFileMaintenanceStore(dir)
+    const old = new Date(Date.now() - 7 * 86400_000).toISOString()
+    const record = {
+      processId: 'live', kind: 'worker' as const, host: 'h', pid: 1, startedAt: old,
+      ackedGateRevision: 2, loadedGeneration: null, inflight: 1, heartbeatAt: old,
+    }
+    for (let index = 0; index < 12; index++) {
+      await store.writeProcess({ ...record, processId: `old-${index}` }, 1000)
+    }
+    fs.writeFileSync(path.join(dir, 'processes', 'legacy.json'), JSON.stringify({ ...record, processId: 'legacy' }))
+    await store.writeProcess(record, 1000)
+    const current = { ...record, heartbeatAt: new Date().toISOString() }
+    await store.writeProcess(current, 60_000)
+    expect(await store.listProcesses()).toEqual([current])
+    expect(fs.readdirSync(path.join(dir, 'processes'))).toEqual(['live.json'])
+  })
+
   it('stores and lists process records', async () => {
     const store = createFileMaintenanceStore(makeTempDir())
     await store.writeProcess({

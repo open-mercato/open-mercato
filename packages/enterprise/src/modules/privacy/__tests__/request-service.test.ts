@@ -21,6 +21,7 @@ import {
 import { PrivacyRequest, PrivacyRequestAction, PrivacyRequestEvent } from '../data/entities'
 import { resolveScopedOrganizations } from '../lib/access'
 import { matchesConfirmationPhrase } from '../lib/phrases'
+import reconcileLinkedRun from '../subscribers/reconcile-linked-run'
 import { createPrivacyRequestService } from '../lib/requestService'
 import { GET as listPrivacyRequests, POST as createPrivacyRequest } from '../api/requests/route'
 import PrivacyRequestsInboxPage from '../backend/config/privacy/requests/page'
@@ -81,6 +82,7 @@ function createInMemoryEm() {
       } else if (typeof cond === 'object' && cond !== null && !(cond instanceof Date)) {
         const obj = cond as Record<string, unknown>
         if ('$ne' in obj && val === obj.$ne) return false
+        if ('$gt' in obj && String(val) <= String(obj.$gt)) return false
         if ('$in' in obj && Array.isArray(obj.$in) && !obj.$in.includes(val)) return false
         if ('$lte' in obj && (!(val instanceof Date) || val.getTime() > (obj.$lte as Date).getTime())) return false
         if ('$gte' in obj && (!(val instanceof Date) || val.getTime() < (obj.$gte as Date).getTime())) return false
@@ -127,9 +129,10 @@ function createInMemoryEm() {
       const list = tables.get(EntityClass) ?? []
       return list.find((row) => matchesWhere(row, where)) ?? null
     }),
-    find: jest.fn(async (EntityClass: unknown, where: Record<string, unknown>) => {
-      const list = tables.get(EntityClass) ?? []
-      return list.filter((row) => matchesWhere(row, where))
+    find: jest.fn(async (EntityClass: unknown, where: Record<string, unknown>, options?: { limit?: number; orderBy?: { id?: string } }) => {
+      const list = (tables.get(EntityClass) ?? []).filter((row) => matchesWhere(row, where))
+      if (options?.orderBy?.id === 'asc') list.sort((left, right) => String(left.id).localeCompare(String(right.id)))
+      return options?.limit ? list.slice(0, options.limit) : list
     }),
     findAndCount: jest.fn(async (EntityClass: unknown, where: Record<string, unknown>, options: { limit: number; offset: number }) => {
       const list = (tables.get(EntityClass) ?? []).filter((row) => matchesWhere(row, where))
@@ -939,6 +942,85 @@ describe('PrivacyRequestService', () => {
     expect(request.sourceIpAttribution).toBe('scrubbed')
     void em
     void runsById
+  })
+
+  describe('linked run inbox projection', () => {
+    function linkedExport(harness: ReturnType<typeof makeHarness>, index: number, status: DataExitSubjectRunSummary['status']) {
+      const requestId = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
+      const runId = crypto.randomUUID()
+      const now = new Date()
+      const request = Object.assign(new PrivacyRequest(), {
+        id: requestId, tenantId, organizationId: orgId, receipt: `PRV-${index}`, receivedAt: now, reviewTargetAt: now,
+        linkedRunId: runId, linkedRunAction: 'export' as const, linkedRunStatus: 'queued', state: 'processing' as const,
+      })
+      harness.em.persist(request)
+      const run: DataExitSubjectRunSummary = {
+        runId, tenantId, organizationId: orgId, kind: 'subject', action: 'export', status,
+        retryable: false, appliedEffects: false, archiveExpired: false, retentionExpiresAt: null, errorCode: null,
+        requiresIndependentApproval: false, createdAt: now.toISOString(), finishedAt: null, originKey: null, progressJobId: null,
+      }
+      harness.runsById.set(runId, run)
+      return { request, run }
+    }
+
+    it('reconciles delayed completion, refusal and expiry before filtering and counting across batches', async () => {
+      const harness = makeHarness()
+      const readBatch = jest.fn(async (...[_actor, runs]: Parameters<NonNullable<DataExitSubjectService['getRunStates']>>) =>
+        runs.map(({ runId }) => harness.runsById.get(runId)!),
+      )
+      harness.subjectService!.getRunStates = readBatch
+      for (let index = 1; index <= 100; index++) linkedExport(harness, index, 'queued')
+      const first = linkedExport(harness, 101, 'completed')
+      const second = linkedExport(harness, 102, 'completed')
+      const refused = linkedExport(harness, 103, 'refused')
+      const foreign = linkedExport(harness, 104, 'completed')
+      foreign.run.organizationId = crypto.randomUUID()
+      const input = { actor: staffActor, page: 2, pageSize: 1, state: 'ready_for_response' as const }
+      expect(await harness.service.listStaffRequests(input)).toMatchObject({
+        total: 2, totalPages: 2, items: [{ id: second.request.id, nextAction: 'record_response' }],
+      })
+      expect(readBatch.mock.calls.map(([, runs]) => runs.length)).toEqual([100, 4])
+      expect(readBatch.mock.calls[0][0]).toMatchObject({
+        tenantId, allowedOrganizationIds: [orgId], features: ['data_exit.subject_export'], isSuperAdmin: false,
+      })
+      expect(foreign.request.state).toBe('processing')
+      first.run.status = 'expired'
+      expect(await harness.service.listStaffRequests({ ...input, page: 1, pageSize: 10, state: 'attention_required' }))
+        .toMatchObject({ total: 2, items: [{ id: first.request.id }, { id: refused.request.id }] })
+      expect(await harness.service.listStaffRequests({ ...input, page: 1 }))
+        .toMatchObject({ total: 1, totalPages: 1, items: [{ id: second.request.id }] })
+    })
+
+    it('uses trusted event scope, ignores redeliveries and recovers missed events without visiting details', async () => {
+      const harness = makeHarness()
+      const { request, run } = linkedExport(harness, 1, 'completed')
+      const scope = { tenantId, organizationId: orgId }
+      const payload = { ...scope, runId: run.runId }
+      const ctx = { ...scope, resolve: <Service,>() => harness.service as Service }
+      await reconcileLinkedRun(payload, { ...ctx, tenantId: crypto.randomUUID() })
+      expect(request.state).toBe('processing')
+      await reconcileLinkedRun(payload, ctx)
+      await reconcileLinkedRun(payload, ctx)
+      expect(request.state).toBe('ready_for_response')
+      expect(harness.em.tables.get(PrivacyRequestEvent)).toHaveLength(1)
+      run.status = 'expired'
+      await harness.service.recoverPendingDispatches()
+      expect(request.state).toBe('attention_required')
+      expect(harness.em.tables.get(PrivacyRequestEvent)).toHaveLength(2)
+    })
+
+    it.each([true, false])('uses runner retryability (%s) for incomplete exports in both views', async (retryable) => {
+      const harness = makeHarness()
+      const { request, run } = linkedExport(harness, 1, 'incomplete')
+      run.retryable = retryable
+      await harness.service.recoverPendingDispatches()
+      const nextAction = retryable ? 'retry_run' : 'review_action'
+      const input = { actor: staffActor, page: 1, pageSize: 10 }
+      expect((await harness.service.listStaffRequests(input)).items[0].nextAction).toBe(nextAction)
+      expect((await harness.service.getStaffRequestDetail(staffActor, request.id)).nextAction).toBe(nextAction)
+      const reader = { ...staffActor, features: ['privacy.requests.view'] }
+      expect((await harness.service.listStaffRequests({ ...input, actor: reader })).items[0].nextAction).toBe('review_action')
+    })
   })
 
   it('reopens expired completed export via delivery_expired while preserving prior run reference and blocking premature duplicate exports', async () => {

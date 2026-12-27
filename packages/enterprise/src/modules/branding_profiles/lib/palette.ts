@@ -135,8 +135,8 @@ function normalizeHex(raw: string | null | undefined): string | null {
   return HEX_COLOR_REGEX.test(trimmed) ? trimmed : null
 }
 
-function roundRatio(ratio: number): number {
-  return Math.round(ratio * 100) / 100
+function displayRatio(ratio: number): number {
+  return Math.floor(ratio * 100) / 100
 }
 
 function deriveLightHover(baseHex: string, fgHex: string, fgIsAuto: boolean): string {
@@ -180,11 +180,12 @@ function checkTextPair(
   foreground: string,
   background: string,
 ): ContrastCheckEntry {
-  const ratio = roundRatio(contrastRatio(foreground, background))
-  const status: ContrastCheckStatus = ratio >= 4.5 ? 'pass' : 'fail'
+  const rawRatio = contrastRatio(foreground, background)
+  const ratio = displayRatio(rawRatio)
+  const status: ContrastCheckStatus = rawRatio >= 4.5 ? 'pass' : 'fail'
   if (status === 'fail') {
     const suggestedForeground = pickReadableForeground(background)
-    const suggestedRatio = roundRatio(contrastRatio(suggestedForeground, background))
+    const suggestedRatio = displayRatio(contrastRatio(suggestedForeground, background))
     return { pair, mode, foreground, background, ratio, required: 4.5, status, suggestedForeground, suggestedRatio }
   }
   return { pair, mode, foreground, background, ratio, required: 4.5, status }
@@ -196,8 +197,9 @@ function checkSurfacePair(
   color: string,
   surfaceBackground: string,
 ): ContrastCheckEntry {
-  const ratio = roundRatio(contrastRatio(color, surfaceBackground))
-  const status: ContrastCheckStatus = ratio >= 3.0 ? 'pass' : 'warn'
+  const rawRatio = contrastRatio(color, surfaceBackground)
+  const ratio = displayRatio(rawRatio)
+  const status: ContrastCheckStatus = rawRatio >= 3.0 ? 'pass' : 'warn'
   return { pair, mode, foreground: color, background: surfaceBackground, ratio, required: 3.0, status }
 }
 
