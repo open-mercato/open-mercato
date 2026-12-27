@@ -293,7 +293,10 @@
     "sharp": "0.35.5",
     "glob": "14.0.6",
     "test-exclude": "7.0.2",
-    "katex": "0.18.2"
+    "katex": "0.18.2",
+    "parse5": "8.1.1",
+    "es-toolkit": "1.53.1",
+    "htmlparser2/domutils": "4.1.2"
   },
   "dependenciesMeta": {
     "@datadog/pprof": {
