@@ -14,12 +14,12 @@ import {
   readPendingActionStateInDb,
   seedPendingActionInDb,
 } from './helpers/aiAssistantFixtures';
+import { openPlaygroundApproval } from './helpers/playgroundApproval';
 
 export const integrationMeta = { dependsOnModules: ['customers'] };
 
 const AGENT_ID = 'customers.account_assistant';
 const TOOL_NAME = 'customers.manage_record_comment';
-const PLAYGROUND = '/backend/config/ai-assistant/playground';
 const PENDING_ACTIONS_PAGE = '/backend/config/ai-assistant/pending-actions';
 
 async function loadApprovalRuntime() {
@@ -139,11 +139,13 @@ async function loginWithToken(page: Page, token: string, baseURL: string): Promi
 }
 
 async function openMutationCard(page: Page, pendingActionId: string) {
-  await page.goto(`${PLAYGROUND}?uiPart=mutation-preview-card&pendingActionId=${pendingActionId}`, {
-    waitUntil: 'domcontentloaded',
+  await openPlaygroundApproval(page, {
+    id: pendingActionId,
+    agentId: AGENT_ID,
+    toolName: TOOL_NAME,
   });
-  const card = page.locator('[data-ai-mutation-preview]');
-  await expect(card).toBeVisible({ timeout: 60_000 });
+  const card = page.locator('[data-ai-message-ui-parts]').last().locator('[data-ai-mutation-preview]');
+  await expect(card).toBeVisible({ timeout: 30_000 });
   return card;
 }
 
@@ -478,7 +480,9 @@ test.describe('TC-AI-ACTIONS-DELETE-PREVIEW-016: delete approval previews, empty
       );
       await updateCard.locator('[data-ai-mutation-preview-confirm]').click();
       expect((await updateConfirm).status()).toBe(200);
-      await expect(page.locator('[data-ai-mutation-result="success"]')).toBeVisible({ timeout: 20_000 });
+      await expect(
+        page.locator('[data-ai-message-ui-parts]').last().locator('[data-ai-mutation-result="success"]'),
+      ).toBeVisible({ timeout: 20_000 });
 
       const afterUpdate = await listCommentsForEntity(request, token, companyId);
       expect(afterUpdate.some((item) => item.id === commentId && item.body === updatedBody)).toBe(true);
