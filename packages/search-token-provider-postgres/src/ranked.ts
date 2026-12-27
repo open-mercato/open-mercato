@@ -1,4 +1,5 @@
 import { sql, type RawBuilder } from 'kysely'
+import { buildCompactWordSlotCountExpr } from './bitmask'
 import {
   acquireShadowLocks,
   isSearchTokenUuid,
@@ -19,11 +20,6 @@ import type {
 
 const SQL_IDENTIFIER_RE = /^[a-z_][a-z0-9_]*$/i
 const COMPACT_PURGE_LOCK_BATCH_SIZE = 500
-/**
- * Word slots 0..61 stay within strictly non-negative signed bigint bit positions (1::bigint << 0..61),
- * enabling PostgreSQL HashAggregate via bit_or + bit_count instead of external Sort + GroupAggregate.
- */
-const MAX_BITMASK_WORD_SLOTS = 62
 
 function assertSafeSqlIdentifier(value: string, label: string): string {
   if (!SQL_IDENTIFIER_RE.test(value)) {
@@ -46,10 +42,7 @@ function buildWordSlotExpr(
 }
 
 function buildCompactMatchCountExpr(wordSlotCount: number): RawBuilder<string> {
-  if (wordSlotCount <= MAX_BITMASK_WORD_SLOTS) {
-    return sql<string>`coalesce(bit_count((bit_or(1::bigint << combined.word_slot))::bit(64)), 0)`
-  }
-  return sql<string>`count(distinct combined.word_slot)`
+  return buildCompactWordSlotCountExpr(sql`combined.word_slot`, wordSlotCount)
 }
 
 type TokenMatchRow = {
