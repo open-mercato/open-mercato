@@ -2,6 +2,7 @@ import { findExternalEventsForLink } from './external-event-reads'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   CalendarConnection,
   CalendarEventLink,
@@ -62,9 +63,9 @@ function isHiddenOrPrivate(input: Pick<PromoteExternalEventInput, 'connection' |
   )
 }
 
-function createDetailsHiddenError(): CrudHttpError {
+async function createDetailsHiddenError(): Promise<CrudHttpError> {
   return new CrudHttpError(403, {
-    error: 'Only the calendar owner can promote a hidden or private calendar event',
+    error: (await resolveTranslations()).t('calendar_sync.errors.eventHidden'),
     code: 'details_hidden',
   })
 }
@@ -78,7 +79,7 @@ export async function promoteExternalEvent(
       throw new Error('Cannot auto-promote hidden or private calendar event')
     }
     if (input.actorUserId !== input.connection.userId) {
-      throw createDetailsHiddenError()
+      throw await createDetailsHiddenError()
     }
   }
   const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, input.personIds)
@@ -148,7 +149,7 @@ async function promoteWithPeople(
         (persisted.isPrivate || persisted.connection.shareEventDetails !== true) &&
         input.actorUserId !== persisted.connection.userId
       ) {
-        throw createDetailsHiddenError()
+        throw await createDetailsHiddenError()
       }
 
       const existingPrimary = await trx.findOne(CalendarEventLink, {
@@ -245,7 +246,7 @@ async function promoteWithPeople(
         (persisted.isPrivate || persisted.connection.shareEventDetails !== true) &&
         input.actorUserId !== persisted.connection.userId
       ) {
-        throw createDetailsHiddenError()
+        throw await createDetailsHiddenError()
       }
       if (!persisted || persisted.state !== 'linked' || persisted.tenantId !== tenantId ||
           persisted.organizationId !== organizationId || persisted.connection.id !== connection.id) {

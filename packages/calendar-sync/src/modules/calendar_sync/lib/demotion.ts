@@ -573,7 +573,7 @@ export async function handleInteractionRestored(
       return { restored: false, restoredLinkIds: [] }
     }
     await runGenericMarkerRestore()
-    return { restored: true, branch: 'marker_restore', restoredLinkIds }
+    return { restored: restoredLinkIds.length > 0, branch: 'marker_restore', restoredLinkIds }
   })
 }
 

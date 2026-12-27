@@ -442,10 +442,12 @@ async function isConnectionSharingEnabledLive(
   connection: CalendarConnection,
   fence?: HubFenceSpec,
 ): Promise<boolean> {
+  if (!connection.organizationId) return false
   if (fence) {
     const fenced = await checkHubFence(trx, fence)
     return (
       fenced.connection.deletedAt == null &&
+      fenced.connection.organizationId === connection.organizationId &&
       fenced.connection.status !== 'paused' &&
       fenced.connection.shareEventDetails === true
     )
@@ -453,6 +455,7 @@ async function isConnectionSharingEnabledLive(
   const live = await trx.findOne(CalendarConnection, {
     id: connection.id,
     tenantId: connection.tenantId,
+    organizationId: connection.organizationId,
     deletedAt: null,
   })
   if (!live) return false
