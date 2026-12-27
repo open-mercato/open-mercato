@@ -183,7 +183,12 @@ test.describe('TC-CGRP-9391: credit-limit-exceeded notifications include company
       // Verify rendered notification in the UI shows the company name and opens the Credit tab
       await setAuthSessionCookies(page, manager.token, { locale: 'en' });
       await page.goto('/backend/notifications', { waitUntil: 'domcontentloaded' });
-      const dialog = page.getByRole('dialog');
+      const gdprNotice = page.getByTestId('enterprise-gdpr-notice');
+      if (await gdprNotice.isVisible().catch(() => false)) {
+        await gdprNotice.getByRole('button', { name: 'Acknowledge' }).click();
+        await expect(gdprNotice).toHaveCount(0);
+      }
+      const dialog = page.getByRole('dialog', { name: /notifications/i });
       await expect(dialog).toBeVisible({ timeout: 20_000 });
       await expect(dialog).toContainText(companyName);
       await dialog.getByText(companyName).first().click();
