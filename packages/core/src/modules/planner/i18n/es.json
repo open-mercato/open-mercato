@@ -176,7 +176,7 @@
   "planner.availabilityRuleSets.availability.windows.errors.required": "Se requieren horas de inicio y fin.",
   "planner.availabilityRuleSets.availability.windows.label": "¿En qué horas estás disponible?",
   "planner.availabilityRuleSets.availability.windows.remove": "Eliminar",
-  "planner.availabilityRuleSets.errors.assigned": "El horario esta asignado a un recurso o miembro del equipo y no se puede eliminar.",
+  "planner.availabilityRuleSets.errors.assigned": "El horario está asignado a un recurso o miembro del equipo y no se puede eliminar.",
   "planner.availabilityRuleSets.errors.delete": "No se pudo eliminar el horario.",
   "planner.availabilityRuleSets.errors.load": "No se pudieron cargar los horarios.",
   "planner.availabilityRuleSets.form.actions.create": "Crear",
