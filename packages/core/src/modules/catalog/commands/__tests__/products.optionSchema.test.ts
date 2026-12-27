@@ -354,6 +354,8 @@ describe('catalog.products optionSchema template ownership isolation (#13983)', 
       ([entity]) => (entity as { name?: string })?.name === CatalogProduct.name,
     )
     expect(productCountCall?.[1]).toEqual({
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
       optionSchemaTemplate: OWNED_TEMPLATE_ID,
       id: { $ne: PRODUCT_ID },
       deletedAt: null,
@@ -686,5 +688,78 @@ describe('catalog.products optionSchema template ownership isolation (#13983)', 
     expect(secondCopy.code).not.toBe(firstCopy.code)
     expect(secondCopy.metadata).toEqual({ source: 'product' })
     expect(record.optionSchemaTemplate).toBe(secondCopy)
+  })
+
+  it('forks a product-owned copy instead of mutating a shared template when legacy metadata.optionSchema is sent', async () => {
+    const { updateCommand } = loadCommands()
+    const sharedTemplate = {
+      id: SHARED_TEMPLATE_ID,
+      organizationId: ORG_ID,
+      tenantId: TENANT_ID,
+      name: 'Shared Legacy Guard Template',
+      code: 'shared-legacy-guard',
+      description: 'Admin shared',
+      schema: {
+        version: 1,
+        options: [{ code: 'size', label: 'Size', inputType: 'select', choices: [{ code: 's', label: 'S' }] }],
+      },
+      metadata: null,
+      isActive: true,
+      deletedAt: null,
+    }
+    const record = makeProductRecord(sharedTemplate)
+    findOneWithDecryption.mockResolvedValue(record)
+    const { createdTemplates, ctx } = makeHarness({
+      record,
+      existingTemplates: [sharedTemplate],
+      otherProductUsageCount: 0,
+    })
+
+    await updateCommand.execute(
+      {
+        id: PRODUCT_ID,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        metadata: {
+          option_schema: [{ title: 'Legacy Option', values: [{ label: 'Opt A' }] }],
+        },
+      },
+      ctx,
+    )
+
+    expect(sharedTemplate.name).toBe('Shared Legacy Guard Template')
+    expect(sharedTemplate.schema.options[0].code).toBe('size')
+    expect(createdTemplates).toHaveLength(1)
+    expect(createdTemplates[0].id).not.toBe(SHARED_TEMPLATE_ID)
+    expect(createdTemplates[0].metadata).toEqual({ source: 'product' })
+    expect(record.optionSchemaTemplate).toBe(createdTemplates[0])
+  })
+
+  it('preserves the product id suffix within 150 characters for very long schema names', async () => {
+    const { updateCommand } = loadCommands()
+    const record = makeProductRecord(null)
+    findOneWithDecryption.mockResolvedValue(record)
+    const { createdTemplates, ctx } = makeHarness({
+      record,
+      existingTemplates: [],
+    })
+
+    await updateCommand.execute(
+      {
+        id: PRODUCT_ID,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        optionSchema: {
+          name: 'a'.repeat(180),
+          options: [{ code: 'size', label: 'Size', inputType: 'select', choices: [] }],
+        },
+      },
+      ctx,
+    )
+
+    expect(createdTemplates).toHaveLength(1)
+    const code = createdTemplates[0].code as string
+    expect(code.length).toBeLessThanOrEqual(150)
+    expect(code.endsWith(`-${PRODUCT_ID.slice(0, 8)}`)).toBe(true)
   })
 })

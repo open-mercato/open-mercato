@@ -397,6 +397,7 @@ export default function EditCatalogProductPage({
   const initialOptionsFingerprintRef = React.useRef<string>(
     serializeProductOptionsForComparison([]),
   );
+  const needsLegacyOptionMigrationRef = React.useRef(false);
   const [categorizeOptions, setCategorizeOptions] = React.useState<{
     categories: ProductCategorizePickerOption[];
     channels: ProductCategorizePickerOption[];
@@ -806,8 +807,11 @@ export default function EditCatalogProductPage({
         if (!optionInputs.length) {
           optionInputs = readOptionSchema(metadata);
         }
-        initialOptionsFingerprintRef.current =
+        const loadedOptionsFingerprint =
           serializeProductOptionsForComparison(optionInputs);
+        const loadedNeedsLegacyOptionMigration = Boolean(
+          !optionSchemaId && optionInputs.length,
+        );
         const conversionRows = conversionsRes.ok
           ? readProductConversionRows(conversionsRes.result?.items, locale)
           : [];
@@ -908,6 +912,9 @@ export default function EditCatalogProductPage({
                 : null,
         };
         if (!cancelled) {
+          initialOptionsFingerprintRef.current = loadedOptionsFingerprint;
+          needsLegacyOptionMigrationRef.current =
+            loadedNeedsLegacyOptionMigration;
           setInitialValues({
             ...initial,
             ...customValues,
@@ -1487,14 +1494,14 @@ export default function EditCatalogProductPage({
       const optionsChanged =
         currentOptionsFingerprint !== initialOptionsFingerprintRef.current;
       let clearedOptionSchema = false;
-      if (optionsChanged) {
+      if (optionsChanged || needsLegacyOptionMigrationRef.current) {
         const optionSchemaDefinition = buildOptionSchemaDefinition(
           values.options,
           title,
         );
         if (optionSchemaDefinition) {
           payload.optionSchema = optionSchemaDefinition;
-        } else {
+        } else if (optionsChanged) {
           payload.optionSchemaId = null;
           clearedOptionSchema = true;
         }
@@ -1614,6 +1621,7 @@ export default function EditCatalogProductPage({
       // revert the field the user just changed back to its old value (#6170).
       if (refreshedOffers) offerSnapshotsRef.current = refreshedOffers;
       initialOptionsFingerprintRef.current = currentOptionsFingerprint;
+      needsLegacyOptionMigrationRef.current = false;
       setInitialValues((prev) =>
         prev
           ? {

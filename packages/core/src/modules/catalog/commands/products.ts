@@ -810,6 +810,8 @@ async function canEditOptionSchemaTemplateInPlace(
     return false;
   }
   const otherUsage = await lookupEm.count(CatalogProduct, {
+    organizationId: product.organizationId,
+    tenantId: product.tenantId,
     optionSchemaTemplate: template.id,
     id: { $ne: product.id },
     deletedAt: null,
@@ -829,11 +831,14 @@ async function assignOptionSchemaTemplate(
     schema.name,
     preferredName ?? product.title,
   );
-  const baseCode = resolveOptionSchemaCode({
+  const rawBaseCode = resolveOptionSchemaCode({
     name: schema.name ?? resolvedName,
     fallback: `${resolvedName}-${product.id}`,
-    uniqueHint: product.id?.slice(0, 8),
   });
+  const productHint = product.id?.slice(0, 8);
+  const baseCode = productHint
+    ? withUniqueOptionSchemaCodeSuffix(rawBaseCode, productHint)
+    : rawBaseCode;
   const currentTemplate = product.optionSchemaTemplate ?? null;
   const allowInPlaceUpdate = options?.allowInPlaceUpdate !== false;
   if (
