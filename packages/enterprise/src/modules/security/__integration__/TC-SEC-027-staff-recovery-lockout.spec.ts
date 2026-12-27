@@ -11,6 +11,11 @@ import {
   verifyTotpChallenge,
 } from './helpers/securityFixtures'
 
+function configuredMaxAttempts(): number {
+  const parsed = Number(process.env.OM_SECURITY_OTP_MAX_ATTEMPTS)
+  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : 5
+}
+
 test.describe('TC-SEC-027: Staff MFA recovery code normalization and attempt lockout (#13979)', () => {
   test('accepts normalized valid recovery code after malformed and wrong attempts, and blocks replay of the spent challenge', async ({ request }) => {
     test.skip(parseBooleanWithDefault(process.env.OM_SECURITY_MFA_EMERGENCY_BYPASS, false), 'Requires MFA challenge enforcement.')
@@ -37,6 +42,9 @@ test.describe('TC-SEC-027: Staff MFA recovery code normalization and attempt loc
       const pendingClaims = decodeJwtPayload(pendingLogin.token) as { mfa_challenge_id?: string }
       expect(pendingClaims.mfa_challenge_id).toBe(pendingLogin.challenge_id)
 
+      const maxAttempts = configuredMaxAttempts()
+      test.skip(maxAttempts < 3, 'Requires at least 3 allowed MFA attempts to exercise malformed, wrong, and valid control in one challenge.')
+
       const malformed = await fetchJson<{ error?: string; attemptsRemaining?: number }>(
         request,
         'POST',
@@ -45,7 +53,7 @@ test.describe('TC-SEC-027: Staff MFA recovery code normalization and attempt loc
       )
       expect(malformed.status).toBe(401)
       expect(malformed.body.error).toContain('Invalid recovery code')
-      expect(malformed.body.attemptsRemaining).toBe(4)
+      expect(malformed.body.attemptsRemaining).toBe(maxAttempts - 1)
 
       const wrongHex = codes.includes('0123456789') ? '9876543210' : '0123456789'
       const validFormatWrong = await fetchJson<{ error?: string; attemptsRemaining?: number }>(
@@ -56,7 +64,7 @@ test.describe('TC-SEC-027: Staff MFA recovery code normalization and attempt loc
       )
       expect(validFormatWrong.status).toBe(401)
       expect(validFormatWrong.body.error).toContain('Invalid recovery code')
-      expect(validFormatWrong.body.attemptsRemaining).toBe(3)
+      expect(validFormatWrong.body.attemptsRemaining).toBe(maxAttempts - 2)
 
       const firstCode = codes[0]
       const formattedFirstCode = ` ${firstCode.slice(0, 5)}-${firstCode.slice(5)} `.toLowerCase()
@@ -94,7 +102,7 @@ test.describe('TC-SEC-027: Staff MFA recovery code normalization and attempt loc
     }
   })
 
-  test('ends the challenge and locks recovery attempts after repeated wrong codes without burning valid codes', async ({ request }) => {
+  test('ends the challenge and locks recovery attempts after repeated wrong codes', async ({ request }) => {
     test.skip(parseBooleanWithDefault(process.env.OM_SECURITY_MFA_EMERGENCY_BYPASS, false), 'Requires MFA challenge enforcement.')
 
     const adminToken = await createAdminApiToken(request)
@@ -118,8 +126,10 @@ test.describe('TC-SEC-027: Staff MFA recovery code normalization and attempt loc
       const challengeId = pendingLogin.challenge_id as string
       expect(challengeId).toBeTruthy()
 
+      const maxAttempts = configuredMaxAttempts()
       const wrongHex = codes.includes('0123456789') ? '9876543210' : '0123456789'
-      const wrongInputs = ['ab cd', wrongHex, 'invalid-code', `${wrongHex.slice(0, 5)}-${wrongHex.slice(5)}`, 'ab cd']
+      const wrongPattern = ['ab cd', wrongHex, 'invalid-code', `${wrongHex.slice(0, 5)}-${wrongHex.slice(5)}`]
+      const wrongInputs = Array.from({ length: maxAttempts }, (_, index) => wrongPattern[index % wrongPattern.length])
 
       for (let index = 0; index < wrongInputs.length; index += 1) {
         const attempt = await fetchJson<{ error?: string; attemptsRemaining?: number }>(

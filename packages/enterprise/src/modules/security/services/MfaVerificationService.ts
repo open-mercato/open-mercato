@@ -113,7 +113,10 @@ const verificationLogger = createLogger('security').child({ component: 'mfa-veri
 
 function reportPostCommitMfaEventFailure(
   error: unknown,
-  code: 'security.mfa_verification_locked_event_failed' | 'security.mfa_recovery_used_event_failed',
+  code:
+    | 'security.mfa_verification_locked_event_failed'
+    | 'security.mfa_recovery_used_event_failed'
+    | 'security.mfa_verified_event_failed',
   message: string,
 ): void {
   try {
@@ -624,7 +627,15 @@ export class MfaVerificationService {
           'Failed to emit security.recovery.used after committing staff recovery verification',
         )
       }
-      await this.recordVerifiedChallenge(outcome.challenge, 'recovery')
+      try {
+        await this.recordVerifiedChallenge(outcome.challenge, 'recovery')
+      } catch (error) {
+        reportPostCommitMfaEventFailure(
+          error,
+          'security.mfa_verified_event_failed',
+          'Failed to record verified challenge event after committing staff recovery verification',
+        )
+      }
       return { status: 'verified' }
     }
 

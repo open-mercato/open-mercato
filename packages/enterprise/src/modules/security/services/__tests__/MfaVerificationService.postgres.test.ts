@@ -506,12 +506,16 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
         throw new Error('[internal] Simulated staff recovery flush failure')
       },
     })
-    await expect(
-      createStaffRecoveryService(failingEm).service.verifyStaffRecoveryChallenge(userId, validCode, {
-        challengeId: rollbackChallenge.challengeId,
-        tenantId,
-      }),
-    ).rejects.toThrow('Simulated staff recovery flush failure')
+    try {
+      await expect(
+        createStaffRecoveryService(failingEm).service.verifyStaffRecoveryChallenge(userId, validCode, {
+          challengeId: rollbackChallenge.challengeId,
+          tenantId,
+        }),
+      ).rejects.toThrow('Simulated staff recovery flush failure')
+    } finally {
+      failFlush = false
+    }
     expect((await manager().findOneOrFail(MfaChallenge, { id: rollbackChallenge.challengeId })).verifiedAt).toBeNull()
     expect(await manager().count(MfaRecoveryCode, { userId, isUsed: true })).toBe(0)
 

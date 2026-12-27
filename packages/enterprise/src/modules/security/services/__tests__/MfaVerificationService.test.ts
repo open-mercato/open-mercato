@@ -1,5 +1,6 @@
 import { ZodError } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import * as telemetryRuntime from '@open-mercato/shared/lib/telemetry/runtime'
 import { MfaChallenge, MfaVerificationState } from '../../data/entities'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { emitSecurityEvent } from '../../events'
@@ -906,27 +907,53 @@ describe('MfaVerificationService', () => {
   })
 
   test('verifyStaffRecoveryChallenge preserves committed verification and lockout when post-commit event emission fails', async () => {
-    const { service, mfaService } = createServiceContext({
-      ...defaultSecurityModuleConfig,
-      mfa: { ...defaultSecurityModuleConfig.mfa, maxAttempts: 1 },
-    })
-    const verifiedChallenge = await service.createChallenge('user-1')
-    mfaService.claimRecoveryCode.mockResolvedValueOnce(true)
-    mfaService.emitRecoveryCodeUsed.mockRejectedValueOnce(new Error('event bus down'))
+    const reportError = jest.fn()
+    const telemetrySpy = jest.spyOn(telemetryRuntime, 'getTelemetryRuntime').mockReturnValue({
+      reportError,
+    } as never)
+    try {
+      const { service, mfaService } = createServiceContext({
+        ...defaultSecurityModuleConfig,
+        mfa: { ...defaultSecurityModuleConfig.mfa, maxAttempts: 1 },
+      })
+      const verifiedChallenge = await service.createChallenge('user-1')
+      const recoveryEventError = new Error('event bus down')
+      const verifiedEventError = new Error('verified event bus down')
+      mfaService.claimRecoveryCode.mockResolvedValueOnce(true)
+      mfaService.emitRecoveryCodeUsed.mockRejectedValueOnce(recoveryEventError)
+      mockedEmitSecurityEvent.mockRejectedValueOnce(verifiedEventError)
 
-    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
-      challengeId: verifiedChallenge.challengeId,
-      tenantId: 'tenant-1',
-    })).resolves.toEqual({ status: 'verified' })
+      await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+        challengeId: verifiedChallenge.challengeId,
+        tenantId: 'tenant-1',
+      })).resolves.toEqual({ status: 'verified' })
 
-    const lockedChallenge = await service.createChallenge('user-1')
-    mfaService.claimRecoveryCode.mockResolvedValueOnce(false)
-    mockedEmitSecurityEvent.mockRejectedValueOnce(new Error('lock event failed'))
+      expect(reportError).toHaveBeenCalledWith(recoveryEventError, {
+        module: 'security',
+        code: 'security.mfa_recovery_used_event_failed',
+      })
+      expect(reportError).toHaveBeenCalledWith(verifiedEventError, {
+        module: 'security',
+        code: 'security.mfa_verified_event_failed',
+      })
 
-    await expect(service.verifyStaffRecoveryChallenge('user-1', '0123456789', {
-      challengeId: lockedChallenge.challengeId,
-      tenantId: 'tenant-1',
-    })).resolves.toEqual({ status: 'invalid', attemptsRemaining: 0 })
+      const lockedChallenge = await service.createChallenge('user-1')
+      const lockEventError = new Error('lock event failed')
+      mfaService.claimRecoveryCode.mockResolvedValueOnce(false)
+      mockedEmitSecurityEvent.mockRejectedValueOnce(lockEventError)
+
+      await expect(service.verifyStaffRecoveryChallenge('user-1', '0123456789', {
+        challengeId: lockedChallenge.challengeId,
+        tenantId: 'tenant-1',
+      })).resolves.toEqual({ status: 'invalid', attemptsRemaining: 0 })
+
+      expect(reportError).toHaveBeenCalledWith(lockEventError, {
+        module: 'security',
+        code: 'security.mfa_verification_locked_event_failed',
+      })
+    } finally {
+      telemetrySpy.mockRestore()
+    }
   })
 
   test('markChallengeVerified is single-use', async () => {
