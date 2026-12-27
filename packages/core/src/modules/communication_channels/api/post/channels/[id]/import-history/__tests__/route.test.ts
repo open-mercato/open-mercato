@@ -89,6 +89,7 @@ describe('POST /communication_channels/channels/[id]/import-history — document
     findOneWithDecryptionMock.mockResolvedValue({
       id: channelId,
       userId,
+      organizationId,
       providerKey: 'imap',
       isActive: true,
       status: 'connected',

@@ -142,7 +142,8 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
 
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual({ ok: false, error: 'Cannot modify roles of a user with protected roles' })
-    expect(em.transactional).not.toHaveBeenCalled()
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
     expect(mockInvalidateUserCache).not.toHaveBeenCalled()
   })
 
@@ -159,7 +160,8 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
 
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual({ ok: false, error: 'Cannot modify roles of a user with protected roles' })
-    expect(em.transactional).not.toHaveBeenCalled()
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
   })
 
   it('refuses (403) non-portal-admin modifying roles of a target whose ACL has isPortalAdmin=true', async () => {
@@ -181,7 +183,8 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
 
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual({ ok: false, error: 'Cannot modify roles of a Portal Admin' })
-    expect(em.transactional).not.toHaveBeenCalled()
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
   })
 
   it('refuses (403) self-role modification for non-portal-admins', async () => {
@@ -194,11 +197,15 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
   })
 
   it('refuses (403) non-portal-admin assigning a role granting features the caller does not hold', async () => {
-    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where?: { role?: { $in?: string[] } }) => {
       if (entity === CustomerRole) return [buyerRole]
       if (entity === CustomerUserRole) return [{ role: viewerRole }]
       if (entity === CustomerRoleAcl) {
-        return [{ role: buyerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view', 'portal.quotes.manage'] }]
+        const ids = where?.role?.$in ?? []
+        if (ids.includes(buyerRoleId)) {
+          return [{ role: buyerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view', 'portal.quotes.manage'] }]
+        }
+        return [{ role: viewerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view'] }]
       }
       return []
     })
@@ -207,7 +214,8 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
 
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual({ ok: false, error: 'Cannot assign a role with permissions you do not hold' })
-    expect(em.transactional).not.toHaveBeenCalled()
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
   })
 
   it('refuses (403) wildcard escalation when caller holds only concrete feature and role grants wildcard', async () => {
@@ -230,7 +238,8 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
 
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual({ ok: false, error: 'Cannot assign a role with permissions you do not hold' })
-    expect(em.transactional).not.toHaveBeenCalled()
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
   })
 
   it('refuses (403) non-portal-admin assigning a role whose CustomerRoleAcl has isPortalAdmin=true', async () => {
@@ -253,7 +262,8 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
 
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual({ ok: false, error: 'Cannot assign a Portal Admin role' })
-    expect(em.transactional).not.toHaveBeenCalled()
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
   })
 
   it('refuses (403) non-portal-admin assigning portal_admin by slug even without a CustomerRoleAcl row', async () => {
@@ -276,7 +286,85 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
 
     expect(res.status).toBe(403)
     expect(await res.json()).toEqual({ ok: false, error: 'Cannot assign a Portal Admin role' })
-    expect(em.transactional).not.toHaveBeenCalled()
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
+  })
+
+  it('refuses (403) replacing roles of a colleague with permissions the caller does not hold (#13952)', async () => {
+    mockLoadAcl.mockImplementation(async (userId: string) => {
+      if (userId === callerId) {
+        return { isPortalAdmin: false, features: ['portal.users.roles.manage', 'portal.orders.view'] }
+      }
+      return { isPortalAdmin: false, features: ['portal.orders.view', 'portal.quotes.manage'] }
+    })
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [viewerRole]
+      if (entity === CustomerUserRole) return [{ role: buyerRole }]
+      if (entity === CustomerRoleAcl) {
+        return [{ role: viewerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view'] }]
+      }
+      return []
+    })
+
+    const res = await PUT(makePutRequest(targetUserId, [viewerRoleId]), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot modify roles of a user with permissions you do not hold' })
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
+    expect(mockInvalidateUserCache).not.toHaveBeenCalled()
+  })
+
+  it('refuses (403) replacing roles of a colleague holding a wildcard feature when caller only holds a concrete feature (#13952)', async () => {
+    mockLoadAcl.mockImplementation(async (userId: string) => {
+      if (userId === callerId) {
+        return { isPortalAdmin: false, features: ['portal.users.roles.manage', 'portal.orders.view'] }
+      }
+      return { isPortalAdmin: false, features: ['portal.orders.*'] }
+    })
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === CustomerRole) return [viewerRole]
+      if (entity === CustomerUserRole) return [{ role: ordersWildcardRole }]
+      if (entity === CustomerRoleAcl) {
+        return [{ role: viewerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view'] }]
+      }
+      return []
+    })
+
+    const res = await PUT(makePutRequest(targetUserId, [viewerRoleId]), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot modify roles of a user with permissions you do not hold' })
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
+  })
+
+  it('refuses (403) replacing roles when CustomerUserAcl is restrictive but target holds a higher-privileged CustomerRoleAcl (#13952)', async () => {
+    mockLoadAcl.mockImplementation(async (userId: string) => {
+      if (userId === callerId) {
+        return { isPortalAdmin: false, features: ['portal.users.roles.manage', 'portal.orders.view'] }
+      }
+      return { isPortalAdmin: false, features: ['portal.orders.view'] }
+    })
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where?: { role?: { $in?: string[] } }) => {
+      if (entity === CustomerRole) return [viewerRole]
+      if (entity === CustomerUserRole) return [{ role: buyerRole }]
+      if (entity === CustomerRoleAcl) {
+        const ids = where?.role?.$in ?? []
+        if (ids.includes(buyerRoleId)) {
+          return [{ role: buyerRole, isPortalAdmin: false, featuresJson: ['portal.quotes.manage'] }]
+        }
+        return [{ role: viewerRole, isPortalAdmin: false, featuresJson: ['portal.orders.view'] }]
+      }
+      return []
+    })
+
+    const res = await PUT(makePutRequest(targetUserId, [viewerRoleId]), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot modify roles of a user with permissions you do not hold' })
+    expect(tx.nativeDelete).not.toHaveBeenCalled()
+    expect(tx.persist).not.toHaveBeenCalled()
   })
 
   it('allows non-portal-admin assigning a role whose features are covered by caller wildcard grants', async () => {
@@ -299,7 +387,7 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
       CustomerUserRole,
       expect.objectContaining({ role: buyerRole }),
     )
-    expect(mockInvalidateUserCache).toHaveBeenCalledWith(targetUserId)
+    expect(mockInvalidateUserCache).toHaveBeenCalledWith(targetUserId, tenantId)
   })
 
   it('preserves target existing non-assignable and other-organization roles when Portal Admin updates roles', async () => {
@@ -332,7 +420,7 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
       CustomerUserRole,
       expect.objectContaining({ role: buyerRole }),
     )
-    expect(mockInvalidateUserCache).toHaveBeenCalledWith(targetUserId)
+    expect(mockInvalidateUserCache).toHaveBeenCalledWith(targetUserId, tenantId)
   })
 
   it('allows Portal Admin self-role modification while preserving their portal_admin role', async () => {
@@ -357,6 +445,6 @@ describe('PUT /api/customer_accounts/portal/users/[id]/roles (#9121)', () => {
       deletedAt: null,
       role: { $nin: [portalAdminRoleId] },
     })
-    expect(mockInvalidateUserCache).toHaveBeenCalledWith(callerId)
+    expect(mockInvalidateUserCache).toHaveBeenCalledWith(callerId, tenantId)
   })
 })

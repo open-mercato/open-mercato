@@ -1,5 +1,6 @@
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { resolveStorageProvider } from '@open-mercato/shared/lib/storage/storage-host'
 import type { AttachmentQuotaService } from '../lib/quota-service'
 import type { StorageDriverFactory } from '../lib/drivers'
 import { scheduleAttachmentQuotaRecovery, type AttachmentQuotaRecoveryJob } from '../lib/quota-recovery-queue'
@@ -49,14 +50,38 @@ export default async function handle(
       .where('storage_path', '=', claimed.storagePath)
       .executeTakeFirst()
     if (!existingAttachment) {
-      if (!claimed.partitionCode) throw new Error('Attachment quota recovery is missing its partition code.')
-      const factory = ctx.resolve<StorageDriverFactory>('storageDriverFactory')
-      const driver = await factory.resolveForPartition(claimed.partitionCode, {
+      const driverScope = {
         tenantId: claimed.tenantId,
         organizationId: claimed.organizationId,
-      })
-      await (driver.deleteStrict?.(claimed.partitionCode, claimed.storagePath)
-        ?? driver.delete(claimed.partitionCode, claimed.storagePath))
+      }
+      if (!claimed.partitionCode) {
+        if (claimed.source === 'storage_service') {
+          const driver = await resolveStorageProvider(claimed.storageDriver, {
+            scope: driverScope,
+            skipSecretKeyCheck: true,
+          })
+          await (driver.deletePendingUpload?.('', claimed.storagePath)
+            ?? driver.deleteStrict?.('', claimed.storagePath)
+            ?? driver.delete('', claimed.storagePath))
+        } else {
+          throw new Error('Attachment quota recovery is missing its partition code.')
+        }
+      } else {
+        const factory = ctx.resolve<StorageDriverFactory>('storageDriverFactory')
+        const driver = (typeof factory.resolveForAttachmentRecord === 'function'
+          ? await factory.resolveForAttachmentRecord(
+              { partitionCode: claimed.partitionCode, storageDriver: claimed.storageDriver },
+              driverScope,
+            )
+          : await factory.resolveForPartition(claimed.partitionCode, driverScope)) as Awaited<
+            ReturnType<StorageDriverFactory['resolveForPartition']>
+          > & {
+            deletePendingUpload?: (partitionCode: string, storagePath: string) => Promise<void>
+          }
+        await (driver.deletePendingUpload?.(claimed.partitionCode, claimed.storagePath)
+          ?? driver.deleteStrict?.(claimed.partitionCode, claimed.storagePath)
+          ?? driver.delete(claimed.partitionCode, claimed.storagePath))
+      }
     }
     await quotaService.release(claimed.id, claimed.leaseToken)
   } catch (error) {

@@ -8,7 +8,8 @@ import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { CHECKOUT_PASSWORD_COOKIE } from '../lib/constants'
 import { verifyCheckoutAccessToken } from '../lib/utils'
@@ -28,8 +29,11 @@ export async function requireAdminContext(req: Request): Promise<{
     throw new CrudHttpError(401, { error: t('checkout.api.errors.unauthorized') })
   }
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  if (!organizationId) throw forbidden()
+
   return {
-    auth,
+    auth: { ...auth, orgId: organizationId },
     container,
     em: container.resolve('em') as EntityManager,
     commandBus: container.resolve('commandBus') as CommandBus,

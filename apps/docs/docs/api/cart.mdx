@@ -11,18 +11,26 @@ The `cart` module ships Release 4, Phases 1-3: line management, re-pricing, prom
 
 Phase 4 (B2B approvals, bulk lines, an admin cart list, the assisted-selling proposal seam) is **not implemented** — it exists only in the module's spec (`.ai/specs/2026-08-14-cart-module.md`) and is out of scope for every route documented below.
 
-## The cart token is the only credential
+## Credentials: the cart token, plus the buyer's session for an identified cart
 
-Every route below resolves "the current cart" from the `X-Cart-Token` header — **never** from a path segment or a query string, so the token never lands in a referrer or an access log. `POST /api/cart/current` returns the plaintext token exactly once, in the response body, at creation. There is no cookie: the calling storefront app owns persisting the token (httpOnly cookie, local storage, etc.) and forwarding the header on every subsequent call.
+Every route below resolves "the current cart" from the `X-Cart-Token` header — **never** from a path segment or a query string, so the token never lands in a referrer or an access log. `POST /api/cart/current` returns the plaintext token exactly once, in the response body, at creation. The platform reads no cart cookie: the calling storefront app owns persisting the token (httpOnly cookie, local storage, etc.) and forwarding the header on every subsequent call.
+
+A guest cart needs nothing else. An **identified** cart — one that belongs to a signed-in buyer, because it was created or read with that buyer's customer session — answers only when the request also carries **that buyer's own customer session**: the `customer_auth_token` cookie or an `Authorization: Bearer <customer JWT>` header. Without it, with another buyer's session, or with a staff JWT, every `/api/cart/current/*` route answers the same `404` as an unknown token and changes nothing. Forward the session with the token on every call for a signed-in buyer, and start a new guest cart after logout instead of reusing the old token; a later login merges the guest cart into the buyer's cart as before.
 
 ```bash
 export BASE_URL="http://localhost:3000/api"
 export CART_TOKEN="<token from POST /cart/current>"
+export CUSTOMER_JWT="<the signed-in buyer's customer JWT>"
 
 curl -s -X POST "$BASE_URL/cart/current" \
   -H "Content-Type: application/json" -d '{}'
 
 curl -s "$BASE_URL/cart/current" -H "X-Cart-Token: $CART_TOKEN"
+
+# an identified cart: the token plus that buyer's customer session
+curl -s "$BASE_URL/cart/current" \
+  -H "X-Cart-Token: $CART_TOKEN" \
+  -H "Authorization: Bearer $CUSTOMER_JWT"
 ```
 
 All routes below are anonymous/storefront-only (`requireAuth: false` — scope, channel and store are resolved server-side via `storeContextService`, never accepted as caller input). A request body of `{}` where none of the fields are optional is still required and validated with `.strict()`: an unrecognized field is rejected, not ignored.
@@ -43,7 +51,7 @@ Resolves the cart named by `X-Cart-Token`. Also the entry point for the re-prici
 
 **Responses**
 - `200` — the cart envelope.
-- `404` — missing/unknown/cross-tenant token (uniform — a cart token never behaves as an existence oracle).
+- `404` — missing/unknown/cross-tenant token, or an identified cart requested without its buyer's own customer session (uniform — the body is the same in every case, so a cart token never behaves as an existence or ownership oracle). The refused request does not re-price or re-identify the cart.
 - `429` / `503` — as above.
 
 ## `POST /api/cart/current/lines`
@@ -74,7 +82,7 @@ Batch-adds up to 100 lines in one call. Body (`cartLineBulkAddRequestSchema`): `
 
 ## `POST /api/cart/current/merge`
 
-Merges a guest cart into the current (session) cart. Body (`cartMergeRequestSchema`): `{ "sourceToken": "<guest cart token>" }` — the target cart is the one `X-Cart-Token` addresses; the source is named by its own token in the body, since it has no session of its own.
+Merges a guest cart into the current (session) cart. Body (`cartMergeRequestSchema`): `{ "sourceToken": "<guest cart token>" }` — the target cart is the one `X-Cart-Token` addresses (with the buyer's session when it is identified); the source is named by its own token in the body. A guest source needs only its token. A `sourceToken` that names an identified cart of **another** buyer answers the same `404` as an unknown token and nothing is merged; an identified source of the same buyer merges as usual.
 
 Implements five login-time situations (adopt/keep-target/union/sum/conflict) plus a mandatory re-visibility pass over every incoming line — a line a restricted buyer's scope now rejects is dropped from the merge, disclosed in the response's `mergeSummary` and in the persisted merge log's `outcome`, never silently lost (it's still readable in the log's `source_snapshot`). The merge token rotates unconditionally on success; the response carries the new token.
 

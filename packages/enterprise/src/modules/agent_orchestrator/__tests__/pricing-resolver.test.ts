@@ -1,7 +1,18 @@
-import { envSchedules, modelIdCandidates, pickSchedule, resolveStaticPriceSchedule } from '../lib/pricing/priceResolver'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import {
+  envSchedules,
+  loadScheduleCandidates,
+  modelIdCandidates,
+  pickSchedule,
+  resolveStaticPriceSchedule,
+} from '../lib/pricing/priceResolver'
 import { priceRequests } from '../lib/pricing/runCost'
 import { normalizeTotalsUsage } from '../lib/pricing/usageNormalizer'
 import type { PriceSchedule } from '../lib/pricing/types'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn(async () => []),
+}))
 
 function daysFrom(base: Date, days: number): string {
   return new Date(base.getTime() + days * 86_400_000).toISOString()
@@ -19,6 +30,7 @@ function schedule(partial: Partial<PriceSchedule>): PriceSchedule {
       { meter: 'input', usdPerMillion: '2' },
       { meter: 'output', usdPerMillion: '10' },
     ],
+    ...(partial.organizationId !== undefined ? { organizationId: partial.organizationId } : {}),
   }
 }
 
@@ -97,6 +109,52 @@ describe('price resolution', () => {
     const [env] = envSchedules('{"my-model":{"inputPer1M":1.5,"outputPer1M":6}}')
     expect(env).toMatchObject({ source: 'env', model: 'my-model' })
     expect(envSchedules('not json')).toEqual([])
+  })
+
+  it('isolates org-scoped overrides and prefers org-scoped overrides over legacy tenant-wide null overrides', () => {
+    const orgA = '11111111-1111-4111-8111-111111111111'
+    const orgB = '22222222-2222-4222-8222-222222222222'
+    const candidates = [
+      schedule({ id: 'builtin', source: 'builtin' }),
+      schedule({ id: 'legacy-null', source: 'override', organizationId: null, effectiveFrom: '2026-12-09T00:00:00.000Z' }),
+      schedule({ id: 'org-a-override', source: 'override', organizationId: orgA, effectiveFrom: '2026-12-02T00:00:00.000Z' }),
+    ]
+
+    expect(pickSchedule(candidates, { model: 'gpt-6.1-sol', organizationId: orgA, at })?.id).toBe('org-a-override')
+    expect(pickSchedule(candidates, { model: 'gpt-6.1-sol', organizationId: orgB, at })?.id).toBe('legacy-null')
+    expect(pickSchedule(candidates, { model: 'gpt-6.1-sol', organizationId: null, at })?.id).toBe('legacy-null')
+    expect(
+      pickSchedule([schedule({ id: 'builtin', source: 'builtin' }), schedule({ id: 'org-a-override', source: 'override', organizationId: orgA })], {
+        model: 'gpt-6.1-sol',
+        organizationId: orgB,
+        at,
+      })?.id,
+    ).toBe('builtin')
+  })
+
+  it('queries DB override candidates scoped to organizationId or legacy null when org is set, and null-only otherwise', async () => {
+    const { findWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
+    const findMock = findWithDecryption as jest.Mock
+    findMock.mockReset()
+    findMock.mockResolvedValue([])
+
+    const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const orgId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const em = {} as EntityManager
+
+    await loadScheduleCandidates(em, { model: 'gpt-6.1-sol', tenantId, organizationId: orgId })
+    expect(findMock.mock.calls[0][2]).toMatchObject({
+      $or: [
+        { tenantId: null },
+        { tenantId, source: 'override', $or: [{ organizationId: orgId }, { organizationId: null }] },
+      ],
+    })
+
+    findMock.mockClear()
+    await loadScheduleCandidates(em, { model: 'gpt-6.1-sol', tenantId, organizationId: null })
+    expect(findMock.mock.calls[0][2]).toMatchObject({
+      $or: [{ tenantId: null }, { tenantId, source: 'override', organizationId: null }],
+    })
   })
 })
 

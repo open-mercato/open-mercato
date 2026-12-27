@@ -145,7 +145,9 @@ describe('MfaChallengePanel API base', () => {
 
 describe('useMfaStatus API base', () => {
   it('loads methods and providers from the backoffice routes by default', async () => {
-    const { result } = renderHook(() => useMfaStatus())
+    const { result } = renderHook(() => useMfaStatus(), {
+      wrapper: ({ children }) => <I18nProvider locale="en" dict={{}}>{children}</I18nProvider>,
+    })
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(requestedUrls(mockApiCall)).toEqual(['/api/security/mfa/methods', '/api/security/mfa/providers'])
   })
@@ -153,7 +155,11 @@ describe('useMfaStatus API base', () => {
   it('targets the portal routes inside the provider', async () => {
     mockReadApiResultOrThrow.mockResolvedValue({ ok: true, recoveryCodes: ['AAAAA11111'] })
     const { result } = renderHook(() => useMfaStatus(), {
-      wrapper: ({ children }) => <MfaApiBaseProvider base={PORTAL_BASE}>{children}</MfaApiBaseProvider>,
+      wrapper: ({ children }) => (
+        <I18nProvider locale="en" dict={{}}>
+          <MfaApiBaseProvider base={PORTAL_BASE}>{children}</MfaApiBaseProvider>
+        </I18nProvider>
+      ),
     })
     await waitFor(() => expect(result.current.loading).toBe(false))
     expect(requestedUrls(mockApiCall)).toEqual([`${PORTAL_BASE}/methods`, `${PORTAL_BASE}/providers`])
@@ -172,7 +178,9 @@ describe('useMfaStatus API base', () => {
 
   it('keeps the backoffice remove request without a body', async () => {
     mockReadApiResultOrThrow.mockResolvedValue({ ok: true })
-    const { result } = renderHook(() => useMfaStatus())
+    const { result } = renderHook(() => useMfaStatus(), {
+      wrapper: ({ children }) => <I18nProvider locale="en" dict={{}}>{children}</I18nProvider>,
+    })
     await waitFor(() => expect(result.current.loading).toBe(false))
 
     await act(async () => {

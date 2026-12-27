@@ -57,6 +57,7 @@ type DiscoverySnapshot = {
 
 type AkeneoEnvPreset = {
   credentials: AkeneoCredentialShape
+  enabled: boolean
   force: boolean
   productLocale?: string
   categoryLocale?: string
@@ -151,6 +152,7 @@ export function readAkeneoEnvPreset(env: NodeJS.ProcessEnv = process.env): Akene
       username,
       password,
     },
+    enabled: readBooleanEnv(env, ['OM_INTEGRATION_AKENEO_ENABLED', 'OPENMERCATO_AKENEO_ENABLED', 'AKENEO_ENABLED']) ?? true,
     force: readBooleanEnv(env, ['OM_INTEGRATION_AKENEO_FORCE_PRECONFIGURE', 'OPENMERCATO_AKENEO_FORCE_PRECONFIGURE', 'AKENEO_FORCE_PRECONFIGURE']) ?? false,
     productLocale: readEnvValue(env, ['OM_INTEGRATION_AKENEO_PRODUCT_LOCALE', 'OPENMERCATO_AKENEO_PRODUCT_LOCALE', 'AKENEO_PRODUCT_LOCALE']),
     categoryLocale: readEnvValue(env, ['OM_INTEGRATION_AKENEO_CATEGORY_LOCALE', 'OPENMERCATO_AKENEO_CATEGORY_LOCALE', 'AKENEO_CATEGORY_LOCALE']),
@@ -503,7 +505,7 @@ export async function applyAkeneoEnvPreset(params: {
   await upsertSyncMapping(params.em, 'products', mappings.productsMapping as unknown as Record<string, unknown>, params.scope)
   await upsertSyncMapping(params.em, 'categories', mappings.categoriesMapping as unknown as Record<string, unknown>, params.scope)
   await upsertSyncMapping(params.em, 'attributes', mappings.attributesMapping as unknown as Record<string, unknown>, params.scope)
-  await params.integrationStateService.upsert(AKENEO_INTEGRATION_ID, { isEnabled: true }, params.scope)
+  await params.integrationStateService.upsert(AKENEO_INTEGRATION_ID, { isEnabled: preset.enabled }, params.scope)
 
   if (params.integrationLogService) {
     await params.integrationLogService.scoped(AKENEO_INTEGRATION_ID, params.scope).info(

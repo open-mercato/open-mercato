@@ -65,6 +65,8 @@ export interface AiToolExternalOptions {
    * from `externalScope.subject.id` when absent and refuses a call whose value differs.
    */
   subjectArg?: string
+  /** Optional entity type the executor requires for a pinned subject. */
+  subjectEntityType?: string
   /** Explicit declaration that the tool addresses no subject record (e.g. "list free slots"). */
   subjectFree?: boolean
 }
@@ -109,7 +111,7 @@ Gate order for `channel: 'external-runtime'` (other channels unchanged):
 | 1. Lookup | tool exists | `NOT_FOUND` |
 | 2. Exposure | `external.expose === true`, exactly one of `subjectArg` / `subjectFree`, no `agentRef` | `NOT_EXPOSED` (new) |
 | 3. ACL | `requiredFeatures` against the bound principal | `UNAUTHORIZED` |
-| 4. Subject pin | with `subjectArg`: absent → filled from `externalScope.subject.id`; different → refused; no subject in scope → refused | `SUBJECT_MISMATCH` (new) |
+| 4. Subject pin | With `subjectArg`, require a subject in scope and a matching entity type when `subjectEntityType` is declared. Fill the missing argument from the scoped ID and refuse a different ID. | `SUBJECT_MISMATCH` (new) |
 | 5. Validation | `inputSchema` on the pinned arguments | `VALIDATION_ERROR` |
 | 6. Write opt-in | `isMutation` requires `external.allowMutation === true`; `isDestructive` refused | `MUTATION_NOT_ALLOWED` (new) |
 | 7. Mutation mode | writes run only when `mutationMode === 'direct'` **and** direct mode was configured explicitly (`explicitDirectMode`); an absent mode means `deny`; `deny` and `approval` refuse, never queue | `MUTATION_REQUIRES_APPROVAL` |
@@ -190,7 +192,7 @@ No HTTP route changes. TypeScript contract changes, all additive:
 |---------|--------|
 | `AiToolDefinition` | optional `external?: AiToolExternalOptions` |
 | `McpToolContext` | `channel` union gains `'external-runtime'`; optional `externalScope` |
-| `AiToolExternalOptions` | `subjectArg`, `subjectFree` |
+| `AiToolExternalOptions` | `subjectArg`, `subjectEntityType`, `subjectFree` |
 | `ToolExecutionChannel`, `ExecuteToolOptions` | new channel value; optional `externalScope`, `explicitDirectMode` |
 | `ToolExecutionResult.errorCode` | gains `NOT_EXPOSED`, `MUTATION_NOT_ALLOWED`, `SUBJECT_MISMATCH` |
 | `McpAuditChannel`, `McpAuditPrincipal`, outcome map | `'external-runtime'`, `'external_runtime'`, three new codes |
@@ -202,6 +204,9 @@ No HTTP route changes. TypeScript contract changes, all additive:
   it. Declare `subjectFree` only for tools that address no specific record. A tool that takes any other record
   id (for example a related order) MUST check it against `context.externalScope.subject` itself; the opt-in
   review checklist calls this out.
+- Set `subjectEntityType` alongside `subjectArg` when the tool addresses a specific entity type. The executor
+  compares it with the server-resolved subject before filling or validating the argument. Existing tool
+  definitions without this optional field retain ID-only pinning.
 - Return small, speakable results. The remote model reads them aloud.
 - Mark a tool `external.allowMutation` only when it is idempotent or keyed by the caller's idempotency key.
 

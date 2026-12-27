@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { compareDecimals, decimalToString, isDecimalInput, isNegativeDecimal } from '@open-mercato/shared/lib/decimal'
+import { moneyInputSchema, moneySnapshotSchema } from '@open-mercato/shared/lib/money'
 import { CATALOG_PRODUCT_TYPES } from '@open-mercato/core/modules/catalog/data/types'
 import {
   ecommerceBrandingFontIds,
@@ -184,16 +186,64 @@ export const ecommerceStoreSeoSchema = z
 
 export type EcommerceStoreSeo = z.infer<typeof ecommerceStoreSeoSchema>
 
+const shippingTaxRateSchema = z
+  .string()
+  .trim()
+  .refine(isDecimalInput, { message: 'invalidDecimal' })
+  .transform((value) => decimalToString(value))
+  .refine((value) => !isNegativeDecimal(value) && compareDecimals(value, 100) <= 0, {
+    message: 'ecommerce.validation.shippingTaxRateInvalid',
+  })
+
+const nonNegativeAmount = (value: { amount: string }) => !isNegativeDecimal(value.amount)
+
+/** Client input: a `MoneyInput` the store CRUD route resolves (`resolveMoney`) before it is stored. */
+export const ecommerceStoreShippingFlatRateInputSchema = moneyInputSchema.refine(nonNegativeAmount, {
+  message: 'decimalMustBeNonNegative',
+  path: ['amount'],
+})
+
+/** Stored: the `MoneySnapshot` the store CRUD route wrote; read back with `restoreMoney`. */
+export const ecommerceStoreShippingFlatRateSchema = moneySnapshotSchema.strict().refine(nonNegativeAmount, {
+  message: 'decimalMustBeNonNegative',
+  path: ['amount'],
+})
+
+export const ecommerceStoreShippingSchema = z
+  .object({
+    flatRate: ecommerceStoreShippingFlatRateSchema.nullable().optional(),
+    taxRate: shippingTaxRateSchema.nullable().optional(),
+  })
+  .strict()
+
+export type EcommerceStoreShipping = z.infer<typeof ecommerceStoreShippingSchema>
+
+export const ecommerceStoreShippingInputSchema = z
+  .object({
+    flatRate: ecommerceStoreShippingFlatRateInputSchema.nullable().optional(),
+    taxRate: shippingTaxRateSchema.nullable().optional(),
+  })
+  .strict()
+
+export type EcommerceStoreShippingInput = z.infer<typeof ecommerceStoreShippingInputSchema>
+
 export const ecommerceStoreSettingsSchema = z
   .object({
     branding: ecommerceStoreBrandingSchema.prefault({}),
     contact: ecommerceStoreContactSchema.prefault({}),
     display: ecommerceStoreDisplaySchema.prefault({}),
     seo: ecommerceStoreSeoSchema.prefault({}),
+    shipping: ecommerceStoreShippingSchema.optional(),
   })
   .strict()
 
 export type EcommerceStoreSettings = z.infer<typeof ecommerceStoreSettingsSchema>
+
+export const ecommerceStoreSettingsInputSchema = ecommerceStoreSettingsSchema.extend({
+  shipping: ecommerceStoreShippingInputSchema.optional(),
+})
+
+export type EcommerceStoreSettingsInput = z.infer<typeof ecommerceStoreSettingsInputSchema>
 
 export const ecommerceStoreSettingsPatchSchema = z
   .object({
@@ -201,6 +251,7 @@ export const ecommerceStoreSettingsPatchSchema = z
     contact: ecommerceStoreContactSchema.optional(),
     display: z.object(ecommerceStoreDisplayShape).partial().strict().optional(),
     seo: ecommerceStoreSeoSchema.optional(),
+    shipping: ecommerceStoreShippingInputSchema.optional(),
   })
   .strict()
 
@@ -271,7 +322,7 @@ export const ecommerceStoreCreateSchema = z
     ...ecommerceStoreBaseShape,
     status: ecommerceStoreStatusSchema.optional().default('draft'),
     isPrimary: z.boolean().optional().default(false),
-    settings: ecommerceStoreSettingsSchema.prefault({}),
+    settings: ecommerceStoreSettingsInputSchema.prefault({}),
   })
   .strict()
   .superRefine(refineDefaultLocaleSupported)

@@ -14,6 +14,7 @@ import queryIndexCli from '../cli'
 import {
   acquireSearchTokenShadowLocks,
   buildCompactSearchTokenRows,
+  buildSearchTokenRows,
   collectNormalizedSearchTokens,
   isSearchTokenUuid,
   isTokenExcludedEntityType,
@@ -62,6 +63,44 @@ describe('Phase 2 search token compact policy & HMAC writer', () => {
 
     expect(tokens.some((row) => row.field === 'search_text')).toBe(false)
     expect(tokens.some((row) => row.field === 'display_name' && row.token === 'lovelace')).toBe(true)
+  })
+
+  it('hashes a declared tax identifier without indexing foreign keys, prefixes, or raw tokens', async () => {
+    process.env.OM_SEARCH_STORE_RAW_TOKENS = 'true'
+    const params = {
+      entityType: 'customers:customer_company_profile',
+      recordId: RECORD_UUID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      doc: {
+        tax_id: 'QA1234567890',
+        tenant_id: TENANT_ID,
+        organization_id: ORG_ID,
+        entity_id: RECORD_UUID,
+      },
+      encryptedFields: new Set(['tax_id']),
+      guardCiphertext: false,
+    }
+    const keySet = await resolveSearchTokenWriteKeySet({ tenantId: null }, { env: process.env })
+    const encryptedToken = hashSearchToken('qa1234567890', keySet.encrypted)
+
+    expect(collectNormalizedSearchTokens(params)).toEqual([
+      { field: 'tax_id', token: 'qa1234567890', domain: 'encrypted' },
+    ])
+    expect(buildCompactSearchTokenRows(params, keySet, 3, new Map([['tax_id', 7]]))).toEqual([
+      {
+        entity_type: 3,
+        entity_id: RECORD_UUID,
+        organization_id: ORG_ID,
+        tenant_id: TENANT_ID,
+        field: 7,
+        token_hash: encryptedToken.hash,
+        key_version: encryptedToken.keyVersion,
+      },
+    ])
+    expect(buildSearchTokenRows(params)).toEqual([
+      expect.objectContaining({ field: 'tax_id', token_hash: expect.any(String), token: null }),
+    ])
   })
 
   it('omits plaintext enumFields and nonSearchableMetadataFields, but retains them when encrypted or fail-closed', () => {

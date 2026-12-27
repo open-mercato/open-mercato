@@ -46,6 +46,7 @@ import {
   GRAPH_MESSAGE_TOO_LARGE_CODE,
   GraphApiError,
   isResyncRequiredError,
+  resolveGraphMaxPageBytes,
   resolveGraphPageSize,
   type GraphAuth,
   type GraphDeltaPage,
@@ -481,7 +482,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
 
     const link = state.nextLink ?? state.deltaLink
     if (!link) {
-      return this.bootstrapDelta(api, auth, pageSize, state.receivedWatermark, accountIdentifier)
+      return this.bootstrapDelta(api, auth, pageSize, state.receivedWatermark, accountIdentifier, state)
     }
 
     let page: GraphDeltaPage
@@ -547,7 +548,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     // not use up a slot.
     const doneKeySet = new Set(cursor.doneKeys)
     const candidates = page.value.filter((item) => isIngestCandidate(item, null) && !doneKeySet.has(importDoneKey(item.id)))
-    const { messages, hardFailed, failure, consumedIds } = await this.fetchAndNormalize(api, auth, candidates, accountIdentifier, remaining)
+    const { messages, hardFailed, truncated, failure, consumedIds } = await this.fetchAndNormalize(api, auth, candidates, accountIdentifier, remaining)
     if (hardFailed && consumedIds.length === 0) {
       // No progress: the resume cursor would repeat this call's cursor, which
       // the hub reports as a stuck adapter. Surface the real cause instead.
@@ -556,7 +557,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     const fetched = cursor.fetched + messages.length
     const doneKeys = [...cursor.doneKeys, ...consumedIds.map(importDoneKey)]
 
-    if (hardFailed) {
+    if (hardFailed || truncated) {
       // Re-run the same page next time, skipping every stub already dealt
       // with (skipped 404/410 stubs included).
       return {
@@ -636,6 +637,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     pageSize: number,
     previousWatermark: string | undefined,
     accountIdentifier: string,
+    resume?: Ms365ChannelState,
   ): Promise<HistoryPage> {
     const previous = parseIsoDate(previousWatermark)
     const floor = previous ?? new Date(Date.now() - BOOTSTRAP_OVERLAP_MS)
@@ -648,6 +650,9 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     const seededState: Ms365ChannelState = {
       deltaFloor: floor.toISOString(),
       receivedWatermark: floor.toISOString(),
+      ...(resume?.pageConsumedIds?.length
+        ? { pendingWatermark: resume.pendingWatermark, pageConsumedIds: resume.pageConsumedIds }
+        : {}),
     }
     return this.ingestDeltaPage(api, auth, page, seededState, accountIdentifier)
   }
@@ -666,13 +671,26 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     accountIdentifier: string,
   ): Promise<HistoryPage> {
     const floor = parseIsoDate(state.deltaFloor)
-    const candidates = page.value.filter((item) => isIngestCandidate(item, floor))
-    const { messages, hardFailed } = await this.fetchAndNormalize(api, auth, candidates, accountIdentifier)
+    const alreadyConsumed = new Set(state.pageConsumedIds ?? [])
+    const candidates = page.value.filter((item) => isIngestCandidate(item, floor) && !alreadyConsumed.has(item.id))
+    const { messages, hardFailed, truncated, consumedIds } = await this.fetchAndNormalize(api, auth, candidates, accountIdentifier)
     const now = new Date().toISOString()
 
     if (hardFailed) {
       const pinned: Ms365ChannelState = { ...state, lastSyncedAt: now }
       return { messages, nextCursor: encodeCursor(pinned), hasMore: false }
+    }
+
+    if (truncated) {
+      const consumedSet = new Set(consumedIds)
+      const consumedMax = maxReceivedDateTime(candidates.filter((item) => consumedSet.has(item.id)))
+      const resumable: Ms365ChannelState = {
+        ...state,
+        pendingWatermark: laterIso(state.pendingWatermark, consumedMax),
+        pageConsumedIds: [...alreadyConsumed, ...consumedIds],
+        lastSyncedAt: now,
+      }
+      return { messages, nextCursor: encodeCursor(resumable), hasMore: true }
     }
 
     const seenMax = maxReceivedDateTime(candidates)
@@ -708,6 +726,10 @@ class Ms365ChannelAdapter implements ChannelAdapter {
    *
    * `consumedIds` are the stubs dealt with (fetched or skipped) before the
    * loop stopped — what a replayed page skips.
+   *
+   * Once the raw bytes fetched in this call reach `OM_CHANNEL_MS365_MAX_PAGE_BYTES`
+   * the loop stops with `truncated: true`, so a page of large mail is spread
+   * over several calls instead of being held in memory at once.
    */
   private async fetchAndNormalize(
     api: GraphMailClient,
@@ -715,11 +737,16 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     stubs: GraphMessageStub[],
     accountIdentifier: string,
     maxMessages: number = Number.POSITIVE_INFINITY,
-  ): Promise<{ messages: NormalizedInboundMessage[]; hardFailed: boolean; failure?: unknown; consumedIds: string[] }> {
+  ): Promise<{ messages: NormalizedInboundMessage[]; hardFailed: boolean; truncated: boolean; failure?: unknown; consumedIds: string[] }> {
     const out: NormalizedInboundMessage[] = []
     const consumedIds: string[] = []
+    const maxPageBytes = resolveGraphMaxPageBytes()
+    let heldBytes = 0
     for (const stub of stubs) {
       if (out.length >= maxMessages) break
+      if (heldBytes >= maxPageBytes) {
+        return { messages: out, hardFailed: false, truncated: true, consumedIds }
+      }
       let rawMessage: Buffer
       try {
         rawMessage = await api.getMessageMime(auth, stub.id)
@@ -748,7 +775,7 @@ class Ms365ChannelAdapter implements ChannelAdapter {
           graphMessageId: stub.id,
           err: error,
         })
-        return { messages: out, hardFailed: true, failure: error, consumedIds }
+        return { messages: out, hardFailed: true, truncated: false, failure: error, consumedIds }
       }
       const normalized = await normalizeInboundMs365Message({
         rawMessage,
@@ -758,10 +785,11 @@ class Ms365ChannelAdapter implements ChannelAdapter {
         accountIdentifier,
         fallbackDate: parseIsoDate(stub.receivedDateTime) ?? undefined,
       })
+      heldBytes += rawMessage.byteLength
       out.push(normalized)
       consumedIds.push(stub.id)
     }
-    return { messages: out, hardFailed: false, consumedIds }
+    return { messages: out, hardFailed: false, truncated: false, consumedIds }
   }
 }
 

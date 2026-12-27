@@ -136,6 +136,7 @@ describe('setInboundSources', () => {
     expect(emitCommunicationChannelsEvent).toHaveBeenCalledWith(
       'communication_channels.channel.inbound_sources_changed',
       expect.objectContaining({ channelId: CHANNEL, nextCount: 2, usesDefault: false }),
+      { tenantId: TENANT, organizationId: ORG },
     )
   })
 

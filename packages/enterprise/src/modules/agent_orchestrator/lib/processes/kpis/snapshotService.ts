@@ -1,4 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
+import { AgentCorrection } from '../../../data/entities'
+import { readSubjectFacets } from '../subjectFacets'
 import { KPI_WINDOW_DAYS, type KpiWindow, type ProcessValueModel } from './indicators'
 import { parseKpis, parseValueModel } from './parse'
 import { parseProcessMilestones } from '../../tasks/milestones'
@@ -33,8 +38,8 @@ export type ProcessKpiSnapshot = {
 
 const DAY = 24 * 60 * 60 * 1000
 
-const AUTO_APPROVED = `(ap.disposition = 'auto_approved' or (ap.disposition = 'approved' and ap.disposition_by like 'rule:%'))`
-const HUMAN_APPROVED = `(ap.disposition = 'approved' and coalesce(ap.disposition_by, '') not like 'rule:%')`
+const AUTO_APPROVED = `(ap.disposition = 'auto_approved' or (ap.disposition = 'approved' and ap.disposition_rule is not null))`
+const HUMAN_APPROVED = `(ap.disposition = 'approved' and ap.disposition_rule is null)`
 const PENDING = `(ap.disposition is null or ap.disposition = 'pending')`
 
 type CaseRow = {
@@ -54,7 +59,7 @@ type CaseRow = {
   tokens: string | number | null
   subject_value_minor: string | number | null
   currency: string | null
-  subject_facets: Record<string, unknown> | null
+  subject_facets: unknown
   agent_ids: unknown
   proposals: number
   approved_human: number
@@ -90,6 +95,39 @@ function readMilestones(raw: unknown): Array<{ key: string; at: Date }> {
   return milestones
 }
 
+const PROCESS_INSTANCE_ENTITY_ID = 'agent_orchestrator:process_instance'
+
+/**
+ * `subject_facets` and `subject_title` are encrypted at rest (see `encryption.ts`),
+ * and a raw-SQL read bypasses the ORM decrypt hook, so each row is opened here
+ * with the caller's tenant key before the KPI engine sees it.
+ */
+export async function decryptCaseRows<Row extends Pick<CaseRow, 'subject_facets' | 'subject_title'>>(
+  em: EntityManager,
+  scope: ProcessScope,
+  rows: Row[],
+): Promise<Row[]> {
+  if (rows.length === 0) return rows
+  const service = resolveTenantEncryptionService(em)
+  if (!isEncryptedReadEnabled(service)) return rows
+  const decryptedRows: Row[] = []
+  for (const row of rows) {
+    const decrypted = await service.decryptEntityPayload(
+      PROCESS_INSTANCE_ENTITY_ID,
+      { subject_facets: row.subject_facets, subject_title: row.subject_title },
+      scope.tenantId,
+      scope.organizationId,
+      { em },
+    )
+    decryptedRows.push({
+      ...row,
+      subject_facets: decrypted.subject_facets ?? null,
+      subject_title: typeof decrypted.subject_title === 'string' ? decrypted.subject_title : null,
+    })
+  }
+  return decryptedRows
+}
+
 export function mapCaseRow(row: CaseRow): CaseFact {
   const costMicros = toNumber(row.cost_micros) ?? (toNumber(row.cost_minor) != null ? (toNumber(row.cost_minor) as number) * 10_000 : null)
   return {
@@ -97,7 +135,7 @@ export function mapCaseRow(row: CaseRow): CaseFact {
     workflowInstanceId: row.workflow_instance_id,
     status: row.status,
     subjectLabel: row.subject_label,
-    subjectTitle: row.subject_title,
+    subjectTitle: typeof row.subject_title === 'string' ? row.subject_title : null,
     outcomeType: row.outcome_type,
     currentStage: row.current_stage,
     createdAt: toDate(row.created_at) ?? new Date(0),
@@ -108,7 +146,7 @@ export function mapCaseRow(row: CaseRow): CaseFact {
     tokens: toNumber(row.tokens) ?? 0,
     subjectValueMinor: toNumber(row.subject_value_minor),
     currency: row.currency,
-    facets: row.subject_facets && typeof row.subject_facets === 'object' ? row.subject_facets : null,
+    facets: readSubjectFacets(row.subject_facets),
     proposals: row.proposals ?? 0,
     approvedByHuman: row.approved_human ?? 0,
     autoApproved: row.auto_approved ?? 0,
@@ -160,7 +198,7 @@ export async function loadCaseFactsByDefinition(
   // Scalar placeholders only: an array binding through the raw-execute layer is
   // expanded per element, so `= any(?)` would reach Postgres as a bare uuid.
   const idPlaceholders = ids.map(() => '?').join(', ')
-  const rows = (await em.getConnection().execute(
+  const rawRows = (await em.getConnection().execute(
     `with ranked as (
        select pi.id, pi.process_definition_id,
               case when pi.created_at >= ? then 'current' else 'previous' end as bucket,
@@ -228,17 +266,19 @@ export async function loadCaseFactsByDefinition(
       cap + 1,
     ],
   )) as BucketedCaseRow[]
+  const withinCap: BucketedCaseRow[] = []
+  for (const row of rawRows) {
+    const entry = result.get(row.process_definition_id)
+    if (!entry) continue
+    if ((toNumber(row.rn) ?? 0) > cap) entry[row.bucket === 'current' ? 'current' : 'previous'].truncated = true
+    else withinCap.push(row)
+  }
+  const rows = await decryptCaseRows(em, scope, withinCap)
 
   const ranked = new Map<string, { current: Array<{ rank: number; fact: CaseFact }>; previous: Array<{ rank: number; fact: CaseFact }> }>()
   for (const row of rows) {
-    const entry = result.get(row.process_definition_id)
-    if (!entry) continue
     const bucket = row.bucket === 'current' ? 'current' : 'previous'
     const rank = toNumber(row.rn) ?? 0
-    if (rank > cap) {
-      entry[bucket].truncated = true
-      continue
-    }
     const group = ranked.get(row.process_definition_id) ?? { current: [], previous: [] }
     group[bucket].push({ rank, fact: mapCaseRow(row) })
     ranked.set(row.process_definition_id, group)
@@ -333,21 +373,55 @@ export async function loadAgentFacts(em: EntityManager, scope: ProcessScope, def
     }))
 }
 
-export async function loadCorrectionReasons(em: EntityManager, scope: ProcessScope, definitionId: string, from: Date, to: Date): Promise<CorrectionReason[]> {
+/**
+ * Memory ceiling for the "top correction reasons" insight: the reasons are
+ * encrypted, so they are grouped after decryption over the most recent
+ * corrections of the window, never over the whole history.
+ */
+export const CORRECTION_REASON_SAMPLE_CAP = 500
+const CORRECTION_REASON_MAX_LENGTH = 140
+const CORRECTION_REASON_TOP = 5
+
+export async function loadCorrectionReasons(
+  em: EntityManager,
+  scope: ProcessScope,
+  definitionId: string,
+  from: Date,
+  to: Date,
+  cap = CORRECTION_REASON_SAMPLE_CAP,
+): Promise<CorrectionReason[]> {
   const rows = (await em.getConnection().execute(
-    `select left(trim(ac.reason), 140) as reason, count(*)::int as count
+    `select ac.id
        from agent_corrections ac
        join process_instances pi on pi.workflow_instance_id = ac.workflow_instance_id and pi.tenant_id = ac.tenant_id
                                and pi.organization_id = ac.organization_id
       where pi.tenant_id = ? and pi.organization_id = ? and pi.process_definition_id = ?
         and pi.deleted_at is null and pi.created_at >= ? and pi.created_at < ?
-        and ac.reason is not null and length(trim(ac.reason)) > 0
-      group by left(trim(ac.reason), 140)
-      order by count(*) desc
-      limit 5`,
-    [scope.tenantId, scope.organizationId, definitionId, from, to],
-  )) as Array<{ reason: string; count: number }>
-  return rows.map((row) => ({ reason: row.reason, count: row.count }))
+        and ac.reason is not null
+      order by ac.created_at desc, ac.id desc
+      limit ?`,
+    [scope.tenantId, scope.organizationId, definitionId, from, to, cap],
+  )) as Array<{ id: string }>
+  const ids = rows.map((row) => row.id)
+  if (ids.length === 0) return []
+  const corrections = await findWithDecryption(
+    em,
+    AgentCorrection,
+    { id: { $in: ids }, tenantId: scope.tenantId, organizationId: scope.organizationId },
+    { fields: ['id', 'tenantId', 'organizationId', 'reason'] },
+    scope,
+  )
+  const reasonById = new Map(corrections.map((correction) => [correction.id, correction.reason]))
+  const counts = new Map<string, number>()
+  for (const id of ids) {
+    const raw = reasonById.get(id)
+    const reason = typeof raw === 'string' ? raw.trim().slice(0, CORRECTION_REASON_MAX_LENGTH) : ''
+    if (!reason) continue
+    counts.set(reason, (counts.get(reason) ?? 0) + 1)
+  }
+  return Array.from(counts, ([reason, count]) => ({ reason, count }))
+    .sort((left, right) => right.count - left.count)
+    .slice(0, CORRECTION_REASON_TOP)
 }
 
 function labelStages(insights: KpiInsight[], milestones: unknown): KpiInsight[] {

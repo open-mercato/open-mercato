@@ -6,6 +6,19 @@ export type UseSudoChallengeReturn = {
   isSudoActive: boolean
 }
 
+export function useOptionalSudoChallenge(): UseSudoChallengeReturn | null {
+  const context = React.useContext(SudoContext)
+  const requireSudo = React.useCallback<UseSudoChallengeReturn['requireSudo']>(
+    async (targetIdentifier) => (context ? context.requireSudo(targetIdentifier) : null),
+    [context],
+  )
+  if (!context) return null
+  return {
+    requireSudo,
+    isSudoActive: context.isSudoActive,
+  }
+}
+
 export function useSudoChallenge(): UseSudoChallengeReturn {
   const context = React.useContext(SudoContext)
   if (!context) {

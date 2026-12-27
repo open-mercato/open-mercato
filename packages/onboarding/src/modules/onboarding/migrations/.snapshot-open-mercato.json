@@ -6,6 +6,16 @@
   "tables": [
     {
       "columns": {
+        "marketing_label_hash": {
+          "name": "marketing_label_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "mappedType": "text",
+          "default": null
+        },
         "id": {
           "name": "id",
           "type": "uuid",
@@ -315,6 +325,15 @@
           "constraint": true,
           "primary": true,
           "unique": true
+        },
+        {
+          "keyName": "onboarding_requests_retention_expires_at_idx",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"onboarding_requests_retention_expires_at_idx\" on \"onboarding_requests\" (\"expires_at\") where \"status\" in ('pending', 'expired')"
         }
       ],
       "checks": [],

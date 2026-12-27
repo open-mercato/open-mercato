@@ -245,7 +245,7 @@ import { FancyButton, type FancyButtonType } from '@open-mercato/ui/primitives/f
 
 Marketing-grade CTA with gradient bg + dual-shadow ring. Use sparingly — landing pages, AI/premium feature CTAs, brand surfaces.
 
-- `intent`: `neutral` (dark sheen) · `basic` (white with subtle shadow) · `primary` (lime → violet brand gradient) · `destructive` (red sheen)
+- `intent`: `neutral` (dark sheen), `basic` (white with subtle shadow), `primary` (lime → violet brand gradient), `ai` (pastel brand gradient pill with dark text, for AI entry points such as "Describe a view"; pair with a leading `Sparkles` icon), `destructive` (red sheen)
 - `size`: `xs` (h-8) · `sm` (h-9) · `default` (h-10)
 - `htmlType` — passes through to native `type` attribute. Defaults to `button`.
 
@@ -2123,6 +2123,7 @@ Common options:
 - `cancelLabel` / `applyLabel` — footer button labels (default: `useT('ui.timePicker.cancelButton'|'applyButton')`)
 - `statusLabel` — caption above the status chip row (default: `useT('ui.timePicker.statusLabel')`)
 - `pinnedTopActions` — sticky quick-action rows above the slot list (used for legacy "Now")
+- `allowTypedEntry` — shows a text field in the popover so a time can be typed (`1445`, `14:45`, `2:45 PM`); Enter or blur commits a valid time through the same path as a slot click, an invalid entry leaves the value untouched. Default `false`.
 - `legacyFooterActions` — link-style buttons rendered to the LEFT of Cancel/Apply
 - `format: '12h' | '24h'` — default `'12h'`
 - `trigger` — wraps the card in `Popover`; without it the card renders inline

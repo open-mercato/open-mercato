@@ -1,5 +1,4 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { invalidateDictionaryCache } from '@open-mercato/shared/lib/i18n/server'
 import en from '../../i18n/en.json'
 import pl from '../../i18n/pl.json'
@@ -43,13 +42,12 @@ function buildService(existingConfig: SsoConfig | null): SsoConfigService {
   const em = {
     findOne: jest.fn().mockResolvedValue(existingConfig),
     flush: jest.fn().mockResolvedValue(undefined),
-    getConnection: jest.fn().mockReturnValue({ execute: jest.fn().mockResolvedValue([]) }),
+    execute: jest.fn().mockResolvedValue([]),
     transactional: jest.fn(),
   }
   em.transactional.mockImplementation(async (callback: (tx: EntityManager) => Promise<unknown>) => callback(em as unknown as EntityManager))
   return new SsoConfigService(
     em as unknown as EntityManager,
-    { encryptEntityPayload: jest.fn() } as unknown as TenantDataEncryptionService,
     { resolve: jest.fn() } as unknown as SsoProviderRegistry,
     { assertConfiguration: jest.fn() } as unknown as SsoAuthorizationService,
   )

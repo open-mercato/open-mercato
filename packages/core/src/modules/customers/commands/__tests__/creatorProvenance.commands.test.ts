@@ -256,6 +256,7 @@ function makeContext(
   return {
     container: {
       resolve: <Resolved>(name: string | symbol): Resolved => {
+        if (name === 'moduleConfigService') return undefined as Resolved
         if (name === 'em') return em as Resolved
         if (name === 'dataEngine') return dataEngine as Resolved
         if (name === 'eventBus') return undefined as Resolved

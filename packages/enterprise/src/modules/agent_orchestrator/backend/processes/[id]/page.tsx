@@ -20,6 +20,7 @@ import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { CaseCostValueCard } from '../../../components/processKpis/CaseCostValueCard'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { confidenceFace, confidencePctOf } from '../../../components/cockpitStatus'
 import { shortCaseId } from '../../../components/subjectRef'
 import { isAgentPreviewUiEnabled } from '../../../lib/featureFlags'
@@ -47,6 +48,8 @@ import {
   type ProcessStateTone,
   type ProcessStep,
 } from '../../../components/processTypes'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { dayKeyOf, dayLabelOf } from './dayHelpers'
 
 type StageState = 'done' | 'current' | 'upcoming'
 
@@ -116,20 +119,6 @@ function formatAge(iso: string | null, t: ReturnType<typeof useT>): string | nul
   return t('agent_orchestrator.process.relTimeM', undefined, { minutes })
 }
 
-/** Calendar-day key used for the timeline's day dividers. */
-function dayKeyOf(iso: string | null): string {
-  if (!iso) return ''
-  return iso.slice(0, 10)
-}
-
-function dayLabelOf(dayKey: string, t: ReturnType<typeof useT>): string {
-  const today = new Date().toISOString().slice(0, 10)
-  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
-  if (dayKey === today) return t('agent_orchestrator.process.today')
-  if (dayKey === yesterday) return t('agent_orchestrator.process.yesterday')
-  return dayKey
-}
-
 function summarize(proposal: ProposalView, t: ReturnType<typeof useT>): string {
   if (proposal.rationale) return proposal.rationale
   return t('agent_orchestrator.process.stepProposed')
@@ -185,6 +174,7 @@ function buildSteps(
   proposals: ProposalView[],
   runsById: Map<string, RunView>,
   t: ReturnType<typeof useT>,
+  timeZone?: string | null,
 ): ProcessStep[] {
   const timed: Array<{ at: string; step: ProcessStep }> = []
   const proposalRunIds = new Set(proposals.map((proposal) => proposal.runId))
@@ -202,8 +192,8 @@ function buildSteps(
         actor: run.agentId,
         actorKind: 'agent',
         summary: runSummaryOf(run, t),
-        time: formatTimeShort(run.createdAt) ?? '',
-        day: dayKeyOf(run.createdAt),
+        time: formatTimeShort(run.createdAt, timeZone) ?? '',
+        day: dayKeyOf(run.createdAt, timeZone),
         detail: {
           confidence: formatConfidence(runConfidenceOf(run)),
           latency: formatDurationMs(run.latencyMs),
@@ -227,8 +217,8 @@ function buildSteps(
       actor: proposal.agentId,
       actorKind: 'agent',
       summary: summarize(proposal, t),
-      time: formatTimeShort(proposal.createdAt) ?? '',
-      day: dayKeyOf(proposal.createdAt),
+      time: formatTimeShort(proposal.createdAt, timeZone) ?? '',
+      day: dayKeyOf(proposal.createdAt, timeZone),
       detail: {
         confidence: formatConfidence(proposal.confidence ?? run?.confidence ?? null),
         latency: formatDurationMs(run?.latencyMs ?? null),
@@ -250,16 +240,17 @@ function buildSteps(
         summary: t('agent_orchestrator.process.stepDisposed', undefined, {
           disposition: t(`agent_orchestrator.disposition.${proposal.disposition}`),
         }),
-        time: formatTimeShort(proposal.updatedAt ?? proposal.createdAt) ?? '',
-        day: dayKeyOf(proposal.updatedAt ?? proposal.createdAt),
+        time: formatTimeShort(proposal.updatedAt ?? proposal.createdAt, timeZone) ?? '',
+        day: dayKeyOf(proposal.updatedAt ?? proposal.createdAt, timeZone),
         detail: {
-          confidence: proposal.dispositionBy?.startsWith('rule:') ? 'auto' : null,
+          confidence: proposal.dispositionRule ? 'auto' : null,
           latency: null,
           cost: null,
           sections: [],
           payload: {
             disposition: proposal.disposition,
-            dispositionBy: proposal.dispositionBy,
+            dispositionByUserId: proposal.dispositionByUserId,
+            dispositionRule: proposal.dispositionRule,
             dispositionReason: proposal.dispositionReason,
           },
         },
@@ -447,7 +438,9 @@ type ListResponse = { items?: Array<Record<string, unknown>> }
 export default function ProcessDetailPage({ params }: { params?: { id?: string } }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
   const workflowInstanceId = params?.id ?? ''
 
   const [projection, setProjection] = React.useState<ProcessProjection | null>(null)
@@ -464,6 +457,12 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
     async function load() {
       setIsLoading(true)
       setError(null)
+      setProjection(null)
+      setMilestoneStages([])
+      setOutcome(null)
+      setDegraded(false)
+      setProposals([])
+      setRunsById(new Map())
       // ONE read for the whole business view. The execution endpoint already
       // composes the projection, the milestones it reached against the declared
       // vocabulary, and the outcome with its resolved href — three round trips
@@ -529,8 +528,6 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
         currency: null,
         runCount: new Set([...instanceRuns.map((r) => r.id), ...proposalRows.map((p) => p.runId)]).size,
         pendingProposalCount: proposalRows.filter((p) => p.disposition === 'pending').length,
-        assigneeUserId: null,
-        teamId: null,
         waitingSince: null,
         openedAt: instanceRuns[0]?.createdAt ?? proposalRows[0]?.createdAt ?? null,
         lastActivityAt: proposalRows[proposalRows.length - 1]?.updatedAt ?? null,
@@ -576,11 +573,11 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
     return () => {
       cancelled = true
     }
-  }, [workflowInstanceId, t])
+  }, [workflowInstanceId, t, scopeVersion])
 
   const steps = React.useMemo(
-    () => buildSteps(proposals, runsById, t),
-    [proposals, runsById, t],
+    () => buildSteps(proposals, runsById, t, dateLocaleSettings.timeZone),
+    [proposals, runsById, t, dateLocaleSettings.timeZone],
   )
   const stages = React.useMemo(
     () => buildStages(proposals, projection?.currentStage ?? null),
@@ -866,7 +863,7 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
                             <span className="relative size-1.5 rounded-full bg-muted-foreground ring-2 ring-card" />
                           </span>
                           <p className="py-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                            {dayLabelOf(step.day, t)}
+                            {dayLabelOf(step.day, t, locale, dateLocaleSettings)}
                           </p>
                         </div>
                       ) : null}
@@ -912,7 +909,7 @@ export default function ProcessDetailPage({ params }: { params?: { id?: string }
           {selected ? (
             <StepDetailPanel
               step={selected}
-              dayLabel={dayLabelOf(selected.day, t)}
+              dayLabel={dayLabelOf(selected.day, t, locale, dateLocaleSettings)}
               onOpenTrace={openTrace}
               onReviewInCaseload={reviewSelectedInCaseload}
             />

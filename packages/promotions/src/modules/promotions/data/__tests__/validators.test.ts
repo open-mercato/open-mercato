@@ -20,6 +20,10 @@ import {
   ruleInputSchema,
   ruleInputSchemaFull,
   PROMOTIONS_HIDDEN_RULE_TYPES,
+  PROMOTIONS_HIDDEN_BENEFIT_TYPES,
+  MAX_EVALUATE_ITEM_QUANTITY,
+  evaluateItemSchema,
+  evaluateInputSchema,
 } from '../validators'
 
 const PROMOTION_ID = '11111111-1111-4111-8111-111111111111'
@@ -382,4 +386,109 @@ describe('promotionCurrencyGuardSchema (D-R4-27)', () => {
       }).success,
     ).toBe(true)
   })
+})
+
+describe('delivery_method rule and delivery_discount benefit on the write path', () => {
+  const deliveryBenefitConfig = { deliveryMethodCode: 'standard', discountType: 'percentage', value: '10', labels: { en: 'Free delivery' } }
+
+  it('accepts a delivery_method rule; it is no longer hidden', () => {
+    expect(PROMOTIONS_HIDDEN_RULE_TYPES).not.toContain('delivery_method')
+    const rule = { ruleType: 'delivery_method', config: { deliveryMethodCode: 'standard' } }
+    expect(ruleInputSchema.safeParse(rule).success).toBe(true)
+  })
+
+  it('accepts a delivery_discount benefit; no benefit type is hidden', () => {
+    expect(PROMOTIONS_HIDDEN_BENEFIT_TYPES).toEqual([])
+    const benefit = { benefitType: 'delivery_discount', appliesTo: 'order', config: deliveryBenefitConfig }
+    expect(benefitInputSchema.safeParse(benefit).success).toBe(true)
+  })
+
+  it('rejects a delivery_discount under any target other than order', () => {
+    const benefit = { benefitType: 'delivery_discount', appliesTo: 'line', config: deliveryBenefitConfig }
+    expect(benefitInputSchema.safeParse(benefit).success).toBe(false)
+  })
+
+  it('rejects a delivery_discount with a quantity cap', () => {
+    const benefit = {
+      benefitType: 'delivery_discount',
+      appliesTo: 'order',
+      config: { ...deliveryBenefitConfig, maxQuantity: 5 },
+    }
+    expect(benefitInputSchema.safeParse(benefit).success).toBe(false)
+  })
+
+  it.each([
+    ['selector', { selector: 'cheapest' }],
+    ['nthPosition', { nthPosition: 2 }],
+  ])('rejects a delivery_discount with %s set', (key, extra) => {
+    const benefit = { benefitType: 'delivery_discount', appliesTo: 'order', config: { ...deliveryBenefitConfig, ...extra } }
+    const result = benefitInputSchema.safeParse(benefit)
+    expect(result.success).toBe(false)
+    expect(result.error?.issues.map((issue) => issue.path.at(-1))).toContain(key)
+  })
+
+  it('accepts a delivery_discount whose selector and nthPosition are null', () => {
+    const benefit = {
+      benefitType: 'delivery_discount',
+      appliesTo: 'order',
+      config: { ...deliveryBenefitConfig, selector: null, nthPosition: null },
+    }
+    expect(benefitInputSchema.safeParse(benefit).success).toBe(true)
+  })
+
+  it('requires exactly one eligible currency for a fixed delivery_discount, none for a percentage one', () => {
+    const fixed = { benefitType: 'delivery_discount', config: { discountType: 'fixed', value: '5.00' } }
+    const percentage = { benefitType: 'delivery_discount', config: { discountType: 'percentage', value: '10' } }
+    const guard = (eligibleCurrencies: string[], benefit: typeof fixed) =>
+      promotionCurrencyGuardSchema.safeParse({ eligibleCurrencies, rules: [], benefits: [benefit] }).success
+
+    expect(guard([], fixed)).toBe(false)
+    expect(guard(['PLN', 'USD'], fixed)).toBe(false)
+    expect(guard(['USD'], fixed)).toBe(true)
+    expect(guard([], percentage)).toBe(true)
+  })
+})
+
+describe('evaluateItemSchema quantity ceiling (#13921)', () => {
+  const baseItem = {
+    lineId: 'line-1',
+    productId: PROMOTION_ID,
+    variantId: null,
+    unitPriceNet: '10.00',
+    unitPriceGross: '12.30',
+    priceIsPromotional: false,
+  }
+
+  it.each(['0', '1', '10,5', '999999999999', MAX_EVALUATE_ITEM_QUANTITY])(
+    'accepts valid evaluate item quantity %s',
+    (quantity) => {
+      const result = evaluateItemSchema.safeParse({ ...baseItem, quantity })
+      expect(result.success).toBe(true)
+    },
+  )
+
+  it.each(['1000000000000', '999999999999.99991', '9'.repeat(100), '-1'])(
+    'rejects evaluate item quantity above the ceiling or negative (%s)',
+    (quantity) => {
+      const itemResult = evaluateItemSchema.safeParse({ ...baseItem, quantity })
+      expect(itemResult.success).toBe(false)
+      if (!itemResult.success) {
+        expect(itemResult.error.issues.some((issue) => issue.path[0] === 'quantity')).toBe(true)
+      }
+
+      const payloadResult = evaluateInputSchema.safeParse({
+        items: [{ ...baseItem, quantity }],
+        currency: 'USD',
+        evaluatedAt: '2026-06-15T00:00:00.000Z',
+        buyer: { customerId: null, customerIds: [], customerGroupIds: [] },
+        customerOrderCount: null,
+        cartWeight: null,
+        codes: [],
+      })
+      expect(payloadResult.success).toBe(false)
+      if (!payloadResult.success) {
+        expect(payloadResult.error.issues.some((issue) => issue.path.join('.') === 'items.0.quantity')).toBe(true)
+      }
+    },
+  )
 })

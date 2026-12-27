@@ -1,5 +1,7 @@
 'use client'
 
+import { getWorkflowListPageBounds } from '../../../data/pagination'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import * as React from 'react'
 import Link from 'next/link'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -16,6 +18,7 @@ import { InstanceStatusBadge } from '../../../components/run/RunStatusBadge'
 import { useLiveRunUpdates } from '../../../components/run/useLiveRunUpdates'
 import { formatElapsedSince } from '../../../lib/run-duration'
 import type { FailureGroup } from '../../../lib/failure-grouping'
+import { localizeRuntimeErrorMessage } from '../../../lib/workflow-failure-message'
 import { resolveBulkReplayStartedMessage } from '../../../lib/failure-queue-messages'
 
 const PAGE_SIZE = 50
@@ -27,6 +30,7 @@ type FailureQueueRow = {
   status: string
   currentStepId: string | null
   errorMessage: string | null
+  errorDetails?: unknown
   retryCount: number
   startedAt: string
   completedAt: string | null
@@ -56,6 +60,11 @@ type BulkReplayResponse = {
  * replay targets one root cause instead of everything at once.
  */
 export default function WorkflowFailureQueuePage() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedWorkflowFailureQueuePage key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function ScopedWorkflowFailureQueuePage({ scopeVersion }: { scopeVersion: number }) {
   const t = useT()
   const queryClient = useQueryClient()
   const { payload } = useBackendChrome()
@@ -66,7 +75,7 @@ export default function WorkflowFailureQueuePage() {
   const canBulkOperate = hasFeature(payload?.grantedFeatures, 'workflows.instances.bulk_ops')
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['workflow-failure-queue', errorGroup, page],
+    queryKey: ['workflow-failure-queue', errorGroup, page, scopeVersion],
     queryFn: async () => {
       const params = new URLSearchParams({
         limit: String(PAGE_SIZE),
@@ -81,6 +90,9 @@ export default function WorkflowFailureQueuePage() {
     },
   })
 
+  const total = data?.pagination.total ?? 0
+  const bounds = getWorkflowListPageBounds(total, PAGE_SIZE)
+  const totalPages = Math.max(1, bounds.totalPages)
   const refreshQueue = React.useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['workflow-failure-queue'] })
   }, [queryClient])
@@ -150,7 +162,9 @@ export default function WorkflowFailureQueuePage() {
         meta: { truncate: true, maxWidth: 420 },
         cell: ({ row }) => {
           const attention = row.original.metadata?.attention
-          const message = row.original.errorMessage ?? attention?.reason ?? null
+          const message = row.original.errorMessage
+            ? localizeRuntimeErrorMessage(row.original.errorMessage, row.original.errorDetails, t)
+            : attention?.reason ?? null
           return (
             <div className="text-sm">
               <div className="text-foreground">
@@ -277,10 +291,10 @@ export default function WorkflowFailureQueuePage() {
             pagination={{
               page,
               pageSize: PAGE_SIZE,
-              total: data?.pagination.total ?? 0,
-              totalPages: Math.max(Math.ceil((data?.pagination.total ?? 0) / PAGE_SIZE), 1),
-              totalIsCapped: data?.pagination.totalIsCapped === true,
-              onPageChange: setPage,
+              total: bounds.reachableTotal,
+              totalPages,
+              totalIsCapped: data?.pagination.totalIsCapped === true || bounds.reachableTotal < total,
+              onPageChange: (next) => setPage(Math.min(next, totalPages)),
             }}
             emptyState={t('workflows.failureQueue.empty', 'Nothing is waiting for triage.')}
             bulkActions={

@@ -93,6 +93,7 @@ export class CommunicationChannel {
     | 'channelState'
     | 'inboundSources'
     | 'inboundSourcesUpdatedAt'
+    | 'lifecycleGeneration'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -213,6 +214,14 @@ export class CommunicationChannel {
    */
   @Property({ name: 'inbound_sources_updated_at', type: Date, nullable: true })
   inboundSourcesUpdatedAt?: Date | null
+
+  /**
+   * Monotonically increasing generation bumped by every lifecycle write that
+   * changes `status`, `is_active`, `deleted_at`, or `credentials_ref`, plus every
+   * connect/reconnect. Routine access-token refreshes never bump it.
+   */
+  @Property({ name: 'lifecycle_generation', type: 'bigint', default: 0 })
+  lifecycleGeneration: string = '0'
 
   @Property({ name: 'tenant_id', type: 'uuid' })
   tenantId!: string
@@ -345,9 +354,23 @@ export class ExternalMessage {
 @Index({ name: 'message_channel_links_message_idx', properties: ['messageId'] })
 @Index({ name: 'message_channel_links_ext_conv_idx', properties: ['externalConversationId'] })
 @Index({ name: 'message_channel_links_ext_msg_idx', properties: ['externalMessageId'] })
-@Unique({ name: 'message_channel_links_message_uq', properties: ['messageId'] })
+@Index({
+  name: 'message_channel_links_payload_retention_created_at_idx',
+  expression:
+    `create index "message_channel_links_payload_retention_created_at_idx" on "message_channel_links" ("created_at") where "channel_payload" is not null and ("direction" = 'inbound' or ("direction" = 'outbound' and "delivery_status" not in ('pending', 'queued')))`,
+})
+@Index({
+  name: 'message_channel_links_message_joint_uq',
+  expression:
+    'create unique index "message_channel_links_message_joint_uq" on "message_channel_links" ("message_id") where "external_participant_id" is null',
+})
+@Index({
+  name: 'message_channel_links_message_participant_uq',
+  expression:
+    'create unique index "message_channel_links_message_participant_uq" on "message_channel_links" ("message_id", "external_participant_id") where "external_participant_id" is not null',
+})
 export class MessageChannelLink {
-  [OptionalProps]?: 'createdAt' | 'deliveryStatus' | 'externalMessageId' | 'channelPayload' | 'channelContentType' | 'interactiveState' | 'channelMetadata' | 'organizationId'
+  [OptionalProps]?: 'createdAt' | 'deliveryStatus' | 'externalMessageId' | 'channelPayload' | 'channelContentType' | 'interactiveState' | 'channelMetadata' | 'organizationId' | 'externalParticipantId'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -362,6 +385,10 @@ export class MessageChannelLink {
 
   @Property({ name: 'external_message_id', type: 'uuid', nullable: true })
   externalMessageId?: string | null
+
+  /** Logical link to messages.message_external_participant.id (cross-module, no DB FK). Set for a "send separately" delivery; NULL for a joint send. */
+  @Property({ name: 'external_participant_id', type: 'uuid', nullable: true })
+  externalParticipantId?: string | null
 
   @Property({ name: 'provider_key', type: 'text' })
   providerKey!: string
@@ -581,6 +608,7 @@ export class ChannelThreadToken {
 @Entity({ tableName: 'channel_ingest_dead_letters' })
 @Index({ name: 'channel_ingest_dead_letters_channel_idx', properties: ['channelId', 'tenantId'] })
 @Index({ name: 'channel_ingest_dead_letters_created_idx', properties: ['tenantId', 'createdAt'] })
+@Index({ name: 'channel_ingest_dead_letters_created_at_idx', properties: ['createdAt'] })
 export class ChannelIngestDeadLetter {
   [OptionalProps]?:
     | 'createdAt'
@@ -670,6 +698,12 @@ export class SystemEmailDelivery {
 
   @Property({ name: 'attempts', type: 'int', default: 0 })
   attempts: number = 0
+
+  @Property({ name: 'claimed_until', type: Date, nullable: true })
+  claimedUntil?: Date | null
+
+  @Property({ name: 'next_attempt_at', type: Date, nullable: true })
+  nextAttemptAt?: Date | null
 
   @Property({ name: 'recipient', type: 'text', nullable: true })
   recipient?: string | null

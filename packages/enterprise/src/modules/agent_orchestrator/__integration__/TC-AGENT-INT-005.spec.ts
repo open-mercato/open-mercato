@@ -63,10 +63,10 @@ const englishMessages = JSON.parse(
 ) as Record<string, string>
 
 const POLICY_CHECK_RULES = [
-  { id: 'quotes', kind: 'evidence_quote', onViolation: 'drop' },
-  { id: 'policy-ids', kind: 'reference_exists', onViolation: 'drop' },
-  { id: 'policies-read', kind: 'tool_consulted', onViolation: 'flag' },
-  { id: 'confidence', kind: 'custom', onViolation: 'flag' },
+  { id: 'quotes', kind: 'evidence_quote', onViolation: 'drop', sourceKind: 'input' },
+  { id: 'policy-ids', kind: 'reference_exists', onViolation: 'drop', sourceKind: null },
+  { id: 'policies-read', kind: 'tool_consulted', onViolation: 'flag', sourceKind: null },
+  { id: 'confidence', kind: 'custom', onViolation: 'flag', sourceKind: null },
 ]
 const INTEGRITY_OUTCOMES = ['clean', 'repaired', 'flagged', 'not_applicable', 'needs_review']
 
@@ -79,7 +79,7 @@ type GuardrailCheckListBody = {
   items?: Array<{ id?: string; kind?: string; result?: string; ruleId?: string | null }>
 }
 type AgentDetailBody = {
-  integrityRules?: Array<{ id?: string; kind?: string; onViolation?: string | null; reviewRoute?: string | null }>
+  integrityRules?: Array<{ id?: string; kind?: string; onViolation?: string | null; reviewRoute?: string | null; sourceKind?: string | null }>
   integritySetVersion?: string | null
 }
 type ScorersBody = { scorers?: Array<{ scorerKey?: string; kind?: string }> }
@@ -181,7 +181,7 @@ test.describe('TC-AGENT-INT-005: integrity review and untrusted inputs', () => {
     })
     expect(policyAgent.status(), await policyAgent.text()).toBe(200)
     const policyBody = await readJsonSafe<AgentDetailBody>(policyAgent)
-    expect((policyBody?.integrityRules ?? []).map(({ id, kind, onViolation }) => ({ id, kind, onViolation })))
+    expect((policyBody?.integrityRules ?? []).map(({ id, kind, onViolation, sourceKind }) => ({ id, kind, onViolation, sourceKind })))
       .toEqual(POLICY_CHECK_RULES)
     for (const rule of policyBody?.integrityRules ?? []) expect(rule.reviewRoute).toBeNull()
     expect(typeof policyBody?.integritySetVersion).toBe('string')
@@ -200,6 +200,16 @@ test.describe('TC-AGENT-INT-005: integrity review and untrusted inputs', () => {
     const guardrailCheck = (scorerBody?.scorers ?? []).find((scorer) => scorer.scorerKey === 'guardrail_check')
     expect(guardrailCheck, 'the guardrail_check scorer is registered').toBeTruthy()
     expect(guardrailCheck?.kind).toBe('deterministic')
+  })
+
+  test('agent configuration shows the run input source on the quotes rule', async ({ page }) => {
+    await login(page, 'admin')
+    await page.goto(`/backend/agents/${POLICY_CHECK_AGENT_ID}?tab=configuration`, { waitUntil: 'domcontentloaded' })
+    const rules = page.getByTestId('agent-integrity-rule')
+    const quoteRule = rules.filter({ has: page.getByText('quotes', { exact: true }) })
+    const sourceLabel = englishMessage('agent_orchestrator.agentDetail.integrity.sourceKind.input')
+    await expect(quoteRule.getByText(sourceLabel, { exact: true })).toBeVisible()
+    await expect(rules.getByText(sourceLabel, { exact: true })).toHaveCount(1)
   })
 
   test('the trace page renders the review hold and untrusted-input check labels', async ({ page, request }) => {

@@ -728,6 +728,7 @@ These are standard staff RBAC features controlling access to the admin interface
 }
 ```
 - Success `200`: `{ "ok": true }` (always 200, never reveals if email exists)
+- Issuing a link retires the customer's earlier unused reset links; only the most recent link works.
 
 #### Password Reset Confirm
 - `POST /api/customer-accounts/password/reset-confirm`
@@ -739,7 +740,7 @@ These are standard staff RBAC features controlling access to the admin interface
   "password": "NewSecureP@ss2"
 }
 ```
-- Success `200`: `{ "ok": true }` — Revokes all existing sessions.
+- Success `200`: `{ "ok": true }` — Revokes all existing sessions and retires the customer's other unused reset links.
 - Error `401`: `"Invalid or expired reset token"`.
 
 #### Accept Invitation
@@ -1156,7 +1157,7 @@ export function extractFeatureStrings(entries: FeatureEntry[]): string[] {
 - `packages/core/src/modules/auth/services/rbacService.ts`: Replace private `matchFeature` and `hasAllFeatures` methods with imports from `@open-mercato/shared/lib/auth/featureMatch`. The class methods become thin wrappers or are removed entirely.
 - This is a backward-compatible refactor: the public API of `RbacService` does not change.
 
-## Migration & Compatibility
+## Migration & Backward Compatibility
 
 ### Database Migrations
 - 9 new tables, no modifications to existing tables.
@@ -1177,6 +1178,13 @@ export function extractFeatureStrings(entries: FeatureEntry[]): string[] {
 - The guard in `getAuthFromRequest()` is additive (only affects tokens that were never valid before).
 - The `matchFeature` extraction is a pure refactor — staff RBAC behavior is identical.
 - New module registration is additive.
+
+### Reset link retirement after password changes (2026-12-14)
+- Every customer password write — portal password change, staff reset-password, reset-link confirmation, and email verification with a password — goes through `CustomerUserService.updatePassword`, which locks (`FOR UPDATE`) and writes `customer_users` and then deletes the customer's unused `customer_user_password_resets` rows in the caller's transaction. Used rows stay until the cleanup worker removes them.
+- `CustomerTokenService.createPasswordReset` (self-service request worker and staff send-reset-link) inserts the new reset row and then deletes the customer's earlier unused ones, in one transaction. It takes no explicit lock on `customer_users`; the insert's foreign key check takes a key-share lock on it.
+- Lock order: every customer credential flow locks the `customer_users` row before any reset row. Reset confirmation locks the user row (`FOR UPDATE`) before it consumes its link; email verification locks it before setting the password; portal and staff password changes lock it through `updatePassword` before writing it and deleting links; issuance reaches it through the foreign key check before deleting older links. Concurrent flows for one customer therefore wait on the user row instead of deadlocking over reset rows. A redemption that waits on an uncommitted password change finds its link gone and is rejected; of two links redeemed at the same time, the second is rejected; a link whose issuance overlaps a password change is either retired by it or issued after it commits.
+- No API, event, DI, or schema change. Customers who still need recovery after a password change request a new link. Links issued before the upgrade are retired on the customer's next password change or reset-link request. See the [upgrade note](../../../upgrade-notes/unreleased/2026-12-14-customer-portal-reset-link-retirement.md).
+- Not covered: magic links stay valid after a password change, and two concurrent reset requests can each leave a live link.
 
 ### Integration Points for Consuming Modules
 Consuming modules (storefront, PRM) integrate by:
@@ -1615,6 +1623,52 @@ The following capabilities are explicitly deferred from the current scope. They 
 - Exceeded limits trigger workflow engine (SPEC workflows module) for approval routing.
 - **No changes to `customer_accounts` RBAC needed**: Purchase limits are separate from feature-based RBAC. They operate on financial thresholds, not access permissions.
 
+## Portal availability at API boundaries (#9162)
+
+The existing tenant-scoped `portal_enabled` boolean also gates customer authentication.
+`requireCustomerPortalEnabled` resolves the optional feature-toggle service through DI,
+uses the authenticated or stored-token tenant, and throws a dispatcher-supported
+`CrudHttpError(403)` when disabled. Missing service/toggle retains the existing enabled
+default. Invalid toggle configuration fails closed with 503; operational read failures
+propagate rather than granting access. Existing feature-toggle cache semantics apply.
+
+The shared live-user validation gates both API and server-cookie authentication before
+loading permissions. Protected Customer Accounts routes surface the HTTP denial.
+Optional identity lookups and server components receive an absent identity for disabled
+portals. Password login, signup,
+magic-link and password-reset requests check before account lookup or email delivery.
+Magic-link/email verification, password-reset confirmation and invitation acceptance
+check the stored credential's tenant before atomic consumption or account creation.
+Token/invitation service methods accept an optional final `beforeConsume` callback;
+existing callers retain their signatures and behavior. Session refresh checks the
+persisted user's tenant before refreshing. Logout remains available for revocation;
+staff administration and public domain-discovery endpoints retain their behavior.
+
+### Migration & Backward Compatibility for portal availability
+
+This intentionally narrows STABLE HTTP authentication behavior: requests that previously
+bypassed a disabled portal now return 403, including existing cookie/bearer sessions.
+Retaining the bypass as a compatibility bridge would retain the vulnerability. Route
+URLs, payloads, cookie names, JWT shape, ACL IDs, token TTLs and database schema remain
+unchanged. Operators who intentionally need customer API access must enable the portal
+for that tenant; clients must treat 403 as unavailable rather than retrying sign-in.
+Tokens blocked by this check remain unused and can be retried after re-enabling, subject
+to their original expiry. Existing accounts and sessions are neither deleted nor revoked.
+See the [security exception record](../../../upgrade-notes/security-exceptions/2026-11-15-disabled-portal-api.md) for migration guidance and pending human signoff.
+
+### Regression coverage
+
+- `api/__tests__/portal-access.route.test.ts`: all nine public/token/refresh entry points
+  reject before account, token, email, event or session writes; tenant isolation, optional
+  service/toggle defaults and configuration failures.
+- `__tests__/tenant-authentication.test.ts`: existing cookie/bearer sessions, SSR denial,
+  optional identity resolution, protected profile denial, re-enabling, real magic-link
+  consumption and invitation side-effect ordering.
+- `__tests__/customerTokenService.test.ts`: email/reset guards run before atomic updates.
+- `__integration__/TC-PORTAL-014-disabled-api.spec.ts`: isolated tenant/user/token/session
+  fixtures exercise HTTP 403 across auth routes and existing sessions, verify unused
+  tokens/unaccepted invitations/no signup, and prove a second enabled tenant still works.
+
 ## Signup verification compatibility
 
 Signup and verification keep their existing response shapes, routes, and event IDs. The signup password becomes optional. The verification route accepts an optional new password. Integrations using token-only verification can send the customer to the existing password-reset or magic-link path. No schema migration is required.
@@ -1622,6 +1676,10 @@ Signup and verification keep their existing response shapes, routes, and event I
 Invitation acceptance can retire an active, unverified registration that has never signed in within the invitation's organization. Acceptance creates a separate verified identity with the invitation's roles and scope. Verified, previously used, inactive, and other-organization accounts still conflict. Previously verified accounts retain their existing credentials.
 
 ## Changelog
+
+### 2026-12-14 — Reset link retirement on password changes (#12569)
+
+Customer password changes retire the customer's unused password reset links in the same transaction, and issuing a reset link retires earlier unused ones. Reset confirmation now locks the user row before its link, so all customer credential flows lock the user row first. Renamed the migration section to Migration & Backward Compatibility.
 
 ### 2026-12-10 — Scoped customer role validation (#7620)
 
@@ -1636,6 +1694,9 @@ The data backfill provisions missing role definitions and preserves existing rol
 ### 2026-11-21 — Verified signup credentials (#9107)
 
 - Set the signup password through the verification link. Revoke previous sessions on first verification, defer CRM linking until verification, and let staff invitations replace pending registrations in their organization.
+
+### 2026-11-15
+- Enforce the existing portal availability setting at customer API/auth boundaries (#9162).
 
 ### 2026-04-29 (v5 — Portal signup messaging alignment)
 - **Portal signup success UX fix**: The portal signup page no longer promises immediate login after a `202 Accepted` response. It now tells users to check email for next steps before signing in, which stays compatible with anti-enumeration responses, email verification, and tenants that require manual activation.

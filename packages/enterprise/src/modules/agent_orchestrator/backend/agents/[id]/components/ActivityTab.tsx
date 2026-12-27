@@ -7,6 +7,7 @@ import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primiti
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { ConfidenceFaceValue } from '../../../../components/cockpitStatus'
 import { formatDurationMs, formatTimeShort, formatTokens } from '../../../../components/types'
 import { buildRunRows, outcomeVariant, titleCase } from './workspaceShared'
@@ -22,6 +23,7 @@ type ActivityTabProps = {
 
 export function ActivityTab({ agentId, runs, proposals }: ActivityTabProps) {
   const t = useT()
+  const { timeZone } = useDateLocaleSettings()
   const router = useRouter()
   const [facet, setFacet] = React.useState<Facet>('all')
   const rows = React.useMemo(() => buildRunRows(runs, proposals), [runs, proposals])
@@ -110,7 +112,7 @@ export function ActivityTab({ agentId, runs, proposals }: ActivityTabProps) {
                         {t(`agent_orchestrator.agentDetail.outcome.${run.outcome}`, titleCase(run.outcome))}
                       </StatusBadge>
                     </TableCell>
-                    <TableCell className="text-right tabular-nums text-muted-foreground">{formatTimeShort(run.when) ?? ''}</TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">{formatTimeShort(run.when, timeZone) ?? ''}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

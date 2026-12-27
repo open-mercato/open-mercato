@@ -31,6 +31,8 @@ import { Migration20260126100000 } from '../../scheduler/dist/modules/scheduler/
 import { Migration20260126143000 } from '../../scheduler/dist/modules/scheduler/migrations/Migration20260126143000.js'
 import { Migration20261211120000 } from '../../scheduler/dist/modules/scheduler/migrations/Migration20261211120000.js'
 import { Migration20261212120000 } from '../../scheduler/dist/modules/scheduler/migrations/Migration20261212120000.js'
+import { Migration20261214120000 } from '../../scheduler/dist/modules/scheduler/migrations/Migration20261214120000.js'
+import { Migration20261214141758 } from '../../scheduler/dist/modules/scheduler/migrations/Migration20261214141758.js'
 import {
   createPostgresActiveClockCallbacks,
   listPostgresScheduleExecutionsInEm,
@@ -43,6 +45,7 @@ import postgresTriggerMetadata from '../../scheduler-provider-postgres/package.j
 import { postgresSchedulerTriggerProvider } from '../../scheduler-provider-postgres/dist/index.js'
 import kafkaMetadata from '../package.json' with { type: 'json' }
 import { queueDriver } from '../dist/index.js'
+import { waitForKafkaGroupCoordinator } from './kafka-group-readiness.mjs'
 
 const KAFKA_IMAGE = process.env.OM_KAFKA_TEST_IMAGE || 'apache/kafka:3.9.1'
 const POSTGRES_IMAGE = process.env.OM_PG_TEST_IMAGE || 'postgres:17-alpine'
@@ -189,6 +192,8 @@ describe('Enterprise Kafka Redis-free Scheduler Execution qualification (Phase 3
     await runMigration(Migration20261212120000, 'up')
     await runMigration(Migration20261212120000, 'down')
     await runMigration(Migration20261212120000, 'up')
+    await runMigration(Migration20261214120000, 'up')
+    await runMigration(Migration20261214141758, 'up')
 
     // Register example module with a scheduler-safe target queue so execute-schedule.worker authorizes it.
     registerModules([
@@ -229,10 +234,13 @@ describe('Enterprise Kafka Redis-free Scheduler Execution qualification (Phase 3
     const schedDlt = `om.test.sched.dlt.${suffix}`
     const targetWork = `om.test.target.work.${suffix}`
     const targetDlt = `om.test.target.dlt.${suffix}`
+    const schedulerGroup = `om.test.sched.workers.${suffix}`
+    const targetGroup = `om.test.target.workers.${suffix}`
     await createTopic(schedWork, 2)
     await createTopic(schedDlt, 1)
     await createTopic(targetWork, 2)
     await createTopic(targetDlt, 1)
+    await waitForKafkaGroupCoordinator(admin, [schedulerGroup, targetGroup])
 
     await resetSchedulerTriggerProviderRuntimeForTests()
     await resetQueueHost()
@@ -249,7 +257,7 @@ describe('Enterprise Kafka Redis-free Scheduler Execution qualification (Phase 3
           tls: false,
           topic: schedWork,
           deadLetterTopic: schedDlt,
-          consumerGroup: `om.test.sched.workers.${suffix}`,
+          consumerGroup: schedulerGroup,
           partitionKey: 'tenant-id',
         },
         'example-todos-bulk-complete': {
@@ -258,7 +266,7 @@ describe('Enterprise Kafka Redis-free Scheduler Execution qualification (Phase 3
           tls: false,
           topic: targetWork,
           deadLetterTopic: targetDlt,
-          consumerGroup: `om.test.target.workers.${suffix}`,
+          consumerGroup: targetGroup,
           partitionKey: 'tenant-id',
         },
       },

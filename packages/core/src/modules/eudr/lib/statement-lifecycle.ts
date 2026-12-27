@@ -1,5 +1,4 @@
 import type { EudrStatementStatus } from '../data/validators'
-import { getCountryRiskTier } from './reference-data'
 
 export const EUDR_STATEMENT_TRANSITIONS: Record<EudrStatementStatus, readonly EudrStatementStatus[]> = {
   draft: ['submitted', 'archived'],
@@ -18,7 +17,7 @@ export function isStatementReadOnly(status: EudrStatementStatus): boolean {
 }
 
 export function canDeleteStatement(status: EudrStatementStatus): boolean {
-  return !isStatementReadOnly(status)
+  return status === 'draft'
 }
 
 export const EUDR_AMEND_GUARDED_FIELDS = [
@@ -45,6 +44,9 @@ export type GateAssessmentView = {
   conclusion: string
   countryRisks: Array<{ country: string; tier: string }>
   reviewDueAt: Date | string | null
+  documented: boolean
+  current: boolean
+  unresolved: boolean
   hasConcernAnswers: boolean
   hasCompletedMitigation: boolean
 } | null
@@ -72,16 +74,23 @@ function hasSameCountries(left: Set<string>, right: Set<string>): boolean {
 export function evaluateSubmissionGate(input: {
   actorRole: string | null
   referencedStatementsCount: number
+  activityType?: string | null
+  quantityKg?: string | number | null
+  inconsistent?: boolean
+  missingHs?: boolean
   submissions: GateSubmissionView[]
   latestAssessment: GateAssessmentView
   now?: Date
 }): GateResult {
   const reasons: string[] = []
 
-  if (input.actorRole === 'sme_trader') {
-    if (input.referencedStatementsCount < 1) reasons.push('referencedStatementsRequired')
-    return { allowed: reasons.length === 0, reasons }
+  // A reference alone cannot establish supplier role, primary-operator eligibility
+  // or the trader's recordkeeping obligations.
+  if (input.actorRole !== 'operator' || !['import', 'export'].includes(input.activityType ?? '')) {
+    reasons.push('manualReview')
   }
+  if (!(Number(input.quantityKg) > 0) || input.missingHs) reasons.push('filingDataMissing')
+  if (input.inconsistent) reasons.push('evidenceMismatch')
 
   if (input.submissions.length === 0) reasons.push('noSubmissions')
   if (input.submissions.some((submission) => submission.status !== 'verified' || submission.completenessScore !== 100)) {
@@ -96,21 +105,14 @@ export function evaluateSubmissionGate(input: {
       .map((submission) => normalizeCountry(submission.originCountry))
       .filter((country): country is string => country !== null),
   )
-  const allCountriesPresent = input.submissions.length > 0 && input.submissions.every((submission) => normalizeCountry(submission.originCountry) !== null)
-  const tiers = [...currentCountries].map((country) => getCountryRiskTier(country))
-  const simplifiedDueDiligenceSatisfied = allCountriesPresent && tiers.length > 0 && tiers.every((tier) => tier === 'low')
-
-  if (!simplifiedDueDiligenceSatisfied) {
-    const assessment = input.latestAssessment
-    if (assessment == null || assessment.conclusion !== 'negligible') reasons.push('riskConclusionMissing')
-    if (assessment != null) {
-      const assessedCountries = new Set(assessment.countryRisks.map((risk) => risk.country.trim().toUpperCase()).filter((country) => country.length > 0))
-      if (!hasSameCountries(currentCountries, assessedCountries)) reasons.push('riskAssessmentStale')
-
-      const reviewDueAt = parseDate(assessment.reviewDueAt)
-      if (reviewDueAt !== null && reviewDueAt.getTime() < (input.now ?? new Date()).getTime()) reasons.push('riskReviewOverdue')
-      if (assessment.hasConcernAnswers && !assessment.hasCompletedMitigation) reasons.push('mitigationIncomplete')
-    }
+  const assessment = input.latestAssessment
+  if (!assessment?.documented || assessment.conclusion !== 'negligible') reasons.push('riskConclusionMissing')
+  if (assessment) {
+    const assessedCountries = new Set(assessment.countryRisks.map((risk) => risk.country.trim().toUpperCase()))
+    if (!assessment.current || !hasSameCountries(currentCountries, assessedCountries)) reasons.push('riskAssessmentStale')
+    const due = parseDate(assessment.reviewDueAt)
+    if (!due || due.getTime() < (input.now ?? new Date()).getTime()) reasons.push('riskReviewOverdue')
+    if (assessment.unresolved || (assessment.hasConcernAnswers && !assessment.hasCompletedMitigation)) reasons.push('mitigationIncomplete')
   }
 
   return { allowed: reasons.length === 0, reasons }

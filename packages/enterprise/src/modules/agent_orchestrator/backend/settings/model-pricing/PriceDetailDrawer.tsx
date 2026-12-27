@@ -17,11 +17,14 @@ import { Slider } from '@open-mercato/ui/primitives/slider'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { deleteCrud } from '@open-mercato/ui/backend/utils/crud'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { simulateCache } from '../../../lib/pricing/costCalculator'
 import type { PriceRule } from '../../../lib/pricing/types'
 import { formatCost, formatDateTime } from '../../../components/types'
@@ -33,7 +36,7 @@ type Props = {
   canManage: boolean
   onOpenChange: (open: boolean) => void
   onAddVersion: (prefill: OverridePrefill) => void
-  onChanged: () => void
+  onChanged: (() => void) | (() => Promise<void>)
 }
 
 function RulesTable({ rules, locale }: { rules: PriceRule[]; locale: string }) {
@@ -138,48 +141,69 @@ function CacheSimulator({ version, locale }: { version: PriceVersionView; locale
 export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion, onChanged }: Props) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const [versions, setVersions] = React.useState<PriceVersionView[] | null>(null)
   const [loadFailed, setLoadFailed] = React.useState(false)
+  const [retirements, setRetirements] = React.useState<Array<{ modelKey: string; versionId: string }>>([])
   const { runMutation, retryLastMutation } = useGuardedMutation<Record<string, unknown>>({
     contextId: 'agent_orchestrator.pricing.detail',
   })
 
+  const selectedKey = React.useRef<string | null>(null)
   const historySeq = React.useRef(0)
-  const loadHistory = React.useCallback(async (target: Pick<CatalogItemView, 'provider' | 'model'>) => {
+  const loadHistory = React.useCallback(async (target: Pick<CatalogItemView, 'key' | 'provider' | 'model'>) => {
+    if (selectedKey.current !== target.key) return
     const seq = ++historySeq.current
     setVersions(null)
     setLoadFailed(false)
     const params = new URLSearchParams({ provider: target.provider, model: target.model })
-    const call = await apiCall<{ items?: PriceVersionView[] }>(`/api/agent_orchestrator/pricing/history?${params.toString()}`)
-    if (seq !== historySeq.current) return
-    if (call.ok) setVersions(call.result?.items ?? [])
+    const call = await apiCall<{ items?: PriceVersionView[] }>(`/api/agent_orchestrator/pricing/history?${params.toString()}`).catch(() => null)
+    if (selectedKey.current !== target.key || seq !== historySeq.current) return
+    if (call?.ok) setVersions(call.result?.items ?? [])
     else setLoadFailed(true)
   }, [])
 
+  const itemKey = item?.key ?? null
   const itemProvider = item?.provider ?? null
   const itemModel = item?.model ?? null
-  React.useEffect(() => {
-    if (itemProvider && itemModel) void loadHistory({ provider: itemProvider, model: itemModel })
-  }, [itemProvider, itemModel, loadHistory])
+  React.useLayoutEffect(() => {
+    selectedKey.current = itemKey
+    if (itemKey && itemProvider && itemModel) void loadHistory({ key: itemKey, provider: itemProvider, model: itemModel })
+    return () => { selectedKey.current = null }
+  }, [itemKey, itemProvider, itemModel, loadHistory])
 
-  const current = versions?.find((version) => version.id === item?.pricingVersionId && !version.retiredAt) ?? null
+  const activeVersion = versions?.find((version) => version.id === item?.pricingVersionId)
+  const retiringVersionId = retirements.find((retirement) => retirement.modelKey === itemKey)?.versionId ?? null
+  const retiringActivePrice = retiringVersionId != null && retiringVersionId === item?.pricingVersionId
+  const priceUnavailable = retiringActivePrice || Boolean(activeVersion?.retiredAt)
+  const current = priceUnavailable ? null : activeVersion ?? null
 
   const retire = React.useCallback(async (version: PriceVersionView) => {
-    if (!item) return
+    if (!item || retiringVersionId) return
+    const retirement = { modelKey: item.key, versionId: version.id }
+    setRetirements((pending) => [...pending, retirement])
     try {
-      await runMutation({
-        operation: () => deleteCrud('agent_orchestrator/pricing/overrides', version.id),
-        context: { contextId: 'agent_orchestrator.pricing.detail', retryLastMutation, versionId: version.id },
-        mutationPayload: { id: version.id },
-      })
-    } catch {
-      flash(t('agent_orchestrator.pricing.flash.retireError'), 'error')
-      return
+      try {
+        await runMutation({
+          operation: () =>
+            withScopedApiRequestHeaders(buildOptimisticLockHeader(version.updatedAt), () =>
+              deleteCrud('agent_orchestrator/pricing/overrides', version.id),
+            ),
+          context: { contextId: 'agent_orchestrator.pricing.detail', retryLastMutation, versionId: version.id },
+          mutationPayload: { id: version.id },
+        })
+      } catch (error) {
+        if (!surfaceRecordConflict(error, t, { onRefresh: () => void loadHistory(item) })) {
+          flash(t('agent_orchestrator.pricing.flash.retireError'), 'error')
+        }
+        return
+      }
+      flash(t('agent_orchestrator.pricing.flash.retired'), 'success')
+      await Promise.all([loadHistory(item), onChanged()])
+    } finally {
+      setRetirements((pending) => pending.filter((entry) => entry !== retirement))
     }
-    flash(t('agent_orchestrator.pricing.flash.retired'), 'success')
-    await loadHistory(item)
-    onChanged()
-  }, [item, runMutation, retryLastMutation, t, loadHistory, onChanged])
+  }, [item, retiringVersionId, runMutation, retryLastMutation, t, loadHistory, onChanged])
 
   return (
     <Drawer open={item != null} onOpenChange={onOpenChange}>
@@ -187,10 +211,10 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
         <DrawerHeader leading={<CircleDollarSign className="size-5" />}>
           <span className="text-xs font-medium uppercase tracking-wide text-brand-violet">{item?.provider}</span>
           <DrawerTitle className="font-mono">{item?.model}</DrawerTitle>
-          {item ? (
+          {item && !priceUnavailable ? (
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <Tag variant={SOURCE_TAG_VARIANT[item.source] ?? 'neutral'}>{t(`agent_orchestrator.pricing.source.${item.source}`)}</Tag>
-              <span>{t('agent_orchestrator.pricing.effectiveSince', 'In force since {date}', { date: formatDateTime(item.effectiveFrom, locale) ?? '—' })}</span>
+              <span>{t('agent_orchestrator.pricing.effectiveSince', 'In force since {date}', { date: formatDateTime(item.effectiveFrom, locale, dateLocaleSettings) ?? '—' })}</span>
               {item.contextWindow ? (
                 <span>{t('agent_orchestrator.pricing.contextWindow', 'Context {tokens}', { tokens: formatTokens(item.contextWindow, locale) })}</span>
               ) : null}
@@ -224,7 +248,7 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
                           <Tag variant={SOURCE_TAG_VARIANT[version.source] ?? 'neutral'}>{t(`agent_orchestrator.pricing.source.${version.source}`)}</Tag>
                           {inForce ? <Tag variant="success">{t('agent_orchestrator.pricing.inForce')}</Tag> : null}
                           {version.retiredAt ? <Tag variant="neutral">{t('agent_orchestrator.pricing.retired')}</Tag> : null}
-                          <span className="text-xs text-muted-foreground">{formatDateTime(version.effectiveFrom, locale)}</span>
+                          <span className="text-xs text-muted-foreground">{formatDateTime(version.effectiveFrom, locale, dateLocaleSettings)}</span>
                         </div>
                         <span className="tabular-nums text-muted-foreground">
                           {t('agent_orchestrator.pricing.inOut', 'in {input} · out {output}', {
@@ -234,7 +258,7 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
                         </span>
                       </div>
                       {canManage && version.source === 'override' && !version.retiredAt ? (
-                        <Button variant="ghost" size="sm" onClick={() => void retire(version)}>
+                        <Button variant="ghost" size="sm" disabled={retiringVersionId != null} onClick={() => void retire(version)}>
                           {t('agent_orchestrator.pricing.retire')}
                         </Button>
                       ) : null}
@@ -248,6 +272,7 @@ export function PriceDetailDrawer({ item, canManage, onOpenChange, onAddVersion,
         {canManage && item ? (
           <DrawerFooter className="shrink-0 border-t border-border">
             <Button
+              disabled={retiringVersionId != null || priceUnavailable}
               onClick={() =>
                 onAddVersion({
                   provider: item.provider,

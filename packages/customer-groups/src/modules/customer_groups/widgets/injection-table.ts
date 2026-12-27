@@ -29,6 +29,13 @@ export const injectionTable: ModuleInjectionTable = {
       icon: 'users',
       priority: -30,
     },
+    {
+      widgetId: 'customer_groups.injection.credit-panel',
+      kind: 'tab',
+      groupLabel: 'customer_groups.groups.creditTab.title',
+      icon: 'credit-card',
+      priority: 46,
+    },
   ],
   'detail:customers.company:tabs': [
     {
@@ -37,6 +44,13 @@ export const injectionTable: ModuleInjectionTable = {
       groupLabel: 'customer_groups.groups.personTab.title',
       icon: 'users',
       priority: -30,
+    },
+    {
+      widgetId: 'customer_groups.injection.credit-panel',
+      kind: 'tab',
+      groupLabel: 'customer_groups.groups.creditTab.title',
+      icon: 'credit-card',
+      priority: 46,
     },
   ],
 }

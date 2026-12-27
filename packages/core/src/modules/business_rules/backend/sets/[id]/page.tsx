@@ -2,34 +2,31 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { useRouter, usePathname } from 'next/navigation'
+import { usePathname } from 'next/navigation'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
 import type { CrudField } from '@open-mercato/ui/backend/CrudForm'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Button } from '@open-mercato/ui/primitives/button'
-import { apiFetch, withScopedApiHeaders } from '@open-mercato/ui/backend/utils/api'
-import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { apiCallOrThrow, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildOptimisticLockHeader, extractOptimisticLockConflict, extractRecordLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from '@open-mercato/ui/backend/injection/recordContext'
-import { readJsonSafe } from '@open-mercato/ui/backend/utils/serverErrors'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { useOrganizationScopeDetail } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { z } from 'zod'
-import { RuleSetMembers } from '@open-mercato/core/modules/business_rules/components/RuleSetMembers'
+import { createRuleSetFormSchema, type RuleSetFormValues } from '../../../components/formConfig'
+import { RuleSetMembers } from '../../../components/RuleSetMembers'
 
-const ruleSetFormSchema = z.object({
-  setId: z.string().min(1).max(50),
-  setName: z.string().min(1).max(200),
-  description: z.string().max(5000).optional().nullable(),
-  enabled: z.boolean().optional(),
-})
+const MembersContext = React.createContext<React.ComponentProps<typeof RuleSetMembers> | null>(null)
 
-type RuleSetFormValues = z.infer<typeof ruleSetFormSchema>
+function MembersSection() {
+  const membersProps = React.useContext(MembersContext)
+  return membersProps ? <RuleSetMembers {...membersProps} /> : null
+}
 
 type RuleSetDetail = {
   id: string
@@ -54,117 +51,105 @@ type RuleSetDetail = {
 }
 
 export default function EditRuleSetPage({ params }: { params?: { id?: string } }) {
-  const router = useRouter()
   const pathname = usePathname()
   const setId = params?.id
 
   const t = useT()
-  const { organizationId, tenantId } = useOrganizationScopeDetail()
+  const orgScopeVersion = useOrganizationScopeVersion()
+  const ruleSetFormSchema = React.useMemo(() => createRuleSetFormSchema(t), [t])
+  const queryKey = React.useMemo(() => ['business-rules', 'sets', 'detail', setId, orgScopeVersion], [setId, orgScopeVersion])
+  const { runMutation, retryLastMutation } = useGuardedMutation({ contextId: 'business_rules.ruleSetMember' })
   const queryClient = useQueryClient()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
   const { data: ruleSet, isLoading, error } = useQuery({
-    queryKey: ['business-rules', 'sets', setId],
-    queryFn: async () => {
-      const response = await apiFetch(`/api/business_rules/sets/${setId}`)
-      if (!response.ok) {
-        throw new Error(t('business_rules.sets.errors.fetchFailed'))
-      }
-      const result = await response.json()
-      return result as RuleSetDetail
-    },
+    queryKey,
+    queryFn: ({ signal }) => readApiResultOrThrow<RuleSetDetail>(
+      '/api/business_rules/sets/' + encodeURIComponent(setId ?? ''),
+      { signal },
+      { errorMessage: t('business_rules.sets.errors.fetchFailed') },
+    ),
     enabled: !!setId,
   })
 
   const handleSubmit = async (values: RuleSetFormValues) => {
-    const payload = {
-      id: setId,
-      ...values,
-    }
-
-    const updateSet = () => apiFetch('/api/business_rules/sets', {
+    await apiCallOrThrow('/api/business_rules/sets', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
-    const headers = buildOptimisticLockHeader(ruleSet?.updatedAt ?? null)
-    const response = Object.keys(headers).length
-      ? await withScopedApiHeaders(headers, updateSet)
-      : await updateSet()
-
-    if (!response.ok) {
-      const body = (await readJsonSafe<Record<string, unknown>>(response)) ?? {}
-      const message =
-        (typeof body.error === 'string' && body.error) ||
-        (typeof body.message === 'string' && body.message) ||
-        t('business_rules.sets.errors.updateFailed')
-      throw new CrudHttpError(response.status, { ...body, error: message })
-    }
-
+      headers: { 'Content-Type': 'application/json', ...buildOptimisticLockHeader(ruleSet?.updatedAt) },
+      body: JSON.stringify({ id: setId, ...values }),
+    }, { errorMessage: t('business_rules.sets.errors.updateFailed') })
     flash(t('business_rules.sets.messages.updated'), 'success')
-    queryClient.invalidateQueries({ queryKey: ['business-rules', 'sets', setId] })
+    await queryClient.invalidateQueries({ queryKey: ['business-rules', 'sets'] })
   }
 
-  const handleAddMember = async (ruleId: string, sequence: number) => {
-    const result = await apiCall(`/api/business_rules/sets/${setId}/members`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ruleId,
-        sequence,
-        enabled: true,
-      }),
-    })
-
-    if (result.ok) {
-      flash(t('business_rules.sets.members.messages.added'), 'success')
-      queryClient.invalidateQueries({ queryKey: ['business-rules', 'sets', setId] })
-    } else {
-      const error = result.result as { error?: string; message?: string } | null
-      if (error?.error?.includes('duplicate') || error?.message?.includes('exists')) {
-        flash(t('business_rules.sets.members.messages.alreadyExists'), 'error')
-      } else {
-        flash(t('business_rules.sets.members.messages.addFailed'), 'error')
+  const saveMembers = React.useCallback(async (
+    method: 'POST' | 'PUT' | 'DELETE',
+    changes: Array<Record<string, unknown>>,
+  ) => {
+    const isCurrent = () => getCurrentOrganizationScopeVersion() === orgScopeVersion
+    if (!setId || !changes.length || !isCurrent()) return false
+    const url = '/api/business_rules/sets/' + encodeURIComponent(setId) + '/members'
+    const refresh = () => queryClient.invalidateQueries({ queryKey })
+    try {
+      await runMutation({
+        context: { recordId: setId, entityId: 'business_rules:rule_set', retryLastMutation },
+        headerMode: 'request-local',
+        mutationPayload: { setId, method, changes },
+        isCurrent,
+        operation: async (headers) => {
+          for (const change of changes) {
+            if (!isCurrent()) return
+            const target = method === 'DELETE' ? url + '?memberId=' + encodeURIComponent(String(change.memberId)) : url
+            await apiCallOrThrow(target, {
+              method,
+              headers: { 'Content-Type': 'application/json', ...headers },
+              body: method === 'DELETE' ? undefined : JSON.stringify(change),
+            })
+          }
+        },
+        onSuccess: async () => {
+          await refresh()
+          if (!isCurrent()) return
+          const messages = {
+            POST: t('business_rules.sets.members.messages.added'),
+            PUT: t('business_rules.sets.members.messages.updated'),
+            DELETE: t('business_rules.sets.members.messages.removed'),
+          }
+          flash(messages[method], 'success')
+        },
+      })
+      return isCurrent()
+    } catch (error) {
+      if (!isCurrent()) return false
+      // Guarded mutations already display the persistent record conflict banner.
+      if (!extractOptimisticLockConflict(error) && !extractRecordLockConflict(error)) {
+        const duplicate = (error as { status?: number } | null)?.status === 409
+        const messages = {
+          POST: duplicate ? t('business_rules.sets.members.messages.alreadyExists') : t('business_rules.sets.members.messages.addFailed'),
+          PUT: t('business_rules.sets.members.messages.updateFailed'),
+          DELETE: t('business_rules.sets.members.messages.removeFailed'),
+        }
+        flash(messages[method], 'error')
       }
+      // A reorder can span multiple requests. Recover the persisted order after a partial save.
+      if (changes.length > 1) await refresh()
+      return false
     }
-  }
+  }, [setId, orgScopeVersion, queryClient, queryKey, retryLastMutation, runMutation, t])
 
-  const handleUpdateMember = async (memberId: string, updates: { sequence?: number; enabled?: boolean }) => {
-    const result = await apiCall(`/api/business_rules/sets/${setId}/members`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        memberId,
-        ...updates,
-      }),
-    })
-
-    if (result.ok) {
-      flash(t('business_rules.sets.members.messages.updated'), 'success')
-      queryClient.invalidateQueries({ queryKey: ['business-rules', 'sets', setId] })
-    } else {
-      flash(t('business_rules.sets.members.messages.updateFailed'), 'error')
-    }
-  }
-
-  const handleRemoveMember = async (memberId: string, ruleName: string) => {
-    const confirmed = await confirm({
-      title: t('business_rules.sets.members.confirm.remove', { name: ruleName }),
-      variant: 'destructive',
-    })
-    if (!confirmed) return
-
-    const result = await apiCall(`/api/business_rules/sets/${setId}/members?memberId=${memberId}`, {
-      method: 'DELETE',
-    })
-
-    if (result.ok) {
-      flash(t('business_rules.sets.members.messages.removed'), 'success')
-      queryClient.invalidateQueries({ queryKey: ['business-rules', 'sets', setId] })
-    } else {
-      flash(t('business_rules.sets.members.messages.removeFailed'), 'error')
-    }
-  }
+  const membersProps = React.useMemo<React.ComponentProps<typeof RuleSetMembers>>(() => ({
+    members: ruleSet?.members ?? [],
+    onAdd: (ruleId, sequence) => saveMembers('POST', [{ ruleId, sequence, enabled: true }]),
+    onUpdate: async (memberId, updates) => { await saveMembers('PUT', [{ memberId, ...updates }]) },
+    onReorder: async (changes) => { await saveMembers('PUT', changes) },
+    onRemove: async (memberId, ruleName) => {
+      const confirmed = await confirm({
+        title: t('business_rules.sets.members.confirm.remove', { name: ruleName }),
+        variant: 'destructive',
+      })
+      if (confirmed) await saveMembers('DELETE', [{ memberId }])
+    },
+  }), [ruleSet?.members, saveMembers, confirm, t])
 
   const fields: CrudField[] = React.useMemo(() => [
     {
@@ -207,7 +192,6 @@ export default function EditRuleSetPage({ params }: { params?: { id?: string } }
   }, [ruleSet])
 
   const formGroups = React.useMemo(() => {
-    if (!ruleSet) return []
     return [
       {
         id: 'details',
@@ -219,17 +203,10 @@ export default function EditRuleSetPage({ params }: { params?: { id?: string } }
         id: 'members',
         title: t('business_rules.sets.edit.membersSection'),
         column: 1 as const,
-        component: () => (
-          <RuleSetMembers
-            members={ruleSet.members}
-            onAdd={handleAddMember}
-            onUpdate={handleUpdateMember}
-            onRemove={handleRemoveMember}
-          />
-        ),
+        component: MembersSection,
       },
     ]
-  }, [t, ruleSet, handleAddMember, handleUpdateMember, handleRemoveMember])
+  }, [t])
 
   // Publish page-load record context to the AppShell-owned `backend:record:current`
   // mount so the enterprise record_locks widget resolves the rule set + id
@@ -279,19 +256,22 @@ export default function EditRuleSetPage({ params }: { params?: { id?: string } }
   return (
     <Page>
       <PageBody>
-        <CrudForm
-          title={t('business_rules.sets.edit.title')}
-          titleHeadingLevel={1}
-          backHref="/backend/sets"
-          schema={ruleSetFormSchema}
-          fields={fields}
-          initialValues={initialValues}
-          optimisticLockUpdatedAt={ruleSet.updatedAt}
-          onSubmit={handleSubmit}
-          cancelHref="/backend/sets"
-          submitLabel={t('business_rules.sets.form.update')}
-          groups={formGroups}
-        />
+        <MembersContext.Provider value={membersProps}>
+          <CrudForm
+            key={String(orgScopeVersion) + "/" + setId}
+            title={t('business_rules.sets.edit.title')}
+            titleHeadingLevel={1}
+            backHref="/backend/sets"
+            schema={ruleSetFormSchema}
+            fields={fields}
+            initialValues={initialValues}
+            optimisticLockUpdatedAt={ruleSet.updatedAt}
+            onSubmit={handleSubmit}
+            cancelHref="/backend/sets"
+            submitLabel={t('business_rules.sets.form.update')}
+            groups={formGroups}
+          />
+        </MembersContext.Provider>
       </PageBody>
       {ConfirmDialogElement}
     </Page>

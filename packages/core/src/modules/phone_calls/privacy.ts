@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'phone_calls.calls',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'The controller sets call record periods according to the reason for contact and applicable obligations.',
+      },
       subjectKinds: ['customers:person'],
       identifierKinds: ['person_id', 'phone', 'email'],
       tables: [
@@ -19,6 +23,10 @@ export const privacy: PrivacyModuleDeclaration = {
     },
     {
       id: 'phone_calls.transcripts',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'The controller sets transcript periods according to the documented recording purpose.',
+      },
       subjectKinds: ['customers:person'],
       tables: ['phone_call_transcript_versions'],
       handler: 'phoneCallsTranscriptPrivacyHandler',

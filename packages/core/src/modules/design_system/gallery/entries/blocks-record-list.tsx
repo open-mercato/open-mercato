@@ -4,6 +4,7 @@ import { recordListFixtures } from '@open-mercato/ui/blocks/record-list/fixtures
 import { recordListPropsSchema, type RecordListItem } from '@open-mercato/ui/blocks/contracts/record-list'
 import { Progress } from '@open-mercato/ui/primitives/progress'
 import type { GalleryEntry } from '../types'
+import { useLocalizeBlockExample } from '../demos/localize-block-example'
 
 const TASK_PROGRESS: Record<string, number> = { 'task-1': 80, 'task-2': 45, 'task-3': 10 }
 
@@ -27,10 +28,11 @@ function TaskRow({ item }: { item: RecordListItem }) {
 }
 
 function CustomRowExample() {
+  const localize = useLocalizeBlockExample()
   return (
     <RecordList
-      title="Open tasks"
-      items={taskItems}
+      title={localize('Open tasks')}
+      items={localize(taskItems)}
       onItemClick={() => undefined}
       onItemAction={() => undefined}
       renderItem={(item) => <TaskRow item={item} />}

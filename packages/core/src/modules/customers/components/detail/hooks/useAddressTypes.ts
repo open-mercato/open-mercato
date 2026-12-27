@@ -1,13 +1,9 @@
 import * as React from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import {
-  customerDictionaryQueryOptions,
-  ensureCustomerDictionary,
-  invalidateCustomerDictionary,
-} from './useCustomerDictionary'
+import { invalidateCustomerDictionary, useCustomerDictionary } from './useCustomerDictionary'
 
 export type AddressTypeOption = { value: string; label: string }
 
@@ -31,10 +27,7 @@ export function useAddressTypes(t: Translator, enabled = true): UseAddressTypesR
   const [creating, setCreating] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
 
-  const { data, isLoading, isFetching, refetch } = useQuery({
-    ...customerDictionaryQueryOptions('address-types', scopeVersion),
-    enabled,
-  })
+  const { data, isLoading, isFetching, error: loadError } = useCustomerDictionary('address-types', scopeVersion, undefined, enabled)
 
   const options = React.useMemo<AddressTypeOption[]>(() => {
     if (!enabled || !data?.entries) return EMPTY_OPTIONS
@@ -75,8 +68,6 @@ export function useAddressTypes(t: Translator, enabled = true): UseAddressTypesR
           return
         }
         await invalidateCustomerDictionary(queryClient, 'address-types')
-        await ensureCustomerDictionary(queryClient, 'address-types', scopeVersion)
-        await refetch()
       } catch (err) {
         const message =
           err instanceof Error && err.message
@@ -88,16 +79,14 @@ export function useAddressTypes(t: Translator, enabled = true): UseAddressTypesR
         setCreating(false)
       }
     },
-    [creating, enabled, queryClient, refetch, scopeVersion, t],
+    [creating, enabled, queryClient, t],
   )
 
   const refresh = React.useCallback(async () => {
     if (!enabled) return
     setError(null)
     await invalidateCustomerDictionary(queryClient, 'address-types')
-    await ensureCustomerDictionary(queryClient, 'address-types', scopeVersion)
-    await refetch()
-  }, [enabled, queryClient, refetch, scopeVersion])
+  }, [enabled, queryClient])
 
   React.useEffect(() => {
     if (!enabled) {
@@ -112,7 +101,7 @@ export function useAddressTypes(t: Translator, enabled = true): UseAddressTypesR
     options,
     map,
     loading: enabled && (isLoading || isFetching || creating),
-    error: enabled ? error : null,
+    error: enabled ? error ?? loadError?.message ?? null : null,
     createType,
     refresh,
   }

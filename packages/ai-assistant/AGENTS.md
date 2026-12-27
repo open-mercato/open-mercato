@@ -356,6 +356,7 @@ The unified AI runtime picks the first configured provider from `llmProviderRegi
 | `OLLAMA_API_KEY` | Ollama (local) | `llama3.3` | `OLLAMA_BASE_URL` |
 | `OPENROUTER_API_KEY` | OpenRouter | `meta-llama/llama-3.3-70b-instruct` | `OPENROUTER_BASE_URL` |
 | `LM_STUDIO_API_KEY` | LM Studio (local) | *(empty — auto-detects loaded model)* | `LM_STUDIO_BASE_URL` |
+| `CHEAPER_INFERENCE_API_KEY` | Cheaper Inference | `gpt-5.4-mini` | `CHEAPER_INFERENCE_BASE_URL` |
 
 At least one MUST be set, else the runtime throws `AiModelFactoryError` (`code: 'no_provider_configured'`) on first invocation. Full matrix: `/framework/ai-assistant/overview`.
 
@@ -371,7 +372,7 @@ Process-wide defaults (Phase 0 of spec
 
 | Variable | Purpose |
 |----------|---------|
-| `OM_AI_PROVIDER` | Optional. Names the registered provider id to prefer when multiple are configured. Provider-only preferences can fall through when unconfigured; when paired with `OM_AI_MODEL`, the named provider must be configured. Built-in ids: `anthropic`, `google`, `openai`, `deepinfra`, `atlas-cloud`, `groq`, `together`, `fireworks`, `azure`, `litellm`, `ollama`, `openrouter`, `lm-studio`. The legacy `OPENCODE_PROVIDER` env is read as a backward-compatibility fallback. |
+| `OM_AI_PROVIDER` | Optional. Names the registered provider id to prefer when multiple are configured. Provider-only preferences can fall through when unconfigured; when paired with `OM_AI_MODEL`, the named provider must be configured. Built-in ids: `anthropic`, `google`, `openai`, `deepinfra`, `atlas-cloud`, `groq`, `together`, `fireworks`, `azure`, `litellm`, `ollama`, `openrouter`, `lm-studio`, `cheaperinference`. The legacy `OPENCODE_PROVIDER` env is read as a backward-compatibility fallback. |
 | `OM_AI_MODEL` | Optional. Process-wide model id used when neither caller override, `OM_AI_<MODULE>_MODEL`, nor `agentDefaultModel` applies. Slash-qualified ids (e.g. `openai/gpt-5-mini`) consume the provider axis at the same step — DeepInfra ids that already contain slashes (`meta-llama/Llama-3.3-70B-Instruct-Turbo`) stay intact via the registry-membership guard. The legacy `OPENCODE_MODEL` env is read as a backward-compatibility fallback. |
 
 `OM_AI_*` are the canonical names; the legacy `OPENCODE_PROVIDER` / `OPENCODE_MODEL` envs stay bound to the OpenCode Code Mode stack and are also honored here as backward-compatibility fallbacks — see "Coexistence with OpenCode Code Mode" below.
@@ -1115,6 +1116,14 @@ console.log('[AI Chat] DIAGNOSTIC - Request received:', {
 | `done` event never emitted | Promise.race bug | See Step 4 above |
 | Multiple `session-authorized` events | Creating new session each time | sessionId not passed to backend |
 
+## Request handling
+
+- Resolve scope in `api/request-scope.ts`. Filter audit queries by authorized organizations.
+- Use `lib/pending-action-error.ts` on reads and writes. Keep bounded validation paths, codes and types. Leave legacy input and stack empty.
+- Check provenance and owner access in `lib/chat-attachment-access.ts`. History allows 32 trimmed IDs per message. Opaque IDs are display-only. Live turns allow 20 UUIDs.
+- Dispose each MCP request or tool scope even on abort.
+- Lock overrides before insert or update. Keep the edit version while dirty. Clearing a model preserves loop, moderation and allowlist settings.
+
 ## Troubleshooting
 
 | Symptom | Likely Cause | Fix |
@@ -1134,30 +1143,19 @@ console.log('[AI Chat] DIAGNOSTIC - Request received:', {
 
 ### Tier 1: Server-Level Authentication
 
-Use this tier to validate that requests come from an authorized AI agent (e.g., OpenCode).
-
-```
-Request → Check x-api-key header → Validate against the api_keys table (findApiKeyBySecret)
-```
-
 | Aspect | MUST rules |
 |--------|------------|
 | **Header** | MUST use `x-api-key` — no other header name |
 | **Value** | MUST be a valid, non-expired `omk_` API-key secret from the `api_keys` table |
-| **Delivery to OpenCode** | `MCP_SERVER_API_KEY` env var when set (wins); otherwise the file at `MCP_SERVER_API_KEY_FILE` — the containerized stacks' `mcp` service provisions it idempotently via `mercato ai_assistant mcp:ensure-api-key` into the shared `mcp_shared` volume |
+| **Delivery to OpenCode** | `MCP_SERVER_API_KEY` takes precedence over `MCP_SERVER_API_KEY_FILE`. The `mcp` container uses `mcp:ensure-api-key` in `mcp_shared`. |
 | **Configured In** | Generated into `opencode.jsonc` by `docker/opencode/entrypoint.sh` |
 | **Validation** | Prefix-indexed lookup + bcrypt verification (`findApiKeyBySecret`) |
+| **Discovery** | The configured, owner-verified, roleless `__mcp_server__` key lists schemas within exposure and mutation policy. A session header applies its ACL. |
 | **Result** | Grants transport access only; tool calls fail closed (`UNAUTHORIZED`) without `_sessionToken` — no fallback (#5173) |
 
 **Code reference**: `packages/ai-assistant/src/modules/ai_assistant/lib/http-server.ts`
 
 ### Tier 2: User-Level Authentication (Session Tokens)
-
-Use this tier to identify the actual user and load their permissions for each tool call.
-
-```
-Tool call → Extract _sessionToken → Lookup in DB → Load ACL → Check permissions
-```
 
 | Aspect | MUST rules |
 |--------|------------|
@@ -1368,36 +1366,17 @@ MUST use `.passthrough()` — without it, `_sessionToken` gets stripped by Zod v
 
 ### Apply Per-Tool ACL Checks
 
-Each tool call MUST validate permissions using the session's ACL:
-
-```typescript
-// http-server.ts
-if (tool.requiredFeatures?.length) {
-  const hasAccess = hasRequiredFeatures(
-    tool.requiredFeatures,
-    effectiveContext.userFeatures,
-    effectiveContext.isSuperAdmin
-  )
-  if (!hasAccess) {
-    return {
-      content: [{ type: 'text', text: JSON.stringify({
-        error: `Insufficient permissions for tool "${tool.name}". Required: ${tool.requiredFeatures.join(', ')}`,
-        code: 'UNAUTHORIZED'
-      })}],
-      isError: true
-    }
-  }
-}
-```
+Each tool call MUST check `hasRequiredFeatures(tool.requiredFeatures, effectiveContext.userFeatures, effectiveContext.isSuperAdmin)` and return `isError: true` with `code: 'UNAUTHORIZED'` on denial.
 
 ### Exposure, List Filtering, Audit and Approval Mode
 
 Full reference: [`mcp.mdx`](../../apps/docs/docs/framework/ai-assistant/mcp.mdx) → "Exposure, audit and mutation modes".
 
-- MUST resolve exposure through `resolveMcpExposureConfig` (CLI flag > `OM_MCP_*` env > default) and filter with `isToolExposed` / `filterToolsForCaller` (`lib/mcp-exposure.ts`) in all three servers — never re-implement allow/deny or feature filtering inline.
-- `mcp:serve-http` registers per request only tools passing exposure + the list principal's ACL (session user from `x-om-session-token`, else the API key's ACL), so `tools/list` == callable set; per-call ACL still runs.
-- MUST audit every `tools/call` and `/tools/execute` via `recordMcpToolCall` (`lib/mcp-audit.ts`, `access_logs` kind `ai_assistant.mcp_tool_call`): best-effort, bounded, argument names only (never values), correlation id from `x-correlation-id` echoed as `_meta.correlationId`.
-- MUST pass `channel` + `mutationMode` to `executeTool` from MCP/tools-api callers. `deny` hides and refuses mutations (`MUTATION_REQUIRES_APPROVAL`); `approval` queues an `ai_pending_actions` row (`channel` `mcp`/`tools-api`) and never runs the handler. Raw-tool rows are re-checked at confirm (`tool_not_exposed`, `approver_features_denied`, `requester_revoked`, `requester_features_denied`) and executed as the approver. Chat rows stay owner-only; MCP rows are owner-or-approver (`ai_assistant.pending_actions.approve`).
+- MUST resolve exposure via `resolveMcpExposureConfig` (CLI > `OM_MCP_*` > default) and filter with `isToolExposed` / `filterToolsForCaller` (`lib/mcp-exposure.ts`) in all three servers.
+- `mcp:serve-http` registers per request only tools passing exposure + list-principal ACL (`x-om-session-token`, else API key ACL), so `tools/list` == callable set; per-call ACL still runs.
+- MUST audit every `tools/call` and `/tools/execute` via `recordMcpToolCall` (`lib/mcp-audit.ts`, kind `ai_assistant.mcp_tool_call`): best-effort, bounded, arg names only, `x-correlation-id` echoed as `_meta.correlationId`.
+- MUST record MCP HTTP transport auth rejections (`lib/mcp-audit.ts`): bad `x-om-session-token` on a valid API key writes a bounded tenant-scoped `access_logs` row via `recordMcpTransportAuthFailure` (kind `ai_assistant.mcp_transport_auth`, never logging the token); missing/bad/throttled API keys emit a rate-limited `warn` + metric via `logTransportAuthRejection` (`keyPrefix` only when matching `^omk_[0-9a-f]{8}$`, no pre-auth DB writes).
+- MUST pass `channel` + `mutationMode` to `executeTool` from MCP/tools-api callers. `deny` hides and refuses mutations (`MUTATION_REQUIRES_APPROVAL`); `approval` queues `ai_pending_actions` (`channel` `mcp`/`tools-api`) without running the handler; confirm re-checks exposure, approver and requester (`tool_not_exposed`, `approver_features_denied`, `requester_revoked`, `requester_features_denied`) and runs as approver. Chat rows stay owner-only; MCP rows are owner-or-approver (`ai_assistant.pending_actions.approve`).
 
 ### Agent Tools
 
@@ -1437,13 +1416,11 @@ Agents that need multi-step tool loops configure the `loop` block on `AiAgentDef
 
 ### 2026-07-07 - Containerized MCP server + file-based key delivery
 
-**What changed**:
-- New CLI command `mercato ai_assistant mcp:ensure-api-key --file <path> [--name] [--email] [--rotate]` (`cli.ts` + `lib/mcp-ensure-api-key.ts`): idempotently ensures a valid `__mcp_server__` API key exists (anchored on the plaintext secret file — the DB stores only bcrypt hashes) and rotates it when the file secret no longer resolves. The key is created with `createdBy` = the superadmin user (resolved via the encrypted-email-aware `$or` emailHash lookup) so header-only MCP calls get an ACL context; stale-key cleanup is scoped to the owner's tenant. The secret is never printed or logged.
-- The fullapp compose stacks gain a dedicated `mcp` service (port 3001) that reuses the app image, waits for the app over HTTP, provisions the key into the shared `mcp_shared` volume (world-readable inside the volume — the OpenCode container reads it as a non-root user; the volume boundary is the security boundary), then runs `mcp:serve-http`.
-- `docker/opencode/entrypoint.sh` gains a file fallback: when `MCP_SERVER_API_KEY` is empty and `MCP_SERVER_API_KEY_FILE` is set, it waits for MCP `/health` before reading the file; on timeout or read failure it starts headerless (old degraded behavior) with loud warnings instead of crash-looping.
-- `GET /api/ai_assistant/settings` `mcpKeyConfigured` now also validates a file-delivered key against the `api_keys` table (existence alone would go stale across DB resets).
-
-**Backward compatibility**: additive. With `MCP_SERVER_API_KEY_FILE` unset the OpenCode entrypoint behaves byte-for-byte as before; host-MCP mode (`yarn mcp:serve` + `MCP_SERVER_API_KEY`) is unchanged. Spec: `.ai/specs/2026-07-07-windows-one-command-agentic-dev-environment.md`.
+- `mercato ai_assistant mcp:ensure-api-key --file <path> [--name] [--email] [--rotate]` reuses a valid `__mcp_server__` key or rotates it if the file no longer matches the stored bcrypt hash. Never log the secret. Scope cleanup to the provisioner's tenant. See `cli.ts` and `lib/mcp-ensure-api-key.ts`.
+- Bind the roleless transport key to the provisioner's tenant, organization and user. The session authorizes tools. Hybrid development resolves live roles.
+- Fullapp's `mcp` service reuses the app image, waits for HTTP readiness, provisions `mcp_shared`, then runs `mcp:serve-http` on port 3001. File mode is `0600` locally and `0640` with group `54817` for non-root OpenCode in fullapp.
+- `docker/opencode/entrypoint.sh` prefers `MCP_SERVER_API_KEY`, then reads `MCP_SERVER_API_KEY_FILE` after MCP `/health`. Timeout or read failure warns and starts headerless. Host MCP and unset-file behavior are unchanged.
+- `GET /api/ai_assistant/settings` checks the file key against `api_keys` for `mcpKeyConfigured` after DB resets. See `.ai/specs/2026-07-07-windows-one-command-agentic-dev-environment.md`.
 
 ### 2026-08-05 - @app module entries are compiled, not raw TS
 

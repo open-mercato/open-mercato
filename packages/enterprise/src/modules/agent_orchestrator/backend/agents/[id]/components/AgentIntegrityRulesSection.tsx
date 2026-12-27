@@ -6,8 +6,22 @@ import { Tag } from '@open-mercato/ui/primitives/tag'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { SectionHeader } from '@open-mercato/ui/backend/SectionHeader'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import type { AgentDetailView, IntegrityRuleView } from '../../../../components/types'
+import type { AgentDetailView, IntegrityRuleQuoteSourceKind, IntegrityRuleView } from '../../../../components/types'
 import { guardrailKindLabelKey, humanizeRuleId } from '../../../../components/guardrailEvidence'
+
+const QUOTE_SOURCE_KIND_LABEL_KEY: Record<IntegrityRuleQuoteSourceKind, string> = {
+  input: 'agent_orchestrator.agentDetail.integrity.sourceKind.input',
+  fromItem: 'agent_orchestrator.agentDetail.integrity.sourceKind.fromItem',
+  fromToolResult: 'agent_orchestrator.agentDetail.integrity.sourceKind.fromToolResult',
+  fromCitableSources: 'agent_orchestrator.agentDetail.integrity.sourceKind.fromCitableSources',
+}
+
+const QUOTE_SOURCE_KIND_FALLBACK: Record<IntegrityRuleQuoteSourceKind, string> = {
+  input: 'Run input',
+  fromItem: 'Input field',
+  fromToolResult: 'Tool result',
+  fromCitableSources: 'Context sources',
+}
 
 type AgentIntegrityRulesSectionProps = {
   agent: Pick<AgentDetailView, 'integrityRules' | 'integritySetVersion'>
@@ -129,6 +143,11 @@ export function AgentIntegrityRulesSection({ agent, bare = false }: AgentIntegri
                   {rule.description ? <p className="text-sm text-muted-foreground">{rule.description}</p> : null}
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                     <Tag variant="neutral">{t(guardrailKindLabelKey(rule.kind === 'custom' ? 'custom_integrity' : rule.kind), rule.kind)}</Tag>
+                    {rule.sourceKind ? (
+                      <Tag variant="info">
+                        {t(QUOTE_SOURCE_KIND_LABEL_KEY[rule.sourceKind], QUOTE_SOURCE_KIND_FALLBACK[rule.sourceKind])}
+                      </Tag>
+                    ) : null}
                     <code className="font-mono text-xs" title={rule.id}>{rule.id}</code>
                     <RuleBinding rule={rule} />
                   </div>

@@ -4,6 +4,7 @@ import path from 'node:path'
 import { createResolver, type ModuleEntry, type PackageResolver } from '../../resolver'
 import { generateEntityIds } from '../entity-ids'
 import { generateModuleDi } from '../module-di'
+import { generateModuleInstrumentation } from '../module-instrumentation'
 import { generateModuleEntities } from '../module-entities'
 import { generateModulePackageSources } from '../module-package-sources'
 import { generateModuleRegistries, generateModuleRegistry, generateModuleRegistryApp, generateModuleRegistryCli } from '../module-registry'
@@ -12,6 +13,7 @@ import { generateOpenApi } from '../openapi'
 const generators = [
   generateEntityIds,
   generateModuleDi,
+  generateModuleInstrumentation,
   generateModuleEntities,
   generateModulePackageSources,
   generateModuleRegistry,

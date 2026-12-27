@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -213,7 +214,9 @@ export async function listPricingDiscrepancies(
  * the review (the global status shows again); `accepted` / `dismissed` upsert
  * it. The global discrepancy row is never written. Optimistic lock: the
  * version is the review's `updatedAt`, or the discrepancy's when there is no
- * review yet. Throws `CrudHttpError(409)` on a stale version.
+ * review yet. The review row is locked `FOR UPDATE` and the version check and
+ * the write commit in one transaction, so two concurrent reviews cannot both
+ * pass the check. Throws `CrudHttpError(409)` on a stale version.
  */
 export async function reviewPricingDiscrepancy(
   em: EntityManager,
@@ -236,52 +239,54 @@ export async function reviewPricingDiscrepancy(
     { tenantId: null, organizationId: null },
   )
   if (!discrepancy) return null
-  const review = await findOneWithDecryption(
-    em,
-    AgentPricingDiscrepancyReview,
-    { tenantId: scope.tenantId, organizationId: scope.organizationId, discrepancyId: discrepancy.id },
-    undefined,
-    scope,
-  )
-  const expected = input.expectedUpdatedAt ?? readOptimisticLockExpected(input.request ?? null)
-  enforceCommandOptimisticLock({
-    resourceKind: PRICING_DISCREPANCY_RESOURCE_KIND,
-    resourceId: discrepancy.id,
-    current: review ? review.updatedAt : discrepancy.updatedAt,
-    expected: expected ?? undefined,
-  })
-  if (input.status === 'open') {
-    if (review) await em.nativeDelete(AgentPricingDiscrepancyReview, { id: review.id, tenantId: scope.tenantId, organizationId: scope.organizationId })
-    return toDiscrepancyView(discrepancy, null)
-  }
-  const now = input.now ?? new Date()
-  if (review) {
-    review.status = input.status
-    review.resolvedBy = input.userId
-    review.resolvedAt = now
-    await em.flush()
-    return toDiscrepancyView(discrepancy, review)
-  }
-  const created = em.create(AgentPricingDiscrepancyReview, {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    discrepancyId: discrepancy.id,
-    status: input.status,
-    resolvedBy: input.userId,
-    resolvedAt: now,
-    createdAt: now,
-    updatedAt: now,
-  })
-  em.persist(created)
-  try {
-    await em.flush()
-  } catch (error) {
-    const conflict = optimisticLockConflictFromUniqueViolation(error, {
-      expected: expected ?? discrepancy.updatedAt,
-      constraintName: REVIEW_UNIQUE_CONSTRAINT,
+  return em.transactional(async (tx) => {
+    const review = await findOneWithDecryption(
+      tx,
+      AgentPricingDiscrepancyReview,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId, discrepancyId: discrepancy.id },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      scope,
+    )
+    const expected = input.expectedUpdatedAt ?? readOptimisticLockExpected(input.request ?? null)
+    enforceCommandOptimisticLock({
+      resourceKind: PRICING_DISCREPANCY_RESOURCE_KIND,
+      resourceId: discrepancy.id,
+      current: review ? review.updatedAt : discrepancy.updatedAt,
+      expected: expected ?? undefined,
     })
-    if (conflict) throw conflict
-    throw error
-  }
-  return toDiscrepancyView(discrepancy, created)
+    if (input.status === 'open') {
+      if (review) await tx.nativeDelete(AgentPricingDiscrepancyReview, { id: review.id, tenantId: scope.tenantId, organizationId: scope.organizationId })
+      return toDiscrepancyView(discrepancy, null)
+    }
+    const now = input.now ?? new Date()
+    if (review) {
+      review.status = input.status
+      review.resolvedBy = input.userId
+      review.resolvedAt = now
+      await tx.flush()
+      return toDiscrepancyView(discrepancy, review)
+    }
+    const created = tx.create(AgentPricingDiscrepancyReview, {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      discrepancyId: discrepancy.id,
+      status: input.status,
+      resolvedBy: input.userId,
+      resolvedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    })
+    tx.persist(created)
+    try {
+      await tx.flush()
+    } catch (error) {
+      const conflict = optimisticLockConflictFromUniqueViolation(error, {
+        expected: expected ?? discrepancy.updatedAt,
+        constraintName: REVIEW_UNIQUE_CONSTRAINT,
+      })
+      if (conflict) throw conflict
+      throw error
+    }
+    return toDiscrepancyView(discrepancy, created)
+  })
 }

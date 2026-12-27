@@ -1,3 +1,5 @@
+import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
+import { getPrivacyDeclarations } from '@open-mercato/shared/modules/privacy'
 import type {
   PrivacyCountResult,
   PrivacyEraseOptions,
@@ -10,11 +12,18 @@ import type {
 } from '@open-mercato/shared/modules/privacy'
 import type { AttachmentService } from './attachment-service'
 
+function isDeclaredSubjectKind(kind: string): boolean {
+  return getPrivacyDeclarations(tryGetModules() ?? []).some((declaration) =>
+    declaration.dataClasses.some((dataClass) => dataClass.subjectKinds.includes(kind)),
+  )
+}
+
 export function createAttachmentsPrivacyHandler(
   attachmentService: AttachmentService,
 ): PrivacyHandler & PrivacyPostEraseHandler {
   const resolveDirectOwnerAttachments = async (request: PrivacyRequest) => {
     if (!request.subject || !attachmentService.listByRecordRefs) return []
+    if (!isDeclaredSubjectKind(request.subject.kind)) return []
     return attachmentService.listByRecordRefs(request.scope, [
       { entityType: request.subject.kind, recordId: request.subject.id },
     ])

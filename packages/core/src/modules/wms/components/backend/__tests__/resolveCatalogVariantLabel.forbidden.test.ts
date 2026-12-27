@@ -51,7 +51,7 @@ describe('resolveCatalogVariantLabel', () => {
 
     await expect(resolveCatalogVariantLabel('variant-1')).resolves.toBe('SKU-1')
 
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/api/catalog/variants?')
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/api/wms/catalog-variant-labels?')
     expect(readRequestHeader(fetchMock, 'x-om-forbidden-redirect')).toBe('0')
   })
 

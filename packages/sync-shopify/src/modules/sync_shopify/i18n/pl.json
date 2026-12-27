@@ -1,4 +1,6 @@
 {
+  "sync_shopify.credentials.accessToken.help": "Opcjonalny token zachowany dla istniejących starszych instalacji. Nowe połączenia powinny używać Client ID i Client secret.",
+  "sync_shopify.credentials.accessToken.label": "Starszy token dostępu",
   "sync_shopify.credentials.apiVersion.defaultOption": "{version} (domyślna)",
   "sync_shopify.credentials.apiVersion.help": "Wersja Shopify Admin API używana do GraphQL. Domyślnie 2026-07.",
   "sync_shopify.credentials.apiVersion.label": "Wersja API",

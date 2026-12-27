@@ -41,10 +41,11 @@ type FakeEntity = {
 
 // A minimal in-memory stand-in for the two tables `CustomerTokenService` writes to and reads from
 // (via MikroORM's `EntityManager` and the raw Kysely "claim" update it runs). It implements only
-// the surface those two methods call — `create`, `persist().flush()`, `findOne`, `getKysely()` —
+// the surface those methods call — `create`, `persist().flush()`, `findOne`, `transactional`,
+// `nativeDelete`, and `getKysely()` (the claim update plus a scoped user lookup) —
 // so `CustomerTokenService` itself runs unmodified: mint and single-use redemption are exercised as
 // real production code, not re-asserted against a mock.
-function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; tenantId: string }>) {
+function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; tenantId: string; organizationId: string }>) {
   const passwordResets = new Map<string, FakeEntity>()
   const emailVerifications = new Map<string, FakeEntity>()
   let counter = 0
@@ -78,6 +79,19 @@ function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; t
     persist(_entity: unknown) {
       return { flush: async () => undefined }
     },
+    async transactional<Result>(work: (tx: typeof em) => Promise<Result>): Promise<Result> {
+      return work(em)
+    },
+    async nativeDelete(entityCtor: unknown, where: { user: string; usedAt: null; id?: { $ne: string } }) {
+      const table = tableFor(entityCtor)
+      let deleted = 0
+      for (const [id, record] of table) {
+        if (record.userId !== where.user || record.usedAt !== null || id === where.id?.$ne) continue
+        table.delete(id)
+        deleted += 1
+      }
+      return deleted
+    },
     async findOne(entityCtor: unknown, where: Record<string, unknown>) {
       const table = tableFor(entityCtor)
       for (const record of table.values()) {
@@ -90,6 +104,23 @@ function createFakeAuthLinkEntityManager(knownUsers: Map<string, { id: string; t
     },
     getKysely() {
       return {
+        selectFrom() {
+          const scope = new Map<string, string>()
+          const lockQuery = {
+            select: () => lockQuery,
+            where(column: string, operator: string, value: string) {
+              if (operator === '=') scope.set(column, value)
+              return lockQuery
+            },
+            forUpdate: () => lockQuery,
+            async executeTakeFirst() {
+              const user = knownUsers.get(scope.get('id') ?? '')
+              if (!user || user.tenantId !== scope.get('tenant_id') || user.organizationId !== scope.get('organization_id')) return undefined
+              return { id: user.id }
+            },
+          }
+          return lockQuery
+        },
         updateTable(tableName: string) {
           const table = storeFor(tableName)
           let setValues: { used_at?: Date } = {}
@@ -147,7 +178,7 @@ const mockLoggerError = jest.fn()
 const mockReportError = jest.fn()
 const mockQueues: { passwordReset?: Queue<AuthLinkDeliveryJobPayload>; magicLink?: Queue<AuthLinkDeliveryJobPayload> } = {}
 
-const knownUsers = new Map<string, { id: string; tenantId: string }>([[knownUserId, { id: knownUserId, tenantId }]])
+const knownUsers = new Map<string, { id: string; tenantId: string; organizationId: string }>([[knownUserId, { id: knownUserId, tenantId, organizationId: orgId }]])
 const fakeEm = createFakeAuthLinkEntityManager(knownUsers)
 const tokenService = new CustomerTokenService(fakeEm as any)
 const createPasswordResetSpy = jest.spyOn(tokenService, 'createPasswordReset')
@@ -186,13 +217,6 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => 
   customerMagicLinkIpRateLimitConfig: {},
 }))
 
-jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier', () => ({
-  readNormalizedEmailFromJsonRequest: jest.fn(async (req: Request) => {
-    const body = await req.clone().json().catch(() => null)
-    return body?.email ?? null
-  }),
-}))
-
 jest.mock('@open-mercato/shared/lib/i18n/server', () => {
   const actual = jest.requireActual('@open-mercato/shared/lib/i18n/server')
   return { ...actual, detectLocale: jest.fn(async () => 'en') }
@@ -228,6 +252,7 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 })
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
   getTelemetryRuntime: () => ({
     reportError: (...args: unknown[]) => mockReportError(...args),
     captureTraceContext: () => ({}),
@@ -383,7 +408,11 @@ describe('customer_accounts: blocked-transport / durable-acceptance boundary (#8
       expect(secondRedemption).toBeNull()
 
       await new Promise((resolve) => setImmediate(resolve))
-      expect(mockEmit).toHaveBeenCalledWith(eventId, expect.objectContaining({ userId: knownUserId, tenantId }))
+      expect(mockEmit).toHaveBeenCalledWith(
+        eventId,
+        expect.objectContaining({ userId: knownUserId, tenantId }),
+        { tenantId, organizationId: orgId },
+      )
     })
 
     it('silently drops an unknown account without minting or sending anything', async () => {

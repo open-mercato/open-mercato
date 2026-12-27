@@ -103,6 +103,45 @@ describe('EditDefinitionsPage submit (#3115)', () => {
     mockEmbedded = false
   })
 
+  it.each([false, true])('refuses editing after a definition load failure (embedded=%s)', async (embedded) => {
+    mockEmbedded = embedded
+    mockLoad('demo:thing', 'custom')
+    readApiResultOrThrowMock.mockImplementation((url: string) => url.startsWith('/api/entities/entities')
+      ? Promise.resolve({ items: [{ entityId: 'demo:thing', label: 'Selected label', description: 'Preserved description', source: 'custom' }] })
+      : Promise.reject(new Error('Definition load unavailable')))
+
+    render(<EditDefinitionsPage params={{ entityId: 'demo:thing' }} />)
+
+    await waitFor(() => expect(screen.getByText('Definition load unavailable')).toBeInTheDocument())
+    expect(screen.queryByTestId('crud-form-mock')).not.toBeInTheDocument()
+    expect(apiCallMock).not.toHaveBeenCalled()
+  })
+
+  it('starts definitions with metadata and cancels both when the route changes', async () => {
+    readApiResultOrThrowMock.mockImplementation(() => new Promise(() => {}))
+    const { rerender } = render(<EditDefinitionsPage params={{ entityId: 'demo:previous' }} />)
+    const calls = readApiResultOrThrowMock.mock.calls
+    expect(calls.map(([url]) => url)).toEqual([
+      '/api/entities/entities',
+      '/api/entities/definitions.manage?entityId=demo%3Aprevious',
+    ])
+    mockLoad('demo:next', 'custom')
+    rerender(<EditDefinitionsPage params={{ entityId: 'demo:next' }} />)
+    expect(calls[0][1].signal.aborted).toBe(true)
+    expect(calls[1][1].signal.aborted).toBe(true)
+    await screen.findByTestId('crud-form-mock')
+  })
+
+  it('prioritizes missing entity metadata over a definitions failure', async () => {
+    readApiResultOrThrowMock.mockResolvedValueOnce({ items: [] }).mockRejectedValueOnce(new Error('Definitions unavailable'))
+
+    render(<EditDefinitionsPage params={{ entityId: 'demo:missing' }} />)
+
+    await waitFor(() => expect(screen.getByText('Failed to load entity metadata')).toBeInTheDocument())
+    expect(screen.queryByTestId('crud-form-mock')).not.toBeInTheDocument()
+    expect(apiCallMock).not.toHaveBeenCalled()
+  })
+
   it('skips entity registration for code-declared system entities and still saves definitions', async () => {
     const entityId = 'workflows:workflow_instance'
     mockLoad(entityId, 'code')
@@ -117,6 +156,19 @@ describe('EditDefinitionsPage submit (#3115)', () => {
     const [, definitionSave] = apiCallMock.mock.calls.find(([url]) => url === '/api/entities/definitions.batch') ?? []
     expect(JSON.parse(definitionSave.body)).toMatchObject({ preserveOrder: true })
     expect(JSON.parse(definitionSave.body)).not.toHaveProperty('entityMetadata')
+  })
+
+  it('preserves the loaded description when saving custom entity metadata', async () => {
+    mockLoad('demo:thing', 'custom')
+    readApiResultOrThrowMock.mockImplementation((url: string) => url.startsWith('/api/entities/entities')
+      ? Promise.resolve({ items: [{ entityId: 'demo:thing', label: 'Selected label', description: 'Selected description', source: 'custom' }] })
+      : Promise.resolve({ items: [], deletedKeys: [], fieldsets: [], settings: {} }))
+
+    render(<EditDefinitionsPage params={{ entityId: 'demo:thing' }} />)
+    await waitFor(() => expect(screen.getByTestId('crud-form-loading')).toHaveTextContent('false'))
+    fireEvent.click(screen.getByTestId('submit-button'))
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalled())
+    expect(JSON.parse(apiCallMock.mock.calls[0][1].body).entityMetadata.description).toBe('Selected description')
   })
 
   it('submits custom entity metadata and definitions together', async () => {

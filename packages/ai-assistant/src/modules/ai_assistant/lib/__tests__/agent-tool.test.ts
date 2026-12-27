@@ -334,6 +334,47 @@ describe('defineAgentTool', () => {
     expect(capturedSignal?.aborted).toBe(true)
   })
 
+  it('aborts a dispatcher run when the caller signal aborts', async () => {
+    let capturedSignal: AbortSignal | undefined
+    const dispatcher = buildDispatcher()
+    dispatcher.runObject.mockImplementation(({ signal }: { signal: AbortSignal }) => {
+      capturedSignal = signal
+      return new Promise(() => undefined)
+    })
+    const caller = new AbortController()
+    const pending = buildTool().handler({ input: 'x' }, buildContext({ abortSignal: caller.signal }, dispatcher))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(capturedSignal?.aborted).toBe(false)
+    caller.abort()
+    await expect(pending).rejects.toThrow(/cancelled by the caller/)
+    expect(capturedSignal?.aborted).toBe(true)
+  })
+
+  it('does not start a dispatcher run when the caller signal is already aborted', async () => {
+    const dispatcher = buildDispatcher()
+    const caller = new AbortController()
+    caller.abort()
+    await expect(
+      buildTool().handler({ input: 'x' }, buildContext({ abortSignal: caller.signal }, dispatcher)),
+    ).rejects.toThrow(/cancelled by the caller/)
+    expect(dispatcher.runObject).not.toHaveBeenCalled()
+  })
+
+  it('aborts a local run when the caller signal aborts', async () => {
+    seedAgent()
+    let capturedSignal: AbortSignal | undefined
+    runAiAgentObjectMock.mockImplementation(({ abortSignal }: { abortSignal: AbortSignal }) => {
+      capturedSignal = abortSignal
+      return new Promise(() => undefined)
+    })
+    const caller = new AbortController()
+    const pending = buildTool().handler({ input: 'x' }, buildContext({ abortSignal: caller.signal }))
+    await new Promise((resolve) => setImmediate(resolve))
+    caller.abort()
+    await expect(pending).rejects.toThrow(/cancelled by the caller/)
+    expect(capturedSignal?.aborted).toBe(true)
+  })
+
   it('returns pendingActionIds when the local run queued writes and advertises them as optional', async () => {
     seedAgent()
     runAiAgentObjectMock.mockResolvedValue({

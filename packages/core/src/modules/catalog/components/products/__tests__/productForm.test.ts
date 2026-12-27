@@ -578,17 +578,14 @@ describe('productFormSchema SKU validation', () => {
     expect(result.success).toBe(true)
   })
 
-  it('rejects sku with spaces', () => {
-    const result = productFormSchema.safeParse({ title: 'Test', sku: 'PROD 001' })
-    expect(result.success).toBe(false)
-    if (!result.success) {
-      const paths = result.error.issues.map((issue) => issue.path.join('.'))
-      expect(paths).toContain('sku')
+  it('accepts sku with inner spaces and punctuation from external systems', () => {
+    for (const sku of ['PROD 001', 'PROD@001', 'AB-150/5', '1A2B3C#ABB', 'KIT-2+BASE']) {
+      expect(productFormSchema.safeParse({ title: 'Test', sku }).success).toBe(true)
     }
   })
 
-  it('rejects sku with special characters', () => {
-    const result = productFormSchema.safeParse({ title: 'Test', sku: 'PROD@001' })
+  it('rejects sku with control characters', () => {
+    const result = productFormSchema.safeParse({ title: 'Test', sku: 'PROD\n001' })
     expect(result.success).toBe(false)
     if (!result.success) {
       const paths = result.error.issues.map((issue) => issue.path.join('.'))

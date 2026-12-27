@@ -1,4 +1,4 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -81,6 +81,7 @@ export function scheduleFromRow(row: AgentModelPriceSchedule): PriceSchedule {
     currency: row.currency || 'USD',
     rules: sortRules(rules),
     contextWindow: row.contextWindow ?? null,
+    organizationId: row.organizationId ?? null,
   }
 }
 
@@ -120,7 +121,14 @@ export type PriceLookup = {
   model: string | null | undefined
   provider?: string | null
   tenantId?: string | null
+  organizationId?: string | null
   at?: Date
+}
+
+function isOverrideEligibleForOrganization(schedule: PriceSchedule, organizationId?: string | null): boolean {
+  if (schedule.source !== 'override') return true
+  if (schedule.organizationId == null) return true
+  return Boolean(organizationId && schedule.organizationId === organizationId)
 }
 
 /**
@@ -132,7 +140,9 @@ export function pickSchedule(candidates: PriceSchedule[], lookup: PriceLookup): 
   const at = (lookup.at ?? new Date()).toISOString()
   const ids = modelIdCandidates(lookup.model)
   const provider = lookup.provider?.toLowerCase() ?? null
-  const matching = candidates.filter((schedule) => ids.includes(schedule.model))
+  const matching = candidates.filter(
+    (schedule) => ids.includes(schedule.model) && isOverrideEligibleForOrganization(schedule, lookup.organizationId),
+  )
   const inForce = matching.filter((schedule) => schedule.effectiveFrom <= at)
   // A run older than every catalog version (the built-in snapshot and synced rows
   // are dated when they were published) is priced at the OLDEST catalog version
@@ -149,6 +159,11 @@ export function pickSchedule(candidates: PriceSchedule[], lookup: PriceLookup): 
   return [...pool].sort((left, right) => {
     const rank = SOURCE_RANK[left.source] - SOURCE_RANK[right.source]
     if (rank !== 0) return rank
+    if (left.source === 'override' && right.source === 'override' && lookup.organizationId) {
+      const leftOrgRank = left.organizationId === lookup.organizationId ? 0 : 1
+      const rightOrgRank = right.organizationId === lookup.organizationId ? 0 : 1
+      if (leftOrgRank !== rightOrgRank) return leftOrgRank - rightOrgRank
+    }
     const idRank = ids.indexOf(left.model) - ids.indexOf(right.model)
     if (idRank !== 0) return idRank
     return backdated
@@ -157,7 +172,16 @@ export function pickSchedule(candidates: PriceSchedule[], lookup: PriceLookup): 
   })[0]
 }
 
-/** DB + env + builtin schedules that could price this model for this tenant. */
+export function buildOverrideScopeFilter(
+  tenantId: string,
+  organizationId?: string | null,
+): FilterQuery<AgentModelPriceSchedule> {
+  return organizationId
+    ? { tenantId, source: 'override', $or: [{ organizationId }, { organizationId: null }] }
+    : { tenantId, source: 'override', organizationId: null }
+}
+
+/** DB + env + builtin schedules that could price this model for this tenant/organization. */
 export async function loadScheduleCandidates(em: EntityManager, lookup: PriceLookup): Promise<PriceSchedule[]> {
   if (!lookup.model) return []
   const ids = modelIdCandidates(lookup.model)
@@ -169,10 +193,13 @@ export async function loadScheduleCandidates(em: EntityManager, lookup: PriceLoo
       {
         model: { $in: ids },
         deletedAt: null,
-        $or: [{ tenantId: null }, ...(lookup.tenantId ? [{ tenantId: lookup.tenantId, source: 'override' }] : [])],
+        $or: [
+          { tenantId: null },
+          ...(lookup.tenantId ? [buildOverrideScopeFilter(lookup.tenantId, lookup.organizationId)] : []),
+        ],
       },
       { orderBy: { effectiveFrom: 'desc' }, limit: 200 },
-      { tenantId: lookup.tenantId ?? null, organizationId: null },
+      { tenantId: lookup.tenantId ?? null, organizationId: lookup.organizationId ?? null },
     )
   } catch (error) {
     logger.warn('price schedule lookup failed; using built-in prices', {
@@ -182,7 +209,18 @@ export async function loadScheduleCandidates(em: EntityManager, lookup: PriceLoo
   }
   const builtin = ids.flatMap((id) => indexBuiltin().get(id) ?? [])
   const env = envSchedules().filter((schedule) => ids.includes(schedule.model))
-  return [...rows.filter((row) => row.tenantId == null || row.tenantId === lookup.tenantId).map(scheduleFromRow), ...env, ...builtin]
+  return [
+    ...rows
+      .filter((row) => {
+        if (row.tenantId == null) return true
+        if (row.tenantId !== lookup.tenantId) return false
+        if (row.organizationId == null) return true
+        return Boolean(lookup.organizationId && row.organizationId === lookup.organizationId)
+      })
+      .map(scheduleFromRow),
+    ...env,
+    ...builtin,
+  ]
 }
 
 export async function resolvePriceSchedule(em: EntityManager, lookup: PriceLookup): Promise<PriceSchedule | null> {

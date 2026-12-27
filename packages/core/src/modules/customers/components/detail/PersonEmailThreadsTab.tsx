@@ -2,6 +2,8 @@
 
 import * as React from 'react'
 import Link from 'next/link'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { Mail } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
@@ -19,9 +21,11 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import {
   ComposeEmailDialog,
+  scheduledEmailFlashMessage,
   type ComposeEmailChannel,
   type ComposeEmailValues,
 } from './ComposeEmailDialog'
+import type { PersonEmailMessage } from '../../lib/personEmailThreads'
 import { PersonEmailShareControl } from './PersonEmailShareControl'
 
 type PersonEmailThreadsTabProps = {
@@ -29,8 +33,10 @@ type PersonEmailThreadsTabProps = {
   defaultRecipient?: string | null
   canCompose?: boolean
   canConnectMailbox?: boolean
+  canShareConversation?: boolean
 }
 
+const EMPTY_THREADS: EmailThread[] = []
 const CONTEXT_ID = 'customers-person-email-threads'
 const MAX_REFERENCES = 40
 // Background heartbeat so inbound replies (fetched by the IMAP/push poll and
@@ -51,13 +57,14 @@ type ReplyState = {
   parentMessageId?: string
 } | null
 
+type DeliveryMessage = EmailThreadMessage & Pick<PersonEmailMessage, 'delivery'>
+type RetryRequest = { userChannelId: string; retryMessageId: string; deliveryFailureId: string }
+
 /** A client-side outbound message shown immediately, before the worker confirms delivery. */
 type OptimisticSend = {
   clientId: string
   threadKey: string
-  /** Stored so a failed send can be retried with the same payload. */
-  values: ComposeEmailValues
-  message: EmailThreadMessage
+  message: DeliveryMessage
 }
 
 /** Picks the external address to reply to: latest inbound sender, else a known participant. */
@@ -87,38 +94,58 @@ function buildReplyState(thread: EmailThread, fallbackRecipient: string | null):
   }
 }
 
-/** Read the Open Mercato `messageId` off a delivery event payload, if present. */
-function readEventMessageId(event: unknown): string | null {
-  const payload = (event as { payload?: unknown } | undefined)?.payload
-  const messageId = (payload as { messageId?: unknown } | undefined)?.messageId
-  return typeof messageId === 'string' ? messageId : null
+export function PersonEmailThreadsTab(props: PersonEmailThreadsTabProps) {
+  const scopeVersion = useOrganizationScopeVersion()
+  // Keep the composer, optimistic messages and polling lifetime within one record.
+  return <PersonEmailThreads key={`${scopeVersion}:${props.personId}`} {...props} scopeVersion={scopeVersion} />
 }
 
-export function PersonEmailThreadsTab({
+function PersonEmailThreads({
+  scopeVersion,
   personId,
   defaultRecipient,
   canCompose = true,
   canConnectMailbox = true,
-}: PersonEmailThreadsTabProps) {
+  canShareConversation,
+}: PersonEmailThreadsTabProps & { scopeVersion: number }) {
   const t = useT()
   const channelsEnabled = useModuleEnabled('communication_channels')
-  const [threads, setThreads] = React.useState<EmailThread[]>([])
-  // Incremented after every thread fetch. The share control's visibility depends
-  // on server state that lands asynchronously (the outbound email becomes a
-  // CustomerInteraction on a queue worker), so it re-reads on this signal rather
-  // than only on mount — see #6455.
-  const [threadsRevision, setThreadsRevision] = React.useState(0)
+  const [burstUntil, setBurstUntil] = React.useState(0)
+  const queryClient = useQueryClient()
+  const queryKey = React.useMemo(() => ['customers', 'email-threads', scopeVersion, personId] as const, [scopeVersion, personId])
+  const { data: threads = EMPTY_THREADS, error, isPending, refetch } = useQuery({
+    queryKey,
+    queryFn: async ({ signal }) => {
+      const response = await apiCall<{ threads?: EmailThread[] }>(
+        `/api/customers/people/${encodeURIComponent(personId)}/email-threads`,
+        // A background poll must not redirect the page on an expired session.
+        { method: 'GET', signal, headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' } },
+      )
+      if (!response.ok) {
+        const err = response.result as { error?: string } | null
+        throw new Error(err?.error ?? t('customers.email.threads.loadFailed', 'Failed to load emails'))
+      }
+      return Array.isArray(response.result?.threads) ? response.result.threads : EMPTY_THREADS
+    },
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchInterval: () => Date.now() < burstUntil ? BURST_INTERVAL_MS : BACKGROUND_POLL_MS,
+  })
+  // Linking the first queued send makes sharing available (#6455). Unchanged
+  // polls and failed reads retain the same message IDs, so skip the share GET.
+  const threadsRevision = React.useMemo(
+    () => JSON.stringify(threads.map((thread) => thread.messages.map((message) => message.id))),
+    [threads],
+  )
   const [optimistic, setOptimistic] = React.useState<OptimisticSend[]>([])
   const [channels, setChannels] = React.useState<ComposeEmailChannel[]>([])
-  const [loading, setLoading] = React.useState(true)
-  const [error, setError] = React.useState<string | null>(null)
+  const [refreshing, setRefreshing] = React.useState(false)
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [replyTo, setReplyTo] = React.useState<ReplyState>(null)
-  const burstTimer = React.useRef<ReturnType<typeof setInterval> | null>(null)
   const channelsRef = React.useRef<ComposeEmailChannel[]>([])
   channelsRef.current = channels
-  const optimisticRef = React.useRef<OptimisticSend[]>([])
-  optimisticRef.current = optimistic
+  const [submittedRetries, setSubmittedRetries] = React.useState<ReadonlySet<string>>(new Set())
 
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -130,36 +157,30 @@ export function PersonEmailThreadsTab({
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
   })
 
-  // `showLoading` drives the panel spinner; background/burst polls run silently
-  // so they never flicker the already-rendered thread list.
-  const loadThreads = React.useCallback(
-    async (opts?: { showLoading?: boolean }) => {
-      if (opts?.showLoading) setLoading(true)
-      try {
-        const response = await apiCall<{ threads?: EmailThread[] }>(
-          `/api/customers/people/${encodeURIComponent(personId)}/email-threads`,
-          // Background poll: degrade silently on an expired session instead of
-          // hijacking the whole page with a login redirect.
-          { method: 'GET', headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' } },
-        )
-        if (!response.ok) {
-          const err = response.result as { error?: string } | null
-          throw new Error(err?.error ?? t('customers.email.threads.loadFailed', 'Failed to load emails'))
-        }
-        setThreads(Array.isArray(response.result?.threads) ? response.result!.threads! : [])
-        setError(null)
-      } catch (err) {
-        setError(err instanceof Error ? err.message : t('customers.email.threads.loadFailed', 'Failed to load emails'))
-      } finally {
-        if (opts?.showLoading) setLoading(false)
-        // Whether the fetch succeeded or not, this is a point at which the
-        // server state may have moved on — the share control mirrors the same
-        // data (#6455) and rides this cadence instead of polling on its own.
-        setThreadsRevision((value) => value + 1)
-      }
-    },
-    [personId, t],
-  )
+  const mounted = React.useRef(true)
+  React.useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  // Timer reads are deduplicated by the query. A live event arriving during
+  // a read may describe a later commit, so queue exactly one trailing read.
+  const trailing = React.useRef<Promise<void> | null>(null)
+  const loadThreads = React.useCallback(async () => {
+    if (!mounted.current) return
+    if (trailing.current) return trailing.current
+    const pending = queryClient.isFetching({ queryKey, exact: true })
+    const read = refetch({ cancelRefetch: false })
+    if (!pending) {
+      await read
+      return
+    }
+    trailing.current = read.then(async () => {
+      trailing.current = null
+      if (mounted.current) await refetch({ cancelRefetch: false })
+    })
+    return trailing.current
+  }, [queryClient, queryKey, refetch])
 
   const loadChannels = React.useCallback(async () => {
     if (channelsEnabled === false) {
@@ -176,7 +197,8 @@ export function PersonEmailThreadsTab({
         (item) =>
           item !== null &&
           typeof item === 'object' &&
-          (item as Record<string, unknown>).status === 'connected',
+          (item as Record<string, unknown>).status === 'connected' &&
+          (item as Record<string, unknown>).channelType === 'email',
       ) as ComposeEmailChannel[]
       setChannels(connected)
     } catch {
@@ -201,19 +223,8 @@ export function PersonEmailThreadsTab({
   }, [canConnectMailbox, channelsEnabled])
 
   const startBurst = React.useCallback(() => {
-    if (burstTimer.current) clearInterval(burstTimer.current)
-    const startedAt = Date.now()
-    burstTimer.current = setInterval(() => {
-      if (Date.now() - startedAt > BURST_DURATION_MS) {
-        if (burstTimer.current) {
-          clearInterval(burstTimer.current)
-          burstTimer.current = null
-        }
-        return
-      }
-      void loadThreads()
-    }, BURST_INTERVAL_MS)
-  }, [loadThreads])
+    setBurstUntil(Date.now() + BURST_DURATION_MS)
+  }, [])
 
   // Build the optimistic message rendered immediately after a send, deriving the
   // sender address/provider from the channel the user composed from.
@@ -223,7 +234,7 @@ export function PersonEmailThreadsTab({
       messageId: string | null,
       values: ComposeEmailValues,
       status: EmailThreadMessageStatus,
-    ): EmailThreadMessage => {
+    ): DeliveryMessage => {
       const channel = channelsRef.current.find(
         (c) => (c as { id?: string }).id === values.userChannelId,
       ) as { externalIdentifier?: string | null; providerKey?: string | null } | undefined
@@ -238,6 +249,7 @@ export function PersonEmailThreadsTab({
         // The viewer just composed this one, so it renders as "You" before the
         // server round-trip replaces it with the persisted message.
         authoredByViewer: true,
+        delivery: { userChannelId: values.userChannelId, retryScheduled: false, deliveryFailureId: null },
         authorName: null,
         to: values.to,
         cc: values.cc ?? [],
@@ -254,9 +266,9 @@ export function PersonEmailThreadsTab({
   // Wrap the send through the mutation guard so record-lock/conflict handling and
   // retry flows run; shared by the initial send and the failure-retry path.
   const sendEmail = React.useCallback(
-    async (values: ComposeEmailValues): Promise<{ messageId: string | null; threadId: string | null }> => {
+    async (values: ComposeEmailValues | RetryRequest): Promise<{ messageId: string | null; threadId: string | null; scheduledAt: string | null }> => {
       const operation = async () => {
-        const response = await apiCall<{ messageId?: string; threadId?: string }>(
+        const response = await apiCall<{ messageId?: string; threadId?: string; scheduledAt?: string }>(
           `/api/customers/people/${encodeURIComponent(personId)}/emails`,
           {
             method: 'POST',
@@ -271,6 +283,7 @@ export function PersonEmailThreadsTab({
         return {
           messageId: response.result?.messageId ?? null,
           threadId: response.result?.threadId ?? null,
+          scheduledAt: response.result?.scheduledAt ?? null,
         }
       }
       const result = await runMutation({
@@ -283,41 +296,14 @@ export function PersonEmailThreadsTab({
         },
         mutationPayload: values as unknown as Record<string, unknown>,
       })
-      return result ?? { messageId: null, threadId: null }
+      return result ?? { messageId: null, threadId: null, scheduledAt: null }
     },
     [personId, runMutation, retryLastMutation, t],
   )
 
-  const setMessageStatus = React.useCallback(
-    (matcher: (entry: OptimisticSend) => boolean, patch: Partial<EmailThreadMessage>) => {
-      setOptimistic((prev) =>
-        prev.map((entry) =>
-          matcher(entry) ? { ...entry, message: { ...entry.message, ...patch } } : entry,
-        ),
-      )
-    },
-    [],
-  )
-
-  // Initial load.
-  React.useEffect(() => {
-    void loadThreads({ showLoading: true })
-  }, [loadThreads])
-
   React.useEffect(() => {
     if (canConnectMailbox) void loadChannels()
   }, [canConnectMailbox, loadChannels])
-
-  // Background heartbeat — surfaces inbound replies without a page reload.
-  React.useEffect(() => {
-    const id = setInterval(() => { void loadThreads() }, BACKGROUND_POLL_MS)
-    return () => clearInterval(id)
-  }, [loadThreads])
-
-  // Clean up the burst timer on unmount.
-  React.useEffect(() => () => {
-    if (burstTimer.current) clearInterval(burstTimer.current)
-  }, [])
 
   // Drop optimistic placeholders once the server thread set includes the real,
   // linked message (deduped by messageId) so we never show it twice.
@@ -339,31 +325,29 @@ export function PersonEmailThreadsTab({
   useAppEvent('customers.email.linked', () => { void loadThreads() }, [loadThreads])
   useAppEvent('messages.message.sent', () => { void loadThreads() }, [loadThreads])
   useAppEvent('communication_channels.message.received', () => { void loadThreads() }, [loadThreads])
-  // Outbound delivery succeeded: flip the placeholder to "sent", then refetch so
-  // the real linked message replaces it once the linking subscriber has run.
-  useAppEvent(
-    'communication_channels.message.sent',
-    (event) => {
-      const messageId = readEventMessageId(event)
-      if (messageId) setMessageStatus((e) => e.message.messageId === messageId, { status: 'sent' })
-      void loadThreads()
-    },
-    [setMessageStatus, loadThreads],
-  )
-  // Outbound delivery failed: surface the failure inline with a Retry affordance.
-  useAppEvent(
-    'communication_channels.message.delivery_failed',
-    (event) => {
-      const messageId = readEventMessageId(event)
-      if (messageId) {
-        setMessageStatus((e) => e.message.messageId === messageId, {
-          status: 'failed',
-          statusError: t('customers.email.errors.deliveryFailed', 'Delivery failed — not sent'),
-        })
+  const reconcileDelivery = React.useCallback((payload: Record<string, unknown>, failed: boolean) => {
+    const { messageId, transient, retryScheduled, deliveryFailureId } = payload
+    if (typeof messageId !== 'string') return
+    const pending = retryScheduled === true || (retryScheduled === undefined && transient === true)
+    const failureId = typeof deliveryFailureId === 'string' ? deliveryFailureId : null
+    setOptimistic((previous) => previous.map((entry) => {
+      const { message } = entry
+      if (message.messageId !== messageId || !message.delivery) return entry
+      return {
+        ...entry,
+        message: {
+          ...message,
+          status: pending ? 'sending' : failed || failureId ? 'failed' : 'sent',
+          delivery: { ...message.delivery, retryScheduled: pending, deliveryFailureId: failureId },
+          statusError: failed && !payload.partial ? t('customers.email.errors.deliveryFailed', 'Delivery failed — not sent') : null,
+        },
       }
-    },
-    [setMessageStatus, t],
-  )
+    }))
+    void loadThreads()
+  }, [loadThreads, t])
+
+  useAppEvent('communication_channels.message.sent', ({ payload }) => reconcileDelivery(payload, false), [reconcileDelivery])
+  useAppEvent('communication_channels.message.delivery_failed', ({ payload }) => reconcileDelivery(payload, true), [reconcileDelivery])
 
   const onComposeNew = React.useCallback(() => {
     setReplyTo(null)
@@ -380,7 +364,11 @@ export function PersonEmailThreadsTab({
 
   const onSend = React.useCallback(
     async (values: ComposeEmailValues) => {
-      const { messageId, threadId } = await sendEmail(values)
+      const { messageId, threadId, scheduledAt } = await sendEmail(values)
+      if (scheduledAt) {
+        flash(scheduledEmailFlashMessage(t, scheduledAt), 'success')
+        return { messageId }
+      }
       flash(t('customers.email.compose.sent', 'Email sent'), 'success')
       // Show the message immediately in a "sending" state. It reconciles to
       // "sent" (or "failed" + Retry) via the delivery events above, and is
@@ -391,7 +379,7 @@ export function PersonEmailThreadsTab({
         const message = buildOptimisticMessage(clientId, messageId, values, 'sending')
         setOptimistic((prev) => [
           ...prev,
-          { clientId, threadKey: threadId ?? `optimistic:${clientId}`, values, message },
+          { clientId, threadKey: threadId ?? `optimistic:${clientId}`, message },
         ])
       }
       startBurst()
@@ -401,44 +389,66 @@ export function PersonEmailThreadsTab({
   )
 
   const onRetry = React.useCallback(
-    async (message: EmailThreadMessage) => {
-      const entry = optimisticRef.current.find((e) => e.message.id === message.id)
-      if (!entry) return
-      setMessageStatus((e) => e.message.id === message.id, { status: 'sending', statusError: null })
+    async ({ messageId, delivery, status }: DeliveryMessage) => {
+      const failureId = delivery?.deliveryFailureId
+      if (!messageId || status !== 'failed' || !delivery || delivery.retryScheduled || !failureId || submittedRetries.has(failureId)) return
+      setSubmittedRetries((current) => new Set(current).add(failureId))
       try {
-        const { messageId } = await sendEmail(entry.values)
-        // Re-point the placeholder at the new message id so reconciliation works.
-        setMessageStatus((e) => e.message.id === message.id, { messageId, status: 'sending' })
-        startBurst()
-      } catch (err) {
-        setMessageStatus((e) => e.message.id === message.id, {
-          status: 'failed',
-          statusError: err instanceof Error ? err.message : t('customers.email.errors.sendFailed', 'Send failed'),
+        const result = await sendEmail({
+          userChannelId: delivery.userChannelId,
+          retryMessageId: messageId,
+          deliveryFailureId: failureId,
         })
+        if (!result.messageId) throw new Error(t('customers.email.errors.sendFailed', 'Send failed'))
+        startBurst()
+      } catch (error) {
+        setSubmittedRetries((current) => {
+          const next = new Set(current)
+          next.delete(failureId)
+          return next
+        })
+        flash(error instanceof Error ? error.message : t('customers.email.errors.sendFailed', 'Send failed'), 'error')
       }
+      void loadThreads()
     },
-    [sendEmail, setMessageStatus, startBurst, t],
+    [loadThreads, sendEmail, startBurst, submittedRetries, t],
   )
 
   const onRefresh = React.useCallback(async () => {
-    setLoading(true)
+    setRefreshing(true)
     try {
       await triggerSync()
       await loadThreads()
     } finally {
-      setLoading(false)
+      setRefreshing(false)
     }
     startBurst()
   }, [triggerSync, loadThreads, startBurst])
 
-  const mergedThreads = React.useMemo(
-    () =>
-      mergeOptimisticEmailThreads(
-        threads,
-        optimistic.map((entry) => ({ ...entry.message, threadKey: entry.threadKey })),
-      ),
-    [threads, optimistic],
-  )
+  const mergedThreads = React.useMemo(() => {
+    const merged = mergeOptimisticEmailThreads(
+      threads,
+      optimistic.map((entry) => ({ ...entry.message, threadKey: entry.threadKey })),
+    )
+    return merged.map((thread) => ({
+      ...thread,
+      messages: thread.messages.map((message: DeliveryMessage): DeliveryMessage => {
+        const { delivery } = message
+        if (!delivery) return message
+        if (delivery.retryScheduled) {
+          return { ...message, status: 'sending', sendingLabel: t('customers.email.deliveryRetryPending', 'Delivery will retry automatically') }
+        }
+        if (delivery.deliveryFailureId && submittedRetries.has(delivery.deliveryFailureId)) return { ...message, status: 'sending' }
+        if (!delivery.deliveryFailureId && message.status !== 'failed') return message
+        return {
+          ...message,
+          status: 'failed',
+          retryable: Boolean(delivery.deliveryFailureId),
+          statusError: message.statusError ?? t('customers.email.errors.partialDeliveryFailed', 'Some recipients did not receive this email'),
+        }
+      }),
+    }))
+  }, [threads, optimistic, submittedRetries, t])
 
   const canUseComposer = canCompose && canConnectMailbox && channelsEnabled !== false
   const composeDisabledHint = canUseComposer ? (
@@ -452,22 +462,18 @@ export function PersonEmailThreadsTab({
 
   return (
     <>
-      <PersonEmailShareControl
-        personId={personId}
-        // Re-read whenever the thread list does. The control appears only once
-        // the caller owns a private email with this Person, and that row is
-        // written by a queue worker after the send — so on a first send the
-        // mount-time read is always too early (#6455). The tab's burst poll
-        // already covers exactly that window.
-        reloadToken={threadsRevision}
-        // Flipping the share changes which messages the read filter admits, so
-        // refetch rather than waiting for the background heartbeat.
-        onChanged={() => { void loadThreads() }}
-      />
+      {!isPending ? (
+        <PersonEmailShareControl
+          personId={personId}
+          reloadToken={threadsRevision}
+          canShareConversation={canShareConversation}
+          onChanged={() => { void loadThreads() }}
+        />
+      ) : null}
       <EmailThreadsPanel
         threads={mergedThreads}
-        loading={loading}
-        error={error}
+        loading={isPending || refreshing}
+        error={error?.message ?? null}
         canCompose={canUseComposer && channels.length > 0}
         composeDisabledHint={composeDisabledHint}
         onComposeNew={onComposeNew}

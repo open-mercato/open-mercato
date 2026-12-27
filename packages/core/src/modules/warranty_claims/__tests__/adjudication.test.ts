@@ -3,6 +3,7 @@ import type { ClaimRiskAssessment } from '../lib/risk'
 import type { WarrantyClaimEffectiveSettings } from '../lib/settings'
 import type { WarrantyClaim, WarrantyClaimLine } from '../data/entities'
 import { createWarrantyAdjudicationEvaluator } from '../services/adjudicationEvaluator'
+import { computeHeaderRollups } from '../lib/stateMachine'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -73,6 +74,7 @@ async function evaluate(input: {
   settings?: WarrantyClaimEffectiveSettings
   risk?: ClaimRiskAssessment
   container?: { resolve: <R = unknown>(name: string) => R }
+  now?: Date
 }) {
   const evaluator = createWarrantyAdjudicationEvaluator()
   return evaluator.evaluate({
@@ -83,10 +85,47 @@ async function evaluate(input: {
     container: input.container ?? missingPeerContainer,
     em: {} as EntityManager,
     scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+    ...(input.now ? { now: input.now } : {}),
   })
 }
 
 describe('warranty adjudication evaluator', () => {
+  test.each([
+    [null, 'manual_review'],
+    ['0', 'auto_approve'],
+    ['95', 'auto_approve'],
+    ['95.00001', 'manual_review'],
+  ] as const)('checks the cap with a second line worth %s', async (creditAmount, expected) => {
+    const lines = [makeLine({ creditAmount: '5' }), makeLine({ id: CLAIM_ID, creditAmount })]
+    const { totalClaimedAmountExact } = computeHeaderRollups(lines)
+    const result = await evaluate({ lines, claim: makeClaim({ totalClaimedAmount: totalClaimedAmountExact }) })
+    expect(result.decision).toBe(expected)
+    expect(result.facts.fullyValued).toBe(creditAmount !== null)
+  })
+
+  const guard = { rule: { ruleType: 'GUARD' }, conditionResult: true }
+  const failedGuard = { ...guard, conditionResult: false }
+  const action = { rule: { ruleType: 'ACTION' }, conditionResult: false }
+  test.each([
+    [{ allowed: true, executedRules: [] }, 'manual_review'],
+    [{ allowed: true, executedRules: [action] }, 'manual_review'],
+    [{ allowed: true, executedRules: [{ ...action, conditionResult: true }] }, 'manual_review'],
+    [{ allowed: true, executedRules: [guard, action] }, 'auto_approve'],
+    [{ allowed: false, executedRules: [failedGuard] }, 'manual_review'],
+    [{ allowed: true, executedRules: [guard, failedGuard] }, 'manual_review'],
+    [{ allowed: true, executedRules: [guard], errors: ['failed'] }, 'manual_review'],
+    [{ allowed: true, executedRules: [guard], errors: 'failed' }, 'manual_review'],
+    [{ allowed: true, executedRules: [guard], error: 'failed' }, 'manual_review'],
+    [{ result: { decision: 'auto_approve' } }, 'auto_approve'],
+    [{ decision: 'auto_approve', result: { errors: ['failed'] } }, 'manual_review'],
+  ] as const)('requires affirmative delegated approval for %j', async (response, expected) => {
+    const result = await evaluate({
+      settings: { ...settings, adjudicationUseRules: true, autoApproveEnabled: false },
+      container: { resolve: <R = unknown>(): R => ({ executeRules: async () => response }) as R },
+    })
+    expect(result.decision).toBe(expected)
+  })
+
   test('flag off and light auto-approve conditions met returns auto_approve', async () => {
     const result = await evaluate({})
 
@@ -177,5 +216,121 @@ describe('warranty adjudication evaluator', () => {
       decision: 'manual_review',
       facts: { failureReason: 'rule_errors', errorCount: 1 },
     })
+  })
+
+  test('uses explicit warranty expiry and assessment date consistently without mutating intake snapshots', async () => {
+    const extendedLine = makeLine({
+      purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+      warrantyMonths: 1,
+      warrantyExpiresAt: new Date('2027-01-15T00:00:00.000Z'),
+      warrantyStatus: 'out_of_warranty',
+    })
+    const shortenedLine = makeLine({
+      purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+      warrantyMonths: 24,
+      warrantyExpiresAt: new Date('2025-06-15T00:00:00.000Z'),
+      warrantyStatus: 'in_warranty',
+    })
+
+    const extendedBeforeExpiry = await evaluate({
+      lines: [extendedLine],
+      now: new Date('2027-01-15T00:00:00.000Z'),
+    })
+    const extendedAfterExpiry = await evaluate({
+      lines: [extendedLine],
+      now: new Date('2027-01-15T00:00:00.001Z'),
+    })
+    const shortenedAtFixedDate = await evaluate({
+      lines: [shortenedLine],
+      now: new Date('2026-03-01T12:00:00.000Z'),
+    })
+
+    expect(extendedBeforeExpiry).toMatchObject({
+      decision: 'auto_approve',
+      facts: {
+        warrantyRequirementSatisfied: true,
+        evaluatedAt: '2027-01-15T00:00:00.000Z',
+        lineCoverage: [
+          {
+            lineId: LINE_ID,
+            status: 'in_warranty',
+            source: 'explicit_expiry',
+            warrantyExpiresAt: '2027-01-15T00:00:00.000Z',
+            storedStatus: 'out_of_warranty',
+          },
+        ],
+      },
+    })
+    expect(extendedAfterExpiry).toMatchObject({
+      decision: 'manual_review',
+      facts: {
+        warrantyRequirementSatisfied: false,
+        evaluatedAt: '2027-01-15T00:00:00.001Z',
+        lineCoverage: [
+          {
+            lineId: LINE_ID,
+            status: 'out_of_warranty',
+            source: 'explicit_expiry',
+            storedStatus: 'out_of_warranty',
+          },
+        ],
+      },
+    })
+    expect(shortenedAtFixedDate).toMatchObject({
+      decision: 'manual_review',
+      facts: {
+        warrantyRequirementSatisfied: false,
+        lineCoverage: [
+          {
+            lineId: LINE_ID,
+            status: 'out_of_warranty',
+            source: 'explicit_expiry',
+            storedStatus: 'in_warranty',
+          },
+        ],
+      },
+    })
+    expect(shortenedLine.warrantyStatus).toBe('in_warranty')
+  })
+
+  test('passes unified coverage status alongside stored intake status to business rules', async () => {
+    const evaluateWarrantyClaim = jest.fn(async () => ({ decision: 'manual_review' }))
+    const line = makeLine({
+      purchaseDate: new Date('2025-01-15T00:00:00.000Z'),
+      warrantyMonths: 24,
+      warrantyExpiresAt: new Date('2025-06-15T00:00:00.000Z'),
+      warrantyStatus: 'in_warranty',
+    })
+
+    await evaluate({
+      lines: [line],
+      settings: { ...settings, adjudicationUseRules: true },
+      now: new Date('2026-03-01T12:00:00.000Z'),
+      container: {
+        resolve: <R = unknown>(): R => ({ evaluateWarrantyClaim }) as R,
+      },
+    })
+
+    expect(evaluateWarrantyClaim).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          lines: [
+            expect.objectContaining({
+              id: LINE_ID,
+              warrantyStatus: 'out_of_warranty',
+              storedWarrantyStatus: 'in_warranty',
+              warrantyCoverageSource: 'explicit_expiry',
+              warrantyExpiresAt: '2025-06-15T00:00:00.000Z',
+            }),
+          ],
+        }),
+      }),
+    )
+  })
+
+  test('rejects an invalid assessment date even when the claim has no lines', async () => {
+    await expect(evaluate({ lines: [], now: new Date('invalid') })).rejects.toThrow(
+      '[internal] invalid warranty coverage assessment date',
+    )
   })
 })

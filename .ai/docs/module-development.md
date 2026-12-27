@@ -33,6 +33,7 @@
 | `ai-agents.ts` | `aiAgents` | AI agent definitions (chat/object runtimes, tool allowlists, mutation policy) |
 | `api/interceptors.ts` | `interceptors` | API route interception hooks (before/after) |
 | `encryption.ts` | `defaultEncryptionMaps` | Field-level encryption maps per entity |
+| `data-exit.ts` | `dataExit` / default | Tenant export and explicit GDPR tenant-return policy |
 | `privacy.ts` | `privacy` / default | GDPR privacy data classes (`dataClasses`) and reasoned `exemptTables` |
 | `data/entities.ts` | — | MikroORM entities |
 | `data/validators.ts` | — | Zod validation schemas |
@@ -58,6 +59,7 @@ See the [wrapper and advanced recipes](../../apps/docs/docs/framework/admin-ui/c
 - API routes MUST export `openApi` for documentation generation
 - CRUD routes: use `makeCrudRoute` with `indexer: { entityType }` for query index coverage
 - Write operations: implement via the Command pattern (see `packages/core/src/modules/customers/commands/*`)
+- App modules: never import `commands/*` from `di.ts`, `cli.ts` or `setup.ts`; move shared code into `lib/`. CLI and worker processes bundle each generated registry separately, so such a command file is evaluated twice and its module-level state is duplicated (#8634). Outside development the command registry keeps the first handler and warns; `yarn generate` warns about the import. Process-wide app state belongs on `globalThis` under a `Symbol.for(...)` key.
 - Feature naming convention: `<module>.<action>` (e.g., `example.view`, `example.create`).
 - setup.ts: always declare `defaultRoleFeatures` when adding features to `acl.ts`; grant admin and any appropriate default roles automatically, then run `yarn mercato auth sync-role-acls` so existing tenants receive the new ACLs
 - Every module with guarded routes or pages MUST declare features in `acl.ts` — never ship an empty `acl.ts` with `requireRoles` guards
@@ -77,6 +79,7 @@ See the [wrapper and advanced recipes](../../apps/docs/docs/framework/admin-ui/c
 - Generated files split into two buckets — see [Generated Files: versioned vs ephemeral](#generated-files-versioned-vs-ephemeral):
   - **Ephemeral** (gitignored, regenerated on every `yarn generate`, wiped by `yarn clean-generated`): `apps/mercato/.mercato/generated/`, `packages/*/generated/`, `src/generated/`. Never edit manually and never depend on them being present in a fresh clone before `yarn generate` runs.
   - **Versioned** (committed `*.generated.ts` files living next to source — e.g. `apps/mercato/src/official-modules.generated.ts`, `packages/core/src/generated-shims/entities.ids.generated.ts`, `packages/ui/src/backend/fields/registry.generated.ts`): also never edit by hand, but they MUST stay in git because they encode source-of-truth state (module activation, frozen ID maps, registry shape) that must travel with the repo and survive `yarn clean-generated`.
+- CLI, worker and scheduler processes compile the generated registries together with `src/modules.ts` and `src/di.ts` in one esbuild build with shared chunks (`.mercato/generated/chunks/`), so an app module reached from several registries is evaluated once per process, as in Next.js and Jest (#8634). Module-scope code in such a file runs once, when the first registry that reaches it is imported; never read registries (entity ids, modules, DI) at module scope, read them inside functions. If the shared build fails, the loader warns and compiles each registry separately, which duplicates module-level state again; `OM_DYNAMIC_LOADER_SHARED_CHUNKS=false` forces that legacy mode. Lazy imports (subscribers, workers, commands) become chunks loaded on first use; a rebuild prunes only chunks no process has loaded for 7 days, so restart long-lived workers after changing app code.
 - New modules start strict on DS lint: the PR that scaffolds a module MUST add a full `error`-severity override block for the `om-ds/*` rules to the escalation section of `eslint.ds.config.mjs` (new code has no baseline debt — see `.ai/specs/2026-07-05-ds-lint-ci-escalation-and-alert-migration.md`, Workstream 2)
 - Enable modules in your app’s `src/modules.ts` (e.g. `apps/mercato/src/modules.ts`)
 - Run `yarn generate` after adding/modifying module files
@@ -100,7 +103,11 @@ The codebase has two categories of generated files. Both are auto-written by too
 
 ## Privacy authoring (`privacy.ts` & DI drivers)
 
-Every module that owns database tables or derived stores MUST ship a module-root `privacy.ts` exporting `privacy: PrivacyModuleDeclaration` (default + named export) and register any declared DI handlers in `di.ts`:
+Every module, including tableless modules, MUST ship module-root `privacy.ts` and `data-exit.ts` with named and default exports typed as `PrivacyModuleDeclaration` and `DataExitModuleDeclaration`. Update both when extending a module. A tableless starter with no data or derived stores can declare `{ dataClasses: [] }` and `{}`. Classify new tables and register actual subject handlers in `di.ts` as data is added.
+
+For retention, declare a `retentionSetting` with the `retention` capability or a reasoned `retentionPolicy` on every class. Link operational policies to module-owned `operationalRetention` schedules with unique `<moduleId>:<schedule>` keys and owned tables. Declare non-standard tenant-purge scope in `tenantPurge` on the module that owns the table. Use reasoned exemptions only after verifying table content and scope. Author tenant return separately in `data-exit.ts`, with explicit `gdprReturn` field and nested-path allowlists and scoped external-object enumerators where applicable.
+
+For full authoring and verification guidance, see [the standalone module privacy guide](../../packages/create-app/agentic/guides/privacy.md).
 
 1. **Declare every table or derived store.** Put tables holding personal data into `dataClasses` (`id: '<module>.<snake>'`, `subjectKinds`, `identifierKinds`, `tables`, `handler`, `eraseMode`, `erasePhase: 'dependant' | 'root' | 'post_erase'`, `eraseOrder`, `supportedEraseModes`, `capabilities`). Put configuration, catalog, statutory-ledger, or age-bounded operational tables into `exemptTables` with an explicit non-empty `reason`.
 2. **Keep writes owner-scoped and idempotent.** Implement `countSubject`, `exportSubject`, and `eraseSubject` (or `postErase` for `post_erase` cleanup drivers) on the module's DI `PrivacyHandler`. Always read with `findWithDecryption`, filter by `scope.tenantId` (and `scope.organizationId` when set), never write on `opts.dryRun === true`, return `organizationId: row.organizationId ?? null` on every ref, and never import peer modules' ORM entities (use optional DI via `allowUnregistered: true`).

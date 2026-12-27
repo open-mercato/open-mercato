@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitStaffEvent } from '../events'
+import { matchingOrganizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { StaffTimeReport } from '../data/entities'
 import { resolvePortalRecipientUserIds } from '../lib/time-tracking/portalRecipients'
 
@@ -44,6 +45,8 @@ export type TimeReportClosedPayload = {
 
 type ResolverContext = {
   resolve: <T = unknown>(name: string) => T
+  tenantId?: string | null
+  organizationId?: string | null
 }
 
 function readId(...candidates: Array<unknown>): string | null {
@@ -109,7 +112,7 @@ export default async function handle(
         periodTo,
         recipientUserIds,
       },
-      { persistent: true },
+      { persistent: true, ...matchingOrganizationEventScope(ctx, { tenantId, organizationId }) },
     )
   } catch (err) {
     logger.error('Failed to publish a closed time report to the customer portal', {

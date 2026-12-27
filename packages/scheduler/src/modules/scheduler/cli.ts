@@ -164,6 +164,13 @@ const statusCommand: ModuleCli = {
     if (triggerStatus.attentionRequiredCount !== undefined) {
       writeLine(`  Attention Required: ${triggerStatus.attentionRequiredCount}`)
     }
+    const backlog = triggerStatus.status.executionBacklog
+    if (backlog) {
+      writeLine(`  Accepted, awaiting execution claim: ${backlog.count}`)
+      if (backlog.oldestAgeMs !== null) {
+        writeLine(`  Oldest unclaimed: ${Math.ceil(backlog.oldestAgeMs / 1000)}s${backlog.stalled ? ' (stalled)' : ''}`)
+      }
+    }
     writeLine('')
   },
 }
@@ -186,6 +193,10 @@ const runCommand: ModuleCli = {
       writeErrorLine(`Schedule not found: ${scheduleId}`)
       process.exitCode = 1
       return
+    }
+
+    if (job.targetType === 'command') {
+      throw new Error('Manual command triggers require an authenticated user. Run this schedule from the scheduler page.')
     }
 
     const databaseContext = isDatabaseRuntimeEnabled() ? await resolveScheduleDatabaseContext(job) : undefined
@@ -461,15 +472,16 @@ const auditQueueTargetsCommand: ModuleCli = {
 export default [listCommand, statusCommand, runCommand, startCommand, auditQueueTargetsCommand].map((command): ModuleCli => ({
   ...command,
   async run(rest) {
-    if (!isDatabaseRuntimeEnabled() || command === startCommand) return command.run(rest)
-    return runWithFreshDatabaseExecutionContext({
-      kind: 'maintenance', tenantId: null, source: 'scheduler', operation: `scheduler.cli.${command.command}`,
-    }, () => invocationContainers.run([], async () => {
+    const run = () => invocationContainers.run([], async () => {
       try { return await command.run(rest) } finally {
         for (const container of invocationContainers.getStore() ?? []) {
           try { container.resolve<EntityManager>('em').clear?.() } finally { await container.dispose() }
         }
       }
-    }))
+    })
+    if (!isDatabaseRuntimeEnabled() || command === startCommand) return run()
+    return runWithFreshDatabaseExecutionContext({
+      kind: 'maintenance', tenantId: null, source: 'scheduler', operation: `scheduler.cli.${command.command}`,
+    }, run)
   },
 }))

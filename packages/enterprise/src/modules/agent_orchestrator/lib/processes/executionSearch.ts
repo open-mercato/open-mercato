@@ -4,12 +4,14 @@ import { uuidPrefixRange } from '../../data/validators'
 /**
  * `GET /executions?q=` — what the Processes list search box actually matches.
  *
- * The list's identifier column renders `subject_label`, falling back to the
- * first eight hex characters of the workflow instance id when the process
- * carries no subject reference (`mapProcessListRow`). For an execution started
- * from the Studio — no business subject at all — that fallback is the ONLY
- * identifier the operator can see, so matching `subject_label` alone made the
- * search unable to find the value printed beside it.
+ * Matches the execution's plaintext reference columns (`subject_label`,
+ * `idempotency_key`, `subject_id`) via escaped `$ilike` plus a prefix range on
+ * `workflow_instance_id`. The list's identifier column renders `subject_label`,
+ * falling back to the first eight hex characters of the workflow instance id
+ * when the process carries no subject reference (`mapProcessListRow`). For an
+ * execution started from the Studio — no business subject at all — that
+ * fallback is the ONLY identifier the operator can see, while callers starting
+ * executions via API often know the `idempotency_key` or `subject_id`.
  *
  * The id branch is an inclusive uuid RANGE rather than an `ilike`: the column is
  * `uuid`, and `uuid ~~* text` has no operator in Postgres. uuid ordering is
@@ -26,8 +28,11 @@ import { uuidPrefixRange } from '../../data/validators'
 export function buildExecutionSearchBranches(raw: string): Record<string, unknown>[] | null {
   const term = raw.trim()
   if (!term) return null
+  const ilike = buildIlikeTerm(term)
   const branches: Record<string, unknown>[] = [
-    { subject_label: { $ilike: buildIlikeTerm(term) } },
+    { subject_label: { $ilike: ilike } },
+    { idempotency_key: { $ilike: ilike } },
+    { subject_id: { $ilike: ilike } },
   ]
   const range = uuidPrefixRange(term)
   if (range) branches.push({ workflow_instance_id: { $gte: range.from, $lte: range.to } })

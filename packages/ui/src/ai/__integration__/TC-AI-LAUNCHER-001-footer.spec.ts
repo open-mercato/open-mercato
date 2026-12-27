@@ -66,6 +66,7 @@ test.beforeAll(async () => {
   const css = await readFile(path.join(root, 'apps/mercato/src/app/globals.css'), 'utf8')
   const fixtureCss = css
     .replace('@import "../../.mercato/generated/module-package-sources.css";', '')
+    .replace('@import "tailwindcss";', '@import "tailwindcss" source(none);')
     .replace(/^@source .*;$/gm, '')
   styles = (await postcss([tailwindcss({ base: root })]).process(
     `${fixtureCss}\n@source "${path.join(root, 'packages/ui/src')}";`,

@@ -6,6 +6,7 @@ const findOneWithDecryption = jest.fn()
 const loadAcl = jest.fn()
 const getEffectiveFeatures = jest.fn()
 const cookies = jest.fn()
+const requestHeaders = jest.fn(async () => new Headers())
 const mockEm = {}
 const containerResolve = jest.fn()
 const createRequestContainer = jest.fn(async () => ({
@@ -14,6 +15,7 @@ const createRequestContainer = jest.fn(async () => ({
 
 jest.mock('next/headers', () => ({
   cookies: (...args: unknown[]) => cookies(...args),
+  headers: () => requestHeaders(),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -183,4 +185,17 @@ describe('getCustomerAuthFromCookies — session claim binding', () => {
     expect(loadAcl).not.toHaveBeenCalled()
     expect(getEffectiveFeatures).not.toHaveBeenCalled()
   })
+})
+
+
+test('rejects duplicate portal cookies before the real Next parser collapses them', async () => {
+  const { RequestCookies } = await import('next/dist/compiled/@edge-runtime/cookies')
+  const rawHeaders = new Headers({ cookie: 'customer_auth_token=first; customer_auth_token=last' })
+  const parsedCookies = new RequestCookies(rawHeaders)
+  expect(parsedCookies.getAll('customer_auth_token')).toHaveLength(1)
+  cookies.mockResolvedValueOnce(parsedCookies)
+  requestHeaders.mockResolvedValueOnce(rawHeaders)
+  createRequestContainer.mockClear()
+  await expect(getCustomerAuthFromCookies()).resolves.toBeNull()
+  expect(createRequestContainer).not.toHaveBeenCalled()
 })

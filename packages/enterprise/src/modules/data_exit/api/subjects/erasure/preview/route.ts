@@ -3,7 +3,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dataExitErasurePreviewSchema } from '../../../../data/validators'
 import { localizeErasureFieldErrors } from '../../../../lib/erasureFieldErrors'
-import { apiError, authorizeErasureScope, resolveDataExitRequest } from '../../../../lib/apiContext'
+import { apiError, authorizeErasureScope, isApiKeyAuth, resolveDataExitRequest } from '../../../../lib/apiContext'
 import { dataExitErasurePreviewResponseSchema, dataExitErrorSchema } from '../../../../lib/apiSchemas'
 import { createDataExitSubjectErasureService } from '../../../../lib/subjectErasureService'
 import { DataExitError } from '../../../../lib/tableJsonExporter'
@@ -35,7 +35,7 @@ export async function POST(req: Request) {
     const preview = await service.previewErasure(
       {
         actorUserId: ctx.auth.sub,
-        isApiKey: ctx.auth.isApiKey,
+        isApiKey: isApiKeyAuth(ctx.auth),
         tenantId: authorized.scope.tenantId,
         organizationId: authorized.scope.organizationId,
         via: 'api',
@@ -48,8 +48,8 @@ export async function POST(req: Request) {
     )
     return NextResponse.json(preview)
   } catch (error) {
-    if (error instanceof DataExitError && error.code === 'unknown_identifier_kind') {
-      return apiError('unknown_identifier_kind', 422)
+    if (error instanceof DataExitError && (error.code === 'unknown_identifier_kind' || error.code === 'unknown_subject_kind')) {
+      return apiError(error.code, 422)
     }
     throw error
   }

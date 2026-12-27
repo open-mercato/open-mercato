@@ -5,15 +5,15 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { CrudForm } from '@open-mercato/ui/backend/CrudForm'
-import { apiFetch, withScopedApiHeaders } from '@open-mercato/ui/backend/utils/api'
+import { withScopedApiHeaders } from '@open-mercato/ui/backend/utils/api'
+import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { readJsonSafe } from '@open-mercato/ui/backend/utils/serverErrors'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { ConditionBuilder } from './ConditionBuilder'
 import { ActionBuilder } from './ActionBuilder'
 import {
-  businessRuleFormSchema,
+  createBusinessRuleFormSchema,
   createFieldDefinitions,
   createFormGroups,
   defaultFormValues,
@@ -92,6 +92,7 @@ export function InlineRuleEditor({
   usagePanel,
 }: InlineRuleEditorProps) {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
   const isEdit = Boolean(recordId)
   const [rule, setRule] = React.useState<RuleRecord | null>(null)
   const [isLoading, setIsLoading] = React.useState(false)
@@ -106,17 +107,17 @@ export function InlineRuleEditor({
       return
     }
     let cancelled = false
+    setRule(null)
     setIsLoading(true)
     setLoadError(null)
     const load = async () => {
       try {
-        const response = await apiFetch(`/api/business_rules/rules/${recordId}`)
-        if (!response.ok) {
+        const response = await apiCall<RuleRecord>('/api/business_rules/rules/' + encodeURIComponent(recordId))
+        if (!response.ok || !response.result) {
           if (!cancelled) setLoadError(t('business_rules.errors.fetchFailed'))
           return
         }
-        const body = (await readJsonSafe<RuleRecord>(response)) ?? null
-        if (!cancelled) setRule(body)
+        if (!cancelled) setRule(response.result)
       } catch {
         if (!cancelled) setLoadError(t('business_rules.errors.fetchFailed'))
       } finally {
@@ -127,7 +128,7 @@ export function InlineRuleEditor({
     return () => {
       cancelled = true
     }
-  }, [open, recordId, t])
+  }, [open, recordId, scopeVersion, t])
 
   const initialValues = React.useMemo<Partial<BusinessRuleFormValues>>(() => {
     if (isEdit) {
@@ -140,6 +141,7 @@ export function InlineRuleEditor({
     }
   }, [defaultEntityType, defaultRuleType, isEdit, rule])
 
+  const formSchema = React.useMemo(() => createBusinessRuleFormSchema(t), [t])
   const fields = React.useMemo(() => createFieldDefinitions(t), [t])
   const groups = React.useMemo(() => createFormGroups(t, ConditionBuilder, ActionBuilder), [t])
 
@@ -147,34 +149,16 @@ export function InlineRuleEditor({
 
   const handleSubmit = React.useCallback(async (values: BusinessRuleFormValues) => {
     const payload = toRulePayload(values)
-    const request = () => (isEdit
-      ? apiFetch('/api/business_rules/rules', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...payload, id: recordId }),
-        })
-      : apiFetch('/api/business_rules/rules', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        }))
-
+    const request = () => apiCallOrThrow<{ id?: string }>('/api/business_rules/rules', {
+      method: isEdit ? 'PUT' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(isEdit ? { ...payload, id: recordId } : payload),
+    }, { errorMessage: t(isEdit ? 'business_rules.errors.updateFailed' : 'business_rules.errors.createFailed') })
     const lockHeaders = isEdit ? buildOptimisticLockHeader(lockedUpdatedAt) : {}
-    const response = Object.keys(lockHeaders).length
+    const { result } = Object.keys(lockHeaders).length
       ? await withScopedApiHeaders(lockHeaders, request)
       : await request()
-
-    if (!response.ok) {
-      const body = (await readJsonSafe<Record<string, unknown>>(response)) ?? {}
-      const message =
-        (typeof body.error === 'string' && body.error) ||
-        (typeof body.message === 'string' && body.message) ||
-        t(isEdit ? 'business_rules.errors.updateFailed' : 'business_rules.errors.createFailed')
-      throw new CrudHttpError(response.status, { ...body, error: message })
-    }
-
-    const body = (await readJsonSafe<{ id?: string }>(response)) ?? {}
-    const savedId = (isEdit ? recordId : body.id) ?? ''
+    const savedId = (isEdit ? recordId : result?.id) ?? ''
     onSaved?.({ id: savedId, ruleId: values.ruleId, ruleName: values.ruleName })
     onOpenChange(false)
   }, [isEdit, lockedUpdatedAt, onOpenChange, onSaved, recordId, t])
@@ -204,8 +188,8 @@ export function InlineRuleEditor({
               <p className="py-12 text-center text-sm text-status-error-text">{loadError}</p>
             ) : (
               <CrudForm
-                key={recordId ?? 'create'}
-                schema={businessRuleFormSchema}
+                key={String(scopeVersion) + '/' + (recordId ?? 'create')}
+                schema={formSchema}
                 fields={fields}
                 groups={groups}
                 initialValues={initialValues}

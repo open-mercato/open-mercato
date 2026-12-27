@@ -32,6 +32,7 @@ import { formatCost } from '../../../components/types'
 import { PriceDetailDrawer } from './PriceDetailDrawer'
 import { PriceOverrideDrawer, type OverridePrefill } from './PriceOverrideDrawer'
 import { DISCREPANCIES_URL, PriceDiscrepanciesDrawer } from './PriceDiscrepanciesDrawer'
+import { TenantWideReadOnlyNotice } from '../../../components/TenantWideReadOnlyNotice'
 import { SOURCE_TAG_VARIANT, formatRate, formatTokens, type CatalogItemView, type CatalogResponse } from './pricingView'
 
 const CATALOG_URL = '/api/agent_orchestrator/pricing/models'
@@ -40,6 +41,7 @@ const WATCHED_URL = '/api/agent_orchestrator/pricing/watched'
 
 type SyncQueued = { queued: boolean; skipped: boolean }
 type Scope = 'tracked' | 'used' | 'available' | 'all'
+type CatalogLoadOptions = { refresh?: boolean; retiredModelKey?: string }
 
 export default function ModelPricingPage() {
   const t = useT()
@@ -47,6 +49,8 @@ export default function ModelPricingPage() {
   const chrome = useBackendChrome()
   const canManage = hasFeature(chrome.payload?.grantedFeatures ?? [], 'agent_orchestrator.pricing.manage')
   const [data, setData] = React.useState<CatalogResponse | null>(null)
+  const lacksTenantWideAuthority = canManage && data?.canWriteOverrides === false
+  const canManageOverrides = canManage && data != null && !lacksTenantWideAuthority
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState('')
@@ -75,29 +79,38 @@ export default function ModelPricingPage() {
     return () => clearTimeout(timer)
   }, [query])
 
-  const load = React.useCallback(async (refresh = false) => {
+  const catalogSequence = React.useRef(0)
+  const load = React.useCallback(async ({ refresh, retiredModelKey }: CatalogLoadOptions = {}) => {
+    const sequence = ++catalogSequence.current
     setLoading(true)
     const params = new URLSearchParams({ scope, page: String(page), pageSize: String(pageSize) })
     if (debouncedQuery) params.set('q', debouncedQuery)
     if (provider !== 'all') params.set('provider', provider)
     if (refresh) params.set('refresh', 'true')
-    const call = await apiCall<CatalogResponse>(`${CATALOG_URL}?${params.toString()}`)
-    if (call.ok && call.result) {
-      setData(call.result)
+    const call = await apiCall<CatalogResponse>(`${CATALOG_URL}?${params.toString()}`).catch(() => null)
+    if (sequence !== catalogSequence.current) return
+    const refreshed = call?.ok ? call.result : null
+    if (refreshed) {
+      setData(refreshed)
+      setSelected((current) => current ? refreshed.items?.find((entry) => entry.key === current.key) ?? null : null)
       setError(null)
     } else {
       setError(t('agent_orchestrator.pricing.loadError'))
+      if (retiredModelKey) setSelected((current) => current?.key === retiredModelKey ? null : current)
     }
     setLoading(false)
   }, [t, scope, page, pageSize, debouncedQuery, provider])
 
+  const currentLoad = React.useRef<typeof load | null>(null)
+  React.useLayoutEffect(() => {
+    currentLoad.current = load
+    return () => {
+      currentLoad.current = null
+      catalogSequence.current += 1
+    }
+  }, [load])
   React.useEffect(() => { void load() }, [load])
   React.useEffect(() => { void loadDiscrepancyCount() }, [loadDiscrepancyCount])
-  React.useEffect(() => {
-    const refreshed = data?.items
-    if (!refreshed) return
-    setSelected((current) => (current ? refreshed.find((entry) => entry.key === current.key) ?? current : current))
-  }, [data])
 
   const syncNow = React.useCallback(async () => {
     setSyncing(true)
@@ -140,7 +153,7 @@ export default function ModelPricingPage() {
           context: { contextId: 'agent_orchestrator.pricing.catalog', retryLastMutation },
           mutationPayload: { provider: item.provider, model: item.model, watched: watch },
         })
-        if (scope === 'tracked') void load()
+        if (scope === 'tracked') void currentLoad.current?.()
       } catch {
         setData((current) =>
           current
@@ -150,7 +163,7 @@ export default function ModelPricingPage() {
         flash(t('agent_orchestrator.pricing.watch.error', 'Could not update the watched models.'), 'error')
       }
     },
-    [runMutation, retryLastMutation, scope, load, t],
+    [runMutation, retryLastMutation, scope, t],
   )
 
   const items = data?.items ?? []
@@ -280,7 +293,7 @@ export default function ModelPricingPage() {
         description={t('agent_orchestrator.pricing.description')}
         actions={
           <div className="flex items-center gap-2">
-            <Button variant="outline" onClick={() => void load(true)} disabled={loading}>
+            <Button variant="outline" onClick={() => void load({ refresh: true })} disabled={loading}>
               <RotateCw className="size-4" />
               {t('agent_orchestrator.pricing.refresh')}
             </Button>
@@ -290,7 +303,7 @@ export default function ModelPricingPage() {
                 {syncing ? t('agent_orchestrator.pricing.sync.running', 'Syncing…') : t('agent_orchestrator.pricing.sync.action', 'Sync now')}
               </Button>
             ) : null}
-            {canManage ? (
+            {canManageOverrides ? (
               <Button onClick={() => openOverride(null)}>
                 <Plus className="size-4" />
                 {t('agent_orchestrator.pricing.addOverride')}
@@ -301,6 +314,14 @@ export default function ModelPricingPage() {
       />
       <PageBody className="space-y-4">
         {error ? <ErrorMessage label={error} /> : null}
+        {lacksTenantWideAuthority ? (
+          <TenantWideReadOnlyNotice
+            message={t(
+              'agent_orchestrator.pricing.overridesTenantWideReadOnly',
+              'Price overrides apply to every organization in this tenant. Only an administrator with access to all of its organizations can add or retire them.',
+            )}
+          />
+        ) : null}
         {!data && loading ? <LoadingMessage label={t('agent_orchestrator.pricing.loading')} /> : null}
         {data ? (
           <>
@@ -342,7 +363,7 @@ export default function ModelPricingPage() {
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-status-warning-border bg-status-warning-bg px-3 py-2 text-sm text-status-warning-text">
                 <TriangleAlert className="size-4 shrink-0" />
                 <span>{t('agent_orchestrator.pricing.unpriced', '{count} provider models have no price', { count: unpriced.length })}</span>
-                {canManage
+                {canManageOverrides
                   ? unpriced.slice(0, 6).map((entry) => (
                       <Button
                         key={`${entry.provider}/${entry.model}`}
@@ -412,10 +433,10 @@ export default function ModelPricingPage() {
 
       <PriceDetailDrawer
         item={selected}
-        canManage={canManage}
+        canManage={canManageOverrides}
         onOpenChange={(open) => { if (!open) setSelected(null) }}
         onAddVersion={(value) => openOverride(value)}
-        onChanged={() => void load()}
+        onChanged={() => selected ? currentLoad.current?.({ retiredModelKey: selected.key }) : undefined}
       />
       <PriceDiscrepanciesDrawer
         open={discrepanciesOpen}
@@ -429,7 +450,7 @@ export default function ModelPricingPage() {
         onOpenChange={setOverrideOpen}
         onSaved={() => {
           setSelected(null)
-          void load()
+          void currentLoad.current?.()
         }}
       />
     </Page>

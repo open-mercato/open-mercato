@@ -1,6 +1,7 @@
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { resolveCustomerDetailView } from '../../../lib/detailViewAccess'
-import { enrichCustomerDetailResponse } from '../../../lib/detailResponseEnrichment'
+import { composeCustomerDetailResponse } from '../../../lib/interactionRecencyHttp'
+import { lastContactedAtSchema, lastContactedDetailUnavailableError } from '../../openapi'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -53,6 +54,7 @@ import { resolveCustomerDetailTenantScope } from '../../../lib/detailTenantScope
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { isCrudCacheEnabled, resolveCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { buildPersonDetailCacheTags } from '../../../lib/personDetailCacheTags'
+import { normalizeCreatorDisplayName } from '../../../lib/creatorName'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
@@ -446,7 +448,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   let todoDetails = new Map<string, TodoDetail>()
   let deals: CustomerDeal[] = []
   let tagAssignments: CustomerTagAssignment[] = []
-  let userMap = new Map<string, { name: string | null; email: string | null }>()
+  let userMap = new Map<string, { name: string | null; email: string | null; deletedAt: Date | string | null }>()
   let customFields: Record<string, unknown> = {}
   let viewerUserId: string | null = null
   let profile: CustomerPersonProfile | null = null
@@ -568,6 +570,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     const includeInteractions = include.has('interactions')
     const includeTodos = include.has('todos')
     const plannedPreviewLimit = 5
+    const respond = (payload: Record<string, unknown>) => composeCustomerDetailResponse(payload, 'person', {
+      request: _req, auth, container, em,
+      record: { id: person.id, organizationId: person.organizationId, tenantId: personDetailTenantId },
+      enrichment: { auth, container, em, tenantId: personDetailTenantId, organizationId: personDetailOrganizationId },
+    })
     const personDetailCache = isCrudCacheEnabled() && !recordAccess.isActive ? resolveCrudCache(container) : null
     const personDetailCacheKey = personDetailCache
       ? buildPersonDetailCacheKey({
@@ -590,10 +597,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     if (personDetailCache && personDetailCacheKey) {
       const cached = await runWithCacheTenant(personDetailTenantId, () => personDetailCache.get(personDetailCacheKey))
       if (cached) {
-        statusCode = 200
+        const response = await respond(cached as Record<string, unknown>)
+        statusCode = response.status
         profileMeta = { cacheHit: true, include: Array.from(include), interactionMode }
         profiler.mark('cache_hit')
-        return NextResponse.json(await enrichCustomerDetailResponse(cached as Record<string, unknown>, 'person', { auth, container, em, tenantId: personDetailTenantId, organizationId: personDetailOrganizationId }))
+        return response
       }
     }
 
@@ -806,6 +814,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       }
     }
     if (viewerUserId) authorIds.add(viewerUserId)
+    if (person.createdByUserId) authorIds.add(person.createdByUserId)
 
     if (authorIds.size) {
       const users = await findWithDecryption(em, User, {
@@ -818,6 +827,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           {
             name: user.name ?? null,
             email: user.email ?? null,
+            deletedAt: user.deletedAt ?? null,
           },
         ])
       )
@@ -955,10 +965,14 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         description: person.description,
         ownerUserId: person.ownerUserId,
         createdByUserId: person.createdByUserId ?? null,
+        createdByName: person.createdByUserId
+          ? normalizeCreatorDisplayName(userMap.get(person.createdByUserId))
+          : null,
         primaryEmail: person.primaryEmail,
         primaryPhone: person.primaryPhone,
         status: person.status,
         lifecycleStage: person.lifecycleStage,
+        relationshipHealth: person.relationshipHealth ?? null,
         source: person.source,
         temperature: person.temperature,
         renewalQuarter: person.renewalQuarter,
@@ -985,6 +999,8 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
             timezone: profile.timezone,
             linkedInUrl: profile.linkedInUrl,
             twitterUrl: profile.twitterUrl,
+            doNotContact: profile.doNotContact === true,
+            doNotEmail: profile.doNotEmail === true,
             companyEntityId: canViewCompanies && profile.company
               ? (typeof profile.company === 'string' ? profile.company : profile.company.id)
               : null,
@@ -1057,6 +1073,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
                       authorName: activity.authorUserId ? userMap.get(activity.authorUserId)?.name ?? null : null,
                       authorEmail: activity.authorUserId ? userMap.get(activity.authorUserId)?.email ?? null : null,
                       createdAt: activity.createdAt.toISOString(),
+                      updatedAt: activity.updatedAt ? activity.updatedAt.toISOString() : activity.createdAt.toISOString(),
                       appearanceIcon: activity.appearanceIcon ?? null,
                       appearanceColor: activity.appearanceColor ?? null,
                     })),
@@ -1182,8 +1199,8 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       } catch {}
     }
 
-    const response = NextResponse.json(await enrichCustomerDetailResponse(payload, 'person', { auth, container, em, tenantId: personDetailTenantId, organizationId: personDetailOrganizationId }))
-    statusCode = 200
+    const response = await respond(payload)
+    statusCode = response.status
     profileMeta = {
       include: Array.from(include),
       interactionMode,
@@ -1211,6 +1228,7 @@ const personDetailResponseSchema = z.object({
   interactionMode: z.enum(['canonical', 'legacy']),
   person: z.object({
     id: z.string().uuid(),
+    lastContactedAt: lastContactedAtSchema,
     displayName: z.string().nullable().optional(),
     description: z.string().nullable().optional(),
     ownerUserId: z.string().uuid().nullable().optional(),
@@ -1219,10 +1237,16 @@ const personDetailResponseSchema = z.object({
       .uuid()
       .nullable()
       .describe('Read-only server-assigned creator attribution.'),
+    createdByName: z
+      .string()
+      .nullable()
+      .optional()
+      .describe('Read-only server-resolved display name of the creator.'),
     primaryEmail: z.string().nullable().optional(),
     primaryPhone: z.string().nullable().optional(),
     status: z.string().nullable().optional(),
     lifecycleStage: z.string().nullable().optional(),
+    relationshipHealth: z.string().nullable().optional(),
     source: z.string().nullable().optional(),
     nextInteractionAt: z.string().nullable().optional(),
     nextInteractionName: z.string().nullable().optional(),
@@ -1247,6 +1271,8 @@ const personDetailResponseSchema = z.object({
       timezone: z.string().nullable().optional(),
       linkedInUrl: z.string().nullable().optional(),
       twitterUrl: z.string().nullable().optional(),
+      doNotContact: z.boolean().optional(),
+      doNotEmail: z.boolean().optional(),
       companyEntityId: z.string().uuid().nullable().optional(),
       updatedAt: z.string(),
     })
@@ -1306,6 +1332,7 @@ const personDetailResponseSchema = z.object({
       authorName: z.string().nullable().optional(),
       authorEmail: z.string().nullable().optional(),
       createdAt: z.string(),
+      updatedAt: z.string().nullable().optional(),
       appearanceIcon: z.string().nullable().optional(),
       appearanceColor: z.string().nullable().optional(),
     }),
@@ -1411,6 +1438,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: personDetailErrorSchema },
         { status: 403, description: 'Forbidden — caller lacks the required feature', schema: personDetailErrorSchema },
         { status: 404, description: 'Person not found, or its organization is not in the caller’s scope', schema: personDetailErrorSchema },
+        lastContactedDetailUnavailableError,
       ],
     },
   },

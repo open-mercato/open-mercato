@@ -189,6 +189,16 @@ Upgrade: run the additive migration, regenerate/build registrations, then synchr
 
 Older binaries ignore the new column and reopen disclosure. Retaining it while rolling forward is safe; dropping policy data is not a supported security rollback. If emergency binary rollback is unavoidable, first block affected host endpoints at the deployment boundary. Coding never applies migrations to a developer database; validation uses an owned disposable database.
 
+### Private parent authorization extension (#11942)
+
+The generic attachment surfaces apply a parent authorization gate in addition to the existing owner resolver and scope checks. This changes STABLE authorization behavior for REST file, image, list, library and mutation paths and the attachment service paths used by search and AI. Private files with unregistered owners may be denied or omitted. Customers and Sales resolve permissions from the concrete scoped customer or sales note, including soft-deletion checks. The Sync Excel owner resolves uploads within the attachment's tenant and organization. The earlier attachment-only access path itself exposed private files and allowed unauthorized mutations, so keeping it as a bridge would preserve the issue. This extension requires its own named core-team acknowledgment, which is pending. [Client and operator migration](../../UPGRADE_NOTES.md#private-attachment-parent-authorization-11942).
+
+The authorization regression coverage includes asymmetric customer and sales feature grants for view and manage, record-specific cache isolation, and the Sync Excel upload and attachment file/delete flow in `TC-ATT-017`. The latter verifies grant, revocation, exact bytes and rejection when the upload record belongs to a different organization.
+
+### Historical Sync Excel upload protection (#8763)
+
+The data migration persists `sync_excel.upload-attachments` on partitions that serve a historical `sync_excel:upload` primary owner or assignment. It preserves current and malformed requirements, accepts both legacy object and array assignments, and skips unrelated scopes. A missing resolver denies the protected rows through the existing requirement check, including when Sync Excel is disabled at upgrade time. A bridge that keeps serving those rows without owner authorization would preserve the gap. A core-team maintainer still needs to acknowledge the historical-access change. [Client and operator migration](../../upgrade-notes/unreleased/2026-12-17-sync-excel-attachment-protection.md) · [Source feedback](https://github.com/open-mercato/open-mercato/pull/9879#pullrequestreview-6310949789).
+
 ### Customers adoption
 
 The attachment resolver loads the contact or deal in the attachment’s tenant and organization. It applies the existing detail permission for the stored record kind. Missing, deleted, out-of-scope, and unauthorized owners use the same not-found decision. The access registry requires the owner resolver for primary links and assignments.
@@ -196,6 +206,14 @@ The attachment resolver loads the contact or deal in the attachment’s tenant a
 Existing attachment URLs and response schemas are stable. Clients that previously relied on the attachment grant alone must also hold the owning contact or deal read grant. Operators must synchronize the durable attachment requirements with Customers enabled before disabling the provider. A bridge that accepts bytes with only the attachment grant would retain the access gap. The behavior change requires named core-team acknowledgment before merge.
 
 Verification covers the three record kinds, missing or invalid owners, module registration, and the scoped database lookup. Existing attachment runner tests cover required-resolver enforcement before storage access.
+
+### Generic upload `create` action (2026-11-07, #8891)
+
+`POST /api/attachments` extends this same framework with a new `AttachmentAccessAction` member, `'create'`, evaluated against the normalized primary owner and every assignment right after the upload's partition is resolved — before any quota reservation or storage write — and re-evaluated with a fresh subject/resolver cache at the commit boundary (inside the persisting transaction, right before the attachment row is flushed), so a share revoked or an owner archived while storage/OCR ran still denies before anything commits. Documents' resolver treats `create` like `reassign`/`delete` (requires `canEdit`, not just `canView`). The route also keeps the separate customer and sales-order permission check from #12327 (`assertUploadOwnerAccess`); the two checks are independent and both must pass. Every registered resolver without an explicit `actions` list also evaluates `create`: Customers applies its read check (only deals see a change, since #12327's manage check already gates contacts) and Messages requires sender or recipient access.
+
+This is the same Emergency Security Exception shape as the original #6726/#6829 rollout above: the vulnerable surface is the write path itself, and the only bridge — a flag or opt-in that keeps accepting an upload against an owner the caller cannot edit — is exactly the retained branch the exception exists to refuse. Steps 4 and 5 apply: this section, the security-exception record `upgrade-notes/security-exceptions/2026-11-07-attachment-upload-owner-access.md`, and the upgrade fragment `upgrade-notes/unreleased/2026-11-07-attachment-upload-owner-access.md`, which carries both the client migration (a previously-successful upload against an uneditable `documents:document` now answers `404`) and the module-author migration (resolvers with an explicit `actions` array should add `'create'`).
+
+**Outstanding: named maintainer acknowledgment.** Unlike the original #6726/#6829 rollout — acknowledged by @haxiorz on 2026-10-29, recorded above — this `create` tightening has not yet been signed off by a human maintainer. Per Exception rule 5, an automated review cannot clear it: a maintainer must comment approval naming this change (#8891) before merge, the same way @haxiorz's linked comment closed the original rollout. No merge is authorized on this surface until that acknowledgment is recorded here and in that security-exception record (`waiver_by`).
 
 ## 📝 Risks & Impact Review
 
@@ -278,3 +296,6 @@ Fault/disabled-registry tests may use controlled registry real-route fixtures; l
 - 2026-10-01: Independent design review required preserving malformed declared owners during matching, host-isolated resolver cache namespaces, and disclosure of predeployment cache-purge limitations; incorporated before publication.
 
 - 2026-10-29: Record @haxiorz’s explicit Emergency Security Exception waiver and migration acknowledgment; preserve independent review, QA and CI gates.
+
+- 2026-11-07: Extended Migration & Backward Compatibility for #8891's new `create` action on the generic upload route and its commit-boundary recheck; recorded that this narrower tightening still needs its own named maintainer acknowledgment (not yet granted) before merge.
+- 2026-12-08: Documented private parent authorization, scoped polymorphic owner lookup and migration for #11942.

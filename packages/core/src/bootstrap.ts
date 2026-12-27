@@ -1,4 +1,3 @@
-import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import type { AwilixContainer } from 'awilix'
 import { asValue } from 'awilix'
 import { getDefaultEncryptionMaps, type ModuleSubscriber } from '@open-mercato/shared/modules/registry'
@@ -6,7 +5,9 @@ import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryptio
 import { createScopedEventBusFactory, type EventBus } from '@open-mercato/events/index'
 import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { createCacheService, describeCacheSelection } from '@open-mercato/cache'
-import type { CacheFallbackChangeEvent, CacheOperationObserver, CacheStrategy } from '@open-mercato/cache'
+import { readCacheSealingMode } from '@open-mercato/cache/record-sealing'
+import { createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/tenant-record-sealer'
+import type { CacheFallbackChangeEvent, CacheOperationObserver, CacheSealingIssue, CacheStrategy } from '@open-mercato/cache'
 import {
   formatCacheProviderStrategyLabel,
   isCacheProviderError,
@@ -31,6 +32,7 @@ import { isTenantDataEncryptionEnabled, resolveEncryptionUnavailablePolicy } fro
 import { warnUnresolvedEncryptionMapEntityIds } from '@open-mercato/shared/lib/encryption/unresolvedMapEntityIds'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { assertSearchTokenKeyConfigured } from '@open-mercato/shared/lib/search/tokenKey'
+import { prepareFulltextProvider, prepareLegacyFulltextProvider, registerFulltextProviderLifecycle } from '@open-mercato/search/fulltext/provider'
 import { prepareSearchTokenProvider } from '@open-mercato/shared/lib/search/tokenProvider'
 import { getSearchModuleConfigs } from '@open-mercato/shared/modules/search'
 import {
@@ -40,6 +42,7 @@ import {
 } from '@open-mercato/search'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import { setRateLimiterResolver } from '@open-mercato/shared/lib/ratelimit/helpers'
 import {
   closePreparedRateLimitAdmissionProvider,
   prepareRateLimitAdmissionProvider,
@@ -55,6 +58,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { registerDeferredShutdownHook } from '@open-mercato/shared/lib/runtime/deferred-shutdown'
 import {
   getTelemetryRuntime,
+  hasTelemetryMetricConsumer,
   recordTelemetryMetric,
   registerTelemetryMetricCollector,
   reportTelemetryError,
@@ -62,6 +66,7 @@ import {
 import { asScopedService, runProcessEventSetups } from '@open-mercato/shared/lib/di/process-registrar'
 import { runInRequestScope, runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { registerSyncSubscribers } from '@open-mercato/shared/lib/crud/sync-subscriber-store'
+import { setEnricherPresenceDefaultCache } from '@open-mercato/shared/lib/crud/enricher-presence-subscriber'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { registerScopedSearchModule } from '@open-mercato/search/di'
 import type { SearchIndexer } from '@open-mercato/search'
@@ -124,7 +129,9 @@ function ensureCacheFallbackMetricCollector(state: CacheFallbackTelemetryState):
 export function createCacheTelemetryObserver(): CacheOperationObserver {
   return {
     isEnabled() {
-      return Boolean(getTelemetryRuntime()?.recordMetric)
+      return typeof hasTelemetryMetricConsumer === 'function'
+        ? hasTelemetryMetricConsumer()
+        : Boolean(getTelemetryRuntime()?.recordMetric)
     },
     onOperation(event) {
       recordTelemetryMetric({
@@ -198,10 +205,82 @@ function createMemoryFallbackObserver(
   }
 }
 
+const UNSEALED_GLOBAL_CACHE_KEY_PATTERNS = [
+  'content:legal-documents:*',
+  'content:legal-document-domains:*',
+  'domain_routing:*',
+  'sso:scim-admission:*',
+  'database_usage:*',
+  'apm:*',
+  'module-config:*',
+  'rbac:*',
+  'customer_rbac:*',
+  'org-scope:*',
+  'nav:sidebar:*',
+  'crud:cf-def-index:*',
+  'query_index:cf-defs:*',
+  'query_index:cf-kinds:*',
+  'communication_channels:poll-lease:*',
+  'inbox_ops:rate_limit:*',
+]
+const CACHE_SEALING_LOG_INTERVAL_MS = 60_000
+const cacheSealingLoggedAt = new Map<string, number>()
+let cacheSealingWithoutEncryptionWarned = false
+
+function reportCacheSealingIssue(issue: CacheSealingIssue): void {
+  const labels = { operation: issue.operation, reason: issue.reason, strategy: issue.strategy }
+  try {
+    recordTelemetryMetric({ kind: 'counter', name: 'om.cache.sealing_issues', value: 1, unit: '{issue}', labels })
+    if (issue.error !== undefined) {
+      reportTelemetryError(issue.error, {
+        module: 'cache',
+        code: issue.operation === 'seal' ? 'cache.seal_failed' : 'cache.open_failed',
+        attributes: labels,
+      })
+    }
+    if (issue.reason === 'unscoped') return
+    const throttleKey = `${issue.operation}:${issue.reason}:${issue.strategy}`
+    const now = Date.now()
+    if (now - (cacheSealingLoggedAt.get(throttleKey) ?? 0) < CACHE_SEALING_LOG_INTERVAL_MS) return
+    cacheSealingLoggedAt.set(throttleKey, now)
+    const message = issue.operation === 'seal'
+      ? 'Persistent cache fill skipped because the record could not be sealed'
+      : 'Sealed persistent cache record could not be opened; serving a miss'
+    logger.warn(message, issue.error === undefined ? labels : { ...labels, err: issue.error })
+  } catch {
+    // Observability must never break cache operations.
+  }
+}
+
+function createTenantCacheRecordSealerForApp() {
+  return createTenantCacheRecordSealer(async () => {
+    await prepareSelectedKmsDriver()
+    const { getOrm } = await import('@open-mercato/shared/lib/db/mikro')
+    const orm = await getOrm()
+    return new TenantDataEncryptionService(orm.em, { kms: createKmsService(), defaultEncryptionMaps: [] })
+  })
+}
+
+function warnOnSealingWithoutEncryption(sealingMode: 'read-only' | 'write'): void {
+  if (sealingMode !== 'write' || cacheSealingWithoutEncryptionWarned || isTenantDataEncryptionEnabled()) return
+  cacheSealingWithoutEncryptionWarned = true
+  logger.warn(
+    'CACHE_PERSISTENCE_ENCRYPTION_MODE=write needs TENANT_DATA_ENCRYPTION; tenant cache fills are skipped until it is enabled',
+  )
+}
+
 function createObservedCacheService(): CacheStrategy {
   const observer = createCacheTelemetryObserver()
+  const sealingMode = readCacheSealingMode()
   try {
-    return createCacheService({ observer })
+    if (sealingMode === 'off') return createCacheService({ observer })
+    warnOnSealingWithoutEncryption(sealingMode)
+    return createCacheService({
+      observer,
+      recordSealer: createTenantCacheRecordSealerForApp(),
+      onSealingIssue: reportCacheSealingIssue,
+      unsealedGlobalKeyPatterns: UNSEALED_GLOBAL_CACHE_KEY_PATTERNS,
+    })
   } catch (err) {
     if (isCacheProviderError(err)) throw err
     const configuredStrategy = resolveConfiguredStrategyLabelForFallback()
@@ -369,6 +448,8 @@ export function getCachedRateLimiterService(): RateLimiterService | null {
   return service
 }
 
+setRateLimiterResolver(getCachedRateLimiterService)
+
 async function prepareSelectedRateLimitAdmissionProvider(): Promise<void> {
   const prepared = await prepareRateLimitAdmissionProvider()
   if (prepared.kind !== 'provider') return
@@ -385,6 +466,18 @@ async function prepareSelectedRateLimitAdmissionProvider(): Promise<void> {
   })
 }
 
+function resolveBootstrapEventBusQueueStrategy(): 'local' | 'async' | undefined {
+  if (process.env.QUEUE_STRATEGY?.trim()) {
+    // Omit explicit queueStrategy when QUEUE_STRATEGY is configured so createEventBus
+    // honors isExternalQueueSelected('events') (QUEUE_STRATEGY=npm:* + QUEUE_ROUTES)
+    // and otherwise derives the stock baseline from resolveQueueStrategySetting().
+    return undefined
+  }
+  const legacyStrategy = process.env.EVENTS_STRATEGY?.trim()
+  if (legacyStrategy === 'async' || legacyStrategy === 'redis') return 'async'
+  return 'local'
+}
+
 export async function bootstrap(container: AwilixContainer) {
   await prepareCacheProviderSelection()
   await prepareSelectedRateLimitAdmissionProvider()
@@ -396,10 +489,11 @@ export async function bootstrap(container: AwilixContainer) {
   if (!cache) {
     cache = createObservedCacheService()
   }
+  setEnricherPresenceDefaultCache(getCachedCacheService)
   container.register({ cache: asValue(cache) })
 
-  const registerEventBus = (queueStrategy: 'local' | 'async'): EventBus => {
-    const createScopedBus = createScopedEventBusFactory({ queueStrategy })
+  const registerEventBus = (queueStrategy?: 'local' | 'async'): EventBus => {
+    const createScopedBus = createScopedEventBusFactory(queueStrategy ? { queueStrategy } : {})
     container.register({
       eventBus: asScopedService((caller) => createScopedBus(
         <Value = unknown>(name: string, options?: { allowUnregistered?: boolean }) => caller.resolve<Value>(name, options),
@@ -410,8 +504,7 @@ export async function bootstrap(container: AwilixContainer) {
   }
   let definitions: EventBus
   try {
-    const strategyEnv = process.env.QUEUE_STRATEGY ? resolveQueueStrategySetting() : process.env.EVENTS_STRATEGY
-    definitions = registerEventBus(strategyEnv === 'async' || strategyEnv === 'redis' ? 'async' : 'local')
+    definitions = registerEventBus(resolveBootstrapEventBusQueueStrategy())
   } catch (error) {
     logger.warn('Event bus initialization failed; falling back to local strategy', { err: error })
     try {
@@ -507,15 +600,13 @@ export async function bootstrap(container: AwilixContainer) {
   }
   try {
     const em = container.resolve('em') as EntityManager
-    const cacheService = (() => {
-      try { return container.resolve('cache') as any } catch { return null }
-    })()
-    const tenantEncryptionService = new TenantDataEncryptionService(em, {
-      cache: cacheService,
-      kms: kmsService,
-      defaultEncryptionMaps,
+    container.register({
+      tenantEncryptionService: asScopedService((caller) => new TenantDataEncryptionService(
+        caller.resolve<EntityManager>('em'),
+        { cache: caller.resolve<CacheStrategy>('cache'), kms: kmsService, defaultEncryptionMaps },
+      )),
     })
-    container.register({ tenantEncryptionService: asValue(tenantEncryptionService) })
+    const tenantEncryptionService = container.resolve<TenantDataEncryptionService>('tenantEncryptionService')
     // Register on the static config toggle only — never on KMS health. The
     // subscriber re-checks `service.isEnabled()` (which includes KMS health) on
     // every read/write, so registering while Vault is down is a no-op that
@@ -544,10 +635,12 @@ export async function bootstrap(container: AwilixContainer) {
   }
 
   // Register search module
+  const fulltextProvider = await prepareLegacyFulltextProvider()
+  if (fulltextProvider) container.register({ activeFulltextProvider: asValue(fulltextProvider) })
   try {
     // Get configs from global registry (registered during app bootstrap)
     const searchModuleConfigs = getSearchModuleConfigs()
-    registerSearchModule(container as any, { moduleConfigs: searchModuleConfigs })
+    registerSearchModule(container as any, { moduleConfigs: searchModuleConfigs, fulltextProvider })
 
     // Register searchModuleConfigs in container so status API can access vector-enabled entities
     container.register({
@@ -644,6 +737,7 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
   runDeferredOAuthStateCacheWarningCheck()
   const cache = getCachedCacheService()
   if (!cache) throw new Error('[internal] Process root requires the shared cache service')
+  setEnricherPresenceDefaultCache(() => getCachedCacheService() ?? cache)
   await prepareSelectedKmsDriver()
   await prepareSearchTokenProvider()
   const kmsService = createKmsService()
@@ -659,10 +753,10 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
   const modules = getModules()
   const defaultEncryptionMaps = isTenantDataEncryptionEnabled() ? getDefaultEncryptionMaps(modules) : []
   warnUnresolvedEncryptionMapEntityIds(defaultEncryptionMaps)
-  const strategy = process.env.QUEUE_STRATEGY ? resolveQueueStrategySetting() : process.env.EVENTS_STRATEGY
-  const createScopedBus = createScopedEventBusFactory({
-    queueStrategy: strategy === 'async' || strategy === 'redis' ? 'async' : 'local',
-  })
+  const eventBusQueueStrategy = resolveBootstrapEventBusQueueStrategy()
+  const createScopedBus = createScopedEventBusFactory(
+    eventBusQueueStrategy ? { queueStrategy: eventBusQueueStrategy } : {},
+  )
   const definitions = createScopedBus.definitions
   const subscribers = modules.flatMap((module) => (module.subscribers ?? []).map((subscriber) => ({
     ...subscriber,
@@ -696,8 +790,8 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
         ...bus,
         emit,
         emitEvent: emit,
-        dispatchQueued: (event, payload, options, resolve, container) => {
-          const dispatch = () => bus.dispatchQueued!(event, payload, options, resolve, container)
+        dispatchQueued: (event, payload, options, resolve, container, targetSubscriberIds) => {
+          const dispatch = () => bus.dispatchQueued!(event, payload, options, resolve, container, targetSubscriberIds)
           if (container) return runWithRequestScopeContainer(container, dispatch)
           return resolve ? dispatch() : runWithRequestScopeContainer(caller, dispatch)
         },
@@ -705,7 +799,9 @@ export async function bootstrapProcessRoot(root: AwilixContainer): Promise<() =>
     }),
   })
   if (rateLimiterService) root.register({ rateLimiterService: asValue(rateLimiterService) })
-  registerScopedSearchModule(root, { moduleConfigs: searchModuleConfigs })
+  const fulltextProvider = await prepareFulltextProvider()
+  if (fulltextProvider) registerFulltextProviderLifecycle(root, fulltextProvider)
+  registerScopedSearchModule(root, { moduleConfigs: searchModuleConfigs, fulltextProvider })
   processEventSetupBuses.set(root, definitions)
 
   return () => {

@@ -49,7 +49,7 @@ jest.mock('../lib/catalogQueue', () => ({
 import { POST as postProductsBulkCreate } from '../api/products/bulk-create/route'
 import { POST as postCategoriesBulkCreate } from '../api/categories/bulk-create/route'
 import { POST as postBulkDelete } from '../api/bulk-delete/route'
-import { createCatalogProductsWithProgress } from '../lib/bulkCreateProducts'
+import { CATALOG_PRODUCT_BULK_CREATE_JOB_TYPE, createCatalogProductsWithProgress } from '../lib/bulkCreateProducts'
 import { createCatalogCategoriesWithProgress } from '../lib/bulkCreateCategories'
 import { deleteCatalogProductsWithProgress } from '../lib/bulkDelete'
 import { categorizeProductsWithProgress } from '../lib/aiCategorization/bulkCategorize'
@@ -70,6 +70,7 @@ const routes = [
   {
     name: 'products bulk-create',
     call: () => postProductsBulkCreate(makeRequest('/api/catalog/products/bulk-create', { items: [{ title: 'Shirt' }] })),
+    jobType: CATALOG_PRODUCT_BULK_CREATE_JOB_TYPE,
   },
   {
     name: 'categories bulk-create',
@@ -107,7 +108,7 @@ describe('catalog bulk operations when the progress module is optional (#9610)',
     })
   })
 
-  describe.each(routes)('POST $name', ({ call }) => {
+  describe.each(routes)('POST $name', ({ call, jobType }) => {
     it('queues the job with a progress job id when progress is enabled', async () => {
       const response = await call()
       expect(response.status).toBe(202)
@@ -115,7 +116,7 @@ describe('catalog bulk operations when the progress module is optional (#9610)',
       expect(createJobMock).toHaveBeenCalledTimes(1)
       expect(enqueueMock).toHaveBeenCalledWith(
         expect.objectContaining({ progressJobId }),
-        { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS },
+        { timeoutMs: CATALOG_BULK_ENQUEUE_TIMEOUT_MS, ...(jobType ? { jobType } : {}) },
       )
     })
 

@@ -6,9 +6,8 @@
 // write path.
 //
 // Uses `DataTable` per `packages/ui/AGENTS.md` ("Use `DataTable` as the default list
-// view") rather than hand-rolling table markup, with the search/filter/export chrome
-// omitted (`embedded`, no `searchValue`/`filters`/`exporter`) since this is a small
-// parent-scoped sub-list inside a modal, not a standalone admin list page.
+// view") rather than hand-rolling table markup, with inline search enabled so admins
+// can locate individual generated codes inside the pool without paging through every row.
 
 import * as React from 'react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
@@ -80,6 +79,7 @@ export function GeneratedCodesModal({ open, onOpenChange, codeId }: GeneratedCod
   const t = useT()
   const [rows, setRows] = React.useState<GeneratedCodeRow[]>([])
   const [page, setPage] = React.useState(1)
+  const [search, setSearch] = React.useState('')
   const [total, setTotal] = React.useState(0)
   const [isLoading, setIsLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState<string | null>(null)
@@ -87,20 +87,29 @@ export function GeneratedCodesModal({ open, onOpenChange, codeId }: GeneratedCod
   React.useEffect(() => {
     if (!open) return
     setPage(1)
-  }, [open])
+    setSearch('')
+  }, [open, codeId])
+
+  const handleSearchChange = React.useCallback((next: string) => {
+    setSearch(next)
+    setPage(1)
+  }, [])
 
   React.useEffect(() => {
     if (!open) return
     let cancelled = false
+    const controller = new AbortController()
     async function load() {
       setIsLoading(true)
       setLoadError(null)
       try {
         const params = new URLSearchParams({ page: String(page), pageSize: String(PAGE_SIZE) })
+        const trimmedSearch = search.trim()
+        if (trimmedSearch) params.set('search', trimmedSearch)
         const fallback: GeneratedCodeListResponse = { items: [], total: 0, page: 1, pageSize: PAGE_SIZE }
         const call = await apiCall<GeneratedCodeListResponse>(
           `/api/promotions/codes/${encodeURIComponent(codeId)}/generated?${params.toString()}`,
-          undefined,
+          { signal: controller.signal },
           { fallback },
         )
         if (cancelled) return
@@ -114,7 +123,7 @@ export function GeneratedCodesModal({ open, onOpenChange, codeId }: GeneratedCod
         setRows(Array.isArray(payload.items) ? payload.items : [])
         setTotal(typeof payload.total === 'number' ? payload.total : 0)
       } catch {
-        if (!cancelled) {
+        if (!cancelled && !controller.signal.aborted) {
           setRows([])
           setTotal(0)
           setLoadError(t('promotions.codes.detail.generatedPanel.loadError', 'Failed to load generated codes'))
@@ -126,8 +135,9 @@ export function GeneratedCodesModal({ open, onOpenChange, codeId }: GeneratedCod
     load()
     return () => {
       cancelled = true
+      controller.abort()
     }
-  }, [open, codeId, page, t])
+  }, [open, codeId, page, search, t])
 
   const columns = React.useMemo<ColumnDef<GeneratedCodeRow>[]>(
     () => [
@@ -173,6 +183,9 @@ export function GeneratedCodesModal({ open, onOpenChange, codeId }: GeneratedCod
           data={rows}
           isLoading={isLoading}
           error={loadError}
+          searchValue={search}
+          onSearchChange={handleSearchChange}
+          searchPlaceholder={t('promotions.codes.detail.generatedPanel.searchPlaceholder', 'Search generated codes...')}
           emptyState={t('promotions.codes.detail.generatedPanel.empty', 'No codes generated yet.')}
           pagination={{
             page,

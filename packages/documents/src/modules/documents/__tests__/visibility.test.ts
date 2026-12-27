@@ -1,4 +1,6 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
+import 'reflect-metadata'
+import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
+import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import { Document, DocumentFolder } from '../data/entities'
 import {
   getFolderPlacementIssue,
@@ -11,6 +13,7 @@ import { DOCUMENTS_MAX_FOLDER_DEPTH } from '../lib/constants'
 
 type QueryDouble = {
   select: jest.Mock
+  leftJoin: jest.Mock
   where: jest.Mock
   andWhere: jest.Mock
   orderBy: jest.Mock
@@ -23,6 +26,7 @@ type QueryDouble = {
 function makeQueryDouble(rows: Array<Record<string, unknown>>, count = 0): QueryDouble {
   const query = {} as QueryDouble
   query.select = jest.fn(() => query)
+  query.leftJoin = jest.fn(() => query)
   query.where = jest.fn(() => query)
   query.andWhere = jest.fn(() => query)
   query.orderBy = jest.fn(() => query)
@@ -47,6 +51,29 @@ const scope = {
 }
 
 describe('visible document page query', () => {
+  it('orders by scoped document and body activity before pagination', async () => {
+    const orm = new MikroORM({
+      dbName: 'documents_query_test',
+      entities: [Document, DocumentFolder],
+      metadataProvider: ReflectMetadataProvider,
+    })
+    try {
+      const em = orm.em.fork()
+      const execute = jest.spyOn(em.getConnection(), 'execute').mockResolvedValue([])
+      await getVisibleDocumentPage({ em, ...scope, managerOverride: false, page: 1, pageSize: 10 })
+      const [query, params] = execute.mock.calls[0]!
+      const sql = em.getPlatform().formatQuery(String(query), params ?? [])
+      expect(sql).toContain('greatest(document.updated_at, body.updated_at) as "lastActivityAt"')
+      expect(sql).toContain('left join "document_contents" as "body" on "body"."document_id" = "document"."id"')
+      expect(sql).toContain(`"body"."tenant_id" = '${scope.tenantId}'`)
+      expect(sql).toContain(`"body"."organization_id" = '${scope.organizationId}'`)
+      expect(sql).toContain('"body"."deleted_at" is null')
+      expect(sql).toContain('order by "lastActivityAt" desc, "document"."id" asc limit 10')
+    } finally {
+      await orm.close(true)
+    }
+  })
+
   it('returns ordered page tiers and the window total from one query', async () => {
     const query = makeQueryDouble([
       { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', relationshipTier: 'editor', total: '17' },

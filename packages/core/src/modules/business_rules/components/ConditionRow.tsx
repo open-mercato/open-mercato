@@ -38,10 +38,15 @@ export function ConditionRow({ condition, onChange, onDelete, error }: Condition
 
   const handleValueChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const rawValue = e.target.value
+    const trimmed = rawValue.trim()
 
-    // Try to parse as JSON for arrays/objects
+    // Parse boolean tokens and JSON arrays/objects cleanly
     let parsedValue: any = rawValue
-    if (rawValue.trim().startsWith('[') || rawValue.trim().startsWith('{')) {
+    if (trimmed === 'true') {
+      parsedValue = true
+    } else if (trimmed === 'false') {
+      parsedValue = false
+    } else if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
       try {
         parsedValue = JSON.parse(rawValue)
       } catch {
@@ -129,7 +134,7 @@ export function ConditionRow({ condition, onChange, onDelete, error }: Condition
               <button
                 type="button"
                 onClick={toggleFieldComparison}
-                className="text-xs text-blue-600 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300"
+                className="text-xs text-primary hover:text-primary/80"
                 title={t('business_rules.components.conditionRow.toggleFieldComparison')}
               >
                 {useFieldComparison

@@ -4,6 +4,13 @@
  * Verifies that the application remains functional when optional modules
  * (catalog, sales, api_keys) are disabled — removed from the generated
  * module registry and entity IDs.
+ *
+ * `ledger_dimensions` is checked the same way, but more
+ * narrowly: it has zero real consumers in Phase 1 (`posting_rules`,
+ * `fixed_assets` are still future work), so the only thing worth asserting
+ * is that it is absent without anything else crashing — there is no
+ * catalog-shaped "other code references this module's literal id" case to
+ * cover the way sections 2-3 cover `catalog`.
  */
 
 // Build a reduced entity IDs registry excluding catalog, sales, api_keys
@@ -127,8 +134,6 @@ import handleMessageSent from '@open-mercato/core/modules/messages/subscribers/m
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
 import { Notification } from '@open-mercato/core/modules/notifications/data/entities'
 import { Message } from '@open-mercato/core/modules/messages/data/entities'
-import fs from 'node:fs'
-import path from 'node:path'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { agentReferenceResolverDiKey } from '@open-mercato/shared/lib/ai/referenceResolver'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
@@ -269,6 +274,15 @@ describe('Module Decoupling', () => {
       expect(entityIds).not.toHaveProperty('api_keys')
     })
 
+    // ledger_dimensions has zero consumers in Phase 1
+    // (posting_rules/fixed_assets are still future work), so disabling it
+    // is expected to be a pure no-op — nothing else in `reducedModules`/
+    // `reducedE` references it, unlike catalog (see sections 2-3 below).
+    it('getEntityIds() has no ledger_dimensions key', () => {
+      const entityIds = getEntityIds()
+      expect(entityIds).not.toHaveProperty('ledger_dimensions')
+    })
+
     it('still contains core modules', () => {
       const entityIds = getEntityIds()
       expect(entityIds).toHaveProperty('auth')
@@ -397,30 +411,13 @@ describe('Module Decoupling', () => {
   })
 
   describe('5. configs/upgrade-actions.ts loads without crashing', () => {
-    it('imports and exposes upgradeActions array and compareVersions function', async () => {
+    it('imports and exposes compareVersions without pulling in optional modules', async () => {
       const mod = await import(
         '@open-mercato/core/modules/configs/lib/upgrade-actions'
       )
 
-      expect(Array.isArray(mod.upgradeActions)).toBe(true)
       expect(typeof mod.compareVersions).toBe('function')
-    })
-
-    it('upgradeActions array is defined and non-empty', async () => {
-      const mod = await import(
-        '@open-mercato/core/modules/configs/lib/upgrade-actions'
-      )
-
-      expect(Array.isArray(mod.upgradeActions)).toBe(true)
-    })
-
-    it('actionsUpToVersion returns actions without crashing', async () => {
-      const mod = await import(
-        '@open-mercato/core/modules/configs/lib/upgrade-actions'
-      )
-
-      const actions = mod.actionsUpToVersion('99.99.99')
-      expect(Array.isArray(actions)).toBe(true)
+      expect(mod.compareVersions('0.11.0', '0.12.0')).toBeLessThan(0)
     })
   })
 
@@ -549,8 +546,9 @@ describe('Module Decoupling', () => {
       await handleMessageSent(sentPayload, { resolve: <T,>() => em as T })
 
       expect(mockCreateBatch).toHaveBeenCalledWith(
-        expect.objectContaining({ recipientUserIds: ['recipient-1'], sourceEntityId: 'message-1' }),
+        expect.objectContaining({ recipientUserIds: ['recipient-1'], sourceEntityId: 'message-1', groupKey: 'messages.new:message-1' }),
         { tenantId: 'tenant-1', organizationId: 'org-1' },
+        { skipExistingGroup: true },
       )
       expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ type: 'recipient', recipientUserId: 'recipient-1' }))
     })

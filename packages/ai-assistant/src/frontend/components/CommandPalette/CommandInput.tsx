@@ -1,5 +1,7 @@
 'use client'
 
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+
 import * as React from 'react'
 import { Command } from 'cmdk'
 import { Search, MessageSquare, Loader2 } from 'lucide-react'
@@ -15,7 +17,8 @@ interface CommandInputProps {
 }
 
 export function CommandInput({ value, onValueChange, mode, isLoading, placeholder }: CommandInputProps) {
-  const defaultPlaceholder = mode === 'chat' ? 'Ask AI...' : 'Search commands or ask AI...'
+  const t = useT()
+  const defaultPlaceholder = mode === 'chat' ? t('ai_assistant.palette.ask') : t('ai_assistant.palette.search')
 
   return (
     <div className="flex items-center gap-2 border-b px-4 py-3">

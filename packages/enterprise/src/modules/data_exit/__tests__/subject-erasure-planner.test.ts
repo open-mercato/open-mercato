@@ -1,6 +1,7 @@
 import { asValue, createContainer } from 'awilix'
 import {
   buildCanonicalSubjectKeys,
+  buildCoverageUnknownBlockers,
   buildErasureConfirmationPhrase,
   createPlanHashToken,
   previewBatchSubjectErasure,
@@ -10,6 +11,7 @@ import {
 import {
   buildSubjectPrivacyRegistry,
   getOrderedErasureClasses,
+  isPrivacyCoverageComplete,
   resolvePostEraseHandler,
   resolvePrivacyHandler,
   type PrivacyOperationHandler,
@@ -500,5 +502,388 @@ describe('subject erasure planner and registry', () => {
         else (process.env as Record<string, string | undefined>)[k] = v
       }
     }
+  })
+
+  it('detects uncovered active ORM tables, exempts declared exemptTables, and fails closed when required ORM metadata is unavailable', () => {
+    const modulesWithExemptions = [
+      {
+        id: 'customers',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'customers.people',
+              subjectKinds: ['customers:person'],
+              tables: ['customer_entities', 'customer_people'],
+              handler: 'customersPrivacyHandler',
+              eraseMode: 'delete' as const,
+              erasePhase: 'root' as const,
+            },
+          ],
+          exemptTables: {
+            customer_metadata_cache: { reason: 'Non-personal configuration cache' },
+          },
+        },
+      },
+      { id: 'fixture_uncovered' },
+    ]
+
+    const ormSource = {
+      getMetadata: () => ({
+        getAll: () =>
+          new Map([
+            ['CustomerEntity', { tableName: 'customer_entities', path: '/app/modules/customers/data/entities.ts' }],
+            ['CustomerPerson', { tableName: 'customer_people', path: '/app/modules/customers/data/entities.ts' }],
+            ['CustomerCache', { tableName: 'customer_metadata_cache', path: '/app/modules/customers/data/entities.ts' }],
+            ['CustomerSecretNote', { tableName: 'customer_secret_notes', path: '/app/modules/customers/data/entities.ts' }],
+            ['FixtureRecord', { tableName: 'fixture_uncovered_records', path: '/app/modules/fixture_uncovered/data/entities.ts' }],
+            ['UnmappedRecord', { tableName: 'orphan_custom_records' }],
+            ['AbstractBase', { tableName: 'ignored_abstract', abstract: true }],
+            ['Migrations', { tableName: 'mikro_orm_migrations' }],
+          ]),
+      }),
+    }
+
+    const incomplete = buildSubjectPrivacyRegistry(modulesWithExemptions, undefined, {
+      orm: ormSource,
+      requireOrmMetadata: true,
+    })
+    expect(incomplete.ormMetadataChecked).toBe(true)
+    expect(incomplete.coverageStatus).toBe('incomplete')
+    expect(isPrivacyCoverageComplete(incomplete)).toBe(false)
+    expect(incomplete.notCovered).toEqual([
+      { moduleId: '_unmapped', reason: 'uncovered_table', tables: ['orphan_custom_records'] },
+      { moduleId: 'customers', reason: 'uncovered_table', tables: ['customer_secret_notes'] },
+      { moduleId: 'fixture_uncovered', reason: 'no_privacy_declaration', tables: ['fixture_uncovered_records'] },
+    ])
+
+    const completeOrm = {
+      getMetadata: () => ({
+        getAll: () =>
+          new Map([
+            ['CustomerEntity', { tableName: 'customer_entities', path: '/app/modules/customers/data/entities.ts' }],
+            ['CustomerPerson', { tableName: 'customer_people', path: '/app/modules/customers/data/entities.ts' }],
+            ['CustomerCache', { tableName: 'customer_metadata_cache', path: '/app/modules/customers/data/entities.ts' }],
+          ]),
+      }),
+    }
+    const complete = buildSubjectPrivacyRegistry([modulesWithExemptions[0]], undefined, {
+      orm: completeOrm,
+      requireOrmMetadata: true,
+    })
+    expect(complete.ormMetadataChecked).toBe(true)
+    expect(complete.coverageStatus).toBe('complete')
+    expect(isPrivacyCoverageComplete(complete)).toBe(true)
+    expect(complete.notCovered).toEqual([])
+
+    const unavailable = buildSubjectPrivacyRegistry([modulesWithExemptions[0]], undefined, {
+      orm: {},
+      requireOrmMetadata: true,
+    })
+    expect(unavailable.ormMetadataChecked).toBe(false)
+    expect(unavailable.coverageStatus).toBe('incomplete')
+    expect(unavailable.notCovered).toEqual([{ moduleId: 'data_exit', reason: 'orm_metadata_unavailable' }])
+  })
+
+  it.each([
+    ['anonymize', 'strict'],
+    ['hard_delete', 'strict'],
+    ['hard_delete', 'fallback_anonymize'],
+  ] as const)(
+    'blocks %s (%s) with coverage_unknown when any module or active ORM table is uncovered and invalidates planDigest',
+    async (mode, hardDeletePolicy) => {
+      const cleanRegistry = buildSubjectPrivacyRegistry([modules[1]], undefined, {
+        activeTables: [
+          { tableName: 'customer_entities', moduleId: 'customers' },
+          { tableName: 'customer_people', moduleId: 'customers' },
+        ],
+        requireOrmMetadata: true,
+      })
+      const uncoveredRegistry = buildSubjectPrivacyRegistry(
+        [modules[1], { id: 'fixture_uncovered' }],
+        undefined,
+        {
+          activeTables: [
+            { tableName: 'customer_entities', moduleId: 'customers' },
+            { tableName: 'customer_people', moduleId: 'customers' },
+            { tableName: 'fixture_uncovered_records', moduleId: 'fixture_uncovered' },
+          ],
+          requireOrmMetadata: true,
+        },
+      )
+
+      const handlers: Record<string, PrivacyOperationHandler> = {
+        customersPrivacyHandler: {
+          exportSubject: async () => ({ sections: [] }),
+          eraseSubject: async (_req, opts) => ({
+            deleted: opts.mode === 'hard_delete' ? 1 : 0,
+            anonymized: opts.mode === 'anonymize' ? 1 : 0,
+            retained: [],
+            touched: [{ entityType: 'customers:customer_entity', recordId: personA.id, organizationId: orgId }],
+            filesToDelete: [],
+          }),
+        },
+      }
+
+      const cleanPreview = await previewSubjectErasure(
+        { container: {} as any, registry: cleanRegistry, resolveHandler: (dc) => handlers[dc.handler] ?? null, secret: 'sec' },
+        { scope: { tenantId, organizationId: orgId }, actorUserId, mode, hardDeletePolicy, target: { subjects: [personA] } },
+      )
+      expect(cleanPreview.canApply).toBe(true)
+      expect(cleanPreview.blockers).toEqual([])
+      expect(cleanPreview.notCovered).toEqual([])
+
+      const blockedPreview = await previewSubjectErasure(
+        { container: {} as any, registry: uncoveredRegistry, resolveHandler: (dc) => handlers[dc.handler] ?? null, secret: 'sec' },
+        { scope: { tenantId, organizationId: orgId }, actorUserId, mode, hardDeletePolicy, target: { subjects: [personA] } },
+      )
+      expect(blockedPreview.canApply).toBe(false)
+      expect(blockedPreview.notCovered).toEqual([
+        { moduleId: 'fixture_uncovered', reason: 'no_privacy_declaration', tables: ['fixture_uncovered_records'] },
+      ])
+      expect(blockedPreview.blockers).toEqual([
+        {
+          classId: 'fixture_uncovered.coverage',
+          moduleId: 'fixture_uncovered',
+          table: 'fixture_uncovered_records',
+          count: 1,
+          reason: 'coverage_unknown',
+          canFallbackAnonymize: false,
+          detailKey: 'data_exit.erasure.coverageReasons.no_privacy_declaration',
+        },
+      ])
+      expect(blockedPreview.totals.blockers).toBe(1)
+      expect(blockedPreview.planDigest).not.toBe(cleanPreview.planDigest)
+
+      // Stale clean preview planHash is rejected against the now-uncovered planDigest
+      const staleVerify = verifyPlanHashToken(
+        cleanPreview.planHash,
+        {
+          purpose: 'submit',
+          tenantId,
+          organizationId: orgId,
+          actorUserId,
+          mode,
+          hardDeletePolicy,
+          digest: blockedPreview.planDigest,
+        },
+        { secret: 'sec' },
+      )
+      expect(staleVerify).toEqual({ ok: false, reason: 'mismatch' })
+
+      // Batch preview also blocks every subject when coverage is incomplete
+      const batchBlocked = await previewBatchSubjectErasure(
+        { container: {} as any, registry: uncoveredRegistry, resolveHandler: (dc) => handlers[dc.handler] ?? null, secret: 'sec' },
+        { scope: { tenantId, organizationId: orgId }, actorUserId, mode, hardDeletePolicy, subjects: [personA, personB] },
+      )
+      expect(batchBlocked.eligibleCount).toBe(0)
+      expect(batchBlocked.blockedCount).toBe(2)
+      expect(batchBlocked.notCovered).toEqual(blockedPreview.notCovered)
+      expect(batchBlocked.items.every((item) => !item.canApply && item.blockers[0]?.reason === 'coverage_unknown')).toBe(true)
+
+      // Even an incomplete registry with an empty notCovered array fails closed
+      expect(buildCoverageUnknownBlockers({ notCovered: [], coverageStatus: 'incomplete' })).toEqual([
+        expect.objectContaining({ reason: 'coverage_unknown', canFallbackAnonymize: false }),
+      ])
+    },
+  )
+
+  it('always evaluates alwaysEvaluateOnErasure classes on identifier-only erasures regardless of identifier kind', async () => {
+    const registry = buildSubjectPrivacyRegistry([
+      {
+        id: 'customers',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'customers.people',
+              subjectKinds: ['customers:person'],
+              tables: ['customer_entities'],
+              handler: 'customersPrivacyHandler',
+              eraseMode: 'delete' as const,
+              erasePhase: 'root' as const,
+              capabilities: ['export', 'erase'] as const,
+              identifierKinds: ['email', 'person_id'],
+            },
+          ],
+        },
+      },
+      {
+        id: 'entities',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'entities.custom_entity_records',
+              subjectKinds: ['customers:person'],
+              tables: ['custom_entities_storage'],
+              handler: 'entitiesCustomRecordsPrivacyHandler',
+              eraseMode: 'delete' as const,
+              erasePhase: 'dependant' as const,
+              capabilities: ['export', 'erase'] as const,
+              identifierKinds: ['person_id'],
+              alwaysEvaluateOnErasure: true,
+            },
+          ],
+        },
+      },
+    ])
+
+    const customRecordsErase = jest.fn(async () => ({
+      deleted: 0,
+      anonymized: 0,
+      retained: [],
+      touched: [],
+      filesToDelete: [],
+      blockers: [
+        {
+          table: 'custom_entities_storage',
+          count: 1,
+          reason: 'coverage_unknown' as const,
+          canFallbackAnonymize: false,
+          detailKey: 'entities.privacy.customEntities.unclassified',
+        },
+      ],
+    }))
+
+    const handlers: Record<string, any> = {
+      customersPrivacyHandler: {
+        findSubjects: async () => [],
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: async () => ({ deleted: 0, anonymized: 0, retained: [], touched: [], filesToDelete: [], blockers: [] }),
+      },
+      entitiesCustomRecordsPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        eraseSubject: customRecordsErase,
+      },
+    }
+
+    // Identifier-only erasure with email (NOT declared in entities.custom_entity_records.identifierKinds)
+    // MUST still invoke entities.custom_entity_records and fail closed on unclassified storage!
+    const preview = await previewSubjectErasure(
+      { container: {} as any, registry, resolveHandler: (dc) => handlers[dc.handler] ?? null, secret: 'sec' },
+      {
+        scope: { tenantId, organizationId: orgId },
+        actorUserId,
+        mode: 'hard_delete',
+        hardDeletePolicy: 'strict',
+        target: { verifiedIdentifiers: [{ kind: 'email', value: 'guest@example.com' }] },
+      },
+    )
+
+    expect(customRecordsErase).toHaveBeenCalledTimes(1)
+    expect(preview.canApply).toBe(false)
+    expect(preview.blockers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          classId: 'entities.custom_entity_records',
+          reason: 'coverage_unknown',
+          canFallbackAnonymize: false,
+        }),
+      ]),
+    )
+  })
+
+  it('rejects forged subject kinds in previewSubjectErasure and previewBatchSubjectErasure and filters postErase subjects by class subjectKinds', async () => {
+    const seenPostSubjects: Record<string, unknown[]> = {}
+    const modulesWithScopedPost = [
+      ...modules,
+      {
+        id: 'auth',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'auth.users',
+              subjectKinds: ['auth:user'],
+              tables: ['users'],
+              handler: 'authPrivacyHandler',
+              eraseMode: 'delete' as const,
+              erasePhase: 'root' as const,
+              eraseOrder: 100,
+              capabilities: ['export', 'erase'] as ('export' | 'erase')[],
+            },
+          ],
+        },
+      },
+      {
+        id: 'scoped_post',
+        privacy: {
+          dataClasses: [
+            {
+              id: 'scoped_post.cleanup',
+              subjectKinds: ['auth:user'],
+              tables: ['scoped_cleanup'],
+              handler: 'scopedPostHandler',
+              eraseMode: 'delete' as const,
+              erasePhase: 'post_erase' as const,
+              eraseOrder: 60,
+              capabilities: ['post_erase'] as ['post_erase'],
+            },
+          ],
+        },
+      },
+    ]
+    const registry = buildSubjectPrivacyRegistry(modulesWithScopedPost)
+    expect(Array.from(registry.subjectKinds).sort()).toEqual(['auth:user', 'customers:person'])
+
+    const forged = { kind: 'sales:sales_order', id: '00000000-0000-4000-8000-000000000999' }
+    await expect(
+      previewSubjectErasure(
+        { container: {} as any, registry, resolveHandler: () => null, secret: 'sec' },
+        { scope: { tenantId, organizationId: orgId }, actorUserId, mode: 'anonymize', target: { subjects: [forged] } },
+      ),
+    ).rejects.toMatchObject({ code: 'unknown_subject_kind' })
+
+    await expect(
+      previewBatchSubjectErasure(
+        { container: {} as any, registry, resolveHandler: () => null, secret: 'sec' },
+        { scope: { tenantId, organizationId: orgId }, actorUserId, mode: 'anonymize', subjects: [forged] },
+      ),
+    ).rejects.toMatchObject({ code: 'unknown_subject_kind' })
+
+    const noopErase = async () => ({ deleted: 0, anonymized: 0, retained: [], blockers: [], touched: [], filesToDelete: [] })
+    const handlers: Record<string, PrivacyOperationHandler> = {
+      salesPrivacyHandler: { exportSubject: async () => ({ sections: [] }), eraseSubject: noopErase },
+      customersPrivacyHandler: { exportSubject: async () => ({ sections: [] }), eraseSubject: noopErase },
+      authPrivacyHandler: { exportSubject: async () => ({ sections: [] }), eraseSubject: noopErase },
+      exportOnlyHandler: { exportSubject: async () => ({ sections: [] }), countSubject: async () => ({ sections: [], files: 0 }) },
+      auditLogsPrivacyHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        postErase: async (ctx) => {
+          seenPostSubjects['audit'] = ctx.subjects
+          return noopErase()
+        },
+      },
+      searchPrivacyHandler: { exportSubject: async () => ({ sections: [] }), postErase: noopErase },
+      scopedPostHandler: {
+        exportSubject: async () => ({ sections: [] }),
+        postErase: async (ctx) => {
+          seenPostSubjects['scoped'] = ctx.subjects
+          return noopErase()
+        },
+      },
+    }
+
+    await previewSubjectErasure(
+      { container: {} as any, registry, resolveHandler: (dc) => handlers[dc.handler] ?? null, secret: 'sec' },
+      { scope: { tenantId, organizationId: orgId }, actorUserId, mode: 'anonymize', target: { subjects: [personA] } },
+    )
+    expect(seenPostSubjects['audit']).toEqual([personA])
+    expect(seenPostSubjects['scoped']).toEqual([])
+
+    // Legacy caller constructing SubjectPrivacyRegistry without the optional subjectKinds cache
+    const { subjectKinds: _omitted, ...legacyRegistry } = registry
+    seenPostSubjects['audit'] = []
+    seenPostSubjects['scoped'] = []
+    await expect(
+      previewSubjectErasure(
+        { container: {} as any, registry: legacyRegistry, resolveHandler: () => null, secret: 'sec' },
+        { scope: { tenantId, organizationId: orgId }, actorUserId, mode: 'anonymize', target: { subjects: [forged] } },
+      ),
+    ).rejects.toMatchObject({ code: 'unknown_subject_kind' })
+
+    await previewSubjectErasure(
+      { container: {} as any, registry: legacyRegistry, resolveHandler: (dc) => handlers[dc.handler] ?? null, secret: 'sec' },
+      { scope: { tenantId, organizationId: orgId }, actorUserId, mode: 'anonymize', target: { subjects: [personA] } },
+    )
+    expect(seenPostSubjects['audit']).toEqual([personA])
+    expect(seenPostSubjects['scoped']).toEqual([])
   })
 })

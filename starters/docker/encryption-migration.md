@@ -101,6 +101,16 @@ lookups and decrypting records. A stronger setting alone does not migrate data.
    compatibility. Use an isolated administrative migration process with no public
    ports, and arrange an application/data owner to verify the complete inventory.
 
+## Replace a published key
+
+Production startup refuses a tenant encryption secret or Forms master key published in the Open Mercato repository. Treat data sealed with a published key as exposed. For an empty database, generate unique high-entropy keys before starting. For an existing database, stop traffic and all writers and take a recoverable backup before changing keys. When both key types were published, stage both replacements and their old-key variables before running the first maintenance command.
+
+1. Preserve the installation's effective lookup secret. If `LOOKUP_HASH_PEPPER` was unset and lookups fell back to the old tenant encryption secret, set it to that old secret before switching keys. This keeps login and existing hash lookups working. Rotating that pepper requires a separate lookup-hash migration.
+2. Set `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` to a new high-entropy secret and inject the old root as `TENANT_DATA_ENCRYPTION_OLD_KEY`. For each affected tenant, preview with `mercato entities rotate-encryption-key --tenant <id> --dry-run`, then repeat without `--dry-run`. Preview and run `mercato entities backfill-system-encryption` with the same old and current key settings to cover system-scoped records.
+3. Rebuild projections with `mercato query_index reindex --tenant <id> --force` and, where vector search is enabled, `mercato search reindex --tenant <id> --purgeFirst`. Inventory and verify service-level envelopes, including integration credentials and OAuth grants, using the [Docker encryption migration guide](#coverage-that-requires-additional-migration-work).
+4. For a published Forms key, use a new 32-byte `FORMS_ENCRYPTION_MASTER_KEY` encoded as hex or base64 and supply the previous value via `FORMS_ENCRYPTION_OLD_MASTER_KEY`. Preview with `mercato forms rewrap-master-key --dry-run`, then run `mercato forms rewrap-master-key`.
+5. Verify logins, scoped decryption, integrations, and affected Forms submissions. Remove the old-key variables from the service environment before restarting. Retain the backup and old keys in secure recovery storage.
+
 ## Rotate derived tenant data in maintenance
 
 Inject the target strong root (or configured target Vault), the original root via

@@ -115,6 +115,9 @@ const mockContainer = {
         },
       }
     }
+    if (token === 'rbacService') {
+      return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+    }
     return null
   }),
 }
@@ -271,6 +274,7 @@ describe('feature_toggles overrides — reserved not-yet-saved version', () => {
     const input = { toggleId: TOGGLE_ID, tenantId: TENANT_ID, isOverride: false }
     const ctx = {
       container: mockContainer,
+      auth: { sub: 'u1', tenantId: TENANT_ID },
       request: putRequest(OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION, false),
     } as unknown as CommandRuntimeContext
     const snapshots = await handler.prepare(input, ctx)

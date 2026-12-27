@@ -1,0 +1,69 @@
+<!--meta
+{
+  "id": "s22a", "order": 22.5, "label": "22a Wniosek zakupowy przekazany do akceptacji",
+  "title": "Wniosek zakupowy",
+  "task": "Po wysłaniu wniosku kierownik działu IT widzi jego dane w trybie tylko do odczytu i wie, że decyzja należy teraz do dyrektora finansowego.",
+  "nav": "budgets", "crumb": "Wniosek zakupowy", "url": "/backend/finance/budgets/requests/ZK-2026-221",
+  "refs": ["SPEC-024 §Budgets", "Figma 14:39866"],
+  "notes": [
+    "Wniosek w stanie \"W akceptacji\" nie podlega edycji — pola są statyczne, a stopka zamiast akcji wysyłki pokazuje potwierdzenie i powrót do listy budżetów.",
+    "Decyzja dyrektora finansowego (akceptacja lub odrzucenie) trafia do dziennika audytu (ekran 12) i powiadamia autora; po akceptacji budżet działu IT zostaje przekroczony o 9 600,00 zł."
+  ],
+  "height": 964
+}
+meta-->
+<div class="fin-head s22-head">
+  <div class="fin-head-text"><div><h1>Wniosek zakupowy</h1><p>ZK/2026/221, usługi IT</p></div></div>
+  <div class="fin-head-actions">
+    <span class="fin-pill info"><svg><use href="#ic-clock"/></svg>W akceptacji</span>
+  </div>
+</div>
+
+<div class="fin-grid-main-aside wide s22-request s22-static">
+  <section class="fin-section">
+    <div class="fin-section-head"><h2 class="fin-section-title"><svg><use href="#ic-file-text"/></svg>Dane zakupu</h2></div>
+    <div class="fin-form-grid">
+      <div class="fin-field"><span class="label">Przedmiot zakupu</span><span class="static">Usługi IT</span></div>
+      <div class="fin-field"><span class="label">Kwota zakupu</span><span class="static num">24 600,00 zł</span></div>
+      <div class="fin-field"><span class="label">Centrum kosztów</span><span class="static">IT</span></div>
+      <div class="fin-field"><span class="label">Okres budżetowy</span><span class="static">Wrzesień 2026</span></div>
+      <div class="fin-field"><span class="label">Uzasadnienie</span><span class="static">Dodatkowe prace wdrożeniowe</span></div>
+    </div>
+  </section>
+
+  <aside class="fin-stack">
+    <section class="fin-section">
+      <h2 class="fin-section-title">Budżet działu IT</h2>
+      <span class="fin-note">Wrzesień 2026</span>
+      <div class="fin-kv s22-kv">
+        <div><span>Limit budżetu</span><span class="num">120 000,00 zł</span></div>
+        <div><span>Wykorzystano</span><span class="num">105 000,00 zł</span></div>
+      </div>
+      <hr class="fin-divider">
+      <div class="fin-kv s22-kv">
+        <div><span>Dostępne na zakup</span><span class="num">15 000,00 zł</span></div>
+        <div><span>Kwota tego wniosku</span><span class="num">24 600,00 zł</span></div>
+      </div>
+      <div class="fin-result info s22-result">
+        <b>Brakujące środki</b>
+        <span class="big num">9 600,00 zł</span>
+        <small>Zakup przekroczy limit budżetu o 8%.</small>
+      </div>
+      <div class="s22-after">
+        <span class="fin-note">Po zakupie: <span class="num">129 600 zł / 120 000 zł</span></span>
+        <div class="fin-bar lg s22-bar" role="img" aria-label="Wykorzystanie budżetu po zakupie: 108%"><i style="width:92%"></i><i class="over" style="width:8%"></i></div>
+      </div>
+    </section>
+
+    <section class="fin-section">
+      <h2 class="fin-section-title">Przekazano do akceptacji</h2>
+      <p class="s22-copy">Wniosek czeka na decyzję dyrektora finansowego. Zakup nie został jeszcze zatwierdzony.</p>
+      <div><a class="btn btn-outline btn-sm" href="#s17" data-goto="s17">Zasady akceptacji</a></div>
+    </section>
+  </aside>
+</div>
+
+<div class="fin-foot-card">
+  <div><b>Wniosek wysłany do dyrektora finansowego</b><small>ZK/2026/221, zakup za 24 600,00 zł</small></div>
+  <a class="btn btn-outline" href="#s16" data-goto="s16">Wróć do budżetów</a>
+</div>

@@ -1,4 +1,6 @@
+import { acceptsMcpRequest, bindMcpRequestScope } from './mcp-request-scope'
 import { authenticateHttpApiKey } from './http-api-key-auth'
+import { isRolelessMcpTransportKey } from './mcp-transport-key'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { timingSafeEqual } from 'node:crypto'
@@ -37,9 +39,12 @@ import { runWithMcpToolExecutionObserver } from './mcp-tool-execution-observer'
 import {
   CORRELATION_ID_HEADER,
   attachCorrelationMeta,
+  extractSafeApiKeyPrefix,
   isMutationTool,
+  logTransportAuthRejection,
   mapToolResultToAuditOutcome,
   recordMcpToolCall,
+  recordMcpTransportAuthFailure,
   resolveAuditActorUserId,
   resolveCorrelationId,
   type McpAuditOutcome,
@@ -107,6 +112,7 @@ export type McpHttpServerOptions = {
 }
 
 export type McpHttpRequestHandlerOptions = {
+  host?: string
   config: McpServerConfig
   container: AwilixContainer
   exposureConfig: McpExposureConfig
@@ -378,6 +384,26 @@ function buildApiKeyToolContext(
   }
 }
 
+type ApiKeyListCaller = McpExposureCaller & { discoveryOnly?: true }
+
+/**
+ * OpenCode discovers schemas before it has per-call session arguments. Only the
+ * configured, verified, roleless transport key gets this catalog. Never derive
+ * execution features from it or pass this flag to a tool handler.
+ */
+function apiKeyListCaller(
+  key: ApiKey,
+  context: McpToolContext,
+  configured: boolean,
+): ApiKeyListCaller {
+  if (configured && isRolelessMcpTransportKey(key)
+    && context.apiKeyUserId === key.sessionUserId
+    && !context.isSuperAdmin && context.userFeatures.length === 0) {
+    return { features: [], isSuperAdmin: false, discoveryOnly: true }
+  }
+  return { features: context.userFeatures, isSuperAdmin: context.isSuperAdmin }
+}
+
 /**
  * Resolve the `tools/list` principal for an API key secret exactly as the HTTP server does for a
  * request without a session token header. Returns null when the key is unknown or expired.
@@ -385,18 +411,18 @@ function buildApiKeyToolContext(
 export async function resolveApiKeyListCaller(
   container: AwilixContainer,
   apiKeySecret: string
-): Promise<McpExposureCaller | null> {
+): Promise<ApiKeyListCaller | null> {
   const em = container.resolve<EntityManager>('em')
   const apiKeyRecord = await findApiKeyBySecret(em, apiKeySecret)
-  if (!apiKeyRecord) return null
+  if (!apiKeyRecord || !await isStaffTenantActive(em, apiKeyRecord.tenantId)) return null
   const toolContext = buildApiKeyToolContext(apiKeyRecord, container, apiKeySecret)
   const apiKeyContext = await resolveApiKeyContext(apiKeyRecord, toolContext)
   const listContext = apiKeyContext ?? toolContext
-  return { features: listContext.userFeatures, isSuperAdmin: listContext.isSuperAdmin }
+  return apiKeyListCaller(apiKeyRecord, listContext, await isConfiguredDelegationKey(apiKeySecret))
 }
 
 type ListPrincipal = {
-  caller: McpExposureCaller
+  caller: ApiKeyListCaller
   principal: McpAuditPrincipal
   tenantId: string | null
   organizationId: string | null
@@ -406,7 +432,8 @@ type ListPrincipal = {
 
 /**
  * Resolve the principal whose ACL filters `tools/list` for a request.
- * A session token header selects the session user's ACL; otherwise the server API key's ACL applies.
+ * A session header always narrows discovery to the caller's ACL. Without it,
+ * use the configured transport catalog or the ordinary API key's ACL.
  * Returns null when the session token header is present but invalid or expired.
  */
 async function resolveListPrincipal(
@@ -432,7 +459,7 @@ async function resolveListPrincipal(
   const apiKeyContext = await resolveApiKeyContext(apiKeyRecord, toolContext, config.debug)
   const listContext = apiKeyContext ?? toolContext
   return {
-    caller: { features: listContext.userFeatures, isSuperAdmin: listContext.isSuperAdmin },
+    caller: apiKeyListCaller(apiKeyRecord, listContext, canDelegate),
     principal: 'api_key',
     tenantId: listContext.tenantId,
     organizationId: listContext.organizationId,
@@ -481,9 +508,15 @@ function createRefusalAudit({
   })
 }
 
+function readHandlerAbortSignal(extra: unknown): AbortSignal | undefined {
+  if (!extra || typeof extra !== 'object') return undefined
+  const signal = (extra as { signal?: unknown }).signal
+  return signal instanceof AbortSignal ? signal : undefined
+}
+
 /**
  * Create a stateless MCP server instance for a single request.
- * Only tools passing the exposure config and the list principal's ACL are registered, so
+ * Only tools passing the exposure config and list principal's discovery policy are registered, so
  * `tools/list` and `tools/call` see the same set. Per-call ACL checks still run at execution time
  * based on the session token provided in each tool call.
  * Returns null when the `x-om-session-token` header is invalid or expired.
@@ -507,7 +540,9 @@ async function createMcpServerForRequest(
   )
 
   const tools = await filterRunnableAgentTools(
-    filterToolsForCaller(listRegistryTools(), exposureConfig, listPrincipal.caller),
+    listPrincipal.caller.discoveryOnly
+      ? listExposedTools(exposureConfig)
+      : filterToolsForCaller(listRegistryTools(), exposureConfig, listPrincipal.caller),
     toolContext.container
   )
   const refusalAudit = createRefusalAudit({
@@ -520,7 +555,7 @@ async function createMcpServerForRequest(
   if (config.debug) {
     logger.debug('Registering tools filtered for list principal (ACL also checked per-call)', {
       toolCount: tools.length,
-      listPrincipal: sessionHeaderToken ? 'session' : 'api_key',
+      listPrincipal: listPrincipal.caller.discoveryOnly ? 'transport_discovery' : listPrincipal.principal,
     })
   }
 
@@ -536,7 +571,7 @@ async function createMcpServerForRequest(
     if (tool.inputSchema) {
       try {
         // Convert to JSON Schema first
-        const jsonSchema = z.toJSONSchema(tool.inputSchema, { unrepresentable: 'any' }) as Record<string, unknown>
+        const jsonSchema = z.toJSONSchema(tool.inputSchema, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>
 
         // Inject _sessionToken into the JSON schema properties
         const properties = (jsonSchema.properties ?? {}) as Record<string, unknown>
@@ -640,7 +675,7 @@ async function createMcpServerForRequest(
             if (resolution.status === 'ok') {
               const resolvedSession = resolution.session
               // Session context includes the decrypted API key secret + session ID for memory layer
-              effectiveContext = { ...resolvedSession.context, sessionId: sessionToken }
+              effectiveContext = { ...resolvedSession.context, sessionId: `session_${resolvedSession.sessionKeyId}` }
               principal = 'session'
               sessionKeyId = resolvedSession.sessionKeyId
             } else if (resolution.status === 'unavailable') {
@@ -709,7 +744,10 @@ async function createMcpServerForRequest(
           }
 
           try {
-            const executionContext = effectiveContext
+            const handlerSignal = readHandlerAbortSignal(extra)
+            const executionContext = handlerSignal
+              ? { ...effectiveContext, abortSignal: handlerSignal }
+              : effectiveContext
             const result = await runWithMcpToolExecutionObserver(
               toolContext.container,
               {
@@ -723,6 +761,7 @@ async function createMcpServerForRequest(
                 executeTool(tool.name, toolArgs, executionContext, {
                   channel: 'mcp',
                   mutationMode: exposureConfig.mutationMode,
+                  explicitDirectMode: exposureConfig.explicitDirectMode,
                   validationLocale: resolveForcedLocale(process.env) ?? resolveLocaleFromAcceptLanguage(acceptLanguage) ?? undefined,
                   requester: {
                     userId: resolveAuditActorUserId({
@@ -730,7 +769,7 @@ async function createMcpServerForRequest(
                       apiKeySessionUserId: apiKeyRecord.sessionUserId ?? null,
                       apiKeyCreatedBy: apiKeyRecord.createdBy ?? null,
                     }),
-                    apiKeyId: principal === 'session' ? null : apiKeyRecord.id,
+                    apiKeyId: principal === 'session' ? sessionKeyId : apiKeyRecord.id,
                   },
                   correlationId,
                 }),
@@ -804,13 +843,14 @@ async function parseJsonBody(req: IncomingMessage): Promise<unknown> {
     req.on('data', (chunk: Buffer) => {
       totalSize += chunk.length
       if (totalSize > MAX_BODY_SIZE) {
-        req.destroy()
+        chunks.length = 0
         reject(new Error('Request payload too large'))
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
+      if (totalSize > MAX_BODY_SIZE) return
       try {
         const body = Buffer.concat(chunks).toString('utf-8')
         resolve(body ? JSON.parse(body) : undefined)
@@ -826,10 +866,15 @@ async function parseJsonBody(req: IncomingMessage): Promise<unknown> {
  * Build the HTTP request handler for the MCP server without binding a port.
  */
 export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOptions): McpHttpRequestHandler {
-  const { config, container, exposureConfig } = options
+  const { config, container: rootContainer, exposureConfig } = options
   const port = options.port ?? 0
 
   return async (req: IncomingMessage, res: ServerResponse) => {
+    if (!acceptsMcpRequest(req, options.host)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Forbidden' }))
+      return
+    }
     const url = new URL(req.url || '/', `http://localhost:${port}`)
 
     // Health check endpoint
@@ -858,16 +903,43 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       headers[key] = Array.isArray(value) ? value[0] : value
     }
 
+    const correlationId = resolveCorrelationId(headers[CORRELATION_ID_HEADER])
+    const remoteAddress = req.socket?.remoteAddress ?? null
+
     // Server-level authentication via database lookup
     const providedApiKey = extractApiKeyFromHeaders(headers)
     if (!providedApiKey) {
+      logTransportAuthRejection({
+        reason: 'api_key_missing',
+        keyPrefix: null,
+        remoteAddress,
+        correlationId,
+        mcpServer: 'http',
+      })
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'API key required (x-api-key header)' }))
       return
     }
 
     // Validate API key against database (prefix lookup + bcrypt verify + expiry + active-tenant check)
-    const apiKeyRecord = await authenticateHttpApiKey(() => container.resolve<EntityManager>('em'), providedApiKey, res, req.headers['accept-language'])
+    const container = bindMcpRequestScope(rootContainer, res)
+    const apiKeyRecord = await authenticateHttpApiKey(
+      () => container.resolve<EntityManager>('em'),
+      providedApiKey,
+      res,
+      req.headers['accept-language'],
+      {
+        onReject: (reason) => {
+          logTransportAuthRejection({
+            reason,
+            keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
+            remoteAddress,
+            correlationId,
+            mcpServer: 'http',
+          })
+        },
+      },
+    )
     if (!apiKeyRecord) return
 
     try {
@@ -886,10 +958,20 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
         exposureConfig,
         headers[SESSION_TOKEN_HEADER],
         await isConfiguredDelegationKey(providedApiKey),
-        resolveCorrelationId(headers[CORRELATION_ID_HEADER]),
+        correlationId,
         headers['accept-language'],
       )
       if (!mcpServer) {
+        await recordMcpTransportAuthFailure(container, {
+          tenantId: apiKeyRecord.tenantId ?? null,
+          organizationId: apiKeyRecord.organizationId ?? null,
+          apiKeyId: apiKeyRecord.id,
+          apiKeySessionUserId: apiKeyRecord.sessionUserId ?? null,
+          apiKeyCreatedBy: apiKeyRecord.createdBy ?? null,
+          reason: 'session_token_invalid',
+          correlationId,
+          mcpServer: 'http',
+        })
         res.writeHead(401, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ error: 'Invalid or expired session token' }))
         return
@@ -911,6 +993,16 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       // Connect server to transport
       await mcpServer.connect(transport)
 
+      // Cleanup once the response is done or the client disconnects; closing
+      // the transport aborts in-flight tool handlers through their signal.
+      res.on('close', () => {
+        transport.close()
+        mcpServer.close()
+        if (config.debug) {
+          logger.debug('Request completed, cleaned up')
+        }
+      })
+
       // Handle the request
       if (req.method === 'POST') {
         const body = await parseJsonBody(req)
@@ -918,15 +1010,6 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       } else {
         await transport.handleRequest(req, res)
       }
-
-      // Cleanup after response finishes
-      res.on('finish', () => {
-        transport.close()
-        mcpServer.close()
-        if (config.debug) {
-          logger.debug('Request completed, cleaned up')
-        }
-      })
     } catch (error) {
       logger.error('Error handling request', { err: error })
       if (!res.headersSent) {
@@ -937,13 +1020,18 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
           return
         }
 
+        if (error instanceof SyntaxError) {
+          res.writeHead(400, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Invalid JSON' }))
+          return
+        }
         res.writeHead(500, { 'Content-Type': 'application/json' })
         res.end(
           JSON.stringify({
             jsonrpc: '2.0',
             error: {
               code: -32603,
-              message: `Internal server error: ${error instanceof Error ? error.message : String(error)}`,
+              message: 'Internal server error',
             },
             id: null,
           })
@@ -1066,7 +1154,7 @@ export async function runMcpHttpServer(options: McpHttpServerOptions): Promise<v
 
   logExposureConfig(exposureConfig)
 
-  const httpServer = createServer(createMcpHttpRequestHandler({ config, container, exposureConfig, port }))
+  const httpServer = createServer(createMcpHttpRequestHandler({ config, container, exposureConfig, port, host }))
 
   const toolCount = getToolRegistry().listToolNames().length
 

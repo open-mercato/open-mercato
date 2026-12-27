@@ -11,7 +11,7 @@ Every LLM step of an Agent Orchestrator run answers four questions: which model,
 
 | Level | What a step records |
 | --- | --- |
-| `off` | The legacy span attributes only (`inputTokens`, `outputTokens`, `finishReason`). Output is byte-identical to earlier releases. |
+| `off` | Token usage and finish reasons only (`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.response.finish_reasons`). |
 | `metadata` | Model, parameters as sent, usage, cost, latency, response id, content hashes and sizes, capture fidelity. No prompt or response content. Default. |
 | `full` | Everything `metadata` records, plus the redacted request and response of each step and the packed context payload, stored as encrypted artifacts. See [Content capture](#content-capture). |
 
@@ -25,7 +25,7 @@ For each run the level is resolved from the most specific source to the least sp
 
 The result is then clamped to the **deployment ceiling** (`OM_AGENT_TRACE_CONTENT_MAX`, default `full`). A level that the ceiling lowers is reported with source `deployment`. An unrecognized environment value falls back to `metadata` for the default and never to a looser level. A tenant that never saved a policy uses the deployment default, and per-agent overrides apply only to tenants that saved one.
 
-The resolved capture (`level`, `source`, `retentionDays`, `redactPii`) is written to the run manifest as `om.capture`, and the run page shows it.
+The resolved capture level is stored on the run (`agent_runs.capture_level`, empty when trace capture is off); the policy snapshot (`source`, `retentionDays`, `redactPii`) is written to the run manifest as `om.capture`. The run page shows both.
 
 `OM_AGENT_TRACE_CAPTURE=off` remains the kill switch for per-step span capture on native runs.
 
@@ -69,7 +69,7 @@ Each LLM span carries these keys when the level is `metadata` or above.
 | `om.params.defaults` | `true` when no request parameters were sent at all, so every parameter was left to the provider default. Not written when any parameter was sent. |
 | `om.params.ignored` | Requested settings the provider reported as unsupported and dropped (`unsupported` warnings of the AI SDK), for example `temperature` and `topP` on OpenAI reasoning models or `seed` on the OpenAI Responses API. A dropped setting is not written as `gen_ai.request.*`; the trace page shows it as "Ignored by the model". Exported over OTLP as the same key. |
 
-The legacy keys `inputTokens`, `outputTokens` and `finishReason` are still written, so existing consumers keep working.
+Token usage and finish reasons are written only as `gen_ai.*` keys. The bare `inputTokens`, `outputTokens` and `finishReason` span attributes of earlier pre-GA releases are no longer written or read.
 
 ### Fidelity
 
@@ -98,7 +98,7 @@ With tenant data encryption on, content is never written to storage unencrypted.
 Where the failure shows up on the trace page:
 
 - **LLM steps** show the step's `om.content.status`.
-- **Files card**: how many agent-produced files were not stored and why (`encryption_unavailable` or `storage_unavailable`). The count and reason are kept on an `artifact.capture` system span of the run and returned as `captureFailure` by `GET /api/agent_orchestrator/runs/:id/artifacts`. File names are never recorded or logged.
+- **Files card**: how many agent-produced files were not stored and why (`encryption_unavailable` or `storage_unavailable`). The count and reason are kept on the run (`artifact_capture_failed_count`, `artifact_capture_failure_reason`) and returned as `captureFailure` by `GET /api/agent_orchestrator/runs/:id/artifacts`. File names are never recorded or logged.
 - **Run output and tool request/response** that were too large to keep inline show the reason under the preview. The truncated summary carries `offloadStatus`.
 - **Run compare** labels such a step `encryption_unavailable`.
 
@@ -123,7 +123,7 @@ The other artifact kinds (`output`, `tool_request`, `tool_response`, `raw_output
 
 ### Retention
 
-The `agent_orchestrator:trace-content-retention` worker runs once a day per organization (a schedule registered by the module's tenant setup; for organizations that existed before the worker shipped, register it with `yarn mercato agent_orchestrator trace-retention:schedule [--tenant <id>] [--org <id>]`). It reads content keys from the database, from `llm` spans and context bundles created before the retention cutoff, and deletes those objects. It walks the rows in creation order from a per-organization cursor (kept in tenant-scoped module config as `trace_content_retention_cursor:<organizationId>:<llm_span|context_bundle>`), so a run that was missed, a lowered `retentionDays` or a backlog larger than one run (10,000 rows per row family) is caught up by the next runs. A key that has not expired yet holds the cursor so the next run retries it. A key whose delete fails is reported (`reportError` code `agent_orchestrator.trace_content_retention_delete_failed`, plus a scoped warning log), and the cursor moves past it, so that key is not retried and has to be removed by hand. An object that is already gone counts as deleted, and when storage is unavailable the organization is skipped until the next run. Span and bundle rows are append-only and are not changed: the route answers 410 from the key's age.
+The `agent_orchestrator:trace-content-retention` worker runs once a day per organization (a schedule registered by the module's tenant setup; for organizations that existed before the worker shipped, register it with `yarn mercato agent_orchestrator trace-retention:schedule [--tenant <id>] [--org <id>]`). It reads content keys from the database, from `llm` spans and context bundles created before the retention cutoff, and deletes those objects. It walks the rows in creation order from a per-organization cursor (one row per organization and row family, `llm_span` or `context_bundle`, in the `agent_trace_content_retention_cursors` table), so a run that was missed, a lowered `retentionDays` or a backlog larger than one run (10,000 rows per row family) is caught up by the next runs. A key that has not expired yet holds the cursor so the next run retries it. A key whose delete fails is reported (`reportError` code `agent_orchestrator.trace_content_retention_delete_failed`, plus a scoped warning log), and the cursor moves past it, so that key is not retried and has to be removed by hand. An object that is already gone counts as deleted, and when storage is unavailable the organization is skipped until the next run. Span and bundle rows are append-only and are not changed: the route answers 410 from the key's age.
 
 A bucket lifecycle rule that expires objects under the `agent-trace-content` prefix after your longest `retentionDays` remains a useful backstop for objects no span or bundle references.
 

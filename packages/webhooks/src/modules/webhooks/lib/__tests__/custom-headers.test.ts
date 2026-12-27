@@ -25,8 +25,8 @@ describe('isCredentialWebhookHeader', () => {
     expect(isCredentialWebhookHeader(name, 'value')).toBe(true)
   })
 
-  it.each(['x-source', 'x-environment', 'accept-language', 'x-tenant'])('keeps %s readable', (name) => {
-    expect(isCredentialWebhookHeader(name, 'plain')).toBe(false)
+  it.each(['x-source', 'x-environment', 'accept-language', 'x-tenant'])('protects %s even with an ordinary value', (name) => {
+    expect(isCredentialWebhookHeader(name, 'plain')).toBe(true)
   })
 
   it.each([
@@ -43,10 +43,10 @@ describe('isCredentialWebhookHeader', () => {
 })
 
 describe('redactWebhookCustomHeaders', () => {
-  it('masks credential values and keeps names and other values', () => {
+  it('masks all values and keeps header names', () => {
     expect(redactWebhookCustomHeaders({ Authorization: 'Bearer t', 'x-source': 'qa' })).toEqual({
       Authorization: REDACTED,
-      'x-source': 'qa',
+      'x-source': REDACTED,
     })
   })
 
@@ -106,14 +106,14 @@ describe('planWebhookCustomHeadersUpdate', () => {
     })
   })
 
-  it('allows a new URL when the stored headers carry no credential', () => {
+  it('blocks a new URL even when only a legacy x-source header is stored', () => {
     expect(
       planWebhookCustomHeadersUpdate({
         current: { url: current.url, customHeaders: { 'x-source': 'qa' } },
         next: { url: 'https://other.example.net/' },
         canRevealCredentials: false,
       }),
-    ).toEqual({ ok: true, customHeaders: undefined })
+    ).toEqual({ ok: false, reason: 'credentialHeadersRequireReentry', header: 'x-source' })
   })
 
   it('treats a path change on the same host as a URL change', () => {
@@ -126,14 +126,14 @@ describe('planWebhookCustomHeadersUpdate', () => {
     ).toMatchObject({ ok: false, reason: 'credentialHeadersRequireReentry' })
   })
 
-  it('does not count a non-credential header sent back as the marker', () => {
+  it('blocks retaining only a neutral header by marker on a new URL', () => {
     expect(
       planWebhookCustomHeadersUpdate({
         current,
         next: { url: 'https://other.example.net/', customHeaders: { 'x-source': REDACTED } },
         canRevealCredentials: false,
       }),
-    ).toEqual({ ok: true, customHeaders: { 'x-source': 'qa' } })
+    ).toEqual({ ok: false, reason: 'credentialHeadersRequireReentry', header: 'x-source' })
   })
 
   it('allows clearing headers on a new URL', () => {

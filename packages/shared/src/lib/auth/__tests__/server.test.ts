@@ -3,6 +3,7 @@ import { registerDatabaseRuntimeAdapter, type DatabaseExecutionContext } from '.
 
 const cookieStore = { get: jest.fn() }
 const cookiesMock = jest.fn(async () => cookieStore)
+const headersMock = jest.fn(async () => new Headers())
 const verifyJwt = jest.fn()
 const createRequestContainer = jest.fn()
 const resolveCanonicalStaffAuthContext = jest.fn()
@@ -10,6 +11,7 @@ const findApiKeyBySecret = jest.fn()
 
 jest.mock('next/headers', () => ({
   cookies: () => cookiesMock(),
+  headers: () => headersMock(),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/jwt', () => ({
@@ -116,7 +118,7 @@ describe('auth server integrity checks', () => {
     resolveCanonicalStaffAuthContext.mockResolvedValue(auth)
 
     await expect(getAuthFromCookies()).resolves.toEqual(auth)
-    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, auth, expect.any(Function))
+    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, auth, expect.any(Function), 'jwt-token')
     const resolveAuthService = resolveCanonicalStaffAuthContext.mock.calls[0][2]
     expect(resolveAuthService()).toBe(authService)
     expect(createRequestContainer).toHaveBeenCalledTimes(1)
@@ -142,7 +144,7 @@ describe('auth server integrity checks', () => {
 
     await expect(getAuthFromRequest(request)).resolves.toBeNull()
     await expect(resolveAuthFromRequestDetailed(request)).resolves.toEqual({ auth: null, status: 'invalid' })
-    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, auth, expect.any(Function))
+    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, auth, expect.any(Function), 'jwt-token')
   })
 
   it('reports a transient DB failure as "error", never "invalid" (issue #4176 — no mass logout)', async () => {
@@ -286,7 +288,7 @@ describe('auth server integrity checks', () => {
         const resolution = await resolveAuthFromRequestDetailed(mfaPendingRequest(path, 'POST'))
         expect(resolution.status).toBe('authenticated')
         expect(resolution.auth).toEqual({ ...pendingAuth })
-        expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, pendingAuth, expect.any(Function))
+        expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, pendingAuth, expect.any(Function), 'pending-token')
       }
     })
 
@@ -309,7 +311,7 @@ describe('auth server integrity checks', () => {
       })
 
       await expect(getAuthFromRequest(request)).resolves.toEqual({ ...verifiedAuth, roles: ['employee'] })
-      expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, verifiedAuth, expect.any(Function))
+      expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(em, verifiedAuth, expect.any(Function), 'verified-token')
     })
 
     it('leaves tokens without MFA claims untouched', async () => {
@@ -440,6 +442,27 @@ describe('super-admin tenant cookie override', () => {
     expect(auth?.tenantId).toBe(ACTOR_TENANT)
     expect(auth?.orgId).toBeNull()
     expect((auth as { actorOrgId?: string | null }).actorOrgId).toBe(superAdminAuth.orgId)
+  })
+
+  // The ORGANIZATION cookie reads the opposite way round from the tenant one above, and
+  // deliberately so: a blank value is an APPLIED override meaning "all organizations",
+  // where a missing cookie is no override at all. Nothing writes a blank organization
+  // cookie today — the switcher writes the `__all__` sentinel — so this pins a
+  // difference that is currently only reachable by hand, and it is the difference
+  // `readScopeCookieRaw` exists to preserve. Collapsing absent and blank inside the
+  // reader silently turns the first case into the second.
+  it('treats a blank organization cookie as an applied all-organizations override', async () => {
+    const auth = await authFor('auth_token=jwt-token; om_selected_org=')
+
+    expect(auth?.orgId).toBeNull()
+    expect((auth as { actorOrgId?: string | null }).actorOrgId).toBe(superAdminAuth.orgId)
+  })
+
+  it('treats a missing organization cookie as no override at all', async () => {
+    const auth = await authFor('auth_token=jwt-token')
+
+    expect(auth?.orgId).toBe(superAdminAuth.orgId)
+    expect(auth).not.toHaveProperty('actorOrgId')
   })
 
   it('leaves a non-super-admin session untouched by a blank tenant cookie', async () => {
@@ -581,7 +604,7 @@ describe('cookie auth container injection', () => {
 
     const resolved = await getAuthFromCookies(injectedContainer)
     expect(createRequestContainer).not.toHaveBeenCalled()
-    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(injectedEm, baseAuth, expect.any(Function))
+    expect(resolveCanonicalStaffAuthContext).toHaveBeenCalledWith(injectedEm, baseAuth, expect.any(Function), 'jwt-token')
     expect(resolved).toMatchObject({
       tenantId: overrideTenant,
       orgId: overrideOrg,
@@ -610,5 +633,83 @@ describe('cookie auth container injection', () => {
     resolveCanonicalStaffAuthContext.mockRejectedValueOnce(new Error('db pool exhausted'))
     await expect(resolveAuthFromCookiesDetailed(injectedContainer)).resolves.toEqual({ auth: null, status: 'error' })
     expect(createRequestContainer).not.toHaveBeenCalled()
+  })
+
+  it('rejects duplicate auth_token cookies in Cookie headers and cookie stores', async () => {
+    const { resolveAuthFromRequestDetailed, resolveAuthFromCookiesDetailed } = await import('@open-mercato/shared/lib/auth/server')
+
+    const dupRequest = new Request('https://app.example.test/api/test', {
+      headers: { cookie: 'auth_token=attacker-jwt; auth_token=victim-jwt' },
+    })
+    await expect(resolveAuthFromRequestDetailed(dupRequest)).resolves.toEqual({ auth: null, status: 'invalid' })
+    expect(verifyJwt).not.toHaveBeenCalled()
+
+    const originalGetAll = (cookieStore as { getAll?: jest.Mock }).getAll
+    ;(cookieStore as { getAll?: jest.Mock }).getAll = jest.fn((name?: string) =>
+      name === 'auth_token'
+        ? [
+            { name: 'auth_token', value: 'attacker-jwt' },
+            { name: 'auth_token', value: 'victim-jwt' },
+          ]
+        : [],
+    )
+    try {
+      await expect(resolveAuthFromCookiesDetailed(injectedContainer)).resolves.toEqual({ auth: null, status: 'invalid' })
+      expect(verifyJwt).not.toHaveBeenCalled()
+    } finally {
+      if (originalGetAll) {
+        ;(cookieStore as { getAll?: jest.Mock }).getAll = originalGetAll
+      } else {
+        delete (cookieStore as { getAll?: jest.Mock }).getAll
+      }
+    }
+  })
+
+  it('reads __Host-auth_token and ignores unprefixed auth_token when OM_SESSION_COOKIE_PREFIX=__Host-', async () => {
+    const { resolveAuthFromRequestDetailed } = await import('@open-mercato/shared/lib/auth/server')
+    const prev = process.env.OM_SESSION_COOKIE_PREFIX
+    process.env.OM_SESSION_COOKIE_PREFIX = '__Host-'
+    const baseAuth = {
+      sub: '11111111-1111-4111-8111-111111111111',
+      tenantId: '22222222-2222-4222-8222-222222222222',
+      orgId: '33333333-3333-4333-8333-333333333333',
+      roles: ['admin'],
+    }
+    try {
+      const plainOnlyReq = new Request('https://app.example.test/api/test', {
+        headers: { cookie: 'auth_token=tossed-jwt' },
+      })
+      await expect(resolveAuthFromRequestDetailed(plainOnlyReq)).resolves.toEqual({ auth: null, status: 'missing' })
+
+      verifyJwt.mockReturnValueOnce(baseAuth)
+      resolveCanonicalStaffAuthContext.mockResolvedValueOnce(baseAuth)
+      const prefixedReq = new Request('https://app.example.test/api/test', {
+        headers: { cookie: 'auth_token=tossed-jwt; __Host-auth_token=legit-jwt' },
+      })
+      await expect(resolveAuthFromRequestDetailed(prefixedReq)).resolves.toEqual({
+        auth: baseAuth,
+        status: 'authenticated',
+      })
+      expect(verifyJwt).toHaveBeenCalledWith('legit-jwt')
+    } finally {
+      if (prev === undefined) delete process.env.OM_SESSION_COOKIE_PREFIX
+      else process.env.OM_SESSION_COOKIE_PREFIX = prev
+    }
+  })
+})
+
+
+describe('raw duplicate cookies before Next cookie parsing', () => {
+  it('rejects duplicate staff cookies even when the real Next parser deduplicates them', async () => {
+    const { RequestCookies } = await import('next/dist/compiled/@edge-runtime/cookies')
+    const { resolveAuthFromCookiesDetailed } = await import('../server')
+    const rawHeaders = new Headers({ cookie: 'auth_token=first; auth_token=last' })
+    const parsedCookies = new RequestCookies(rawHeaders)
+    expect(parsedCookies.getAll('auth_token')).toHaveLength(1)
+    cookiesMock.mockResolvedValueOnce(parsedCookies as unknown as typeof cookieStore)
+    headersMock.mockResolvedValueOnce(rawHeaders)
+    verifyJwt.mockClear()
+    await expect(resolveAuthFromCookiesDetailed()).resolves.toEqual({ auth: null, status: 'invalid' })
+    expect(verifyJwt).not.toHaveBeenCalled()
   })
 })

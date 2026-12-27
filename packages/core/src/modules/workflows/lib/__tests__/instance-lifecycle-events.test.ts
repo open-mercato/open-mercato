@@ -136,7 +136,7 @@ describe('workflows.instance.* lifecycle bus emission', () => {
           version: 1,
           status: 'RUNNING',
         })
-        expect(options).toMatchObject({ persistent: true })
+        expect(options).toMatchObject({ persistent: true, tenantId: testTenantId, organizationId: testOrgId })
       }
     })
 

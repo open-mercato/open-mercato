@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { Button } from '../../primitives/button'
 import { apiCall } from '../utils/apiCall'
 import { flash } from '../FlashMessages'
-import { useLastOperation, markUndoSuccess, dismissOperation, operationStackConstants } from './store'
+import { useLastOperation, markUndoSuccess, markUndoRefused, dismissOperation, getOperationStorageKey, operationStackConstants } from './store'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '../BackendChromeProvider'
@@ -24,7 +24,7 @@ export function LastOperationBanner() {
   React.useEffect(() => {
     if (!undoToken || isPending || !canUndo) return
     const timer = setTimeout(() => {
-      dismissOperation(undoToken)
+      dismissOperation(undoToken, { includeEarlier: true })
     }, operationStackConstants.LAST_OPERATION_AUTO_DISMISS_MS)
     return () => clearTimeout(timer)
   }, [undoToken, isPending, canUndo])
@@ -41,6 +41,7 @@ export function LastOperationBanner() {
     const tokens = operation.bulkUndoTokens && operation.bulkUndoTokens.length > 0
       ? operation.bulkUndoTokens
       : [undoToken]
+    const operationOwner = getOperationStorageKey()
     setPendingToken(undoToken)
     const completed: string[] = []
     try {
@@ -51,6 +52,10 @@ export function LastOperationBanner() {
           body: JSON.stringify({ undoToken: token }),
         })
         if (!call.ok) {
+          if (call.status === 409 && call.result?.code === 'eudr.errors.undoConflict') {
+            markUndoRefused(token, operationOwner)
+            if (operationOwner === getOperationStorageKey()) router.refresh()
+          }
           const message =
             (call.result && typeof call.result.error === 'string' && call.result.error) ||
             ''
@@ -83,7 +88,7 @@ export function LastOperationBanner() {
   }
 
   return (
-    <div className="mb-4 flex items-center justify-between gap-3 rounded-md border border-status-warning-border bg-status-warning-bg pl-3 pr-2 py-2 text-sm text-status-warning-text shadow-xs sm:pr-3">
+    <div role="status" aria-live="polite" aria-atomic="true" className="mb-4 flex items-center justify-between gap-3 rounded-md border border-status-warning-border bg-status-warning-bg pl-3 pr-2 py-2 text-sm text-status-warning-text shadow-xs sm:pr-3">
       <div className="min-w-0 truncate">
         <span className="font-medium text-status-warning-text">
           {t('audit_logs.banner.last_operation')}

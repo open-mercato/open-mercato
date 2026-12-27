@@ -4,6 +4,7 @@ import { sudoChallengeVerifySchema } from '../../../data/validators'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
 import { securityApiError } from '../../i18n'
 import { mapSudoError, resolveSudoContext } from '../_shared'
+import { checkSudoVerifyRateLimit, resetSudoVerifyRateLimit } from '../../../lib/sudo-verify-rate-limit'
 
 const verifyResponseSchema = z.object({
   sudoToken: z.string(),
@@ -17,6 +18,10 @@ export const metadata = {
 export async function POST(req: Request) {
   const context = await resolveSudoContext(req)
   if (context instanceof NextResponse) return context
+
+  const rateLimitPrincipal = { tenantId: context.auth.tenantId, userId: context.auth.sub }
+  const rateLimitError = await checkSudoVerifyRateLimit(rateLimitPrincipal)
+  if (rateLimitError) return rateLimitError
 
   let body: unknown
   try {
@@ -43,6 +48,7 @@ export async function POST(req: Request) {
       },
       req,
     )
+    await resetSudoVerifyRateLimit(rateLimitPrincipal)
     return NextResponse.json({
       sudoToken: result.sudoToken,
       expiresAt: result.expiresAt.toISOString(),
@@ -67,6 +73,7 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid payload', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized or verification failed', schema: securityErrorSchema },
+        { status: 429, description: 'Too many verification attempts', schema: securityErrorSchema },
       ],
     },
   },

@@ -35,6 +35,8 @@ function composeConfig(files, env = {}, profiles = ['documents-collab']) {
       HOME: os.tmpdir(),
       USERPROFILE: os.tmpdir(),
       JWT_SECRET: 'compose-regression-jwt-secret-not-for-deployment',
+      POSTGRES_PASSWORD: 'compose-regression-postgres-password',
+      MEILISEARCH_MASTER_KEY: 'compose-regression-meili-master-key',
       OPENCODE_PASSWORD: 'compose-regression-opencode-password-not-for-deployment',
       DOMAIN_CHECK_SECRET: 'compose-regression-domain-secret-not-for-deployment',
       ...env,

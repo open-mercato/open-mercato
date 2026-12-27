@@ -66,7 +66,7 @@ When the runtime intercepts an `isMutation: true` tool call, it calls `prepareMu
 
 1. **Tenant scope check** — rejects calls without `tenantId`.
 2. **Effective policy** — `resolveEffectiveMutationPolicy(agent.mutationPolicy, override)` picks the most restrictive of code-declared vs tenant override.
-3. **Normalize input** — applies the tool's Zod schema.
+3. **Normalize input** — applies the tool's Zod schema. For agent approvals, set `approvalInput: 'parsed'` on a tool whose preview resolvers and handler expect Zod output. Both receive the parsed values, including defaults and transformations. Omit the option for existing callbacks that parse submitted arguments themselves. The pending action retains the original arguments for validation at confirmation.
 4. **Build diff** — the tool's `loadBeforeRecord` / `loadBeforeSingleRecord` callbacks populate `fieldDiff` or `records[]`. A resolver may also return a proposed `after` snapshot and display hints (`fieldLabel`, `beforeDisplay`, `afterDisplay`) so approval cards can show names like "Negotiation" while preserving raw IDs for execution. If the tool declares no resolver, the row gets a no-diff side-effects summary ("will proceed without a preview").
 5. **Persist** — inserts one row with `status = 'pending'` and an `idempotencyKey` built from `agent_id + tool_name + tenant + org + conversationId + creating user + hash(input)`. Double-submits by the same user within the TTL collapse onto the existing row; two users proposing the same call in a shared conversation get separate rows.
 6. **Emit a UI part** — returns a `mutation-preview-card` `AiUiPart` the chat renders inline.
@@ -83,7 +83,7 @@ Fires from `POST /api/ai/actions/:id/confirm`. Happy path:
 
 1. Atomic status transition `pending → confirmed → executing`.
 2. Resolve the tool from the registry; refuse if its `requiredFeatures` are no longer satisfied.
-3. Run the recheck; partial stale batches write into `failed_records` and continue.
+3. Run the recheck. If a stored record preview has lost its resolver, confirmation fails with HTTP 412. Partial stale batches write into `failed_records` and continue.
 4. Execute the tool handler in a DB transaction.
 5. On success → status `confirmed`, store `execution_result`.
 6. On failure → status `failed`.

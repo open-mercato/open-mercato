@@ -1,5 +1,11 @@
 /** @jest-environment node */
 import type { EntityManager } from '@mikro-orm/postgresql'
+
+jest.mock('@open-mercato/shared/lib/encryption/customFieldValues', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/encryption/customFieldValues'),
+  resolveTenantEncryptionService: () => null,
+}))
+
 import { attachKpiSummaryProjection } from '../api/processes/route'
 import { KPI_CASE_ROW_CAP, loadCaseFactsByDefinition } from '../lib/processes/kpis/snapshotService'
 import { defaultKpi } from '../lib/processes/kpis/indicators'

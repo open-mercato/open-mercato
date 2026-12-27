@@ -8,6 +8,8 @@ export const databaseDeclarations: DatabaseModuleDeclarations = {
     matches: ({ queue, workerIds }) => (
       queue === 'ai-pending-action-cleanup' && workerIds.length === 1 && workerIds[0] === 'ai_assistant:cleanup-expired-pending-actions'
     ) || (
+      queue === 'ai-agent-run-prune' && workerIds.length === 1 && workerIds[0] === 'ai_assistant:agent-run-prune'
+    ) || (
       queue === 'ai-token-usage-prune' && workerIds.length === 1 && workerIds[0] === 'ai_assistant:token-usage-prune'
     ),
     resolve: async ({ queue }) => ({ kind: 'maintenance', tenantId: null, source: 'maintenance', operation: queue }),

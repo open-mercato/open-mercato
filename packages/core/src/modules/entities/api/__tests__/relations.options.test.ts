@@ -176,12 +176,14 @@ describe('GET /api/entities/relations/options', () => {
     const response = await GET(new Request('http://x/api/entities/relations/options?entityId=attachments:attachment&q=pdf'))
     expect(mockQE.query).toHaveBeenNthCalledWith(1, 'attachments:attachment', expect.objectContaining({
       fields: ['id'],
+      decryptEncryptedFields: false,
       filters: { $and: [{ tenant_id: 't1', organization_id: 'org' }, {}] },
     }))
     expect(authorizeIds).toHaveBeenCalledWith(['allowed', 'denied'])
     expect(mockQE.query).toHaveBeenNthCalledWith(2, 'attachments:attachment', expect.objectContaining({
       filters: { $and: [{ tenant_id: 't1', organization_id: 'org' }, { file_name: { $ilike: '%pdf%' } }, { id: { $in: ['allowed'] } }] },
     }))
+    expect(mockQE.query.mock.calls[1][1].decryptEncryptedFields).toBeUndefined()
     await expect(response.json()).resolves.toEqual({ items: [{ value: 'allowed', label: 'Allowed.pdf' }] })
   })
 

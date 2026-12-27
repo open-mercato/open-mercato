@@ -150,7 +150,7 @@ describe('startLazyWorkerSupervisor', () => {
 
     expect(spawnFn).toHaveBeenCalledTimes(1)
     const [command, args] = spawnFn.mock.calls[0]
-    expect(command).toBe('node')
+    expect(command).toBe(process.execPath)
     expect(args).toEqual(['/tmp/mercato', 'queue', 'worker', 'events'])
     expect(handle.startedQueues.has('events')).toBe(true)
     expect(handle.startedQueues.has('emails')).toBe(false)
@@ -187,7 +187,7 @@ describe('startLazyWorkerSupervisor', () => {
 
     expect(spawnFn).toHaveBeenCalledTimes(1)
     const [command, args] = spawnFn.mock.calls[0]
-    expect(command).toBe('node')
+    expect(command).toBe(process.execPath)
     expect(args).toEqual(['/tmp/mercato', 'queue', 'worker', '--all'])
     expect(handle.startedQueues.has('events')).toBe(true)
     expect(handle.startedQueues.has('emails')).toBe(true)
@@ -209,7 +209,7 @@ describe('startLazyWorkerSupervisor', () => {
       for (let cycle = 0; cycle < 3; cycle += 1) {
         const children: ChildProcess[] = []
         const spawnFn = jest.fn(() => {
-          const child = new ChildProcess()
+          const child = Object.assign(new ChildProcess(), { pid: 1000 + children.length })
           jest.spyOn(child, 'kill').mockReturnValue(true)
           children.push(child)
           return child

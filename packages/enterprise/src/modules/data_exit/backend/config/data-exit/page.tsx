@@ -5,7 +5,8 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Lock } from 'lucide-react'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
@@ -34,6 +35,8 @@ async function countRuns(query: string): Promise<number | null> {
 
 export default function DataExitRunsPage() {
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const router = useRouter()
   const [page, setPage] = React.useState(1)
   const [data, setData] = React.useState<DataExitRunList>(EMPTY_LIST)
@@ -95,16 +98,28 @@ export default function DataExitRunsPage() {
           const scopeLabel = row.original.organizationId
             ? organizationNames.get(row.original.organizationId) ?? row.original.organizationId
             : t('data_exit.scope.tenant', 'Whole tenant')
-          if (row.original.kind !== 'subject') return scopeLabel
-          const count = row.original.subjectSummary?.count ?? 0
-          return (
-            <div className="flex flex-col gap-0.5">
-              <span className="font-medium">
-                {t('data_exit.list.subjectBadge', 'GDPR subject ({count})', { count: formatNumber(count) })}
-              </span>
-              <span className="text-xs text-muted-foreground">{scopeLabel}</span>
-            </div>
-          )
+          if (row.original.kind === 'subject') {
+            const count = row.original.subjectSummary?.count ?? 0
+            return (
+              <div className="flex flex-col gap-0.5">
+                <span className="font-medium">
+                  {t('data_exit.list.subjectBadge', 'GDPR subject ({count})', { count: formatNumber(count) })}
+                </span>
+                <span className="text-xs text-muted-foreground">{scopeLabel}</span>
+              </div>
+            )
+          }
+          if (row.original.profile === 'gdpr_return') {
+            return (
+              <div className="flex flex-col gap-0.5">
+                <span className="font-medium">
+                  {t('data_exit.profile.gdpr_return', 'GDPR tenant return')}
+                </span>
+                <span className="text-xs text-muted-foreground">{scopeLabel}</span>
+              </div>
+            )
+          }
+          return scopeLabel
         },
       },
       {
@@ -165,10 +180,10 @@ export default function DataExitRunsPage() {
       {
         accessorKey: 'createdAt',
         header: t('data_exit.list.columns.created', 'Created'),
-        cell: ({ row }) => formatDateTime(row.original.scheduledFor ?? row.original.createdAt),
+        cell: ({ row }) => formatDateTime(row.original.scheduledFor ?? row.original.createdAt, locale, dateLocaleSettings),
       },
     ],
-    [organizationNames, t],
+    [organizationNames, t, locale, dateLocaleSettings],
   )
 
   return (

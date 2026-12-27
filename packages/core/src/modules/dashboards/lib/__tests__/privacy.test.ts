@@ -1,6 +1,7 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import * as findMod from '@open-mercato/shared/lib/encryption/find'
 import { validatePrivacyDeclaration } from '@open-mercato/shared/modules/privacy'
-import { DashboardLayout, DashboardUserWidgets } from '../../data/entities'
+import { DashboardAttentionState, DashboardLayout, DashboardUserWidgets, DashboardViewShare } from '../../data/entities'
 import { privacy } from '../../privacy'
 import userDeletedCleanup, { metadata as subscriberMetadata } from '../../subscribers/user-deleted-cleanup'
 import { createDashboardsPrivacyHandler } from '../privacy'
@@ -16,6 +17,7 @@ describe('dashboardsPrivacyHandler', () => {
   const tenantId = '00000000-0000-4000-8000-000000000001'
   const orgId = '00000000-0000-4000-8000-000000000002'
   const userId = '00000000-0000-4000-8000-000000000010'
+  const otherUserId = '00000000-0000-4000-8000-000000000011'
 
   beforeEach(() => {
     findWithDecryptionMock.mockReset()
@@ -24,7 +26,7 @@ describe('dashboardsPrivacyHandler', () => {
   it('declares a valid privacy module declaration with dashboard_role_widgets exempt', () => {
     const validated = validatePrivacyDeclaration('dashboards', privacy)
     expect(validated.dataClasses[0]?.id).toBe('dashboards.user_dashboards')
-    expect(validated.dataClasses[0]?.tables).toEqual(['dashboard_layouts', 'dashboard_user_widgets'])
+    expect(validated.dataClasses[0]?.tables).toEqual(['dashboard_layouts', 'dashboard_user_widgets', 'dashboard_view_shares', 'dashboard_attention_states'])
     expect(Object.keys(validated.exemptTables ?? {})).toEqual(['dashboard_role_widgets'])
   })
 
@@ -139,5 +141,108 @@ describe('dashboardsPrivacyHandler', () => {
     await userDeletedCleanup({ id: userId, tenantId }, ctx)
     expect(nativeDelete).toHaveBeenCalledTimes(1)
     expect(nativeDelete).toHaveBeenCalledWith(DashboardLayout, { id: { $in: ['layout-1'] }, tenantId })
+  })
+
+  it('ignores subjects that are not staff users', async () => {
+    const nativeDelete = jest.fn()
+    const handler = createDashboardsPrivacyHandler({ nativeDelete } as unknown as EntityManager)
+    const request = { scope: { tenantId }, subject: { kind: 'customers:person', id: userId }, lookup: {} }
+
+    expect(await handler.countSubject!(request)).toEqual({ sections: [], files: 0 })
+    expect(await handler.exportSubject(request)).toEqual({ sections: [] })
+    expect((await handler.eraseSubject!(request, { dryRun: false })).deleted).toBe(0)
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    expect(nativeDelete).not.toHaveBeenCalled()
+  })
+
+  it('exports the view shares a user owns or receives and their attention states', async () => {
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === DashboardViewShare) {
+        return [{
+          id: 'share-1', organizationId: orgId, presetId: 'view-sales', ownerUserId: otherUserId, recipientUserId: userId,
+          recipientRoleId: null, isDefault: true, hiddenAt: null,
+          createdAt: new Date('2026-12-01T10:00:00.000Z'), updatedAt: null, deletedAt: null,
+        }]
+      }
+      if (entity === DashboardAttentionState) {
+        return [{
+          id: 'state-1', organizationId: orgId, ruleId: 'sales.orders.stalled', state: 'snoozed',
+          snoozedUntil: new Date('2026-12-12T08:00:00.000Z'), countAtState: 4,
+          createdAt: new Date('2026-12-02T10:00:00.000Z'), updatedAt: new Date('2026-12-03T10:00:00.000Z'),
+        }]
+      }
+      return []
+    })
+    const em = {}
+    const handler = createDashboardsPrivacyHandler(em as unknown as EntityManager)
+    const request = { scope: { tenantId, organizationId: orgId }, subject: { kind: 'auth:user', id: userId }, lookup: {} }
+
+    expect(await handler.countSubject!(request)).toEqual({
+      sections: [
+        { key: 'dashboard_view_shares', records: 1 },
+        { key: 'dashboard_attention_states', records: 1 },
+      ],
+      files: 0,
+    })
+    const exported = await handler.exportSubject(request)
+    expect(exported.sections).toEqual([
+      {
+        key: 'dashboard_view_shares',
+        records: [{
+          id: 'share-1', organizationId: orgId, presetId: 'view-sales', ownerUserId: otherUserId, recipientUserId: userId,
+          recipientRoleId: null, isDefault: true, hiddenAt: null,
+          createdAt: '2026-12-01T10:00:00.000Z', updatedAt: null, deletedAt: null,
+        }],
+      },
+      {
+        key: 'dashboard_attention_states',
+        records: [{
+          id: 'state-1', organizationId: orgId, ruleId: 'sales.orders.stalled', state: 'snoozed',
+          snoozedUntil: '2026-12-12T08:00:00.000Z', countAtState: 4,
+          createdAt: '2026-12-02T10:00:00.000Z', updatedAt: '2026-12-03T10:00:00.000Z',
+        }],
+      },
+    ])
+    expect(findWithDecryptionMock).toHaveBeenCalledWith(
+      em,
+      DashboardViewShare,
+      {
+        tenantId,
+        $and: [
+          { $or: [{ ownerUserId: userId }, { recipientUserId: userId }] },
+          { $or: [{ organizationId: orgId }, { organizationId: null }] },
+        ],
+      },
+      { orderBy: { createdAt: 'asc', id: 'asc' } },
+      { tenantId, organizationId: orgId },
+    )
+    expect(findWithDecryptionMock).toHaveBeenCalledWith(
+      em,
+      DashboardAttentionState,
+      { tenantId, userId, $and: [{ $or: [{ organizationId: orgId }, { organizationId: null }] }] },
+      { orderBy: { createdAt: 'asc', id: 'asc' } },
+      { tenantId, organizationId: orgId },
+    )
+  })
+
+  it('deletes the view shares and attention states of an erased user', async () => {
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === DashboardViewShare) return [{ id: 'share-1', organizationId: orgId }]
+      if (entity === DashboardAttentionState) return [{ id: 'state-1', organizationId: null }]
+      return []
+    })
+    const nativeDelete = jest.fn().mockResolvedValue(1)
+    const handler = createDashboardsPrivacyHandler({ nativeDelete } as unknown as EntityManager)
+    const request = { scope: { tenantId, organizationId: orgId }, subject: { kind: 'auth:user', id: userId }, lookup: {} }
+
+    const applied = await handler.eraseSubject!(request, { dryRun: false })
+
+    expect(applied.deleted).toBe(2)
+    expect(applied.tableBreakdown).toEqual([
+      { table: 'dashboard_view_shares', action: 'delete', count: 1 },
+      { table: 'dashboard_attention_states', action: 'delete', count: 1 },
+    ])
+    expect(nativeDelete).toHaveBeenCalledWith(DashboardViewShare, { id: { $in: ['share-1'] }, tenantId })
+    expect(nativeDelete).toHaveBeenCalledWith(DashboardAttentionState, { id: { $in: ['state-1'] }, tenantId })
   })
 })

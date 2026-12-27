@@ -1,3 +1,4 @@
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { NotificationDeliveryContext, NotificationDeliveryStrategy } from '../deliveryStrategies'
 
@@ -20,7 +21,8 @@ function debug(msg: string, fields?: Record<string, unknown>): void {
 export const emailDeliveryStrategy: NotificationDeliveryStrategy = {
   id: EMAIL_CHANNEL,
   defaultEnabled: true,
-  isConfigured: (ctx: NotificationDeliveryContext) => ctx.deliveryConfig.strategies.email.enabled === true,
+  isConfigured: (ctx: NotificationDeliveryContext) =>
+    ctx.deliveryConfig.strategies.email.enabled === true && Boolean(ctx.recipient.email && ctx.panelLink),
   async deliver(ctx: NotificationDeliveryContext) {
     const { notification, recipient, panelLink, title, body, actionLinks, deliveryConfig, t } = ctx
     if (!recipient?.email || !panelLink) {
@@ -44,7 +46,6 @@ export const emailDeliveryStrategy: NotificationDeliveryStrategy = {
         import('@open-mercato/shared/lib/email/send'),
         import('../../emails/NotificationEmail'),
       ])
-      debug('sending email', { to: recipient.email, from: deliveryConfig.strategies.email.from, subject })
       await sendEmail({
         to: recipient.email,
         subject,
@@ -61,7 +62,11 @@ export const emailDeliveryStrategy: NotificationDeliveryStrategy = {
         }),
       })
     } catch (error) {
-      logger.error('email delivery failed', { error })
+      if (!(error && typeof error === 'object' && 'transient' in error && error.transient === false)) throw error
+      getTelemetryRuntime()?.reportError(new Error('[internal] Notification email permanently rejected'), {
+        module: 'notifications',
+        code: 'notifications.email_rejected',
+      })
     }
   },
 }

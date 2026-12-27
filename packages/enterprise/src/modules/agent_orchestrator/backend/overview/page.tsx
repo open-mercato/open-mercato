@@ -13,6 +13,7 @@ import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
   mapAgent,
   formatNumber,
@@ -121,6 +122,8 @@ export default function AgentFleetOverviewPage() {
   const locale = useLocale()
   const router = useRouter()
   const searchParams = useSearchParams()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const [windowKey, setWindowKey] = React.useState<OverviewWindowKey>(() => windowKeyFrom(searchParams?.get('window') ?? null))
   const [metrics, setMetrics] = React.useState<OverviewMetricsView | null>(null)
   const [pendingProposals, setPendingProposals] = React.useState<ProposalView[]>([])
@@ -139,6 +142,18 @@ export default function AgentFleetOverviewPage() {
 
   React.useEffect(() => {
     let cancelled = false
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setMetrics(null)
+      setPendingProposals([])
+      setPendingRuns(new Map())
+      setAgentLabels(new Map())
+      setAgentKinds(new Map())
+      setAgentIcons(new Map())
+      setAgentIds([])
+      setAgentMetrics(new Map())
+    }
     async function load() {
       setIsLoading(true)
       setError(null)
@@ -153,6 +168,9 @@ export default function AgentFleetOverviewPage() {
         if (cancelled) return
         const overview = overviewCall.ok && overviewCall.result ? mapOverviewMetrics(overviewCall.result) : null
         if (!overview) {
+          setMetrics(null)
+          setPendingProposals([])
+          setPendingRuns(new Map())
           setError(t('agent_orchestrator.overview.error'))
           return
         }
@@ -245,7 +263,7 @@ export default function AgentFleetOverviewPage() {
     }
     load()
     return () => { cancelled = true }
-  }, [t, refreshKey, windowKey])
+  }, [t, refreshKey, windowKey, scopeVersion])
 
   // Live-refresh KPIs + needs-attention queue on any proposal lifecycle change
   // (DOM Event Bridge, tenant/org-scoped server-side), coalesced so an event

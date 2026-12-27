@@ -35,15 +35,17 @@ jest.mock('../../lib/event-logger', () => {
   }
 })
 
-const executeStep = jest.fn(async () => ({ status: 'COMPLETED' }))
+const executeStep = jest.fn<Promise<Record<string, unknown>>, unknown[]>(async () => ({ status: 'COMPLETED' }))
 jest.mock('../../lib/step-handler', () => ({
   executeStep: (...args: unknown[]) => executeStep(...(args as [])),
 }))
 
 class WorkflowExecutionError extends Error {}
 const executeWorkflow = jest.fn(async () => ({ status: 'RUNNING' }))
+const handleExecutedStepFailure = jest.fn()
 jest.mock('../../lib/workflow-executor', () => ({
   executeWorkflow: (...args: unknown[]) => executeWorkflow(...(args as [])),
+  handleExecutedStepFailure: (...args: unknown[]) => handleExecutedStepFailure(...(args as [])),
   WorkflowExecutionError,
 }))
 
@@ -55,7 +57,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 const findOneWithDecryption = jest.fn()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: (...args: unknown[]) => findOneWithDecryption(...(args as [])),
+  findOneWithDecryption: (em: typeof mockEm, entity: unknown, where: Record<string, unknown>, options: unknown) =>
+    where.businessKey ? findOneWithDecryption(em, entity, where, options) : em.findOne(entity, where, options),
+  findWithDecryption: (em: typeof mockEm, entity: unknown, where: unknown, options: unknown) =>
+    em.find(entity, where, options),
 }))
 
 import { UniqueConstraintViolationException } from '@mikro-orm/core'
@@ -123,6 +128,8 @@ beforeEach(() => {
     metadata: { attention: { reason: 'ERROR_DIRECTIVE' }, labels: { k: 'v' } },
     pendingTransition: { transitionId: 't_1' },
     retryCount: 0,
+    waitVersion: 1,
+    deletedAt: null,
     errorMessage: 'gateway down',
     errorDetails: { stack: 'x' },
     updatedAt: new Date(0),
@@ -141,7 +148,7 @@ beforeEach(() => {
 
   const { createRequestContainer } = require('@open-mercato/shared/lib/di/container')
   createRequestContainer.mockResolvedValue({
-    resolve: (name: string) => (name === 'em' ? mockEm : name === 'rbacService' ? mockRbac : null),
+    resolve: (name: string) => (name === 'em' ? mockEm : name === 'rbacService' ? mockRbac : name === 'workflowExecutor' ? { executeWorkflow, handleExecutedStepFailure } : null),
   })
 
   const { getAuthFromRequest } = require('@open-mercato/shared/lib/auth/server')
@@ -331,7 +338,7 @@ describe('POST /api/workflows/instances/[id]/rerun-step', () => {
     expect(response.status).toBe(404)
     expect(mockEm.findOne).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ id: instanceId, tenantId, organizationId: orgId })
+      expect.objectContaining({ id: instanceId, tenantId, organizationId: orgId }), undefined
     )
   })
 
@@ -367,8 +374,52 @@ describe('POST /api/workflows/instances/[id]/rerun-step', () => {
         stepId: 'charge',
         tenantId,
         organizationId: orgId,
+      }), undefined
+    )
+  })
+
+  test('a replayed step that succeeds never applies the failure contract', async () => {
+    await rerunStep(makeRequest({ stepId: 'charge' }), routeContext)
+    expect(handleExecutedStepFailure).not.toHaveBeenCalled()
+  })
+
+  test('a replayed step that fails again goes through the failure contract instead of being skipped', async () => {
+    const details = { stepId: 'charge', i18n: { key: 'workflows.some.key', params: {} } }
+    executeStep.mockResolvedValueOnce({
+      status: 'FAILED',
+      error: 'still broken',
+      details,
+      errorCode: 'invoke_agent_trigger_grant_required',
+    })
+    handleExecutedStepFailure.mockResolvedValueOnce({ continueExecution: false })
+
+    const response = await rerunStep(makeRequest({ stepId: 'charge' }), routeContext)
+
+    expect(response.status).toBe(200)
+    expect(handleExecutedStepFailure).toHaveBeenCalledWith(
+      mockEm,
+      expect.anything(),
+      instance,
+      expect.objectContaining({
+        failedStepId: 'charge',
+        error: 'still broken',
+        details,
+        errorCode: 'invoke_agent_trigger_grant_required',
+        userId,
+        source: 'rerunStep',
       })
     )
+    expect(executeWorkflow).not.toHaveBeenCalled()
+    expect((await response.json()).data.execution).toBeNull()
+  })
+
+  test('an authored recovery of the replayed step drives the run onward', async () => {
+    executeStep.mockResolvedValueOnce({ status: 'FAILED', error: 'still broken' })
+    handleExecutedStepFailure.mockResolvedValueOnce({ continueExecution: true })
+
+    await rerunStep(makeRequest({ stepId: 'charge' }), routeContext)
+
+    expect(executeWorkflow).toHaveBeenCalled()
   })
 
   describe('resuming a PAUSED run (#7186)', () => {
@@ -442,14 +493,38 @@ describe('POST /api/workflows/instances/[id]/rerun-step', () => {
       expect(executeStep).not.toHaveBeenCalled()
     })
 
-    test('a FAILED run is not a resume: no claim and no resumed', async () => {
-      row = { ...row, status: 'FAILED' }
+    test('a FAILED run claims the reopen atomically without publishing resumed (#7186, #13993)', async () => {
+      row = { ...row, status: 'FAILED', retryCount: 0, waitVersion: 2, deletedAt: null }
 
       const response = await rerunStep(makeRequest({ stepId: 'charge' }), routeContext)
 
       expect(response.status).toBe(200)
-      expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+      expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(1)
+      expect(mockEm.nativeUpdate).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ status: 'FAILED', retryCount: 0, waitVersion: 2, deletedAt: null }),
+        expect.objectContaining({ status: 'RUNNING' }),
+      )
       expect(resumedCalls()).toHaveLength(0)
+    })
+
+    test('overlapping reruns of a FAILED run: only the winning claim audits and replays (#13993)', async () => {
+      row = { ...row, status: 'FAILED', retryCount: 0, waitVersion: 2, deletedAt: null }
+
+      const responses = await Promise.all([
+        rerunStep(makeRequest({ stepId: 'charge' }), routeContext),
+        rerunStep(makeRequest({ stepId: 'charge' }), routeContext),
+      ])
+
+      expect(responses.map((response) => response.status).sort()).toEqual([200, 409])
+      expect(resumedCalls()).toHaveLength(0)
+      expect(executeStep).toHaveBeenCalledTimes(1)
+      expect(logWorkflowEvent).toHaveBeenCalledTimes(1)
+
+      const rejected = responses.find((response) => response.status === 409)!
+      await expect(rejected.json()).resolves.toMatchObject({
+        code: 'WORKFLOW_INSTANCE_STATUS_CHANGED',
+      })
     })
   })
 })

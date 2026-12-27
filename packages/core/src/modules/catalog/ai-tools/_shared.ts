@@ -46,6 +46,7 @@ import type { CatalogPricingService } from '../services/catalogPricingService'
 import type { PriceRow, PricingContext } from '../lib/pricing'
 import type { CatalogToolContext } from './types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { canViewCatalogPricingForOrg, resolveCatalogPricingViewAccess } from '../lib/pricingAccess'
 import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 
 const logger = createLogger('catalog')
@@ -323,6 +324,13 @@ function resolvePricingService(ctx: CatalogToolContext): CatalogPricingService |
   }
 }
 
+export function resolveCatalogPricingSubject(ctx: {
+  principalApiKeyId?: string | null
+  userId?: string | null
+}): string | null {
+  return ctx.principalApiKeyId ? `api_key:${ctx.principalApiKeyId}` : (ctx.userId ?? null)
+}
+
 export async function buildProductBundle(
   em: EntityManager,
   ctx: CatalogToolContext,
@@ -344,6 +352,14 @@ export async function buildProductBundle(
     return { found: false as const, productId }
   }
   const productScope = { tenantId: scope.tenantId, organizationId: product.organizationId }
+  const pricingAccess = await resolveCatalogPricingViewAccess({
+    container: ctx.container,
+    userId: resolveCatalogPricingSubject(ctx),
+    tenantId: scope.tenantId,
+    organizationIds: [product.organizationId],
+    telemetryCode: 'catalog.ai_product_bundle_pricing_acl_failed',
+  })
+  const canViewPrices = canViewCatalogPricingForOrg(product.organizationId, pricingAccess)
   const [
     categoryAssignments,
     tagAssignments,
@@ -375,13 +391,15 @@ export async function buildProductBundle(
       { limit: 100, orderBy: { createdAt: 'asc' } as any } as any,
       productScope,
     ),
-    findWithDecryption<CatalogProductPrice>(
-      em,
-      CatalogProductPrice,
-      { ...productScope, product: product.id } as any,
-      { limit: 100, orderBy: { createdAt: 'asc' } as any } as any,
-      productScope,
-    ),
+    canViewPrices
+      ? findWithDecryption<CatalogProductPrice>(
+          em,
+          CatalogProductPrice,
+          { ...productScope, product: product.id } as any,
+          { limit: 100, orderBy: { createdAt: 'asc' } as any } as any,
+          productScope,
+        )
+      : Promise.resolve([]),
     findWithDecryption<Attachment>(
       em,
       Attachment,

@@ -154,6 +154,7 @@ function setup(fixture: Fixture) {
   const ctx: CommandRuntimeContext = {
     container: {
       resolve: (token: string) => {
+        if (token === 'moduleConfigService') return undefined
         if (token === 'em') return em
         if (token === 'dataEngine') return dataEngine
         if (token === 'eventBus') return undefined

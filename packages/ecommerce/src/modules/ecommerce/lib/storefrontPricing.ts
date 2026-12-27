@@ -16,7 +16,6 @@ import {
   resolvePriceKindId,
   resolvePriceOfferId,
   resolvePriceVariantId,
-  selectBestPrice,
   type PriceRow,
   type PricingContext,
 } from '@open-mercato/core/modules/catalog/lib/pricing'
@@ -253,15 +252,6 @@ function variantTargetKey(productId: string, variantId: string): string {
   return `${productId}:${variantId}`
 }
 
-async function resolveMany(
-  service: CatalogPricingService | null,
-  entries: Array<{ rows: PriceRow[]; context: PricingContext }>,
-): Promise<Array<PriceRow | null>> {
-  if (!entries.length) return []
-  if (service) return service.resolvePriceMany(entries)
-  return entries.map(({ rows, context }) => selectBestPrice(rows, context))
-}
-
 function omnibusLowestSource(block: OmnibusBlock | null): AmountSource | null {
   if (!block || !block.applicable) return null
   if (block.lowestPriceNet === null && block.lowestPriceGross === null) return null
@@ -462,7 +452,8 @@ export async function resolveStorefrontPrices(
   if (!items.length) return results
   const em = tryResolve<EntityManager>(container, 'em')
   if (!em) throw new Error('[internal] ecommerce storefront pricing requires the DI service em')
-  const pricingService = tryResolve<CatalogPricingService>(container, 'catalogPricingService')
+  const pricingService = container.resolve('catalogPricingService') as CatalogPricingService | null | undefined
+  if (!pricingService) throw new Error('[internal] ecommerce storefront pricing requires the DI service catalogPricingService')
   const pricingContext = buildStorefrontPricingContext(ctx, { date: options.date })
   const runtime: PageRuntime = {
     ctx,
@@ -521,7 +512,7 @@ export async function resolveStorefrontPrices(
     }
   }
 
-  const resolved = await resolveMany(pricingService, entries)
+  const resolved = await pricingService.resolvePriceMany(entries)
   const tiersFor = async (key: string): Promise<StorefrontPriceTier[]> => {
     const plan = tierPlans.get(key)
     if (!plan) return []
@@ -534,13 +525,12 @@ export async function resolveStorefrontPrices(
   const promotional = targets.filter(
     (target) => target.selected !== null && isPromotionPriceKind(target.selected) && (detail || target.variantId === null),
   )
-  const originalsResolved = await resolveMany(
-    pricingService,
-    promotional.map((target) => ({
+  const originalsResolved = promotional.length > 0
+    ? await pricingService.resolvePriceMany(promotional.map((target) => ({
       rows: target.rows.filter((row) => !isPromotionPriceKind(row)),
       context: pricingContext,
-    })),
-  )
+    })))
+    : []
   const originals = new Map<string, PriceRow | null>()
   promotional.forEach((target, index) => originals.set(target.key, originalsResolved[index] ?? null))
   const omnibusBlocks = await resolveOmnibusBlocksForPage(container, runtime, promotional)

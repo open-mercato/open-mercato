@@ -1,0 +1,20 @@
+/* 22 / 22a Wniosek zakupowy — purchase request form, budget aside and over-limit bar */
+.s22-head { align-items: flex-start; }
+.s22-head .fin-head-actions { padding-top: 0.125rem; }
+.s22-request .fin-section > .fin-section-title { margin-bottom: -0.25rem; }
+.s22-form { gap: 1.375rem; }
+.s22-kv > div { padding: 0.5rem 0; }
+.s22-kv > div > span:last-child { font-weight: 400; }
+.s22-result b { font-weight: 400; font-size: 0.875rem; }
+.s22-result .big { font-size: 1.875rem; line-height: 1.2; }
+.s22-result small { font-size: 0.75rem; color: var(--muted-foreground); }
+.s22-after { display: flex; flex-direction: column; gap: 0.75rem; }
+.s22-bar { display: flex; }
+.s22-bar > i { border-radius: 0; }
+.s22-bar > i:first-child { border-radius: 9999px 0 0 9999px; }
+.s22-bar > i.over { border-radius: 0 9999px 9999px 0; background: color-mix(in oklab, var(--fin-accent) 72%, var(--foreground)); }
+.s22-copy { font-size: 0.875rem; line-height: 1.45; }
+.s22-static .fin-form-grid { gap: 1.25rem; }
+.s22-static .fin-field { gap: 0.25rem; }
+.s22-static .fin-field > .label { font-size: 0.75rem; }
+.s22-static .fin-field .static { padding: 0; font-weight: 400; font-size: 0.9375rem; }

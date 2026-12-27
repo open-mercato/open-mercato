@@ -66,4 +66,44 @@ describe('AgentIntegrityRulesSection', () => {
     expect(screen.getByText('claims.gate_r1')).toBeTruthy()
     expect(screen.getByText(dict['agent_orchestrator.agentDetail.integrity.onViolation.block'])).toBeTruthy()
   })
+
+  it('shows the quote source-kind tag and bound tools for evidence_quote rules', () => {
+    renderWithProviders(
+      <AgentIntegrityRulesSection
+        agent={{
+          integrityRules: [
+            {
+              id: 'doc_quotes',
+              label: 'Document quotes',
+              description: null,
+              kind: 'evidence_quote',
+              checker: null,
+              resolver: null,
+              tools: ['attachments.get_document_sections'],
+              sourceKind: 'fromToolResult',
+              onViolation: 'drop',
+              reviewRoute: null,
+            },
+            {
+              id: 'ctx_quotes',
+              label: 'Context quotes',
+              description: null,
+              kind: 'evidence_quote',
+              checker: null,
+              resolver: null,
+              tools: [],
+              sourceKind: 'fromCitableSources',
+              onViolation: 'flag',
+              reviewRoute: null,
+            },
+          ],
+          integritySetVersion: 'i1-def',
+        }}
+      />,
+      { dict },
+    )
+    expect(screen.getByText(dict['agent_orchestrator.agentDetail.integrity.sourceKind.fromToolResult'])).toBeTruthy()
+    expect(screen.getByText('attachments.get_document_sections')).toBeTruthy()
+    expect(screen.getByText(dict['agent_orchestrator.agentDetail.integrity.sourceKind.fromCitableSources'])).toBeTruthy()
+  })
 })

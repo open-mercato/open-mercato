@@ -69,6 +69,11 @@ function createFakeEm(seed: Map<unknown, Row[]>) {
       return undefined
     },
     fork: () => em,
+    async nativeUpdate(entity: unknown, where: Row, data: Row) {
+      const rows = storeFor(entity).filter((row) => matches(row, where))
+      for (const row of rows) Object.assign(row, data)
+      return rows.length
+    },
   }
   return { em: em as unknown as EntityManager, storeFor }
 }
@@ -226,7 +231,11 @@ describe('replayed judge linkage', () => {
         ],
       ]),
     )
-    mockModelJudge.mockImplementation(async () => ({ passed: false, score: 0, feedback: 'off' }))
+    let statusDuringJudging: unknown
+    mockModelJudge.mockImplementation(async () => {
+      statusDuringJudging = storeFor(AgentEvalCaseRun)[0].status
+      return { passed: false, score: 0, feedback: 'off' }
+    })
     const runtime = {
       run: jest.fn(async (_agentId: string, _input: unknown, ctx: { onRunPersisted?: (runId: string) => void }) => {
         ctx.onRunPersisted?.('run-1')
@@ -238,6 +247,9 @@ describe('replayed judge linkage', () => {
     } as unknown as AwilixContainer
 
     await executeCaseRun(container, 'cr-1', SCOPE, 'user-1')
+
+    expect(statusDuringJudging).toBe('running')
+    expect(storeFor(AgentEvalCaseRun)[0].status).toBe('skipped')
 
     expect(mockModelJudge).toHaveBeenCalledTimes(1)
     expect(mockModelJudge).toHaveBeenCalledWith(expect.objectContaining({ expected: { answer: 'golden' } }))

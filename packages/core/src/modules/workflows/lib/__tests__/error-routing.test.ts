@@ -242,6 +242,29 @@ describe('error routing — transition handler', () => {
     expect(result.failedStepId).toBe('risky')
     expect(result.errorRoute).toEqual({ transitionId: 't_risky_recover', toStepId: 'recover' })
     expect(result.parkForAttention).toBeUndefined()
+    expect(result).not.toHaveProperty('details')
+  })
+
+  test('a failed step hands its message details to the transition result', async () => {
+    const details = { i18n: { key: 'workflows.some.key', params: {} } }
+    const instance = makeInstance({ currentStepId: 'start' })
+    mockEm.findOne.mockResolvedValue(makeDefinition({
+      steps: baseSteps,
+      transitions: [{ transitionId: 't_start_risky', fromStepId: 'start', toStepId: 'risky', trigger: 'auto' }],
+    }))
+    ;(stepHandler.executeStep as jest.Mock).mockResolvedValue({ status: 'FAILED', error: 'boom', details })
+
+    const result = await transitionHandler.executeTransition(
+      mockEm,
+      mockContainer,
+      instance,
+      'start',
+      'risky',
+      { workflowContext: {} }
+    )
+
+    expect(result.success).toBe(false)
+    expect(result.details).toEqual(details)
   })
 
   test('continueWithFallback advances past a failed step and lands the fallback in context', async () => {
@@ -397,8 +420,39 @@ describe('error routing — transition handler', () => {
       { workflowContext: {} }
     )
 
-    expect(result).toEqual({ success: false, error: 'boom' })
+    expect(result).toEqual({ success: false, error: 'boom', stepExecutionFailed: true })
     expect(createdEventTypes(mockEm)).not.toContain('ERROR_DIRECTIVE_APPLIED')
+  })
+
+  test('only a failure of the step the cursor advanced into is flagged as an executed-step failure', async () => {
+    const instance = makeInstance({ currentStepId: 'start' })
+    mockEm.findOne.mockResolvedValue(makeDefinition({
+      steps: baseSteps,
+      transitions: [{ transitionId: 't_start_risky', fromStepId: 'start', toStepId: 'risky', trigger: 'auto' }],
+    }))
+    ;(stepHandler.executeStep as jest.Mock).mockResolvedValue({ status: 'FAILED', error: 'boom' })
+
+    const stepFailure = await transitionHandler.executeTransition(
+      mockEm,
+      mockContainer,
+      instance,
+      'start',
+      'risky',
+      { workflowContext: {} }
+    )
+    expect(stepFailure.stepExecutionFailed).toBe(true)
+    expect(instance.currentStepId).toBe('risky')
+
+    const refused = await transitionHandler.executeTransition(
+      mockEm,
+      mockContainer,
+      makeInstance({ currentStepId: 'start' }),
+      'start',
+      'nowhere',
+      { workflowContext: {} }
+    )
+    expect(refused.success).toBe(false)
+    expect(refused).not.toHaveProperty('stepExecutionFailed')
   })
 })
 
@@ -530,11 +584,13 @@ describe('error routing — executor', () => {
       error: 'gateway timeout',
       failedStepId: 'risky',
       parkForAttention: true,
+      details: { i18n: { key: 'workflows.some.key', params: {} } },
     })
 
     await workflowExecutor.executeWorkflow(mockEm, mockContainer, testInstanceId)
 
     expect(instance.status).toBe('PAUSED')
+    expect(instance.errorDetails).toEqual({ i18n: { key: 'workflows.some.key', params: {} } })
     expect(instance.metadata?.attention).toMatchObject({
       reason: 'ERROR_DIRECTIVE',
       stepId: 'risky',
@@ -598,5 +654,95 @@ describe('error routing — executor', () => {
     expect(compensateWorkflow).toHaveBeenCalled()
 
     executeTransitionSpy.mockRestore()
+  })
+})
+
+describe('error routing — recovery context', () => {
+  let mockEm: jest.Mocked<EntityManager>
+  let mockContainer: jest.Mocked<AwilixContainer>
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockEm = {
+      findOne: jest.fn(),
+      find: jest.fn(),
+      create: jest.fn((_entity: unknown, payload: unknown) => payload),
+      persist: jest.fn(function persist(this: unknown) {
+        return this
+      }),
+      flush: jest.fn(),
+    } as unknown as jest.Mocked<EntityManager>
+    mockContainer = { resolve: jest.fn(() => { throw new Error('no service') }) } as unknown as jest.Mocked<AwilixContainer>
+    ;(ruleEvaluator.evaluateConditions as jest.Mock).mockResolvedValue(true)
+  })
+
+  test('an error route sees and keeps a value the rejected transition already overwrote', async () => {
+    const definition = makeDefinition({
+      steps: baseSteps,
+      transitions: [
+        {
+          transitionId: 't_start_risky',
+          fromStepId: 'start',
+          toStepId: 'risky',
+          trigger: 'auto',
+          activities: [{ activityId: 'approve', activityType: 'SET_VARIABLE', config: {} }],
+        },
+        {
+          transitionId: 't_risky_recover',
+          fromStepId: 'risky',
+          toStepId: 'recover',
+          trigger: 'auto',
+          kind: ERROR_TRANSITION_KIND,
+          activities: [{ activityId: 'notify', activityName: 'Notify', activityType: 'CALL_API', config: {} }],
+        },
+      ],
+    })
+    const instance = makeInstance({ currentStepId: 'start', context: { status: 'draft', amount: 10 } })
+    mockEm.findOne.mockResolvedValue(definition)
+
+    const recoverySawStatus: unknown[] = []
+    ;(activityExecutor.executeActivities as jest.Mock).mockImplementation(
+      async (_em: unknown, _container: unknown, activities: unknown, activityContext: unknown) => {
+        const [activity] = activities as Array<{ activityId: string }>
+        if (activity.activityId === 'approve') {
+          return [{
+            activityId: 'approve',
+            activityType: 'SET_VARIABLE',
+            success: true,
+            output: { assignments: [{ path: 'status', value: 'approved' }] },
+          }]
+        }
+        recoverySawStatus.push((activityContext as { workflowContext: Record<string, unknown> }).workflowContext.status)
+        return [{ activityId: 'notify', activityName: 'Notify', activityType: 'CALL_API', success: true, output: { sent: true } }]
+      }
+    )
+    ;(stepHandler.executeStep as jest.Mock).mockImplementation(async (_em: unknown, _instance: unknown, stepId: unknown) =>
+      stepId === 'risky' ? { status: 'FAILED', error: 'boom' } : { status: 'COMPLETED' }
+    )
+
+    const snapshot = { ...instance.context }
+    const transitionResult = await transitionHandler.executeTransition(
+      mockEm,
+      mockContainer,
+      instance,
+      'start',
+      'risky',
+      { workflowContext: snapshot, userId: 'user-1' }
+    )
+    expect(transitionResult.stepExecutionFailed).toBe(true)
+    expect(instance.context.status).toBe('approved')
+
+    const outcome = await workflowExecutor.handleTransitionFailure(mockEm, mockContainer, instance, transitionResult, {
+      evalContext: { workflowContext: snapshot, userId: 'user-1' },
+      fromStepId: 'start',
+      toStepId: 'risky',
+      source: 'manual-advance',
+    })
+
+    expect(outcome.kind).toBe('errorRouted')
+    expect(recoverySawStatus).toEqual(['approved'])
+    expect(instance.context).toMatchObject({ status: 'approved', amount: 10, Notify: { sent: true } })
+    expect(instance.context[WORKFLOW_ERROR_CONTEXT_KEY]).toMatchObject({ stepId: 'risky', message: 'boom' })
+    expect(instance.currentStepId).toBe('recover')
   })
 })

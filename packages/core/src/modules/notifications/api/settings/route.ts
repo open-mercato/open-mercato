@@ -1,3 +1,4 @@
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -20,6 +21,8 @@ import {
 } from '../../lib/routeHelpers'
 
 import { readNotificationDeliverySettings, saveVersionedNotificationDeliverySettings } from '../../lib/deliverySettings'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['notifications.manage'] },
@@ -79,6 +82,12 @@ export async function POST(req: Request) {
 
   const container = await createRequestContainer()
   try {
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId,
+      features: ['notifications.manage'],
+    })
     const instanceConfig = await resolveNotificationDeliveryConfig(container)
     if (!isAllowedNotificationAppUrl(parsed.data.appUrl, instanceConfig)) {
       return NextResponse.json(
@@ -104,12 +113,15 @@ export async function POST(req: Request) {
     if (!guarded.ok) return guarded.response
     return NextResponse.json({ ok: true, ...guarded.result })
   } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     const conflict = notificationCrudErrorResponse(error)
     if (conflict) return conflict
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : t('api.errors.internal', 'Internal error') },
-      { status: 500 }
-    )
+    return await toRouteErrorResponse(error, {
+      request: req,
+      module: 'notifications',
+      code: 'notifications.settings_save_failed',
+      translate: t,
+    })
   } finally {
     const disposable = container as unknown as { dispose?: () => Promise<void> }
     if (typeof disposable.dispose === 'function') {

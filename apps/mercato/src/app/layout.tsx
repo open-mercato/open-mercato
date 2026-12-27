@@ -11,6 +11,7 @@ import { THEME_INIT_SCRIPT } from '@open-mercato/ui/theme/theme-init-script'
 import { detectLocale, loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { resolveSupportedLocalesForServerRender } from '@open-mercato/shared/lib/i18n/server-render'
 import { resolveForcedLocale } from '@open-mercato/shared/lib/i18n/locale'
+import { resolveStaffRenderSettings } from '@/app/staff-render-settings'
 import { resolveDevRuntimeLayoutConfig } from '@open-mercato/shared/lib/dev-runtime/layout'
 import { DevRuntimeDiagnosticsBanner } from '@open-mercato/ui/backend/dev/DevRuntimeDiagnosticsBanner'
 import { DevRuntimeReporter } from '@open-mercato/ui/backend/dev/DevRuntimeReporter'
@@ -36,6 +37,7 @@ async function renderRootLayout({ children }: RootLayoutProps) {
   const supportedLocales = await resolveSupportedLocalesForServerRender()
   const locale = await detectLocale({ supportedLocales })
   const dict = await loadDictionary(locale)
+  const { dateLocaleSettings } = await resolveStaffRenderSettings()
   const localeLocked = resolveForcedLocale(process.env) !== null
   const noticeBarsEnabled = process.env.OM_INTEGRATION_TEST !== 'true'
   const devRuntime = resolveDevRuntimeLayoutConfig(process.env)
@@ -48,7 +50,7 @@ async function renderRootLayout({ children }: RootLayoutProps) {
       </head>
       <body className="antialiased" suppressHydrationWarning data-gramm="false">
         <script id="om-theme-init" nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-        <AppProviders nonce={nonce} locale={locale} dict={serializeDictionary(dict)} localeLocked={localeLocked} supportedLocales={supportedLocales} noticeBarsEnabled={noticeBarsEnabled}>
+        <AppProviders nonce={nonce} locale={locale} dict={serializeDictionary(dict)} localeLocked={localeLocked} supportedLocales={supportedLocales} dateLocaleSettings={dateLocaleSettings} noticeBarsEnabled={noticeBarsEnabled}>
           {devRuntime.enabled ? <DevRuntimeReporter /> : null}
           {devRuntime.bannerEnabled ? <DevRuntimeDiagnosticsBanner /> : null}
           {children}

@@ -45,6 +45,8 @@ const mockPartition = {
 
 const mockStorageRead = jest.fn(async () => ({ buffer: Buffer.from('data') }))
 const mockResolveForPartition = jest.fn(async () => ({ key: 'local', read: mockStorageRead }))
+const mockResolveForAttachmentRecord = jest.fn()
+let enableResolveForAttachmentRecord = false
 
 const mockLogger = { warn: jest.fn(), error: jest.fn(), info: jest.fn(), debug: jest.fn(), child: (): unknown => mockLogger }
 jest.mock('@open-mercato/shared/lib/logger', () => ({
@@ -64,19 +66,39 @@ const mockEm = {
   }),
 }
 
+const mockRbacService = {
+  loadAcl: jest.fn(async () => ({ isSuperAdmin: true, organizations: null as string[] | null })),
+  getEffectiveFeatures: jest.fn(async () => ['attachments.view']),
+}
+
+function matchesWhere(where: Record<string, unknown>, record: Record<string, unknown>): boolean {
+  for (const [key, value] of Object.entries(where)) {
+    if (key === '$or') {
+      if (!Array.isArray(value) || !value.some((branch) => matchesWhere(branch as Record<string, unknown>, record))) {
+        return false
+      }
+      continue
+    }
+    if (record[key] !== value) return false
+  }
+  return true
+}
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: (key: string) => key === 'em' ? mockEm : key === 'rbacService' ? {
-      loadAcl: async () => ({ isSuperAdmin: true, organizations: null }),
-      getEffectiveFeatures: async () => ['attachments.view'],
-    } : null,
+    resolve: (key: string) => key === 'em' ? mockEm : key === 'rbacService' ? mockRbacService : null,
   })),
 }))
 
 jest.mock('@open-mercato/core/modules/attachments/lib/drivers', () => ({
   StorageDriverFactory: class {
-    resolveForPartition() {
-      return mockResolveForPartition()
+    resolveForPartition(...args: unknown[]) {
+      return mockResolveForPartition(...(args as []))
+    }
+    get resolveForAttachmentRecord() {
+      return enableResolveForAttachmentRecord
+        ? (...args: unknown[]) => mockResolveForAttachmentRecord(...args)
+        : undefined
     }
   },
 }))
@@ -92,6 +114,12 @@ describe('attachments file route', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    enableResolveForAttachmentRecord = false
+    mockResolveForAttachmentRecord.mockResolvedValue({ key: 'local', read: mockStorageRead })
+    mockRbacService.loadAcl.mockReset()
+    mockRbacService.loadAcl.mockResolvedValue({ isSuperAdmin: true, organizations: null })
+    mockRbacService.getEffectiveFeatures.mockReset()
+    mockRbacService.getEffectiveFeatures.mockResolvedValue(['attachments.view'])
     mockResolveAttachmentRequestScope.mockImplementation(
       async (_container: unknown, auth: AuthStub | null | undefined) => ({
         denied: false,
@@ -172,10 +200,109 @@ describe('attachments file route', () => {
     expect(response.status).toBe(200)
     expect(mockEm.findOne.mock.calls[0][1]).toEqual({
       id: 'att-1',
-      tenantId: 'tenant-1',
-      organizationId: 'org-1',
+      $or: [
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+        { tenantId: null, organizationId: null },
+      ],
     })
     expect(mockStorageRead).toHaveBeenCalledWith('privateAttachments', 'stored/file.txt')
+  })
+
+  it('serves a global public attachment to an authenticated non-superadmin admin', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
+    getAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      roles: ['admin'],
+      isSuperAdmin: false,
+    })
+    mockRbacService.loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: ['org-1'] })
+    const globalFile = {
+      ...mockAttachment,
+      partitionCode: 'formLogos',
+      tenantId: null,
+      organizationId: null,
+    }
+    mockEm.findOne
+      .mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+        matchesWhere(where, globalFile) ? globalFile : null,
+      )
+      .mockResolvedValueOnce({ code: 'formLogos', isPublic: true })
+
+    const response = await GET(
+      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: 'att-1' }) },
+    )
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=86400')
+    expect(await response.text()).toBe('data')
+    expect(mockEm.findOne.mock.calls[0][1]).toEqual({
+      id: 'att-1',
+      $or: [
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+        { tenantId: null, organizationId: null },
+      ],
+    })
+    expect(mockRbacService.loadAcl).not.toHaveBeenCalled()
+    expect(mockStorageRead).toHaveBeenCalledWith('formLogos', 'stored/file.txt')
+  })
+
+  it.each([
+    { name: 'cross-tenant public', tenantId: 'other-tenant', organizationId: 'org-1' },
+    { name: 'cross-organization public', tenantId: 'tenant-1', organizationId: 'other-org' },
+    { name: 'tenant-only partial-null public', tenantId: 'tenant-1', organizationId: null },
+    { name: 'organization-only partial-null public', tenantId: null, organizationId: 'org-1' },
+  ])('blocks $name attachments at the lookup filter for non-superadmins', async ({ tenantId, organizationId }) => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
+    getAuthFromRequest.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      roles: ['admin'],
+      isSuperAdmin: false,
+    })
+    const candidate = { ...mockAttachment, tenantId, organizationId }
+    mockEm.findOne.mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+      matchesWhere(where, candidate) ? candidate : null,
+    )
+
+    const response = await GET(
+      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: 'att-1' }) },
+    )
+
+    expect(response.status).toBe(404)
+    expect(mockResolveForPartition).not.toHaveBeenCalled()
+    expect(mockStorageRead).not.toHaveBeenCalled()
+  })
+
+  it('blocks a global private attachment for an authenticated non-superadmin before reading storage', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server') as { getAuthFromRequest: jest.Mock }
+    getAuthFromRequest.mockResolvedValueOnce({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      roles: ['admin'],
+      isSuperAdmin: false,
+    })
+    mockRbacService.loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: ['org-1'] })
+    mockRbacService.getEffectiveFeatures.mockResolvedValueOnce(['*'])
+    const globalPrivate = { ...mockAttachment, tenantId: null, organizationId: null }
+    mockEm.findOne
+      .mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+        matchesWhere(where, globalPrivate) ? globalPrivate : null,
+      )
+      .mockResolvedValueOnce({ ...mockPartition, isPublic: false })
+
+    const response = await GET(
+      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: 'att-1' }) },
+    )
+
+    expect(response.status).toBe(403)
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+    expect(mockResolveForPartition).not.toHaveBeenCalled()
+    expect(mockStorageRead).not.toHaveBeenCalled()
   })
 
   it('scopes the lookup to the currently selected organization, not the uploader home org (#3765)', async () => {
@@ -193,10 +320,12 @@ describe('attachments file route', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(mockEm.findOne.mock.calls[0][1]).toMatchObject({
+    expect(mockEm.findOne.mock.calls[0][1]).toEqual({
       id: 'att-1',
-      tenantId: 'tenant-1',
-      organizationId: 'selected-org',
+      $or: [
+        { tenantId: 'tenant-1', organizationId: 'selected-org' },
+        { tenantId: null, organizationId: null },
+      ],
     })
   })
 
@@ -229,12 +358,9 @@ describe('attachments file route', () => {
       isSuperAdmin: false,
     })
 
-    mockEm.findOne.mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) => {
-      if (where.id !== 'att-1') return null
-      if ('tenantId' in where && where.tenantId !== mockAttachment.tenantId) return null
-      if ('organizationId' in where && where.organizationId !== mockAttachment.organizationId) return null
-      return mockAttachment
-    })
+    mockEm.findOne.mockImplementationOnce(async (_entity: unknown, where: Record<string, unknown>) =>
+      matchesWhere(where, mockAttachment) ? mockAttachment : null,
+    )
 
     const response = await GET(
       new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
@@ -243,10 +369,12 @@ describe('attachments file route', () => {
 
     expect(response.status).toBe(404)
     // Verify em.findOne was called WITH the caller's tenant scope — this is the defence-in-depth assertion
-    expect(mockEm.findOne.mock.calls[0][1]).toMatchObject({
+    expect(mockEm.findOne.mock.calls[0][1]).toEqual({
       id: 'att-1',
-      tenantId: 'other-tenant',
-      organizationId: 'other-org',
+      $or: [
+        { tenantId: 'other-tenant', organizationId: 'other-org' },
+        { tenantId: null, organizationId: null },
+      ],
     })
     expect(mockResolveForPartition).not.toHaveBeenCalled()
     expect(mockStorageRead).not.toHaveBeenCalled()
@@ -310,6 +438,66 @@ describe('attachments file route', () => {
 
       expect(response.status).toBe(404)
       expect(await response.json()).toMatchObject({ code: 'STORAGE_FILE_MISSING' })
+    })
+
+    it('treats StorageDriverError("object_not_found") as a 404 STORAGE_FILE_MISSING', async () => {
+      const { StorageDriverError } = await import('@open-mercato/shared/lib/storage/storage-driver')
+      const missing = new StorageDriverError('object_not_found', 'Object not found in provider')
+      mockStorageRead.mockRejectedValueOnce(missing)
+
+      const response = await requestFile()
+
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual({ error: 'File not available', code: 'STORAGE_FILE_MISSING' })
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        'Attachment file missing from storage',
+        expect.objectContaining({
+          attachmentId: 'att-1',
+          errorCode: 'object_not_found',
+        }),
+      )
+      expect(mockReportError).toHaveBeenCalledWith(
+        missing,
+        expect.objectContaining({ module: 'attachments', code: 'attachments.storage_file_missing' }),
+      )
+    })
+
+    it.each([
+      ['code', Object.assign(new Error('Blob does not exist'), { code: 'BlobNotFound' })],
+      ['details.errorCode', Object.assign(new Error('Blob does not exist'), { details: { errorCode: 'BlobNotFound' } })],
+    ])('treats Azure BlobNotFound (%s) as a 404 STORAGE_FILE_MISSING', async (_shape, error) => {
+      mockStorageRead.mockRejectedValueOnce(error)
+
+      const response = await requestFile()
+
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual({ error: 'File not available', code: 'STORAGE_FILE_MISSING' })
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        'Attachment file missing from storage',
+        expect.objectContaining({
+          attachmentId: 'att-1',
+          errorCode: 'BlobNotFound',
+        }),
+      )
+    })
+
+    it('routes reads through resolveForAttachmentRecord when available on the factory (partition switch)', async () => {
+      enableResolveForAttachmentRecord = true
+      const historicalLocalRead = jest.fn(async () => ({ buffer: Buffer.from('historical-local-data') }))
+      mockResolveForAttachmentRecord.mockResolvedValueOnce({ key: 'local', read: historicalLocalRead })
+      mockEm.findOne
+        .mockResolvedValueOnce({ ...mockAttachment, storageDriver: 'local' })
+        .mockResolvedValueOnce({ ...mockPartition, storageDriver: 'gcs' })
+
+      const response = await requestFile()
+
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe('historical-local-data')
+      expect(mockResolveForAttachmentRecord).toHaveBeenCalledWith(
+        { partitionCode: 'privateAttachments', storageDriver: 'local' },
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+      expect(mockResolveForPartition).not.toHaveBeenCalled()
     })
 
     it('returns 500 STORAGE_READ_FAILED, logs and reports any other read error', async () => {

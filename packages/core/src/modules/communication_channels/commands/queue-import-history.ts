@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type {
@@ -181,7 +182,7 @@ export async function queueImportHistory(params: {
 
   const progressService = container.resolve<ProgressService | undefined>('progressService', { allowUnregistered: true })
   if (!progressService) {
-    throw createCrudFormError(await importHistoryUnavailableMessage(), {}, { status: 503 })
+    throw new CrudHttpError(503, { error: await importHistoryUnavailableMessage() })
   }
   const progressContext: ProgressServiceContext = {
     tenantId: scope.tenantId,

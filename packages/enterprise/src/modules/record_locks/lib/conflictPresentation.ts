@@ -36,6 +36,19 @@ function summarizeSalesCollection(value: unknown, field: string, t: TranslateFn)
   return entries.join(' · ') || null
 }
 
+function resolveResourceFieldLabel(resourceKind: string | undefined, field: string, t: TranslateFn): string | undefined {
+  if (!resourceKind || !/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(resourceKind)) return undefined
+  const [moduleId, entity] = resourceKind.split('.')
+  const path = field.replace(/^snapshot\./, '').split('.')
+  if (path.length === 2 && ['entity', 'profile', entity].includes(path[0])) path.shift()
+  const normalized = path.join('.')
+  if (!/^[a-z][a-zA-Z0-9_]*$/.test(normalized) || normalized.startsWith('cf_')) return undefined
+  const key = normalized.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)
+  const translationKey = `${moduleId}.audit.resources.${entity}.fields.${key}`
+  const label = t(translationKey, '')
+  return label && label !== translationKey ? label : undefined
+}
+
 export function buildConflictChangeRows(
   conflict: RecordLockUiConflict | null | undefined,
   t: TranslateFn,
@@ -55,7 +68,7 @@ export function buildConflictChangeRows(
     }
     return {
       field: change.field,
-      label: fallbackLabel,
+      label: resolveResourceFieldLabel(conflict?.resourceKind, change.field, t) ?? fallbackLabel,
       base: change.displayValue,
       from: change.incomingValue,
       to: change.mineValue,

@@ -91,6 +91,24 @@ describe('renderBenefitEcho', () => {
   })
 })
 
+describe('delivery_discount echo', () => {
+  it('reads the delivery-charge scope, not the whole order', () => {
+    const descriptor = computeBenefitEchoDescriptor(
+      benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'percentage', value: '10' }),
+    )
+    expect(descriptor).toMatchObject({ kind: 'discount', discountType: 'percentage', value: '10', scope: { kind: 'delivery' } })
+  })
+
+  it('renders percentage and fixed delivery discounts against the delivery charge', () => {
+    expect(
+      renderBenefitEcho(benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'percentage', value: '10' }), t),
+    ).toBe('10% off — the delivery charge')
+    expect(
+      renderBenefitEcho(benefit('delivery_discount', 'order', { deliveryMethodCode: 'standard', discountType: 'fixed', value: '5' }), t),
+    ).toBe('5 off — the delivery charge')
+  })
+})
+
 describe('renderBenefitEcho decimal locale', () => {
   it('keeps the existing English default and exact scale', () => {
     const configured = benefit('cart_discount', 'order', { discountType: 'percentage', value: '10.50', maxDiscount: '2.500' })

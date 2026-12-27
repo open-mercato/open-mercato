@@ -39,9 +39,10 @@ export type AgentBatchMetricsItem = {
   evalPassRate: number | null
   avgLatencyMs: number | null
   avgCostMinor: number | null
-  costMinorTotal: number
+  costMinorTotal: number | null
+  costMinorByCurrency: Record<string, number>
   disposedProposals: number
-  currency: string
+  currency: string | null
   source: 'rollup' | 'live'
 }
 
@@ -83,47 +84,49 @@ export async function GET(req: Request) {
   }
   const em = (container.resolve('em') as EntityManager).fork()
   const scope: MetricScope = { tenantId: auth.tenantId, organizationId }
-  const currency = resolveCostCurrency()
+  const fallbackCurrency = resolveCostCurrency()
 
-  const freshByAgent = await readFreshRollupsByAgent(em, scope, windowSpanMs, ids)
+  const freshByAgent = await readFreshRollupsByAgent(em, scope, window, ids)
 
   const items: AgentBatchMetricsItem[] = []
   for (const agentId of ids) {
     const candidate = freshByAgent.get(agentId)
     if (candidate) {
       const rollupMetrics = agentMetricRollupMetricsSchema.safeParse(candidate.metrics)
-      // Rows written before the additive keys existed fall back to live so the
-      // item stays internally consistent (rollup key drift).
-      if (rollupMetrics.success && rollupMetrics.data.errorRate !== undefined) {
+      if (rollupMetrics.success) {
         const m = rollupMetrics.data
+        const costCurrency = m.costMinorTotal === null ? null : (m.currency ?? fallbackCurrency)
         items.push({
           agentId,
           runsTotal: m.totalRuns,
-          errorRate: m.errorRate ?? null,
+          errorRate: m.errorRate,
           overrideRate: m.overrideRate,
           evalPassRate: m.evalPassRate,
           avgLatencyMs: m.avgLatencyMs,
-          avgCostMinor: m.totalRuns > 0 ? m.costMinorTotal / m.totalRuns : null,
+          avgCostMinor: m.totalRuns > 0 && m.costMinorTotal != null ? m.costMinorTotal / m.totalRuns : null,
           costMinorTotal: m.costMinorTotal,
+          costMinorByCurrency: m.costMinorByCurrency,
           disposedProposals: m.disposedProposals,
-          currency,
+          currency: costCurrency,
           source: 'rollup',
         })
         continue
       }
     }
     const m = await computeAgentMetrics(em, scope, { agentId, since })
+    const costCurrency = m.costMinorTotal === null ? null : (m.currency ?? fallbackCurrency)
     items.push({
       agentId,
       runsTotal: m.totalRuns,
-      errorRate: m.errorRate ?? null,
+      errorRate: m.errorRate,
       overrideRate: m.overrideRate,
       evalPassRate: m.evalPassRate,
       avgLatencyMs: m.avgLatencyMs,
-      avgCostMinor: m.totalRuns > 0 ? m.costMinorTotal / m.totalRuns : null,
+      avgCostMinor: m.totalRuns > 0 && m.costMinorTotal != null ? m.costMinorTotal / m.totalRuns : null,
       costMinorTotal: m.costMinorTotal,
+      costMinorByCurrency: m.costMinorByCurrency,
       disposedProposals: m.disposedProposals,
-      currency,
+      currency: costCurrency,
       source: 'live',
     })
   }

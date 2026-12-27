@@ -139,9 +139,10 @@ const DEMO_ROLE_ICONS: Record<string, LucideIcon> = { superadmin: ShieldCheck, a
 
 export type LoginPageProps = {
   branding?: TenantBranding | null
+  demoMode?: boolean
 }
 
-export default function LoginPage({ branding }: LoginPageProps = {}) {
+export default function LoginPage({ branding, demoMode: initialDemoMode }: LoginPageProps = {}) {
   const t = useT()
   const translate = useCallback(
     (key: string, fallback: string, params?: Record<string, string | number>) =>
@@ -175,7 +176,7 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
   const [tenantLoading, setTenantLoading] = useState(false)
   const [tenantInvalid, setTenantInvalid] = useState<string | null>(null)
   const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([])
-  const [demoMode, setDemoMode] = useState(false)
+  const [demoMode, setDemoMode] = useState(Boolean(initialDemoMode))
   const [localDevGuidance, setLocalDevGuidance] = useState<LocalDevLoginGuidance | null>(null)
   const formRef = useRef<HTMLFormElement | null>(null)
   const showTenantInvalid = tenantId != null && tenantInvalid === tenantId
@@ -202,7 +203,9 @@ export default function LoginPage({ branding }: LoginPageProps = {}) {
           : null
         if (!cancelled) {
           setDemoAccounts(accounts.filter((account) => account && typeof account.email === 'string' && typeof account.password === 'string'))
-          setDemoMode(res.result?.demoMode === true)
+          if (typeof res.result?.demoMode === 'boolean') {
+            setDemoMode(res.result.demoMode)
+          }
           setLocalDevGuidance(validGuidance)
         }
       } catch {

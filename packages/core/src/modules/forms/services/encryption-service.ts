@@ -48,8 +48,10 @@
  *   unwraps with the dev adapter, and likewise for the env adapter.
  */
 
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import { assertEncryptionKeyPolicy } from '@open-mercato/shared/lib/encryption/keyPolicy'
+import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import type { CompiledFormVersion } from './form-version-compiler'
 import { FormsEncryptionKey } from '../data/entities'
 
@@ -57,7 +59,8 @@ const FORMAT_VERSION_V1 = 0x0001
 const HEADER_LENGTH = 4 // 2 bytes format version + 2 bytes key version
 const IV_LENGTH = 12
 const TAG_LENGTH = 16
-const DEK_LENGTH = 32
+export const FORMS_DEK_LENGTH = 32
+const DEK_LENGTH = FORMS_DEK_LENGTH
 const ALGORITHM = 'aes-256-gcm' as const
 const DEFAULT_DEK_TTL_MS = 60 * 60 * 1000 // 1 hour
 const DEFAULT_DEK_CACHE_MAX = 256
@@ -150,27 +153,38 @@ export class EnvMasterKeyKmsAdapter implements KmsAdapter {
    * Throws `FormsEncryptionError('MASTER_KEY_INVALID', ...)` when the value is
    * missing, undecodable, or does not yield exactly 32 bytes.
    */
-  static fromEncoded(encoded: string | undefined | null): EnvMasterKeyKmsAdapter {
+  static fromEncoded(
+    encoded: string | undefined | null,
+    envName = 'FORMS_ENCRYPTION_MASTER_KEY',
+  ): EnvMasterKeyKmsAdapter {
     if (!encoded || typeof encoded !== 'string' || encoded.trim().length === 0) {
       throw new FormsEncryptionError(
         'MASTER_KEY_INVALID',
-        'FORMS_ENCRYPTION_MASTER_KEY is required and must be a base64- or hex-encoded 32-byte key.',
+        `${envName} is required and must be a base64- or hex-encoded 32-byte key.`,
       )
     }
     const decoded = decodeMasterKey(encoded.trim())
     if (!decoded) {
       throw new FormsEncryptionError(
         'MASTER_KEY_INVALID',
-        'FORMS_ENCRYPTION_MASTER_KEY must be a valid base64 or hex string.',
+        `${envName} must be a valid base64 or hex string.`,
       )
     }
     if (decoded.length !== DEK_LENGTH) {
       throw new FormsEncryptionError(
         'MASTER_KEY_INVALID_LENGTH',
-        `FORMS_ENCRYPTION_MASTER_KEY must decode to exactly ${DEK_LENGTH} bytes, got ${decoded.length}.`,
+        `${envName} must decode to exactly ${DEK_LENGTH} bytes, got ${decoded.length}.`,
       )
     }
     return new EnvMasterKeyKmsAdapter(decoded)
+  }
+
+  /**
+   * Constant-time equality check against another env-backed master key adapter,
+   * comparing decoded key bytes so equivalent hex and base64 encodings match.
+   */
+  hasSameMasterKey(other: EnvMasterKeyKmsAdapter): boolean {
+    return timingSafeEqual(this.masterKey, other.masterKey)
   }
 
   async wrap(dek: Buffer): Promise<Buffer> {
@@ -237,6 +251,7 @@ export function setKmsAdapterFactory(factory: KmsAdapterFactory | null): void {
  * sharing a built-in key would make encrypted data recoverable by anyone.
  */
 export function resolveKmsAdapter(env: NodeJS.ProcessEnv = process.env): KmsAdapter {
+  assertEncryptionKeyPolicy(env)
   if (registeredKmsAdapterFactory) {
     return registeredKmsAdapterFactory(env)
   }
@@ -316,8 +331,7 @@ export class FormsEncryptionService implements EncryptionService {
   }
 
   async encrypt(organizationId: string, plaintext: Buffer): Promise<Buffer> {
-    const keyVersion = await this.currentKeyVersion(organizationId)
-    const dek = await this.getDek(organizationId, keyVersion)
+    const { keyVersion, dek } = await this.resolveActiveKey(organizationId)
     const iv = randomBytes(IV_LENGTH)
     const cipher = createCipheriv(ALGORITHM, dek, iv)
     const body = Buffer.concat([cipher.update(plaintext), cipher.final()])
@@ -358,17 +372,17 @@ export class FormsEncryptionService implements EncryptionService {
     const cached = this.currentVersionCache.get(organizationId)
     if (typeof cached === 'number') return cached
     const em = this.emFactory()
+    const inTx = isInTransaction(em)
     const active = await em.findOne(
       FormsEncryptionKey,
       { organizationId, retiredAt: null },
       { orderBy: { keyVersion: 'desc' } },
     )
     if (active) {
-      this.currentVersionCache.set(organizationId, active.keyVersion)
+      if (!inTx) this.currentVersionCache.set(organizationId, active.keyVersion)
       return active.keyVersion
     }
-    const created = await this.createInitialKey(em, organizationId)
-    this.currentVersionCache.set(organizationId, created.keyVersion)
+    const created = await this.createInitialKey(em, organizationId, inTx)
     return created.keyVersion
   }
 
@@ -394,8 +408,10 @@ export class FormsEncryptionService implements EncryptionService {
     em.persist(fresh)
     if (current) em.persist(current)
     await em.flush()
-    this.currentVersionCache.set(organizationId, nextVersion)
-    this.cacheDek(this.dekCacheKey(organizationId, nextVersion), dek)
+    if (!isInTransaction(em)) {
+      this.currentVersionCache.set(organizationId, nextVersion)
+      this.cacheDek(this.dekCacheKey(organizationId, nextVersion), dek)
+    }
     return nextVersion
   }
 
@@ -411,34 +427,129 @@ export class FormsEncryptionService implements EncryptionService {
   // Internals
   // --------------------------------------------------------------------------
 
+  private async resolveActiveKey(organizationId: string): Promise<{ keyVersion: number; dek: Buffer }> {
+    const cachedVersion = this.currentVersionCache.get(organizationId)
+    if (typeof cachedVersion === 'number') {
+      const dek = await this.getDek(organizationId, cachedVersion)
+      return { keyVersion: cachedVersion, dek }
+    }
+    const em = this.emFactory()
+    const inTx = isInTransaction(em)
+    const active = await em.findOne(
+      FormsEncryptionKey,
+      { organizationId, retiredAt: null },
+      { orderBy: { keyVersion: 'desc' } },
+    )
+    if (active) {
+      const dek = await this.unwrapAndMaybeCache(organizationId, active, inTx)
+      return { keyVersion: active.keyVersion, dek }
+    }
+    return this.createInitialKey(em, organizationId, inTx)
+  }
+
   private async createInitialKey(
     em: EntityManager,
     organizationId: string,
-  ): Promise<FormsEncryptionKey> {
+    inTx: boolean,
+  ): Promise<{ keyVersion: number; dek: Buffer }> {
     const dek = randomBytes(DEK_LENGTH)
     const wrapped = await this.kms.wrap(dek)
+    const createdAt = new Date(this.now())
+
+    if (typeof em.execute === 'function') {
+      // Atomic idempotent insert keeps caller transactions alive (no 23505/25P02)
+      // when concurrent first submissions race to initialize version 1.
+      const inserted = (await em.execute(
+        `insert into "forms_encryption_key" ("organization_id", "key_version", "wrapped_dek", "created_at")
+         values (?, 1, ?, ?)
+         on conflict ("organization_id", "key_version") do nothing
+         returning "key_version"`,
+        [organizationId, wrapped, createdAt],
+        'all',
+      )) as Array<Record<string, unknown>>
+
+      if (Array.isArray(inserted) && inserted.length > 0) {
+        if (!inTx) {
+          this.currentVersionCache.set(organizationId, 1)
+          this.cacheDek(this.dekCacheKey(organizationId, 1), dek)
+        }
+        return { keyVersion: 1, dek }
+      }
+
+      const winning = await this.findExistingKeyAfterConflict(em, organizationId)
+      const winningDek = await this.unwrapAndMaybeCache(organizationId, winning, inTx)
+      return { keyVersion: winning.keyVersion, dek: winningDek }
+    }
+
     const row = em.create(FormsEncryptionKey, {
       organizationId,
       keyVersion: 1,
       wrappedDek: wrapped,
-      createdAt: new Date(this.now()),
+      createdAt,
     })
     em.persist(row)
-    await em.flush()
-    this.cacheDek(this.dekCacheKey(organizationId, 1), dek)
-    return row
+    try {
+      await em.flush()
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error
+      const winning = await this.findExistingKeyAfterConflict(em, organizationId)
+      const winningDek = await this.unwrapAndMaybeCache(organizationId, winning, inTx)
+      return { keyVersion: winning.keyVersion, dek: winningDek }
+    }
+    if (!inTx) {
+      this.currentVersionCache.set(organizationId, row.keyVersion)
+      this.cacheDek(this.dekCacheKey(organizationId, row.keyVersion), dek)
+    }
+    return { keyVersion: row.keyVersion, dek }
+  }
+
+  private async findExistingKeyAfterConflict(
+    em: EntityManager,
+    organizationId: string,
+  ): Promise<FormsEncryptionKey> {
+    const existing =
+      await em.findOne(
+        FormsEncryptionKey,
+        { organizationId, retiredAt: null },
+        { orderBy: { keyVersion: 'desc' }, refresh: true },
+      )
+      ?? await em.findOne(
+        FormsEncryptionKey,
+        { organizationId, keyVersion: 1 },
+        { refresh: true },
+      )
+    if (!existing) {
+      throw new FormsEncryptionError(
+        'DEK_NOT_FOUND',
+        `Encryption key not found after concurrent initialization for organization ${organizationId}.`,
+      )
+    }
+    return existing
+  }
+
+  private async unwrapAndMaybeCache(
+    organizationId: string,
+    row: FormsEncryptionKey,
+    inTx: boolean,
+  ): Promise<Buffer> {
+    const cacheKey = this.dekCacheKey(organizationId, row.keyVersion)
+    const cached = this.readCachedDek(cacheKey)
+    if (cached) {
+      if (!inTx) this.currentVersionCache.set(organizationId, row.keyVersion)
+      return cached
+    }
+    const dek = await this.kms.unwrap(ensureWrappedDekBuffer(row.wrappedDek))
+    if (!inTx) {
+      this.currentVersionCache.set(organizationId, row.keyVersion)
+      this.cacheDek(cacheKey, dek)
+    }
+    return dek
   }
 
   private async getDek(organizationId: string, keyVersion: number): Promise<Buffer> {
     const cacheKey = this.dekCacheKey(organizationId, keyVersion)
-    const cached = this.dekCache.get(cacheKey)
-    if (cached && cached.expiresAt > this.now()) {
-      // Refresh LRU position on hit.
-      this.dekCache.delete(cacheKey)
-      this.dekCache.set(cacheKey, cached)
-      return cached.dek
-    }
-    if (cached) this.dekCache.delete(cacheKey)
+    const cached = this.readCachedDek(cacheKey)
+    if (cached) return cached
     const em = this.emFactory()
     const row = await em.findOne(FormsEncryptionKey, { organizationId, keyVersion })
     if (!row) {
@@ -447,10 +558,24 @@ export class FormsEncryptionService implements EncryptionService {
         `Encryption key not found for organization ${organizationId} version ${keyVersion}.`,
       )
     }
-    const wrapped = ensureBuffer(row.wrappedDek)
+    const wrapped = ensureWrappedDekBuffer(row.wrappedDek)
     const dek = await this.kms.unwrap(wrapped)
-    this.cacheDek(cacheKey, dek)
+    if (!isInTransaction(em)) {
+      this.cacheDek(cacheKey, dek)
+    }
     return dek
+  }
+
+  private readCachedDek(cacheKey: string): Buffer | null {
+    const cached = this.dekCache.get(cacheKey)
+    if (cached && cached.expiresAt > this.now()) {
+      // Refresh LRU position on hit.
+      this.dekCache.delete(cacheKey)
+      this.dekCache.set(cacheKey, cached)
+      return cached.dek
+    }
+    if (cached) this.dekCache.delete(cacheKey)
+    return null
   }
 
   private dekCacheKey(organizationId: string, keyVersion: number): string {
@@ -467,11 +592,15 @@ export class FormsEncryptionService implements EncryptionService {
   }
 }
 
-function ensureBuffer(value: Buffer | Uint8Array | string): Buffer {
+export function ensureWrappedDekBuffer(value: Buffer | Uint8Array | string): Buffer {
   if (Buffer.isBuffer(value)) return value
   if (value instanceof Uint8Array) return Buffer.from(value)
   if (typeof value === 'string') return Buffer.from(value, 'binary')
   throw new FormsEncryptionError('WRAPPED_DEK_INVALID_TYPE', 'Wrapped DEK has unsupported representation.')
+}
+
+function isInTransaction(em: EntityManager): boolean {
+  return typeof em.isInTransaction === 'function' && em.isInTransaction()
 }
 
 /**

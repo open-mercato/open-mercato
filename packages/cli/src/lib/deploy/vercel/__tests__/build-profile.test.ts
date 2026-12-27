@@ -29,7 +29,9 @@ describe('the staged Vercel build profile', () => {
   ])('ships independent auth bootstrap in %s without rewriting it during staging', async name => {
     const file = join(appDir, name)
     const source = await readFile(join(dirname(template), name), 'utf8')
-    expect(source).toMatch(/bootstrap\(\)[\s\S]+const auth = await/)
+    expect(source).toMatch(name.endsWith('/layout.tsx')
+      ? /bootstrap\(\)[\s\S]+const \{ auth, dateLocaleSettings \} = await resolveStaffRenderSettings\(\)/
+      : /bootstrap\(\)[\s\S]+const auth = await/)
     await mkdir(dirname(file), { recursive: true })
     await writeFile(file, source)
     await prepareVercelBuildProfile(appDir)

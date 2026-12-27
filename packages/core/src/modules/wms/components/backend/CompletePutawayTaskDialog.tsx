@@ -111,7 +111,32 @@ export function CompletePutawayTaskDialog({
 
   const warehouseId = task?.warehouseId?.trim() || ''
   const expectedSerial = task?.serialNumber?.trim() ?? ''
-  const locationScope = `${open}:${access.tenantId}:${access.organizationId}:${warehouseId}:${locationRetryVersion}`
+  // Ignore the initial null -> concrete scope hydration from OrganizationSwitcher
+  // so opening the dialog right after navigation does not remount the combobox
+  // (dropping focus, typed text, and in-flight suggestions). Only real scope
+  // switches after hydration increment the generation and reset the combobox.
+  const normalizedTenantId = access.tenantId ?? null
+  const normalizedOrganizationId = access.organizationId ?? null
+  const [scopeState, setScopeState] = React.useState(() => ({
+    hydrated: Boolean(normalizedTenantId || normalizedOrganizationId),
+    tenantId: normalizedTenantId,
+    organizationId: normalizedOrganizationId,
+    generation: 0,
+  }))
+  if (
+    scopeState.tenantId !== normalizedTenantId
+    || scopeState.organizationId !== normalizedOrganizationId
+  ) {
+    const isInitialHydration = !scopeState.hydrated && Boolean(normalizedTenantId || normalizedOrganizationId)
+    setScopeState({
+      hydrated: scopeState.hydrated || Boolean(normalizedTenantId || normalizedOrganizationId),
+      tenantId: normalizedTenantId,
+      organizationId: normalizedOrganizationId,
+      generation: isInitialHydration ? scopeState.generation : scopeState.generation + 1,
+    })
+  }
+
+  const locationScope = `${open}:${scopeState.generation}:${warehouseId}:${locationRetryVersion}`
   const locationScopeRef = React.useRef(locationScope)
   locationScopeRef.current = locationScope
 
@@ -385,7 +410,7 @@ export function CompletePutawayTaskDialog({
               error={fieldErrors.targetLocationId}
             >
               <ComboboxInput
-                key={`${access.tenantId}:${access.organizationId}:${warehouseId}`}
+                key={`${scopeState.generation}:${warehouseId}`}
                 value={targetLocationId}
                 onChange={setTargetLocationId}
                 loadSuggestions={loadTargetLocationSuggestions}

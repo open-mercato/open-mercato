@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { modelIdCandidates } from '../../lib/pricing/modelIds'
 
 export const AI_ASSISTANT_AGENT_SETTINGS_HREF = '/backend/config/ai-assistant/agents'
@@ -63,10 +64,14 @@ export function useEffectiveModel(agent: { id: string; defaultProvider: string |
   loading: boolean
 } {
   const { id, defaultProvider, defaultModel } = agent
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
   const [state, setState] = React.useState<{ data: EffectiveModel | null; loading: boolean }>({ data: null, loading: true })
   React.useEffect(() => {
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
     let cancelled = false
-    setState((current) => ({ ...current, loading: true }))
+    setState((current) => ({ data: scopeChanged ? null : current.data, loading: true }))
     resolveModel({ id, defaultProvider, defaultModel })
       .then((data) => {
         if (!cancelled) setState({ data, loading: false })
@@ -77,7 +82,7 @@ export function useEffectiveModel(agent: { id: string; defaultProvider: string |
     return () => {
       cancelled = true
     }
-  }, [id, defaultProvider, defaultModel])
+  }, [id, defaultProvider, defaultModel, scopeVersion])
   return state
 }
 

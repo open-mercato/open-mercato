@@ -4,8 +4,10 @@ import { MikroORM } from '@mikro-orm/core'
 import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import { PostgreSqlDriver, type EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { getSslConfig } from './ssl'
+import { buildPgSessionOptions, resolveDbSessionTimeZone } from './session'
 import { beginDatabaseInitialization, configureDatabasePool, currentDatabaseExecutionContext, registerDatabasePoolExecutor, resolveDatabaseConnectionUrl, type DatabasePoolLifecycle, type DatabaseTableMetadata } from './runtime'
 import { transactionCommitSubscriber } from './afterCommit'
+import { enricherPresenceSubscriber } from '../crud/enricher-presence-subscriber'
 import { countPoolStatementsPerRequest } from './requestCost'
 import { createLogger } from '../logger'
 import { getTelemetryRuntime } from '../telemetry/runtime'
@@ -197,11 +199,14 @@ export function buildDriverOptions(
   kind: DriverOptionsKind,
   poolConfig: ResolvedPoolConfig,
   connectionUrl?: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): SharedDriverOptions {
+  const baseSessionOptions = buildPgSessionOptions({
+    idleSessionTimeoutMs: poolConfig.idleSessionTimeoutMs,
+    timeZone: resolveDbSessionTimeZone(env),
+  })
   const sessionOptions = [
-    poolConfig.idleSessionTimeoutMs && poolConfig.idleSessionTimeoutMs > 0
-      ? `-c idle_session_timeout=${poolConfig.idleSessionTimeoutMs}`
-      : undefined,
+    baseSessionOptions,
     kind === 'replica' ? READ_ONLY_SESSION_OPTION : undefined,
   ].filter((value): value is string => Boolean(value))
   return {
@@ -429,6 +434,8 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
     statementTimeoutMs,
     lockTimeoutMs,
   } = poolConfig
+  const sessionTimeZone = resolveDbSessionTimeZone()
+  const connectionOptions = buildPgSessionOptions({ idleSessionTimeoutMs, timeZone: sessionTimeZone })
 
   const readReplicas = resolveRuntimeReadReplicas(purpose, poolMax)
   const replicaPlans = planReplicas(readReplicas)
@@ -444,6 +451,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
       idleInTransactionTimeoutMs,
       statementTimeoutMs,
       lockTimeoutMs,
+      sessionTimeZone,
       nodeEnv: process.env.NODE_ENV,
     })
   }
@@ -486,7 +494,7 @@ async function initializeOrm(purpose: OrmPurpose, state: OrmState): Promise<AppM
         }
       : {}),
     entities,
-    subscribers: [transactionCommitSubscriber],
+    subscribers: [transactionCommitSubscriber, enricherPresenceSubscriber],
     debug: false,
     // v7 no longer defaults to ReflectMetadataProvider. Entities in this repo use
     // `@mikro-orm/decorators/legacy`, which relies on TypeScript `emitDecoratorMetadata`

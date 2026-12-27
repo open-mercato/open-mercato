@@ -16,7 +16,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AttachmentLibrary } from '../AttachmentLibrary'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (key: string, fallback?: string) => fallback ?? key,
+  useT: () => (key: string, fallback?: string, params?: Record<string, string | number>) =>
+    (fallback ?? key).replace(/\{(\w+)\}/g, (match, name: string) => (params && name in params ? String(params[name]) : match)),
+  useLocale: () => 'en',
 }))
 
 jest.mock('next/navigation', () => ({
@@ -266,5 +268,26 @@ describe('AttachmentLibrary multi-file upload (#6397)', () => {
     await submitAndSettle(dialog)
 
     expect(postedNames()).toEqual(['last-a.txt', 'last-b.txt', 'last-blocked.exe', 'last-blocked.exe'])
+  })
+})
+
+describe('AttachmentLibrary selected file remove button (#12434)', () => {
+  beforeEach(() => {
+    server = createServer()
+    presetFormValues = {}
+    flashMock.mockReset()
+  })
+
+  it('gives each queued file remove button an accessible name and removes only that file', async () => {
+    await openUploadDialog(['offer.shop.com.pdf', 'notes.txt'])
+
+    const removeOffer = screen.getByRole('button', { name: 'Remove offer.shop.com.pdf' })
+    expect(screen.getByRole('button', { name: 'Remove notes.txt' })).toBeInTheDocument()
+
+    fireEvent.click(removeOffer)
+
+    await waitFor(() => expect(screen.queryByText('offer.shop.com.pdf')).toBeNull())
+    expect(screen.getByText('notes.txt')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove offer.shop.com.pdf' })).toBeNull()
   })
 })
