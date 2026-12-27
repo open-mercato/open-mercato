@@ -77,6 +77,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Dashboard payload', schema: operationalDashboardResponseSchema },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Forbidden' },
         { status: 404, description: 'Warehouse not found' },
       ],
     },

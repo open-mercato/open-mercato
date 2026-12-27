@@ -85,7 +85,7 @@ export function resolveSingleOrganizationIdOrDeny(
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden()
   }
-  const organizationId = normalizeId(scope?.selectedId) ?? normalizeId(auth?.orgId) ?? null
+  const organizationId = normalizeId(scope?.selectedId) ?? normalizeId(auth?.orgId)
   if (organizationId && (
     (Array.isArray(scope?.allowedIds) && !scope.allowedIds.includes(organizationId))
     || (Array.isArray(scope?.filterIds) && !scope.filterIds.includes(organizationId))
