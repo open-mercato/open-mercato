@@ -270,6 +270,12 @@ export const updateDraftSchema = z.object({
   sourceEntityType: z.string().min(1).optional(),
   sourceEntityId: z.string().uuid().optional(),
   externalEmail: z.string().email().optional(),
+<<<<<<< HEAD
+=======
+  /** Replaces the draft's external addressees ("to"). */
+  externalEmails: z.array(z.string().email()).max(MAX_COMPOSE_EXTERNAL_EMAILS).optional(),
+  sendSeparately: z.boolean().optional(),
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
   externalName: z.string().min(1).max(255).optional(),
   recipients: z.array(messageRecipientSchema).optional(),
   subject: z.string().max(500).optional(),
@@ -281,8 +287,24 @@ export const updateDraftSchema = z.object({
   actionData: messageActionDataSchema.optional(),
   sendViaEmail: z.boolean().optional(),
   isDraft: z.literal(false).optional(),
+<<<<<<< HEAD
   senderChannelId: z.string().uuid().optional(),
 }).superRefine((value, ctx) => {
+=======
+  senderChannelId: z.string().uuid().nullable().optional(),
+  /** A date (re)schedules the draft; `null` turns a scheduled message back into a plain draft. */
+  scheduledAt: scheduledAtSchema.nullable().optional(),
+}).superRefine((value, ctx) => {
+  refineExternalEmailsExclusive(value, ctx)
+  if (value.visibility !== 'internal' && value.externalEmails?.length === 0 && (value.isDraft === false || value.scheduledAt instanceof Date)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['externalEmails'], message: 'externalEmails must contain at least one recipient when sending or scheduling' })
+  }
+  if (value.scheduledAt instanceof Date && value.isDraft === false) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['scheduledAt'], message: 'scheduledAt cannot be combined with isDraft false' })
+  } else {
+    refineScheduledAt(value, ctx)
+  }
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
   if (value.recipients) {
     const duplicateRecipientIds = collectDuplicateRecipientIds(value.recipients)
     if (duplicateRecipientIds.length > 0) {

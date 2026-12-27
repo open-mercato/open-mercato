@@ -9,9 +9,14 @@ import type { AppEventPayload } from '@open-mercato/shared/modules/widgets/injec
 import type { NotificationDto } from '@open-mercato/shared/modules/notifications/types'
 import { useOptionalT } from '@open-mercato/shared/lib/i18n/context'
 import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '../injection/useAppEvent'
+<<<<<<< HEAD
 import { dispatchNotificationHandlers } from './NotificationDispatcher'
 import { useNotificationHandlerFeatures } from './useNotificationHandlerFeatures'
 import { useNotificationActions } from './useNotificationActions'
+=======
+import { useAppEventCoalesced } from '../injection/useAppEventCoalesced'
+import { MAX_NOTIFICATIONS, shouldKeepCurrentNotification, useNotificationsFeed, type UseNotificationsFeedResult } from './useNotificationsFeed'
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
 
 type NotificationCreatedPayload = {
   recipientUserId?: string
@@ -39,6 +44,7 @@ export type UseNotificationsSseResult = {
 }
 
 export function useNotificationsSse(): UseNotificationsSseResult {
+<<<<<<< HEAD
   const [notifications, setNotifications] = React.useState<NotificationDto[]>([])
   const [unreadCount, setUnreadCount] = React.useState(0)
   const [hasNew, setHasNew] = React.useState(false)
@@ -136,6 +142,31 @@ export function useNotificationsSse(): UseNotificationsSseResult {
     prevUnreadRef.current = unreadCount
     emitNotificationCountChanged(unreadCount)
   }, [unreadCount])
+=======
+  const currentItems = React.useRef<NotificationDto[]>([])
+  const {
+    result,
+    fetchNotifications,
+    recordOptimisticNotification,
+    lastIdRef,
+    seenIdsRef,
+    setNotifications,
+    triggerPulse,
+    dispatchNotifications,
+  } = useNotificationsFeed({ liveItemsRef: currentItems })
+
+  const isOffPageRead = (notification?: NotificationDto) =>
+    notification?.status === 'read'
+    && (notification.readAt != null || currentItems.current.length >= MAX_NOTIFICATIONS)
+    && !currentItems.current.some((item) => item.id === notification.id)
+
+  useAppEventCoalesced(
+    'notifications.notification.created',
+    () => { void fetchNotifications() },
+    [fetchNotifications],
+    { filter: (event) => isOffPageRead((event.payload as NotificationCreatedPayload)?.notification) },
+  )
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
 
   useAppEvent(
     'notifications.notification.created',
@@ -146,6 +177,7 @@ export function useNotificationsSse(): UseNotificationsSseResult {
         void fetchNotifications()
         return
       }
+<<<<<<< HEAD
       if (notification.id === lastIdRef.current) return
       lastIdRef.current = notification.id
       setNotifications((prev) => [notification, ...prev.filter((item) => item.id !== notification.id)].slice(0, 50))
@@ -154,6 +186,30 @@ export function useNotificationsSse(): UseNotificationsSseResult {
       }
       setHasNew(true)
       window.setTimeout(() => setHasNew(false), 3000)
+=======
+      if (isOffPageRead(notification)) return
+      const previous = currentItems.current.find((item) => item.id === notification.id)
+      if (shouldKeepCurrentNotification(previous, notification)) return
+      const identical = previous && JSON.stringify(previous) === JSON.stringify(notification)
+      if (notification.status === 'read' && previous && (notification.readAt || previous.status === 'unread')) {
+        if (identical) return
+        currentItems.current = currentItems.current.map((item) => item.id === notification.id ? notification : item)
+        setNotifications(currentItems.current)
+        recordOptimisticNotification(notification, previous)
+        return
+      }
+      if (identical && notification.id === lastIdRef.current) return
+      const alreadySeen = seenIdsRef.current.has(notification.id)
+      if (alreadySeen && !previous) {
+        void fetchNotifications()
+        return
+      }
+      lastIdRef.current = notification.id
+      currentItems.current = [notification, ...currentItems.current.filter((item) => item.id !== notification.id)].slice(0, MAX_NOTIFICATIONS)
+      setNotifications(currentItems.current)
+      if (!identical) recordOptimisticNotification(notification, previous)
+      if (!alreadySeen && notification.status === 'unread') triggerPulse()
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
       dispatchNotifications([notification])
     },
     [fetchNotifications, dispatchNotifications],

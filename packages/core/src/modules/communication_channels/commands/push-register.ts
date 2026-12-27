@@ -283,7 +283,20 @@ export async function pushRegister(params: {
         }
       }
       const patch = { ...attemptRegistration.channelStatePatch }
+<<<<<<< HEAD
       if (params.options?.preserveSyncCursor === true || !sameSyncState(startingCursor, current.channelState)) {
+=======
+      const hasGmailCursor = channel.providerKey === 'gmail' && (
+        current.channelState?.historyId != null ||
+        current.channelState?.pendingMessagesHistoryIdSnapshot != null ||
+        current.channelState?.pendingMessagesPageToken != null
+      )
+      if (hasGmailCursor) delete patch.historyId
+      if (
+        params.options?.preserveSyncCursor === true ||
+        !sameSyncState(startingCursor, current.channelState, extraPushStateKeys)
+      ) {
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
         for (const key of Object.keys(patch)) {
           if (!PUSH_STATE_KEYS.some((pushKey) => pushKey === key)) delete patch[key]
         }

@@ -54,8 +54,20 @@ export function buildNotificationEntity(
   })
 }
 
+type NotificationEventBus = {
+  emit: (
+    event: string,
+    payload: unknown,
+    options?: ReturnType<typeof organizationEventScope> & { persistent?: boolean },
+  ) => Promise<void>
+}
+
 export async function emitNotificationCreated(
+<<<<<<< HEAD
   eventBus: { emit: (event: string, payload: unknown) => Promise<void> },
+=======
+  eventBus: NotificationEventBus,
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
   notification: Notification,
   ctx: NotificationTenantContext
 ): Promise<void> {
@@ -66,11 +78,20 @@ export async function emitNotificationCreated(
     title: notification.title,
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
+<<<<<<< HEAD
   })
 }
 
 export async function emitNotificationCreatedBatch(
   eventBus: { emit: (event: string, payload: unknown) => Promise<void> },
+=======
+    ...(refreshed ? { refreshed: true } : {}),
+  } satisfies NotificationCreatedPayload, { ...organizationEventScope(notification), persistent: true })
+}
+
+export async function emitNotificationCreatedBatch(
+  eventBus: NotificationEventBus,
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
   notifications: Notification[],
   ctx: NotificationTenantContext
 ): Promise<void> {

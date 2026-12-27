@@ -142,7 +142,25 @@ async function loadParticipantMessageIds(
     : participantQuery.where('m.organization_id', 'is', null)
 
   const participantRows = await participantQuery.execute()
+<<<<<<< HEAD
   return new Set(participantRows.map((row) => row.id))
+=======
+  return new Map(participantRows.map((row) => [row.id, row.sender_user_id === userId]))
+}
+
+/** BCC addressees are visible to the author only; older links still carry them in metadata. */
+export function redactBcc(metadata: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!metadata) return null
+  const excluded = ['bcc', 'accepted', 'rejected', 'rejectedTransient', 'lastErrorMetadata']
+  return Object.fromEntries(Object.entries(metadata).filter(([key]) => !excluded.includes(key)))
+}
+
+function isInboxContainer(container: unknown): container is Parameters<typeof resolveChannelInboxPredicate>[0] {
+  return typeof container === 'object'
+    && container !== null
+    && 'resolve' in container
+    && typeof container.resolve === 'function'
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
 }
 
 async function canUseChannelThreadFallbackForEnricher(

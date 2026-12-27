@@ -124,7 +124,11 @@ describe('customer account staff notifications', () => {
       ...scope,
       recipientUserId: 'authorized',
       type,
+<<<<<<< HEAD
     }))
+=======
+    }), { ...scope, persistent: true })
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
     expect(emitEvent).not.toHaveBeenCalled()
   })
 

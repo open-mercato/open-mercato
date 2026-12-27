@@ -4,6 +4,14 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'messages.messages',
+<<<<<<< HEAD
+=======
+      retentionPolicy: {
+        mode: 'operational',
+        scheduleKeys: ['messages:retention-prune'],
+        reason: 'Message records and recipient delivery claims follow the controller lifecycle. Expired message access tokens are pruned on schedule.',
+      },
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
       subjectKinds: ['auth:user', 'customers:person', 'customer_accounts:user'],
       identifierKinds: ['user_id', 'person_id', 'portal_user_id', 'email'],
       tables: [
