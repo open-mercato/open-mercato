@@ -26,7 +26,7 @@ export type MeilisearchDriverOptions = {
 }
 
 const DEFAULT_MEILISEARCH_REQUEST_TIMEOUT_MS = 30_000
-const DEFAULT_MEILISEARCH_TASK_TIMEOUT_MS = 300_000
+const DEFAULT_MEILISEARCH_TASK_TIMEOUT_MS = 600_000
 
 function resolveMeilisearchTimeoutMs(explicit?: number): number {
   if (typeof explicit === 'number') return resolveTimeoutMs(explicit, DEFAULT_MEILISEARCH_REQUEST_TIMEOUT_MS)

@@ -43,7 +43,7 @@ describe('Meilisearch driver request vs task-wait timeouts', () => {
     else process.env.MEILISEARCH_TASK_TIMEOUT_MS = originalTaskTimeout
   })
 
-  it('uses 300_000 ms for waitForTask while keeping 30_000 ms for HTTP client requests by default', async () => {
+  it('uses 600_000 ms for waitForTask while keeping 30_000 ms for HTTP client requests by default', async () => {
     const { waitForTask } = setupMockClient()
     const driver = createMeilisearchDriver({ host: 'http://meilisearch.test' })
 
@@ -58,10 +58,10 @@ describe('Meilisearch driver request vs task-wait timeouts', () => {
       timeout: 30_000,
     })
     expect(waitForTask.mock.calls).toEqual([
-      [101, { timeout: 300_000 }],
-      [101, { timeout: 300_000 }],
-      [102, { timeout: 300_000 }],
-      [103, { timeout: 300_000 }],
+      [101, { timeout: 600_000 }],
+      [101, { timeout: 600_000 }],
+      [102, { timeout: 600_000 }],
+      [103, { timeout: 600_000 }],
     ])
   })
 
@@ -84,7 +84,7 @@ describe('Meilisearch driver request vs task-wait timeouts', () => {
     expect(waitForTask).toHaveBeenNthCalledWith(2, 103, { timeout: 480_000 })
   })
 
-  it('keeps default 300_000 ms task timeout even when MEILISEARCH_REQUEST_TIMEOUT_MS or options.timeoutMs is lowered', async () => {
+  it('keeps default 600_000 ms task timeout even when MEILISEARCH_REQUEST_TIMEOUT_MS or options.timeoutMs is lowered', async () => {
     process.env.MEILISEARCH_REQUEST_TIMEOUT_MS = '15000'
 
     const { waitForTask } = setupMockClient()
@@ -98,8 +98,8 @@ describe('Meilisearch driver request vs task-wait timeouts', () => {
       apiKey: '',
       timeout: 10_000,
     })
-    expect(waitForTask).toHaveBeenNthCalledWith(1, 101, { timeout: 300_000 })
-    expect(waitForTask).toHaveBeenNthCalledWith(2, 103, { timeout: 300_000 })
+    expect(waitForTask).toHaveBeenNthCalledWith(1, 101, { timeout: 600_000 })
+    expect(waitForTask).toHaveBeenNthCalledWith(2, 103, { timeout: 600_000 })
   })
 
   it('prefers explicit options.taskTimeoutMs over MEILISEARCH_TASK_TIMEOUT_MS', async () => {
@@ -109,7 +109,7 @@ describe('Meilisearch driver request vs task-wait timeouts', () => {
     const driver = createMeilisearchDriver({
       host: 'http://meilisearch.test',
       timeoutMs: 20_000,
-      taskTimeoutMs: 600_000,
+      taskTimeoutMs: 900_000,
     })
 
     await driver.purge!('catalog:catalog_product', TENANT_ID)
@@ -120,12 +120,12 @@ describe('Meilisearch driver request vs task-wait timeouts', () => {
       apiKey: '',
       timeout: 20_000,
     })
-    expect(waitForTask).toHaveBeenNthCalledWith(1, 101, { timeout: 600_000 })
-    expect(waitForTask).toHaveBeenNthCalledWith(2, 103, { timeout: 600_000 })
+    expect(waitForTask).toHaveBeenNthCalledWith(1, 101, { timeout: 900_000 })
+    expect(waitForTask).toHaveBeenNthCalledWith(2, 103, { timeout: 900_000 })
   })
 
   it.each(['', '   ', '0', '-5', 'abc', '10ms', 'NaN', 'Infinity'])(
-    'falls back to 300_000 ms when MEILISEARCH_TASK_TIMEOUT_MS is invalid (%j)',
+    'falls back to 600_000 ms when MEILISEARCH_TASK_TIMEOUT_MS is invalid (%j)',
     async (badValue) => {
       process.env.MEILISEARCH_TASK_TIMEOUT_MS = badValue
 
@@ -135,13 +135,13 @@ describe('Meilisearch driver request vs task-wait timeouts', () => {
       await driver.purge!('catalog:catalog_product', TENANT_ID)
       await driver.deleteAndWait!('record-5', TENANT_ID)
 
-      expect(waitForTask).toHaveBeenNthCalledWith(1, 101, { timeout: 300_000 })
-      expect(waitForTask).toHaveBeenNthCalledWith(2, 103, { timeout: 300_000 })
+      expect(waitForTask).toHaveBeenNthCalledWith(1, 101, { timeout: 600_000 })
+      expect(waitForTask).toHaveBeenNthCalledWith(2, 103, { timeout: 600_000 })
     },
   )
 
   it.each([0, -100, Number.NaN, Number.POSITIVE_INFINITY])(
-    'falls back to 300_000 ms when options.taskTimeoutMs is non-positive or non-finite (%s)',
+    'falls back to 600_000 ms when options.taskTimeoutMs is non-positive or non-finite (%s)',
     async (badValue) => {
       const { waitForTask } = setupMockClient()
       const driver = createMeilisearchDriver({
@@ -151,7 +151,7 @@ describe('Meilisearch driver request vs task-wait timeouts', () => {
 
       await driver.clearIndex!(TENANT_ID)
 
-      expect(waitForTask).toHaveBeenCalledWith(102, { timeout: 300_000 })
+      expect(waitForTask).toHaveBeenCalledWith(102, { timeout: 600_000 })
     },
   )
 })

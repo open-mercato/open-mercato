@@ -150,7 +150,7 @@ describe('Meilisearch driver clearIndex completion acknowledgement', () => {
 
     expect(deleteAllDocuments).toHaveBeenCalledTimes(3)
     expect(waitForTask).toHaveBeenCalledTimes(1)
-    expect(waitForTask).toHaveBeenCalledWith(301, { timeout: 300_000 })
+    expect(waitForTask).toHaveBeenCalledWith(301, { timeout: 600_000 })
   })
 
   it('rejects empty or blank tenantId without calling Meilisearch', async () => {
