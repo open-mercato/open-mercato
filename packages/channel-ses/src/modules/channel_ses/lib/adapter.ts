@@ -1,3 +1,4 @@
+import { outboundStatusHints } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
 import { resolveDefaultEmailFromAddress } from '@open-mercato/shared/lib/email/config'
 import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2'
 import nodemailer from 'nodemailer'
@@ -121,7 +122,9 @@ class SesChannelAdapter implements ChannelAdapter {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
-      return { externalMessageId: '', status: 'failed', error: `SES_SEND_FAILED: ${message}` }
+      const metadata = error && typeof error === 'object' && '$metadata' in error ? error.$metadata : undefined
+      const status = metadata && typeof metadata === 'object' && 'httpStatusCode' in metadata ? metadata.httpStatusCode : undefined
+      return { externalMessageId: '', status: 'failed', error: `SES_SEND_FAILED: ${message}`, ...outboundStatusHints(status) }
     }
   }
 

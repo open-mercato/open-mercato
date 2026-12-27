@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -11,6 +12,28 @@ import { seedExampleCurrencies } from './lib/seeds'
 
 function parseArgs(args: string[]): Record<string, string | boolean> {
   return parseModuleCliOptions(args)
+}
+
+function fetchDates(args: Record<string, string | boolean>): Date[] {
+  const isRange = args.from !== undefined || args.to !== undefined
+  if (isRange && (args.date !== undefined || !args.from || !args.to)) {
+    throw new Error('[internal] Use either --date or both --from and --to')
+  }
+  if (!isRange && args.date === undefined) return [new Date()]
+
+  const day = z.iso.date()
+  const start = day.safeParse(isRange ? args.from : args.date)
+  const end = day.safeParse(isRange ? args.to : args.date)
+  if (!start.success || !end.success || start.data > end.data) {
+    throw new Error('[internal] Expected valid YYYY-MM-DD dates in chronological order')
+  }
+
+  const dates: Date[] = []
+  const last = new Date(end.data)
+  for (const date = new Date(start.data); date <= last; date.setUTCDate(date.getUTCDate() + 1)) {
+    dates.push(new Date(date))
+  }
+  return dates
 }
 
 const fetchRatesCommand: ModuleCli = {
@@ -28,10 +51,11 @@ const fetchRatesCommand: ModuleCli = {
       console.error('  --date YYYY-MM-DD       Fetch for specific date (default: today)')
       console.error('  --from YYYY-MM-DD       Start date for range')
       console.error('  --to YYYY-MM-DD         End date for range')
-      console.error('  --provider NAME         Specific provider (default: all enabled)')
+      console.error('  --provider NAME         Provider source(s), comma-separated (default: NBP and Raiffeisen Bank Polska, independent of UI settings)')
       return
     }
 
+    const dates = fetchDates(args)
     const container = await createRequestContainer()
 
     try {
@@ -43,37 +67,8 @@ const fetchRatesCommand: ModuleCli = {
       fetchService.registerProvider(new NBPAverageRateProvider())
       fetchService.registerProvider(new RaiffeisenPolandProvider())
 
-      const dateStr = String(args.date || '')
-      const fromStr = String(args.from || '')
-      const toStr = String(args.to || '')
-      const providerArg = args.provider ? String(args.provider) : null
-
-      let dates: Date[] = []
-
-      if (fromStr && toStr) {
-        // Date range
-        const from = new Date(fromStr)
-        const to = new Date(toStr)
-        const current = new Date(from)
-
-        while (current <= to) {
-          dates.push(new Date(current))
-          current.setDate(current.getDate() + 1)
-        }
-
-        console.log(
-          `📅 Fetching rates for date range: ${fromStr} to ${toStr} (${dates.length} days)`
-        )
-      } else if (dateStr) {
-        dates = [new Date(dateStr)]
-        console.log(`📅 Fetching rates for: ${dateStr}`)
-      } else {
-        dates = [new Date()]
-        console.log(`📅 Fetching rates for today`)
-      }
-
-      const providers = providerArg
-        ? providerArg.split(',').map((p) => p.trim())
+      const providers = typeof args.provider === 'string'
+        ? args.provider.split(',').map((provider) => provider.trim())
         : undefined
 
       let totalFetched = 0
@@ -164,7 +159,7 @@ const listProvidersCommand: ModuleCli = {
               console.log(`    Last Count: ${config.lastSyncCount} rates`)
             }
             if (config.syncTime) {
-              console.log(`    Scheduled: Daily at ${config.syncTime}`)
+              console.log(`    Preferred time for external scheduling: ${config.syncTime}`)
             }
           }
         }
