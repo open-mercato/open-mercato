@@ -21,6 +21,7 @@ export type MessagesParticipantScopeDatabase = {
   message_recipients: {
     message_id: string
     recipient_user_id: string
+    recipient_type: string
     deleted_at: Date | null
   }
 }

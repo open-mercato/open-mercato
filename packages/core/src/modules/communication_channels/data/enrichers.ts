@@ -142,7 +142,56 @@ async function loadParticipantMessageIds(
     : participantQuery.where('m.organization_id', 'is', null)
 
   const participantRows = await participantQuery.execute()
+<<<<<<< HEAD
   return new Set(participantRows.map((row) => row.id))
+=======
+  return new Map(participantRows.map((row) => [row.id, row.sender_user_id === userId]))
+}
+
+const REDACTED_BCC_METADATA_KEYS = new Set([
+  'bcc',
+  'accepted',
+  'rejected',
+  'rejectedtransient',
+  'lasterrormetadata',
+])
+
+function redactBccValue(value: unknown, insideHeaders = false): unknown {
+  if (Array.isArray(value)) {
+    const filtered = insideHeaders
+      ? value.filter((item) => {
+          if (Array.isArray(item) && typeof item[0] === 'string' && item[0].toLowerCase() === 'bcc') return false
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            const name = (item as Record<string, unknown>).name
+            if (typeof name === 'string' && name.toLowerCase() === 'bcc') return false
+          }
+          return true
+        })
+      : value
+    return filtered.map((item) => redactBccValue(item, false))
+  }
+  if (!value || typeof value !== 'object') return value
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return value
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => !REDACTED_BCC_METADATA_KEYS.has(key.toLowerCase()))
+      .map(([key, entryValue]) => [key, redactBccValue(entryValue, key.toLowerCase() === 'headers')]),
+  )
+}
+
+/** BCC addressees and delivery outcome metadata are visible to the author only; older links and inbound headers/payloads can still carry them. */
+export function redactBcc(metadata: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return metadata
+  return redactBccValue(metadata) as Record<string, unknown>
+}
+
+function isInboxContainer(container: unknown): container is Parameters<typeof resolveChannelInboxPredicate>[0] {
+  return typeof container === 'object'
+    && container !== null
+    && 'resolve' in container
+    && typeof container.resolve === 'function'
+>>>>>>> 9d74be3db1 (fix(messages): hide BCC recipients from non-senders, forwards, and broadcasts (#13961) (#14409))
 }
 
 async function canUseChannelThreadFallbackForEnricher(
@@ -424,11 +473,20 @@ const messageChannelEnricher: ResponseEnricher<
         capabilities: (channel?.capabilities as Record<string, unknown> | null) ?? null,
       }
 
+      const isAuthor = participantMessageIdSet.get(r.id) === true && link.direction !== 'inbound'
       const payloadEnrichment: ChannelPayloadEnrichment = {
         channelContentType: link.channelContentType ?? null,
-        channelPayload: link.channelPayload ?? null,
+        channelPayload: isAuthor
+          ? link.channelPayload ?? null
+          : redactBcc(link.channelPayload ?? null),
         interactiveState: link.interactiveState ?? null,
+<<<<<<< HEAD
         channelMetadata: link.channelMetadata ?? null,
+=======
+        channelMetadata: isAuthor
+          ? link.channelMetadata ?? null
+          : redactBcc(link.channelMetadata ?? null),
+>>>>>>> 9d74be3db1 (fix(messages): hide BCC recipients from non-senders, forwards, and broadcasts (#13961) (#14409))
         sanitizedHtml: sanitizeEmailPayloadHtml(link.channelContentType, link.channelPayload),
       }
 
