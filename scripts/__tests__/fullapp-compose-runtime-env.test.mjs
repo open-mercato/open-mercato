@@ -166,6 +166,7 @@ function renderComposeConfig(relPath, overrides = {}) {
         OPENCODE_PASSWORD: randomBytes(16).toString('hex'),
         JWT_SECRET: randomBytes(16).toString('hex'),
         APP_URL: 'https://app.example.test',
+        PLATFORM_PORTAL_BASE_URL: 'https://portal.example.test',
         ...overrides,
       },
       encoding: 'utf8',

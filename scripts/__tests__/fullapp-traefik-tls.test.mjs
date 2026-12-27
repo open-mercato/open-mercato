@@ -130,6 +130,7 @@ test('the bundled Traefik negotiates hybrid and classical TLS and gates customer
       OPENCODE_PASSWORD: 'traefik-test-only',
       DOMAIN_CHECK_SECRET: domainSecret,
       PLATFORM_PRIMARY_HOST: platform,
+      PLATFORM_PORTAL_BASE_URL: 'https://' + platform,
       CONTAINER_PORT: String(upstreamPort),
     },
   }))

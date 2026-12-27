@@ -23,6 +23,12 @@ function resolveCompose(file, password, extraEnv = {}) {
     env: {
       PATH: process.env.PATH,
       JWT_SECRET: 'test-only-compose-jwt-secret',
+<<<<<<< HEAD
+=======
+      POSTGRES_PASSWORD: 'test-only-compose-postgres-password',
+      MEILISEARCH_MASTER_KEY: 'test-only-compose-meilisearch-key',
+      PLATFORM_PORTAL_BASE_URL: 'http://localhost:3000',
+>>>>>>> 2dee139fee (fix(deploy): require explicit PLATFORM_PORTAL_BASE_URL and PLATFORM_PRIMARY_HOST in full-app Compose files (#13972) (#14573))
       ...(password ? { OPENCODE_PASSWORD: password } : {}),
       ...extraEnv,
     },

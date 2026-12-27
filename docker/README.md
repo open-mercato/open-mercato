@@ -14,10 +14,11 @@ The infra compose file (`starters/docker/compose.infra.yml`, wrapped by `yarn in
 
 ### Full app in dev mode (with watch)
 
-Run the entire stack in Docker with live reload. Set a fresh OpenCode password in the repository-root `.env` or export it in your shell before starting:
+Run the entire stack in Docker with live reload. Set a fresh OpenCode password and your portal base URL in the repository-root `.env` or export them in your shell before starting:
 
 ```bash
 export OPENCODE_PASSWORD="$(openssl rand -hex 32)"
+export PLATFORM_PORTAL_BASE_URL="http://localhost:3000"
 docker compose --project-directory . -f starters/docker/compose.fullapp.dev.yml up --build
 ```
 
@@ -53,6 +54,7 @@ Two operational notes: OpenCode reads the key **once at startup** — after a DB
 - Recreate LocalStack from the updated full-app Compose file. The host mapping now uses loopback. Services in the same Compose network can continue to use the internal endpoint.
 - Production bootstrap skips the sample portal accounts by default. To seed them in a dedicated demo installation, supply `OM_INIT_PORTAL_DEMO_PASSWORD` with a unique random secret of at least 24 characters and at most 72 UTF-8 bytes. Production rejects the public example credentials and omits them from the admin demo-account view. Disable or reset previously seeded demo accounts and revoke their existing portal sessions.
 - The bundled Traefik HTTPS routers send a host-scoped HSTS policy. On deployments that terminate TLS elsewhere, configure HSTS at that proxy.
+- The full-app Compose files (`compose.fullapp.yml` and `compose.fullapp.dev.yml`) no longer default `PLATFORM_PORTAL_BASE_URL` or `PLATFORM_DOMAINS` to `openmercato.com`, and the Traefik overlay (`compose.fullapp.traefik.yml`) no longer defaults `PLATFORM_PRIMARY_HOST` to `openmercato.com`. Set `PLATFORM_PORTAL_BASE_URL` (and `PLATFORM_PRIMARY_HOST` when using the Traefik overlay) in the Compose `.env` before recreating containers.
 
 ## Quick Start
 
