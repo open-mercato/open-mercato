@@ -6,6 +6,7 @@ import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shar
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { buildOptimisticLockConflictBody } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
@@ -250,7 +251,7 @@ export const saveTimeEntrySegment: CommandHandler<SegmentInput, StaffTimeEntrySe
       await trx.flush()
       return { entry, segment }
     })
-    const dataEngine = ctx.container.resolve('dataEngine')
+    const dataEngine = ctx.container.resolve<DataEngine>('dataEngine')
     await emitCrudUndoSideEffects({
       dataEngine, action: 'updated', entity: entry, identifiers: { id: timeEntryId, ...scope },
       events: staffTimeEntryCrudEvents, indexer: timeEntryCrudIndexer,
