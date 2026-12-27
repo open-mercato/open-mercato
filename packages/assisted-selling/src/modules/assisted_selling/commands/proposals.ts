@@ -10,7 +10,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { AssistedSellingMessage, AssistedSellingProposal, type AssistedSellingThread } from '../data/entities'
+import { AssistedSellingMessage, AssistedSellingProposal, AssistedSellingThread } from '../data/entities'
 import { emitAssistedSellingEvent } from '../events'
 import { assortmentScopeUnavailable, resolveTargetBuyerContext, type AssistedSellingTargetBuyer } from '../lib/buyerResolution'
 import { resolveCartService } from '../lib/cartAccess'
@@ -76,6 +76,18 @@ export function proposalNotLive(status: string): CrudHttpError {
 
 function proposalAlreadyResolved(status: string): CrudHttpError {
   return new CrudHttpError(409, { error: 'assisted_selling.errors.proposal_already_resolved', code: 'proposal_already_resolved', status })
+}
+
+function proposalAlreadyAccepted(): CrudHttpError {
+  return new CrudHttpError(409, { error: 'assisted_selling.errors.proposal_already_accepted', code: 'proposal_already_accepted' })
+}
+
+function proposalAlreadySuperseded(): CrudHttpError {
+  return new CrudHttpError(409, { error: 'assisted_selling.errors.proposal_already_superseded', code: 'proposal_already_superseded' })
+}
+
+function proposalEmptyOldCart(): CrudHttpError {
+  return new CrudHttpError(422, { error: 'assisted_selling.errors.proposal_empty', code: 'proposal_empty', rejectedLines: [] })
 }
 
 function idempotencyKeyMismatch(): CrudHttpError {
@@ -484,6 +496,7 @@ export async function claimProposalWithdrawn(
   em: EntityManager,
   proposal: Pick<AssistedSellingProposal, 'id' | 'tenantId' | 'organizationId' | 'threadId'>,
   extraWhere: Record<string, unknown> = {},
+  label = 'assisted_selling.proposal.withdraw',
 ): Promise<Date | null> {
   let claimedAt: Date | null = null
   await withAtomicFlush(
@@ -510,7 +523,7 @@ export async function claimProposalWithdrawn(
         }
       },
     ],
-    { transaction: true, label: 'assisted_selling.proposal.withdraw' },
+    { transaction: true, label },
   )
   return claimedAt
 }
@@ -585,7 +598,300 @@ const withdrawProposalCommand: CommandHandler<AssistedSellingProposalWithdrawInp
   },
 }
 
+type ProposalRef = Pick<AssistedSellingProposal, 'id' | 'tenantId' | 'organizationId' | 'threadId'>
+
+/**
+ * One transaction: links the successor onto the old row only while it is still exactly as read
+ * (compare-and-swap); a live old row also moves to `superseded` with the `−1` delta. Returns
+ * whether this caller won.
+ */
+async function linkSuccessorAtomically(
+  ctx: CommandRuntimeContext,
+  oldProposal: ProposalRef,
+  originalStatus: AssistedSellingProposal['status'],
+  successorProposalId: string,
+): Promise<boolean> {
+  const wasLive = originalStatus === 'published'
+  // A fresh unit of work: the compare-and-swap must not see rows cached by the lookups.
+  const em = forkEm(ctx)
+  let linkedAt: Date | null = null
+  await withAtomicFlush(
+    em,
+    [
+      async () => {
+        const now = new Date()
+        const affected = await em.nativeUpdate(
+          AssistedSellingProposal,
+          {
+            id: oldProposal.id,
+            tenantId: oldProposal.tenantId,
+            organizationId: oldProposal.organizationId,
+            status: originalStatus,
+            supersededByProposalId: null,
+          },
+          { supersededByProposalId: successorProposalId, updatedAt: now, ...(wasLive ? { status: 'superseded' as const, resolvedAt: now } : {}) },
+        )
+        if (affected > 0) linkedAt = now
+      },
+      async () => {
+        const now = linkedAt as Date | null
+        if (now && wasLive) {
+          await applyLiveProposalCountDelta(
+            em,
+            { id: oldProposal.threadId, tenantId: oldProposal.tenantId, organizationId: oldProposal.organizationId },
+            -1,
+            now,
+          )
+        }
+      },
+    ],
+    { transaction: true, label: 'assisted_selling.proposal.link_successor' },
+  )
+  return linkedAt !== null
+}
+
+async function emitProposalSuperseded(oldProposal: ProposalRef): Promise<void> {
+  const scope = scopeOf(oldProposal)
+  await emitAssistedSellingEvent(
+    'assisted_selling.proposal.superseded',
+    { threadId: oldProposal.threadId, proposalId: oldProposal.id, ...scope },
+    scope,
+  )
+}
+
+/**
+ * A replayed re-author: the successor committed, but the old row may still lack its link. Re-runs
+ * the compare-and-swap and finishes what the first attempt never reached. An `accepted` old row is
+ * never linked (its lines are in the buyer's basket).
+ */
+async function completeReplayedSupersede(
+  ctx: CommandRuntimeContext,
+  oldProposal: AssistedSellingProposal,
+  successorProposalId: string,
+): Promise<void> {
+  if (oldProposal.supersededByProposalId || oldProposal.id === successorProposalId) return
+  if (oldProposal.status === 'accepted') return
+  const wasLive = oldProposal.status === 'published'
+  const linked = await linkSuccessorAtomically(ctx, oldProposal, oldProposal.status, successorProposalId)
+  if (!linked || !wasLive) return
+  await rejectProposalCartBestEffort(ctx, scopeOf(oldProposal), oldProposal.proposalCartId)
+  await emitProposalSuperseded(oldProposal)
+}
+
+/**
+ * A just-authored successor that must not stay live (lost compare-and-swap, or a failure while
+ * linking): rejects its cart and withdraws its row, undoing its own count bump once.
+ */
+async function discardUnlinkedSuccessor(
+  ctx: CommandRuntimeContext,
+  thread: RecordScope & { id: string },
+  successor: AssistedSellingProposalSnapshot,
+): Promise<void> {
+  await rejectProposalCartBestEffort(ctx, scopeOf(thread), successor.proposalCartId)
+  try {
+    // A fresh unit of work for the claim, apart from the identity map of the failed link.
+    await claimProposalWithdrawn(
+      forkEm(ctx),
+      { id: successor.proposalId, ...scopeOf(thread), threadId: thread.id },
+      {},
+      'assisted_selling.proposal.discard_successor',
+    )
+  } catch (error) {
+    logger.error('could not withdraw an unlinked successor proposal', { proposalId: successor.proposalId, err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'assisted_selling', code: 'assisted_selling.proposal_successor_discard_failed' })
+  }
+}
+
+/**
+ * The old cart was rejected but no successor was authored: mirror that on the old row
+ * (`withdrawn`, `−1` once) so no `published` row points at a dead cart. Reported and swallowed,
+ * so the authoring error reaches the caller.
+ */
+async function withdrawRejectedOldProposal(ctx: CommandRuntimeContext, oldProposal: ProposalRef): Promise<void> {
+  try {
+    // A fresh unit of work: the failed authoring attempt may have left a rolled-back identity map.
+    await claimProposalWithdrawn(forkEm(ctx), oldProposal, { supersededByProposalId: null }, 'assisted_selling.proposal.withdraw_rejected_old')
+  } catch (error) {
+    logger.error('could not withdraw a rejected proposal after a failed re-author', { proposalId: oldProposal.id, err: error })
+    getTelemetryRuntime()?.reportError(error, { module: 'assisted_selling', code: 'assisted_selling.proposal_withdraw_compensation_failed' })
+  }
+}
+
+type SupersedeOutcome = { result: AssistedSellingProposalAuthorResult; linked: boolean }
+
+/**
+ * Spec §6.4 saga after the guards and pre-checks: reject a live old cart first, author the
+ * successor, link it with a compare-and-swap. A lost compare-and-swap discards only this call's
+ * own successor and reports `linked: false`.
+ */
+async function supersedeProposal(
+  params: Omit<PerformAuthorProposalParams, 'requestDigest'> & {
+    oldProposal: AssistedSellingProposal
+    requestDigest: string
+  },
+): Promise<SupersedeOutcome> {
+  const { ctx, oldProposal, thread } = params
+  const originalStatus = oldProposal.status
+  const wasLive = originalStatus === 'published'
+  if (wasLive) await rejectOwnProposalCart(ctx, oldProposal)
+
+  let result: AssistedSellingProposalAuthorResult
+  try {
+    result = await performAuthorProposal(params)
+  } catch (error) {
+    if (wasLive) await withdrawRejectedOldProposal(ctx, oldProposal)
+    throw error
+  }
+  if (result.replayed) {
+    await completeReplayedSupersede(ctx, oldProposal, result.proposalId)
+    return { result, linked: true }
+  }
+
+  let linked: boolean
+  try {
+    linked = await linkSuccessorAtomically(ctx, oldProposal, originalStatus, result.proposalId)
+  } catch (error) {
+    await discardUnlinkedSuccessor(ctx, thread, result)
+    throw error
+  }
+  if (!linked) {
+    await discardUnlinkedSuccessor(ctx, thread, result)
+    return { result, linked: false }
+  }
+  if (wasLive) await emitProposalSuperseded(oldProposal)
+  return { result, linked: true }
+}
+
+async function readOldProposalLines(ctx: CommandRuntimeContext, oldProposal: AssistedSellingProposal): Promise<CartProposalCreateLine[]> {
+  const cartService = resolveCartService(ctx.container)
+  if (!cartService?.getProposalCartLines) throw cartReadUnavailable()
+  const lines = await cartService.getProposalCartLines({
+    tenantId: oldProposal.tenantId,
+    organizationId: oldProposal.organizationId,
+    proposalCartId: oldProposal.proposalCartId,
+  })
+  return lines.map((line) => ({
+    productId: line.productId,
+    variantId: line.variantId ?? null,
+    quantity: line.quantity,
+    configuration: line.configuration ?? null,
+  }))
+}
+
+export type AssistedSellingProposalReauthorInput = AssistedSellingCallerScope & {
+  proposalId: string
+  idempotencyKey: string
+  note?: string
+}
+
+export type AssistedSellingProposalReauthorResult = AssistedSellingProposalAuthorResult & {
+  previousProposalId: string
+  organizationId: string
+}
+
+const reauthorProposalCommand: CommandHandler<AssistedSellingProposalReauthorInput, AssistedSellingProposalReauthorResult> = {
+  id: 'assisted_selling.proposal.reauthor',
+  isUndoable: false,
+  async execute(input, ctx: CommandRuntimeContext) {
+    ensureTenantScope(ctx, input.tenantId)
+    const authorActorId = requireActorId(ctx)
+    // Lookups on their own unit of work, apart from the request identity map.
+    const lookupEm = forkEm(ctx)
+    const oldProposal = await resolveProposalForCaller(lookupEm, input, input.proposalId)
+    const thread = await findOneWithDecryption(
+      lookupEm,
+      AssistedSellingThread,
+      { id: oldProposal.threadId, tenantId: oldProposal.tenantId, organizationId: oldProposal.organizationId, deletedAt: null },
+      undefined,
+      scopeOf(oldProposal),
+    )
+    if (!thread) throw proposalNotFound()
+    await requireAssistedSellingFeatures(ctx, ASSISTED_SELLING_PROPOSAL_AUTHOR_FEATURES, oldProposal.organizationId)
+
+    const note = normalizeProposalNote(input.note)
+    const requestDigest = computeAssistedSellingRequestDigest({ reauthorOf: oldProposal.id, note })
+    const previous = { previousProposalId: oldProposal.id, organizationId: oldProposal.organizationId }
+    // Read the replay outside the lookup identity map so a committed winner is always visible.
+    const existing = await findProposalByIdempotencyKey(forkEm(ctx), thread, input.idempotencyKey)
+    if (existing) {
+      const replay = replayOrMismatch(existing, requestDigest)
+      await completeReplayedSupersede(ctx, oldProposal, existing.id)
+      return { ...replay, ...previous }
+    }
+
+    if (oldProposal.status === 'accepted') throw proposalAlreadyAccepted()
+    if (oldProposal.supersededByProposalId) throw proposalAlreadySuperseded()
+    if (thread.status !== 'open') throw threadClosed()
+
+    // Settings are read on their own unit of work, never cached on the request EntityManager.
+    const settings = await resolveEffectiveAssistedSellingSettings(forkEm(ctx), { ...scopeOf(thread), storeId: thread.storeId })
+    if (settings.mode !== 'rep') throw assistedSellingUnavailable()
+    const lines = await readOldProposalLines(ctx, oldProposal)
+    if (lines.length === 0) throw proposalEmptyOldCart()
+    if (lines.length > settings.maxProposalLines) throw tooManyProposalLines(settings.maxProposalLines)
+
+    const { result, linked } = await supersedeProposal({
+      ctx,
+      thread,
+      oldProposal,
+      lines,
+      note,
+      idempotencyKey: input.idempotencyKey,
+      requestDigest,
+      authorActorId,
+    })
+    if (!linked) throw proposalAlreadySuperseded()
+    return { ...result, ...previous }
+  },
+  buildLog: async ({ input, result }) => {
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('assisted_selling.audit.proposal.reauthor', 'Re-author proposal'),
+      resourceKind: ASSISTED_SELLING_PROPOSAL_RESOURCE_KIND,
+      resourceId: result.previousProposalId,
+      tenantId: input.tenantId,
+      organizationId: result.organizationId,
+      changes: { newProposalId: result.proposalId },
+    }
+  },
+}
+
+export type AssistedSellingMergeReauthorParams = {
+  ctx: CommandRuntimeContext
+  oldProposal: AssistedSellingProposal
+  thread: AssistedSellingThread
+  lines: CartProposalCreateLine[]
+  targetCartId: string
+  targetBuyer: AssistedSellingTargetBuyer
+  idempotencyKey: string
+}
+
+export type AssistedSellingMergeReauthorResult = AssistedSellingProposalAuthorResult & { linked: boolean }
+
+/**
+ * Spec §8.1 login-merge re-author (caller in AS4, which builds `ctx`). Runs §6.3 in full against the
+ * merged basket and its buyer, as the old proposal's author, on a thread that may be closed. Rejects
+ * the old cart first, like the staff path. A lost compare-and-swap discards only its own successor
+ * and returns `linked: false` without throwing.
+ */
+export async function reauthorProposalForMergeRetarget(params: AssistedSellingMergeReauthorParams): Promise<AssistedSellingMergeReauthorResult> {
+  const { ctx, oldProposal, thread, lines, targetCartId, targetBuyer, idempotencyKey } = params
+  const { result, linked } = await supersedeProposal({
+    ctx,
+    thread,
+    oldProposal,
+    lines,
+    note: null,
+    idempotencyKey,
+    requestDigest: computeAssistedSellingRequestDigest({ reauthorOnMergeOf: oldProposal.id, targetCartId }),
+    authorActorId: oldProposal.authoredByActorId,
+    merge: { targetCartId, targetBuyer },
+  })
+  return { ...result, linked }
+}
+
 registerCommand(authorProposalCommand)
 registerCommand(withdrawProposalCommand)
+registerCommand(reauthorProposalCommand)
 
-export { authorProposalCommand, withdrawProposalCommand }
+export { authorProposalCommand, withdrawProposalCommand, reauthorProposalCommand }

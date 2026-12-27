@@ -19,8 +19,8 @@
 | 2 | 2.1 | API-key actor in requireActorId (D-AS3-2) for open, join, leave, assign and post | inline | done | def12d2172 |
 | 2 | 2.2 | Proposal validators, digest, counter SQL, cart command duck types and error mapping, buyer resolution, route helpers and locale keys | inline | done | 6213fc028f |
 | 2 | 2.3 | Author command with performAuthorProposal, scoped proposal lookup and compensation | inline | done | 857bfba4d3 |
-| 2 | 2.4 | Withdraw command: reject first, abandoned resume, conditional claim | inline | done | pending |
-| 2 | 2.5 | Re-author saga and reauthorProposalForMergeRetarget | inline | todo | — |
+| 2 | 2.4 | Withdraw command: reject first, abandoned resume, conditional claim | inline | done | fae320dbfe |
+| 2 | 2.5 | Re-author saga and reauthorProposalForMergeRetarget | inline | done | pending |
 | 2 | 2.6 | Author, withdraw and re-author routes with guards in the record organization, route enumeration test | inline | todo | — |
 | 3 | 3.1 | Playwright TC-ASSIST-010 proposal authoring, withdraw and re-author | dispatch | todo | — |
 | 3 | 3.2 | Playwright TC-ASSIST-011 proposal races | dispatch | todo | — |
