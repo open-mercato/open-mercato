@@ -48,8 +48,8 @@ Eliminate PostgreSQL `Sort` + `GroupAggregate` disk spills on multi-word `compac
 
 ### Phase 1: Shared bitmask helper and compact_v2 read paths
 
-- [ ] 1.1 Share MAX_BITMASK_WORD_SLOTS and bitmask count helper between ranked.ts and read.ts
-- [ ] 1.2 Port bit_or/bit_count bitmask aggregation to read.ts compact_v2 HAVING paths
+- [x] 1.1 Share MAX_BITMASK_WORD_SLOTS and bitmask count helper between ranked.ts and read.ts — e97cfacc414
+- [x] 1.2 Port bit_or/bit_count bitmask aggregation to read.ts compact_v2 HAVING paths — 8d5dd70fb12
 
 ### Phase 2: Unit tests, PostgreSQL parity/EXPLAIN verification, and validation
 
