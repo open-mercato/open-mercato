@@ -1,4 +1,4 @@
-# Staff leave decision author comes from authentication
+## Staff leave decision author comes from authentication
 
 The optional **decidedByUserId** member of the Staff leave approval and rejection schema and TypeScript input is deprecated. Clients can still supply it during the compatibility period. The server discards it and records the authenticated principal's user ID where one is available. The earliest removal is 0.13.0.
 
