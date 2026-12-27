@@ -23,6 +23,8 @@ type FakeInstance = {
   tenantId: string
   organizationId: string
   retryCount: number
+  waitVersion: number
+  deletedAt: Date | null
   errorMessage: string | null
   errorDetails: unknown
   metadata: Record<string, unknown> | null
@@ -38,6 +40,8 @@ function makeInstance(id: string, status: string, metadata: Record<string, unkno
     tenantId: SCOPE.tenantId,
     organizationId: SCOPE.organizationId,
     retryCount: 0,
+    waitVersion: 1,
+    deletedAt: null,
     errorMessage: 'boom',
     errorDetails: { stack: 'x' },
     metadata,
@@ -139,6 +143,100 @@ describe('runBulkReplay', () => {
     expect(parked.errorMessage).toBeNull()
   })
 
+<<<<<<< HEAD
+=======
+  test('leaves a run waiting on a signal untouched while replaying the parked one beside it', async () => {
+    const parked = makeInstance('a', 'PAUSED', { attention: { reason: 'ERROR_DIRECTIVE', at: 'x' } })
+    const waiting = makeInstance('b', 'PAUSED', { labels: { k: 'v' } })
+    const harness = makeHarness([parked, waiting])
+
+    const summary = await runBulkReplay({
+      container: harness.container as never,
+      progressJobId: 'job-1',
+      action: 'retry',
+      ids: ['a', 'b'],
+      scope: SCOPE,
+    })
+
+    expect(summary).toEqual({
+      action: 'retry',
+      requestedCount: 2,
+      affectedCount: 1,
+      skippedCount: 1,
+      failedCount: 0,
+    })
+    expect(waiting.status).toBe('PAUSED')
+    expect(waiting.retryCount).toBe(0)
+    expect(waiting.metadata).toEqual({ labels: { k: 'v' } })
+    expect(executeWorkflow).toHaveBeenCalledTimes(1)
+    expect(executeWorkflow).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'a')
+  })
+
+  test('a parked run another caller resumed first is skipped, not replayed or announced twice (#7186)', async () => {
+    const busEmit = jest.fn(async () => {})
+    setGlobalEventBus({ emit: busEmit as never })
+    const parked = makeInstance('a', 'PAUSED', { attention: { reason: 'failureQueue', at: 'x' } })
+    const harness = makeHarness([parked])
+    harness.nativeUpdate.mockResolvedValueOnce(0 as never)
+
+    const summary = await runBulkReplay({
+      container: harness.container as never,
+      progressJobId: 'job-1',
+      action: 'retry',
+      ids: ['a'],
+      scope: SCOPE,
+    })
+
+    expect(summary).toMatchObject({ affectedCount: 0, skippedCount: 1, failedCount: 0 })
+    expect(executeWorkflow).not.toHaveBeenCalled()
+    expect(busEmit.mock.calls.filter((call) => call[0] === 'workflows.instance.resumed')).toHaveLength(0)
+    setGlobalEventBus({ emit: async () => {} })
+  })
+
+  test('a parked run whose resume write wins publishes resumed once; a FAILED one publishes nothing (#7186)', async () => {
+    const busEmit = jest.fn(async () => {})
+    setGlobalEventBus({ emit: busEmit as never })
+    const harness = makeHarness([
+      makeInstance('a', 'PAUSED', { attention: { reason: 'failureQueue', at: 'x' } }),
+      makeInstance('b', 'FAILED'),
+    ])
+
+    const summary = await runBulkReplay({
+      container: harness.container as never,
+      progressJobId: 'job-1',
+      action: 'retry',
+      ids: ['a', 'b'],
+      scope: SCOPE,
+    })
+
+    expect(summary).toMatchObject({ affectedCount: 2, skippedCount: 0 })
+    const resumed = busEmit.mock.calls.filter((call) => call[0] === 'workflows.instance.resumed')
+    expect(resumed).toHaveLength(1)
+    expect(resumed[0][1]).toMatchObject({ id: 'a', status: 'RUNNING' })
+    expect(harness.nativeUpdate).toHaveBeenCalledTimes(2)
+    setGlobalEventBus({ emit: async () => {} })
+  })
+
+  test('a FAILED run another caller already reopened is skipped, never replayed twice (#13993)', async () => {
+    const failed = makeInstance('a', 'FAILED')
+    const harness = makeHarness([failed])
+    harness.nativeUpdate.mockResolvedValueOnce(0 as never)
+
+    const summary = await runBulkReplay({
+      container: harness.container as never,
+      progressJobId: 'job-1',
+      action: 'retry',
+      ids: ['a'],
+      scope: SCOPE,
+    })
+
+    expect(summary).toMatchObject({ affectedCount: 0, skippedCount: 1, failedCount: 0 })
+    expect(failed.status).toBe('FAILED')
+    expect(failed.retryCount).toBe(0)
+    expect(executeWorkflow).not.toHaveBeenCalled()
+  })
+
+>>>>>>> caa6b1a5dc (fix(workflows): prevent parallel retries from reopening a run twice (#13993) (#14519))
   test('skips an instance whose status the action cannot act on', async () => {
     const harness = makeHarness([makeInstance('a', 'COMPLETED')])
 

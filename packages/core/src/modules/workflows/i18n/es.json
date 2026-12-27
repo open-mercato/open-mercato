@@ -1167,6 +1167,13 @@
   "workflows.instances.detail.type": "Tipo de instancia",
   "workflows.instances.duration": "Duracion",
   "workflows.instances.elapsed": "Transcurrido",
+<<<<<<< HEAD
+=======
+  "workflows.instances.errors.alreadyResumed": "Otra solicitud ya reanudó esta ejecución.",
+  "workflows.instances.errors.compensatedNotAdvanceable": "Esta ejecución se compensó y no se puede avanzar.",
+  "workflows.instances.errors.statusChanged": "Esta instancia de flujo de trabajo ya no se encuentra en un estado reintentable porque otra solicitud ya la actualizó.",
+  "workflows.instances.errors.stepNotManuallyAdvanceable": "Este paso del flujo de trabajo no puede avanzar manualmente.",
+>>>>>>> caa6b1a5dc (fix(workflows): prevent parallel retries from reopening a run twice (#13993) (#14519))
   "workflows.instances.fields.cancelledAt": "Cancelado el",
   "workflows.instances.fields.completedAt": "Completado el",
   "workflows.instances.fields.correlationKey": "Clave de correlacion",

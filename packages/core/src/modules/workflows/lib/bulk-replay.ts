@@ -16,9 +16,25 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/core'
 import { createModuleQueue, type Queue } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+<<<<<<< HEAD
 import { WorkflowInstance, type WorkflowInstanceMetadata } from '../data/entities'
 import * as workflowExecutor from './workflow-executor'
 import { isRetryableRunOutcome, type WorkflowRunOutcome } from './run-outcome'
+=======
+import { reportErrorSafely } from './report-error-safely'
+import {
+  WorkflowInstance,
+  type WorkflowInstanceMetadata,
+  type WorkflowInstanceStatus,
+} from '../data/entities'
+import * as workflowExecutor from './workflow-executor'
+import { isRetryableRunOutcome, type WorkflowRunOutcome } from './run-outcome'
+import {
+  WorkflowBusinessKeyHeldError,
+  WorkflowInstanceStatusChangedError,
+  reopenWorkflowInstance,
+} from './business-key-ownership'
+>>>>>>> caa6b1a5dc (fix(workflows): prevent parallel retries from reopening a run twice (#13993) (#14519))
 import type { ProgressService, ProgressServiceContext } from '../../progress/lib/progressService'
 
 const logger = createLogger('workflows')
@@ -105,12 +121,54 @@ async function retryInstance(
   em: EntityManager,
   container: AwilixContainer,
   instance: WorkflowInstance
+<<<<<<< HEAD
 ): Promise<void> {
   // A parked instance carries an engine-owned attention marker; clearing it is
   // what takes it out of the failure queue. It is deliberately cleared BEFORE
   // execution so a replay that parks again re-marks it honestly.
   if (instance.metadata?.attention) {
     instance.metadata = { ...instance.metadata, attention: null }
+=======
+): Promise<boolean> {
+  const previousStatus = instance.status
+  const applyRetry = (writeEm: EntityManager, expectedStatus?: WorkflowInstanceStatus) =>
+    reopenWorkflowInstance(writeEm, instance, {
+      ...(expectedStatus ? { expectedStatus } : {}),
+      reopen: () => {
+        // A parked instance carries an engine-owned attention marker; clearing it
+        // is what takes it out of the failure queue. It is deliberately cleared
+        // BEFORE execution so a replay that parks again re-marks it honestly.
+        if (instance.metadata?.attention) {
+          instance.metadata = { ...instance.metadata, attention: null }
+        }
+        instance.status = 'RUNNING'
+        instance.retryCount = (instance.retryCount || 0) + 1
+        instance.errorMessage = null
+        instance.errorDetails = null
+        instance.updatedAt = new Date()
+      },
+    })
+
+  // A parked run may be resumed concurrently (a signal, a timer, a second
+  // batch), so leaving the wait is a claim taken BEFORE anything is written: a
+  // run another caller already resumed is skipped, never replayed twice, and
+  // `resumed` publishes once. A FAILED run uses an atomic conditional reopen
+  // claim so concurrent retries/reruns cannot double-reopen it either.
+  if (previousStatus === 'PAUSED') {
+    const resumed = await resumeObservedInstanceWait(em, instance, observeInstanceWait(instance), (trx) =>
+      applyRetry(trx),
+    )
+    if (!resumed) return false
+  } else {
+    try {
+      await applyRetry(em, previousStatus)
+    } catch (error) {
+      if (error instanceof WorkflowInstanceStatusChangedError) {
+        return false
+      }
+      throw error
+    }
+>>>>>>> caa6b1a5dc (fix(workflows): prevent parallel retries from reopening a run twice (#13993) (#14519))
   }
   instance.status = 'RUNNING'
   instance.retryCount = (instance.retryCount || 0) + 1
