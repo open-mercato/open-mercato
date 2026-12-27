@@ -606,9 +606,9 @@ describe('createPasswordHasher', () => {
       )
       const stored = '$2b$04$abcdefghijklmnopqrstuuVgD6v4QLVs8.eL7pqubCkwVftBZ3rUe'
       const burst: Array<Promise<unknown>> = [
-        ...Array.from({ length: 6 }, (_u, i) => hasher.verify(`p${i}`, stored)),
-        ...Array.from({ length: 6 }, (_u, i) => hasher.equalizeTiming(`d${i}`)),
-        ...Array.from({ length: 4 }, (_u, i) => hasher.hash(`h${i}`)),
+        ...Array.from({ length: 6 }, (_unused, index) => hasher.verify(`p${index}`, stored)),
+        ...Array.from({ length: 6 }, (_unused, index) => hasher.equalizeTiming(`d${index}`)),
+        ...Array.from({ length: 4 }, (_unused, index) => hasher.hash(`h${index}`)),
       ]
       await flush()
       expect(fake.running()).toBe(2)

@@ -58,8 +58,11 @@ test.describe('TC-AUTH-13968: bcrypt password checks run off-thread behind concu
       try {
         await instance?.stop()
       } finally {
-        await deleteUserIfExists(request, adminToken, userId)
-        await deleteRoleIfExists(request, adminToken, roleId)
+        try {
+          await deleteUserIfExists(request, adminToken, userId)
+        } finally {
+          await deleteRoleIfExists(request, adminToken, roleId)
+        }
       }
     }
   })
@@ -92,12 +95,13 @@ test.describe('TC-AUTH-13968: bcrypt password checks run off-thread behind concu
         })
       )),
     )
-    const healthResponse = await serving.get('/api/healthz')
+    const [healthResponse, burstResponses] = await Promise.all([
+      serving.get('/api/healthz'),
+      burstPromise,
+    ])
     expect(healthResponse.status()).toBe(200)
     const healthBody = await readJsonSafe<{ status?: string }>(healthResponse)
     expect(healthBody?.status).toBe('ok')
-
-    const burstResponses = await burstPromise
     const statuses = burstResponses.map((res) => res.status())
     expect(statuses.some((status) => status === 503)).toBe(true)
     for (const response of burstResponses) {

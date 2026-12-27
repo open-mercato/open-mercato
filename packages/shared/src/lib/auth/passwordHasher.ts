@@ -47,9 +47,9 @@ export type Argon2idParams = {
 }
 
 export type Argon2WorkLimits = {
-  /** Argon2 operations allowed to run at the same time in this process. */
+  /** Password hashing/verification operations allowed to run at the same time in this process. */
   maxConcurrency: number
-  /** Argon2 operations allowed to wait for a slot before new ones are rejected. */
+  /** Password hashing/verification operations allowed to wait for a slot before new ones are rejected. */
   maxQueue: number
 }
 
@@ -115,7 +115,7 @@ export const DEFAULT_ARGON2_WORK_LIMITS: Readonly<Argon2WorkLimits> = Object.fre
 
 const PASSWORD_HASHER_BUSY_CODE = 'password_hasher_busy'
 
-/** Thrown when the bounded Argon2 work queue is full. Login routes answer it with 503. */
+/** Thrown when the bounded password-hashing work queue is full. Login routes answer it with 503. */
 export class PasswordHasherBusyError extends Error {
   readonly code = PASSWORD_HASHER_BUSY_CODE
 

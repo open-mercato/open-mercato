@@ -1,41 +1,46 @@
 /** @jest-environment node */
+import { execFileSync } from 'node:child_process'
 import { hash as bcryptHash } from 'bcryptjs'
+import { registerTelemetryRuntime, resetTelemetryRuntime } from '../../telemetry/runtime'
 import {
   BCRYPT_WORKER_RESOURCE_LIMITS,
+  buildBcryptWorkerExecArgv,
   createBcryptWorkerPool,
   type BcryptWorkerInstance,
+  type BcryptWorkerRequest,
+  type BcryptWorkerResponse,
 } from '../bcryptWorker'
 
 class FakeBcryptWorker implements BcryptWorkerInstance {
   private readonly listeners = {
-    message: [] as Array<(message: unknown) => void>,
+    message: [] as Array<(message: BcryptWorkerResponse) => void>,
     error: [] as Array<(error: Error) => void>,
     exit: [] as Array<(code: number) => void>,
   }
 
-  readonly posted: unknown[] = []
+  readonly posted: BcryptWorkerRequest[] = []
   readonly ref = jest.fn()
   readonly unref = jest.fn()
   readonly terminate = jest.fn(async () => 0)
 
-  on(event: 'message', listener: (message: unknown) => void): this
+  on(event: 'message', listener: (message: BcryptWorkerResponse) => void): this
   on(event: 'error', listener: (error: Error) => void): this
   on(event: 'exit', listener: (code: number) => void): this
   on(
     event: 'message' | 'error' | 'exit',
-    listener: ((message: unknown) => void) | ((error: Error) => void) | ((code: number) => void),
+    listener: ((message: BcryptWorkerResponse) => void) | ((error: Error) => void) | ((code: number) => void),
   ): this {
-    if (event === 'message') this.listeners.message.push(listener as (message: unknown) => void)
+    if (event === 'message') this.listeners.message.push(listener as (message: BcryptWorkerResponse) => void)
     if (event === 'error') this.listeners.error.push(listener as (error: Error) => void)
     if (event === 'exit') this.listeners.exit.push(listener as (code: number) => void)
     return this
   }
 
-  postMessage(value: unknown): void {
+  postMessage(value: BcryptWorkerRequest): void {
     this.posted.push(value)
   }
 
-  emitMessage(message: unknown): void {
+  emitMessage(message: BcryptWorkerResponse): void {
     for (const listener of this.listeners.message) listener(message)
   }
 
@@ -49,12 +54,72 @@ class FakeBcryptWorker implements BcryptWorkerInstance {
 }
 
 describe('bcryptWorker pool', () => {
+  afterEach(() => {
+    resetTelemetryRuntime()
+  })
+
   it('declares an explicit bounded memory envelope for worker threads', () => {
     expect(BCRYPT_WORKER_RESOURCE_LIMITS).toEqual({
       maxOldGenerationSizeMb: 64,
       maxYoungGenerationSizeMb: 16,
       stackSizeMb: 4,
     })
+  })
+
+  it('strips process-only CLI flags and enforces --input-type=commonjs in worker execArgv', () => {
+    expect(buildBcryptWorkerExecArgv([
+      '--max-old-space-size=4096',
+      '--max-semi-space-size=64',
+      '--input-type',
+      'module',
+      '--input-type=module',
+      '--require',
+      '/tmp/loader.cjs',
+      '--import=/tmp/preload.mjs',
+      '-r',
+      '/tmp/other.cjs',
+    ])).toEqual([
+      '--require',
+      '/tmp/loader.cjs',
+      '--import=/tmp/preload.mjs',
+      '-r',
+      '/tmp/other.cjs',
+      '--input-type=commonjs',
+    ])
+  })
+
+  it('spawns a real CJS bcrypt worker even when parent runs with --max-old-space-size and NODE_OPTIONS=--input-type=module', () => {
+    const parentArgs = ['--max-old-space-size=512', '--input-type=module']
+    const workerExecArgv = buildBcryptWorkerExecArgv(parentArgs)
+    const script = [
+      "import { Worker } from 'node:worker_threads'",
+      "const execArgv = JSON.parse(process.env.BCRYPT_TEST_WORKER_EXEC_ARGV ?? '[]')",
+      "const worker = new Worker(",
+      "  \"const { parentPort } = require('node:worker_threads'); const bcrypt = require('bcryptjs'); const h = bcrypt.hashSync('Secret#1', 4); parentPort.postMessage(bcrypt.compareSync('Secret#1', h))\",",
+      "  { eval: true, execArgv },",
+      ")",
+      "const ok = await new Promise((resolve, reject) => {",
+      "  worker.once('message', resolve)",
+      "  worker.once('error', reject)",
+      "})",
+      "await worker.terminate()",
+      "if (ok !== true) process.exit(2)",
+      "process.stdout.write('WORKER_OK')",
+    ].join('\n')
+    const output = execFileSync(
+      process.execPath,
+      [...parentArgs, '-e', script],
+      {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          NODE_OPTIONS: '--input-type=module',
+          BCRYPT_TEST_WORKER_EXEC_ARGV: JSON.stringify(workerExecArgv),
+        },
+        encoding: 'utf8',
+      },
+    )
+    expect(output).toBe('WORKER_OK')
   })
 
   it('hashes and verifies $2a$, $2b$, and $2y$ hashes in a real worker thread', async () => {
@@ -78,6 +143,22 @@ describe('bcryptWorker pool', () => {
     }
   })
 
+  it('validates cost bounds and argument types before spawning a worker', async () => {
+    const workerFactory = jest.fn(() => new FakeBcryptWorker())
+    const pool = createBcryptWorkerPool({ workerFactory })
+    try {
+      for (const badCost of [-1, 0, 3, 32, 99, 10.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+        await expect(pool.hash('Secret#1', badCost)).rejects.toThrow('[internal] Invalid bcrypt hash arguments')
+      }
+      await expect(pool.hash(null as unknown as string, 10)).rejects.toThrow('[internal] Invalid bcrypt hash arguments')
+      await expect(pool.compare(null as unknown as string, '$2b$10$abc')).rejects.toThrow('[internal] Invalid bcrypt compare arguments')
+      await expect(pool.compare('Secret#1', null as unknown as string)).rejects.toThrow('[internal] Invalid bcrypt compare arguments')
+      expect(workerFactory).not.toHaveBeenCalled()
+    } finally {
+      await pool.dispose()
+    }
+  })
+
   it('caps pooled idle workers and reaps idle workers after idleTimeoutMs', async () => {
     const workers: FakeBcryptWorker[] = []
     const pool = createBcryptWorkerPool({
@@ -94,10 +175,8 @@ describe('bcryptWorker pool', () => {
       const second = pool.compare('b', 'hash-b')
       expect(workers).toHaveLength(2)
       const [w1, w2] = workers
-      const msg1 = w1.posted[0] as { id: number }
-      const msg2 = w2.posted[0] as { id: number }
-      w1.emitMessage({ id: msg1.id, ok: true, result: true })
-      w2.emitMessage({ id: msg2.id, ok: true, result: false })
+      w1.emitMessage({ id: w1.posted[0].id, ok: true, result: true })
+      w2.emitMessage({ id: w2.posted[0].id, ok: true, result: false })
       await expect(first).resolves.toBe(true)
       await expect(second).resolves.toBe(false)
 
@@ -115,11 +194,21 @@ describe('bcryptWorker pool', () => {
     }
   })
 
-  it('recovers cleanly after a worker error or unexpected exit without leaking secrets', async () => {
+  it('reports sanitized telemetry for active/idle crashes, unexpected exits, and timeouts without leaking secrets', async () => {
+    const reportError = jest.fn()
+    registerTelemetryRuntime({
+      canUseGlobalTracePropagation: () => false,
+      captureTraceContext: () => ({}),
+      continueTrace: (_carrier, _name, operation) => operation(),
+      recordHttpDuration: () => undefined,
+      reportError,
+      shutdown: async () => undefined,
+    })
     const workers: FakeBcryptWorker[] = []
     const pool = createBcryptWorkerPool({
       maxIdleWorkers: 2,
       idleTimeoutMs: 5_000,
+      operationTimeoutMs: 30,
       workerFactory: () => {
         const worker = new FakeBcryptWorker()
         workers.push(worker)
@@ -129,7 +218,8 @@ describe('bcryptWorker pool', () => {
     try {
       const failed = pool.compare('SuperSecretPassword!', '$2b$10$storedhashvalue')
       const w1 = workers[0]
-      w1.emitError(new Error('raw error with SuperSecretPassword!'))
+      const workerError = Object.assign(new Error('raw error with SuperSecretPassword!'), { code: 'ERR_WORKER_OUT_OF_MEMORY' })
+      w1.emitError(workerError)
       await expect(failed).rejects.toThrow('[internal] Bcrypt worker failed')
       expect(pool.size()).toBe(0)
 
@@ -139,18 +229,54 @@ describe('bcryptWorker pool', () => {
       await expect(exited).rejects.toThrow('[internal] Bcrypt worker exited unexpectedly')
       expect(pool.size()).toBe(0)
 
+      const timedOut = pool.compare('SlowSecret!', '$2b$10$storedhashvalue')
+      await expect(timedOut).rejects.toThrow('[internal] Bcrypt worker operation timed out')
+      expect(pool.size()).toBe(0)
+
       const recovered = pool.compare('ok', 'hash')
-      const w3 = workers[2]
-      const msg3 = w3.posted[0] as { id: number }
-      w3.emitMessage({ id: msg3.id, ok: true, result: true })
+      const w4 = workers[3]
+      w4.emitMessage({ id: w4.posted[0].id, ok: true, result: true })
       await expect(recovered).resolves.toBe(true)
       expect(pool.size()).toBe(1)
+
+      // Idle non-zero exit is reported and worker is dropped cleanly.
+      w4.emitExit(137)
+      expect(pool.size()).toBe(0)
+
+      const serialized = JSON.stringify(reportError.mock.calls)
+      expect(serialized).not.toContain('SuperSecretPassword!')
+      expect(serialized).not.toContain('AnotherSecret!')
+      expect(serialized).not.toContain('SlowSecret!')
+      expect(reportError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          module: 'shared',
+          code: 'shared.bcrypt_worker_failed',
+          attributes: { idle: false, errorCode: 'ERR_WORKER_OUT_OF_MEMORY' },
+        }),
+      )
+      expect(reportError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          module: 'shared',
+          code: 'shared.bcrypt_worker_timeout',
+          attributes: { op: 'compare', timeoutMs: 30 },
+        }),
+      )
+      expect(reportError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          module: 'shared',
+          code: 'shared.bcrypt_worker_failed',
+          attributes: { idle: true, exitCode: 137 },
+        }),
+      )
     } finally {
       await pool.dispose()
     }
   })
 
-  it('ignores idle worker exits without crashing and rejects in-flight work on dispose', async () => {
+  it('ignores clean idle worker exits and rejects in-flight work on dispose', async () => {
     const workers: FakeBcryptWorker[] = []
     const pool = createBcryptWorkerPool({
       maxIdleWorkers: 2,
@@ -164,11 +290,10 @@ describe('bcryptWorker pool', () => {
 
     const first = pool.compare('a', 'hash')
     const w1 = workers[0]
-    w1.emitMessage({ id: (w1.posted[0] as { id: number }).id, ok: true, result: false })
+    w1.emitMessage({ id: w1.posted[0].id, ok: true, result: false })
     await expect(first).resolves.toBe(false)
     expect(pool.size()).toBe(1)
 
-    // Idle worker dies unexpectedly; pool drops it cleanly.
     w1.emitExit(0)
     expect(pool.size()).toBe(0)
 

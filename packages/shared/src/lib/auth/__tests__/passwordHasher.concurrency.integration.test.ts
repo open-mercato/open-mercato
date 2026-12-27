@@ -21,10 +21,12 @@ describe('passwordHasher bcrypt worker concurrency integration', () => {
       algorithm: 'bcrypt',
       bcryptCost: DEFAULT_BCRYPT_COST,
       argon2id: { ...DEFAULT_ARGON2ID_PARAMS },
-      argon2Limits: { maxConcurrency: 4, maxQueue: 64 },
+      argon2Limits: { maxConcurrency: 2, maxQueue: 64 },
     })
-    // Warm up the worker pool so initial worker startup is not counted against request latency.
-    await expect(hasher.verify('CorrectPassword#1', storedHash)).resolves.toBe(true)
+    // Warm up every worker slot in parallel so worker startup is not counted against event-loop lag.
+    await expect(
+      Promise.all(Array.from({ length: 2 }, () => hasher.verify('CorrectPassword#1', storedHash))),
+    ).resolves.toEqual([true, true])
 
     const loopDelay = monitorEventLoopDelay({ resolution: 10 })
     loopDelay.enable()

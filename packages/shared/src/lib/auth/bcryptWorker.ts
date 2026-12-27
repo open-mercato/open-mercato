@@ -2,17 +2,26 @@ import { createRequire } from 'node:module'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
+import { getTelemetryRuntime } from '../telemetry/runtime'
 
 export type BcryptModule = {
   hash(password: string, cost: number): Promise<string>
   compare(password: string, storedHash: string): Promise<boolean>
 }
 
+export type BcryptWorkerRequest =
+  | { id: number; op: 'hash'; password: string; cost: number }
+  | { id: number; op: 'compare'; password: string; hash: string }
+
+export type BcryptWorkerResponse =
+  | { id: number; ok: true; result: string | boolean }
+  | { id: number; ok: false; message: string }
+
 export type BcryptWorkerInstance = {
-  on(event: 'message', listener: (message: unknown) => void): unknown
-  on(event: 'error', listener: (error: Error) => void): unknown
-  on(event: 'exit', listener: (code: number) => void): unknown
-  postMessage(value: unknown): void
+  on(event: 'message', listener: (message: BcryptWorkerResponse) => void): BcryptWorkerInstance
+  on(event: 'error', listener: (error: Error) => void): BcryptWorkerInstance
+  on(event: 'exit', listener: (code: number) => void): BcryptWorkerInstance
+  postMessage(value: BcryptWorkerRequest): void
   ref(): void
   unref(): void
   terminate(): Promise<number>
@@ -31,6 +40,8 @@ export type BcryptWorkerPoolOptions = {
   maxIdleWorkers?: number
   /** Idle timeout in milliseconds before a warm worker is terminated. Defaults to 30_000. */
   idleTimeoutMs?: number
+  /** Safety timeout in milliseconds for a single bcrypt worker operation. Defaults to 30_000. */
+  operationTimeoutMs?: number
   /** Optional worker factory override (primarily for tests). */
   workerFactory?: BcryptWorkerFactory
   /** Optional explicit module path override (primarily for tests). */
@@ -44,6 +55,9 @@ export type BcryptWorkerPool = BcryptModule & {
   size(): number
 }
 
+export const BCRYPT_MIN_COST = 4
+export const BCRYPT_MAX_COST = 31
+
 export const BCRYPT_WORKER_RESOURCE_LIMITS = Object.freeze({
   maxOldGenerationSizeMb: 64,
   maxYoungGenerationSizeMb: 16,
@@ -52,6 +66,64 @@ export const BCRYPT_WORKER_RESOURCE_LIMITS = Object.freeze({
 
 const DEFAULT_MAX_IDLE_WORKERS = 16
 const DEFAULT_IDLE_TIMEOUT_MS = 30_000
+const DEFAULT_OPERATION_TIMEOUT_MS = 30_000
+
+const WORKER_SAFE_VALUE_FLAGS = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader'])
+
+type WorkerTelemetryCode =
+  | 'shared.bcrypt_worker_failed'
+  | 'shared.bcrypt_worker_terminate_failed'
+  | 'shared.bcrypt_worker_timeout'
+
+function reportWorkerError(
+  code: WorkerTelemetryCode,
+  message: string,
+  attributes: Record<string, string | number | boolean>,
+): void {
+  try {
+    getTelemetryRuntime()?.reportError(new Error(message), {
+      module: 'shared',
+      code,
+      attributes,
+    })
+  } catch {
+    // Telemetry reporting must never break password verification or worker cleanup.
+  }
+}
+
+function extractSafeErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const candidate = (error as { code?: unknown }).code
+  return typeof candidate === 'string' && /^[A-Z0-9_]+$/u.test(candidate) ? candidate : undefined
+}
+
+/**
+ * Builds a worker-safe `execArgv` list. Passing raw `process.execArgv` to `new Worker`
+ * fails synchronously with `ERR_WORKER_INVALID_EXEC_ARGV` whenever the parent process
+ * carries process-only flags such as `--max-old-space-size`, and fails under
+ * `NODE_OPTIONS=--input-type=module`. Only allowlisted module-loader flags are carried
+ * over, followed by `--input-type=commonjs` for the inline CJS worker script.
+ */
+export function buildBcryptWorkerExecArgv(parentExecArgv: readonly string[] = process.execArgv): string[] {
+  const result: string[] = []
+  for (let index = 0; index < parentExecArgv.length; index += 1) {
+    const arg = parentExecArgv[index]
+    if (WORKER_SAFE_VALUE_FLAGS.has(arg)) {
+      const next = parentExecArgv[index + 1]
+      if (typeof next === 'string') {
+        result.push(arg, next)
+        index += 1
+      }
+      continue
+    }
+    const separator = arg.indexOf('=')
+    if (separator > 0 && WORKER_SAFE_VALUE_FLAGS.has(arg.slice(0, separator))) {
+      result.push(arg)
+    }
+  }
+  result.push('--input-type=commonjs')
+  return result
+}
 
 /**
  * Standalone CommonJS worker script evaluated via `worker_threads` (`eval: true`)
@@ -142,28 +214,28 @@ function defaultWorkerFactory(moduleRef: BcryptWorkerModuleRef): BcryptWorkerIns
     eval: true,
     workerData: moduleRef,
     resourceLimits: BCRYPT_WORKER_RESOURCE_LIMITS,
-    // `--input-type=module` applies only to the parent's eval/stdin entry and
-    // would misinterpret this CommonJS worker source. Preserve all other flags.
-    execArgv: process.execArgv.filter((arg) => !arg.startsWith('--input-type')),
+    execArgv: buildBcryptWorkerExecArgv(process.execArgv),
   })
 }
 
-type PendingJob<T> = {
+type PendingJob = {
   id: number
-  resolve: (value: T) => void
+  timer: ReturnType<typeof setTimeout> | null
+  resolve: (value: string | boolean) => void
   reject: (error: Error) => void
 }
 
 type PooledWorker = {
   worker: BcryptWorkerInstance
   idleTimer: ReturnType<typeof setTimeout> | null
-  activeJob: PendingJob<unknown> | null
+  activeJob: PendingJob | null
   destroyed: boolean
 }
 
 export function createBcryptWorkerPool(options: BcryptWorkerPoolOptions = {}): BcryptWorkerPool {
   const maxIdleWorkers = Math.max(0, Math.floor(options.maxIdleWorkers ?? DEFAULT_MAX_IDLE_WORKERS))
   const idleTimeoutMs = Math.max(0, Math.floor(options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS))
+  const operationTimeoutMs = Math.max(0, Math.floor(options.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS))
   const workerFactory = options.workerFactory ?? defaultWorkerFactory
   const idleWorkers: PooledWorker[] = []
   const allWorkers = new Set<PooledWorker>()
@@ -176,10 +248,31 @@ export function createBcryptWorkerPool(options: BcryptWorkerPoolOptions = {}): B
     }
   }
 
+  const clearJobTimer = (job: PendingJob): void => {
+    if (job.timer !== null) {
+      clearTimeout(job.timer)
+      job.timer = null
+    }
+  }
+
   const removeFromIdle = (entry: PooledWorker): void => {
     const index = idleWorkers.indexOf(entry)
     if (index >= 0) idleWorkers.splice(index, 1)
   }
+
+  const terminateWorker = (worker: BcryptWorkerInstance): Promise<void> => (
+    worker.terminate().then(
+      () => undefined,
+      (error: unknown) => {
+        const errorCode = extractSafeErrorCode(error)
+        reportWorkerError(
+          'shared.bcrypt_worker_terminate_failed',
+          '[internal] Failed to terminate bcrypt worker',
+          errorCode ? { errorCode } : {},
+        )
+      },
+    )
+  )
 
   const destroyWorker = (entry: PooledWorker, failure?: Error): void => {
     if (entry.destroyed) return
@@ -189,7 +282,8 @@ export function createBcryptWorkerPool(options: BcryptWorkerPoolOptions = {}): B
     allWorkers.delete(entry)
     const job = entry.activeJob
     entry.activeJob = null
-    void entry.worker.terminate().catch(() => undefined)
+    if (job) clearJobTimer(job)
+    void terminateWorker(entry.worker)
     if (job) {
       job.reject(failure ?? new Error('[internal] Bcrypt worker exited unexpectedly'))
     }
@@ -233,23 +327,42 @@ export function createBcryptWorkerPool(options: BcryptWorkerPoolOptions = {}): B
 
     worker.on('message', (message) => {
       if (entry.destroyed || !entry.activeJob || !message || typeof message !== 'object') return
-      const record = message as { id?: unknown; ok?: unknown; result?: unknown; message?: unknown }
-      if (record.id !== entry.activeJob.id) return
+      if (message.id !== entry.activeJob.id) return
       const job = entry.activeJob
       entry.activeJob = null
+      clearJobTimer(job)
       releaseWorker(entry)
-      if (record.ok === true) {
-        job.resolve(record.result)
+      if (message.ok === true) {
+        job.resolve(message.result)
       } else {
         job.reject(new Error('[internal] Bcrypt worker operation failed'))
       }
     })
 
-    worker.on('error', () => {
+    worker.on('error', (error) => {
+      if (entry.destroyed) return
+      const errorCode = extractSafeErrorCode(error)
+      reportWorkerError(
+        'shared.bcrypt_worker_failed',
+        '[internal] Bcrypt worker failed',
+        {
+          idle: entry.activeJob === null,
+          ...(errorCode ? { errorCode } : {}),
+        },
+      )
       destroyWorker(entry, new Error('[internal] Bcrypt worker failed'))
     })
 
-    worker.on('exit', () => {
+    worker.on('exit', (code) => {
+      if (entry.destroyed) return
+      const isIdle = entry.activeJob === null
+      if (!isIdle || code !== 0) {
+        reportWorkerError(
+          'shared.bcrypt_worker_failed',
+          '[internal] Bcrypt worker exited unexpectedly',
+          { idle: isIdle, exitCode: code },
+        )
+      }
       destroyWorker(entry, new Error('[internal] Bcrypt worker exited unexpectedly'))
     })
 
@@ -268,31 +381,59 @@ export function createBcryptWorkerPool(options: BcryptWorkerPoolOptions = {}): B
     return spawnWorker()
   }
 
-  const run = <T>(payload: { op: 'hash'; password: string; cost: number } | { op: 'compare'; password: string; hash: string }): Promise<T> => (
-    new Promise<T>((resolve, reject) => {
+  const run = (
+    payload: { op: 'hash'; password: string; cost: number } | { op: 'compare'; password: string; hash: string },
+  ): Promise<string | boolean> => (
+    new Promise<string | boolean>((resolve, reject) => {
       let entry: PooledWorker
       try {
         entry = acquireWorker()
       } catch (error) {
-        reject(error instanceof Error ? error : new Error('[internal] Failed to start bcrypt worker'))
+        const errorCode = extractSafeErrorCode(error)
+        reportWorkerError(
+          'shared.bcrypt_worker_failed',
+          '[internal] Failed to start bcrypt worker',
+          { idle: false, ...(errorCode ? { errorCode } : {}) },
+        )
+        reject(new Error('[internal] Failed to start bcrypt worker'))
         return
       }
       const id = ++nextJobId
-      entry.activeJob = {
-        id,
-        resolve: resolve as (value: unknown) => void,
-        reject,
+      const job: PendingJob = { id, timer: null, resolve, reject }
+      if (operationTimeoutMs > 0) {
+        job.timer = setTimeout(() => {
+          job.timer = null
+          if (!entry.destroyed && entry.activeJob === job) {
+            reportWorkerError(
+              'shared.bcrypt_worker_timeout',
+              '[internal] Bcrypt worker operation timed out',
+              { op: payload.op, timeoutMs: operationTimeoutMs },
+            )
+            destroyWorker(entry, new Error('[internal] Bcrypt worker operation timed out'))
+          }
+        }, operationTimeoutMs)
+        job.timer.unref()
       }
+      entry.activeJob = job
       try {
         entry.worker.postMessage({ id, ...payload })
-      } catch {
+      } catch (error) {
+        const errorCode = extractSafeErrorCode(error)
+        reportWorkerError(
+          'shared.bcrypt_worker_failed',
+          '[internal] Failed to dispatch bcrypt worker job',
+          { idle: false, ...(errorCode ? { errorCode } : {}) },
+        )
         destroyWorker(entry, new Error('[internal] Failed to dispatch bcrypt worker job'))
       }
     })
   )
 
   const hash = async (password: string, cost: number): Promise<string> => {
-    const result = await run<unknown>({ op: 'hash', password, cost })
+    if (typeof password !== 'string' || !Number.isInteger(cost) || cost < BCRYPT_MIN_COST || cost > BCRYPT_MAX_COST) {
+      throw new Error('[internal] Invalid bcrypt hash arguments')
+    }
+    const result = await run({ op: 'hash', password, cost })
     if (typeof result !== 'string') {
       throw new Error('[internal] Bcrypt worker returned an invalid hash result')
     }
@@ -300,7 +441,10 @@ export function createBcryptWorkerPool(options: BcryptWorkerPoolOptions = {}): B
   }
 
   const compare = async (password: string, storedHash: string): Promise<boolean> => {
-    const result = await run<unknown>({ op: 'compare', password, hash: storedHash })
+    if (typeof password !== 'string' || typeof storedHash !== 'string') {
+      throw new Error('[internal] Invalid bcrypt compare arguments')
+    }
+    const result = await run({ op: 'compare', password, hash: storedHash })
     if (typeof result !== 'boolean') {
       throw new Error('[internal] Bcrypt worker returned an invalid compare result')
     }
@@ -316,8 +460,11 @@ export function createBcryptWorkerPool(options: BcryptWorkerPoolOptions = {}): B
       clearIdleTimer(entry)
       const job = entry.activeJob
       entry.activeJob = null
-      if (job) job.reject(new Error('[internal] Bcrypt worker pool disposed'))
-      return entry.worker.terminate().catch(() => undefined)
+      if (job) {
+        clearJobTimer(job)
+        job.reject(new Error('[internal] Bcrypt worker pool disposed'))
+      }
+      return terminateWorker(entry.worker)
     }))
   }
 

@@ -572,7 +572,7 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
     ))
     mockFindByEmail.mockResolvedValueOnce(verifiedUser())
     const active = POST(makeRequest(baseBody()))
-    for (let i = 0; i < 20 && releases.length === 0; i += 1) {
+    for (let attempt = 0; attempt < 20 && releases.length === 0; attempt += 1) {
       await new Promise((resolve) => setImmediate(resolve))
     }
     expect(releases).toHaveLength(1)
