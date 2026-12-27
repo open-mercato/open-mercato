@@ -152,6 +152,10 @@ describe('customers.update_deal_stage — contract', () => {
     const result = tool.inputSchema.safeParse({ dealId: DEAL_ID, toPipelineStageId: STAGE_ID })
     expect(result.success).toBe(true)
   })
+
+  it('refuses to discard unknown closure fields', () => {
+    expect(tool.inputSchema.safeParse({ dealId: DEAL_ID, toStage: 'lost', lossReason: 'Unknown' }).success).toBe(false)
+  })
 })
 
 describe('customers.update_deal_stage — loadBeforeRecord', () => {
@@ -304,7 +308,7 @@ describe('customers.update_deal_stage — loadBeforeRecord', () => {
       updatedAt,
     }
     findOneWithDecryptionMock.mockResolvedValueOnce(deal)
-    const ctx = makeMutationCtx()
+    const ctx = makeMutationCtx({ userFeatures: ['customers.deals.manage', 'sales.reopen'] })
     const before = await tool.loadBeforeRecord!(
       { dealId: DEAL_ID, toStage: 'open' } as any,
       ctx as any,
@@ -560,6 +564,79 @@ describe('customers.update_deal_stage — handler delegates to API runner', () =
     expect(operation.body.id).toBe(DEAL_ID)
     expect(operation.body.tenantId).toBe('tenant-1')
     expect(operation.body.organizationId).toBe('org-1')
+  })
+
+  it('previews and executes the same loss reason, notes and version for a canonical stage ID', async () => {
+    const pipelineId = 'c1b2c3d4-e5f6-4f01-8f02-0123456789ab'
+    const reasonId = 'e1b2c3d4-e5f6-4f01-8f02-0123456789ab'
+    const version = '2026-04-18T12:00:00.000Z'
+    const deal = {
+      id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open',
+      updatedAt: new Date(version), pipelineId,
+    }
+    const input = {
+      dealId: DEAL_ID, toPipelineStageId: STAGE_ID, closureOutcome: 'lost',
+      lossReasonId: reasonId, lossNotes: 'Budget frozen',
+    }
+    const stage = { id: STAGE_ID, pipelineId, label: 'Lost' }
+    findOneWithDecryptionMock.mockResolvedValueOnce(deal).mockResolvedValueOnce(stage)
+      .mockResolvedValueOnce(deal).mockResolvedValueOnce(stage)
+      .mockResolvedValueOnce({ ...deal, ...input, status: 'lost', pipelineStageId: STAGE_ID })
+    const dictionary = { id: WIN_STAGE_ID, key: 'sales.deal_loss_reason', organizationId: 'org-1' }
+    runMock.mockImplementation(async ({ path, method }: { path: string; method: string }) => ({
+      success: true,
+      data: method === 'PUT' ? { ok: true } : {
+        items: path === '/dictionaries' ? [dictionary] : [{ id: reasonId, value: 'no_budget', label: 'No budget' }],
+        total: 1, hasMore: false,
+      },
+    }))
+    const ctx = makeMutationCtx({ userFeatures: ['customers.deals.manage', 'dictionaries.view'] })
+    const preview = await tool.loadBeforeRecord!(input, ctx as never)
+    expect(preview?.after).toMatchObject({
+      closureOutcome: 'lost', lossReasonId: reasonId, lossNotes: 'Budget frozen', pipelineStageId: STAGE_ID,
+    })
+    expect(preview?.display?.after?.lossReasonId).toBe('No budget')
+    expect(runMock.mock.calls.every(([request]) => request.method === 'GET')).toBe(true)
+    await tool.handler(input, { ...ctx, expectedRecordVersions: { [DEAL_ID]: version } } as never)
+    expect(runMock).toHaveBeenLastCalledWith({
+      method: 'PUT', path: '/customers/deals', expectedUpdatedAt: version,
+      body: { id: DEAL_ID, tenantId: deal.tenantId, organizationId: deal.organizationId,
+        status: 'lost', closureOutcome: 'lost', lossReasonId: reasonId, lossNotes: 'Budget frozen', pipelineStageId: STAGE_ID },
+    })
+  })
+
+  it('refuses loss metadata on a win and a generic reopen without sales.reopen', async () => {
+    const deal = { id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'lost', closureOutcome: 'lost' }
+    findOneWithDecryptionMock.mockResolvedValue(deal)
+    const ctx = makeMutationCtx()
+    await expect(tool.handler({ dealId: DEAL_ID, toStage: 'win', lossNotes: 'Discarded' }, ctx as never)).rejects.toThrow(/lost outcome/)
+    await expect(tool.handler({ dealId: DEAL_ID, toStage: 'open' }, ctx as never)).rejects.toThrow(/sales.reopen/)
+    expect(runMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a missing or conflicting outcome on a canonical terminal stage', async () => {
+    const deal = { id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open' }
+    const stage = { id: STAGE_ID, label: 'Closed Lost' }
+    const ctx = makeMutationCtx()
+    const raw = { dealId: DEAL_ID, toPipelineStageId: STAGE_ID }
+    findOneWithDecryptionMock.mockResolvedValueOnce(deal).mockResolvedValueOnce(stage)
+      .mockResolvedValueOnce(deal).mockResolvedValueOnce(stage)
+    await expect(tool.loadBeforeRecord!(raw, ctx as never)).rejects.toThrow(/closureOutcome/)
+    await expect(tool.handler({ ...raw, closureOutcome: 'won' }, ctx as never)).rejects.toThrow(/closureOutcome/)
+    expect(runMock).not.toHaveBeenCalled()
+  })
+
+  it('will not use a loss reason belonging to a different organization', async () => {
+    findOneWithDecryptionMock.mockResolvedValue({
+      id: DEAL_ID, tenantId: 'tenant-1', organizationId: 'org-1', status: 'open',
+    })
+    runMock.mockResolvedValue({ success: true, data: { items: [
+      { id: WIN_STAGE_ID, key: 'sales.deal_loss_reason', organizationId: 'org-2' },
+    ] } })
+    const ctx = makeMutationCtx({ userFeatures: ['customers.deals.manage', 'dictionaries.view'] })
+    await expect(tool.loadBeforeRecord!({ dealId: DEAL_ID, toStage: 'lost', lossReasonId: STAGE_ID }, ctx as never))
+      .rejects.toThrow(/configured reason/)
+    expect(runMock).toHaveBeenCalledTimes(1)
   })
 
   it('uses the same tenant canonical spelling in preview and API mutation', async () => {

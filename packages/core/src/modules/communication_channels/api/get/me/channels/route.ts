@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveSessionReadUserId } from '@open-mercato/shared/lib/ai/session-user'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -29,6 +30,9 @@ export async function GET(req: Request): Promise<Response> {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
+  const userId = resolveSessionReadUserId(auth)
+  if (!userId) return NextResponse.json({ items: [], total: 0, automaticSyncEnabled: false })
+
   const container = await createRequestContainer()
   const em = (container.resolve('em') as EntityManager).fork()
 
@@ -38,7 +42,7 @@ export async function GET(req: Request): Promise<Response> {
     {
       tenantId: auth.tenantId as string,
       organizationId: (auth as { orgId?: string | null }).orgId ?? null,
-      userId: auth.sub as string,
+      userId,
       deletedAt: null,
     },
     { orderBy: { createdAt: 'desc' } },

@@ -9,8 +9,8 @@
  * `customers.list_people` is now an API-backed wrapper over
  * `GET /api/customers/people`. The `companyId` AI input has no inclusion
  * equivalent on the route (the route exposes `excludeLinkedCompanyId` only)
- * so it is pre-resolved against `CustomerPersonProfile.company` and threaded
- * through the route's `ids` filter.
+ * so active affiliations and legacy profile assignments are pre-resolved
+ * and threaded through the route's `ids` filter.
  *
  * Phase 3c of the same spec migrates `customers.get_person` to a single
  * in-process call to `GET /api/customers/people/<id>?include=...` (the
@@ -26,14 +26,17 @@ import {
 } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { isInAiToolScope, resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import {
-  CustomerPersonProfile,
-} from '../data/entities'
+import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { CustomerPersonCompanyLink, CustomerPersonProfile } from '../data/entities'
+import { filterActivePersonCompanyLinks, withActiveCustomerPersonCompanyLinkFilter } from '../lib/personCompanyLinkTable'
 import { assertTenantScope, type CustomersAiToolDefinition } from './types'
+import { selectedCustomerIds } from './intake-selection'
 import { buildPersonCitationLabel } from '../lib/recordLinks'
 import { registerCitations, registerCustomerListCitations, toCustomerCitation } from './_citations'
 import {
   buildRelatedRecords,
+  canReadCustomerParents,
   resolveEm,
   toCustomerListSummary,
   toIso,
@@ -44,11 +47,12 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000'
 
 const listPeopleInput = z
   .object({
+    ids: selectedCustomerIds,
     q: z.string().trim().optional().describe('Optional search text matched against display name / email / phone. Omit or leave empty to list all.'),
     limit: z.number().int().min(1).max(100).optional().describe('Maximum rows to return (default 50, max 100).'),
     offset: z.number().int().min(0).optional().describe('Number of rows to skip (default 0).'),
     tags: z.array(z.string().uuid()).optional().describe('Restrict to persons carrying at least one of these tag ids.'),
-    companyId: z.string().uuid().optional().describe('Restrict to persons linked to the given company entity.'),
+    companyId: z.string().uuid().optional().describe('Restrict to active primary and secondary affiliations, including legacy profile assignments. Requires company view access.'),
   })
   .passthrough()
 
@@ -88,6 +92,46 @@ type ListPeopleOutput = {
   offset: number
 }
 
+async function activeCompanyPersonIds(ctx: AiToolExecutionContext, companyId: string, selected?: string[]): Promise<string[]> {
+  const requiredFeatures = ['customers.people.view', 'customers.companies.view']
+  if (!authorizeFeatures(requiredFeatures, { grantedFeatures: ctx.userFeatures, unrestricted: ctx.isSuperAdmin })) return []
+  const scope = await resolveAiToolScope({ ...ctx, tool: { requiredFeatures } })
+  if (scope.denyAll) return []
+  const access = resolveAiToolRecordReadGuard(ctx, requiredFeatures)
+  if (!(await canReadCustomerParents(access, { entityId: companyId }))) return []
+  const em = resolveEm(ctx)
+  const where = { ...scope.where, company: companyId }
+  const active = await withActiveCustomerPersonCompanyLinkFilter(em, {
+    ...where,
+    ...(selected ? { person: { $in: selected } } : {}),
+  }, 'customers.list_people')
+  const [profiles, links] = await Promise.all([
+    findWithDecryption(em, CustomerPersonProfile, {
+      ...where,
+      entity: {
+        ...(selected ? { id: { $in: selected } } : {}),
+        deletedAt: null,
+        personCompanyLinks: { $none: { ...where, deletedAt: null, employmentStatus: 'ended' } },
+      },
+    }, { fields: ['entity', 'tenantId', 'organizationId'] }, scope),
+    findWithDecryption(em, CustomerPersonCompanyLink, active, {
+      fields: ['person', 'tenantId', 'organizationId', 'employmentStatus', 'deletedAt'],
+    }, scope),
+  ])
+  const ids = new Set<string>()
+  const addPerson = (person: string | { id: string } | null | undefined) => {
+    const id = typeof person === 'string' ? person : person?.id
+    if (id && (!selected || selected.includes(id.toLowerCase()))) ids.add(id)
+  }
+  for (const profile of profiles) {
+    if (isInAiToolScope(profile, scope)) addPerson(profile.entity)
+  }
+  for (const link of filterActivePersonCompanyLinks(links)) {
+    if (isInAiToolScope(link, scope)) addPerson(link.person)
+  }
+  return [...ids]
+}
+
 const listPeopleTool = Object.assign(defineApiBackedAiTool<ListPeopleInput, ListPeopleApiResponse, ListPeopleOutput>({
   name: 'customers.list_people',
   displayName: 'List people',
@@ -108,32 +152,13 @@ const listPeopleTool = Object.assign(defineApiBackedAiTool<ListPeopleInput, List
     if (input.q?.trim()) query.search = input.q.trim()
     if (input.tags && input.tags.length > 0) query.tagIds = input.tags.join(',')
 
+    const selected = selectedCustomerIds.parse(input.ids)
     if (input.companyId) {
-      const scope = await resolveAiToolScope(ctx)
-      const em = resolveEm(ctx)
-      const profiles = scope.denyAll
-        ? []
-        : await findWithDecryption(
-            em,
-            CustomerPersonProfile,
-            { ...scope.where, company: input.companyId },
-            undefined,
-            scope,
-          )
-      const ids = profiles
-        .filter((profile) => isInAiToolScope(profile, scope))
-        .map((profile) => {
-          const entity = (profile as { entity?: unknown }).entity
-          if (!entity) return null
-          if (typeof entity === 'string') return entity
-          const candidate = (entity as { id?: unknown }).id
-          return typeof candidate === 'string' ? candidate : null
-        })
-        .filter((value): value is string => typeof value === 'string' && value.length > 0)
+      const ids = await activeCompanyPersonIds(ctx, input.companyId, selected)
       // Empty match — feed a non-existent uuid so the route returns
       // { items: [], total: 0 } without us bypassing the API.
       query.ids = ids.length ? ids.join(',') : NIL_UUID
-    }
+    } else if (selected) query.ids = selected.join(',')
 
     const operation: AiApiOperationRequest = {
       method: 'GET',
@@ -180,7 +205,7 @@ const getPersonTool: CustomersAiToolDefinition = {
   name: 'customers.get_person',
   displayName: 'Get person',
   description:
-    'Fetch a person customer record by id with profile fields and (optionally) notes, activities, deals, addresses, tasks, tags, and custom fields. Returns { found: false } when the record is outside tenant/org scope or missing.',
+    'Fetch a person by id with profile fields, visible primary and secondary company affiliations, custom fields and optionally notes, activities, deals, addresses, tasks and tags. Returns { found: false } outside tenant/org scope or when missing.',
   inputSchema: getPersonInput,
   requiredFeatures: ['customers.people.view'],
   tags: ['read', 'customers', 'citations'],
@@ -263,6 +288,9 @@ const getPersonTool: CustomersAiToolDefinition = {
           }
         : null,
       customFields,
+      companies: Array.isArray(data.companies)
+        ? data.companies.map(({ id, displayName, isPrimary }) => ({ id, displayName, isPrimary }))
+        : [],
       related,
     }
   },

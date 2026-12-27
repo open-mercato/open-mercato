@@ -69,7 +69,7 @@ disagree, then fix the table.
 
 ## Not gated
 
-- `ai_assistant` TC-AI-MCP-APPROVAL-015 and TC-AI-MCP-APPROVAL-017 run in the default ephemeral
+- `ai_assistant` TC-AI-MCP-APPROVAL-015, TC-AI-MCP-APPROVAL-017 and TC-AI-MCP-CRM-020 run in the default ephemeral
   lane because the ephemeral runner starts both the app and Playwright with `NODE_ENV=production`,
   where unset `OM_MCP_MUTATION_MODE` defaults to `approval`. They skip only when
   `OM_MCP_MUTATION_MODE` is explicitly overridden to `direct` or `deny`.

@@ -1,0 +1,226 @@
+/**
+ * Reference MCP worker for an unambiguous new inquiry. Run one worker per
+ * source under the queue's lease. Store the checkpoint durably before returning
+ * from save(). Only the human approval console can release a proposed write.
+ */
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { createHash } from 'node:crypto'
+import { z } from 'zod'
+import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
+import { MCP_EFFECT_ID_META } from '../lib/mcp-effect'
+
+const id = z.string().uuid()
+const appointment = z.strictObject({
+  ownerUserId: id,
+  scheduledAt: z.string().datetime().refine(value => Date.parse(value) % 60_000 === 0, 'Use a whole UTC minute'),
+  timezone: z.string().min(1).refine(value => {
+    try {
+      return !!new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone
+    } catch { return false }
+  }, 'Select an IANA time zone'),
+  interactionType: z.string().trim().min(1).max(100),
+  title: z.string().trim().min(1).max(500),
+})
+const recordedAppointment = appointment.extend({
+  id, entityId: id, dealId: id, status: z.string().min(1),
+}).strip()
+const lead = z.strictObject({
+  sourceId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/),
+  source: z.enum(['form', 'import', 'referral', 'inbox']),
+  company: z.string().trim().min(1).max(200),
+  firstName: z.string().trim().min(1).max(120),
+  lastName: z.string().trim().min(1).max(120),
+  email: z.string().email().max(320),
+  phone: z.string().trim().max(50).refine(value => isValidPhoneNumber(value)).optional(),
+  title: z.string().trim().min(1).max(200),
+  pipelineId: id.optional(),
+  pipelineStageId: id.optional(),
+  followUp: appointment,
+})
+const step = z.enum(['company', 'person', 'deal', 'followUp', 'handoff'])
+const checkpoint = z.strictObject({
+  binding: z.string().min(1),
+  fingerprint: z.string(),
+  receipts: z.partialRecord(step, z.strictObject({
+    actionId: id.optional(), recordId: id.optional(), firstInFlightAt: z.number().optional(),
+  })),
+  followUpFingerprint: z.string().optional(),
+  handoffFingerprint: z.string().optional(),
+})
+const decision = z.object({
+  status: z.string(),
+  executionResult: z.object({ recordId: id.optional() }).nullish(),
+})
+const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
+function appointmentFingerprint({ title, ownerUserId, interactionType, scheduledAt, timezone }: z.output<typeof appointment>) {
+  return hash({ title, ownerUserId, interactionType, scheduledAt: new Date(scheduledAt).toISOString(), timezone })
+}
+
+export type CrmInquiry = z.input<typeof lead>
+export type CrmCheckpoint = z.output<typeof checkpoint>
+export type CrmJournal = {
+  /** Stable tenant, organization and credential ID. Never pass a credential secret. */
+  binding: string
+  load: (sourceId: string) => Promise<CrmCheckpoint | null>
+  save: (sourceId: string, value: CrmCheckpoint) => Promise<void>
+}
+type Step = z.infer<typeof step>
+type Outcome =
+  | { state: 'review'; reason: string; actionId?: string }
+  | { state: 'waiting'; step: Step; actionId: string }
+  | { state: 'ready' | 'handed_off' | 'lost'; companyId: string; personId: string; dealId: string; followUpId: string; handoffId?: string }
+
+export async function advanceCrmLead(
+  client: Pick<Client, 'callTool' | 'getServerCapabilities'>,
+  journal: CrmJournal,
+  inquiry: CrmInquiry,
+  handoff?: z.input<typeof appointment>,
+): Promise<Outcome> {
+  const capability = client.getServerCapabilities()?.experimental?.[MCP_EFFECT_ID_META]
+  if (!z.object({ version: z.literal(1) }).safeParse(capability).success) {
+    return { state: 'review', reason: 'Server does not advertise approval receipts.' }
+  }
+  const input = lead.parse(inquiry)
+  const { sourceId, source } = input
+  const fingerprint = hash({ ...input, followUp: { ownerUserId: input.followUp.ownerUserId } })
+  const saved = await journal.load(sourceId)
+  const state = checkpoint.parse(saved ?? { binding: journal.binding, fingerprint, receipts: {} })
+  if (state.binding !== journal.binding || state.fingerprint !== fingerprint) {
+    return { state: 'review', reason: 'The source or operating identity changed. Reconcile the original receipts.' }
+  }
+  if (state.followUpFingerprint && state.followUpFingerprint !== appointmentFingerprint(input.followUp)) {
+    return { state: 'review', reason: 'Reconcile the existing appointment before changing the schedule.' }
+  }
+  const save = () => journal.save(sourceId, structuredClone(state))
+  const call = async (name: string, args: Record<string, unknown>, effect?: Step) => {
+    const response = await client.callTool({
+      name, arguments: args,
+      ...(effect ? { _meta: { [MCP_EFFECT_ID_META]: `${sourceId}.${effect}` } } : {}),
+    })
+    if (response.isError) throw new Error(`CRM tool refused ${name}. Reconcile before retrying.`)
+    if (response.structuredContent) return response.structuredContent
+    const text = z.array(z.object({ type: z.literal('text'), text: z.string() })).nonempty().parse(response.content)
+    return JSON.parse(text[0].text) as unknown
+  }
+
+  async function propose(key: Step, tool: string, args: Record<string, unknown>): Promise<string | Outcome> {
+    const current = state.receipts[key]
+    if (current?.recordId) return current.recordId
+    const receipt = current ?? {}
+    state.receipts[key] = receipt
+    if (!receipt.actionId) {
+      // Save intent first. If the response is lost, the same effect recovers
+      // the original action even if the operator has already decided.
+      await save()
+      const queued = await call(tool, args, key)
+      receipt.actionId = z.object({ pendingActionId: id }).parse(queued).pendingActionId
+      await save()
+    }
+    const actionId = receipt.actionId
+    const result = decision.parse(await call('ai_assistant.get_pending_action', { pendingActionId: actionId }))
+    if (result.status === 'pending') return { state: 'waiting', step: key, actionId }
+    // A claim can be confirmed before execution starts. Keep polling the
+    // same action for up to five minutes, including across worker restarts.
+    if (result.status === 'executing' || (result.status === 'confirmed' && !result.executionResult)) {
+      if (!receipt.firstInFlightAt) {
+        receipt.firstInFlightAt = Date.now()
+        await save()
+      }
+      if (Date.now() - receipt.firstInFlightAt < 300_000) return { state: 'waiting', step: key, actionId }
+    }
+    if (result.status !== 'confirmed' || !result.executionResult?.recordId) {
+      return { state: 'review', reason: `Reconcile ${key} (${result.status}) before continuing.`, actionId }
+    }
+    receipt.recordId = result.executionResult.recordId
+    await save()
+    return receipt.recordId
+  }
+
+  if (!state.receipts.company) {
+    const matches = z.object({ people: z.array(z.unknown()), companies: z.array(z.unknown()), needsReview: z.boolean() })
+      .parse(await call('customers.match_lead', { email: input.email, phone: input.phone }))
+    const accounts = z.object({ total: z.number(), items: z.array(z.unknown()), totalIsCapped: z.boolean() })
+      .parse(await call('customers.list_companies', { q: input.company, limit: 2 }))
+    if (matches.needsReview || matches.people.length || matches.companies.length ||
+        accounts.totalIsCapped || accounts.total || accounts.items.length) {
+      return { state: 'review', reason: 'Possible existing customer. Resolve the match and affiliations first.' }
+    }
+  }
+
+  const ownerUserId = input.followUp.ownerUserId
+  const companyId = await propose('company', 'customers.create_company', { displayName: input.company, ownerUserId, source })
+  if (typeof companyId !== 'string') return companyId
+  const personId = await propose('person', 'customers.create_person', {
+    firstName: input.firstName, lastName: input.lastName, primaryEmail: input.email,
+    primaryPhone: input.phone, companyEntityId: companyId, ownerUserId, source,
+  })
+  if (typeof personId !== 'string') return personId
+  const dealId = await propose('deal', 'customers.create_deal', {
+    title: input.title, source, ownerUserId, companyIds: [companyId], personIds: [personId],
+    primaryPersonEntityId: personId, pipelineId: input.pipelineId, pipelineStageId: input.pipelineStageId,
+  })
+  if (typeof dealId !== 'string') return dealId
+
+  async function verifyWork(interactionId: string, fingerprint?: string) {
+    const current = recordedAppointment.safeParse(await call('customers.get_interaction', { interactionId }))
+    return current.success && current.data.id === interactionId && current.data.entityId === personId &&
+      current.data.dealId === dealId && !['canceled', 'cancelled'].includes(current.data.status) &&
+      appointmentFingerprint(current.data) === fingerprint
+  }
+  async function schedule(key: 'followUp' | 'handoff', details: z.output<typeof appointment>) {
+    if (!state.receipts[key]) {
+      const { scheduledAt, timezone, ownerUserId, interactionType } = details
+      if (Date.parse(scheduledAt) <= Date.now()) {
+        return { state: 'review' as const, reason: 'Choose a future time before submitting the appointment.' }
+      }
+      const settings = z.object({ types: z.array(z.object({ key: z.string() })) })
+        .parse(await call('customers.get_interaction_settings', {}))
+      if (!settings.types.some(type => type.key === interactionType)) {
+        return { state: 'review' as const, reason: 'Select a permitted interaction type.' }
+      }
+      const conflicts = z.object({ hasConflicts: z.boolean() })
+        .parse(await call('customers.check_interaction_conflicts', { ownerUserId, scheduledAt, timezone }))
+      if (conflicts.hasConflicts) return { state: 'review' as const, reason: 'Resolve the scheduling conflict.' }
+    }
+    if (key === 'followUp') state.followUpFingerprint = appointmentFingerprint(details)
+    else state.handoffFingerprint = appointmentFingerprint(details)
+    const result = await propose(key, 'customers.schedule_interaction', {
+      ...details, personId, dealId, requiredDealState: key === 'handoff' ? 'won' : 'open',
+    })
+    if (typeof result === 'string' && !await verifyWork(result, appointmentFingerprint(details))) {
+      return { state: 'review' as const, reason: 'The appointment changed or was cancelled. Reconcile the original interaction.' }
+    }
+    return result
+  }
+  const history = z.object({ dealId: id, closureOutcome: z.string().nullish(), status: z.string(), closedAt: z.string().nullish() })
+    .parse(await call('customers.get_deal_history', { dealId }))
+  if (history.dealId !== dealId) throw new Error('Deal history does not match the inquiry')
+  if (!state.receipts.followUp && (history.closureOutcome || history.closedAt || !['open', 'in_progress'].includes(history.status))) {
+    return { state: 'review', reason: 'The opportunity is no longer open. Stop qualification and reconcile the deal.' }
+  }
+  const followUpId = await schedule('followUp', input.followUp)
+  if (typeof followUpId !== 'string') return followUpId
+  const records = { companyId, personId, dealId, followUpId }
+  if (history.closureOutcome === 'lost') return { state: 'lost', ...records }
+  if (!handoff) {
+    const handoffId = state.receipts.handoff?.recordId
+    if (handoffId) {
+      if (history.closureOutcome !== 'won' || !await verifyWork(handoffId, state.handoffFingerprint)) {
+        return { state: 'review', reason: 'Reconcile the deal and its original handoff.' }
+      }
+      return { state: 'handed_off', ...records, handoffId }
+    }
+    if (state.receipts.handoff) return {
+      state: 'review', actionId: state.receipts.handoff.actionId, reason: 'Resume with the original handoff instructions.',
+    }
+    return { state: 'ready', ...records }
+  }
+  const instructions = appointment.parse(handoff)
+  if (state.handoffFingerprint && state.handoffFingerprint !== appointmentFingerprint(instructions)) {
+    return { state: 'review', reason: 'Reconcile the previous handoff before changing its owner or date.' }
+  }
+  if (history.closureOutcome !== 'won') return { state: 'review', reason: 'Verify a win before handoff.' }
+  const handoffId = await schedule('handoff', instructions)
+  return typeof handoffId === 'string' ? { state: 'handed_off', ...records, handoffId } : handoffId
+}

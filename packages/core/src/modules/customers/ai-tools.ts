@@ -18,6 +18,10 @@ import activitiesTasksAiTools from './ai-tools/activities-tasks-pack'
 import addressesTagsAiTools from './ai-tools/addresses-tags-pack'
 import settingsAiTools from './ai-tools/settings-pack'
 import dealAnalyzerAiTools from './ai-tools/deal-analyzer-pack'
+import intakeAiTools from './ai-tools/intake-pack'
+import opportunityAiTools from './ai-tools/opportunity-pack'
+import followUpAiTools from './ai-tools/follow-up-pack'
+import outreachAiTools from './ai-tools/outreach-pack'
 import type { CustomersAiToolDefinition } from './ai-tools/types'
 
 export const aiTools: CustomersAiToolDefinition[] = [
@@ -28,6 +32,10 @@ export const aiTools: CustomersAiToolDefinition[] = [
   ...addressesTagsAiTools,
   ...settingsAiTools,
   ...dealAnalyzerAiTools,
+  ...intakeAiTools,
+  ...opportunityAiTools,
+  ...followUpAiTools,
+  ...outreachAiTools,
 ]
 
 export default aiTools

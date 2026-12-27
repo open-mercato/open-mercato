@@ -297,6 +297,15 @@ describe('pending-action-recheck channel branching', () => {
     expect(result).toMatchObject({ ok: false, status: 403, code: 'requester_revoked' })
   })
 
+  it('raw rows fail before execution when the key was moved to a different organization', async () => {
+    findOneWithDecryptionMock.mockResolvedValueOnce(liveApiKey({ organizationId: 'org-2' }))
+    const result = await runPendingActionRechecks({
+      action: makeAction(), tool: makeTool(), agent: null, ctx: makeCtx(), exposureConfig: exposure(), now: NOW,
+    })
+    expect(result).toMatchObject({ ok: false, code: 'requester_revoked' })
+    expect(loadAclMock).not.toHaveBeenCalled()
+  })
+
   it('raw rows fail with requester_revoked when the API key belongs to another tenant', async () => {
     findOneWithDecryptionMock.mockResolvedValueOnce(liveApiKey({ tenantId: 'tenant-2' }))
     const result = await runPendingActionRechecks({

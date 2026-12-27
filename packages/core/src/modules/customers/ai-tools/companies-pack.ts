@@ -19,6 +19,7 @@ import {
   type AiToolExecutionContext,
 } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { assertTenantScope, type CustomersAiToolDefinition, type CustomersToolContext } from './types'
+import { selectedCustomerIds } from './intake-selection'
 import { buildCompanyCitationLabel } from '../lib/recordLinks'
 import { registerCitations, registerCustomerListCitations, toCustomerCitation } from './_citations'
 import {
@@ -30,6 +31,7 @@ import {
 
 const listCompaniesInput = z
   .object({
+    ids: selectedCustomerIds,
     q: z.string().trim().optional().describe('Search text matched against display name / email / domain. Omit or leave empty to list all.'),
     limit: z.number().int().min(1).max(100).optional().describe('Maximum rows to return (default 50, max 100).'),
     offset: z.number().int().min(0).optional().describe('Number of rows to skip (default 0).'),
@@ -102,6 +104,8 @@ const listCompaniesTool = Object.assign(defineApiBackedAiTool<
     }
     if (input.q?.trim()) query.search = input.q.trim()
     if (input.tags && input.tags.length > 0) query.tagIds = input.tags.join(',')
+    const selected = selectedCustomerIds.parse(input.ids)
+    if (selected) query.ids = selected.join(',')
 
     const operation: AiApiOperationRequest = {
       method: 'GET',

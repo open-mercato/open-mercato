@@ -36,6 +36,7 @@ jest.mock(
 
 import './scope-fixture'
 import peopleAiTools from '../../ai-tools/people-pack'
+import type { CustomersToolContext } from '../../ai-tools/types'
 import { knownFeatureIds, makeCtx } from './shared'
 
 function findTool(name: string) {
@@ -127,12 +128,19 @@ describe('customers.list_people', () => {
     )
   })
 
-  it('limits company matching to allowed organizations when none is selected', async () => {
+  it('unions legacy and active secondary affiliations within allowed organizations and deduplicates linked people', async () => {
     findWithDecryptionMock.mockResolvedValueOnce([
       { entity: { id: 'p1' }, tenantId: 'tenant-1', organizationId: 'org-1' },
       { entity: 'p2', tenantId: 'tenant-1', organizationId: 'org-1' },
       { entity: null, tenantId: 'tenant-1', organizationId: 'org-1' },
       { entity: 'p3', tenantId: 'tenant-1', organizationId: 'org-2' },
+    ]).mockResolvedValueOnce([
+      { person: 'p2', tenantId: 'tenant-1', organizationId: 'org-1', employmentStatus: 'active' },
+      { person: { id: 'p4' }, tenantId: 'tenant-1', organizationId: 'org-1', isPrimary: false, employmentStatus: 'active' },
+      { person: 'p5', tenantId: 'tenant-1', organizationId: 'org-1', employmentStatus: 'ended' },
+      { person: 'p6', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: new Date() },
+      { person: 'p7', tenantId: 'tenant-1', organizationId: 'org-2' },
+      { person: 'p8', tenantId: 'tenant-2', organizationId: 'org-1' },
     ])
     runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
     const ctx = makeCtx({ organizationId: null, allowedOrganizationIds: ['org-1'] })
@@ -140,17 +148,58 @@ describe('customers.list_people', () => {
       { companyId: '33333333-3333-3333-3333-333333333333' },
       ctx as any,
     )
-    expect(findWithDecryptionMock.mock.calls[0][2]).toEqual({
+    const scopedCompany = {
       tenantId: 'tenant-1',
       organizationId: { $in: ['org-1'] },
       company: '33333333-3333-3333-3333-333333333333',
+    }
+    expect(findWithDecryptionMock.mock.calls[0][2]).toMatchObject({
+      ...scopedCompany,
+      entity: { personCompanyLinks: { $none: { ...scopedCompany, employmentStatus: 'ended', deletedAt: null } } },
+    })
+    expect(findWithDecryptionMock.mock.calls[1][2]).toEqual({
+      ...scopedCompany, employmentStatus: 'active', deletedAt: null,
     })
     const operation = runMock.mock.calls[0][0]
-    expect(operation.query.ids).toBe('p1,p2')
+    expect(operation.query.ids).toBe('p1,p2,p4')
+  })
+
+  it('intersects selected person IDs with active company affiliations and fails closed on empty overlap', async () => {
+    const companyId = 'c198b3bc-5f23-4f2d-ac36-b412bee3fe93'
+    const selected = '06ad27b4-9a9f-4568-93e1-cf54b7cac485'
+    const outside = '37971547-c7ea-4fd7-930f-d65e8c1f6192'
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const ctx = makeCtx({ userFeatures: ['customers.*'] }) as unknown as CustomersToolContext
+    findWithDecryptionMock.mockResolvedValueOnce([{ ...scope, entity: outside }])
+      .mockResolvedValueOnce([{ ...scope, person: selected, isPrimary: false }])
+      .mockResolvedValueOnce([{ ...scope, entity: outside }])
+      .mockResolvedValueOnce([])
+    runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
+    await tool.handler({ companyId, ids: [selected] }, ctx)
+    expect(findWithDecryptionMock.mock.calls[0][2].entity.id).toEqual({ $in: [selected] })
+    expect(findWithDecryptionMock.mock.calls[1][2].person).toEqual({ $in: [selected] })
+    expect(runMock.mock.calls[0][0].query.ids).toBe(selected)
+    await tool.handler({ companyId, ids: [selected] }, ctx)
+    expect(runMock.mock.calls[1][0].query.ids).toBe('00000000-0000-0000-0000-000000000000')
+  })
+
+  it('does not resolve affiliation IDs without company visibility or allowed organizations', async () => {
+    const input = { companyId: 'c198b3bc-5f23-4f2d-ac36-b412bee3fe93' }
+    runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
+    for (const ctx of [
+      makeCtx({ userFeatures: ['customers.people.view'] }),
+      makeCtx({ organizationId: null, allowedOrganizationIds: [] }),
+    ]) {
+      await tool.handler(input, ctx as unknown as CustomersToolContext)
+      expect(runMock).toHaveBeenLastCalledWith(expect.objectContaining({
+        query: expect.objectContaining({ ids: '00000000-0000-0000-0000-000000000000' }),
+      }))
+    }
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
   })
 
   it('feeds nil uuid as ids when companyId resolves to no people (route returns empty)', async () => {
-    findWithDecryptionMock.mockResolvedValueOnce([])
+    findWithDecryptionMock.mockResolvedValue([])
     runMock.mockResolvedValue({ success: true, statusCode: 200, data: { items: [], total: 0 } })
     const ctx = makeCtx()
     const result = (await tool.handler(
@@ -256,6 +305,10 @@ describe('customers.get_person', () => {
           companyEntityId: null,
         },
         customFields: { notes: 'vip' },
+        companies: [
+          { id: 'c1', displayName: 'Primary', isPrimary: true },
+          { id: 'c2', displayName: 'Secondary', isPrimary: false, extra: 'ignored' },
+        ],
       },
     })
     const ctx = makeCtx()
@@ -267,6 +320,10 @@ describe('customers.get_person', () => {
     const profile = result.profile as Record<string, unknown>
     expect(profile.jobTitle).toBe('CTO')
     expect(result.customFields).toEqual({ notes: 'vip' })
+    expect(result.companies).toEqual([
+      { id: 'c1', displayName: 'Primary', isPrimary: true },
+      { id: 'c2', displayName: 'Secondary', isPrimary: false },
+    ])
     expect(result.related).toBeNull()
   })
 

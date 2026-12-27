@@ -197,6 +197,25 @@ function baseInput(overrides: Partial<any> = {}) {
 }
 
 describe('AiPendingActionRepository', () => {
+  it('retains the first decision for an explicit effect across terminal states and isolates the receipt', async () => {
+    const em = mockEm()
+    const repo = new AiPendingActionRepository(em)
+    const ctx = { tenantId: tenantAlpha, organizationId: 'org-1', userId: userOne }
+    const input = baseInput({ retainDecision: true, idempotencyKey: 'receipt' })
+    const { row } = await repo.createOrReuse(input, ctx)
+    const differentPreview = { ...input, recordVersion: 'new-version' }
+    expect((await repo.createOrReuse(differentPreview, ctx)).row.id).toBe(row.id)
+    await repo.setStatus(row.id, 'cancelled', ctx, { resolvedByUserId: userOne })
+    const replay = await repo.createOrReuse(input, ctx)
+    expect(replay).toMatchObject({ created: false, row: { id: row.id, status: 'cancelled' } })
+    expect(em.__store).toHaveLength(1)
+    expect((await repo.findDecision('receipt', ctx))?.id).toBe(row.id)
+    expect(await repo.findDecision('receipt', { ...ctx, userId: userTwo })).toBeNull()
+    expect(await repo.findDecision('receipt', { ...ctx, organizationId: 'org-2' })).toBeNull()
+    expect(await repo.findDecision('receipt', { ...ctx, tenantId: tenantBeta })).toBeNull()
+    expect(await repo.findDecision('receipt', { ...ctx, userId: null })).toBeNull()
+  })
+
   it('rejects a second expected-pending claim rather than treating confirmed as a successful claim', async () => {
     const em = mockEm()
     const repo = new AiPendingActionRepository(em)

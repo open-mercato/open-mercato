@@ -1,0 +1,191 @@
+import { randomUUID } from 'node:crypto'
+import { advanceCrmLead, type CrmCheckpoint, type CrmInquiry, type CrmJournal } from '../../examples/crm-lead'
+import { MCP_EFFECT_ID_META, mcpEffectCapabilities } from '../mcp-effect'
+
+beforeEach(() => {
+  jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-27T09:00:00Z'))
+})
+afterEach(() => { jest.restoreAllMocks() })
+
+const inquiry: CrmInquiry = {
+  sourceId: 'referral.101', source: 'referral', company: 'Example',
+  firstName: 'Alex', lastName: 'Test', email: 'alex@example.invalid', title: 'Inquiry',
+  followUp: {
+    title: 'Qualify inquiry', ownerUserId: randomUUID(), scheduledAt: '2027-03-22T09:00:00Z',
+    timezone: 'Europe/Warsaw', interactionType: 'task',
+  },
+}
+
+function fixture() {
+  let saved: CrmCheckpoint | null = null
+  const journal: CrmJournal = {
+    binding: 'tenant.org.worker',
+    load: async () => structuredClone(saved),
+    save: async (_, data) => { saved = structuredClone(data) },
+  }
+  const effects = new Map<string, { actionId: string; recordId: string; name: string; args: Record<string, unknown> }>()
+  const control = {
+    failOnce: false, status: 'confirmed', match: false, conflict: false, outcome: 'open',
+    capability: 'approval', missingResult: false, interaction: {} as Record<string, unknown>,
+  }
+  const dispatch = jest.fn(async ({ name, arguments: args = {}, _meta }: {
+    name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown>
+  }) => {
+    switch (name) {
+      case 'customers.match_lead': return { people: [], companies: [], needsReview: control.match }
+      case 'customers.list_companies': return { items: [], total: 0, totalIsCapped: false }
+      case 'customers.get_interaction_settings': return { types: [{ key: 'task' }] }
+      case 'customers.check_interaction_conflicts': return { hasConflicts: control.conflict }
+      case 'customers.get_interaction': {
+        const work = [...effects.values()].find(value => value.recordId === args.interactionId)
+        if (!work) throw new Error('Unrecognized interaction')
+        return {
+          ...work.args, id: work.recordId, entityId: work.args.personId, status: 'planned',
+          scheduledAt: new Date(String(work.args.scheduledAt)).toISOString(), ...control.interaction,
+        }
+      }
+      case 'customers.get_deal_history': return { dealId: args.dealId, status: control.outcome, closureOutcome: control.outcome === 'open' ? null : control.outcome }
+      case 'ai_assistant.get_pending_action': {
+        const action = [...effects.values()].find(value => value.actionId === args.pendingActionId)
+        if (!action) throw new Error('Unrecognized action')
+        return { status: control.status, executionResult: control.missingResult ? null : { recordId: action.recordId } }
+      }
+      default: {
+        const key = _meta?.[MCP_EFFECT_ID_META]
+        if (typeof key !== 'string') throw new Error('Missing effect ID')
+        const effect = effects.get(key) ?? { actionId: randomUUID(), recordId: randomUUID(), name, args }
+        effects.set(key, effect)
+        if (control.failOnce) {
+          control.failOnce = false
+          throw new Error('Worker interrupted after commit')
+        }
+        return { pendingActionId: effect.actionId }
+      }
+    }
+  })
+  const client: Parameters<typeof advanceCrmLead>[0] = {
+    getServerCapabilities: () => mcpEffectCapabilities(control.capability),
+    callTool: async request => ({
+      content: [{ type: 'text', text: JSON.stringify(await dispatch(request)) }],
+    }),
+  }
+  const run = (input = inquiry, handoff?: CrmInquiry['followUp']) => advanceCrmLead(client, journal, input, handoff)
+  return { effects, dispatch, journal, control, run }
+}
+
+describe('supervised CRM inquiry', () => {
+  it('replays a lost response and a repeated lead without duplicating any effect', async () => {
+    const { control, run, effects, journal } = fixture()
+    control.failOnce = true
+    await expect(run()).rejects.toThrow('interrupted')
+    expect(await journal.load(inquiry.sourceId)).toMatchObject({ receipts: { company: {} } })
+    const ready = await run()
+    expect(ready.state).toBe('ready')
+    expect(await run()).toEqual(ready)
+    expect(effects.size).toBe(4)
+    const [company, person, deal, work] = [...effects.values()]
+    expect(person.args.companyEntityId).toBe(company.recordId)
+    expect(deal.args).toMatchObject({ companyIds: [company.recordId], personIds: [person.recordId] })
+    expect(work.args).toMatchObject({ dealId: deal.recordId, personId: person.recordId, ...inquiry.followUp })
+    expect(JSON.stringify(await journal.load(inquiry.sourceId))).not.toContain(inquiry.email)
+  })
+
+  it('polls the checkpoint after a worker restarts and stops for rejection or a missing execution result', async () => {
+    const { control, run, dispatch } = fixture()
+    control.status = 'pending'
+    const waiting = await run()
+    expect(waiting.state).toBe('waiting')
+    dispatch.mockClear()
+    expect(await run()).toEqual(waiting)
+    expect(dispatch.mock.calls.map(([call]) => call.name)).toEqual(['ai_assistant.get_pending_action'])
+    for (const status of ['cancelled', 'expired', 'failed']) {
+      control.status = status
+      expect((await run()).state).toBe('review')
+    }
+    control.status = 'confirmed'
+    control.missingResult = true
+    expect(await run()).toEqual(waiting)
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 301_000)
+    try {
+      expect((await run()).state).toBe('review')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('holds a possible duplicate, an unsupported server, changed identity or source and a scheduling conflict', async () => {
+    const { control, run, effects, journal } = fixture()
+    control.capability = 'direct'
+    expect((await run()).state).toBe('review')
+    control.capability = 'approval'
+    control.match = true
+    expect((await run()).state).toBe('review')
+    expect(effects.size).toBe(0)
+    control.match = false
+    control.conflict = true
+    expect((await run()).state).toBe('review')
+    expect(effects.size).toBe(3)
+    control.conflict = false
+    expect((await run({ ...inquiry, email: 'different@example.invalid' })).state).toBe('review')
+    journal.binding = 'other-org'
+    expect((await run()).state).toBe('review')
+    expect(effects.size).toBe(3)
+  })
+
+  it('allows correcting a conflict before submission and keeps the submitted time fixed', async () => {
+    const { run, control, effects } = fixture()
+    control.conflict = true
+    expect((await run()).state).toBe('review')
+    control.conflict = false
+    const followUp = { ...inquiry.followUp, scheduledAt: '2027-03-22T13:00:00Z' }
+    expect((await run({ ...inquiry, followUp })).state).toBe('ready')
+    expect(effects.get('referral.101.followUp')?.args).toMatchObject({ ...followUp, requiredDealState: 'open' })
+    expect((await run()).state).toBe('review')
+  })
+
+  it('validates names and time before intake and stops for a loss before qualification', async () => {
+    const { run, control, effects } = fixture()
+    await expect(run({ ...inquiry, firstName: 'a'.repeat(121) })).rejects.toThrow()
+    await expect(run({ ...inquiry, followUp: { ...inquiry.followUp, timezone: 'invalid' } })).rejects.toThrow()
+    await expect(run({ ...inquiry, followUp: { ...inquiry.followUp, scheduledAt: '2027-01-01T12:15:01Z' } })).rejects.toThrow()
+    expect(effects.size).toBe(0)
+    control.outcome = 'lost'
+    expect((await run()).state).toBe('review')
+    expect(effects.size).toBe(3)
+  })
+
+  it('checks current work after missed events and stops on drift without creating a replacement', async () => {
+    const { run, control, effects } = fixture()
+    expect((await run()).state).toBe('ready')
+    for (const change of [{ ownerUserId: randomUUID() }, { status: 'canceled' }, { entityId: null },
+      { scheduledAt: '2027-05-01T10:00:00Z' }, { dealId: randomUUID() }]) {
+      control.interaction = change
+      expect((await run()).state).toBe('review')
+    }
+    control.interaction = { status: 'done' }
+    expect((await run()).state).toBe('ready')
+    expect(effects.size).toBe(4)
+  })
+
+  it('only proposes one named handoff for a verified win and never converts an order', async () => {
+    const { run, control, effects } = fixture()
+    const handoff = { ...inquiry.followUp, title: 'Onboard account', ownerUserId: randomUUID() }
+    expect((await run()).state).toBe('ready')
+    control.outcome = 'lost'
+    expect((await run(inquiry, handoff)).state).toBe('lost')
+    expect(effects.size).toBe(4)
+    control.outcome = 'won'
+    const won = await run(inquiry, handoff)
+    expect(won.state).toBe('handed_off')
+    expect(await run(inquiry, handoff)).toEqual(won)
+    expect(await run()).toEqual(won)
+    control.outcome = 'open'
+    expect((await run()).state).toBe('review')
+    control.outcome = 'won'
+    expect(effects.size).toBe(5)
+    expect(effects.get('referral.101.handoff')).toMatchObject({
+      name: 'customers.schedule_interaction', args: { ...handoff, requiredDealState: 'won' },
+    })
+    expect((await run(inquiry, { ...handoff, ownerUserId: randomUUID() })).state).toBe('review')
+  })
+})

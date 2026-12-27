@@ -4,6 +4,7 @@ import { E } from '#generated/entities.ids.generated'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveSessionReadUserId } from '@open-mercato/shared/lib/ai/session-user'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -68,7 +69,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     return NextResponse.json({ error: 'Person not found' }, { status: 404 })
   }
 
-  const viewerUserId = auth.isApiKey ? null : auth.sub ?? null
+  const viewerUserId = resolveSessionReadUserId(auth)
 
   // Conversation shares this viewer benefits from, scoped to THIS Person, so the
   // Emails tab shows a handed-over history. Person-scoped, so it can never hit

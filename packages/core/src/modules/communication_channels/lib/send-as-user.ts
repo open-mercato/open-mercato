@@ -765,12 +765,23 @@ export async function validateSenderChannel(
   container: AppContainer,
   actor: SendAsUserActor,
   channelId: string,
-): Promise<{ ok: true; supportsAttachments: boolean } | SendAsUserFailure> {
+  options?: { includeIdentity?: boolean },
+): Promise<{
+  ok: true
+  supportsAttachments: boolean
+  identity?: { id: string; channelType: string; address: string | null; lifecycleGeneration: string }
+} | SendAsUserFailure> {
   const em = (container.resolve('em') as EntityManager).fork()
   const resolved = await resolveSendableChannel(em, actor, channelId)
   if (!resolved.ok) return resolved
   const adapterRegistry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
-  return { ok: true, supportsAttachments: adapterRegistry.get(resolved.channel.providerKey)?.capabilities.fileSharing === true }
+  const { id, channelType, providerKey, externalIdentifier, lifecycleGeneration } = resolved.channel
+  const supportsAttachments = adapterRegistry.get(providerKey)?.capabilities.fileSharing === true
+  if (!options?.includeIdentity) return { ok: true, supportsAttachments }
+  // Bind a reviewed draft to an owned mailbox without disclosing provider IDs,
+  // credentials or sync state. A reconnect invalidates the reviewed generation.
+  const address = channelType === 'email' ? z.string().email().max(320).safeParse(externalIdentifier).data ?? null : null
+  return { ok: true, supportsAttachments, identity: { id, channelType, address, lifecycleGeneration } }
 }
 
 /**

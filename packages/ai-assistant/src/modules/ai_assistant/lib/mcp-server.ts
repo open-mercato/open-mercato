@@ -18,6 +18,7 @@ import {
 } from './mcp-agent-tool-results'
 import { getToolRegistry } from './tool-registry'
 import { buildPendingApprovalMcpResponse, executeTool } from './tool-executor'
+import { mcpEffectCapabilities, readMcpEffect } from './mcp-effect'
 import { loadAllModuleTools, indexToolsForSearch } from './tool-loader'
 import { authenticateMcpRequest } from './auth'
 import {
@@ -169,7 +170,7 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
 
   const server = new Server(
     { name: config.name, version: config.version },
-    { capabilities: { tools: {} } }
+    { capabilities: { tools: {}, ...mcpEffectCapabilities(exposureConfig.mutationMode) } }
   )
 
   // List tools handler
@@ -268,6 +269,7 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
       let result: Awaited<ReturnType<typeof executeTool>>
       try {
         result = await executeTool(name, toolArgs, requestContext, {
+          ...readMcpEffect(request.params),
           channel: 'mcp',
           mutationMode: exposureConfig.mutationMode,
           explicitDirectMode: exposureConfig.explicitDirectMode,

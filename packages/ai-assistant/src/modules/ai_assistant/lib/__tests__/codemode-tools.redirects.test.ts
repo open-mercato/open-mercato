@@ -115,6 +115,33 @@ describe('Code Mode redirect isolation (issue #7532)', () => {
     await Promise.all([close(applicationServer), close(destinationServer)])
   })
 
+  it.each([
+    ['/api/customers/company-identifiers/duplicates', { category: 'tax', value: 'sample' }],
+    ['/api/customers/deals/reopen', { id: 'deal-1', pipelineStageId: null }],
+    ['/api/customers/people/{id}/emails', { subject: 'Contact', body: 'Fixture', userChannelId: 'mailbox' }],
+    ['/api/customers/people/{id}/emails', { retryMessageId: 'mail-1', deliveryFailureId: 'failure-1' }],
+  ] as const)('sends only business fields to strict %s with scope on the request', async (path, fields) => {
+    mockedGetApiEndpoints.mockResolvedValue([endpoint(path, 'POST')])
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ ok: true }))
+    try {
+      const suppliedScope = { tenantId: 'other-tenant', organizationId: 'other-org' }
+      const apiRequest = createApiRequestFn(context, () => {})
+      const result = await apiRequest({
+        method: 'POST', path: path.replace('{id}', 'person-1'),
+        body: { ...fields, ...suppliedScope }, query: suppliedScope,
+      })
+      expect(result).toMatchObject({ success: true })
+      const [input, init] = fetch.mock.calls[0]
+      const url = new URL(String(input))
+      expect(url.searchParams.get('tenantId')).toBe(context.tenantId)
+      expect(url.searchParams.get('organizationId')).toBe(context.organizationId)
+      expect(new Headers(init?.headers).get('x-organization-id')).toBe(context.organizationId)
+      expect(JSON.parse(String(init?.body))).toEqual(fields)
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+
   it.each([301, 302, 303, 307, 308])('blocks a %i SSO-shaped cross-origin redirect', async (status) => {
     redirectStatus = status
     const apiRequest = createApiRequestFn(context, () => {})

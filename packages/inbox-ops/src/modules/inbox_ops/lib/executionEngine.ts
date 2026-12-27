@@ -11,6 +11,7 @@ import type { InboxActionExecutionContext } from '@open-mercato/shared/modules/i
 import { InboxEmail, InboxProposal, InboxProposalAction, InboxDiscrepancy } from '../data/entities'
 import type { InboxActionStatus, InboxActionType, InboxProposalStatus } from '../data/entities'
 import { getActionBlockReason } from './actionEligibility'
+import { loadActionReview } from './proposalReview'
 import { REQUIRED_FEATURES_MAP } from './constants'
 import { formatZodErrors } from './validation'
 import { normalizeContactTypeFields } from './contactValidation'
@@ -51,6 +52,7 @@ interface ExecutionContext {
   container: AwilixContainer
   auth?: AuthContext
   entities?: CrossModuleEntities
+  expectedReviewVersion?: string
 }
 
 interface ExecutionResult {
@@ -114,7 +116,12 @@ export async function executeAction(
   let freshAction: InboxProposalAction | null
   try {
     freshAction = await em.transactional(async (transaction) => {
-      if (!await lockActiveProposal(transaction, action.proposalId, scope)) return null
+      const proposal = await lockActiveProposal(transaction, action.proposalId, scope)
+      if (!proposal) return null
+      if (ctx.expectedReviewVersion !== undefined) {
+        const current = await loadActionReview(transaction, proposal, action.id, scope, true)
+        if (!current || current.version !== ctx.expectedReviewVersion) return null
+      }
       return claimActionForExecution(transaction, action, checkedFeatures, ctx)
     })
   } catch (err) {
@@ -639,7 +646,7 @@ async function claimActionForExecution(
     transaction,
     InboxProposalAction,
     { id: action.id, proposalId: action.proposalId, ...scope, deletedAt: null },
-    undefined,
+    ctx.expectedReviewVersion !== undefined ? { refresh: true } : undefined,
     scope,
   )
   if (!claimedAction) {
@@ -744,7 +751,7 @@ export function getRequiredFeature(actionType: InboxActionType): string {
 
 const COMPANY_CONTACT_FEATURE = 'customers.companies.manage'
 
-function getRequiredFeaturesForAction(action: InboxProposalAction): string[] {
+export function getRequiredFeaturesForAction(action: InboxProposalAction): string[] {
   const baseFeature = REQUIRED_FEATURES_MAP[action.actionType]
   const baseFeatures = baseFeature ? [baseFeature] : []
   if (action.actionType !== 'create_contact' && action.actionType !== 'link_contact') return baseFeatures

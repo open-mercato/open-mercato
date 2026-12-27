@@ -26,7 +26,7 @@ import companiesAiTools from '../../ai-tools/companies-pack'
 import dealsAiTools from '../../ai-tools/deals-pack'
 import dealAnalyzerAiTools from '../../ai-tools/deal-analyzer-pack'
 import customersAiTools from '../../ai-tools'
-import { CustomerCompanyProfile, CustomerDeal, CustomerPersonProfile } from '../../data/entities'
+import { CustomerCompanyProfile, CustomerPersonProfile } from '../../data/entities'
 import { makeCtx } from './shared'
 
 const PERSON_ID = '11111111-1111-4111-8111-111111111111'
@@ -375,28 +375,13 @@ describe('customers.analyze_deals citations', () => {
   const tool = findTool('customers.analyze_deals')
 
   it('registers the ranked deals it returns', async () => {
-    findWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
-      if (entity === CustomerDeal) {
-        return [
-          {
-            id: DEAL_ID,
-            title: 'Big deal',
-            status: 'open',
-            pipelineStage: null,
-            valueAmount: '100',
-            valueCurrency: 'USD',
-            tenantId: 'tenant-1',
-            organizationId: 'org-1',
-          },
-        ]
-      }
-      return []
+    runMock.mockResolvedValue({
+      success: true,
+      data: { items: [
+        { id: DEAL_ID, title: 'Big deal', status: 'open', tenant_id: 'tenant-1', organization_id: 'org-1', last_contacted_at: null },
+      ] },
     })
     const ctx = makeCitingCtx()
-    ;(ctx.container.resolve as jest.Mock).mockImplementation((name: string) => {
-      if (name === 'em') return { find: jest.fn().mockResolvedValue([]) }
-      throw new Error(`unexpected resolve: ${name}`)
-    })
     await tool.handler({}, ctx as any)
     expect(registered(ctx)).toEqual([
       {

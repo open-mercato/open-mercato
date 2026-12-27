@@ -132,6 +132,27 @@ describe('customers.account_assistant agent definition', () => {
       'customers.manage_deal_activity',
       'customers.manage_record_comment',
       'customers.manage_record_activity',
+      'customers.create_person',
+      'customers.update_person',
+      'customers.create_company',
+      'customers.update_company',
+      'customers.manage_person_company_link',
+      'customers.manage_address',
+      'customers.manage_tag',
+      'customers.manage_entity_role',
+      'customers.create_deal',
+      'customers.update_deal',
+      'customers.manage_deal_line_item',
+      'customers.reopen_deal',
+      'customers.append_record_comment',
+      'customers.log_activity',
+      'customers.schedule_interaction',
+      'customers.assign_interaction',
+      'customers.reschedule_interaction',
+      'customers.complete_interaction',
+      'customers.cancel_interaction',
+      'customers.send_email',
+      'customers.retry_email',
     ])
     for (const tool of customersAiTools) {
       if (!tool.isMutation) continue
@@ -464,6 +485,9 @@ describe('customers.deal_analyzer demo agents', () => {
     expect(dealAnalyzer.allowedTools).toContain('customers.analyze_deals')
     expect(dealAnalyzer.allowedTools).toContain('customers.update_deal_stage')
     expect(dealAnalyzer.allowedTools).toContain('customers.list_pipeline_stages')
+    expect(dealAnalyzer.allowedTools).toContain('customers.aggregate_deals')
+    expect(dealAnalyzer.systemPrompt).toContain('pageContext.recordId')
+    expect(dealAnalyzer.systemPrompt).toContain('dealIds')
     expect(dealAnalyzer.allowedTools).not.toContain('meta.update_task_plan')
     expect(dealAnalyzer.allowedTools).not.toContain('customers.manage_record_activity')
   })

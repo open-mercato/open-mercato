@@ -467,6 +467,23 @@ describe('validateSenderChannel', () => {
     await expect(validateSenderChannel(makeContainer().container, { ...actor, userId: 'user-2' }, 'ch-1'))
       .resolves.toMatchObject({ ok: false, status: 403, code: 'channel_unavailable' })
   })
+
+  it('only includes a minimal verified mailbox identity when requested by its owner', async () => {
+    mockFindOne.mockResolvedValue({
+      id: 'ch-1', userId: actor.userId, channelType: 'email', providerKey: 'imap', lifecycleGeneration: '2',
+      isActive: true, status: 'connected', externalIdentifier: 'sender@example.test', credentialsRef: 'private',
+    })
+    const validate = (userId: string) => validateSenderChannel(
+      makeContainer().container, { ...actor, userId }, 'ch-1', { includeIdentity: true },
+    )
+    await expect(validate(actor.userId)).resolves.toEqual({
+      ok: true, supportsAttachments: true,
+      identity: { id: 'ch-1', channelType: 'email', address: 'sender@example.test', lifecycleGeneration: '2' },
+    })
+    const denied = await validate('user-2')
+    expect(denied.ok).toBe(false)
+    expect(denied).not.toHaveProperty('identity')
+  })
 })
 
 describe('sendAsUser — scheduled compose', () => {

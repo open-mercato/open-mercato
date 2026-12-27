@@ -35,6 +35,7 @@ import { runRequestScopeAfterInterceptors } from '../crud/request-after-intercep
 import { runWithDatabaseExecutionContext } from '../db/runtime'
 import { resolveApiInterceptorRoutePath } from '../modules/api-route-identity'
 import { reportTelemetryError } from '../telemetry/runtime'
+import { bindVerifiedReadUser } from './session-user'
 import type { AiToolDefinition, McpToolContext } from './tool-types'
 
 export type AiApiHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -195,6 +196,7 @@ function buildAuthEnvelope(ctx: AiToolExecutionContext, principalApiKeyId?: stri
       ? { isApiKey: true, keyId: apiKeyId, ...(apiKeyUserId ? { userId: apiKeyUserId } : {}) }
       : { userId: userId as string }),
   }
+  if (principalApiKeyId && apiKeyUserId) bindVerifiedReadUser(auth, ctx)
   return { auth, status: 'authenticated' }
 }
 

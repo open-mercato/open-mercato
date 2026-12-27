@@ -2,6 +2,8 @@
  * Shared test helpers for the customers AI tool pack tests.
  */
 import features from '../../acl'
+import dictionaryFeatures from '../../../dictionaries/acl'
+import channelFeatures from '../../../communication_channels/acl'
 
 export type FakeCtx = {
   tenantId: string | null
@@ -53,4 +55,4 @@ export function makeCtx(overrides: Partial<FakeCtx & { organizationId: string | 
   }
 }
 
-export const knownFeatureIds = new Set(features.map((entry) => entry.id))
+export const knownFeatureIds = new Set([...features, ...dictionaryFeatures, ...channelFeatures].map((entry) => entry.id))

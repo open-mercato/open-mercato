@@ -134,9 +134,9 @@ describe('customers.list_deals', () => {
         q: '  expansion  ',
         limit: 20,
         offset: 40,
-        personId: '11111111-1111-1111-1111-111111111111',
-        companyId: '22222222-2222-2222-2222-222222222222',
-        pipelineStageId: '33333333-3333-3333-3333-333333333333',
+        personId: '11111111-1111-4111-8111-111111111111',
+        companyId: '22222222-2222-4222-8222-222222222222',
+        pipelineStageId: '33333333-3333-4333-8333-333333333333',
         status: 'open',
       },
       ctx as any,
@@ -146,9 +146,9 @@ describe('customers.list_deals', () => {
     expect(operation.query.pageSize).toBe(20)
     // offset 40 with limit 20 → page 3
     expect(operation.query.page).toBe(3)
-    expect(operation.query.personId).toBe('11111111-1111-1111-1111-111111111111')
-    expect(operation.query.companyId).toBe('22222222-2222-2222-2222-222222222222')
-    expect(operation.query.pipelineStageId).toBe('33333333-3333-3333-3333-333333333333')
+    expect(operation.query.personId).toBe('11111111-1111-4111-8111-111111111111')
+    expect(operation.query.companyId).toBe('22222222-2222-4222-8222-222222222222')
+    expect(operation.query.pipelineStageId).toBe('33333333-3333-4333-8333-333333333333')
     expect(operation.query.status).toBe('open')
   })
 
@@ -251,6 +251,17 @@ describe('customers.get_deal', () => {
     expect(result.related).toBeNull()
   })
 
+  it('keeps links visible and marks activity data unavailable without the activity grant', async () => {
+    const dealId = '35dc2d65-6b3f-4846-a37f-a5ca7b89037c'
+    runMock.mockResolvedValueOnce({ success: true, data: { deal: { id: dealId }, people: [{ id: 'p1', label: 'Lee' }] } })
+    const ctx = makeCtx({ userFeatures: ['customers.deals.view'] })
+    const result = await tool.handler({ dealId, includeRelated: true }, ctx as unknown as CustomersToolContext)
+    expect(result).toMatchObject({ related: {
+      activitiesAvailable: false, notesAvailable: false, activities: [], notes: [], people: [{ id: 'p1' }],
+    } })
+    expect(runMock).toHaveBeenCalledTimes(1)
+  })
+
   it('includeRelated: true performs deal + activities + comments calls and merges peoples from the detail payload', async () => {
     runMock.mockResolvedValueOnce({
       success: true,
@@ -304,7 +315,7 @@ describe('customers.get_deal', () => {
         total: 1,
       },
     })
-    const ctx = makeCtx()
+    const ctx = makeCtx({ userFeatures: ['customers.deals.view', 'customers.activities.view'] })
     const result = (await tool.handler(
       { dealId, includeRelated: true },
       ctx as any,
