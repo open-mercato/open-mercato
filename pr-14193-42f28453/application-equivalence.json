@@ -1,0 +1,11 @@
+{
+  "runtimeHead": "42f28453e0c69ece7f2eb654c6c9a4f9f92a7cf0",
+  "finalHead": "dff839fe63931f22550b31515238c3259b3c6053",
+  "changedPaths": [
+    "packages/checkout/src/modules/checkout/components/__tests__/SimpleCheckoutFields.test.tsx"
+  ],
+  "applicationConfigRegistryChanges": [],
+  "runtimeNative": "17 passed in57.0s",
+  "finalHeadAffectedUnit": "49 passed across4suites",
+  "exactFinalHeadRuntimeClaimed": false
+}
