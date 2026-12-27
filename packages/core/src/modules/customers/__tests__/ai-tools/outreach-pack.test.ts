@@ -1,4 +1,5 @@
 import './scope-fixture'
+import { CHANNEL_EMAIL_READER, MESSAGE_DELIVERY_READER } from '@open-mercato/core/helpers/email/deliveryReaders'
 import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runCustomerApi } from '../../ai-tools/api-operation'
@@ -32,6 +33,8 @@ const api = jest.mocked(runCustomerApi)
 const policy = jest.mocked(evaluateCrmOutreachSuppression)
 const one = jest.mocked(findOneWithDecryption)
 const many = jest.mocked(findWithDecryption)
+const readJointEmail = jest.fn()
+const readOutboundEmail = jest.fn()
 const validate = jest.fn()
 const outbound = {
   id: 'outbound-link', messageId, direction: 'outbound', authoredByViewer: true, sentAt: createdAt, to: [recipient],
@@ -58,9 +61,12 @@ const dealDelivery = {
   },
 }
 
-function context(fixture?: ReturnType<typeof createRecordAccessFixture>) {
+function context(fixture?: ReturnType<typeof createRecordAccessFixture>, disabledReader?: string) {
   const ctx = makeCtx({ userId: owner })
   ctx.container.resolve.mockImplementation((name: string) => {
+    if (name === disabledReader) return undefined
+    if (name === MESSAGE_DELIVERY_READER) return { readJointEmail }
+    if (name === CHANNEL_EMAIL_READER) return { readOutboundEmail }
     if (name === 'accessScopeQueryHook') return fixture?.queryHook
     if (name === 'accessScopeFieldHook') return fixture?.fieldHook
     if (name === 'communicationChannelsValidateSenderChannel') return validate
@@ -90,14 +96,16 @@ function setupRecords(options: {
     if (entity === CustomerEntity) return { ...scope, id: personId, primaryEmail: options.address ?? recipient, updatedAt: new Date(createdAt) }
     if (entity === CustomerDeal) return options.deal ?? openDeal
     if (entity === CustomerDealPersonLink) return options.detached ? null : { id: 'link' }
-    if (String(entity) === 'Message') return { ...scope, id: messageId, sourceEntityId: userChannelId, senderUserId: options.sender ?? owner }
-    if (String(entity) === 'MessageChannelLink') return options.link ?? original
     return null
   })
   many.mockImplementation(async (_em, entity) => {
     if (entity === CustomerInteraction) return [{ id: 'interaction', externalMessageId: 'outbound-link' }]
-    return options.participants ?? [participant]
+    return []
   })
+  readJointEmail.mockResolvedValue({
+    sourceEntityId: userChannelId, senderUserId: options.sender ?? owner, participants: options.participants ?? [participant],
+  })
+  readOutboundEmail.mockResolvedValue(options.link ?? original)
 }
 
 type Evidence = { personId: string; proposalId: string; recipient: string; dealId?: string }
@@ -277,7 +285,9 @@ it('refuses stale contact addresses, inaccessible parents, changed conversations
 
 it('uses the original delivery failure and never resubmits a body or recipient list on retry', async () => {
   const result = await delivery()
-  expect(one.mock.calls.filter(([, entity]) => String(entity) === 'MessageChannelLink')).toHaveLength(1)
+  expect(readJointEmail).toHaveBeenCalledWith(scope, { messageId, senderUserId: owner, userChannelId })
+  expect(readOutboundEmail).toHaveBeenCalledTimes(1)
+  expect(readOutboundEmail).toHaveBeenCalledWith(scope, messageId)
   expect(result).toMatchObject({ status: 'failed', retryable: true, retryInput: { recipient, personId, userChannelId, retryMessageId: messageId, deliveryFailureId } })
   const retry = tool('retry_email')
   const input = result.retryInput
@@ -311,17 +321,30 @@ it('reuses the stored reply cutoff before offering or executing a retry', async 
   expect(writes()).toHaveLength(0)
 })
 
+it.each([MESSAGE_DELIVERY_READER, CHANNEL_EMAIL_READER])('blocks lookup and an approved retry without %s', async (reader) => {
+  const { retryInput } = await delivery()
+  const ctx = context(undefined, reader)
+  readJointEmail.mockClear()
+  readOutboundEmail.mockClear()
+  await expect(tool('get_email_delivery').handler({ personId, userChannelId, messageId }, ctx)).rejects.toThrow('CRM delivery unavailable')
+  await expect(tool('retry_email').handler(retryInput, { ...approved(retryInput), container: ctx.container }))
+    .rejects.toThrow('CRM delivery unavailable')
+  expect(readJointEmail).not.toHaveBeenCalled()
+  expect(readOutboundEmail).not.toHaveBeenCalled()
+  expect(writes()).toHaveLength(0)
+})
+
 it('refuses delivery lookup and reviewed retries when Messages is disabled', async () => {
   const { retryInput } = await delivery()
   const registry = jest.requireActual<typeof import('#generated/entities.ids.generated')>('#generated/entities.ids.generated')
   const withoutMessages = jest.replaceProperty(registry, 'E', new Proxy(registry.E, {
     get: (target, key) => key === 'messages' ? undefined : Reflect.get(target, key),
   }))
-  one.mockClear()
+  readJointEmail.mockClear()
   try {
     await expect(delivery()).rejects.toThrow('CRM delivery unavailable')
     await expect(tool('retry_email').handler(retryInput, approved(retryInput))).rejects.toThrow('CRM delivery unavailable')
-    expect(one.mock.calls.map(([, entity]) => entity)).not.toContain('Message')
+    expect(readJointEmail).not.toHaveBeenCalled()
     expect(writes()).toHaveLength(0)
   } finally {
     withoutMessages.restore()

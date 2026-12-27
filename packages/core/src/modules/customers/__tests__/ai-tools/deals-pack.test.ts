@@ -152,6 +152,34 @@ describe('customers.list_deals', () => {
     expect(operation.query.status).toBe('open')
   })
 
+  it('slices across adjacent pages while preserving the selection, filters and capped count', async () => {
+    const dealIds = [
+      '11111111-1111-4111-8111-111111111111',
+      '22222222-2222-4222-8222-222222222222',
+      '33333333-3333-4333-8333-333333333333',
+    ]
+    const [a, b, c] = dealIds.map((id) => ({ id }))
+    runMock
+      .mockResolvedValueOnce({ success: true, data: { items: [a, b], total: 2, totalIsCapped: true } })
+      .mockResolvedValueOnce({ success: true, data: { items: [c], total: 2, totalIsCapped: true } })
+    const result = await tool.handler(
+      { dealIds, status: 'open', q: ' East ', limit: 2, offset: 1 },
+      makeCtx() as unknown as CustomersToolContext,
+    )
+    expect(result).toMatchObject({ items: [b, c], total: 2, totalIsCapped: true, limit: 2, offset: 1 })
+    expect(runMock.mock.calls.map(([request]) => request.query)).toEqual([1, 2].map((page) => ({
+      ids: dealIds.join(','), status: 'open', search: 'East', pageSize: 2, page,
+    })))
+  })
+
+  it('rejects a partial window if the second page is refused', async () => {
+    runMock
+      .mockResolvedValueOnce({ success: true, data: { items: [{ id: 'a' }, { id: 'b' }], total: 3 } })
+      .mockResolvedValueOnce({ success: false, error: 'second page refused' })
+    await expect(tool.handler({ limit: 2, offset: 1 }, makeCtx() as unknown as CustomersToolContext))
+      .rejects.toThrow('second page refused')
+  })
+
   it('throws when tenant context is missing', async () => {
     const ctx = makeCtx({ tenantId: null })
     await expect(tool.handler({}, ctx as any)).rejects.toThrow(/Tenant context is required/)

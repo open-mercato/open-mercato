@@ -1,4 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { CHANNEL_EMAIL_READER, type ChannelEmailReader } from '@open-mercato/core/helpers/email/deliveryReaders'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { looksLikeEncryptedPayload, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
@@ -51,6 +53,7 @@ export async function findOpenOutreachParticipant(
 
 async function hasNewInboundEmail(
   em: EntityManager,
+  channels: Pick<ChannelEmailReader, 'hasInboundEmail'>,
   scope: { tenantId: string; organizationId: string },
   personId: string,
   senderUserId: string,
@@ -74,12 +77,7 @@ async function hasNewInboundEmail(
     }, { fields: ['id', 'externalMessageId'], orderBy: { id: 'asc' }, limit: batchSize, disableIdentityMap: true }, scope)
     if (!anchors.length) return false
     const linkIds = anchors.flatMap((row) => row.externalMessageId ? [row.externalMessageId] : [])
-    const reply = await findOneWithDecryption<{
-      tenantId: string; organizationId: string; id: string; direction: string; channelType: string
-    }>(em, 'MessageChannelLink' as never, {
-      ...scope, id: { $in: linkIds }, direction: 'inbound', channelType: 'email',
-    }, { fields: ['id'], disableIdentityMap: true }, scope)
-    if (reply) return true
+    if (await channels.hasInboundEmail(scope, linkIds)) return true
     if (anchors.length < batchSize) return false
     cursor = anchors[anchors.length - 1].id
   }
@@ -323,6 +321,17 @@ async function findSuppressedByEmails(
   return { hitsByEmail, unreadable }
 }
 
+function unavailablePolicy(evaluatedAt: string, decisionRefs: OutboundPolicyDecisionRef[] = []): OutboundPolicyDecision {
+  return {
+    allowed: false,
+    reasonCode: 'POLICY_UNAVAILABLE',
+    evaluatedAt,
+    decisionRefs,
+    deniedRecipients: [{ role: 'target', inputIndex: 0, reasonCode: 'POLICY_UNAVAILABLE' }],
+    errorMessage: defaultOutboundDenialMessage('POLICY_UNAVAILABLE'),
+  }
+}
+
 function unresolvedRecipient(evaluatedAt: string): OutboundPolicyDecision {
   return {
     allowed: false,
@@ -359,16 +368,7 @@ export async function evaluateCrmOutreachSuppression(
   } catch {
     rootEm = undefined
   }
-  if (!rootEm || typeof rootEm.fork !== 'function') {
-    return {
-      allowed: false,
-      reasonCode: 'POLICY_UNAVAILABLE',
-      evaluatedAt,
-      decisionRefs: [],
-      deniedRecipients: [{ role: 'target', inputIndex: 0, reasonCode: 'POLICY_UNAVAILABLE' }],
-      errorMessage: defaultOutboundDenialMessage('POLICY_UNAVAILABLE'),
-    }
-  }
+  if (!rootEm || typeof rootEm.fork !== 'function' || !input.container) return unavailablePolicy(evaluatedAt)
 
   const em = rootEm.fork()
   const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
@@ -461,14 +461,7 @@ export async function evaluateCrmOutreachSuppression(
     }
 
     if (unreadable && !globalSuppressed && !channelSuppressed) {
-      return {
-        allowed: false,
-        reasonCode: 'POLICY_UNAVAILABLE',
-        evaluatedAt,
-        decisionRefs: Array.from(decisionRefsById.values()),
-        deniedRecipients: [{ role: 'target', inputIndex: 0, reasonCode: 'POLICY_UNAVAILABLE' }],
-        errorMessage: defaultOutboundDenialMessage('POLICY_UNAVAILABLE'),
-      }
+      return unavailablePolicy(evaluatedAt, Array.from(decisionRefsById.values()))
     }
   }
 
@@ -491,7 +484,9 @@ export async function evaluateCrmOutreachSuppression(
     }
     const cutoff = new Date(since)
     if (!Number.isFinite(cutoff.getTime()) || cutoff.getTime() > Date.now()) return unresolvedRecipient(evaluatedAt)
-    if (await hasNewInboundEmail(em, scope, personId, input.senderUserId, cutoff)) return unresolvedRecipient(evaluatedAt)
+    const channels = tryResolve<Pick<ChannelEmailReader, 'hasInboundEmail'>>(input.container, CHANNEL_EMAIL_READER)
+    if (!channels) return unavailablePolicy(evaluatedAt)
+    if (await hasNewInboundEmail(em, channels, scope, personId, input.senderUserId, cutoff)) return unresolvedRecipient(evaluatedAt)
   }
 
   return {

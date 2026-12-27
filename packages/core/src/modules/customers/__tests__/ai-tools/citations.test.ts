@@ -24,6 +24,7 @@ import './scope-fixture'
 import peopleAiTools from '../../ai-tools/people-pack'
 import companiesAiTools from '../../ai-tools/companies-pack'
 import dealsAiTools from '../../ai-tools/deals-pack'
+import type { CustomersToolContext } from '../../ai-tools/types'
 import dealAnalyzerAiTools from '../../ai-tools/deal-analyzer-pack'
 import customersAiTools from '../../ai-tools'
 import { CustomerCompanyProfile, CustomerPersonProfile } from '../../data/entities'
@@ -272,6 +273,19 @@ describe('customers.list_companies citations', () => {
 
 describe('customers.list_deals citations', () => {
   const tool = findTool('customers.list_deals')
+
+  it('cites only the returned window when it spans two pages', async () => {
+    const otherDealId = '66666666-6666-4666-8666-666666666666'
+    runMock
+      .mockResolvedValueOnce({ success: true, data: { items: [{ id: 'skipped' }, { id: DEAL_ID }], total: 4 } })
+      .mockResolvedValueOnce({ success: true, data: { items: [{ id: otherDealId }, { id: 'after' }], total: 4 } })
+    const ctx = makeCitingCtx()
+    await tool.handler({ limit: 2, offset: 1 }, ctx as unknown as CustomersToolContext)
+    expect(registered(ctx).map((candidate) => candidate.ref)).toEqual([
+      `customers:customer_deal:${DEAL_ID}`,
+      `customers:customer_deal:${otherDealId}`,
+    ])
+  })
 
   it('registers every returned deal with its title and deal href', async () => {
     runMock.mockResolvedValue({

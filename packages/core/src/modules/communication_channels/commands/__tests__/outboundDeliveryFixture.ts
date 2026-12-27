@@ -1,6 +1,9 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { CHANNEL_EMAIL_READER } from '@open-mercato/core/helpers/email/deliveryReaders'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { resolveOutboundRouting } from '../../lib/outbound-routing'
+import { createChannelEmailReader } from '../../lib/channel-email-reader'
 import { ExternalConversation, MessageChannelLink } from '../../data/entities'
 import { Message } from '../../../messages/data/entities'
 
@@ -74,8 +77,10 @@ export function setupOutboundDelivery(channelMetadata: Record<string, unknown>, 
   }
 
   const inboundLinks: { id: string }[] = []
-  findOneWithDecryptionMock.mockImplementation(async (_em, entity) => {
-    if (String(entity) === 'MessageChannelLink') return inboundLinks[0] ?? null
+  findOneWithDecryptionMock.mockImplementation(async (_em, entity, where) => {
+    if (entity === MessageChannelLink && where && typeof where === 'object' && 'direction' in where && where.direction === 'inbound') {
+      return inboundLinks[0] ?? null
+    }
     if (entity === Message) {
       return {
         id: MESSAGE_ID,
@@ -134,6 +139,7 @@ export function setupOutboundDelivery(channelMetadata: Record<string, unknown>, 
   const container = {
     resolve: <T = unknown>(name: string): T => {
       if (name === 'em') return em as T
+      if (name === CHANNEL_EMAIL_READER) return createChannelEmailReader(em as unknown as EntityManager) as T
       if (name === 'channelAdapterRegistry') return adapterRegistry as T
       throw new Error(`Not registered: ${name}`)
     },

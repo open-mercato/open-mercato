@@ -2,9 +2,11 @@ import {
   findOneWithDecryptionMock, MESSAGE_ID, ORG_ID, PERSON_ID, setupOutboundDelivery, TENANT_ID,
 } from '../modules/communication_channels/commands/__tests__/outboundDeliveryFixture'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CHANNEL_EMAIL_READER } from '@open-mercato/core/helpers/email/deliveryReaders'
 import { CustomerDealPersonLink, CustomerInteraction } from '@open-mercato/core/modules/customers/data/entities'
 import { crmOutreachOutboundPolicy } from '@open-mercato/core/modules/customers/lib/outreachSuppression'
 import { registerOutboundPolicy, unregisterOutboundPolicy } from '../modules/messages/lib/outboundPolicy'
+import { MessageChannelLink } from '../modules/communication_channels/data/entities'
 import deliverOutboundMessageCommand from '../modules/communication_channels/commands/deliver-outbound-message'
 
 describe('CRM outreach policy at dispatch', () => {
@@ -46,6 +48,24 @@ describe('CRM outreach policy at dispatch', () => {
     expect(sendMessage).not.toHaveBeenCalled()
   })
 
+  it('halts queued outreach before the provider when the channel reader is unavailable', async () => {
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const { link, convertOutbound, sendMessage, container } = setupOutboundDelivery({
+      to: ['reviewed@example.test'], crmPersonId: PERSON_ID,
+      outboundRequiredPolicyIds: [crmOutreachOutboundPolicy.id],
+      outboundPolicyContext: { version: 1, channel: 'email', personId: PERSON_ID, stopOnReplySince: '2026-01-01T10:00:00.000Z' },
+    })
+    const withoutReader = {
+      resolve: (name: string) => name === CHANNEL_EMAIL_READER ? undefined : container.resolve(name),
+    }
+    await expect(deliverOutboundMessageCommand.execute(
+      { messageId: MESSAGE_ID, scope }, { container: withoutReader } as never,
+    )).resolves.toMatchObject({ status: 'failed', transient: false })
+    expect(link.channelMetadata).toMatchObject({ policyDenied: true, policyReasonCode: 'POLICY_UNAVAILABLE' })
+    expect(convertOutbound).not.toHaveBeenCalled()
+    expect(sendMessage).not.toHaveBeenCalled()
+  })
+
   it.each([false, true])('stops approved outreach after an inbound reply, including a transient retry (%s)', async (retry) => {
     const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
     const stopOnReplySince = '2026-01-01T10:00:00.000Z'
@@ -78,7 +98,7 @@ describe('CRM outreach policy at dispatch', () => {
       }), expect.objectContaining({ fields: ['id', 'externalMessageId'], disableIdentityMap: true }), scope,
     )
     expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
-      em, 'MessageChannelLink', { ...scope, id: { $in: ['inbound-link'] }, direction: 'inbound', channelType: 'email' },
+      em, MessageChannelLink, { ...scope, id: { $in: ['inbound-link'] }, direction: 'inbound', channelType: 'email' },
       { fields: ['id'], disableIdentityMap: true }, scope,
     )
     expect(link.channelMetadata).toMatchObject({ policyDenied: true, transient: false })

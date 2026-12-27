@@ -19,7 +19,7 @@ import { translateCustomerToolMessage } from './translations'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { CrudHttpError, badRequest, forbidden } from '@open-mercato/shared/lib/crud/errors'
-import { defineApiBackedAiTool } from '@open-mercato/shared/lib/ai/api-backed-tool'
+import { defineAiTool } from '@open-mercato/shared/lib/ai/tool-definition'
 import {
   createAiApiOperationRunner,
   type AiApiOperationRequest,
@@ -44,6 +44,7 @@ import { resolveDealClosure } from '../lib/dealClosure'
 import { resolveDealStatusVocabulary } from '../lib/dealStatusVocabulary'
 import { prepareDealStageApproval } from './deal-stage-approval'
 import { dealFilters, dealListQuery, readDealRow, type DealListPage } from './deal-read'
+import { readCustomerPage } from './intake-selection'
 import { buildDealCitationLabel } from '../lib/recordLinks'
 import {
   loadCustomerProfileIds,
@@ -73,41 +74,41 @@ type ListDealsInput = z.infer<typeof listDealsInput>
 type ListDealsOutput = {
   items: Array<Record<string, unknown>>
   total: number
+  totalIsCapped: boolean
   limit: number
   offset: number
 }
 
-const listDealsTool = Object.assign(defineApiBackedAiTool<ListDealsInput, DealListPage, ListDealsOutput>({
+const listDealsTool = defineAiTool<ListDealsInput, ListDealsOutput>({
   name: 'customers.list_deals',
   displayName: 'List deals',
   description:
     'Search / list deals for the caller tenant + organization. Optional filters include linked person / company / pipeline stage. Returns { items, total, totalIsCapped, limit, offset }. When totalIsCapped is true, total is a floor ("at least N", render it as "N+"), and pagination is exhausted only when a page returns fewer than limit items — never when offset reaches total.',
   inputSchema: listDealsInput,
   requiredFeatures: ['customers.deals.view'],
-  toOperation: async (input, ctx) => {
+  tags: ['read', 'customers', 'citations'],
+  isMutation: false,
+  handler: async (input, context) => {
+    const ctx = { ...context, tool: listDealsTool } as AiToolExecutionContext
     assertTenantScope(ctx)
     const limit = input.limit ?? 50
     const offset = input.offset ?? 0
-    const page = Math.floor(offset / limit) + 1
-
     const query = {
       ...(await dealListQuery(input)),
       ...(input.dealIds ? { ids: input.dealIds.join(',') } : {}),
-      page,
       pageSize: limit,
     }
-    const operation: AiApiOperationRequest = {
-      method: 'GET',
-      path: '/customers/deals',
-      query,
-    }
-    return operation
-  },
-  mapResponse: (response, input, ctx) => {
-    const limit = input.limit ?? 50
-    const offset = input.offset ?? 0
-    const data = response.data
-    const rawItems = Array.isArray(data?.items) ? data.items.map(readDealRow) : []
+    const runner = createAiApiOperationRunner(ctx)
+    const data = await readCustomerPage<Record<string, unknown>>(async (page) => {
+      const response = await runner.run<DealListPage>({
+        method: 'GET', path: '/customers/deals', query: { ...query, page },
+      })
+      if (!response.success) {
+        throw new Error(response.error ?? await translateCustomerToolMessage('customers.aiTools.errors.requestFailed', 'CRM request refused'))
+      }
+      return response.data ?? {}
+    }, offset, limit)
+    const rawItems = Array.isArray(data.items) ? data.items.map(readDealRow) : []
     registerCitations(
       ctx,
       rawItems
@@ -116,15 +117,15 @@ const listDealsTool = Object.assign(defineApiBackedAiTool<ListDealsInput, DealLi
     )
     return {
       items: rawItems,
-      total: typeof data?.total === 'number' ? data.total : 0,
+      total: typeof data.total === 'number' ? data.total : 0,
       // A capped count reports a floor: phrase the total as "at least N" and
       // never treat it as proof that pagination is exhausted.
-      totalIsCapped: data?.totalIsCapped === true,
+      totalIsCapped: data.totalIsCapped === true,
       limit,
       offset,
     }
   },
-}), { tags: ['read', 'customers', 'citations'] }) as unknown as CustomersAiToolDefinition
+}) as unknown as CustomersAiToolDefinition
 
 const getDealInput = z.object({
   dealId: z.string().uuid().describe('Deal id (UUID).'),
