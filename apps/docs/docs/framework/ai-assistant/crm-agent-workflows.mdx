@@ -100,6 +100,11 @@ colon or hyphen. The worker saves intent first. The server binds the decision to
 requester, API key, tool and effect ID. Changed arguments are refused for that ID.
 Ordinary calls without the metadata retain their existing deduplication behavior.
 
+The stdio server rechecks the credential on each request. When verification is busy, the server can return
+JSON-RPC error `-32029` before dispatch. Honor `error.data.retryAfterMs` before repeating the same request.
+The example waits for the full advertised interval and retries at most twice. It leaves longer waits
+(over ten seconds), transport timeouts and all other failures to the queue consumer for reconciliation.
+
 ```json
 {
   "name": "customers.create_company",
@@ -125,7 +130,9 @@ A completed replay returns the original decision ID. Confirm the result by readi
 All tool names in this section use the `customers.` prefix unless shown otherwise.
 
 - **Existing people and accounts.** Run `match_lead` and `match_company_identifier`. Treat phone matches as
-  candidates. Check secondary affiliations. Ask a reviewer to resolve partial, conflicting or truncated results.
+  candidates. In the selected organization, `match_lead` verifies exact primary addresses after decryption,
+  including duplicates and records awaiting lookup hash backfill. An unreadable address stops the lookup.
+  Check secondary affiliations. Ask a reviewer to resolve partial, conflicting or truncated results.
   Use `list_people` and `list_companies` with selected `ids` in groups of up to 100. Verify identity before
   `update_person`, `update_company` or `manage_person_company_link`. Check role, address and tag permissions
   separately. Use single assignments to preserve other links. The identifier check is a read-only POST and
@@ -186,4 +193,4 @@ Use `customers.people.view` and `customers.email.compose` for outreach. Mailbox 
   content and secrets out of operational logs.
 - Before rollout, run `yarn mercato test:integration TC-AI-MCP-CRM-020` in a disposable environment.
   The test interrupts a real stdio client, confirms through the staff API, reconnects and compares the resulting
-  records and command audit entry with independent CRM reads. It has no provider or live-send dependency.
+  records and command audit entry with independent CRM reads. It also checks the selected deal total, completes a call, verifies contact recency and hands a win to a named owner. It has no provider or live-send dependency.

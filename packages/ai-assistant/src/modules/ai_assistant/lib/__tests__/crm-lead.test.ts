@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { advanceCrmLead, type CrmCheckpoint, type CrmInquiry, type CrmJournal } from '../../examples/crm-lead'
-import { MCP_EFFECT_ID_META, mcpEffectCapabilities } from '../mcp-effect'
+import { advanceCrmLead, callCrmTool, type CrmCheckpoint, type CrmInquiry, type CrmJournal } from '../../examples/crm-lead'
+import { MCP_EFFECT_ID_META, MCP_VERIFICATION_THROTTLED, mcpEffectCapabilities } from '../mcp-effect'
 
 beforeEach(() => {
   jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-27T09:00:00Z'))
@@ -74,6 +74,21 @@ function fixture() {
 }
 
 describe('supervised CRM inquiry', () => {
+  it('only retries a bounded, pre-dispatch verification throttle, preserving the original parameters', async () => {
+    const busy = { code: MCP_VERIFICATION_THROTTLED, data: { retryAfterMs: 1 } }
+    const callTool = jest.fn().mockRejectedValueOnce(busy).mockResolvedValueOnce({ content: [] })
+    const params = { name: 'customers.create_company', _meta: { [MCP_EFFECT_ID_META]: 'referral.101.company' } }
+    await expect(callCrmTool({ callTool }, params)).resolves.toEqual({ content: [] })
+    expect(callTool.mock.calls).toEqual([[params], [params]])
+    callTool.mockReset().mockRejectedValue(busy)
+    await expect(callCrmTool({ callTool }, params)).rejects.toBe(busy)
+    expect(callTool).toHaveBeenCalledTimes(3)
+    const timeout = new Error('Uncertain outcome')
+    callTool.mockReset().mockRejectedValue(timeout)
+    await expect(callCrmTool({ callTool }, params)).rejects.toBe(timeout)
+    expect(callTool).toHaveBeenCalledTimes(1)
+  })
+
   it('replays a lost response and a repeated lead without duplicating any effect', async () => {
     const { control, run, effects, journal } = fixture()
     control.failOnce = true

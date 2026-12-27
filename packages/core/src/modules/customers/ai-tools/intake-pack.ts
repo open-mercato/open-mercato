@@ -1,8 +1,12 @@
 import { z } from 'zod'
+import { resolveAiToolScope } from '@open-mercato/core/modules/directory/utils/aiToolScope'
+import { resolveAiToolRecordReadGuard } from '@open-mercato/shared/lib/access/aiTool'
 import { companyIdentifierPreviewSchema } from '../data/validators'
+import { findCustomerIdsByAddress } from '../lib/findPeopleByAddresses'
 import { normalizePhoneLookupDigits } from '../lib/personPhoneLookup'
+import { canReadCustomerParents, resolveEm } from './_shared'
 import { runCustomerApi } from './api-operation'
-import type { CustomersAiToolDefinition } from './types'
+import type { CustomersAiToolDefinition, CustomersToolContext } from './types'
 import intakeRecordTools from './intake-records'
 import intakeAddressTools from './intake-addresses-tags'
 import intakeRelationshipTools from './intake-relationships'
@@ -34,6 +38,28 @@ type MatchPage = {
 }
 type Affiliation = { id: string; companyId: string; displayName: string; isPrimary: boolean }
 
+// Plaintext equality on an encrypted primary_email misses existing leads.
+// Resolve scoped candidate IDs first, then use the normal lists for projection
+// and recheck the returned addresses. Never select a single "best" duplicate.
+async function matchEmail(ctx: CustomersToolContext, email: string) {
+  const scope = await resolveAiToolScope({ ...ctx, tool: matchLead })
+  if (scope.denyAll || !scope.organizationId || scope.organizationId !== ctx.organizationId) {
+    throw new Error('[internal] Select an authorized organization before checking lead addresses')
+  }
+  const access = resolveAiToolRecordReadGuard(ctx, matchLead.requiredFeatures)
+  const org = { tenantId: scope.tenantId, organizationId: scope.organizationId }
+  const candidates = async (kind: 'person' | 'company') => {
+    const ids: string[] = []
+    for await (const id of findCustomerIdsByAddress(resolveEm(ctx), email, org, kind)) {
+      if (!(await canReadCustomerParents(access, { entityId: id }))) continue
+      ids.push(id)
+      if (ids.length > pageSize) break
+    }
+    return ids
+  }
+  return Promise.all([candidates('person'), candidates('company')])
+}
+
 const matchLead: CustomersAiToolDefinition = {
   name: 'customers.match_lead',
   displayName: 'Check lead matches',
@@ -52,11 +78,12 @@ const matchLead: CustomersAiToolDefinition = {
       if (!current.matchedBy.includes(by)) current.matchedBy.push(by)
       target.set(id, current)
     }
-    const search = (path: '/customers/people' | '/customers/companies', query: { email: string } | { search: string }) =>
+    const search = (path: '/customers/people' | '/customers/companies', query: { ids: string } | { search: string }) =>
       runCustomerApi<MatchPage>(ctx, { method: 'GET', path, query: { ...query, page: 1, pageSize } }, matchLead)
+    const [personIds, companyIds] = email ? await matchEmail(ctx, email) : [[], []]
     const [emailPeople, emailCompanies, phoneResult, phonePeople, phoneCompanies] = await Promise.all([
-      email && search('/customers/people', { email }),
-      email && search('/customers/companies', { email }),
+      personIds.length ? search('/customers/people', { ids: personIds.join(',') }) : null,
+      companyIds.length ? search('/customers/companies', { ids: companyIds.join(',') }) : null,
       digits && runCustomerApi<{ match: { id: string; displayName: string | null } | null }>(
         ctx, { method: 'GET', path: '/customers/people/check-phone', query: { digits } }, matchLead,
       ),
@@ -70,7 +97,7 @@ const matchLead: CustomersAiToolDefinition = {
       || phoneCompanies.items.some((row) => !normalizePhoneLookupDigits(row.primary_phone ?? row.primaryPhone))
     ))
     const extraCompanies = companyPhoneLookupUnverified && await search('/customers/companies', { search: digits })
-    let truncated = false
+    let truncated = personIds.length > pageSize || companyIds.length > pageSize
     for (const [page, target] of [
       [emailPeople, people], [emailCompanies, companies], [phonePeople, people],
       [phoneCompanies, companies], [extraCompanies, companies],

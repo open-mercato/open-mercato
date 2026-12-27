@@ -83,20 +83,36 @@ export async function findUniquePersonByAddress(
   address: string,
   scope: { tenantId: string; organizationId: string },
 ): Promise<{ personEntityId: string | null; matchCount: number }> {
-  const [email] = normalizeAddresses([address])
-  if (!email || !scope.tenantId || !scope.organizationId) return { personEntityId: null, matchCount: 0 }
-
-  const hashes = lookupHashCandidates(email)
   let personEntityId: string | null = null
   let matchCount = 0
+  for await (const id of findCustomerIdsByAddress(em, address, scope, 'person')) {
+    personEntityId = id
+    matchCount += 1
+  }
+  return { personEntityId: matchCount === 1 ? personEntityId : null, matchCount }
+}
+
+/**
+ * Enumerate every exact match, including duplicates and records awaiting hash
+ * backfill. The caller must enforce record and field access before disclosure.
+ */
+export async function* findCustomerIdsByAddress(
+  em: EntityManager,
+  address: string,
+  scope: { tenantId: string; organizationId: string },
+  kind: 'person' | 'company',
+): AsyncGenerator<string> {
+  const [email] = normalizeAddresses([address])
+  if (!email || !scope.tenantId || !scope.organizationId) return
+  const hashes = lookupHashCandidates(email)
   let cursor: string | undefined
   while (true) {
-    const people = await findWithDecryption(
+    const customers = await findWithDecryption(
       em,
       CustomerEntity,
       {
         ...scope,
-        kind: 'person',
+        kind,
         deletedAt: null,
         primaryEmail: { $ne: null },
         $or: [{ primaryEmailHash: { $in: hashes } }, { primaryEmailHash: null }],
@@ -110,18 +126,15 @@ export async function findUniquePersonByAddress(
       },
       scope,
     )
-    for (const person of people) {
-      if (isEncryptedPayloadShape(person.primaryEmail)) {
-        throw new Error('[internal] Cannot confirm a unique CRM person while candidate addresses are unreadable')
+    for (const customer of customers) {
+      if (isEncryptedPayloadShape(customer.primaryEmail)) {
+        throw new Error(`[internal] Cannot confirm a unique CRM ${kind} while candidate addresses are unreadable`)
       }
-      if (normalizeAddresses([person.primaryEmail])[0] !== email) continue
-      personEntityId = person.id
-      matchCount += 1
+      if (normalizeAddresses([customer.primaryEmail])[0] === email) yield customer.id
     }
-    if (people.length < MATCH_CANDIDATE_LIMIT) break
-    cursor = people.at(-1)?.id
+    if (customers.length < MATCH_CANDIDATE_LIMIT) break
+    cursor = customers.at(-1)?.id
   }
-  return { personEntityId: matchCount === 1 ? personEntityId : null, matchCount }
 }
 
 const INBOUND_EMAIL_CONTACT_PAGE_SIZE = 100

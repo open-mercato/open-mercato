@@ -1,3 +1,4 @@
+import './scope-fixture'
 import { z } from 'zod'
 import type { AiApiOperationRequest } from '@open-mercato/shared/lib/ai/api-operation-runner'
 import { requireInteractionUsersInScope } from '../../lib/interactionUsers'
@@ -8,6 +9,11 @@ import type { CustomersToolContext } from '../../ai-tools/types'
 import { knownFeatureIds, makeCtx } from './shared'
 
 const runMock = jest.fn()
+const findMock = jest.fn()
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/encryption/find'),
+  findWithDecryption: (...args: unknown[]) => findMock(...args),
+}))
 const runnerMock = jest.fn((_ctx: unknown) => ({ run: runMock }))
 
 jest.mock('@open-mercato/shared/lib/ai/api-operation-runner', () => ({
@@ -36,6 +42,9 @@ function tool(name: string) {
 
 beforeEach(() => {
   runMock.mockReset()
+  findMock.mockReset().mockImplementation(async (_em, _model, where) => where.kind === 'person'
+    ? [{ id: personId, primaryEmail: ' Jess@Example.org ' }]
+    : [])
   runnerMock.mockClear()
   jest.mocked(requireInteractionUsersInScope).mockReset()
 })
@@ -83,7 +92,7 @@ describe('intake discovery', () => {
   it('keeps conflicting phone and email candidates for review, including secondary active affiliations', async () => {
     runMock.mockImplementation(async ({ path, query }: AiApiOperationRequest) => {
       if (path === '/customers/people/check-phone') return success({ match: { id: otherId, displayName: 'Jo' } })
-      if (path === '/customers/people' && query?.email) return success(page([
+      if (path === '/customers/people' && query?.ids) return success(page([
         { id: personId, display_name: 'Jess', primary_email: 'Jess@Example.org' },
       ]))
       if (path === '/customers/people') return success(page([
@@ -104,7 +113,7 @@ describe('intake discovery', () => {
       ],
     })
     expect(runMock).toHaveBeenCalledWith(expect.objectContaining({ path: '/customers/people/check-phone', query: { digits: '14155550123' } }))
-    expect(runMock).toHaveBeenCalledWith(expect.objectContaining({ path: '/customers/people', query: expect.objectContaining({ email: 'jess@example.org' }) }))
+    expect(runMock).toHaveBeenCalledWith(expect.objectContaining({ path: '/customers/people', query: expect.objectContaining({ ids: personId }) }))
     expect(runMock.mock.calls.every(([request]) => request.method === 'GET')).toBe(true)
   })
 
@@ -153,7 +162,7 @@ describe('intake discovery', () => {
   it('keeps exact search hits beyond the bounded page and never treats a partial lookup as unique', async () => {
     runMock.mockImplementation(async ({ path, query }: AiApiOperationRequest) => {
       if (path === '/customers/people/check-phone') return success({ match: { id: personId, displayName: 'Jess' } })
-      if (path === '/customers/people' && query?.email) return success(page([
+      if (path === '/customers/people' && query?.ids) return success(page([
         { id: personId, primary_email: 'jess@example.org', primary_phone: '14155550123' },
       ]))
       if (path === '/customers/companies' && query?.hasPhone) return success({ items: [], total: 101 })
@@ -170,7 +179,7 @@ describe('intake discovery', () => {
 
   it('deduplicates converging matches and distinguishes an empty lookup from a failed lookup', async () => {
     const contact = { id: personId, display_name: 'Jess', primary_email: 'jess@example.org', primary_phone: '14155550123' }
-    runMock.mockResolvedValueOnce(success(page([contact]))).mockResolvedValueOnce(success(page([])))
+    runMock.mockResolvedValueOnce(success(page([contact])))
       .mockResolvedValueOnce(success({ match: { id: personId, displayName: 'Jess' } }))
       .mockResolvedValueOnce(success(page([contact]))).mockResolvedValue(success(page([])))
     const definition = tool('match_lead')
@@ -181,7 +190,40 @@ describe('intake discovery', () => {
       needsReview: false, people: [], companies: [],
     })
     runMock.mockResolvedValueOnce({ success: false, statusCode: 403, error: 'Forbidden' })
-    await expect(definition.handler({ email: 'unknown@example.org' }, context())).rejects.toMatchObject({ status: 403 })
+    await expect(definition.handler({ email: 'jess@example.org' }, context())).rejects.toMatchObject({ status: 403 })
+  })
+
+  it('resolves encrypted primary addresses by organization and keeps all exact matches for review', async () => {
+    findMock.mockResolvedValueOnce([
+      { id: personId, primaryEmail: 'Jess@example.org' },
+      { id: otherId, primaryEmail: 'jess@example.org' },
+      { id: userId, primaryEmail: 'different@example.org' },
+    ]).mockResolvedValueOnce([{ id: companyId, primaryEmail: 'jess@example.org' }])
+    const match = (id: string) => ({ id, primary_email: 'jess@example.org' })
+    runMock.mockResolvedValueOnce(success(page([match(personId), match(otherId)])))
+      .mockResolvedValueOnce(success(page([match(companyId)]))).mockResolvedValue(success(page([])))
+    expect(await tool('match_lead').handler({ email: 'jess@example.org' }, context())).toMatchObject({
+      needsReview: true, people: [{ id: personId }, { id: otherId }], companies: [{ id: companyId }],
+    })
+    for (const kind of ['person', 'company']) {
+      expect(findMock).toHaveBeenCalledWith(expect.anything(), expect.anything(),
+        expect.objectContaining({ ...scope, kind, deletedAt: null, $or: [
+          { primaryEmailHash: { $in: expect.any(Array) } }, { primaryEmailHash: null },
+        ] }), expect.objectContaining({ disableIdentityMap: true }), scope)
+    }
+    expect(runMock).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/customers/people', query: expect.objectContaining({ ids: `${personId},${otherId}` }),
+    }))
+  })
+
+  it('refuses to infer absence from an unselected organization or an unreadable address', async () => {
+    const definition = tool('match_lead')
+    const email = 'jess@example.org'
+    await expect(definition.handler({ email }, { ...context(), organizationId: null })).rejects.toThrow('organization')
+    expect(findMock).not.toHaveBeenCalled()
+    findMock.mockResolvedValueOnce([{ id: personId, primaryEmail: 'AAAAAAAAAAAAAAAA:YWJjZA==:AAAAAAAAAAAAAAAAAAAAAA==:v1' }])
+    await expect(definition.handler({ email }, context())).rejects.toThrow('unreadable')
+    expect(runMock).not.toHaveBeenCalled()
   })
 
   it('treats a truncated identifier preview as uncertain and requires both company route features', async () => {

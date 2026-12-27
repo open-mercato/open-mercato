@@ -7,7 +7,8 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
-import { MCP_EFFECT_ID_META } from '../lib/mcp-effect'
+import { setTimeout as delay } from 'node:timers/promises'
+import { MCP_EFFECT_ID_META, MCP_VERIFICATION_THROTTLED } from '../lib/mcp-effect'
 
 const id = z.string().uuid()
 const appointment = z.strictObject({
@@ -71,6 +72,24 @@ type Outcome =
   | { state: 'waiting'; step: Step; actionId: string }
   | { state: 'ready' | 'handed_off' | 'lost'; companyId: string; personId: string; dealId: string; followUpId: string; handoffId?: string }
 
+const throttle = z.object({
+  code: z.literal(MCP_VERIFICATION_THROTTLED),
+  data: z.object({ retryAfterMs: z.number().int().positive().max(10_000) }),
+})
+
+/** Retry only when verification explicitly stopped the call before dispatch. */
+export async function callCrmTool(client: Pick<Client, 'callTool'>, params: Parameters<Client['callTool']>[0]) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await client.callTool(params)
+    } catch (error) {
+      const capacity = throttle.safeParse(error)
+      if (!capacity.success || attempt >= 2) throw error
+      await delay(capacity.data.data.retryAfterMs)
+    }
+  }
+}
+
 export async function advanceCrmLead(
   client: Pick<Client, 'callTool' | 'getServerCapabilities'>,
   journal: CrmJournal,
@@ -94,7 +113,7 @@ export async function advanceCrmLead(
   }
   const save = () => journal.save(sourceId, structuredClone(state))
   const call = async (name: string, args: Record<string, unknown>, effect?: Step) => {
-    const response = await client.callTool({
+    const response = await callCrmTool(client, {
       name, arguments: args,
       ...(effect ? { _meta: { [MCP_EFFECT_ID_META]: `${sourceId}.${effect}` } } : {}),
     })

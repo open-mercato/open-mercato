@@ -1,3 +1,5 @@
+import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
+import { MCP_VERIFICATION_THROTTLED } from '../mcp-effect'
 import { createMcpServer } from '../mcp-server'
 import type { McpServerOptions } from '../types'
 
@@ -15,6 +17,7 @@ jest.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({
   StdioServerTransport: class {},
 }))
 jest.mock('@modelcontextprotocol/sdk/types.js', () => ({
+  McpError: jest.requireActual('@modelcontextprotocol/sdk/types.js').McpError,
   ListToolsRequestSchema: { name: 'list' },
   CallToolRequestSchema: { name: 'call' },
 }))
@@ -58,6 +61,7 @@ function baseOptions(overrides: Partial<McpServerOptions>): McpServerOptions {
 
 describe('issue #2673 — MCP stdio server must fail closed without auth', () => {
   beforeEach(() => {
+    mockExecuteTool.mockReset()
     authenticateMcpRequest.mockReset()
     loadAcl.mockReset()
     loadAcl.mockResolvedValue({ isSuperAdmin: false, features: ['ai_assistant.view'] })
@@ -154,6 +158,19 @@ describe('issue #2673 — MCP stdio server must fail closed without auth', () =>
     await callTool?.({ params: { name: 'attachments.read_attachment', arguments: {} } })
     expect(mockExecuteTool).toHaveBeenCalledWith('attachments.read_attachment', {}, expect.objectContaining({ principalApiKeyId: 'key-1' }), expect.anything())
     expect(mockExecuteTool.mock.calls[0][2]).not.toHaveProperty('apiKeyUserId')
+  })
+
+  it('reports the verifier retry window before dispatching a request', async () => {
+    authenticateMcpRequest.mockResolvedValueOnce({
+      success: true, tenantId: 't1', organizationId: 'o1', userId: 'api_key:key-1', keyId: 'key-1',
+      features: ['ai_assistant.view'], isSuperAdmin: false, keyName: 'test',
+    }).mockRejectedValueOnce(new ApiKeyVerificationRateLimitError(843))
+    await createMcpServer(baseOptions({ apiKeySecret: 'test' }))
+    const callTool = [...mockRequestHandlers.entries()].find(([schema]) => (schema as { name?: string }).name === 'call')?.[1]
+    await expect(callTool?.({ params: { name: 'customers.list_people', arguments: {} } })).rejects.toMatchObject({
+      code: MCP_VERIFICATION_THROTTLED, data: { retryAfterMs: 843 },
+    })
+    expect(mockExecuteTool).not.toHaveBeenCalled()
   })
 
   it('passes the verified session user of a session-bound key to tool calls', async () => {

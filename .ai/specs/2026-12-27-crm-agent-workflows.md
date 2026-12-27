@@ -42,9 +42,11 @@ Deal writers use the shared money contract and decimal strings. The analyzer inc
 
 | Surface | Contract |
 | --- | --- |
+| stdio lifecycle | Keep the CLI running until EOF, transport close or shutdown. Verification overload returns JSON-RPC `-32029` with `retryAfterMs` before dispatch. The example observes the delay and caps retries. |
 | MCP initialization and `tools/call` | Approval mode advertises `openmercato.com/effect-id` version 1. Repeat the same tool, channel, caller, key, scope, effect metadata and input to recover the decision. Reuse with changed arguments fails. |
 | `ai_assistant.get_pending_action` | Verify the original requester and API key against live scope and permissions. Expose status and result to that caller. Approval remains a separate operation. |
 | Customers tools | Use the existing people, companies, affiliations, identifiers, address, tag, role, deal, pipeline, line item, interaction and email routes. Strict payloads retain the route shape. The runner supplies scope and version metadata independently. |
+| Address matching | Resolve exact people and company addresses within the selected organization using CRM lookup hashes and scoped decryption. Retain every visible duplicate up to the review limit. An unreadable match candidate stops the lookup. |
 | Personal reads | The existing channel and email-thread GET routes recognize an in-process verified session user while retaining the original key as the ACL subject. An ordinary key cannot inherit a personal mailbox. |
 | Inbox Ops | Show source and action evidence, then compare it under lock on acceptance. Require independent human approval for commercial effects. A new order without structured customer acceptance is referred to Sales. |
 | Recovery | The example in `packages/ai-assistant/src/modules/ai_assistant/examples/crm-lead.ts` returns waiting, review, ready, lost or handed_off. Poll by action ID, check current CRM state on resume and recheck the required deal state before scheduling. |
@@ -88,4 +90,4 @@ Each persisted effect uses a domain command or existing proposal execution path.
 
 ## Changelog
 
-- 2026-12-27 — Defined the supervised CRM journey and its verification boundary. Recorded the scope review and clarified reporting, replay and commercial approval requirements.
+- 2026-12-27 — Defined the supervised CRM journey and its verification boundary. Recorded the scope review and clarified reporting, replay and commercial approval requirements. Integrated request-scoped authorization from #14415 and documented stdio lifetime and verification backoff.

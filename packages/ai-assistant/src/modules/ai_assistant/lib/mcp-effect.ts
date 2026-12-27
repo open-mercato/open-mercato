@@ -1,3 +1,6 @@
+/** Reserved JSON-RPC server error for a pre-dispatch verification throttle. */
+export const MCP_VERIFICATION_THROTTLED = -32029
+
 /** Keyed MCP writes reuse their approval across retries, even after resolution. */
 export const MCP_EFFECT_ID_META = 'openmercato.com/effect-id'
 

@@ -1,8 +1,11 @@
+import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
+import type { Readable } from 'node:stream'
 import { createMcpRequestScope } from './mcp-request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import {
+  McpError,
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
@@ -18,7 +21,7 @@ import {
 } from './mcp-agent-tool-results'
 import { getToolRegistry } from './tool-registry'
 import { buildPendingApprovalMcpResponse, executeTool } from './tool-executor'
-import { mcpEffectCapabilities, readMcpEffect } from './mcp-effect'
+import { MCP_VERIFICATION_THROTTLED, mcpEffectCapabilities, readMcpEffect } from './mcp-effect'
 import { loadAllModuleTools, indexToolsForSearch } from './tool-loader'
 import { authenticateMcpRequest } from './auth'
 import {
@@ -153,14 +156,21 @@ export async function createMcpServer(options: McpServerOptions): Promise<Server
 
   async function currentContext(requestScope: typeof container): Promise<McpToolContext> {
     if (apiKeySecret) {
-      const current = await authenticateMcpRequest(apiKeySecret, requestScope)
+      const current = await authenticateMcpRequest(apiKeySecret, requestScope).catch((error: unknown) => {
+        if (error instanceof ApiKeyVerificationRateLimitError) {
+          throw new McpError(MCP_VERIFICATION_THROTTLED, 'API key verification is temporarily busy.', {
+            retryAfterMs: error.retryAfterMs,
+          })
+        }
+        throw error
+      })
       if (!current.success || current.keyId !== principalApiKeyId || current.tenantId !== tenantId || current.organizationId !== organizationId) {
         throw new Error('MCP authorization expired')
       }
       const context = { ...toolContext, container: requestScope, userFeatures: current.features, isSuperAdmin: current.isSuperAdmin }
-    if (current.apiKeyUserId) context.apiKeyUserId = current.apiKeyUserId
-    else delete context.apiKeyUserId
-    return context
+      if (current.apiKeyUserId) context.apiKeyUserId = current.apiKeyUserId
+      else delete context.apiKeyUserId
+      return context
     }
     if (!userId && allowUnauthenticatedSuperadmin) return { ...toolContext, container: requestScope }
     if (!userId) throw new Error('MCP authorization expired')
@@ -396,21 +406,39 @@ export async function runMcpServer(options: McpServerOptions): Promise<void> {
     writeStderrLine(`[MCP Server] WARN ${directMutationWarning}`)
   }
 
-  await server.connect(transport)
+  await serveStdio(server, transport, process.stdin)
+}
 
-  writeStderrLine('[MCP Server] Connected and ready for requests')
-
-  // Handle shutdown gracefully
-  const shutdown = async () => {
-    writeStderrLine('[MCP Server] Shutting down...')
-    try {
-      await server.close()
-    } finally {
-      await options.container.dispose()
-    }
-    process.exit(0)
+// The CLI exits as soon as the command resolves. The SDK's connect() only
+// starts listening and its stdio transport doesn't propagate EOF as close.
+export async function serveStdio(
+  server: Pick<Server, 'connect' | 'close' | 'onclose'>,
+  transport: StdioServerTransport,
+  input: Readable,
+) {
+  let stop!: () => void
+  const stopped = new Promise<void>((resolve) => { stop = resolve })
+  let closed = false
+  server.onclose = () => {
+    closed = true
+    stop()
   }
-
-  process.on('SIGINT', shutdown)
-  process.on('SIGTERM', shutdown)
+  input.once('end', stop)
+  input.once('close', stop)
+  input.once('error', stop)
+  process.once('SIGINT', stop)
+  process.once('SIGTERM', stop)
+  try {
+    await server.connect(transport)
+    writeStderrLine('[MCP Server] Connected and ready for requests')
+    if (!input.destroyed && !input.readableEnded) await stopped
+  } finally {
+    process.off('SIGINT', stop)
+    process.off('SIGTERM', stop)
+    input.off('end', stop)
+    input.off('close', stop)
+    input.off('error', stop)
+    server.onclose = undefined
+    if (!closed) await server.close()
+  }
 }

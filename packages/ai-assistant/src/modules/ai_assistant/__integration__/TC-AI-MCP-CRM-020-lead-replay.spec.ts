@@ -8,7 +8,7 @@ import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import { createRoleFixture, deleteRoleIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { deleteEntityIfExists, deletePersonIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { advanceCrmLead, type CrmInquiry, type CrmCheckpoint, type CrmJournal } from '../examples/crm-lead'
+import { advanceCrmLead, callCrmTool, type CrmInquiry, type CrmCheckpoint, type CrmJournal } from '../examples/crm-lead'
 import {
   ACTIONS_PATH, createScopedUser, deleteScopedUser, readPendingAction, uniqueStamp, type ScopedUserFixture,
 } from './helpers/mcpFixtures'
@@ -138,7 +138,8 @@ test('TC-AI-MCP-CRM-020: replay one approved inquiry after a lost stdio response
     })) created.set(step, recordId)
 
     const company = await crmRows(request, admin, `companies?search=${encodeURIComponent(lead.company)}`)
-    const person = await crmRows(request, admin, `people?email=${encodeURIComponent(lead.email)}`)
+    const person = await crmRows(request, admin, `people?search=${encodeURIComponent(lead.email)}`)
+    expect(person.primary_email ?? person.primaryEmail).toBe(lead.email)
     const link = await crmRows(request, admin, `people/${ready.personId}/companies`)
     const deal = await crmRows(request, admin, `deals?search=${encodeURIComponent(lead.title)}`)
     const task = await crmRows(request, admin, `interactions?dealId=${ready.dealId}`)
@@ -157,7 +158,7 @@ test('TC-AI-MCP-CRM-020: replay one approved inquiry after a lost stdio response
     // approval channel, then reconcile the selected deal against the CRM.
     const connected = worker
     const tool = async (name: string, args: Record<string, unknown>, effect?: string) => {
-      const result = await connected.callTool({
+      const result = await callCrmTool(connected, {
         name: `customers.${name}`, arguments: args,
         ...(effect ? { _meta: { [MCP_EFFECT_ID_META]: `${lead.sourceId}.${effect}` } } : {}),
       })
@@ -173,6 +174,12 @@ test('TC-AI-MCP-CRM-020: replay one approved inquiry after a lost stdio response
       await approve(effect, actionId)
       expect(await tool(name, args, effect)).toMatchObject({ pendingActionId: actionId, replayed: true })
     }
+    // A different source with the same address must find the contact even when
+    // the underlying primary_email column contains ciphertext.
+    expect(await tool('match_lead', { email: lead.email.toUpperCase(), companyId: ready.companyId })).toMatchObject({
+      people: [{ id: ready.personId, matchedBy: ['email'], matchesCompany: true }],
+      companies: [], needsReview: false,
+    })
     const selection = { dealIds: [ready.dealId] }
     expect(await tool('aggregate_deals', selection)).toMatchObject({ totalMatched: 1 })
     expect(await tool('analyze_deals', selection)).toMatchObject({ totalAnalyzed: 1, stalledCount: 1 })
