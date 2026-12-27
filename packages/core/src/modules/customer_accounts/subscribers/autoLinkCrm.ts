@@ -1,7 +1,8 @@
+import type { SubscriberContext } from '@open-mercato/events/types'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
-import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { resolveOwnedCompanyForPerson } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveOwnedCompanyForPerson, resolveUniqueCrmPersonForUser } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -15,13 +16,16 @@ export const metadata = {
 
 export default async function handle(
   payload: unknown,
-  ctx: { resolve: <T = unknown>(name: string) => T; eventName?: string },
+  ctx: SubscriberContext,
 ): Promise<void> {
+  if (!payload || typeof payload !== 'object') return
   const data = payload as Record<string, unknown>
-  const userId = (data?.userId ?? data?.id) as string
-  const tenantId = data?.tenantId as string
-  const organizationId = data?.organizationId as string | undefined
-  if (!userId || !tenantId) return
+  const userId = data.userId ?? data.id
+  const tenantId = data.tenantId
+  const organizationId = data.organizationId ?? ctx.organizationId
+  if (typeof userId !== 'string' || !userId || typeof tenantId !== 'string' || !tenantId) return
+  if (organizationId != null && typeof organizationId !== 'string') return
+  if ((ctx.tenantId && ctx.tenantId !== tenantId) || (ctx.organizationId && ctx.organizationId !== organizationId)) return
 
   const em = ctx.resolve<EntityManager>('em')
 
@@ -59,19 +63,7 @@ export default async function handle(
       }
     }
 
-    if (!personEntityId) {
-      const email = user.email?.toLowerCase().trim()
-      if (email) {
-        const personEntities = await findWithDecryption(
-          em,
-          CustomerEntity,
-          { ...ownScope, kind: 'person', deletedAt: null },
-          { limit: 500 },
-          ownScope,
-        )
-        personEntityId = personEntities.find((person) => person.primaryEmail?.toLowerCase().trim() === email)?.id ?? null
-      }
-    }
+    if (!personEntityId) personEntityId = await resolveUniqueCrmPersonForUser(em, user)
     if (personEntityId && !customerEntityId) {
       customerEntityId = await resolveOwnedCompanyForPerson(em, personEntityId, ownScope)
     }

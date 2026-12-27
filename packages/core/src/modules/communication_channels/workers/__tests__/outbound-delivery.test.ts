@@ -155,6 +155,23 @@ describe('outbound-delivery worker behaviour', () => {
     expect((options as { delayMs: number })?.delayMs).toBeGreaterThan(0)
   })
 
+  it('honors a 60-second Graph deadline on a legacy link without participants', async () => {
+    const now = Date.now()
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const execute = jest.fn().mockResolvedValue({
+        result: {
+          status: 'failed', providerKey: 'ms365', error: 'rate limited', transient: true,
+          retryAt: new Date(now + 60_000).toISOString(),
+        },
+      })
+      await handler(makeJob(), makeCtx(execute))
+      expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ attempt: 2 }), { delayMs: 60_000 })
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('does NOT re-enqueue on permanent failure', async () => {
     const execute = jest.fn(async () => ({
       result: {

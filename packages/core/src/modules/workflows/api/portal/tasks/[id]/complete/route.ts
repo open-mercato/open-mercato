@@ -1,3 +1,7 @@
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { reportErrorSafely } from '../../../../../lib/report-error-safely'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 /**
  * Portal User Task completion API
  *
@@ -21,7 +25,7 @@ import {
 import type { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { UserTask } from '../../../../../data/entities'
-import { serializeUserTask } from '../../../../tasks/serialize'
+import { serializePortalUserTask } from '../../../../tasks/serialize'
 import type { TaskHandlerService } from '../../../../../lib/task-handler'
 import { readInvalidFormFields } from '../../../../../lib/task-form-schema'
 import { isTaskCompletionBlockedError, resolveTaskCompletionBlockedBody } from '../../../../../lib/task-completion-guards'
@@ -33,6 +37,7 @@ import {
 } from '../../../../../lib/portal-task-access'
 import {
   workflowsTag,
+  workflowUuidPathSchema,
   portalTaskCompleteRequestSchema,
   portalTaskCompleteResponseSchema,
   portalTaskErrorSchema,
@@ -40,7 +45,7 @@ import {
 
 const logger = createLogger('workflows')
 
-export const metadata: { requireAuth?: boolean } = { requireAuth: false }
+export const metadata = { requireAuth: 'customer' } as const
 
 const completeSchema = z.object({
   formData: z.record(z.string(), z.any()),
@@ -73,7 +78,7 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     const resolved = await resolvePortalTaskPrincipal({ auth, em, isPortalAdmin: acl.isPortalAdmin })
     if (!resolved.ok) return NextResponse.json(resolved.body, { status: resolved.status })
 
-    const parsed = completeSchema.safeParse(await request.json())
+    const parsed = completeSchema.safeParse(await readJsonSafe(request))
     if (!parsed.success) {
       return NextResponse.json(
         { ok: false, error: 'Invalid request body', details: parsed.error.format() },
@@ -85,11 +90,11 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       return NextResponse.json(PORTAL_TASK_REFUSAL.body, { status: PORTAL_TASK_REFUSAL.status })
     }
 
-    const task = await em.findOne(UserTask, {
+    const task = await findOneWithDecryption(em, UserTask, {
       id: params.id,
       tenantId: auth.tenantId,
       organizationId: auth.orgId,
-    })
+    }, undefined, { tenantId: auth.tenantId, organizationId: auth.orgId })
     if (!task) {
       return NextResponse.json(PORTAL_TASK_REFUSAL.body, { status: PORTAL_TASK_REFUSAL.status })
     }
@@ -113,15 +118,19 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       scope: { tenantId: auth.tenantId, organizationId: auth.orgId },
     })
 
-    const updated = await em.findOne(UserTask, {
+    const updated = await findOneWithDecryption(em, UserTask, {
       id: params.id,
       tenantId: auth.tenantId,
       organizationId: auth.orgId,
-    })
+    }, undefined, { tenantId: auth.tenantId, organizationId: auth.orgId })
 
     return NextResponse.json({
       ok: true,
-      task: updated ? serializeUserTask(updated) : null,
+      task: updated ? {
+        ...serializePortalUserTask(updated),
+        // Confirm this assignee's own completion without exposing staff or other customers.
+        ...(updated.completedBy === auth.sub ? { completedBy: auth.sub } : {}),
+      } : null,
     })
   } catch (error) {
     // The caller is the assignee (the predicate admitted them as `actable`), so
@@ -129,6 +138,9 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     if (isTaskCompletionBlockedError(error)) {
       const body = await resolveTaskCompletionBlockedBody(error.block)
       return NextResponse.json({ ok: false, ...body }, { status: error.status })
+    }
+    if (isCrudHttpError(error) && error.status === 409) {
+      return NextResponse.json({ ok: false, error: 'Task is no longer available' }, { status: 409 })
     }
     const code = (error as { code?: unknown }).code
     if (code === 'UNKNOWN_DECISION' || code === 'FORM_VALIDATION_FAILED') {
@@ -153,6 +165,7 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       return NextResponse.json(PORTAL_TASK_REFUSAL.body, { status: PORTAL_TASK_REFUSAL.status })
     }
     logger.error('Error completing portal task', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.portal_tasks_by_id_complete.post' })
     return NextResponse.json({ ok: false, error: 'Failed to complete task' }, { status: 500 })
   }
 }
@@ -162,6 +175,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Portal user task completion',
   methods: {
     POST: {
+      pathParams: workflowUuidPathSchema,
       summary: 'Complete a portal task',
       description:
         'Completes a customer-assigned task and resumes the workflow. Only the assignee may complete; a portal admin who can read a company member\'s task is refused.',

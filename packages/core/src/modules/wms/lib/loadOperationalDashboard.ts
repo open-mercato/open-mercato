@@ -8,11 +8,7 @@ import {
   type ProductInventoryProfile,
   Warehouse,
 } from '../data/entities'
-import {
-  evaluateLowStock,
-  isBalanceLocationReservable,
-  NON_RESERVABLE_LOCATION_TYPES,
-} from './inventoryPolicy'
+import { evaluateLowStock, isBalanceReservable, NON_RESERVABLE_LOCATION_TYPES } from './inventoryPolicy'
 import { addUtcDays, EXPIRING_SOON_DAYS, startOfUtcDay } from './expiry'
 
 const AGING_RESERVATION_DAYS = 7
@@ -319,8 +315,9 @@ export function computeLowStockCounts(
   variantIdsByProduct?: Map<string, string[]>,
 ): { lowStockCount: number; reorderCriticalCount: number } {
   const availableByVariantWarehouse = new Map<string, number>()
+  const now = new Date()
   for (const balance of balances) {
-    const available = isBalanceLocationReservable(balance)
+    const available = isBalanceReservable(balance, now)
       ? toOperationalDashboardNumber(balance.quantityOnHand)
         - toOperationalDashboardNumber(balance.quantityReserved)
         - toOperationalDashboardNumber(balance.quantityAllocated)
@@ -498,11 +495,13 @@ async function loadAgingReservationsCount(
 async function loadLowStockCounts(
   em: EntityManager,
   scope: OperationalDashboardScope,
+  now: Date,
 ): Promise<{ lowStockCount: number; reorderCriticalCount: number }> {
   const nonReservableTypes = Array.from(NON_RESERVABLE_LOCATION_TYPES)
   const nonReservablePlaceholders = nonReservableTypes.map(() => '?').join(', ')
   const params: unknown[] = [
     ...nonReservableTypes,
+    now,
     scope.organizationId,
     scope.tenantId,
   ]
@@ -543,7 +542,17 @@ async function loadLowStockCounts(
         b.catalog_variant_id,
         b.warehouse_id,
         sum(
-          case when l.type in (${nonReservablePlaceholders}) then 0
+          case when l.type in (${nonReservablePlaceholders})
+            or l.deleted_at is not null
+            or w.is_active is false
+            or w.deleted_at is not null
+            or (
+              b.lot_id is not null and (
+                lot.status is distinct from 'available'
+                or lot.deleted_at is not null
+                or lot.expires_at <= ?
+              )
+            ) then 0
           else
             coalesce(b.quantity_on_hand, 0)
             - coalesce(b.quantity_reserved, 0)
@@ -555,6 +564,14 @@ async function loadLowStockCounts(
         on l.id = b.location_id
        and l.organization_id = b.organization_id
        and l.tenant_id = b.tenant_id
+      left join wms_warehouses w
+        on w.id = b.warehouse_id
+       and w.organization_id = b.organization_id
+       and w.tenant_id = b.tenant_id
+      left join wms_inventory_lots lot
+        on lot.id = b.lot_id
+       and lot.organization_id = b.organization_id
+       and lot.tenant_id = b.tenant_id
       where b.organization_id = ?
         and b.tenant_id = ?
         and b.deleted_at is null
@@ -1003,7 +1020,7 @@ export async function loadOperationalDashboard(
       },
       decryptionScope,
     ),
-    loadLowStockCounts(em, scope),
+    loadLowStockCounts(em, scope, now),
     loadAgingReservationsCount(em, scope, agingCutoff),
     countMovementsBetween(em, scope, todayStart, tomorrowStart),
     countMovementsBetween(em, scope, yesterdayStart, todayStart),
