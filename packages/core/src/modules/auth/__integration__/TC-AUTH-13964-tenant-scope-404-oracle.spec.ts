@@ -173,6 +173,30 @@ test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write rou
         unknownOrderBody,
       );
 
+      // Non-English (Polish) parity check: both missing and foreign-tenant responses stay identical and localized
+      const deleteForeignOrderPl = await apiRequest(
+        request,
+        'DELETE',
+        `/api/sales/orders?id=${encodeURIComponent(orderAId)}`,
+        { token: userBToken, headers: { Cookie: 'locale=pl' } },
+      );
+      const deleteUnknownOrderPl = await apiRequest(
+        request,
+        'DELETE',
+        `/api/sales/orders?id=${encodeURIComponent(unknownOrderId)}`,
+        { token: userBToken, headers: { Cookie: 'locale=pl' } },
+      );
+      expect(deleteForeignOrderPl.status(), 'DELETE foreign-tenant order (pl) must return 404').toBe(404);
+      expect(deleteUnknownOrderPl.status(), 'DELETE unknown order (pl) must return 404').toBe(404);
+      const foreignOrderPlBody = await readJsonSafe<Record<string, unknown>>(deleteForeignOrderPl);
+      const unknownOrderPlBody = await readJsonSafe<Record<string, unknown>>(deleteUnknownOrderPl);
+      expect(
+        foreignOrderPlBody,
+        'DELETE foreign-tenant and unknown order (pl) must return identical localized error envelopes',
+      ).toEqual(unknownOrderPlBody);
+      expect(foreignOrderPlBody?.error).not.toBe(foreignOrderBody?.error);
+      expect(String(foreignOrderPlBody?.error ?? '')).not.toContain('sales.errors.');
+
       // Tenant A's order must remain untouched
       const verifyOrderA = await apiRequest(
         request,
@@ -216,6 +240,29 @@ test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write rou
         foreignWarehouseBody,
         'DELETE foreign-tenant and unknown warehouse must return identical error envelopes',
       ).toEqual(unknownWarehouseBody);
+
+      const deleteForeignWarehousePl = await apiRequest(
+        request,
+        'DELETE',
+        `/api/wms/warehouses?id=${encodeURIComponent(warehouseAId)}`,
+        { token: userBToken, headers: { Cookie: 'locale=pl' } },
+      );
+      const deleteUnknownWarehousePl = await apiRequest(
+        request,
+        'DELETE',
+        `/api/wms/warehouses?id=${encodeURIComponent(unknownWarehouseId)}`,
+        { token: userBToken, headers: { Cookie: 'locale=pl' } },
+      );
+      expect(deleteForeignWarehousePl.status(), 'DELETE foreign-tenant warehouse (pl) must return 404').toBe(404);
+      expect(deleteUnknownWarehousePl.status(), 'DELETE unknown warehouse (pl) must return 404').toBe(404);
+      const foreignWarehousePlBody = await readJsonSafe<Record<string, unknown>>(deleteForeignWarehousePl);
+      const unknownWarehousePlBody = await readJsonSafe<Record<string, unknown>>(deleteUnknownWarehousePl);
+      expect(
+        foreignWarehousePlBody,
+        'DELETE foreign-tenant and unknown warehouse (pl) must return identical localized error envelopes',
+      ).toEqual(unknownWarehousePlBody);
+      expect(foreignWarehousePlBody?.error).not.toBe(foreignWarehouseBody?.error);
+      expect(String(foreignWarehousePlBody?.error ?? '')).not.toContain('wms.errors.');
 
       // Tenant A's warehouse must remain untouched
       const verifyWarehouseA = await apiRequest(
@@ -270,13 +317,13 @@ test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write rou
       // Same-tenant valid PUT /api/auth/users/acl control
       const putOwnUserAclGrant = await apiRequest(request, 'PUT', '/api/auth/users/acl', {
         token: userBToken,
-        data: { userId: userBTargetId, features: ['sales.orders.view'] },
+        data: { userId: userBTargetId, features: ['sales.orders.view'], organizations: [orgBId] },
       });
       expect(putOwnUserAclGrant.status(), 'PUT own-tenant user ACL grant must return 200').toBe(200);
 
       const putOwnUserAclClear = await apiRequest(request, 'PUT', '/api/auth/users/acl', {
         token: userBToken,
-        data: { userId: userBTargetId, features: [] },
+        data: { userId: userBTargetId, features: [], organizations: [] },
       });
       expect(putOwnUserAclClear.status(), 'PUT own-tenant user ACL clear must return 200').toBe(200);
 

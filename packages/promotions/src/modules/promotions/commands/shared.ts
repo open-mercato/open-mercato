@@ -20,11 +20,11 @@ export function assertPromotionScopeOrNotFound(
   promotion: { tenantId: string; organizationId: string },
 ): void {
   try {
-    ensureTenantScope(ctx, promotion.tenantId, 'Promotion not found')
+    ensureTenantScope(ctx, promotion.tenantId, 'promotions.errors.not_found')
     ensureOrganizationScope(ctx, promotion.organizationId)
   } catch (err) {
     if (isCrudHttpError(err) && err.status === 403) {
-      throw notFound('Promotion not found')
+      throw notFound('promotions.errors.not_found')
     }
     throw err
   }
