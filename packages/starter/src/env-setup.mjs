@@ -93,9 +93,14 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
   if (freshEnvironment) setSecret('TENANT_DATA_ENCRYPTION_FALLBACK_KEY', secretHex(32))
   const meiliKey = readEnvValue(rootEnv, 'MEILISEARCH_MASTER_KEY')?.trim() || secretHex(16)
   setSecret('MEILISEARCH_MASTER_KEY', meiliKey)
-  setValue('APP_URL', `http://localhost:${readEnvValue(rootEnv, 'APP_PORT')?.trim() || '3000'}`)
+  const appUrl = `http://localhost:${readEnvValue(rootEnv, 'APP_PORT')?.trim() || '3000'}`
+  setValue('APP_URL', appUrl)
   for (const [key, value] of Object.entries(extraDefaults)) {
     setSecret(key, String(value))
+  }
+  const portalBaseUrl = readEnvValue(rootEnv, 'APP_URL')?.trim() || appUrl
+  if (addEnvValue(rootEnv, 'PLATFORM_PORTAL_BASE_URL', portalBaseUrl, { replaceEmpty: true })) {
+    log(`  set PLATFORM_PORTAL_BASE_URL=${portalBaseUrl}`)
   }
   // Dev-default credentials, not secrets (see header). Set after extraDefaults
   // so a company preset — like anything already in .env — wins.

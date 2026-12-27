@@ -42,6 +42,13 @@ cp apps/mercato/.env.example .env
 
 # The stack refuses to start without a signing secret. Generate one now:
 echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env
+<<<<<<< HEAD
+=======
+# It also refuses to start without a tenant encryption key (or Vault); keep this key safe:
+echo "TENANT_DATA_ENCRYPTION_FALLBACK_KEY=$(openssl rand -hex 32)" >> .env
+# Set the public customer-portal base URL (required; prevents outbound portal links from falling back to a foreign host):
+echo "PLATFORM_PORTAL_BASE_URL=https://your-domain.com" >> .env
+>>>>>>> 2dee139fee (fix(deploy): require explicit PLATFORM_PORTAL_BASE_URL and PLATFORM_PRIMARY_HOST in full-app Compose files (#13972) (#14573))
 
 docker compose --project-directory . -f starters/docker/compose.fullapp.yml up --build -d
 ```
@@ -72,6 +79,8 @@ JWT_SECRET=
 
 # Application
 APP_URL=https://your-domain.com
+# Required by compose.fullapp.yml — public base URL embedded in customer-portal emails.
+PLATFORM_PORTAL_BASE_URL=https://your-domain.com
 NODE_ENV=production
 # NODE_OPTIONS=--max-old-space-size=3072  # default; raise for larger hosts — see Troubleshooting
 OM_WEBHOOK_MAX_BODY_BYTES=1048576

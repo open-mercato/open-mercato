@@ -67,7 +67,7 @@ inside the overlay so compose-level `${ENV}` substitution can inject
 | `ACME_EMAIL` | Traefik | Let's Encrypt contact address. |
 | `DOMAIN_CHECK_SECRET` | Traefik labels + app | Mandatory shared secret for `/api/customer_accounts/domain-check`. |
 | `DOMAIN_RESOLVE_SECRET` | App | Mandatory shared secret for the middleware's `domain-resolve` calls. |
-| `PLATFORM_PRIMARY_HOST` | Compose labels | Primary platform host (e.g., `openmercato.com`); excluded from the `domain-check` middleware. |
+| `PLATFORM_PRIMARY_HOST` | Compose labels | Mandatory primary platform host (e.g., `app.example.com`); excluded from the `domain-check` middleware. Compose refuses to start the overlay when unset. |
 | `INTERNAL_APP_ORIGIN` | App middleware | Defaults to `http://app:3000` inside the docker network. |
 | `TRAEFIK_CA_SERVER` | Traefik | The base Traefik overlay defaults to LE **production**. Layer `starters/docker/compose.fullapp.traefik.dev.yml` (or export the variable) to flip to LE **staging** for safe dev iteration. |
 | `TRAEFIK_HTTP_PORT` / `TRAEFIK_HTTPS_PORT` | Compose | Host port mapping; defaults to `80`/`443`. |

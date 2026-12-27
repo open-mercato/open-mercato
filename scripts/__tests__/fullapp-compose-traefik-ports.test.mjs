@@ -36,6 +36,8 @@ function composeConfig(files, env = {}, profiles = ['documents-collab']) {
       USERPROFILE: os.tmpdir(),
       JWT_SECRET: 'compose-regression-jwt-secret-not-for-deployment',
       DOMAIN_CHECK_SECRET: 'compose-regression-domain-secret-not-for-deployment',
+      PLATFORM_PORTAL_BASE_URL: 'https://portal.example.test',
+      PLATFORM_PRIMARY_HOST: 'app.example.test',
       ...env,
     },
     encoding: 'utf8',
