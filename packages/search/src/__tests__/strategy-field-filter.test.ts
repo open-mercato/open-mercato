@@ -190,6 +190,23 @@ describe('SearchStrategy field allowlist enforcement (#13949)', () => {
       })).resolves.toEqual([])
       expect(mockMeiliSearch).not.toHaveBeenCalled()
 
+      await expect(driver.search('merino', {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        fields: ['*', '_presenter', '_url'],
+      })).resolves.toEqual([])
+      expect(mockMeiliSearch).not.toHaveBeenCalled()
+
+      await driver.search('merino', {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        fields: ['title', '*', '_presenter'],
+      })
+      expect(mockMeiliSearch).toHaveBeenCalledWith('merino', expect.objectContaining({
+        attributesToSearchOn: ['title'],
+      }))
+      mockMeiliSearch.mockClear()
+
       await driver.search('merino', {
         tenantId: TENANT_ID,
         organizationId: ORG_ID,

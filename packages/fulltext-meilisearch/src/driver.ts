@@ -264,7 +264,7 @@ export function createMeilisearchDriver(
         ? Array.from(new Set(
             options.fields
               .map((value) => (typeof value === 'string' ? value.trim() : ''))
-              .filter((value) => value.length > 0),
+              .filter((value) => value.length > 0 && value !== '*' && !value.startsWith('_')),
           ))
         : undefined
       if (allowedFields !== undefined && allowedFields.length === 0) {
