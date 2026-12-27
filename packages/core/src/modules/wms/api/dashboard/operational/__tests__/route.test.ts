@@ -57,4 +57,21 @@ describe('WMS operational dashboard organization scope', () => {
     expect(resolveContainerService).not.toHaveBeenCalled()
     expect(loadOperationalDashboardMock).not.toHaveBeenCalled()
   })
+
+  it('denies home org A when role is limited to org B and no organization is selected', async () => {
+    const allowedOrgId = '33333333-3333-4333-8333-333333333333'
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      selectedId: null,
+      filterIds: [allowedOrgId],
+      allowedIds: [allowedOrgId],
+      tenantId,
+    })
+
+    const response = await GET(new Request('http://localhost/api/wms/dashboard/operational'))
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toEqual({ error: 'Forbidden' })
+    expect(resolveContainerService).not.toHaveBeenCalled()
+    expect(loadOperationalDashboardMock).not.toHaveBeenCalled()
+  })
 })

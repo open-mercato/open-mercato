@@ -130,10 +130,30 @@ describe('resolveSingleOrganizationIdOrDeny', () => {
     { selectedId: selectedOrgId, allowedIds: [accountOrgId] },
     { selectedId: selectedOrgId, filterIds: [accountOrgId] },
     { selectedId: null, selectionRejected: true, allowedIds: [selectedOrgId] },
+    { selectedId: '   ', filterIds: [selectedOrgId], allowedIds: [selectedOrgId] },
   ])('denies a selected or fallback organization outside the effective scope %p', (scope) => {
     expect(() => resolveSingleOrganizationIdOrDeny(scope, auth)).toThrow(
       expect.objectContaining({ status: 403, body: { error: 'Forbidden' } }),
     )
+  })
+
+  it('normalizes blank selectedId and auth.orgId without bypassing restricted scope checks', () => {
+    expect(resolveSingleOrganizationIdOrDeny(
+      { selectedId: '   ', filterIds: null, allowedIds: null },
+      auth,
+    )).toBe(accountOrgId)
+    expect(resolveSingleOrganizationIdOrDeny(
+      { selectedId: ` ${selectedOrgId} `, filterIds: [selectedOrgId], allowedIds: [selectedOrgId] },
+      auth,
+    )).toBe(selectedOrgId)
+    expect(resolveSingleOrganizationIdOrDeny(
+      { selectedId: null, filterIds: [selectedOrgId], allowedIds: [selectedOrgId] },
+      { orgId: '   ' },
+    )).toBeNull()
+    expect(resolveSingleOrganizationIdOrDeny(
+      { selectedId: null, filterIds: [selectedOrgId], allowedIds: [selectedOrgId] },
+      { orgId: selectedOrgId },
+    )).toBe(selectedOrgId)
   })
 
   it.each([
