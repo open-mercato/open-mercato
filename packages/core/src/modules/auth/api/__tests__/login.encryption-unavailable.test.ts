@@ -106,7 +106,7 @@ describe('POST /api/auth/login — no tenant encryption key (D28)', () => {
           }
         }
         if (name === 'eventBus') return { emitEvent: async () => undefined }
-        if (name === 'em') return {}
+        if (name === 'em') return { findOne: jest.fn(async () => null) }
         return null
       },
     })

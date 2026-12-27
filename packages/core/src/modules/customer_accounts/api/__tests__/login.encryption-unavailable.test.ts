@@ -2,6 +2,7 @@
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 const mockFindByEmail = jest.fn()
+const mockIncrementFailedAttempts = jest.fn(async () => undefined)
 const mockLoggerError = jest.fn()
 const mockReportError = jest.fn()
 const mockEqualizeTiming = jest.fn(async () => undefined)
@@ -34,7 +35,11 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     dispose: async () => undefined,
-    resolve: (name: string) => (name === 'customerUserService' ? { findByEmail: mockFindByEmail } : null),
+    resolve: (name: string) => (
+      name === 'customerUserService'
+        ? { findByEmail: mockFindByEmail, incrementFailedAttempts: mockIncrementFailedAttempts }
+        : null
+    ),
   })),
 }))
 
