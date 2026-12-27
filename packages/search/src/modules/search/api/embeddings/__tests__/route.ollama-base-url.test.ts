@@ -77,6 +77,9 @@ describe('POST /api/search/embeddings — Ollama baseUrl SSRF guard', () => {
     const container = createContainer()
     container.register({
       moduleConfigService: asValue(moduleConfigService),
+      rbacService: asValue({
+        resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+      }),
       embeddingProviderProbe: asValue({ checkAvailability: mockCheckAvailability }),
       em: asValue({ transactional: (callback: () => Promise<void>) => callback() }),
       vectorDrivers: asValue([{ id: 'pgvector', getTableDimension: async () => 768 }]),

@@ -5,6 +5,7 @@ import { LedgerAccount } from '@open-mercato/ledger/modules/ledger/data/entities
 import {
   SETTINGS_MODULE_ID,
   assertConfigsEnabled,
+  checkSettingsAccountDeletion,
   organizationConfigKey,
   readSettingsSnapshot,
   saveSettings,
@@ -53,6 +54,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 const mockIsModuleEnabled = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
+}))
 
 jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
   isModuleEnabled: (...args: unknown[]) => mockIsModuleEnabled(...args),
@@ -143,6 +148,30 @@ describe('readSettingsSnapshot', () => {
 })
 
 describe('saveSettings', () => {
+  it('protects accounts used by enabled invoice settings only in their own organization', async () => {
+    mockIsModuleEnabled.mockReturnValue(true)
+    const saved = await saveSettings(em, scopeA, { ...input, roundingAccountId: ROUNDING }, null, { translate })
+    for (const id of [RECEIVABLE, VAT, ROUNDING]) {
+      await expect(checkSettingsAccountDeletion(em, scopeA, [id])).rejects.toMatchObject({ status: 409 })
+    }
+    await expect(checkSettingsAccountDeletion(em, scopeB, [RECEIVABLE])).resolves.toBeUndefined()
+    await saveSettings(em, scopeA, { ...input, postingEnabled: false }, saved.updatedAt!.toISOString(), { translate })
+    await expect(checkSettingsAccountDeletion(em, scopeA, [RECEIVABLE])).resolves.toBeUndefined()
+  })
+
+  it('allows disabling an existing stale selection, but never enabling it or adding invalid account ids', async () => {
+    const saved = await saveSettings(em, scopeA, input, null, { translate })
+    store.accounts[0].deletedAt = new Date()
+    const disabled = { ...input, postingEnabled: false }
+    const version = saved.updatedAt!.toISOString()
+    await expect(saveSettings(em, scopeA, { ...disabled, vatOutputAccountId: FOREIGN }, version, { translate }))
+      .rejects.toMatchObject({ status: 422 })
+    const result = await saveSettings(em, scopeA, disabled, version, { translate })
+    expect(result.postingEnabled).toBe(false)
+    await expect(saveSettings(em, scopeA, input, result.updatedAt!.toISOString(), { translate }))
+      .rejects.toMatchObject({ status: 422 })
+  })
+
   it('writes all four values with one timestamp, and a read after the save sees them', async () => {
     const invalidate = jest.fn(async () => undefined)
     const saved = await saveSettings(em, scopeA, input, null, { translate, invalidate })

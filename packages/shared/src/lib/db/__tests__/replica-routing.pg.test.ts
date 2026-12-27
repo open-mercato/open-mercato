@@ -10,6 +10,7 @@
  *   OM_READ_REPLICA_PG_URL=postgres://postgres:t@localhost:54329/postgres yarn jest replica-routing.pg
  */
 import { randomUUID } from 'node:crypto'
+import net from 'node:net'
 import { EntitySchema, MikroORM } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
@@ -204,6 +205,109 @@ maybe('read replicas against PostgreSQL', () => {
       expect(await withReadReplica(() => sessionIsReadOnly(moduleOrm.em.fork()), { source: 'api', module: 'reports' })).toBe(true)
     } finally {
       await moduleOrm.close(true)
+    }
+  })
+
+  test('recycle drains an unqueried replica pool after failed readiness so strict pool disposal succeeds on recovery', async () => {
+    const parsed = new URL(PG_URL!)
+    const upstreamHost = parsed.hostname || '127.0.0.1'
+    const upstreamPort = Number(parsed.port || '5432')
+    let allowReplica = false
+    const sockets = new Set<net.Socket>()
+    const proxy = net.createServer((clientSocket) => {
+      sockets.add(clientSocket)
+      clientSocket.on('close', () => sockets.delete(clientSocket))
+      if (!allowReplica) {
+        clientSocket.destroy()
+        return
+      }
+      const upstream = net.createConnection({ host: upstreamHost, port: upstreamPort })
+      sockets.add(upstream)
+      upstream.on('close', () => sockets.delete(upstream))
+      clientSocket.on('error', () => upstream.destroy())
+      upstream.on('error', () => clientSocket.destroy())
+      clientSocket.pipe(upstream)
+      upstream.pipe(clientSocket)
+    })
+    await new Promise<void>((resolve, reject) => {
+      proxy.once('error', reject)
+      proxy.listen(0, '127.0.0.1', () => {
+        proxy.off('error', reject)
+        resolve()
+      })
+    })
+    const address = proxy.address()
+    if (!address || typeof address !== 'object') throw new Error('Expected TCP proxy address')
+
+    const replicaUrl = withHost(PG_URL!, '127.0.0.1', String(address.port))
+    const poolConfig = resolvePoolConfig({ NODE_ENV: 'test', DB_POOL_ACQUIRE_TIMEOUT: '1500' } as NodeJS.ProcessEnv)
+    const pools: Array<{ ended?: boolean; connect(): Promise<{ release(): void }> }> = []
+    let disposedCount = 0
+    let currentLifecycle: { ready(): Promise<void>; dispose(): void } | undefined
+
+    const recoveryOrm = await MikroORM.init({
+      driver: createReplicaAwareDriver({
+        sources: new Set(['api']),
+        failureCooldownMs: 60_000,
+      }),
+      clientUrl: PG_URL,
+      entities: [ProbeRowSchema],
+      debug: false,
+      preferReadReplicas: true,
+      replicas: [{
+        name: 'replica:0',
+        clientUrl: replicaUrl,
+        driverOptions: {
+          ...buildDriverOptions('replica', poolConfig, replicaUrl),
+          max: 2,
+          min: 0,
+          onPoolCreated: (pool: { ended?: boolean; connect(): Promise<{ release(): void }> }) => {
+            currentLifecycle?.dispose()
+            pools.push(pool)
+            currentLifecycle = {
+              ready: async () => {
+                const client = await pool.connect()
+                client.release()
+              },
+              dispose: () => {
+                if (pool.ended !== true) {
+                  throw new Error('Pool must drain and close before disposal')
+                }
+                disposedCount += 1
+              },
+            }
+          },
+        },
+      }],
+      driverOptions: buildDriverOptions('primary', poolConfig),
+    }) as unknown as TestOrm
+
+    try {
+      const [down] = recoveryOrm.driver.readReplicas()
+      // Materialize pool via getClient() (matching verifyReplicaReadiness) before any Kysely query runs.
+      down.getClient()
+      expect(pools).toHaveLength(1)
+      await expect(currentLifecycle!.ready()).rejects.toThrow()
+      down.health.reportFailure('connection', new Error('connect ECONNRESET'))
+      down.health.requireVerification(async () => {
+        await down.recycle()
+        await currentLifecycle!.ready()
+      })
+      expect(down.health.status).toBe('cooling')
+      expect(await api(() => sessionIsReadOnly(recoveryOrm.em.fork()))).toBe(false)
+
+      allowReplica = true
+      await down.health.probe()
+      expect(down.health.status).toBe('healthy')
+      expect(pools).toHaveLength(2)
+      expect(pools[0].ended).toBe(true)
+      expect(disposedCount).toBe(1)
+      expect(await api(() => sessionIsReadOnly(recoveryOrm.em.fork()))).toBe(true)
+    } finally {
+      await recoveryOrm.close(true)
+      currentLifecycle?.dispose()
+      for (const socket of sockets) socket.destroy()
+      await new Promise<void>((resolve) => proxy.close(() => resolve()))
     }
   })
 })
