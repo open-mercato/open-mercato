@@ -1286,7 +1286,7 @@
   "wms.errors.mapping.duplicate_target_field": "Wiele kolumn CSV jest mapowanych na „{target}” (kolumny {positions}). Przed importem przypisz tylko jedną kolumnę do każdego pola docelowego.",
   "wms.errors.mapping.header_mismatch": "Nagłówek kolumny {positions} nie odpowiada już „{field}”. Przed importem ponownie wybierz pozycję kolumny.",
   "wms.errors.mapping.invalid_column_index": "Nieprawidłowa pozycja kolumny {positions} dla „{field}”. Przed importem wybierz prawidłową pozycję kolumny.",
-  "wms.errors.putawayTaskNotFound": "Nie znaleziono zadania odłożenia.",
+  "wms.errors.putawayTaskNotFound": "Nie znaleziono zadania rozlokowania.",
   "wms.errors.receivingLineNotFound": "Nie znaleziono pozycji przyjęcia.",
   "wms.errors.salesOrder.notFound": "Nie znaleziono zamówienia sprzedaży.",
   "wms.errors.salesOrder.reRunReservationCancelled": "Anulowane zamówienie nie może mieć rezerwacji zapasu.",
