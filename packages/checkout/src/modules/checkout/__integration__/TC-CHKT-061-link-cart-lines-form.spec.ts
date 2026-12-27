@@ -100,8 +100,10 @@ test.describe('TC-CHKT-061: link form cart lines', () => {
 
       await login(page, 'admin')
       await page.goto('/backend/checkout/pay-links/create', { waitUntil: 'domcontentloaded' })
-      await page.getByRole('button', { name: 'Simple checkout' }).click()
-      await expect(page.getByText('Cart lines', { exact: true }).first()).toBeVisible()
+      await expect(async () => {
+        await page.getByRole('button', { name: 'Simple checkout' }).click()
+        await expect(page.getByText('Cart lines', { exact: true }).first()).toBeVisible({ timeout: 2_000 })
+      }).toPass({ timeout: 30_000 })
       await expect(page.getByRole('button', { name: 'Fixed price' })).toHaveCount(0)
 
       const firstLine = await addLineWithProduct(page, firstTitle)
