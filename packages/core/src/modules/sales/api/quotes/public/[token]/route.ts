@@ -83,6 +83,11 @@ export async function GET(req: Request, ctx: { params: { token: string } }) {
       validFrom: quote.validFrom?.toISOString() ?? null,
       validUntil: quote.validUntil?.toISOString() ?? null,
       status: quote.status ?? null,
+      updatedAt: quote.updatedAt instanceof Date
+        ? quote.updatedAt.toISOString()
+        : typeof quote.updatedAt === "string"
+          ? quote.updatedAt
+          : null,
       subtotalNetAmount: quote.subtotalNetAmount,
       subtotalGrossAmount: quote.subtotalGrossAmount,
       discountTotalAmount: quote.discountTotalAmount,
@@ -177,6 +182,7 @@ const publicQuoteResponseSchema = z.object({
     validFrom: z.string().nullable(),
     validUntil: z.string().nullable(),
     status: z.string().nullable(),
+    updatedAt: z.string().nullable().optional(),
     subtotalNetAmount: z.string(),
     subtotalGrossAmount: z.string(),
     discountTotalAmount: z.string(),
