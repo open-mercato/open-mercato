@@ -33,6 +33,7 @@ describeWithPostgres('isolated backup-restore GDPR erasure replay verification',
       // 3. Anti-vacuous proof: pre-erasure values WERE resurrected in isolated restore DB before replay
       expect(evidence.preReplayResurrection).toEqual({
         deletePersonPresent: true,
+        restoredContactPointCount: 2,
         deleteUserPresent: true,
         deletePortalUserPresent: true,
         deleteConsentIpIntact: true,
@@ -69,6 +70,7 @@ describeWithPostgres('isolated backup-restore GDPR erasure replay verification',
       expect(evidence.postReplayVerification.publicSchemaResidueHits).toEqual([])
       expect(evidence.postReplayVerification).toMatchObject({
         deletePersonCount: 0,
+        remainingContactPointCount: 0,
         deleteUserCount: 0,
         deletePortalUserCount: 0,
         deleteCustomFieldsCount: 0,
