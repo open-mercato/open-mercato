@@ -194,6 +194,74 @@ describe('deleteChannelCommand behaviour', () => {
     expect(channel.isActive).toBe(verified)
   })
 
+  it('undo() moves a legacy connected channel with missing credentials to requires_reauth', async () => {
+    const channel = {
+      id: validInput.channelId,
+      tenantId: validInput.scope.tenantId,
+      organizationId: ORG,
+      userId: validInput.userId,
+      providerKey: 'gmail',
+      channelType: 'email',
+      status: 'connected',
+      isActive: true,
+      isPrimary: true,
+      credentialsRef: null as string | null,
+      lastError: null as string | null,
+      deletedAt: new Date() as Date | null,
+    }
+    const em = { findOne: jest.fn(async () => channel), find: jest.fn(async () => []), flush: jest.fn(async () => undefined) }
+    const ctx = {
+      container: { resolve: ((name: string) => (name === 'em' ? { fork: () => em } : null)) as <T>(name: string) => T },
+    } as never
+    await deleteChannelCommand.undo!({
+      input: { channelId: validInput.channelId } as never,
+      ctx,
+      logEntry: {
+        commandPayload: {
+          undo: { channelId: validInput.channelId, tenantId: validInput.scope.tenantId },
+        },
+      } as never,
+    })
+    expect(channel.deletedAt).toBeNull()
+    expect(channel.status).toBe('requires_reauth')
+    expect(channel.isActive).toBe(false)
+    expect(channel.isPrimary).toBe(false)
+    expect(channel.credentialsRef).toBeNull()
+  })
+
+  it('undo() preserves disconnected status without promoting a deleted disconnected channel', async () => {
+    const channel = {
+      id: validInput.channelId,
+      tenantId: validInput.scope.tenantId,
+      organizationId: ORG,
+      userId: validInput.userId,
+      providerKey: 'gmail',
+      channelType: 'email',
+      status: 'disconnected',
+      isActive: false,
+      isPrimary: false,
+      credentialsRef: null as string | null,
+      lastError: 'user-disconnected',
+      deletedAt: new Date() as Date | null,
+    }
+    const em = { findOne: jest.fn(async () => channel), find: jest.fn(async () => []), flush: jest.fn(async () => undefined) }
+    const ctx = {
+      container: { resolve: ((name: string) => (name === 'em' ? { fork: () => em } : null)) as <T>(name: string) => T },
+    } as never
+    await deleteChannelCommand.undo!({
+      input: { channelId: validInput.channelId } as never,
+      ctx,
+      logEntry: {
+        commandPayload: {
+          undo: { channelId: validInput.channelId, tenantId: validInput.scope.tenantId, previousCredentialsRef: null },
+        },
+      } as never,
+    })
+    expect(channel.deletedAt).toBeNull()
+    expect(channel.status).toBe('disconnected')
+    expect(channel.isActive).toBe(false)
+  })
+
   it('records the live identifier-less rows of the provider in the undo snapshot', async () => {
     const sibling = '55555555-5555-4555-8555-555555555555'
     const channel = {

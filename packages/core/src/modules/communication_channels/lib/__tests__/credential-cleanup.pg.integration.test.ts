@@ -207,6 +207,55 @@ describeWithPostgres('communication_channels credential cleanup on real PostgreS
     expect(afterLateUndo.credentialsRef).toBeNull()
   })
 
+  it('cleans up credentials when a disconnected channel is subsequently deleted within the undo window', async () => {
+    const tenantId = randomUUID()
+    const organizationId = randomUUID()
+    const userId = randomUUID()
+    const credentialsService = createCredentialsService(em().fork())
+    const ctx = makeCommandCtx(credentialsService)
+
+    const { channelId, credId } = await seedMailboxWithCreds({
+      tenantId,
+      organizationId,
+      userId,
+      email: 'disconnect-then-delete@example.com',
+      token: 'disc-del',
+      credentialsService,
+    })
+
+    const disconnected = await disconnectChannelCommand.execute(
+      { channelId, userId, scope: { tenantId, organizationId } },
+      ctx,
+    )
+    expect(disconnected.status).toBe('disconnected')
+    const afterDisconnect = await em().fork().findOneOrFail(CommunicationChannel, { id: channelId })
+
+    // User deletes the already-disconnected channel, bumping lifecycleGeneration again
+    const deleted = await deleteChannelCommand.execute(
+      { channelId, userId, scope: { tenantId, organizationId } },
+      ctx,
+    )
+    expect(deleted.status).toBe('deleted')
+
+    const revokeCredentials = jest.fn(async () => undefined)
+    const fakeAdapter = { providerKey: 'gmail', revokeCredentials } as unknown as ChannelAdapter
+    const cleaned = await cleanupDisconnectedChannelCredentials(
+      { em: em().fork(), credentialsService, getAdapter: () => fakeAdapter },
+      {
+        channelId,
+        credentialsRef: credId,
+        providerKey: 'gmail',
+        tenantId,
+        organizationId,
+        userId,
+        lifecycleGeneration: String(afterDisconnect.lifecycleGeneration),
+      },
+    )
+    expect(cleaned).toEqual({ status: 'deleted', revocation: 'revoked' })
+    expect(revokeCredentials).toHaveBeenCalledTimes(1)
+    expect(await countCredentialRow(credId)).toBe(0)
+  })
+
   it('retention sweep deletes orphaned credentials past undo window while protecting live, recent, tenant-wide, and oauth_grant rows', async () => {
     const tenantId = randomUUID()
     const organizationId = randomUUID()

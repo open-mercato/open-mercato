@@ -1,3 +1,7 @@
+jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
+  withAdvisoryXactLock: jest.fn((em: unknown, _key: string, fn: (txEm: unknown) => Promise<unknown>) => fn(em)),
+}))
+
 jest.mock('../../lib/credential-cleanup', () => ({
   ...jest.requireActual('../../lib/credential-cleanup'),
   scheduleDisconnectedChannelCredentialCleanup: jest.fn(async () => true),

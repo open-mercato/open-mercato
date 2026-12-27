@@ -1,12 +1,14 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { extractAffectedRowCount, type RetentionMutationResult } from '@open-mercato/shared/lib/retention/prune'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CommunicationChannel } from '../data/entities'
 import type { ChannelAdapter, OAuthClientConfig } from './adapter'
 import { getChannelAdapter } from './adapter-registry-singleton'
 import type { ChannelCredentialsService } from './channel-credentials'
+import { channelConnectionLockKey } from './channel-restore'
 import { resolveOAuthClientCredentials } from './oauth-client-config'
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from './queue'
 
@@ -14,6 +16,7 @@ const logger = createLogger('communication_channels').child({ component: 'creden
 
 const MINUTE_MS = 60_000
 const MAX_UNDO_WINDOW_MINUTES = 7 * 24 * 60 // 7 days
+const MAX_ORPHANED_PURGE_SLICE = 25
 const NON_NEGATIVE_INTEGER_RE = /^\d+$/
 const CHANNEL_INTEGRATION_PREFIX = 'channel_'
 
@@ -45,6 +48,34 @@ export type CredentialRevocationOutcome =
 export type ChannelCredentialCleanupResult =
   | { status: 'skipped'; reason: 'channel_active' | 'credentials_in_use' | 'lifecycle_changed' | 'credentials_referenced' }
   | { status: 'deleted' | 'absent'; revocation: CredentialRevocationOutcome }
+
+export type PurgeOrphanedChannelCredentialsResult = {
+  affected: number
+  scanned: number
+  hasMore: boolean
+}
+
+function reportCleanupError(
+  error: unknown,
+  code: string,
+  attributes?: Record<string, string | number | boolean | null | undefined>,
+): void {
+  try {
+    const cleanAttributes: Record<string, string | number | boolean> = {}
+    if (attributes) {
+      for (const [key, value] of Object.entries(attributes)) {
+        if (value !== null && value !== undefined) cleanAttributes[key] = value
+      }
+    }
+    reportTelemetryError(error, {
+      module: 'communication_channels',
+      code,
+      ...(Object.keys(cleanAttributes).length > 0 ? { attributes: cleanAttributes } : {}),
+    })
+  } catch {
+    // Telemetry must never fail cleanup or write paths.
+  }
+}
 
 export function readChannelCredentialUndoWindowMinutes(
   env: Readonly<Record<string, string | undefined>> = typeof process !== 'undefined' ? process.env : {},
@@ -135,6 +166,10 @@ export async function scheduleDisconnectedChannelCredentialCleanup(
       channelId: parsed.channelId,
       providerKey: parsed.providerKey,
       err,
+    })
+    reportCleanupError(err, 'communication_channels.credential_cleanup_schedule_failed', {
+      channelId: parsed.channelId,
+      providerKey: parsed.providerKey,
     })
     return false
   }
@@ -293,6 +328,10 @@ export async function revokeChannelCredentialsBestEffort(
         providerKey: input.providerKey,
         err,
       })
+      reportCleanupError(err, 'communication_channels.credentials_revoke_client_lookup_failed', {
+        channelId: input.channelId,
+        providerKey: input.providerKey,
+      })
     }
   }
 
@@ -313,17 +352,68 @@ export async function revokeChannelCredentialsBestEffort(
       providerKey: input.providerKey,
       err,
     })
-    getTelemetryRuntime()?.reportError(err, {
-      module: 'communication_channels',
-      code: 'communication_channels.credentials_revoke_failed',
-      attributes: { channelId: input.channelId, providerKey: input.providerKey },
+    reportCleanupError(err, 'communication_channels.credentials_revoke_failed', {
+      channelId: input.channelId,
+      providerKey: input.providerKey,
     })
     return 'failed'
   }
 }
 
+type ChannelCleanupGuardReason =
+  | 'channel_active'
+  | 'credentials_in_use'
+  | 'lifecycle_changed'
+  | 'credentials_referenced'
+
+const CHANNEL_CLEANUP_FIELDS = [
+  'id',
+  'status',
+  'isActive',
+  'deletedAt',
+  'credentialsRef',
+  'lifecycleGeneration',
+  'externalIdentifier',
+  'providerKey',
+  'userId',
+  'organizationId',
+  'tenantId',
+] as const
+
+type ChannelCleanupGuardRow = Pick<
+  CommunicationChannel,
+  'status' | 'deletedAt' | 'credentialsRef' | 'lifecycleGeneration'
+>
+
+function evaluateChannelCleanupGuard(
+  channel: ChannelCleanupGuardRow | null,
+  payload: ChannelCredentialCleanupPayload,
+): ChannelCleanupGuardReason | null {
+  if (!channel) return null
+  if (channel.deletedAt === null && channel.status !== 'disconnected') {
+    return 'channel_active'
+  }
+  if (channel.credentialsRef === payload.credentialsRef) {
+    return 'credentials_in_use'
+  }
+  if (
+    payload.lifecycleGeneration !== undefined
+    && String(channel.lifecycleGeneration ?? '0') !== String(payload.lifecycleGeneration)
+  ) {
+    // Deleting an already-disconnected channel (`disconnect -> delete`) bumps
+    // `lifecycleGeneration` without restoring credentials or opening a new
+    // credential undo window, so the original disconnect cleanup must proceed.
+    const deletedWhileAlreadyDisconnected =
+      channel.status === 'disconnected' && channel.deletedAt !== null && channel.credentialsRef === null
+    if (!deletedWhileAlreadyDisconnected) {
+      return 'lifecycle_changed'
+    }
+  }
+  return null
+}
+
 async function hardDeleteCredentialRowIfUnreferenced(
-  em: EntityManager,
+  txEm: EntityManager,
   row: {
     id: string
     integrationId: string
@@ -331,11 +421,10 @@ async function hardDeleteCredentialRowIfUnreferenced(
     organizationId: string
     userId: string
   },
-  credentialsService?: ChannelCredentialsService | null,
 ): Promise<boolean> {
-  // Final atomic guard: never delete a row that a concurrent undo or reconnect
-  // re-attached to an active channel while revocation was in flight.
-  const result = await em.execute(
+  // Atomic SQL guard inside the owner advisory-lock transaction: never deletes a
+  // row that a concurrent undo or reconnect re-attached to an active channel.
+  const result = await txEm.execute(
     `delete from integration_credentials ic
      where ic.id = ?
        and ic.integration_id = ?
@@ -352,24 +441,7 @@ async function hardDeleteCredentialRowIfUnreferenced(
     [row.id, row.integrationId, row.tenantId, row.organizationId, row.userId],
     'run',
   )
-  const deleted = extractAffectedRowCount(result as RetentionMutationResult) > 0
-  if (deleted) return true
-  if (credentialsService?.deleteById) {
-    // Fallback for mocked unit-test EntityManagers where `em.execute` is stubbed.
-    const liveRefCount = await em.count(CommunicationChannel, {
-      tenantId: row.tenantId,
-      credentialsRef: row.id,
-      deletedAt: null,
-      status: { $ne: 'disconnected' },
-    })
-    if (liveRefCount > 0) return false
-    return credentialsService.deleteById(row.id, row.integrationId, {
-      tenantId: row.tenantId,
-      organizationId: row.organizationId,
-      userId: row.userId,
-    })
-  }
-  return false
+  return extractAffectedRowCount(result as RetentionMutationResult) > 0
 }
 
 export async function cleanupDisconnectedChannelCredentials(
@@ -386,36 +458,12 @@ export async function cleanupDisconnectedChannelCredentials(
   const channel = await em.findOne(
     CommunicationChannel,
     { id: payload.channelId, tenantId: payload.tenantId },
-    {
-      fields: [
-        'id',
-        'status',
-        'isActive',
-        'deletedAt',
-        'credentialsRef',
-        'lifecycleGeneration',
-        'externalIdentifier',
-        'providerKey',
-        'userId',
-        'organizationId',
-        'tenantId',
-      ],
-    },
+    { fields: [...CHANNEL_CLEANUP_FIELDS] },
   )
 
-  if (channel) {
-    if (channel.deletedAt === null && channel.status !== 'disconnected') {
-      return { status: 'skipped', reason: 'channel_active' }
-    }
-    if (channel.credentialsRef === payload.credentialsRef) {
-      return { status: 'skipped', reason: 'credentials_in_use' }
-    }
-    if (
-      payload.lifecycleGeneration !== undefined
-      && String(channel.lifecycleGeneration ?? '0') !== String(payload.lifecycleGeneration)
-    ) {
-      return { status: 'skipped', reason: 'lifecycle_changed' }
-    }
+  const precheckSkip = evaluateChannelCleanupGuard(channel, payload)
+  if (precheckSkip) {
+    return { status: 'skipped', reason: precheckSkip }
   }
 
   const liveReferences = await em.count(CommunicationChannel, {
@@ -450,9 +498,14 @@ export async function cleanupDisconnectedChannelCredentials(
         providerKey: payload.providerKey,
         err,
       })
+      reportCleanupError(err, 'communication_channels.credentials_open_for_revoke_failed', {
+        channelId: payload.channelId,
+        providerKey: payload.providerKey,
+      })
     }
   }
 
+  // Provider revocation runs OUTSIDE any database transaction or advisory lock.
   const revocation = await revokeChannelCredentialsBestEffort(em, {
     channelId: payload.channelId,
     providerKey: payload.providerKey,
@@ -463,34 +516,45 @@ export async function cleanupDisconnectedChannelCredentials(
     getAdapter: deps.getAdapter,
   })
 
-  let deleted = false
-  if (credentialsService?.deleteById) {
-    // Re-check before deleting via service so a concurrent undo/reconnect wins.
-    const refAfterRevoke = await em.count(CommunicationChannel, {
-      tenantId: payload.tenantId,
-      credentialsRef: payload.credentialsRef,
-      deletedAt: null,
-      status: { $ne: 'disconnected' },
-    })
-    if (refAfterRevoke > 0) {
-      return { status: 'skipped', reason: 'credentials_referenced' }
-    }
-    deleted = await credentialsService.deleteById(payload.credentialsRef, integrationId, credScope)
-  } else {
-    deleted = await hardDeleteCredentialRowIfUnreferenced(
-      em,
-      {
+  // Serialize final re-check + hard-delete against disconnect/delete undo and
+  // reconnect under the owner connection advisory lock.
+  const lockedOutcome = await withAdvisoryXactLock(
+    em,
+    channelConnectionLockKey(payload.tenantId, payload.userId),
+    async (txEm): Promise<{ skipped?: ChannelCleanupGuardReason; deleted?: boolean }> => {
+      const currentChannel = await txEm.findOne(
+        CommunicationChannel,
+        { id: payload.channelId, tenantId: payload.tenantId },
+        { fields: [...CHANNEL_CLEANUP_FIELDS] },
+      )
+      const lockedSkip = evaluateChannelCleanupGuard(currentChannel, payload)
+      if (lockedSkip) {
+        return { skipped: lockedSkip }
+      }
+      const refCount = await txEm.count(CommunicationChannel, {
+        tenantId: payload.tenantId,
+        credentialsRef: payload.credentialsRef,
+        deletedAt: null,
+        status: { $ne: 'disconnected' },
+      })
+      if (refCount > 0) {
+        return { skipped: 'credentials_referenced' }
+      }
+      const deleted = await hardDeleteCredentialRowIfUnreferenced(txEm, {
         id: payload.credentialsRef,
         integrationId,
         tenantId: credScope.tenantId,
         organizationId: credScope.organizationId,
         userId: credScope.userId,
-      },
-      null,
-    )
-  }
+      })
+      return { deleted }
+    },
+  )
 
-  return { status: deleted ? 'deleted' : 'absent', revocation }
+  if (lockedOutcome.skipped) {
+    return { status: 'skipped', reason: lockedOutcome.skipped }
+  }
+  return { status: lockedOutcome.deleted ? 'deleted' : 'absent', revocation }
 }
 
 interface OrphanedCredentialCandidateRow {
@@ -511,19 +575,27 @@ interface OrphanedCredentialCandidateRow {
  * Finds per-user `channel_%` rows in `integration_credentials` that are no longer
  * linked to an active channel and whose disconnect/delete undo window has elapsed,
  * attempts best-effort provider token revocation outside any open DB transaction,
- * and hard-deletes each row with a final unreferenced guard.
+ * and hard-deletes each row under the owner advisory lock with a final unreferenced guard.
  */
 export async function purgeOrphanedChannelCredentials(options: {
   em: EntityManager
   cutoff: Date
   batchSize: number
   now: Date
+  remainingBudgetMs?: number
+  clock?: () => number
   credentialsService?: ChannelCredentialsService | null
   env?: Readonly<Record<string, string | undefined>>
   getAdapter?: (providerKey: string) => ChannelAdapter | undefined
-}): Promise<number> {
+}): Promise<PurgeOrphanedChannelCredentialsResult> {
   const { em, batchSize, now, credentialsService } = options
-  if (batchSize <= 0) return 0
+  if (batchSize <= 0) return { affected: 0, scanned: 0, hasMore: false }
+
+  const clock = options.clock ?? (() => Date.now())
+  const deadlineMs = options.remainingBudgetMs !== undefined
+    ? clock() + Math.max(0, options.remainingBudgetMs)
+    : null
+  const effectiveLimit = Math.min(batchSize, MAX_ORPHANED_PURGE_SLICE)
 
   const undoCutoff = new Date(now.getTime() - readChannelCredentialUndoWindowMs(options.env))
   const effectiveCutoff = options.cutoff.getTime() < undoCutoff.getTime()
@@ -546,6 +618,7 @@ export async function purgeOrphanedChannelCredentials(options: {
       and cc.tenant_id = ic.tenant_id
      where ic.deleted_at is null
        and ic.user_id is not null
+       and length(ic.integration_id) > 8
        and ic.integration_id like 'channel\\_%' escape '\\'
        and ic.integration_id not like '%\\_\\_oauth\\_grant' escape '\\'
        and not exists (
@@ -561,7 +634,7 @@ export async function purgeOrphanedChannelCredentials(options: {
            and (
              (cc.id is null and ic.updated_at < ?)
              or (cc.deleted_at is not null and cc.deleted_at < ?)
-             or (cc.deleted_at is null and cc.status = 'disconnected' and cc.credentials_ref is null and cc.updated_at < ?)
+             or (cc.deleted_at is null and cc.status = 'disconnected' and cc.updated_at < ?)
            )
          )
          or (
@@ -592,12 +665,19 @@ export async function purgeOrphanedChannelCredentials(options: {
       effectiveCutoff,
       effectiveCutoff,
       effectiveCutoff,
-      batchSize,
+      effectiveLimit,
     ],
   )
 
   let deletedCount = 0
+  let scanned = 0
+  let budgetStopped = false
   for (const row of candidates) {
+    if (deadlineMs !== null && scanned > 0 && clock() >= deadlineMs) {
+      budgetStopped = true
+      break
+    }
+    scanned += 1
     const providerKey = row.integration_id.startsWith(CHANNEL_INTEGRATION_PREFIX)
       ? row.integration_id.slice(CHANNEL_INTEGRATION_PREFIX.length)
       : ''
@@ -623,9 +703,14 @@ export async function purgeOrphanedChannelCredentials(options: {
           providerKey,
           err,
         })
+        reportCleanupError(err, 'communication_channels.credentials_open_for_revoke_failed', {
+          channelId: row.channel_id ?? row.credential_key ?? row.id,
+          providerKey,
+        })
       }
     }
 
+    // Revocation runs outside any DB transaction or advisory lock.
     await revokeChannelCredentialsBestEffort(em, {
       channelId: row.channel_id ?? row.credential_key ?? row.id,
       providerKey,
@@ -636,31 +721,40 @@ export async function purgeOrphanedChannelCredentials(options: {
       getAdapter: options.getAdapter,
     })
 
-    const removed = await hardDeleteCredentialRowIfUnreferenced(
+    const removed = await withAdvisoryXactLock(
       em,
-      {
-        id: row.id,
-        integrationId: row.integration_id,
-        tenantId: row.tenant_id,
-        organizationId: row.organization_id,
-        userId: row.user_id,
+      channelConnectionLockKey(row.tenant_id, row.user_id),
+      async (txEm) => {
+        const deleted = await hardDeleteCredentialRowIfUnreferenced(txEm, {
+          id: row.id,
+          integrationId: row.integration_id,
+          tenantId: row.tenant_id,
+          organizationId: row.organization_id,
+          userId: row.user_id,
+        })
+        if (deleted) {
+          // Clear any stale credentials_ref left on legacy soft-deleted or superseded disconnected channels.
+          await txEm.execute(
+            `update communication_channels
+             set credentials_ref = null
+             where tenant_id = ?
+               and credentials_ref = ?
+               and (deleted_at is not null or status = 'disconnected')`,
+            [row.tenant_id, row.id],
+            'run',
+          )
+        }
+        return deleted
       },
-      credentialsService,
     )
     if (removed) {
       deletedCount += 1
-      // Also clear any legacy soft-deleted channel row that still carried a stale credentials_ref.
-      await em.execute(
-        `update communication_channels
-         set credentials_ref = null
-         where tenant_id = ?
-           and credentials_ref = ?
-           and deleted_at is not null`,
-        [row.tenant_id, row.id],
-        'run',
-      )
     }
   }
 
-  return deletedCount
+  return {
+    affected: deletedCount,
+    scanned,
+    hasMore: budgetStopped || candidates.length >= effectiveLimit,
+  }
 }

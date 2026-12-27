@@ -209,13 +209,19 @@ export function resetIntegrationCredentialsPrunerContinuationQueueForTests(): vo
   credentialsContinuationQueue = null
 }
 
+export type OrphanedChannelCredentialsPurgeResult =
+  | number
+  | { affected: number; scanned: number; hasMore: boolean }
+
 export type OrphanedChannelCredentialsPurger = (options: {
   em: EntityManager
   cutoff: Date
   batchSize: number
   now: Date
+  remainingBudgetMs?: number
+  clock?: () => number
   credentialsService?: CredentialsService | null
-}) => Promise<number>
+}) => Promise<OrphanedChannelCredentialsPurgeResult>
 
 export async function deleteSoftDeletedIntegrationCredentialsBatch(
   em: EntityManager,
@@ -294,7 +300,7 @@ export async function pruneOrphanedIntegrationCredentials(
     continuation,
     logger: activeLogger,
     logReport: options.logReport,
-    runBatch: async ({ batchSize, cutoff: activeCutoff }) => {
+    runBatch: async ({ batchSize, cutoff: activeCutoff, remainingBudgetMs }) => {
       if (!activeCutoff) return 0
       const softDeleted = await options.em.transactional((txEm) =>
         deleteSoftDeletedIntegrationCredentialsBatch(txEm, {
@@ -304,16 +310,29 @@ export async function pruneOrphanedIntegrationCredentials(
       )
       const remaining = batchSize - softDeleted
       if (remaining <= 0 || !options.purgeOrphanedChannelCredentials) {
-        return softDeleted
+        return {
+          affected: softDeleted,
+          scanned: softDeleted,
+          hasMore: softDeleted >= batchSize,
+        }
       }
-      const orphaned = await options.purgeOrphanedChannelCredentials({
+      const orphanedRaw = await options.purgeOrphanedChannelCredentials({
         em: options.em,
         cutoff: activeCutoff,
         batchSize: remaining,
         now,
+        remainingBudgetMs,
+        clock: options.clock,
         credentialsService: options.credentialsService ?? null,
       })
-      return softDeleted + orphaned
+      const orphaned = typeof orphanedRaw === 'number'
+        ? { affected: orphanedRaw, scanned: orphanedRaw, hasMore: orphanedRaw >= remaining }
+        : orphanedRaw
+      return {
+        affected: softDeleted + orphaned.affected,
+        scanned: softDeleted + orphaned.scanned,
+        hasMore: softDeleted >= batchSize || orphaned.hasMore,
+      }
     },
   })
 }

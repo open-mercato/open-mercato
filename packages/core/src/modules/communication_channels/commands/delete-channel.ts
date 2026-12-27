@@ -221,33 +221,50 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
       {
         onBeforeFlush: async (channel) => {
           const credentialsRef = snapshot.previousCredentialsRef ?? null
-          if (!channel.userId || !credentialsRef) return
-          const verified = Boolean(await credentialsService?.hasInstance?.(
-            credentialsRef,
-            `channel_${channel.providerKey}`,
-            channel.id,
-            {
-              tenantId: channel.tenantId,
-              organizationId: channel.organizationId ?? channel.tenantId,
-              userId: channel.userId,
-            },
-          ))
-          if (verified) {
-            channel.credentialsRef = credentialsRef
-          } else {
+          if (!channel.userId) return
+          if (credentialsRef) {
+            const verified = Boolean(await credentialsService?.hasInstance?.(
+              credentialsRef,
+              `channel_${channel.providerKey}`,
+              channel.id,
+              {
+                tenantId: channel.tenantId,
+                organizationId: channel.organizationId ?? channel.tenantId,
+                userId: channel.userId,
+              },
+            ))
+            if (verified) {
+              bumpChannelLifecycleGeneration(channel, { credentialsRef })
+            } else {
+              requiresReconnect = true
+              channel.isPrimary = false
+              channel.lastError = 'credentials_shared_reconnect_required'
+              bumpChannelLifecycleGeneration(channel, {
+                status: 'requires_reauth',
+                isActive: false,
+                credentialsRef: null,
+              })
+            }
+            return
+          }
+          // Legacy pre-snapshot delete whose credentials were purged while deleted:
+          // never resurrect a connected user-owned channel without credentials.
+          if (channel.status === 'connected' && !channel.credentialsRef) {
             requiresReconnect = true
             channel.isPrimary = false
-            channel.status = 'requires_reauth'
-            channel.isActive = false
-            channel.credentialsRef = null
             channel.lastError = 'credentials_shared_reconnect_required'
+            bumpChannelLifecycleGeneration(channel, {
+              status: 'requires_reauth',
+              isActive: false,
+              credentialsRef: null,
+            })
           }
         },
       },
     )
     if (!restored) return
 
-    if (requiresReconnect) {
+    if (requiresReconnect || restored.status === 'requires_reauth') {
       await emitCommunicationChannelsEvent(
         'communication_channels.channel.requires_reauth',
         {
@@ -263,18 +280,20 @@ const deleteChannelCommand: CommandHandler<DeleteChannelInput, DeleteChannelResu
       return
     }
 
-    await emitCommunicationChannelsEvent(
-      'communication_channels.channel.connected',
-      {
-        channelId: restored.id,
-        providerKey: restored.providerKey,
-        channelType: restored.channelType,
-        userId: restored.userId ?? null,
-        tenantId: restored.tenantId,
-        organizationId: restored.organizationId ?? null,
-      },
-      { persistent: true },
-    )
+    if (restored.status === undefined || restored.status === 'connected') {
+      await emitCommunicationChannelsEvent(
+        'communication_channels.channel.connected',
+        {
+          channelId: restored.id,
+          providerKey: restored.providerKey,
+          channelType: restored.channelType,
+          userId: restored.userId ?? null,
+          tenantId: restored.tenantId,
+          organizationId: restored.organizationId ?? null,
+        },
+        { persistent: true },
+      )
+    }
   },
 }
 

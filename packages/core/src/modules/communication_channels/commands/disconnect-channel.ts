@@ -4,11 +4,13 @@ import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { CommunicationChannel } from '../data/entities'
 import { emitCommunicationChannelsEvent } from '../events'
 import { pushUnregister } from './push-unregister'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ChannelCredentialsService } from '../lib/channel-credentials'
+import { channelConnectionLockKey } from '../lib/channel-restore'
 import {
   resolveCommittedLifecycleGeneration,
   scheduleDisconnectedChannelCredentialCleanup,
@@ -209,39 +211,57 @@ const disconnectChannelCommand: CommandHandler<
     // Never resolve by bare id (cross-tenant). New snapshots always carry
     // tenantId; refuse the undo if a legacy snapshot lacks it.
     if (!snapshot.tenantId) return
-    const channel = await findOneWithDecryption(
+    const located = await findOneWithDecryption(
       em,
       CommunicationChannel,
       { id: snapshot.channelId, tenantId: snapshot.tenantId },
       undefined,
       { tenantId: snapshot.tenantId, organizationId: null },
     )
-    if (!channel) return
+    if (!located) return
 
     const credentialsRef = snapshot.previousCredentialsRef
     const credentialsService = ctx.container.resolve<Pick<ChannelCredentialsService, 'hasInstance'> | undefined>(
       'integrationCredentialsService',
       { allowUnregistered: true },
     )
-    const requiresReconnect = Boolean(channel.userId && credentialsRef && !await credentialsService?.hasInstance?.(
-      credentialsRef,
-      `channel_${channel.providerKey}`,
-      channel.id,
-      {
-        tenantId: channel.tenantId,
-        organizationId: channel.organizationId ?? channel.tenantId,
-        userId: channel.userId,
+
+    const updated = await withAdvisoryXactLock(
+      em,
+      channelConnectionLockKey(snapshot.tenantId, located.userId ?? null),
+      async (txEm) => {
+        const channel = await findOneWithDecryption(
+          txEm,
+          CommunicationChannel,
+          { id: snapshot.channelId, tenantId: snapshot.tenantId },
+          undefined,
+          { tenantId: snapshot.tenantId, organizationId: null },
+        )
+        if (!channel) return null
+        const requiresReconnect = Boolean(channel.userId && credentialsRef && !await credentialsService?.hasInstance?.(
+          credentialsRef,
+          `channel_${channel.providerKey}`,
+          channel.id,
+          {
+            tenantId: channel.tenantId,
+            organizationId: channel.organizationId ?? channel.tenantId,
+            userId: channel.userId,
+          },
+        ))
+        const nextStatus = requiresReconnect ? 'requires_reauth' : snapshot.previousStatus as CommunicationChannel['status']
+        channel.isPrimary = !requiresReconnect && snapshot.previousIsPrimary
+        channel.lastError = requiresReconnect ? 'credentials_shared_reconnect_required' : snapshot.previousLastError
+        bumpChannelLifecycleGeneration(channel, {
+          status: nextStatus,
+          isActive: !requiresReconnect && snapshot.previousIsActive,
+          credentialsRef: requiresReconnect ? null : credentialsRef,
+        })
+        await txEm.flush()
+        return { channel, nextStatus }
       },
-    ))
-    const nextStatus = requiresReconnect ? 'requires_reauth' : snapshot.previousStatus as CommunicationChannel['status']
-    channel.isPrimary = !requiresReconnect && snapshot.previousIsPrimary
-    channel.lastError = requiresReconnect ? 'credentials_shared_reconnect_required' : snapshot.previousLastError
-    bumpChannelLifecycleGeneration(channel, {
-      status: nextStatus,
-      isActive: !requiresReconnect && snapshot.previousIsActive,
-      credentialsRef: requiresReconnect ? null : credentialsRef,
-    })
-    await em.flush()
+    )
+    if (!updated) return
+    const { channel, nextStatus } = updated
 
     if (nextStatus === 'connected') {
       await emitCommunicationChannelsEvent(
