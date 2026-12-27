@@ -28,6 +28,8 @@ export const DEFAULT_TRUSTED_PATHS = Object.freeze({
 const SHA_PATTERN = /^[0-9a-f]{40}$/i
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 const DRIVE_PREFIX_PATTERN = /^[A-Za-z]:/
+const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/
+const DESCRIPTOR_SHELL_METACHAR_PATTERN = /[;&|`$()<>"'\s]/
 const FORBIDDEN_REF_CHARS_PATTERN = /[\s\0\x00-\x1f\x7f:~^?*[\]{}\\]/
 const UNTRUSTED_BASE_REF_EXACT = new Set([
   '@',
@@ -45,6 +47,7 @@ const PR_CLI_FLAGS = new Set([
   'head-repo',
   'base-repo',
   'author-association',
+  'base-owner-type',
   'head-sha',
   'base-ref',
   'repo-root',
@@ -67,14 +70,28 @@ export function normalizeAuthorAssociation(value) {
   return normalized
 }
 
-export function normalizeExcludedAssociations(values) {
-  if (!Array.isArray(values) || values.length === 0) {
+export function validateExcludedAssociationsConfig(values) {
+  if (values === undefined || values === null) {
     return [...DEFAULT_EXCLUDED_AUTHOR_ASSOCIATIONS]
   }
-  const normalized = values
-    .map((entry) => normalizeAuthorAssociation(entry))
-    .filter(Boolean)
-  return normalized.length > 0 ? normalized : [...DEFAULT_EXCLUDED_AUTHOR_ASSOCIATIONS]
+  if (!Array.isArray(values)) {
+    throw new Error('automerge.eligibility.excludeAuthorAssociations must be an array')
+  }
+  if (values.length === 0) {
+    return [...DEFAULT_EXCLUDED_AUTHOR_ASSOCIATIONS]
+  }
+  const normalized = []
+  for (const entry of values) {
+    if (typeof entry !== 'string' || entry.trim().length === 0) {
+      throw new Error(`Invalid excludeAuthorAssociations entry: ${String(entry)}`)
+    }
+    const folded = normalizeAuthorAssociation(entry)
+    if (!KNOWN_AUTHOR_ASSOCIATIONS.has(folded)) {
+      throw new Error(`Unknown excludeAuthorAssociations entry: ${entry}`)
+    }
+    normalized.push(folded)
+  }
+  return normalized
 }
 
 export function validateRepoRelativeDir(candidate, fallback) {
@@ -86,7 +103,7 @@ export function validateRepoRelativeDir(candidate, fallback) {
   }
   if (
     candidate !== candidate.trim()
-    || candidate.includes('\0')
+    || CONTROL_CHAR_PATTERN.test(candidate)
     || candidate.includes('\\')
     || candidate.startsWith('-')
     || candidate.startsWith('/')
@@ -166,11 +183,26 @@ export function verifyGitRepoRoot(repoRoot) {
   return resolvedTopLevel
 }
 
+function detectOriginHeadRef(verifiedRoot) {
+  try {
+    const raw = runGit(verifiedRoot, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD']).trim()
+    if (!raw) return null
+    return validateBaseRefInput(raw)
+  } catch {
+    return null
+  }
+}
+
 export function resolveTrustedBaseRef(repoRoot, requestedBaseRef) {
   const verifiedRoot = verifyGitRepoRoot(repoRoot)
-  const candidates = requestedBaseRef !== undefined
-    ? [validateBaseRefInput(requestedBaseRef)]
-    : ['origin/main', 'main']
+  const candidates = []
+  if (requestedBaseRef !== undefined) {
+    candidates.push(validateBaseRefInput(requestedBaseRef))
+  } else {
+    const originHead = detectOriginHeadRef(verifiedRoot)
+    if (originHead) candidates.push(originHead)
+    candidates.push('origin/main', 'main')
+  }
 
   for (const ref of candidates) {
     try {
@@ -214,7 +246,7 @@ export function readTrustedBaseConfig(repoRoot, baseRef) {
 
   const scripts = validateRepoRelativeDir(parsed?.paths?.scripts, DEFAULT_TRUSTED_PATHS.scripts)
   const qa = validateRepoRelativeDir(parsed?.paths?.qa, DEFAULT_TRUSTED_PATHS.qa)
-  const excludedAuthorAssociations = normalizeExcludedAssociations(
+  const excludedAuthorAssociations = validateExcludedAssociationsConfig(
     parsed?.automerge?.eligibility?.excludeAuthorAssociations,
   )
 
@@ -228,22 +260,38 @@ export function readTrustedBaseConfig(repoRoot, baseRef) {
 
 /**
  * Evaluates whether a PR head is trusted for local checkout, install, build, test,
- * or test-env boot. Fails closed on missing/malformed/unknown inputs, forks, or
- * excluded author associations. `human-triage-accepted` accepts scope, not code,
- * and is deliberately never accepted as a trust bypass.
+ * or test-env boot. Fails closed on missing/malformed/unknown inputs, forks, raw
+ * unnormalized GitHub `COLLABORATOR` without `baseOwnerType: 'User'`, or excluded
+ * author associations. `human-triage-accepted` accepts scope, not code, and is
+ * deliberately never accepted as a trust bypass.
  */
 export function evaluatePrHeadTrust({
   headRepo,
   baseRepo,
   authorAssociation,
+  baseOwnerType,
   headSha,
   excludedAuthorAssociations = DEFAULT_EXCLUDED_AUTHOR_ASSOCIATIONS,
 }) {
   const reasons = []
   const normalizedBase = typeof baseRepo === 'string' ? baseRepo.trim().toLowerCase() : ''
   const normalizedHead = typeof headRepo === 'string' ? headRepo.trim().toLowerCase() : ''
-  const normalizedAssociation = normalizeAuthorAssociation(authorAssociation)
+  const rawAssociation = typeof authorAssociation === 'string' ? authorAssociation.trim() : ''
+  let normalizedAssociation = normalizeAuthorAssociation(rawAssociation)
+  const normalizedOwnerType = typeof baseOwnerType === 'string' ? baseOwnerType.trim().toLowerCase() : ''
   const normalizedSha = typeof headSha === 'string' ? headSha.trim() : ''
+
+  if (normalizedOwnerType && normalizedOwnerType !== 'organization' && normalizedOwnerType !== 'user') {
+    reasons.push(`invalid_base_owner_type:${normalizedOwnerType}`)
+  }
+
+  if (normalizedAssociation === 'collaborator') {
+    if (normalizedOwnerType === 'organization') {
+      normalizedAssociation = 'outside-collaborator'
+    } else if (rawAssociation === 'COLLABORATOR' && normalizedOwnerType !== 'user') {
+      reasons.push('unnormalized_collaborator_association:use_get-pr-author-association_or_base-owner-type')
+    }
+  }
 
   if (!REPO_PATTERN.test(normalizedBase)) {
     reasons.push('missing_or_invalid_base_repo')
@@ -258,7 +306,7 @@ export function evaluatePrHeadTrust({
     reasons.push('missing_or_invalid_head_sha')
   }
 
-  const excluded = new Set(normalizeExcludedAssociations(excludedAuthorAssociations))
+  const excluded = new Set(validateExcludedAssociationsConfig(excludedAuthorAssociations))
   if (!normalizedAssociation) {
     reasons.push('missing_author_association')
   } else if (!KNOWN_AUTHOR_ASSOCIATIONS.has(normalizedAssociation)) {
@@ -370,7 +418,14 @@ function isWithinDir(parentDir, targetPath) {
 export function checkTestEnvArtifact(
   repoRoot,
   candidatePath,
-  { allowedBaseDir, label, trackedState, platform = process.platform },
+  {
+    allowedBaseDir,
+    label,
+    trackedState,
+    platform = process.platform,
+    rejectShellMetachars = false,
+    requireExists = false,
+  },
 ) {
   const violations = []
   if (typeof candidatePath !== 'string' || candidatePath.trim().length === 0) {
@@ -380,8 +435,12 @@ export function checkTestEnvArtifact(
   if (candidatePath !== candidatePath.trim()) {
     violations.push(`${label}: path contains leading or trailing whitespace (${JSON.stringify(candidatePath)})`)
   }
-  if (candidatePath.includes('\0')) {
-    violations.push(`${label}: null byte in path`)
+  if (CONTROL_CHAR_PATTERN.test(candidatePath)) {
+    violations.push(`${label}: control character in path (${JSON.stringify(candidatePath)})`)
+    return { exists: false, safe: false, resolvedPath: null, relPath: null, violations }
+  }
+  if (rejectShellMetachars && DESCRIPTOR_SHELL_METACHAR_PATTERN.test(candidatePath)) {
+    violations.push(`${label}: refuses shell metacharacters or whitespace in descriptor path (${JSON.stringify(candidatePath)})`)
     return { exists: false, safe: false, resolvedPath: null, relPath: null, violations }
   }
   if (platform !== 'win32' && candidatePath.includes('\\')) {
@@ -452,6 +511,9 @@ export function checkTestEnvArtifact(
 
   const stat = lstatSync(resolvedCandidate, { throwIfNoEntry: false })
   if (!stat) {
+    if (requireExists) {
+      violations.push(`${label}: referenced file does not exist (${relPosix})`)
+    }
     return {
       exists: false,
       safe: violations.length === 0,
@@ -573,6 +635,8 @@ export function validateTestEnvArtifacts(repoRoot, { baseRef, platform = process
             label: key,
             trackedState,
             platform,
+            rejectShellMetachars: true,
+            requireExists: true,
           })
           checked.push({
             label: key,
@@ -658,7 +722,7 @@ function main() {
   if (command !== 'pr' && command !== 'test-env') {
     process.stderr.write(
       'Usage:\n'
-      + '  node scripts/check-pr-skill-trust.mjs pr --head-repo <owner/repo> --base-repo <owner/repo> --author-association <assoc> --head-sha <sha> [--base-ref <ref>] [--repo-root <dir>]\n'
+      + '  node scripts/check-pr-skill-trust.mjs pr --head-repo <owner/repo> --base-repo <owner/repo> --author-association <assoc> [--base-owner-type <Organization|User>] --head-sha <sha> [--base-ref <ref>] [--repo-root <dir>]\n'
       + '  node scripts/check-pr-skill-trust.mjs test-env [--base-ref <ref>] [--repo-root <dir>]\n',
     )
     process.exit(1)
@@ -703,6 +767,7 @@ function main() {
       headRepo: flags['head-repo'],
       baseRepo: flags['base-repo'],
       authorAssociation: flags['author-association'],
+      baseOwnerType: flags['base-owner-type'],
       headSha: flags['head-sha'],
       excludedAuthorAssociations,
     })
