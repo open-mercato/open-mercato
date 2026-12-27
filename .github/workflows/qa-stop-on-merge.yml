@@ -1,7 +1,10 @@
 name: Stop QA slot on merge
 
+# pull_request_target runs this file from the default branch, so a pull request cannot
+# change the steps that read the Dokploy key, and the dokploy-qa environment can allow
+# only `main`. No job checks out or executes pull request code.
 on:
-  pull_request:
+  pull_request_target:
     types: [closed]
 
 permissions:
@@ -10,9 +13,10 @@ permissions:
   issues: read
 
 jobs:
-  stop-qa:
-    if: ${{ github.event.action == 'closed' }}
+  detect-slot:
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    outputs:
+      slot: ${{ steps.slot.outputs.slot }}
 
     steps:
       - name: Detect QA slot label
@@ -44,13 +48,19 @@ jobs:
         if: ${{ steps.slot.outputs.slot == '' }}
         run: echo "No qa:qa1/qa:qa2/qa:qa3/qa:qa4 label -> nothing to stop."
 
+  stop-qa:
+    needs: detect-slot
+    if: ${{ needs.detect-slot.outputs.slot != '' }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: dokploy-qa
+
+    steps:
       - name: Resolve Dokploy applicationId
-        if: ${{ steps.slot.outputs.slot != '' }}
         id: app
         shell: bash
         run: |
           set -euo pipefail
-          case "${{ steps.slot.outputs.slot }}" in
+          case "${{ needs.detect-slot.outputs.slot }}" in
             qa1)
               APP_ID="${{ vars.DOKPLOY_APP_ID_QA1 }}"
               ;;
@@ -64,26 +74,25 @@ jobs:
               APP_ID="${{ vars.DOKPLOY_APP_ID_QA4 }}"
               ;;
             *)
-              echo "Unknown slot: ${{ steps.slot.outputs.slot }}" >&2
+              echo "Unknown slot: ${{ needs.detect-slot.outputs.slot }}" >&2
               exit 1
               ;;
           esac
 
           if [[ -z "$APP_ID" ]]; then
-            echo "Missing Dokploy app id for slot=${{ steps.slot.outputs.slot }}" >&2
+            echo "Missing Dokploy app id for slot=${{ needs.detect-slot.outputs.slot }}" >&2
             exit 1
           fi
 
           echo "app_id=$APP_ID" >> "$GITHUB_OUTPUT"
 
       - name: Get expected image from PR comments
-        if: ${{ steps.slot.outputs.slot != '' }}
         id: expected
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             const pr = context.payload.pull_request.number;
-            const slot = "${{ steps.slot.outputs.slot }}";
+            const slot = "${{ needs.detect-slot.outputs.slot }}";
             const markerPrefix = `<!-- dokploy-qa slot=${slot} image=`;
             const markerSuffix = ` -->`;
 
@@ -114,7 +123,6 @@ jobs:
             core.setFailed(`No dokploy-qa marker found for slot=${slot} in PR comments. Refusing to stop.`);
 
       - name: Get current Dokploy application config and compare dockerImage
-        if: ${{ steps.slot.outputs.slot != '' }}
         id: current
         shell: bash
         env:

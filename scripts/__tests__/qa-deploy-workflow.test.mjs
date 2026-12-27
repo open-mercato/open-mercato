@@ -60,7 +60,9 @@ test('QA dispatch passes inputs as data and keeps PR association optional', () =
   }
   assert.equal(workflow.concurrency.group, 'dokploy-${{ github.event.inputs.slot }}')
   assert.equal(workflow.concurrency['cancel-in-progress'], false)
-  assert.deepEqual(workflow.permissions, {
+  assert.deepEqual(workflow.permissions, { contents: 'read' })
+  assert.equal(workflow.jobs.deploy.environment, 'dokploy-qa')
+  assert.deepEqual(workflow.jobs.deploy.permissions, {
     contents: 'read', packages: 'write', 'pull-requests': 'write', issues: 'write', actions: 'read',
   })
   const dokployEnv = {
@@ -143,7 +145,7 @@ test('QA labels and comments use literal values and the cleanup workflow reads t
   assert.ok(cleanup)
   const outputs = new Map()
   const core = { info() {}, setOutput: (key, value) => outputs.set(key, value) }
-  const cleanupScript = cleanup.with.script.replace('${{ steps.slot.outputs.slot }}', env.QA_SLOT)
+  const cleanupScript = cleanup.with.script.replace('${{ needs.detect-slot.outputs.slot }}', env.QA_SLOT)
   await vm.runInNewContext(`(async () => { ${cleanupScript} })()`, { context, github, core })
   assert.deepEqual([...outputs], [['image', env.QA_IMAGE]])
 })
