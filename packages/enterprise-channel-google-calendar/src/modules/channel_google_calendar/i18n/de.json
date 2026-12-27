@@ -6,7 +6,7 @@
   "channel_google_calendar.consent.cancel": "Abbrechen",
   "channel_google_calendar.consent.continue": "Mit Google fortfahren",
   "channel_google_calendar.consent.continueReconnect": "Mit Google fortfahren",
-  "channel_google_calendar.consent.effects": "Open Mercato kann Termine aus deinem Hauptkalender lesen und Besprechungen schreiben, die du synchronisieren möchtest. Teammitglieder sehen für Nicht-Kundentermine standardmäßig Beschäftigt.",
+  "channel_google_calendar.consent.effects": "Open Mercato kann Termine aus deinem Hauptkalender lesen und Besprechungen schreiben, die du synchronisieren möchtest. Teammitglieder sehen für externe Kalendertermine standardmäßig Beschäftigt, bis du „Termindetails teilen“ in den Einstellungen aktivierst.",
   "channel_google_calendar.consent.forbidden": "Du hast keine Berechtigung, persönliche Konten zu verbinden. Bitte deinen Administrator um die Kanalverbindungsberechtigung.",
   "channel_google_calendar.consent.openIntegrationSetup": "Google Kalender-Integrationseinrichtung öffnen",
   "channel_google_calendar.consent.reconnectAccount": "Konto wird erneut verbunden: {account}",

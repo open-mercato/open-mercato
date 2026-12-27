@@ -77,7 +77,7 @@ export default function ConnectGoogleCalendarWidget(
         <p>
           {t(
             'channel_google_calendar.consent.effects',
-            'Open Mercato can read events from your primary calendar and write meetings you choose to sync. Teammates see Busy for non-customer events by default.',
+            'Open Mercato can read events from your primary calendar and write meetings you choose to sync. Teammates see Busy for external calendar events by default until you enable "Share event details" in settings.',
           )}
         </p>
         <p>

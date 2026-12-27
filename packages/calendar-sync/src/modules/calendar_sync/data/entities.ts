@@ -137,8 +137,8 @@ export class CalendarConnection {
   @Property({ name: 'sync_lease_owner', type: 'uuid', nullable: true })
   syncLeaseOwner?: string | null
 
-  @Property({ name: 'share_event_details', type: 'boolean', default: true })
-  shareEventDetails: boolean = true
+  @Property({ name: 'share_event_details', type: 'boolean', default: false })
+  shareEventDetails: boolean = false
 
   @Property({ name: 'import_interaction_type', type: 'text', default: 'meeting' })
   importInteractionType: string = 'meeting'

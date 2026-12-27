@@ -58,7 +58,9 @@ describe('ConnectGoogleCalendarWidget at calendar_sync:providers:connect', () =>
     )
 
     expect(screen.getByText('Google Calendar · Primary calendar')).toBeTruthy()
-    expect(screen.getByText(/Teammates see Busy/i)).toBeTruthy()
+    expect(
+      screen.getByText(/Teammates see Busy for external calendar events by default until you enable "Share event details" in settings\./i),
+    ).toBeTruthy()
     expect(screen.getByText(/Gmail access is separate/i)).toBeTruthy()
     expect(screen.getByText(/alex@example\.org/)).toBeTruthy()
 
