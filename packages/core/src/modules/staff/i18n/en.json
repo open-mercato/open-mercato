@@ -283,6 +283,7 @@
   "staff.leaveRequests.errors.dateRangeTooLong": "Leave request cannot span more than 366 days.",
   "staff.leaveRequests.errors.forbidden": "Forbidden",
   "staff.leaveRequests.errors.invalidDateRange": "End date must be after start date.",
+  "staff.leaveRequests.errors.invalidOrganization": "Invalid organization.",
   "staff.leaveRequests.errors.load": "Failed to load leave requests.",
   "staff.leaveRequests.errors.notFound": "Leave request not found.",
   "staff.leaveRequests.errors.profileLoad": "Failed to load your profile.",

@@ -20,7 +20,7 @@ export type OrganizationScopeFilter = {
    * Callers with multiple or `null` organizations MUST resolve per-organization feature access
    * (e.g. via `resolveFeatureScopedOrganizationIds`) or check against the loaded row's organization.
    */
-  rbacOrganizationIds: string[] | null
+  rbacOrganizationIds?: string[] | null
 }
 
 type OrgAuthLike = { orgId?: string | null } | null | undefined

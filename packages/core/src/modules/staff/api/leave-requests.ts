@@ -607,7 +607,7 @@ const crud = makeCrudRoute({
           if (value === undefined || value === null || value === '') return null
           if (typeof value !== 'string' || !uuidRegex.test(value.trim())) {
             throw new CrudHttpError(400, {
-              error: translate('staff.leaveRequests.errors.invalidOrganization', 'Invalid organizationId.'),
+              error: translate('staff.leaveRequests.errors.invalidOrganization', 'Invalid organization.'),
             })
           }
           return value.trim()
@@ -616,7 +616,7 @@ const crud = makeCrudRoute({
         const snakeOrgId = parsePayloadOrgId(rawSnakeOrg)
         if (camelOrgId && snakeOrgId && camelOrgId !== snakeOrgId) {
           throw new CrudHttpError(400, {
-            error: translate('staff.leaveRequests.errors.invalidOrganization', 'Invalid organizationId.'),
+            error: translate('staff.leaveRequests.errors.invalidOrganization', 'Invalid organization.'),
           })
         }
         const payloadOrgId = camelOrgId ?? snakeOrgId

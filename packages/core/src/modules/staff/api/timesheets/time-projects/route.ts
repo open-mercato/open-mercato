@@ -485,6 +485,16 @@ function stripProjectMoneyFields(record: Record<string, unknown>): void {
   }
 }
 
+function resolveProjectItemOrganizationId(record: Record<string, unknown>): string | null {
+  if (typeof record.organization_id === 'string' && record.organization_id.length > 0) {
+    return record.organization_id
+  }
+  if (typeof record.organizationId === 'string' && record.organizationId.length > 0) {
+    return record.organizationId
+  }
+  return null
+}
+
 const crud = makeCrudRoute({
   metadata: routeMetadata,
   orm: {
@@ -671,21 +681,34 @@ const crud = makeCrudRoute({
       } else if (moneyScope !== 'all') {
         for (const item of items) {
           const record = item as Record<string, unknown>
-          const itemOrgId = typeof record.organization_id === 'string'
-            ? record.organization_id
-            : typeof record.organizationId === 'string'
-              ? record.organizationId
-              : null
+          const itemOrgId = resolveProjectItemOrganizationId(record)
           if (!itemOrgId || !moneyScope.has(itemOrgId)) {
             stripProjectMoneyFields(record)
           }
         }
       }
-      const { tenantId, singleOrganizationId } = resolveCtxScope(ctx)
-      if (!tenantId || !singleOrganizationId) return
+      const { tenantId, singleOrganizationId, visibleOrganizationIds } = resolveCtxScope(ctx)
+      if (!tenantId) return
       const em = ctx.container.resolve('em') as EntityManager
-      // Isolated fork avoids sharing the list-hook unit-of-work with currency-lock queries.
-      await decorateProjectCurrencyLock(items, em.fork(), { tenantId, organizationId: singleOrganizationId })
+      if (singleOrganizationId) {
+        // Isolated fork avoids sharing the list-hook unit-of-work with currency-lock queries.
+        await decorateProjectCurrencyLock(items, em.fork(), { tenantId, organizationId: singleOrganizationId })
+        return
+      }
+      if (Array.isArray(visibleOrganizationIds) && visibleOrganizationIds.length === 0) return
+      const allowedOrganizations = Array.isArray(visibleOrganizationIds) ? new Set(visibleOrganizationIds) : null
+      const itemsByOrganization = new Map<string, ProjectListItem[]>()
+      for (const item of items) {
+        const itemOrgId = resolveProjectItemOrganizationId(item as Record<string, unknown>)
+        if (!itemOrgId) continue
+        if (allowedOrganizations && !allowedOrganizations.has(itemOrgId)) continue
+        const bucket = itemsByOrganization.get(itemOrgId)
+        if (bucket) bucket.push(item)
+        else itemsByOrganization.set(itemOrgId, [item])
+      }
+      for (const [organizationId, orgItems] of itemsByOrganization) {
+        await decorateProjectCurrencyLock(orgItems, em.fork(), { tenantId, organizationId })
+      }
     },
   },
   actions: {

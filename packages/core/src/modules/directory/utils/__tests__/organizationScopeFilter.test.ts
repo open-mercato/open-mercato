@@ -1,4 +1,8 @@
-import { resolveOrganizationScopeFilter, resolveSingleOrganizationIdOrDeny } from '../organizationScopeFilter'
+import {
+  resolveOrganizationScopeFilter,
+  resolveSingleOrganizationIdOrDeny,
+  type OrganizationScopeFilter,
+} from '../organizationScopeFilter'
 
 describe('resolveSingleOrganizationIdOrDeny', () => {
   const auth = { orgId: 'org-auth' }
@@ -134,5 +138,17 @@ describe('resolveOrganizationScopeFilter', () => {
     expect(emptyAllowed.where).toEqual({ organizationId: { $in: [] } })
     expect(emptyAllowed.rbacOrganizationId).toBeNull()
     expect(emptyAllowed.rbacOrganizationIds).toEqual([])
+  })
+
+  it('keeps OrganizationScopeFilter source-compatible with legacy 3-field shapes without rbacOrganizationIds', () => {
+    const legacyFilter: OrganizationScopeFilter = {
+      organizationIds: ['org-a'],
+      where: { organizationId: { $in: ['org-a'] } },
+      rbacOrganizationId: 'org-a',
+    }
+    expect(legacyFilter.organizationIds).toEqual(['org-a'])
+    expect(legacyFilter.where).toEqual({ organizationId: { $in: ['org-a'] } })
+    expect(legacyFilter.rbacOrganizationId).toBe('org-a')
+    expect(legacyFilter.rbacOrganizationIds).toBeUndefined()
   })
 })

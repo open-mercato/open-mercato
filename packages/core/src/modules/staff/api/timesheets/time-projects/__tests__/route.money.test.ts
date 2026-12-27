@@ -129,7 +129,7 @@ const find = jest.fn(async (entity: unknown) => {
   return []
 })
 
-const execute = jest.fn(async () => [])
+const execute = jest.fn(async (_sql?: string, _params?: unknown[]): Promise<Array<Record<string, unknown>>> => [])
 const em = {
   fork: () => em,
   find,
@@ -199,6 +199,7 @@ describe('time project list money visibility (#13890)', () => {
       allowedIds: [organizationId],
     }
     orgGrantedFeatures = null
+    execute.mockReset().mockResolvedValue([])
     mockFindOneWithDecryption.mockReset().mockResolvedValue(null)
     query.mockReset().mockImplementation(async () => ({
       items: [{ ...projectRow }],
@@ -456,5 +457,65 @@ describe('time project list money visibility (#13890)', () => {
     expect(putB.status).toBe(200)
     const inputB = (commandExecute.mock.calls[1]?.[1] as { input: Record<string, unknown> }).input
     expect(inputB).toMatchObject({ id: secondProjectId, hourlyRate: '250', budgetValue: '9000' })
+  })
+
+  it('decorates entryCount, lockedEntryCount, and currencyLocked per organization under All organizations (#13913)', async () => {
+    const thirdProjectId = '55555555-5555-4555-8555-555555555598'
+    currentAuthOrgId = organizationId
+    currentScope = {
+      tenantId,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    }
+    orgGrantedFeatures = {
+      [organizationId]: [projectsView, MANAGE_PROJECTS_FEATURE, RATES_FEATURE],
+      [secondOrganizationId]: [projectsView, MANAGE_PROJECTS_FEATURE, RATES_FEATURE],
+    }
+    query.mockResolvedValue({
+      items: [
+        { ...projectRow, id: projectId, organization_id: organizationId, name: 'Org A Project' },
+        { ...projectRow, id: secondProjectId, organization_id: secondOrganizationId, name: 'Org B Project With Entries' },
+        { ...projectRow, id: thirdProjectId, organization_id: secondOrganizationId, name: 'Org B Project Empty' },
+      ],
+      total: 3,
+    })
+    execute.mockImplementation(async (sql?: string, params?: unknown[]) => {
+      if (!sql?.includes('COUNT(locked_report_id)')) return []
+      const orgParam = params?.[1]
+      if (orgParam === organizationId) {
+        return [{ time_project_id: projectId, entry_count: '5', locked_entry_count: '2' }]
+      }
+      if (orgParam === secondOrganizationId) {
+        return [{ time_project_id: secondProjectId, entry_count: '3', locked_entry_count: '0' }]
+      }
+      return []
+    })
+
+    const body = await listJson()
+
+    expect(body.items).toHaveLength(3)
+    expect(body.items[0]).toMatchObject({
+      id: projectId,
+      entryCount: 5,
+      lockedEntryCount: 2,
+      currencyLocked: true,
+    })
+    expect(body.items[1]).toMatchObject({
+      id: secondProjectId,
+      entryCount: 3,
+      lockedEntryCount: 0,
+      currencyLocked: true,
+    })
+    expect(body.items[2]).toMatchObject({
+      id: thirdProjectId,
+      entryCount: 0,
+      lockedEntryCount: 0,
+      currencyLocked: false,
+    })
+    const currencyLockCalls = execute.mock.calls.filter(([sql]) => sql?.includes('COUNT(locked_report_id)'))
+    expect(currencyLockCalls).toHaveLength(2)
+    expect(currencyLockCalls[0]?.[1]).toEqual([tenantId, organizationId, projectId])
+    expect(currencyLockCalls[1]?.[1]).toEqual([tenantId, secondOrganizationId, secondProjectId, thirdProjectId])
   })
 })

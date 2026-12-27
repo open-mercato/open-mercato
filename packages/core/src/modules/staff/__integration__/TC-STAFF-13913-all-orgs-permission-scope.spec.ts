@@ -70,8 +70,6 @@ async function createOrgScopedEntity(
 
 test.describe('TC-STAFF-13913: All organizations selection does not widen org-limited permissions', () => {
   test('permission held only in org B cannot read or modify org A under om_selected_org=__all__, plus controls', async ({ request }) => {
-    test.setTimeout(180_000)
-
     const stamp = randomUUID().slice(0, 8)
     const superadminToken = await getAuthToken(request, 'superadmin')
     const adminToken = await getAuthToken(request, 'admin')

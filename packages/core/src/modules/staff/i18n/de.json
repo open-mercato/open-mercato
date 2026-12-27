@@ -283,6 +283,7 @@
   "staff.leaveRequests.errors.dateRangeTooLong": "Ein Urlaubsantrag darf höchstens 366 Tage umfassen.",
   "staff.leaveRequests.errors.forbidden": "Zugriff verweigert",
   "staff.leaveRequests.errors.invalidDateRange": "Das Enddatum muss nach dem Startdatum liegen.",
+  "staff.leaveRequests.errors.invalidOrganization": "Ungültige Organisation.",
   "staff.leaveRequests.errors.load": "Urlaubsanträge konnten nicht geladen werden.",
   "staff.leaveRequests.errors.notFound": "Urlaubsantrag nicht gefunden.",
   "staff.leaveRequests.errors.profileLoad": "Profil konnte nicht geladen werden.",
