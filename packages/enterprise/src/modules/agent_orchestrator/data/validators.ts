@@ -123,6 +123,24 @@ export type AgentResult<T = unknown> =
   | { kind: 'research'; data: T }
   | { kind: 'proposal'; proposal: AgentProposalPayload }
   | ({ kind: 'artifact' } & AgentArtifactPayload)
+  | AgentPendingResult
+
+/**
+ * The run was handed to an external hosted runtime and has not finished yet
+ * (run status `waiting_external`). Only `agentRuntime.run()` returns it, for an
+ * agent declared with `runtime: 'external'`; an agent's own result schema never
+ * produces it. `expiresAt` is an ISO-8601 instant: past it the expiry sweeper
+ * fails the run with `external_timeout`.
+ */
+export type AgentPendingResult = {
+  kind: 'pending'
+  runId: string
+  externalRunId: string
+  expiresAt: string
+}
+
+/** The settled result kinds — everything an agent can finish with. */
+export type AgentSettledResult<T = unknown> = Exclude<AgentResult<T>, AgentPendingResult>
 
 /**
  * What an agent is FOR. An AUTHORING fact declared on the agent definition —
@@ -334,7 +352,7 @@ export const runListQuerySchema = z
     agentId: z.string().optional(),
     /** Run origin (`runtime` for production traffic, `eval` for eval suite replays). */
     source: runSourceSchema.optional(),
-    status: z.enum(['running', 'ok', 'error', 'cancelled']).optional(),
+    status: z.enum(['running', 'waiting_external', 'ok', 'error', 'cancelled']).optional(),
     resultKind: z.enum(['research', 'proposal', 'artifact']).optional(),
     /** The agent's DECLARED type (`agent_runs.agent_type`); runs without one never match. */
     agentType: agentTypeSchema.optional(),

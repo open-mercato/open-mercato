@@ -202,7 +202,6 @@ export const dataExit: DataExitModuleDeclaration = {
           'status',
           'entered_at',
           'exited_at',
-          'execution_time_ms',
           'retry_count',
           'organization_id',
           'created_at',

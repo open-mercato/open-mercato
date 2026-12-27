@@ -52,6 +52,7 @@ function makeCtx(
   if (typeof transactionEm.find !== 'function') transactionEm.find = jest.fn(async () => [])
   const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
   container.register({
+    rbacService: asValue({ loadAcl: async () => ({ isSuperAdmin }) }),
     dataEngine: asValue(dataEngine),
     em: asValue(em),
   })

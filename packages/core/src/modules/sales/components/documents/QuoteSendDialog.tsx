@@ -68,6 +68,7 @@ function QuoteSendFields({
   const sendCcRef = React.useRef(initialCc)
   const sendCcDraftRef = React.useRef('')
   const sendCcFieldId = React.useId()
+  const ccLimitMessage = t('sales.quotes.send.ccLimit', 'You can send copies to up to {limit} addresses', { limit: QUOTE_SEND_CC_LIMIT })
 
   const handleSendQuote = async () => {
     if (sending || !contactEmail) return
@@ -75,7 +76,7 @@ function QuoteSendFields({
     if (!committedCc.ok) {
       setSendCcError(
         committedCc.reason === 'limit'
-          ? t('sales.quotes.send.ccLimit', 'You can send copies to up to {limit} addresses', { limit: QUOTE_SEND_CC_LIMIT })
+          ? ccLimitMessage
           : t('sales.quotes.send.ccInvalid', 'Enter a valid e-mail address'),
       )
       return
@@ -125,19 +126,15 @@ function QuoteSendFields({
             setSendCcError(null)
           }}
           maxTags={QUOTE_SEND_CC_LIMIT}
+          maxTagsMessage={ccLimitMessage}
           separator={QUOTE_CC_SEPARATOR}
           disabled={sending}
-          className={sendCcError ? '[&>[data-slot=tag-input-error]]:hidden' : undefined}
+          className={sendCcError ? '[&>[data-slot=tag-input-error]]:hidden [&>[data-slot=tag-input-limit]]:hidden' : undefined}
           aria-invalid={sendCcError ? true : undefined}
           placeholder={t('sales.quotes.send.ccPlaceholder', 'Add an e-mail and press Enter')}
           validate={(tag) => (isQuoteCcAddress(tag) ? true : t('sales.quotes.send.ccInvalid', 'Enter a valid e-mail address'))}
           removeTagLabel={(tag) => t('sales.quotes.send.ccRemove', 'Remove {email}', { email: tag })}
         />
-        <p className="text-xs text-muted-foreground empty:sr-only" role="status">
-          {sendCc.length >= QUOTE_SEND_CC_LIMIT && !sendCcError
-            ? t('sales.quotes.send.ccLimit', 'You can send copies to up to {limit} addresses', { limit: QUOTE_SEND_CC_LIMIT })
-            : null}
-        </p>
         {sendCcError ? (
           <p className="text-xs text-status-error-text" role="alert">
             {sendCcError}

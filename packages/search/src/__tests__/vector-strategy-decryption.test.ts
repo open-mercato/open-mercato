@@ -98,4 +98,32 @@ describe('VectorSearchStrategy encrypted results', () => {
     expect(results[0]).toMatchObject({ presenter: hit.presenter, url: '/plain', metadata: { public: true } })
     expect(decryptEntityPayload).not.toHaveBeenCalled()
   })
+
+  it('strips deprecated badge from pre-upgrade indexed presenters when encrypted reads are disabled', async () => {
+    const legacyPresenter = {
+      title: 'Legacy title',
+      subtitle: 'Legacy subtitle',
+      icon: 'user',
+      badge: 'Person',
+    } as unknown as VectorDriverQueryResult['presenter']
+    const hit = createHit({
+      resultTitle: 'Legacy title',
+      resultSubtitle: 'Legacy subtitle',
+      resultIcon: 'user',
+      presenter: legacyPresenter,
+      primaryLinkHref: '/legacy',
+      links: null,
+      payload: { public: true },
+    })
+    const { strategy, decryptEntityPayload } = createStrategy([hit], false)
+    const results = await strategy.search('anything', { tenantId: 'tenant-1' })
+
+    expect(results[0]?.presenter).toEqual({
+      title: 'Legacy title',
+      subtitle: 'Legacy subtitle',
+      icon: 'user',
+    })
+    expect(Object.prototype.hasOwnProperty.call(results[0]?.presenter ?? {}, 'badge')).toBe(false)
+    expect(decryptEntityPayload).not.toHaveBeenCalled()
+  })
 })

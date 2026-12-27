@@ -223,7 +223,7 @@ if (client.capabilities.signedUrls) {
     operation: 'download',
     expiresInSeconds: 900,
   })
-  // signedDownload.url, signedDownload.expiresAt
+  // signedDownload.url (absolute provider-signed URL), signedDownload.expiresAt
 }
 
 // Non-destructive connectivity & credentials check
@@ -232,6 +232,10 @@ if (!health.ok) {
   console.warn('Storage provider unhealthy:', health.code, health.detail)
 }
 ```
+
+:::note Upload URLs use a one-time application proxy
+For `operation: "download"`, both `POST /api/storage-providers/[provider]/objects/signed-url` and `StorageService.getSignedUrl` return an **absolute provider-signed URL**. For `operation: "upload"`, uploads are routed through a server-fenced one-time application proxy (`/api/storage-providers/[provider]/objects/signed-upload/[token]` on the unified HTTP API, or the application-relative route `/api/storage-providers/s3/signed-upload/<token>` when calling `storage_s3`'s `StorageService.getSignedUrl` directly) so quota reservations, size limits, and MIME/executable checks are enforced before writing to the bucket. Server callers receiving a relative path should resolve it with `new URL(url, appBaseUrl)` before calling `fetch`. See the [Storage Hub guide](../user-guide/storage-hub.mdx#signed-upload-proxy-urls-vs-provider-signed-download-urls) for upgrade guidance and browser/server examples.
+:::
 
 ### 7. Handle `StorageDriverError` cleanly
 

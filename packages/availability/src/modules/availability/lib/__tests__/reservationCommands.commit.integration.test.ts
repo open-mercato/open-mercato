@@ -27,7 +27,7 @@ import { releaseInventoryForCancelledOrder } from '@open-mercato/core/modules/wm
 import { AvailabilityPolicy, AvailabilityReservation } from '../../data/entities'
 import { createPolicyResolutionService } from '../policyResolution'
 import { reserveAvailability, type CommitAvailabilityResult } from '../reservationCommands'
-import { CATALOG_VARIANTS_TABLE_SQL, seedCatalogVariant } from './reservationCatalogFixture'
+import { CATALOG_VARIANTS_TABLE_SQL, seedCatalogVariant, softDeleteCatalogVariant } from './reservationCatalogFixture'
 import '../../commands/reservations'
 
 type RecordedEvent = { eventId: string; payload: Record<string, unknown> }
@@ -393,6 +393,33 @@ describeWithPostgres('availability.commit on real PostgreSQL', () => {
     ).rejects.toMatchObject({ status: 409, body: { error: 'idempotency_key_mismatch' } })
   }, CASE_TIMEOUT_MS)
 
+  it('marks a swept hold stock_lost with a shortfall line, never a raw 409, when its catalog variant was deleted', async () => {
+    const scope = newScope()
+    const variant = await seedVariant(scope, 5)
+    const reserved = await reserveHold(scope, variant, 2)
+    expect(await sweep(scope, reserved.idempotencyKey)).toBe(true)
+    await softDeleteCatalogVariant(activeOrm().em.fork(), scope, variant.catalogVariantId)
+    mockRecordedEvents.length = 0
+    const orderId = randomUUID()
+
+    const result = await commitHandler().execute(commitInput(scope, reserved.idempotencyKey, orderId), callerCtx(scope))
+
+    const shortfall = [{ catalogProductId: variant.catalogProductId, catalogVariantId: variant.catalogVariantId, requested: 2, available: 0 }]
+    expect(result).toEqual({ reservationId: expect.any(String), status: 'stock_lost', shortfall })
+    expect(await hold(scope, reserved.idempotencyKey)).toMatchObject({
+      status: 'stock_lost',
+      orderId,
+      statusReason: 'stock_lost_after_payment',
+      shortfall,
+    })
+    expect(await rows(scope, { sourceType: 'order' })).toHaveLength(0)
+    expect(await rows(scope, { status: 'active' })).toHaveLength(0)
+    expect(await reservedQuantity(scope, variant.catalogVariantId)).toBe(0)
+    expect(eventsNamed('availability.shortfall.detected')).toHaveLength(1)
+    expect(eventsNamed('availability.shortfall.detected')[0].payload).toMatchObject({ reason: 'stock_lost_after_payment', orderId, lines: shortfall })
+    expect(createForFeature).toHaveBeenCalledTimes(1)
+  }, CASE_TIMEOUT_MS)
+
   it('re-gates only what the order does not hold yet when the automation already reserved part of it', async () => {
     const scope = newScope()
     const variant = await seedVariant(scope, 5)
@@ -575,14 +602,19 @@ describeWithPostgres('availability.commit on real PostgreSQL', () => {
         throw new Error(`[internal] unexpected query: ${entityId}`)
       },
     }
+    const resolve = <T>(name: string): T => {
+      if (name === 'em') return activeOrm().em as unknown as T
+      if (name === 'commandBus') return commandBus as unknown as T
+      if (name === 'queryEngine') return queryEngine as unknown as T
+      throw new Error(`[internal] unexpected resolve: ${name}`)
+    }
     const eventCtx = {
       ...scope,
-      resolve: <T>(name: string): T => {
-        if (name === 'em') return activeOrm().em as unknown as T
-        if (name === 'commandBus') return commandBus as unknown as T
-        if (name === 'queryEngine') return queryEngine as unknown as T
-        throw new Error(`[internal] unexpected resolve: ${name}`)
+      container: {
+        resolve,
+        hasRegistration: (name: string) => name === 'em' || name === 'commandBus' || name === 'queryEngine',
       },
+      resolve,
     }
 
     await releaseInventoryForCancelledOrder({ orderId, ...scope }, eventCtx as never)

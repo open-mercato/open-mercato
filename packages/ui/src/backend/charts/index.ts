@@ -6,6 +6,13 @@ export { BreakdownList, type BreakdownListProps, type BreakdownListRow } from '.
 export { SignalBadge, type SignalBadgeProps, type SignalKind } from './SignalBadge'
 export { BarChart, type BarChartProps, type BarChartDataItem } from './BarChart'
 export { LineChart, type LineChartProps, type LineChartDataItem } from './LineChart'
+export {
+  ComposedSeriesChart,
+  type ComposedSeriesChartProps,
+  type ComposedSeriesDataItem,
+  type ComposedSeriesDefinition,
+  type ComposedSeriesReferenceLine,
+} from './ComposedSeriesChart'
 export { PieChart, type PieChartProps, type PieChartDataItem } from './PieChart'
 export { TopNTable, type TopNTableProps, type TopNTableColumn } from './TopNTable'
 export { ChartContainer, ChartTooltipContent, CHART_COLORS, getChartColor, type ChartConfig } from './ChartUtils'

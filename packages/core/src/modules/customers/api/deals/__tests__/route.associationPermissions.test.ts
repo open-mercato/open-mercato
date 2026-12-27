@@ -54,7 +54,14 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     resolve: (token: string) => {
       const services: Record<string, unknown> = {
         em: {},
-        rbacService: { userHasAllFeatures: mockUserHasAllFeatures },
+        rbacService: {
+          userHasAllFeatures: mockUserHasAllFeatures,
+          // Association grants do not imply permission to read interactions.
+          loadOrganizationAcls: async () => new Map([
+            [firstOrganizationId, { features: ['customers.people.view'], isSuperAdmin: false }],
+            [secondOrganizationId, { features: ['customers.companies.view'], isSuperAdmin: false }],
+          ]),
+        },
         queryEngine: { query: mockQuery },
         cache: mockCache,
       }
@@ -138,6 +145,14 @@ describe('deal list association permissions', () => {
       }))
   })
 
+  it('returns the original close date contradiction before querying or loading recency', async () => {
+    const response = await GET(new Request(`${listUrl}?hasExpectedCloseAt=false&isOverdue=true`))
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ code: 'undated_with_overdue' })
+    expect(mockQuery).not.toHaveBeenCalled()
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
+  })
+
   it('applies independent grants in each returned deal’s organization', async () => {
     mockGetAuthFromRequest.mockResolvedValue({
       sub: userId, tenantId: '77777777-7777-4777-8777-777777777777', orgId: firstOrganizationId, roles: [],
@@ -204,7 +219,7 @@ describe('deal list association permissions', () => {
   })
 
   it.each([null, secondOrganizationId])('leaves associations empty with mismatched or missing row scope %s', async (reportedOrganizationId) => {
-    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockUserHasAllFeatures.mockImplementation(async (_actor: string, [feature]: string[]) => feature !== 'customers.interactions.view')
     mockQuery.mockResolvedValueOnce({
       items: [{
         id: fixtures[0].id,
@@ -270,7 +285,7 @@ describe('deal list association permissions', () => {
     mockResolveOrganizationScope.mockResolvedValue({
       tenantId, selectedId: firstOrganizationId, filterIds: [firstOrganizationId], allowedIds: null,
     })
-    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockUserHasAllFeatures.mockImplementation(async (_actor: string, [feature]: string[]) => feature !== 'customers.interactions.view')
     mockQuery.mockResolvedValueOnce({
       items: [{
         id: fixtures[0].id, title: fixtures[0].title, tenant_id: tenantId,
@@ -307,7 +322,7 @@ describe('deal list association permissions', () => {
     mockResolveOrganizationScope.mockResolvedValue({
       tenantId, selectedId: firstOrganizationId, filterIds: [firstOrganizationId], allowedIds: null,
     })
-    mockUserHasAllFeatures.mockResolvedValue(true)
+    mockUserHasAllFeatures.mockImplementation(async (_actor: string, [feature]: string[]) => feature !== 'customers.interactions.view')
     mockQuery.mockResolvedValueOnce({
       items: [{
         id: fixtures[1].id, tenant_id: tenantId, organization_id: firstOrganizationId, ...scopeFields,
@@ -340,7 +355,7 @@ describe('deal list association permissions', () => {
   it.each(['permissions change', 'association loading fails'])(
     'clears cached association values when %s',
     async (condition) => {
-      mockUserHasAllFeatures.mockResolvedValue(true)
+      mockUserHasAllFeatures.mockImplementation(async (_actor: string, [feature]: string[]) => feature !== 'customers.interactions.view')
       const warmResponse = await GET(new Request(listUrl))
       expect(warmResponse.status).toBe(200)
       expect(warmResponse.headers.get('x-om-cache')).toBe('miss')

@@ -34,6 +34,7 @@ import {
 } from "@open-mercato/shared/lib/encryption/find";
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { isAclFeatureRemoved } from '@open-mercato/shared/security/featurePolicy'
 
 const logger = createLogger('catalog')
 
@@ -66,7 +67,12 @@ const listSchema = z
 type PriceQuery = z.infer<typeof listSchema>;
 
 const routeMetadata = {
-  GET: { requireAuth: true, requireFeatures: ["catalog.products.view"] },
+  GET: {
+    requireAuth: true,
+    requireFeatures: ["catalog.pricing.view"],
+    // Deprecated bridge preserving existing catalog.pricing.manage API keys/roles during 0.12.x (earliest-removal=0.13.0).
+    legacyRequireFeatures: [["catalog.pricing.manage"]],
+  },
   POST: { requireAuth: true, requireFeatures: ["catalog.pricing.manage"] },
   PUT: { requireAuth: true, requireFeatures: ["catalog.pricing.manage"] },
   DELETE: { requireAuth: true, requireFeatures: ["catalog.pricing.manage"] },
@@ -500,7 +506,13 @@ const crud = makeCrudRoute({
   },
 });
 
-export const GET = crud.GET;
+export const GET: typeof crud.GET = async (...args) => {
+  if (isAclFeatureRemoved('catalog.pricing.view')) {
+    const { translate } = await resolveTranslations();
+    return Response.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 });
+  }
+  return crud.GET(...args);
+};
 export const POST = crud.POST;
 export const PUT = crud.PUT;
 export const DELETE = crud.DELETE;

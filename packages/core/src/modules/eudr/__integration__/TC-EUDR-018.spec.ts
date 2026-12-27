@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { documentedCriteria } from './filingFixtures'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
@@ -54,7 +55,7 @@ async function createRiskAssessment(
     selectedOrgId: organizationId,
     data: {
       statementId,
-      criteria: { land_title_permits: { answer: 'no_concern', note: marker } },
+      criteria: { ...documentedCriteria, land_title_permits: { answer: 'no_concern', note: marker } },
       conclusion: 'negligible',
     },
   })

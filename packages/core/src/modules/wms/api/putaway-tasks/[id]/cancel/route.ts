@@ -35,6 +35,7 @@ export async function POST(request: Request, routeContext: { params: { id: strin
     routePath: `wms/putaway-tasks/${parsedParams.id}/cancel`,
     inputSchema: putawayTaskCancelSchema,
     commandId: 'wms.putaway-tasks.cancel',
+    requiredFeatureSets: [['wms.manage_putaway']],
     describeResource: (input) => ({
       resourceKind: 'wms.putawayTask',
       resourceId: input.id,

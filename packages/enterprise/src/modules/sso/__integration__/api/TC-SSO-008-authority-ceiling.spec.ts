@@ -84,7 +84,7 @@ async function withAuthorityFixture(
           [cleanupOrganizationId, tenantId],
         )
         const users = await client.query<{ id: string }>(
-          'select id from users where organization_id = $1 and tenant_id = $2',
+          `select id from users where organization_id = $1 and tenant_id = $2 and kind = 'human'`,
           [cleanupOrganizationId, tenantId],
         )
         for (const config of configs.rows) if (!configIds.includes(config.id)) configIds.push(config.id)

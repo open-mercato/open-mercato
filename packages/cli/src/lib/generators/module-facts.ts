@@ -1,3 +1,4 @@
+import { isAlternativeApiAuth, type RequireAuth } from '@open-mercato/shared/modules/api-auth'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -76,7 +77,7 @@ export interface ModuleEntityFact {
 }
 
 export interface ApiRouteAuthRule {
-  requireAuth?: boolean
+  requireAuth?: RequireAuth
   requireFeatures?: string[]
   requireRoles?: string[]
 }
@@ -803,7 +804,8 @@ function readStringArrayPropertyInitializer(
 function parseApiRouteAuthRule(metadataLiteral: ts.ObjectLiteralExpression): ApiRouteAuthRule {
   const rule: ApiRouteAuthRule = {}
   const requireAuth = readBooleanPropertyInitializer(metadataLiteral, 'requireAuth')
-  if (requireAuth !== undefined) rule.requireAuth = requireAuth
+    ?? readStringPropertyInitializer(metadataLiteral, 'requireAuth')
+  if (typeof requireAuth === 'boolean' || isAlternativeApiAuth(requireAuth)) rule.requireAuth = requireAuth
   const requireFeatures = readStringArrayPropertyInitializer(metadataLiteral, 'requireFeatures')
   if (requireFeatures && requireFeatures.length > 0) rule.requireFeatures = requireFeatures
   const requireRoles = readStringArrayPropertyInitializer(metadataLiteral, 'requireRoles')
@@ -2917,6 +2919,7 @@ function renderDiRegistrationsSection(
 
 function describeAuthRule(rule: ApiRouteAuthRule | undefined): string {
   if (!rule) return 'public'
+  if (isAlternativeApiAuth(rule.requireAuth)) return rule.requireAuth
   if (rule.requireFeatures && rule.requireFeatures.length > 0) return rule.requireFeatures.join(', ')
   if (rule.requireRoles && rule.requireRoles.length > 0) return rule.requireRoles.join(', ')
   if (rule.requireAuth) return 'auth'
@@ -3477,7 +3480,7 @@ export function buildModuleFactsJsonObject(
 }
 
 export function renderModuleFactsJson(factsByModule: Record<string, ModuleFacts>): string {
-  return `${JSON.stringify(buildModuleFactsJsonObject(factsByModule), null, 2)}\n`
+  return `${JSON.stringify(buildModuleFactsJsonObject(factsByModule), null, 1)}\n`
 }
 
 /**

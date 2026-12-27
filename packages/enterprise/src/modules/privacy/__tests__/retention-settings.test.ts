@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
+import auditLogsPrivacy from '@open-mercato/core/modules/audit_logs/privacy'
 import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
 import {
   createModuleConfigService,
@@ -249,12 +250,14 @@ describe('privacy retention settings service & helpers', () => {
     jest.clearAllMocks()
   })
 
-  it('preserves existing privacy:retention-sweep worker queue metadata', () => {
+  it('preserves existing privacy:retention-sweep worker id on hyphenated queue metadata', () => {
     expect(retentionSweepWorkerMeta).toEqual({
       queue: PRIVACY_RETENTION_QUEUE,
       id: 'privacy:retention-sweep',
       concurrency: 1,
     })
+    expect(PRIVACY_RETENTION_QUEUE).toBe('privacy-retention-sweep')
+    expect(PRIVACY_RETENTION_QUEUE).not.toContain(':')
   })
 
   it('keeps all 5 locale files in sync for privacy.retention.* keys', () => {
@@ -263,6 +266,13 @@ describe('privacy retention settings service & helpers', () => {
     expect(Object.keys(esLocale).sort()).toEqual(enKeys)
     expect(Object.keys(koLocale).sort()).toEqual(enKeys)
     expect(Object.keys(plLocale).sort()).toEqual(enKeys)
+  })
+
+  it('keeps controller-managed command recovery outside configurable retention registration', () => {
+    const classes = listRegisteredRetentionClasses([{ id: 'audit_logs', privacy: auditLogsPrivacy }])
+    expect(classes.map((entry) => entry.classId)).toEqual(['audit_logs.action_logs'])
+    expect(classes[0]).toMatchObject({ settingKey: 'audit_logs.retention.actionLogDays', minDays: 90, recommendedDays: 365 })
+    expect(classes.some((entry) => entry.classId === 'audit_logs.command_recovery')).toBe(false)
   })
 
   it('discovers only data classes with retentionSetting and normalizes configName + minDays', () => {

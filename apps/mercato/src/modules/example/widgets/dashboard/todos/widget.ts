@@ -5,6 +5,7 @@ const TodoWidgetClient = lazyDashboardWidget(() => import('./widget.client'))
 const widget: DashboardWidgetModule<TodoSettings> = {
   metadata: {
     id: 'example.dashboard.todos',
+    visualization: 'list',
     title: 'Todos',
     description: 'Stay on top of Example module todos and add new ones without leaving the dashboard.',
     features: ['dashboards.view', 'example.widgets.todo'],

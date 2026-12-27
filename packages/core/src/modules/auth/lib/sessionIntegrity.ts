@@ -1,3 +1,4 @@
+import { resolveStaffGrants } from './staffAuthCache'
 import type { AuthService } from '../services/authService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
@@ -41,9 +42,10 @@ export function resolveCanonicalStaffAuthContext(
   em: EntityManager,
   auth: AuthContext,
   resolveAuthService?: () => Pick<AuthService, 'isSessionEligible'>,
+  verifiedToken?: string,
 ): Promise<AuthContext> {
   return runWithSealedReadsKept(
-    () => resolveCanonicalStaffAuthContextWithSealedReads(em, auth, resolveAuthService),
+    () => resolveCanonicalStaffAuthContextWithSealedReads(em, auth, resolveAuthService, verifiedToken),
     { driverOutage: true },
   )
 }
@@ -52,6 +54,7 @@ async function resolveCanonicalStaffAuthContextWithSealedReads(
   em: EntityManager,
   auth: AuthContext,
   resolveAuthService?: () => Pick<AuthService, 'isSessionEligible'>,
+  verifiedToken?: string,
 ): Promise<AuthContext> {
   if (!auth) return null
   if (auth.isApiKey) return auth
@@ -151,6 +154,29 @@ async function resolveCanonicalStaffAuthContextWithSealedReads(
     if (!(await authService?.isSessionEligible(session, user))) return null
   }
 
+  const { roles, isSuperAdmin } = await resolveStaffGrants(
+    sessionId && currentTenantId ? verifiedToken : undefined,
+    user.id,
+    () => loadStaffGrants(em, user.id, currentTenantId, currentOrganizationId),
+  )
+
+  return {
+    ...auth,
+    ...(canonicalEmail !== auth.email ? { email: canonicalEmail } : {}),
+    sub: user.id,
+    tenantId: currentTenantId,
+    orgId: currentOrganizationId,
+    roles,
+    isSuperAdmin,
+  }
+}
+
+async function loadStaffGrants(
+  em: EntityManager,
+  userId: string,
+  currentTenantId: string | null,
+  currentOrganizationId: string | null,
+) {
   // Role links and the per-user super-admin flag are likewise independent, so they
   // run concurrently. The role-level super-admin lookup depends on the resolved
   // role ids, so it stays sequential after the links resolve (and is skipped
@@ -160,7 +186,7 @@ async function resolveCanonicalStaffAuthContextWithSealedReads(
         em,
         UserRole,
         {
-          user: user.id,
+          user: userId,
           deletedAt: null,
           role: { tenantId: currentTenantId, deletedAt: null } as unknown as Role,
         } as never,
@@ -169,7 +195,7 @@ async function resolveCanonicalStaffAuthContextWithSealedReads(
       )
     : Promise.resolve([] as UserRole[])
   const userAclSuperAdminPromise = currentTenantId
-    ? userAclGrantsSuperAdmin(em, user.id, currentTenantId, currentOrganizationId)
+    ? userAclGrantsSuperAdmin(em, userId, currentTenantId, currentOrganizationId)
     : Promise.resolve(false)
   const [links, userAclSuperAdmin] = await Promise.all([linksPromise, userAclSuperAdminPromise])
 
@@ -185,15 +211,7 @@ async function resolveCanonicalStaffAuthContextWithSealedReads(
     ? userAclSuperAdmin || (await roleAclGrantsSuperAdmin(em, linkedRoles, currentTenantId, currentOrganizationId))
     : false
 
-  return {
-    ...auth,
-    ...(canonicalEmail !== auth.email ? { email: canonicalEmail } : {}),
-    sub: user.id,
-    tenantId: currentTenantId,
-    orgId: currentOrganizationId,
-    roles,
-    isSuperAdmin,
-  }
+  return { roles, isSuperAdmin }
 }
 
 type StoredUserEmailDatabase = {

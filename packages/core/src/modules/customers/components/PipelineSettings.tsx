@@ -1,5 +1,6 @@
 "use client"
 
+import { useInvalidatePipelineMetadata } from './pipelineQueries'
 import * as React from 'react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -116,6 +117,7 @@ export default function PipelineSettings(): React.ReactElement {
   const [stageForm, setStageForm] = React.useState({ label: '', color: null as string | null, icon: null as string | null, defaultProbability: '' })
   const [submittingStage, setSubmittingStage] = React.useState(false)
 
+  const invalidateMetadata = useInvalidatePipelineMetadata()
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
     resourceKind: string
@@ -245,13 +247,14 @@ export default function PipelineSettings(): React.ReactElement {
         flash(t('customers.pipelines.flash.updated', 'Pipeline updated'), 'success')
       }
       setPipelineDialog(null)
+      invalidateMetadata('pipelines')
       await loadPipelines()
     } catch {
       return
     } finally {
       setSubmittingPipeline(false)
     }
-  }, [pipelineDialog, pipelineForm, loadPipelines, pipelineMutationContext, runMutation, t])
+  }, [pipelineDialog, pipelineForm, loadPipelines, pipelineMutationContext, invalidateMetadata, runMutation, t])
 
   const handleDeletePipeline = React.useCallback(async (pipeline: Pipeline) => {
     const confirmed = await confirm({
@@ -289,8 +292,9 @@ export default function PipelineSettings(): React.ReactElement {
     }
     flash(t('customers.pipelines.flash.deleted', 'Pipeline deleted'), 'success')
     if (expandedPipelineId === pipeline.id) setExpandedPipelineId(null)
+    invalidateMetadata('pipelines')
     await loadPipelines()
-  }, [confirm, expandedPipelineId, loadPipelines, pipelineMutationContext, runMutation, t])
+  }, [confirm, expandedPipelineId, loadPipelines, pipelineMutationContext, invalidateMetadata, runMutation, t])
 
   const openCreateStage = React.useCallback((pipelineId: string) => {
     setStageForm({ label: '', color: null, icon: null, defaultProbability: '' })
@@ -345,6 +349,7 @@ export default function PipelineSettings(): React.ReactElement {
           mutationPayload: { action: 'create', pipelineId: targetPipelineId, label: stageForm.label.trim(), ...stageFields },
         })
         flash(t('customers.pipelines.flash.stageCreated', 'Stage created'), 'success')
+        invalidateMetadata('stages')
         await loadStages(targetPipelineId)
       } else if (stageDialog?.mode === 'edit') {
         const targetStage = stageDialog.entry
@@ -367,6 +372,7 @@ export default function PipelineSettings(): React.ReactElement {
           mutationPayload: { action: 'update', id: targetStage.id, label: stageForm.label.trim(), ...stageFields },
         })
         flash(t('customers.pipelines.flash.stageUpdated', 'Stage updated'), 'success')
+        invalidateMetadata('stages')
         await loadStages(targetStage.pipelineId)
       }
       setStageDialog(null)
@@ -375,7 +381,7 @@ export default function PipelineSettings(): React.ReactElement {
     } finally {
       setSubmittingStage(false)
     }
-  }, [stageDialog, stageDialogPipeline, stageForm, loadStages, runMutation, stageMutationContext, t])
+  }, [stageDialog, stageDialogPipeline, stageForm, loadStages, invalidateMetadata, runMutation, stageMutationContext, t])
 
   const handleDeleteStage = React.useCallback(async (stage: PipelineStage) => {
     const confirmed = await confirm({
@@ -412,8 +418,9 @@ export default function PipelineSettings(): React.ReactElement {
       return
     }
     flash(t('customers.pipelines.flash.stageDeleted', 'Stage deleted'), 'success')
+    invalidateMetadata('stages')
     await loadStages(stage.pipelineId)
-  }, [confirm, loadStages, runMutation, stageMutationContext, t])
+  }, [confirm, loadStages, invalidateMetadata, runMutation, stageMutationContext, t])
 
   const handleMoveStage = React.useCallback(async (stage: PipelineStage, direction: 'up' | 'down') => {
     const pipelineStages = stages[stage.pipelineId] ?? []
@@ -448,8 +455,9 @@ export default function PipelineSettings(): React.ReactElement {
       flash(msg, 'error')
       return
     }
+    invalidateMetadata('stages')
     await loadStages(stage.pipelineId)
-  }, [stages, loadStages, runMutation, stageMutationContext, t])
+  }, [stages, loadStages, invalidateMetadata, runMutation, stageMutationContext, t])
 
   const handleKeyDown = React.useCallback(
     (handler: () => void) => (e: React.KeyboardEvent) => {

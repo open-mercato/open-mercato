@@ -77,4 +77,38 @@ describe('sales document aggregate mutations', () => {
       resourceKind: 'sales.order',
     }))
   })
+
+  it('runs onSuccess after a conflict-resolution retry (Keep my changes) so parent updatedAt refreshes', async () => {
+    let blockedOnce = false
+    let capturedRetry: (() => Promise<boolean>) | undefined
+    mockTriggerEvent.mockImplementation(async (event: string, _payload: unknown, context: { retryLastMutation?: () => Promise<boolean> }) => {
+      if (event === 'onBeforeSave' && !blockedOnce) {
+        blockedOnce = true
+        capturedRetry = context.retryLastMutation
+        return { ok: false, message: 'Record conflict detected' }
+      }
+      return { ok: true, requestHeaders: { 'x-om-record-lock-resolution': 'accept_mine' } }
+    })
+
+    const operation = jest.fn(async () => 'retried-save')
+    const onSuccess = jest.fn(async () => undefined)
+    const { result } = renderHook(() => useSalesDocumentMutation('order', 'order-id'))
+
+    await act(async () => {
+      await expect(
+        result.current(operation, { id: 'order-id' }, { onSuccess }),
+      ).rejects.toThrow('Record conflict detected')
+    })
+    expect(operation).not.toHaveBeenCalled()
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(capturedRetry).toBeDefined()
+
+    let retried = false
+    await act(async () => {
+      retried = (await capturedRetry?.()) ?? false
+    })
+    expect(retried).toBe(true)
+    expect(operation).toHaveBeenCalledTimes(1)
+    expect(onSuccess).toHaveBeenCalledTimes(1)
+  })
 })

@@ -75,6 +75,7 @@ export class Cart {
     | 'promotionEffects'
     | 'requiresApproval'
     | 'approvalId'
+    | 'awaitingApprovalSince'
     | 'note'
     | 'metadata'
     | 'mergedIntoCartId'
@@ -210,6 +211,11 @@ export class Cart {
   /** `customer_groups.CustomerPurchaseApproval.id` (not yet a real entity in this repo). */
   @Property({ name: 'approval_id', type: 'uuid', nullable: true })
   approvalId?: string | null
+
+  // §4.1/§9a.5: set when the buyer requests approval, cleared by the decision subscribers and
+  // the lifecycle withdrawals; `mark-abandoned-carts` skips the basket while it is fresh.
+  @Property({ name: 'awaiting_approval_since', type: Date, nullable: true })
+  awaitingApprovalSince?: Date | null
 
   // Buyer-supplied free text; encrypted at rest alongside email.
   @Property({ name: 'note', type: 'text', nullable: true })

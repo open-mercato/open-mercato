@@ -3,8 +3,15 @@ import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { acknowledgeGlobalNotices } from '@open-mercato/core/helpers/integration/auth'
+import {
+  buildMinimalDefinitionPayload,
+  createWorkflowDefinitionFixture,
+  deleteWorkflowDefinitionIfExists,
+} from '@open-mercato/core/helpers/integration/workflowsFixtures'
 import en from '../i18n/en.json' with { type: 'json' }
 import pl from '../i18n/pl.json' with { type: 'json' }
+
+export const integrationMeta = { dependsOnModules: ['agent_orchestrator', 'workflows'] }
 
 const DEFINITIONS = '/api/agent_orchestrator/processes'
 const LIST_REQUEST = '**/api/agent_orchestrator/processes?*'
@@ -14,9 +21,11 @@ const test = base.extend<{ definition: DefinitionFixture }>({
   definition: async ({ request, page, context, baseURL }, use) => {
     const token = await getAuthToken(request, 'admin')
     const name = `TC-PROCDEF-005 ${randomUUID()}`
+    const workflow = buildMinimalDefinitionPayload(Date.now(), `-procdef-005-${randomUUID()}`)
+    const workflowDefinitionId = await createWorkflowDefinitionFixture(request, token, workflow)
     const created = await apiRequest(request, 'POST', DEFINITIONS, {
       token,
-      data: { name, workflowMode: 'workflow', workflowId: 'tc-procdef-005', enabled: false, triggers: [{ kind: 'manual' }] },
+      data: { name, workflowMode: 'workflow', workflowId: workflow.workflowId, enabled: false, triggers: [{ kind: 'manual' }] },
     })
     expect(created.status()).toBe(201)
     const body = await readJsonSafe<{ id?: string }>(created)
@@ -39,6 +48,7 @@ const test = base.extend<{ definition: DefinitionFixture }>({
     } finally {
       const deleted = await apiRequest(request, 'DELETE', `${DEFINITIONS}?id=${id}`, { token })
       expect(deleted.ok(), 'owned definition is deleted').toBeTruthy()
+      await deleteWorkflowDefinitionIfExists(request, token, workflowDefinitionId)
     }
   },
 })

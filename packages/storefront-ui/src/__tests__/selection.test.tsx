@@ -28,6 +28,24 @@ describe('RadioGroup chips', () => {
     expect(onValueChange).not.toHaveBeenCalledWith('5000')
   })
 
+  it('selects an out-of-stock chip marked selectable and does not announce it as disabled', async () => {
+    const onValueChange = jest.fn()
+    render(
+      <RadioGroup variant="chip" defaultValue="250" onValueChange={onValueChange} aria-label="Weight">
+        <RadioGroup.Item value="250" label="250 g" />
+        <RadioGroup.Item value="1000" label="1 kg" unavailable="selectable" description="Out of stock" />
+      </RadioGroup>,
+    )
+    const chip = screen.getByRole('radio', { name: '1 kg' })
+    expect(chip).not.toHaveAttribute('aria-disabled')
+    expect(chip).toHaveAttribute('data-out-of-stock')
+    expect(chip).toHaveAccessibleDescription('Out of stock')
+
+    await userEvent.click(chip)
+    expect(onValueChange).toHaveBeenLastCalledWith('1000')
+    expect(chip).toBeChecked()
+  })
+
   it('renders card children outside the radio and only while selected', async () => {
     render(
       <RadioGroup variant="card" defaultValue="card" aria-label="Payment">

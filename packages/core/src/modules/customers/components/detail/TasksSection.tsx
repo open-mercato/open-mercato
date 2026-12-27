@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from 'react'
-import { resolveTaskTitle } from './taskTitle'
 import Link from 'next/link'
 import { Loader2, Pencil, Trash2 } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -19,6 +18,7 @@ import {
 } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { ErrorMessage, LoadingMessage, TabEmptyState } from '@open-mercato/ui/backend/detail'
+import { useEffectiveDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import type { InteractionSummary, SectionAction, TabEmptyStateConfig, TodoLinkSummary, Translator } from './types'
@@ -27,6 +27,7 @@ import { buildCustomerTasksHref, formatDate, resolveTodoHref } from './utils'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { TimelineItemHeader } from './TimelineItemHeader'
 import { TaskDialog } from './TaskDialog'
+import { buildCanonicalTaskUpdatePayload, buildTaskFormInitialValues } from './TaskForm'
 import { usePersonTasks, type TaskFormPayload } from './hooks/usePersonTasks'
 import { useCustomerDictionary } from './hooks/useCustomerDictionary'
 import { useInteractions, type InteractionCreatePayload } from './hooks/useInteractions'
@@ -39,7 +40,7 @@ type GuardedMutationRunner = <T>(
 
 type TasksSectionProps = {
   entityId: string | null
-  initialTasks: TodoLinkSummary[]
+  initialTasks?: TodoLinkSummary[]
   emptyLabel: string
   addActionLabel: string
   emptyState: TabEmptyStateConfig
@@ -56,8 +57,6 @@ type TasksSectionProps = {
   runGuardedMutation?: GuardedMutationRunner
   readOnly?: boolean
 }
-
-const RESERVED_TASK_CUSTOM_KEYS = new Set(['priority', 'description', 'due_at', 'dueAt'])
 
 function reportTaskMutationError(error: unknown, fallback: string, t: Translator): unknown {
   if (extractOptimisticLockConflict(error) || extractRecordLockConflict(error)) return error
@@ -113,29 +112,6 @@ function coerceStatusBadgeVariant(tone: ReturnType<typeof mapDictionaryColorToTo
   return tone && STATUS_BADGE_VARIANTS.has(tone as StatusBadgeVariant) ? (tone as StatusBadgeVariant) : 'neutral'
 }
 
-function buildInitialFormValues(
-  task: TodoLinkSummary | null,
-  useCanonicalStatus: boolean,
-): Record<string, unknown> | undefined {
-  if (!task) return undefined
-  const values: Record<string, unknown> = {
-    title: resolveTaskTitle(task.title, task.description),
-    is_done: task.isDone ?? false,
-    description: task.description ?? '',
-    priority: task.priority ?? '',
-    scheduledAt: task.dueAt ?? '',
-  }
-  if (useCanonicalStatus) values.status = task.status ?? 'planned'
-  if (task.customValues) {
-    for (const [key, value] of Object.entries(task.customValues)) {
-      if (RESERVED_TASK_CUSTOM_KEYS.has(key)) continue
-      const formKey = `cf_${key}`
-      if (values[formKey] === undefined) values[formKey] = value
-    }
-  }
-  return values
-}
-
 export function TasksSection({
   entityId,
   initialTasks,
@@ -152,8 +128,9 @@ export function TasksSection({
   useCanonicalInteractions = false,
   useLegacyReadEndpoint,
   runGuardedMutation,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
 }: TasksSectionProps) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const tHook = useT()
   const locale = useLocale()
   const fallbackTranslator = React.useMemo<Translator>(() => createTranslatorWithFallback(tHook), [tHook])
@@ -213,15 +190,7 @@ export function TasksSection({
 
   const canonicalUpdateTask = React.useCallback(
     async (task: TodoLinkSummary, payload: TaskFormPayload) => {
-      await canonicalResult.updateInteraction(task.todoId, {
-        injectedFields: payload.extra,
-        title: payload.base.title,
-        status: payload.base.status ?? (payload.base.is_done ? 'done' : 'planned'),
-        priority: payload.base.priority ?? null,
-        body: payload.base.description ?? null,
-        scheduledAt: payload.base.scheduledAt ?? null,
-        customValues: payload.custom,
-      })
+      await canonicalResult.updateInteraction(task.todoId, buildCanonicalTaskUpdatePayload(payload))
     },
     [canonicalResult],
   )
@@ -252,7 +221,6 @@ export function TasksSection({
   const isMutating = useCanonicalInteractions ? canonicalResult.isMutating : legacyResult.isMutating
   const hasMore = useCanonicalInteractions ? canonicalResult.hasMore : legacyResult.hasMore
   const loadMore = useCanonicalInteractions ? canonicalResult.loadMore : legacyResult.loadMore
-  const refresh = useCanonicalInteractions ? canonicalResult.refresh : legacyResult.refresh
   const createTask = useCanonicalInteractions ? canonicalCreateTask : legacyResult.createTask
   const updateTask = useCanonicalInteractions ? canonicalUpdateTask : legacyResult.updateTask
   const toggleTask = useCanonicalInteractions ? canonicalToggleTask : legacyResult.toggleTask
@@ -278,16 +246,18 @@ export function TasksSection({
   }, [dialogContextFallback, dialogContextKey, entityName, t])
 
   const openCreateDialog = React.useCallback(() => {
+    if (readOnly) return
     setEditingTask(null)
     setDialogMode('create')
     setDialogOpen(true)
-  }, [])
+  }, [readOnly])
 
   const openEditDialog = React.useCallback((task: TodoLinkSummary) => {
+    if (readOnly) return
     setEditingTask(task)
     setDialogMode('edit')
     setDialogOpen(true)
-  }, [])
+  }, [readOnly])
 
   const closeDialog = React.useCallback(() => {
     setDialogOpen(false)
@@ -348,6 +318,7 @@ export function TasksSection({
 
   const handleCreate = React.useCallback(
     async (payload: TaskFormPayload) => {
+      if (readOnly) return
       try {
         await runWriteMutation(
           () => createTask(payload),
@@ -363,11 +334,12 @@ export function TasksSection({
         throw reportTaskMutationError(err, t('customers.people.detail.tasks.error', 'Failed to create task'), t)
       }
     },
-    [createTask, entityId, onDataRefresh, runWriteMutation, t],
+    [createTask, entityId, onDataRefresh, readOnly, runWriteMutation, t],
   )
 
   const handleUpdate = React.useCallback(
     async (task: TodoLinkSummary, payload: TaskFormPayload) => {
+      if (readOnly) return
       try {
         await runWriteMutation(
           () => updateTask(task, payload),
@@ -385,11 +357,12 @@ export function TasksSection({
         throw reportTaskMutationError(err, t('customers.people.detail.tasks.updateError', 'Failed to update task'), t)
       }
     },
-    [onDataRefresh, runWriteMutation, t, updateTask],
+    [onDataRefresh, readOnly, runWriteMutation, t, updateTask],
   )
 
   const handleToggle = React.useCallback(
     async (task: TodoLinkSummary, nextIsDone: boolean) => {
+      if (readOnly) return
       try {
         await runWriteMutation(
           () => toggleTask(task, nextIsDone),
@@ -411,11 +384,12 @@ export function TasksSection({
         reportTaskMutationError(err, t('customers.people.detail.tasks.toggleError', 'Failed to update task status'), t)
       }
     },
-    [onDataRefresh, runWriteMutation, t, toggleTask],
+    [onDataRefresh, readOnly, runWriteMutation, t, toggleTask],
   )
 
   const handleDelete = React.useCallback(
     async (task: TodoLinkSummary) => {
+      if (readOnly) return
       const approved = await confirm({
         title: t('customers.people.detail.tasks.deleteConfirmTitle', 'Remove task?'),
         description: t(
@@ -437,17 +411,18 @@ export function TasksSection({
         dismissRecordConflict()
         flash(t('customers.people.detail.tasks.deleteSuccess', 'Task removed'), 'success')
         await Promise.resolve(onDataRefresh?.())
-        await refresh()
+        // deleteInteraction already refreshes its first page, including conflict recovery.
+        if (!useCanonicalInteractions) await legacyResult.refresh()
       } catch (err) {
         reportTaskMutationError(err, t('customers.people.detail.tasks.deleteError', 'Failed to remove task'), t)
       }
     },
-    [confirm, onDataRefresh, refresh, runWriteMutation, t, unlinkTask],
+    [confirm, legacyResult, onDataRefresh, readOnly, runWriteMutation, t, unlinkTask, useCanonicalInteractions],
   )
 
   const handleCancel = React.useCallback(
     async (task: TodoLinkSummary) => {
-      if (!useCanonicalInteractions) return
+      if (readOnly || !useCanonicalInteractions) return
       try {
         await runWriteMutation(
           () => canonicalResult.cancelInteraction(task.todoId),
@@ -460,7 +435,7 @@ export function TasksSection({
         reportTaskMutationError(err, t('customers.people.detail.tasks.cancelError', 'Failed to cancel task'), t)
       }
     },
-    [canonicalResult, onDataRefresh, runWriteMutation, t, useCanonicalInteractions],
+    [canonicalResult, onDataRefresh, readOnly, runWriteMutation, t, useCanonicalInteractions],
   )
 
   const renderTaskMeta = React.useCallback(
@@ -682,7 +657,7 @@ export function TasksSection({
               if (!next) closeDialog()
               else setDialogOpen(true)
             }}
-            initialValues={buildInitialFormValues(editingTask, dialogUsesCanonicalStatus)}
+            initialValues={buildTaskFormInitialValues(editingTask, dialogUsesCanonicalStatus)}
             onSubmit={handleDialogSubmit}
             isSubmitting={isMutating}
             contextMessage={dialogContextMessage}

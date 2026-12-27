@@ -254,4 +254,27 @@ describe('issueCustomerSessionResponse', () => {
       services: services(),
     })).rejects.toBe(error)
   })
+
+  it('sets __Host- prefixed Secure cookies when OM_SESSION_COOKIE_PREFIX=__Host-', async () => {
+    const prev = process.env.OM_SESSION_COOKIE_PREFIX
+    process.env.OM_SESSION_COOKIE_PREFIX = '__Host-'
+    try {
+      const response = await issueCustomerSessionResponse({
+        request: makeRequest(),
+        user,
+        tenantId,
+        services: services(),
+      })
+      const setCookies = response.headers.getSetCookie()
+      const authCookie = setCookies.find((entry) => entry.startsWith('__Host-customer_auth_token='))
+      const sessionCookie = setCookies.find((entry) => entry.startsWith('__Host-customer_session_token='))
+      expect(authCookie).toContain('Secure')
+      expect(authCookie).toContain('Path=/')
+      expect(sessionCookie).toContain('Secure')
+      expect(sessionCookie).toContain('Path=/')
+    } finally {
+      if (prev === undefined) delete process.env.OM_SESSION_COOKIE_PREFIX
+      else process.env.OM_SESSION_COOKIE_PREFIX = prev
+    }
+  })
 })

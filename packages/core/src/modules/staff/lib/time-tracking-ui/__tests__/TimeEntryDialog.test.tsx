@@ -798,6 +798,8 @@ describe('TimeEntryDialog — money', () => {
 
     await waitFor(() => expect(cost.value).toBe(formatCurrency(saved, 'KWD', undefined, 3)))
     expect(cost.value).not.toBe(formatCurrency('1.235', 'KWD', undefined, 3))
+    expect(screen.getByTestId('entry-dialog-cost-hint').textContent).toContain(formatCurrency('1.234', 'KWD', undefined, 3))
+    expect(screen.getByTestId('entry-dialog-cost-hint').textContent).not.toContain(formatCurrency('1.235', 'KWD', undefined, 3))
   })
 
   it('hides rates and cost without staff.timesheets.rates.view', async () => {

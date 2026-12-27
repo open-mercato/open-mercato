@@ -55,7 +55,7 @@ function createStrategy(source: SearchStrategyId, recordId: string): SearchStrat
     organizationId: 'org-1',
     score: 1,
     source,
-    presenter: { title: recordId, badge: 'Person' },
+    presenter: { title: recordId, subtitle: 'Person' },
     links: [{ href: `/backend/demo/${recordId}`, label: 'Open person', kind: 'primary' }],
   }
 
@@ -116,7 +116,7 @@ function buildDemoSearchService() {
       const { t } = await resolveTranslations()
       return {
         title: String(context.record.title),
-        badge: t('demo.search.badge', 'Person'),
+        subtitle: t('demo.search.subtitle', 'Person'),
       }
     },
     resolveLinks: async (context) => {
@@ -148,11 +148,11 @@ describe('GET /api/search/search/global presenter localization', () => {
         id: 'demo',
         translations: {
           en: {
-            'demo.search.badge': 'Person',
+            'demo.search.subtitle': 'Person',
             'demo.search.link.open': 'Open person',
           },
           pl: {
-            'demo.search.badge': 'Osoba',
+            'demo.search.subtitle': 'Osoba',
             'demo.search.link.open': 'Otwórz osobę',
           },
         },
@@ -195,7 +195,7 @@ describe('GET /api/search/search/global presenter localization', () => {
     expect(body.results).toHaveLength(3)
     expect(body.strategiesUsed).toEqual(expect.arrayContaining(['fulltext', 'vector', 'tokens']))
     for (const result of body.results) {
-      expect(result.presenter?.badge).toBe('Osoba')
+      expect(result.presenter?.subtitle).toBe('Osoba')
       expect(result.links?.[0]?.label).toBe('Otwórz osobę')
     }
   })

@@ -98,6 +98,7 @@ describe('webhooks data-exit GDPR return declaration', () => {
     expect(validated.denyFields).toEqual({
       'webhooks:webhook_entity': ['secret', 'previous_secret'],
       'webhooks:webhook_inbound_receipt_entity': ['delivery_claim_token'],
+      'webhooks:webhook_ingestion_entity': ['claim_token'],
     })
 
     const declarationSrc = fs.readFileSync(path.resolve(__dirname, '../data-exit.ts'), 'utf8')
@@ -114,9 +115,17 @@ describe('webhooks data-exit GDPR return declaration', () => {
       'webhooks',
     ])
     expect(webhooksEncryptionMaps.map((entry) => entry.entityId).sort()).toEqual([
+      'webhooks:webhook_delivery_entity',
       'webhooks:webhook_entity',
       'webhooks:webhook_ingestion_entity',
     ])
+    const webhookEncryptionFields = webhooksEncryptionMaps
+      .find((entry) => entry.entityId === 'webhooks:webhook_entity')
+      ?.fields.map((entry) => entry.field)
+      .sort()
+    expect(webhookEncryptionFields).toEqual(['custom_headers', 'previous_secret', 'secret'])
+    const deliveryFields = webhooksEncryptionMaps.find((entry) => entry.entityId === 'webhooks:webhook_delivery_entity')
+    expect(deliveryFields?.fields.map(({ field }) => field).sort()).toEqual(['payload', 'response_body', 'response_headers'])
     expect(WEBHOOK_DELIVERIES_TABLE).toBe('webhook_deliveries')
     expect(DEFAULT_WEBHOOK_DELIVERIES_RETENTION_DAYS).toBe(30)
     expect(WEBHOOK_INGESTIONS_TABLE).toBe('webhook_ingestions')
@@ -148,6 +157,8 @@ describe('webhooks data-exit GDPR return declaration', () => {
       'delivery_claim_token',
       'delivery_claim_stage',
       'delivery_claim_expires_at',
+      'claim_token',
+      'claim_expires_at',
     ])
 
     for (const entry of entities) {
@@ -373,6 +384,8 @@ describe('webhooks data-exit GDPR return declaration', () => {
         handler_count: 1,
         handler_results: [{ handlerId: 'payments', ok: true, detail: 'OMIT_HANDLER_RESULT' }],
         duration_ms: 85,
+        claim_token: CLAIM_TOKEN,
+        claim_expires_at: '2026-12-14T10:05:00.000Z',
         organization_id: ORG_ID,
         tenant_id: TENANT_ID,
         created_at: '2026-12-14T10:00:00.000Z',
@@ -395,6 +408,8 @@ describe('webhooks data-exit GDPR return declaration', () => {
       updated_at: '2026-12-14T10:00:02.000Z',
     })
     expect(ingestionProjection.omittedFields).toEqual([
+      'claim_expires_at',
+      'claim_token',
       'error_message',
       'handler_results',
       'headers',
@@ -406,6 +421,7 @@ describe('webhooks data-exit GDPR return declaration', () => {
     expect(serializedIngestion).not.toContain('OMIT_INGESTION_HEADER')
     expect(serializedIngestion).not.toContain('OMIT_INGESTION_ERROR')
     expect(serializedIngestion).not.toContain('OMIT_HANDLER_RESULT')
+    expect(serializedIngestion).not.toContain(CLAIM_TOKEN)
 
     const configProjection = projectGdprReturnRecord(
       {

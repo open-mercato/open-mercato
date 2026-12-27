@@ -111,6 +111,8 @@ async function resolveAddressSnapshot(
     name: address.name ?? null,
     purpose: address.purpose ?? null,
     companyName: address.companyName ?? null,
+    recipientName: address.recipientName ?? null,
+    phone: address.phone ?? null,
     addressLine1: address.addressLine1,
     addressLine2: address.addressLine2 ?? null,
     buildingNumber: address.buildingNumber ?? null,

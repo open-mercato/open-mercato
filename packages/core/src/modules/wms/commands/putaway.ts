@@ -1,7 +1,12 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { withRequiredFeatures } from './featureGuard'
+import {
+  assertRecordCommandFeatures,
+  resolveInputFeatureScope,
+  withRequiredFeatures,
+  type CommandFeatureRequirement,
+} from './featureGuard'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { LockMode } from '@mikro-orm/core'
@@ -23,6 +28,7 @@ import {
   putawayTaskAssignSchema,
   putawayTaskCancelSchema,
   putawayTaskCompleteSchema,
+  positiveStockWriteQuantity,
   putawayTaskCreateFromBalanceSchema,
   putawayTaskCreateSchema,
   putawayTaskStartSchema,
@@ -42,7 +48,7 @@ import {
   assertPutawayCancellable,
   computeUncommittedPutawaySourceQuantity,
   hasUncommittedPutawaySourceQuantity,
-  assertPutawayCompleteAuthorized,
+  assertPutawayExecutionAuthorized,
   assertPutawayCompletable,
   assertPutawayConfirmedQuantity,
   assertPutawayDestinationCapacity,
@@ -54,6 +60,7 @@ import {
   assertPutawayStartable,
   assertPutawayTargetLocationType,
   buildPutawayCompleteReferenceId,
+  PUTAWAY_EXECUTION_FEATURES,
   putawayResidualQuantity,
 } from '../lib/putaway'
 import {
@@ -68,6 +75,7 @@ import {
   putawayTaskCrudEvents,
   putawayTaskCrudIndexer,
   requireId,
+  requireWarehouse as lockInventoryWarehouse,
   toNumericString,
   WMS_INVENTORY_BALANCE_RESOURCE,
   WMS_PUTAWAY_TASK_RESOURCE,
@@ -93,6 +101,8 @@ type PutawayTaskSnapshot = {
   updatedAt: string
 }
 
+const PUTAWAY_MANAGE_FEATURES = [['wms.manage_putaway']] as const
+
 function resolveScope(
   ctx: CommandRuntimeContext,
   fallback?: { tenantId?: string | null; organizationId?: string | null },
@@ -117,7 +127,7 @@ type RbacServiceLike = {
   ) => Promise<boolean>
 }
 
-async function resolvePutawayCompleteAuthorization(
+async function resolvePutawayExecutionAuthorization(
   ctx: CommandRuntimeContext,
   scope: Scope,
   assignedTo: string | null | undefined,
@@ -138,12 +148,20 @@ async function resolvePutawayCompleteAuthorization(
       // Fail closed when rbac is unavailable — do not fall back to raw auth feature tokens.
     }
   }
-  assertPutawayCompleteAuthorized({
-    canManagePutaway,
-    canAdjustInventory,
-    actorUserId,
-    assignedTo,
-  })
+  try {
+    assertPutawayExecutionAuthorized({
+      canManagePutaway,
+      canAdjustInventory,
+      actorUserId,
+      assignedTo,
+    })
+  } catch (error) {
+    if (error instanceof CrudHttpError && error.status === 403) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, { error: translate('wms.errors.forbidden', 'Forbidden') })
+    }
+    throw error
+  }
 }
 
 function toJsonValue(value: Record<string, unknown> | null | undefined): JsonValue | null | undefined {
@@ -181,6 +199,7 @@ async function loadPutawayTask(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   id: string,
+  requiredFeatures: CommandFeatureRequirement = PUTAWAY_MANAGE_FEATURES,
 ): Promise<PutawayTask> {
   const task = await findOneWithDecryption(
     em,
@@ -190,8 +209,7 @@ async function loadPutawayTask(
     resolveScope(ctx),
   )
   if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
-  ensureTenantScope(ctx, task.tenantId)
-  ensureOrganizationScope(ctx, task.organizationId)
+  await assertRecordCommandFeatures(ctx, task, requiredFeatures)
   return task
 }
 
@@ -207,18 +225,24 @@ async function withLockedPutawayTask<T>(
   id: string,
   scope: Scope,
   fn: (task: PutawayTask, trx: EntityManager) => Promise<T>,
+  options?: {
+    beforeOptimisticLock?: (task: PutawayTask, trx: EntityManager) => Promise<void>
+  },
 ): Promise<T> {
   return em.transactional(async (trx) => {
     const task = await findOneWithDecryption(
       trx,
       PutawayTask,
-      { id, deletedAt: null },
+      { id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
       { lockMode: LockMode.PESSIMISTIC_WRITE },
       scope,
     )
     if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
     ensureTenantScope(ctx, task.tenantId)
     ensureOrganizationScope(ctx, task.organizationId)
+    if (options?.beforeOptimisticLock) {
+      await options.beforeOptimisticLock(task, trx)
+    }
     await enforceCommandOptimisticLockWithGuards(ctx.container, {
       resourceKind: WMS_PUTAWAY_TASK_RESOURCE,
       resourceId: task.id,
@@ -229,7 +253,13 @@ async function withLockedPutawayTask<T>(
   })
 }
 
-async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, warehouseId: string, scope: Scope) {
+async function requireWarehouse(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  warehouseId: string,
+  scope: Scope,
+  requiredFeatures: CommandFeatureRequirement = PUTAWAY_MANAGE_FEATURES,
+) {
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
@@ -238,8 +268,7 @@ async function requireWarehouse(em: EntityManager, ctx: CommandRuntimeContext, w
     scope,
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-  ensureTenantScope(ctx, warehouse.tenantId)
-  ensureOrganizationScope(ctx, warehouse.organizationId)
+  await assertRecordCommandFeatures(ctx, warehouse, requiredFeatures)
   return warehouse
 }
 
@@ -249,7 +278,7 @@ async function requireActiveLocation(
   locationId: string,
   warehouseId: string,
   scope: Scope,
-  options?: { lock?: boolean },
+  options?: { lock?: boolean; requiredFeatures?: CommandFeatureRequirement },
 ) {
   const location = await findOneWithDecryption(
     em,
@@ -259,8 +288,7 @@ async function requireActiveLocation(
     scope,
   )
   if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
-  ensureTenantScope(ctx, location.tenantId)
-  ensureOrganizationScope(ctx, location.organizationId)
+  await assertRecordCommandFeatures(ctx, location, options?.requiredFeatures ?? PUTAWAY_MANAGE_FEATURES)
   const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
   if (locationWarehouseId !== warehouseId) {
     throw new CrudHttpError(422, { error: 'invalid_location' })
@@ -398,6 +426,20 @@ async function emitPutawaySideEffects(
   }
 }
 
+async function emitCreatedPutaway(ctx: CommandRuntimeContext, task: PutawayTask, warehouseId: string) {
+  await emitPutawaySideEffects(ctx, [{ entity: task, action: 'created' }])
+  void emitWmsEvent('wms.putaway.created', {
+    id: task.id,
+    warehouseId,
+    sourceLocationId: task.sourceLocationId,
+    targetLocationId: task.targetLocationId ?? null,
+    catalogVariantId: task.catalogVariantId,
+    quantity: task.quantity,
+    tenantId: task.tenantId,
+    organizationId: task.organizationId,
+  }, organizationEventScope(task)).catch(() => undefined)
+}
+
 async function buildCrudLog(
   ctx: CommandRuntimeContext,
   input: { tenantId?: string | null; organizationId?: string | null; id?: string | null } | undefined,
@@ -480,12 +522,13 @@ async function createOpenPutawayTask(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   input: PutawayTaskCreateInput & { putawayKey?: string | null; serialNumber?: string | null },
+  requiredFeatures: CommandFeatureRequirement = PUTAWAY_MANAGE_FEATURES,
 ): Promise<PutawayTask> {
   const scope = resolveScope(ctx, input)
-  await requireWarehouse(em, ctx, input.warehouseId, scope)
-  await requireActiveLocation(em, ctx, input.sourceLocationId, input.warehouseId, scope)
+  await requireWarehouse(em, ctx, input.warehouseId, scope, requiredFeatures)
+  await requireActiveLocation(em, ctx, input.sourceLocationId, input.warehouseId, scope, { requiredFeatures })
   if (input.targetLocationId) {
-    await requireActiveLocation(em, ctx, input.targetLocationId, input.warehouseId, scope)
+    await requireActiveLocation(em, ctx, input.targetLocationId, input.warehouseId, scope, { requiredFeatures })
   }
   const task = em.create(PutawayTask, {
     organizationId: scope.organizationId,
@@ -516,7 +559,8 @@ async function ensureResidualPutawayTask(
     parent: PutawayTask
     residual: number
   },
-): Promise<void> {
+): Promise<PutawayTask | null> {
+  if (input.residual <= 0) return null
   const residualKey = `wms:putaway-residual:${input.parent.id}`
   const existing = await findOneWithDecryption(
     em,
@@ -531,9 +575,9 @@ async function ensureResidualPutawayTask(
     undefined,
     input.scope,
   )
-  if (existing) return
+  if (existing) return null
   try {
-    await createOpenPutawayTask(em, ctx, {
+    return await createOpenPutawayTask(em, ctx, {
       organizationId: input.scope.organizationId,
       tenantId: input.scope.tenantId,
       warehouseId: input.warehouseId,
@@ -550,11 +594,12 @@ async function ensureResidualPutawayTask(
         source: 'putaway_residual',
         parentPutawayTaskId: input.parent.id,
       },
-    })
+    }, PUTAWAY_EXECUTION_FEATURES)
   } catch (error) {
     const code = error && typeof error === 'object' ? (error as { code?: string }).code : undefined
     const name = error && typeof error === 'object' ? (error as { name?: string }).name : undefined
     if (code !== '23505' && name !== 'UniqueConstraintViolationException') throw error
+    return null
   }
 }
 
@@ -584,17 +629,7 @@ const createPutawayTaskCommand: CommandHandler<PutawayTaskCreateInput, { taskId:
       )
       return createOpenPutawayTask(trx, ctx, input)
     })
-    await emitPutawaySideEffects(ctx, [{ entity: task, action: 'created' }])
-    void emitWmsEvent('wms.putaway.created', {
-      id: task.id,
-      warehouseId: input.warehouseId,
-      sourceLocationId: task.sourceLocationId,
-      targetLocationId: task.targetLocationId ?? null,
-      catalogVariantId: task.catalogVariantId,
-      quantity: task.quantity,
-      tenantId: task.tenantId,
-      organizationId: task.organizationId,
-    }, organizationEventScope(task)).catch(() => undefined)
+    await emitCreatedPutaway(ctx, task, input.warehouseId)
     return { taskId: task.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -866,17 +901,7 @@ const createPutawayTaskFromBalanceCommand: CommandHandler<
         },
       })
     })
-    await emitPutawaySideEffects(ctx, [{ entity: task, action: 'created' }])
-    void emitWmsEvent('wms.putaway.created', {
-      id: task.id,
-      warehouseId: input.warehouseId,
-      sourceLocationId: task.sourceLocationId,
-      targetLocationId: task.targetLocationId ?? null,
-      catalogVariantId: task.catalogVariantId,
-      quantity: task.quantity,
-      tenantId: task.tenantId,
-      organizationId: task.organizationId,
-    }, organizationEventScope(task)).catch(() => undefined)
+    await emitCreatedPutaway(ctx, task, input.warehouseId)
     return { taskId: task.id }
   },
   buildLog: async ({ input, result, ctx }) =>
@@ -926,12 +951,26 @@ const startPutawayTaskCommand: CommandHandler<PutawayTaskStartInput, { taskId: s
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
     const scope = resolveScope(ctx, input)
-    const task = await withLockedPutawayTask(em, ctx, input.id, scope, async (locked, trx) => {
-      assertPutawayStartable(locked.status)
-      locked.status = 'in_progress'
-      await trx.flush()
-      return locked
-    })
+    const task = await withLockedPutawayTask(
+      em,
+      ctx,
+      input.id,
+      scope,
+      async (locked, trx) => {
+        assertPutawayStartable(locked.status)
+        locked.status = 'in_progress'
+        await trx.flush()
+        return locked
+      },
+      {
+        beforeOptimisticLock: (locked) =>
+          resolvePutawayExecutionAuthorization(
+            ctx,
+            { tenantId: locked.tenantId, organizationId: locked.organizationId },
+            locked.assignedTo,
+          ),
+      },
+    )
     await emitPutawaySideEffects(ctx, [{ entity: task, action: 'updated' }])
     void emitWmsEvent('wms.putaway.started', {
       id: task.id,
@@ -953,6 +992,7 @@ const completePutawayTaskCommand: CommandHandler<
   isUndoable: false,
   async execute(rawInput, ctx) {
     const input = putawayTaskCompleteSchema.parse(rawInput ?? {})
+    input.confirmedQuantity = positiveStockWriteQuantity.parse(input.confirmedQuantity)
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
     const rootEm = resolveEm(ctx)
@@ -964,7 +1004,7 @@ const completePutawayTaskCommand: CommandHandler<
       warehouseId: string
       taskQuantity: number
       moveResult: InventoryMoveMutationResult
-      residual: number
+      residualTask: PutawayTask | null
       alreadyDone: boolean
       /** False when movement already existed and only status was finalized (retry-safe). */
       emitCompletedEvent: boolean
@@ -976,14 +1016,18 @@ const completePutawayTaskCommand: CommandHandler<
       const task = await findOneWithDecryption(
         trx,
         PutawayTask,
-        { id: input.id, deletedAt: null },
+        { id: input.id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
       if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
       ensureTenantScope(ctx, task.tenantId)
       ensureOrganizationScope(ctx, task.organizationId)
-      await resolvePutawayCompleteAuthorization(ctx, scope, task.assignedTo)
+      await resolvePutawayExecutionAuthorization(
+        ctx,
+        { tenantId: task.tenantId, organizationId: task.organizationId },
+        task.assignedTo,
+      )
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: WMS_PUTAWAY_TASK_RESOURCE,
         resourceId: task.id,
@@ -1018,7 +1062,7 @@ const completePutawayTaskCommand: CommandHandler<
             balances: [],
             idempotentReplay: true,
           },
-          residual: 0,
+          residualTask: null,
           alreadyDone: true,
           emitCompletedEvent: false,
         }
@@ -1044,15 +1088,12 @@ const completePutawayTaskCommand: CommandHandler<
         task.quantity = toNumericString(input.confirmedQuantity)
         if (input.lotId) task.lotId = input.lotId
         await trx.flush()
-        const residual = putawayResidualQuantity(taskQuantity, input.confirmedQuantity)
-        if (residual > 0) {
-          await ensureResidualPutawayTask(trx, ctx, {
-            scope,
-            warehouseId,
-            parent: task,
-            residual,
-          })
-        }
+        const residualTask = await ensureResidualPutawayTask(trx, ctx, {
+          scope,
+          warehouseId,
+          parent: task,
+          residual: putawayResidualQuantity(taskQuantity, input.confirmedQuantity),
+        })
         return {
           task,
           warehouseId,
@@ -1068,21 +1109,19 @@ const completePutawayTaskCommand: CommandHandler<
             balances: [],
             idempotentReplay: true,
           },
-          residual,
+          residualTask,
           alreadyDone: false,
           emitCompletedEvent: false,
         }
       }
 
-      await requireActiveLocation(trx, ctx, task.sourceLocationId, warehouseId, scope)
-      const targetLocation = await requireActiveLocation(
-        trx,
-        ctx,
-        input.targetLocationId,
-        warehouseId,
-        scope,
-        { lock: true },
-      )
+      const warehouse = await lockInventoryWarehouse(trx, ctx, warehouseId, scope)
+      const lockOptions = { lock: true, requiredFeatures: PUTAWAY_EXECUTION_FEATURES }
+      const [firstId, secondId] = [task.sourceLocationId, input.targetLocationId]
+        .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+      const first = await requireActiveLocation(trx, ctx, firstId, warehouseId, scope, lockOptions)
+      const second = await requireActiveLocation(trx, ctx, secondId, warehouseId, scope, lockOptions)
+      const targetLocation = firstId === input.targetLocationId ? first : second
       assertPutawayTargetLocationType(targetLocation.type)
       await assertDestinationHasRemainingCapacity(
         trx,
@@ -1096,6 +1135,7 @@ const completePutawayTaskCommand: CommandHandler<
         tenantId: scope.tenantId,
         warehouseId,
         fromLocationId: task.sourceLocationId,
+        requireDistinctLocations: true,
         toLocationId: input.targetLocationId,
         catalogVariantId: task.catalogVariantId,
         lotId: input.lotId ?? task.lotId ?? undefined,
@@ -1113,7 +1153,7 @@ const completePutawayTaskCommand: CommandHandler<
           source: 'putaway_task_complete',
         },
       }
-      const moveResult = await applyInventoryMoveInTransaction(trx, ctx, moveInput)
+      const moveResult = await applyInventoryMoveInTransaction(trx, ctx, moveInput, { trx, warehouse })
 
       task.targetLocationId = input.targetLocationId
       task.status = 'done'
@@ -1121,22 +1161,19 @@ const completePutawayTaskCommand: CommandHandler<
       if (input.lotId) task.lotId = input.lotId
       await trx.flush()
 
-      const residual = putawayResidualQuantity(taskQuantity, input.confirmedQuantity)
-      if (residual > 0) {
-        await ensureResidualPutawayTask(trx, ctx, {
-          scope,
-          warehouseId,
-          parent: task,
-          residual,
-        })
-      }
+      const residualTask = await ensureResidualPutawayTask(trx, ctx, {
+        scope,
+        warehouseId,
+        parent: task,
+        residual: putawayResidualQuantity(taskQuantity, input.confirmedQuantity),
+      })
 
       return {
         task,
         warehouseId,
         taskQuantity,
         moveResult,
-        residual,
+        residualTask,
         alreadyDone: false,
         emitCompletedEvent: true,
       }
@@ -1145,6 +1182,7 @@ const completePutawayTaskCommand: CommandHandler<
     if (!outcome.alreadyDone) {
       await emitPutawaySideEffects(ctx, [{ entity: outcome.task, action: 'updated' }])
     }
+    if (outcome.residualTask) await emitCreatedPutaway(ctx, outcome.residualTask, outcome.warehouseId)
     await emitInventoryMoveSideEffects(ctx, outcome.moveResult)
 
     if (outcome.emitCompletedEvent) {
@@ -1206,11 +1244,23 @@ const cancelPutawayTaskCommand: CommandHandler<PutawayTaskCancelInput, { taskId:
     buildCrudLog(ctx, input, result?.taskId ?? null, 'wms.audit.putaway.cancel', 'Cancel putaway task'),
 }
 
-registerCommand(withRequiredFeatures(createPutawayTaskCommand, [['wms.manage_putaway']]))
-registerCommand(withRequiredFeatures(updatePutawayTaskCommand, [['wms.manage_putaway']]))
-registerCommand(withRequiredFeatures(deletePutawayTaskCommand, [['wms.manage_putaway']]))
-registerCommand(withRequiredFeatures(createPutawayTaskFromBalanceCommand, [['wms.manage_putaway']]))
-registerCommand(withRequiredFeatures(assignPutawayTaskCommand, [['wms.manage_putaway']]))
-registerCommand(withRequiredFeatures(startPutawayTaskCommand, [['wms.manage_putaway']]))
-registerCommand(withRequiredFeatures(completePutawayTaskCommand, [['wms.adjust_inventory']]))
-registerCommand(withRequiredFeatures(cancelPutawayTaskCommand, [['wms.manage_putaway']]))
+registerCommand(withRequiredFeatures(createPutawayTaskCommand, PUTAWAY_MANAGE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(updatePutawayTaskCommand, PUTAWAY_MANAGE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(deletePutawayTaskCommand, PUTAWAY_MANAGE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(createPutawayTaskFromBalanceCommand, PUTAWAY_MANAGE_FEATURES, resolveInputFeatureScope))
+registerCommand(withRequiredFeatures(assignPutawayTaskCommand, PUTAWAY_MANAGE_FEATURES, resolveInputFeatureScope))
+registerCommand(
+  withRequiredFeatures(
+    startPutawayTaskCommand,
+    PUTAWAY_EXECUTION_FEATURES,
+    resolveInputFeatureScope,
+  ),
+)
+registerCommand(
+  withRequiredFeatures(
+    completePutawayTaskCommand,
+    PUTAWAY_EXECUTION_FEATURES,
+    resolveInputFeatureScope,
+  ),
+)
+registerCommand(withRequiredFeatures(cancelPutawayTaskCommand, PUTAWAY_MANAGE_FEATURES, resolveInputFeatureScope))

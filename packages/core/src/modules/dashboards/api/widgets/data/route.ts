@@ -11,6 +11,7 @@ import { resolveEntityApprovedOrganizationScope } from '../../../lib/widgetDataB
 import {
   buildWidgetDataCachePartitionKey,
   createWidgetDataService,
+  WidgetDataForbiddenError,
   WidgetDataValidationError,
   WidgetDataScanLimitError,
   WidgetDataEncryptionUnavailableError,
@@ -133,11 +134,19 @@ export async function POST(req: Request) {
       cache,
       resolveOptionalBaseCurrencyResolver(container),
       resolveRouteRecordReadGuard(container, { request: req, auth }),
+      {
+        rbacService,
+        subject: auth.sub,
+        rbacOrganizationId: effectiveRbacOrganizationId,
+      },
     )
     const result = await withReadReplica(() => service.fetchWidgetData(requestData), { source: 'api', module: 'dashboards' })
     return NextResponse.json(result)
   } catch (err) {
     logger.error('Widget data request failed', { err })
+    if (err instanceof WidgetDataForbiddenError) {
+      return NextResponse.json({ error: err.message }, { status: 403 })
+    }
     if (err instanceof WidgetDataValidationError) {
       return NextResponse.json({ error: err.message }, { status: 400 })
     }

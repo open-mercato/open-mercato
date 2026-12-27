@@ -71,6 +71,7 @@ describeWithPostgres('tenant creation on a Vault-only instance during a Vault ou
     const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
     const kms = createKmsService()
     container.register({
+      rbacService: asValue({ loadAcl: async () => ({ isSuperAdmin: true }) }),
       em: asValue(em),
       tenantEncryptionService: asValue(new TenantDataEncryptionService(em, { kms })),
       actionLogService: asValue({ log: jest.fn(async () => null) }),

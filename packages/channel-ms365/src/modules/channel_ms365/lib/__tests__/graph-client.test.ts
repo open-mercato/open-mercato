@@ -231,6 +231,23 @@ describe('FetchGraphMailClient', () => {
     expect(recorded).toHaveLength(1)
   })
 
+  it.each([60, 300])('preserves the provider deadline on a throttled POST (%i seconds)', async (seconds) => {
+    const now = Date.parse('2026-09-04T10:00:00Z')
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const recorded = installFetch([{ status: 429, body: '', headers: { 'Retry-After': String(seconds) } }])
+      await expect(getGraphMailClient().createDraftFromMime(auth, Buffer.from('mail'))).rejects.toMatchObject({
+        status: 429,
+        transient: true,
+        retryAfterMs: seconds * 1000,
+        retryAt: new Date(now + seconds * 1000),
+      })
+      expect(recorded).toHaveLength(1)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('retries a 429 honouring Retry-After and then succeeds', async () => {
     const recorded = installFetch([
       { status: 429, body: JSON.stringify({ error: { code: 'TooManyRequests', message: 'slow down' } }), headers: { 'Retry-After': '0' } },

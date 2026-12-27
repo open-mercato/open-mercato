@@ -39,6 +39,7 @@ export type CompanyDetailTabsProps = {
   onTabChange: (tab: CompanyTabId) => void
   injectedTabs?: Array<{ id: string; label: string; icon?: string; priority?: number }>
   isLoadingInjectedTabs?: boolean
+  isAccessReady?: boolean
   hiddenTabIds?: string[]
   peopleCount?: number
   dealsCount?: number
@@ -74,6 +75,7 @@ function DefaultCompanyDetailTabs({
   onTabChange,
   injectedTabs = [],
   isLoadingInjectedTabs = false,
+  isAccessReady = true,
   hiddenTabIds = [],
   peopleCount = 0,
   dealsCount = 0,
@@ -83,8 +85,8 @@ function DefaultCompanyDetailTabs({
   children,
 }: CompanyDetailTabsProps) {
   const t = useT()
-  const { canViewDeals, isReady: isDealsAccessReady } = useDealsAccess()
-  const { canViewPeople } = usePeopleAccess()
+  const { canViewDeals, isReady: isDealsAccessReady = true } = useDealsAccess()
+  const { canViewPeople, isReady: isPeopleAccessReady = true } = usePeopleAccess()
 
   const builtInTabs: TabDef[] = React.useMemo(
     () => [
@@ -161,10 +163,10 @@ function DefaultCompanyDetailTabs({
   }, [builtInTabs, hiddenTabIds, injectedTabs])
 
   React.useEffect(() => {
-    if (isLoadingInjectedTabs || !isDealsAccessReady || allTabs.some((tab) => tab.id === activeTab)) return
+    if (isLoadingInjectedTabs || !isAccessReady || !isDealsAccessReady || !isPeopleAccessReady || allTabs.some((tab) => tab.id === activeTab)) return
     const fallback = allTabs[0]?.id
     if (fallback) onTabChange(fallback)
-  }, [activeTab, allTabs, isLoadingInjectedTabs, onTabChange, isDealsAccessReady])
+  }, [activeTab, allTabs, isAccessReady, isLoadingInjectedTabs, onTabChange, isDealsAccessReady, isPeopleAccessReady])
 
   return (
     <DetailTabRail

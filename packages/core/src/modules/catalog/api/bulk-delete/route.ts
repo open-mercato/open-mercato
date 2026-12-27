@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import {
   resolveAuthorizedOrganizationIdForRequest,
@@ -42,7 +43,7 @@ export const openApi = {
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  if (!auth?.tenantId || !auth.sub) {
     return NextResponse.json(responseSchema.parse({
       ok: false,
       progressJobId: null,
@@ -77,14 +78,50 @@ export async function POST(req: Request) {
       message: 'Your selected organization is no longer available. Please re-select an organization and try again.',
     }), { status: 422 })
   }
-  const organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
-  if (!organizationId) {
+  const isSuperAdmin = isSuperAdminAuth(auth)
+  const isAllOrganizationsScope = orgScope?.filterIds === null
+  const resolvedAuthOrgId = isAllOrganizationsScope
+    ? null
+    : await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: isSuperAdmin && orgScope?.selectedId === null,
+    })
+  const organizationId = isAllOrganizationsScope
+    ? null
+    : isSuperAdmin
+      ? (orgScope?.selectedId ?? resolvedAuthOrgId)
+      : resolvedAuthOrgId
+  const allowedOrganizationIds = orgScope?.filterIds !== undefined
+    ? orgScope.filterIds
+    : (organizationId ? [organizationId] : [])
+  const tenantId = orgScope?.tenantId ?? auth.tenantId
+  if (!tenantId || (!organizationId && !isAllOrganizationsScope)) {
     const { translate } = await resolveTranslations()
     return NextResponse.json(responseSchema.parse({
       ok: false,
       progressJobId: null,
       message: translate('api.errors.unauthorized', 'Unauthorized'),
     }), { status: 401 })
+  }
+  if (
+    Array.isArray(allowedOrganizationIds)
+    && (allowedOrganizationIds.length === 0 || (organizationId !== null && !allowedOrganizationIds.includes(organizationId)))
+  ) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(responseSchema.parse({
+      ok: false,
+      progressJobId: null,
+      message: translate('api.errors.forbidden', 'Forbidden'),
+    }), { status: 403 })
+  }
+
+  const progressContext = {
+    tenantId,
+    organizationId,
+    organizationIds: allowedOrganizationIds,
+    userId: auth.sub,
   }
 
   const progressJob = await progressService.createJob(
@@ -101,11 +138,7 @@ export async function POST(req: Request) {
         scope: parsed.data.scope,
       },
     },
-    {
-      tenantId: auth.tenantId,
-      organizationId,
-      userId: auth.sub,
-    },
+    progressContext,
   )
 
   const { translate } = await resolveTranslations()
@@ -115,14 +148,10 @@ export async function POST(req: Request) {
     payload: {
       progressJobId: progressJob.id,
       ids,
-      scope: {
-        organizationId,
-        tenantId: auth.tenantId,
-        userId: auth.sub,
-      },
+      scope: progressContext,
     },
     progressService,
-    progressContext: { tenantId: auth.tenantId, organizationId, userId: auth.sub },
+    progressContext,
     failureMessage: translate('catalog.bulk.errors.enqueueFailed', 'The bulk operation could not be queued'),
     uncertainFailureMessage: translate(
       'catalog.bulk.errors.enqueueOutcomeUncertain',

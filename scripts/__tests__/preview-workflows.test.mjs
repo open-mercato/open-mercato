@@ -85,7 +85,7 @@ test('npm snapshot previews preserve PR canary behavior behind manual dispatch',
   assert.doesNotMatch(workflow, /issue_number: context\.issue\.number/)
 })
 
-test('npm snapshot credentials are isolated behind the preview environment', () => {
+test('npm snapshot previews publish tokenless behind the preview environment', () => {
   const workflow = parse(readText(npmSnapshotPreviewWorkflowPath))
   const snapshot = workflow.jobs.snapshot
   const checkoutIndex = snapshot.steps.findIndex((step) => step.uses?.startsWith('actions/checkout@'))
@@ -93,7 +93,6 @@ test('npm snapshot credentials are isolated behind the preview environment', () 
 
   assert.equal(snapshot.environment, 'npm-preview')
   assert.equal(snapshot.permissions.actions, 'read')
-  assert.equal(snapshot.env.YARN_NPM_AUTH_TOKEN, '${{ secrets.NPM_PREVIEW_TOKEN }}')
   assert.ok(approvalIndex >= 0 && approvalIndex < checkoutIndex)
   assert.equal(snapshot.steps[approvalIndex].env.PR_AUTHOR_ID, '${{ needs.resolve-pr.outputs.author_id }}')
   assert.equal(snapshot.steps[approvalIndex].env.TRIGGERING_ACTOR, '${{ github.triggering_actor }}')
@@ -102,13 +101,7 @@ test('npm snapshot credentials are isolated behind the preview environment', () 
   assert.equal(workflow.jobs['resolve-pr'].outputs.author_id, '${{ steps.pr.outputs.author_id }}')
   assert.match(workflow.jobs['resolve-pr'].steps[0].with.script, /core\.setOutput\('author_id', String\(pr\.user\.id\)\)/)
 
-  const authentication = snapshot.steps.find((step) => step.name === 'Configure npm authentication')
-  assert.equal(authentication.env.NPM_TOKEN, '${{ secrets.NPM_PREVIEW_TOKEN }}')
-  assert.match(authentication.run, /test -n "\$NPM_TOKEN"/)
-  assert.deepEqual([...readText(npmSnapshotPreviewWorkflowPath).matchAll(/secrets\.(\w+)/g)].map((match) => match[1]), [
-    'NPM_PREVIEW_TOKEN',
-    'NPM_PREVIEW_TOKEN',
-  ])
+  assert.doesNotMatch(readText(npmSnapshotPreviewWorkflowPath), /\bsecrets\./)
   assert.equal(workflow.jobs['resolve-pr'].env, undefined)
   assert.deepEqual(workflow.jobs['standalone-integration'].env, {
     NPM_PROPAGATION_VERSION: '${{ needs.snapshot.outputs.snapshot_version }}',

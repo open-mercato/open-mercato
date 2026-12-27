@@ -94,6 +94,9 @@ beforeEach(() => {
   jest.clearAllMocks()
   features = ['documents.view']
   process.env.DOCUMENTS_COLLAB_JWT_SECRET_V2 = 'collab-route-v2-secret-at-least-32-bytes'
+  delete process.env.DOCUMENTS_COLLAB_MODE
+  delete process.env.DOCUMENTS_COLLAB_DEV_AUTO
+  delete process.env.DOCUMENTS_COLLAB_URL
   delete process.env.NEXT_PUBLIC_DOCUMENTS_COLLAB_URL
   mockCreateRequestContainer.mockResolvedValue(container)
   mockGetAuthFromRequest.mockResolvedValue({
@@ -126,6 +129,7 @@ describe('collaboration token route capabilities', () => {
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({
       url: 'wss://collab.example.test/editor?region=one&collaborationGeneration=3',
+      collaborationStatus: 'configured',
     })
     expect(em.findOne).toHaveBeenCalledWith(
       DocumentContent,
@@ -172,6 +176,7 @@ describe('collaboration token route capabilities', () => {
   })
 
   it('degrades to the graceful non-collab response when the v2 secret is not ready', async () => {
+    process.env.DOCUMENTS_COLLAB_URL = 'wss://app.example.test'
     delete process.env.DOCUMENTS_COLLAB_JWT_SECRET_V2
     mockLoggerWarn.mockClear()
 
@@ -183,6 +188,7 @@ describe('collaboration token route capabilities', () => {
     expect(body).toMatchObject({
       token: '',
       url: null,
+      collaborationStatus: 'misconfigured',
       documentId: DOCUMENT_ID,
       tier: 'owner',
       canEdit: false,
@@ -220,7 +226,7 @@ describe('collaboration token route capabilities', () => {
     const body = await response.json() as Record<string, unknown>
 
     expect(response.status).toBe(200)
-    expect(body).toMatchObject({ url: null })
+    expect(body).toMatchObject({ url: null, collaborationStatus: 'misconfigured' })
     expect(mockLoggerWarn).toHaveBeenCalledWith(
       expect.stringContaining('NEXT_PUBLIC_DOCUMENTS_COLLAB_URL'),
     )
@@ -256,4 +262,44 @@ describe('collaboration token route capabilities', () => {
     expect(response.status).toBe(403)
     expect(mockResolveUserLabels).not.toHaveBeenCalled()
   })
+})
+
+it('reads runtime overrides with the current generation and reuses dispatcher authentication', async () => {
+  process.env.NEXT_PUBLIC_DOCUMENTS_COLLAB_URL = 'wss://old.example.test'
+  process.env.DOCUMENTS_COLLAB_URL = 'wss://new.example.test/editor?region=one&collaborationGeneration=1'
+  const response = await GET(request(), {
+    ...context(),
+    auth: { sub: USER_ID, userId: USER_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID },
+  })
+  expect(response.status).toBe(200)
+  expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+  expect(await response.json()).toMatchObject({
+    url: 'wss://new.example.test/editor?region=one&collaborationGeneration=3',
+    collaborationStatus: 'configured',
+    expiresInSec: 60,
+  })
+  expect(mockGetAuthFromRequest).not.toHaveBeenCalled()
+  expect(mockCreateRequestContainer).toHaveBeenCalledTimes(1)
+  expect(em.findOne.mock.calls.filter(([entity]) => entity === DocumentContent)).toHaveLength(1)
+})
+
+it.each([
+  ['off', 'disabled'],
+  ['invalid', 'misconfigured'],
+  ['external', 'misconfigured'],
+])('returns a null URL without querying content when %s', async (mode, collaborationStatus) => {
+  process.env.DOCUMENTS_COLLAB_MODE = mode
+  process.env.DOCUMENTS_COLLAB_URL = 'wss://account:password@new.example.test'
+  process.env.NEXT_PUBLIC_DOCUMENTS_COLLAB_URL = 'wss://old.example.test'
+  const response = await GET(request(), context())
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ url: null, collaborationStatus })
+  expect(em.findOne.mock.calls.some(([entity]) => entity === DocumentContent)).toBe(false)
+})
+
+it('fails closed on a denied dispatcher session', async () => {
+  const response = await GET(request(), { ...context(), auth: null })
+  expect(response.status).toBe(401)
+  expect(mockGetAuthFromRequest).not.toHaveBeenCalled()
+  expect(em.findOne).not.toHaveBeenCalled()
 })

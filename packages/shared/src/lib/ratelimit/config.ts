@@ -71,6 +71,16 @@ function parsePositiveInt(raw: string | undefined): number | undefined {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined
 }
 
+/**
+ * Read trusted reverse-proxy depth directly from environment without
+ * initializing or validating the rate-limiter service or backing store.
+ */
+export function readRateLimitTrustProxyDepth(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  return parseTrustProxyDepth(env.RATE_LIMIT_TRUST_PROXY_DEPTH)
+}
+
 function parseTrustProxyDepth(raw: string | undefined): number {
   if (raw === undefined || raw.trim() === '') return 0
   const parsed = Number(raw)

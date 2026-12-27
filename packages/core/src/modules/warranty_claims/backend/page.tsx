@@ -63,6 +63,7 @@ type ClaimRow = {
   orderNumber: string | null
   awaitingStaffReply: boolean
   slaDueAt: string | null
+  slaAtRiskAt: string | null
   slaPausedAt: string | null
   submittedAt: string | null
   assigneeUserId: string | null
@@ -151,6 +152,7 @@ function normalizeClaimRow(value: unknown): ClaimRow | null {
     orderNumber: toStringOrNull(value.orderNumber),
     awaitingStaffReply: value.awaitingStaffReply === true,
     slaDueAt: toStringOrNull(value.slaDueAt),
+    slaAtRiskAt: toStringOrNull(value.slaAtRiskAt),
     slaPausedAt: toStringOrNull(value.slaPausedAt),
     submittedAt: toStringOrNull(value.submittedAt),
     assigneeUserId: toStringOrNull(value.assigneeUserId),
@@ -982,9 +984,8 @@ export default function WarrantyClaimsPage() {
           <ClaimSlaIndicator
             slaDueAt={row.original.slaDueAt}
             slaPausedAt={row.original.slaPausedAt}
-            submittedAt={row.original.submittedAt}
+            slaAtRiskAt={row.original.slaAtRiskAt}
             status={row.original.status}
-            atRiskThresholdPct={stats?.slaAtRiskThresholdPct}
           />
         ),
       },
@@ -1010,7 +1011,7 @@ export default function WarrantyClaimsPage() {
         ),
       },
     ]
-  }, [assigneeDisplayNames, locale, stats?.slaAtRiskThresholdPct, t])
+  }, [assigneeDisplayNames, locale, t])
 
   const assignInitialAssignee =
     assignDialog?.rows.length === 1

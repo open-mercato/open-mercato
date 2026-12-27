@@ -11,16 +11,21 @@ jest.mock('@open-mercato/shared/lib/crud/mutation-guard-service', () => ({
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn(async () => ({ selectedId: 'org-1' })),
 }))
-jest.mock('../../../../../events', () => ({ emitCustomersEvent: jest.fn(async () => {}) }))
+jest.mock('../../../../../events', () => ({
+  ...jest.requireActual('../../../../../events'),
+  emitCustomersEvent: jest.fn(),
+}))
 jest.mock('../../../../../lib/interactionRequestContext', () => ({
   resolveAuthActorId: (auth: { sub?: string }) => auth?.sub ?? 'actor',
 }))
 
 import { PATCH } from '../route'
+import { projectClientEventPayload } from '@open-mercato/events/client-event-payload'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { emitCustomersEvent, eventsConfig } from '../../../../../events'
 
 const mockAuth = getAuthFromRequest as jest.MockedFunction<typeof getAuthFromRequest>
 const mockContainer = createRequestContainer as jest.MockedFunction<typeof createRequestContainer>
@@ -61,6 +66,44 @@ beforeEach(() => {
 })
 
 describe('PATCH visibility — authorization', () => {
+  it.each([
+    { previous: 'private', next: 'shared', organizationId: 'org-1', expectNoRecipient: false },
+    { previous: 'shared', next: 'private', organizationId: 'org-1', expectNoRecipient: false },
+    { previous: 'shared', next: 'private', organizationId: null, expectNoRecipient: true },
+    { previous: 'shared', next: 'private', organizationId: '   ', expectNoRecipient: true },
+  ])('emits the audit record and limits the browser refresh for $previous → $next in $organizationId', async ({
+    previous, next, organizationId, expectNoRecipient,
+  }) => {
+    mockAuth.mockResolvedValue({ sub: 'user-A', tenantId: TENANT_ID, orgId: 'org-1' } as never)
+    setupContainer([])
+    mockFindOne.mockResolvedValue({
+      id: INTERACTION_ID, organizationId, authorUserId: 'user-A', visibility: previous,
+    } as never)
+
+    const response = await PATCH(mockRequest({ visibility: next }), routeCtx())
+
+    expect(response.status).toBe(200)
+    const [[eventId, audit]] = jest.mocked(emitCustomersEvent).mock.calls
+    expect(eventId).toBe('customers.email.visibility_changed')
+    expect(audit).toEqual({
+      interactionId: INTERACTION_ID,
+      previousVisibility: previous,
+      nextVisibility: next,
+      authorUserId: 'user-A',
+      actorUserId: 'user-A',
+      adminBypass: false,
+      tenantId: TENANT_ID,
+      organizationId,
+      refreshId: expect.any(String),
+      ...(expectNoRecipient ? { recipientUserId: '00000000-0000-0000-0000-000000000000' } : {}),
+    })
+    const event = eventsConfig.events.find((definition) => definition.id === eventId)
+    expect(event?.clientBroadcast).toBe(true)
+    expect(projectClientEventPayload(audit, event?.clientPayloadFields ?? [])).toEqual({
+      tenantId: TENANT_ID, organizationId, refreshId: audit.refreshId,
+    })
+  })
+
   it('non-author without view_private gets 404 (existence not leaked)', async () => {
     mockAuth.mockResolvedValue({ sub: 'user-B', tenantId: TENANT_ID, orgId: 'org-1' } as never)
     setupContainer([]) // no admin bypass

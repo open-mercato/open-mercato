@@ -40,7 +40,6 @@ describe('SsoService role revocation on denied login', () => {
       { resolve: () => provider } as never,
       accountLinkingService as never,
       {} as never,
-      {} as never,
       rbacService as never,
     )
 
@@ -59,7 +58,6 @@ describe('SsoService role revocation on denied login', () => {
       {} as never,
       { resolve: () => provider } as never,
       accountLinkingService as never,
-      {} as never,
       {} as never,
       rbacService as never,
     )
@@ -100,7 +98,6 @@ describe('SsoService role revocation on denied login', () => {
       {} as never,
       { resolve: () => provider } as never,
       accountLinkingService as never,
-      {} as never,
       authService as never,
       { invalidateUserCache: jest.fn() } as never,
     )

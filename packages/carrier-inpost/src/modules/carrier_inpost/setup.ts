@@ -13,7 +13,7 @@ export const setup: ModuleSetupConfig = {
     admin: ['carrier_inpost.view', 'carrier_inpost.configure'],
   },
 
-  async onTenantCreated({ em, organizationId, tenantId }) {
+  async applyIntegrationPresets({ em, organizationId, tenantId }) {
     try {
       await applyInpostEnvPreset({
         credentialsService: createCredentialsService(em),

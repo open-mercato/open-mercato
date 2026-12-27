@@ -1,5 +1,14 @@
-import { describe, it, expect } from '@jest/globals'
-import { parseCronExpression, getNextOccurrences, validateCron, validateCronExpression } from '../cronParser'
+import { describe, it, expect, jest } from '@jest/globals'
+import { CronExpressionParser } from 'cron-parser'
+import {
+  MAX_CRON_EXPRESSION_LENGTH,
+  MAX_CRON_FIELD_LENGTH,
+  MAX_CRON_FIELD_LIST_ITEMS,
+  parseCronExpression,
+  getNextOccurrences,
+  validateCron,
+  validateCronExpression,
+} from '../cronParser'
 
 describe('cronParser', () => {
   describe('parseCronExpression', () => {
@@ -289,6 +298,112 @@ describe('cronParser', () => {
 
       expect(result.ok).toBe(true)
       expect(result.nextRuns).toHaveLength(2)
+    })
+  })
+
+  describe('bounds and DoS hardening (#13917)', () => {
+    it('rejects oversized expressions before invoking cron-parser', () => {
+      const parseSpy = jest.spyOn(CronExpressionParser, 'parse')
+      try {
+        const tenKbRepeatedList = `${'*,'.repeat(5000)}* * * * *`
+        const paddedWhitespace = `${' '.repeat(10_000)}0 0 * * *`
+        const overMaxBoundary = `${' '.repeat(MAX_CRON_EXPRESSION_LENGTH - 8)}0 0 * * *`
+        expect(overMaxBoundary.length).toBe(MAX_CRON_EXPRESSION_LENGTH + 1)
+
+        for (const payload of [tenKbRepeatedList, paddedWhitespace, overMaxBoundary]) {
+          expect(validateCron(payload)).toBe(false)
+
+          const parsed = parseCronExpression(payload)
+          expect(parsed.isValid).toBe(false)
+          expect(parsed.error).toMatch(/maximum length/i)
+
+          expect(getNextOccurrences(payload, 3)).toEqual([])
+
+          const validated = validateCronExpression(payload)
+          expect(validated.ok).toBe(false)
+          expect(validated.error).toMatch(/maximum length/i)
+        }
+
+        expect(parseSpy).not.toHaveBeenCalled()
+      } finally {
+        parseSpy.mockRestore()
+      }
+    })
+
+    it('rejects fields exceeding the per-field list-item limit before invoking cron-parser', () => {
+      const parseSpy = jest.spyOn(CronExpressionParser, 'parse')
+      try {
+        const sixtyOneItems = `${'*,'.repeat(MAX_CRON_FIELD_LIST_ITEMS)}* * * * *`
+        expect(sixtyOneItems.length).toBeLessThanOrEqual(MAX_CRON_EXPRESSION_LENGTH)
+
+        expect(validateCron(sixtyOneItems)).toBe(false)
+
+        const parsed = parseCronExpression(sixtyOneItems)
+        expect(parsed.isValid).toBe(false)
+        expect(parsed.error).toMatch(/list items/i)
+
+        expect(getNextOccurrences(sixtyOneItems, 3)).toEqual([])
+
+        const validated = validateCronExpression(sixtyOneItems)
+        expect(validated.ok).toBe(false)
+        expect(validated.error).toMatch(/list items/i)
+
+        expect(parseSpy).not.toHaveBeenCalled()
+      } finally {
+        parseSpy.mockRestore()
+      }
+    })
+
+    it('rejects a single field exceeding MAX_CRON_FIELD_LENGTH before invoking cron-parser', () => {
+      const parseSpy = jest.spyOn(CronExpressionParser, 'parse')
+      try {
+        const overFieldLen = `${'1'.repeat(MAX_CRON_FIELD_LENGTH + 1)} * * * *`
+        expect(overFieldLen.length).toBeLessThanOrEqual(MAX_CRON_EXPRESSION_LENGTH)
+
+        expect(validateCron(overFieldLen)).toBe(false)
+        expect(parseCronExpression(overFieldLen).isValid).toBe(false)
+        expect(getNextOccurrences(overFieldLen, 2)).toEqual([])
+        expect(validateCronExpression(overFieldLen).ok).toBe(false)
+
+        expect(parseSpy).not.toHaveBeenCalled()
+      } finally {
+        parseSpy.mockRestore()
+      }
+    })
+
+    it('rejects an 80 KB repeated-list payload in milliseconds without stalling the event loop', () => {
+      const eightyKbPayload = `${'*,'.repeat(40_000)}* * * * *`
+      const start = performance.now()
+      expect(validateCron(eightyKbPayload)).toBe(false)
+      expect(parseCronExpression(eightyKbPayload).isValid).toBe(false)
+      expect(getNextOccurrences(eightyKbPayload, 3)).toEqual([])
+      expect(validateCronExpression(eightyKbPayload).ok).toBe(false)
+      const elapsedMs = performance.now() - start
+      expect(elapsedMs).toBeLessThan(100)
+    })
+
+    it('still accepts legitimate complex cron expressions up to the documented bounds', () => {
+      const allSixtyMinutes = `${Array.from({ length: 60 }, (_, i) => i).join(',')} * * * *`
+      expect(allSixtyMinutes.length).toBeLessThanOrEqual(MAX_CRON_EXPRESSION_LENGTH)
+      expect(validateCron(allSixtyMinutes)).toBe(true)
+      expect(parseCronExpression(allSixtyMinutes).isValid).toBe(true)
+      expect(getNextOccurrences(allSixtyMinutes, 2)).toHaveLength(2)
+      expect(validateCronExpression(allSixtyMinutes, { count: 2 }).ok).toBe(true)
+
+      const complexNamed = '0,15,30,45 0,2,4,6,8,10,12,14,16,18,20,22 1,15 JAN,APR,JUL,OCT MON-FRI'
+      expect(validateCron(complexNamed)).toBe(true)
+      expect(parseCronExpression(complexNamed).isValid).toBe(true)
+      expect(validateCronExpression(complexNamed, { count: 2 }).ok).toBe(true)
+
+      const exactMaxBoundary = `${' '.repeat(MAX_CRON_EXPRESSION_LENGTH - 9)}0 0 * * *`
+      expect(exactMaxBoundary.length).toBe(MAX_CRON_EXPRESSION_LENGTH)
+      expect(validateCron(exactMaxBoundary)).toBe(true)
+      expect(parseCronExpression(exactMaxBoundary).isValid).toBe(true)
+
+      expect(parseCronExpression('@daily').isValid).toBe(true)
+      expect(validateCronExpression('@hourly', { count: 2 }).ok).toBe(true)
+      expect(getNextOccurrences('@weekly', 2)).toHaveLength(2)
+      expect(validateCron('@daily')).toBe(false)
     })
   })
 })

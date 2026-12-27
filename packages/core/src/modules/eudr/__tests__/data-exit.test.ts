@@ -161,7 +161,9 @@ describe('eudr data-exit GDPR return declaration', () => {
       const policy = declaredEntities[map.entityId]
       expect(policy).toBeDefined()
       for (const encryptedField of map.fields) {
-        expect(policy.allowFields).toContain(encryptedField.field)
+        // The serialized packet contains nested data outside the scalar return allowlist.
+        if (encryptedField.field === 'filed_packet') expect(policy.allowFields).not.toContain('filed_packet')
+        else expect(policy.allowFields).toContain(encryptedField.field)
       }
     }
   })

@@ -16,6 +16,8 @@ import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { CustomerEntity, CustomerAddress, CustomerInteraction, CustomerPersonProfile } from './data/entities'
 import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
+import { createCustomersEmailThreadSummaryPrivacyHandler } from './lib/emailThreadSummaryPrivacy'
+import type { EmailThreadSummaryEventBus } from './lib/emailThreadSummaryStore'
 import { createCustomersPrivacyHandler, customerPersonProfilePrivacyLink } from './lib/privacy'
 import type { AttachmentService } from '../attachments/lib/attachment-service'
 import type { CacheStrategy } from '@open-mercato/cache'
@@ -166,6 +168,12 @@ export function register(container: AppContainer) {
       loadContext: loadCustomerAuditRedactionContext,
       redactEntry: redactCustomerAuditEntry,
     }),
+    customersEmailThreadSummaryPrivacyHandler: asScopedService((container) =>
+      createCustomersEmailThreadSummaryPrivacyHandler(
+        container.resolve<EntityManager>('em'),
+        () => container.resolve<EmailThreadSummaryEventBus>('eventBus', { allowUnregistered: true }) ?? null,
+      ),
+    ),
     customersPrivacyHandler: asScopedService((container) =>
       createCustomersPrivacyHandler(
         container.resolve<EntityManager>('em'),

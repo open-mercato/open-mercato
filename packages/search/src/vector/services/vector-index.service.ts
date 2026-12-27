@@ -599,7 +599,6 @@ export class VectorIndexService {
     const rawResultTitle = this.resolveResultTitle(normalizedPresenter, metadataRecord, metadataCustomFields, args.recordId)
     const rawResultSubtitle = normalizedPresenter.subtitle ?? snapshot ?? null
     const rawResultIcon = normalizedPresenter.icon ?? this.mapDefaultIcon(args.entityId)
-    const resultBadge = normalizedPresenter.badge ?? null
     const primaryLink = this.resolvePrimaryLink(normalizedLinks, url, rawResultTitle)
 
     const encryptedResult = await this.encryptResultFields({
@@ -619,7 +618,6 @@ export class VectorIndexService {
       title: encryptedResult.resultTitle,
       subtitle: encryptedResult.resultSubtitle ?? undefined,
       icon: encryptedResult.resultIcon ?? undefined,
-      badge: resultBadge ?? undefined,
     }
 
     searchDebug('VectorIndexService', 'Storing vector index entry', {
@@ -643,7 +641,7 @@ export class VectorIndexService {
       resultTitle: encryptedResult.resultTitle,
       resultSubtitle: encryptedResult.resultSubtitle,
       resultIcon: encryptedResult.resultIcon ?? null,
-      resultBadge,
+      resultBadge: null,
       resultSnapshot: encryptedResult.resultSnapshot ?? snapshot,
       primaryLinkHref: encryptedResult.primaryLinkHref ?? primaryLink?.href ?? null,
       primaryLinkLabel: encryptedResult.primaryLinkLabel ?? null,
@@ -1316,7 +1314,6 @@ export class VectorIndexService {
         title: entry.resultTitle,
         subtitle: entry.resultSubtitle ?? undefined,
         icon: entry.resultIcon ?? undefined,
-        badge: entry.presenter?.badge ?? entry.resultBadge ?? undefined,
       }
       const links = entry.links ?? (entry.primaryLinkHref
         ? [{ href: entry.primaryLinkHref, label: entry.primaryLinkLabel ?? entry.resultTitle, kind: 'primary' as const }]
@@ -1388,7 +1385,6 @@ export class VectorIndexService {
         title: hit.resultTitle,
         subtitle: hit.resultSubtitle ?? undefined,
         icon: hit.resultIcon ?? undefined,
-        badge: hit.presenter?.badge ?? hit.resultBadge ?? undefined,
       }
       const links = hit.links ?? (hit.primaryLinkHref
         ? [{ href: hit.primaryLinkHref, label: hit.primaryLinkLabel ?? hit.resultTitle, kind: 'primary' as const }]

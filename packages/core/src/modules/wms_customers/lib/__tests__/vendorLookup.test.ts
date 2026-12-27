@@ -19,6 +19,8 @@ describe('Customers vendor lookup', () => {
       tenantId: TENANT,
       organizationId: ORG,
       filters: { id: { $eq: VENDOR } },
+      fields: ['id'],
+      decryptEncryptedFields: false,
     }))
   })
 

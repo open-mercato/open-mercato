@@ -56,9 +56,37 @@ export function DefaultMessageListItem({ message, onClick }: MessageListItemProp
   const senderLabel = message.senderName?.trim() || t('messages.list.noRecipient', '(No recipient)')
   const subject = message.subject.trim() || t('messages.list.noSubject', '(No subject)')
   const unknownDate = t('messages.unknownDate', 'Unknown date')
-  const notSentYet = '—'
-  const absoluteSentAt = message.isDraft ? notSentYet : formatDateTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
-  const sentAtLabel = message.isDraft ? notSentYet : formatSentTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
+  const draftStatusLabel = t('messages.status.draft', 'Draft')
+  const scheduledLabel = message.scheduledAt
+    ? t('messages.detail.scheduledFor', 'Scheduled for {date}', { date: formatDateTime(message.scheduledAt, unknownDate, locale, dateLocaleSettings) })
+    : null
+  const absoluteSentAt = scheduledLabel ?? (
+    message.isDraft
+      ? null
+      : formatDateTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
+  )
+  const sentAtLabel = scheduledLabel ?? (
+    message.isDraft
+      ? draftStatusLabel
+      : formatSentTime(message.sentAt, unknownDate, locale, dateLocaleSettings)
+  )
+  const ariaLabel = scheduledLabel
+    ? t('messages.openDraftDetailedA11y', 'Open draft {subject}, {sender}, {status}', {
+        subject,
+        sender: senderLabel,
+        status: scheduledLabel,
+      })
+    : message.isDraft
+      ? t('messages.openDraftDetailedA11y', 'Open draft {subject}, {sender}, {status}', {
+          subject,
+          sender: senderLabel,
+          status: draftStatusLabel,
+        })
+      : t('messages.openMessageDetailedA11y', 'Open message {subject} from {sender}, sent {sentAt}', {
+          subject,
+          sender: senderLabel,
+          sentAt: absoluteSentAt ?? unknownDate,
+        })
   const bodyPreview = truncateWords(message.body || '', 16)
 
   return (
@@ -69,11 +97,7 @@ export function DefaultMessageListItem({ message, onClick }: MessageListItemProp
       )}
       role="button"
       tabIndex={0}
-      aria-label={t('messages.openMessageDetailedA11y', 'Open message {subject} from {sender}, sent {sentAt}', {
-        subject,
-        sender: senderLabel,
-        sentAt: absoluteSentAt,
-      })}
+      aria-label={ariaLabel}
       onClick={onClick}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
@@ -82,8 +106,8 @@ export function DefaultMessageListItem({ message, onClick }: MessageListItemProp
         }
       }}
     >
-      <div className="flex items-center gap-3">
-        <span className={cn('w-40 flex-shrink-0 truncate text-sm md:w-56', message.unread ? 'font-semibold' : 'font-normal')}>
+      <div className="flex min-w-0 items-center gap-3">
+        <span className={cn('w-28 flex-shrink-0 truncate text-sm sm:w-40 md:w-56', message.unread ? 'font-semibold' : 'font-normal')}>
           {senderLabel}
         </span>
 
@@ -109,8 +133,8 @@ export function DefaultMessageListItem({ message, onClick }: MessageListItemProp
         </div>
 
         <span
-          className={cn('flex-shrink-0 text-xs', message.unread ? 'font-semibold text-foreground' : 'font-normal text-muted-foreground')}
-          title={absoluteSentAt}
+          className={cn('flex-shrink-0 whitespace-nowrap text-xs', message.unread ? 'font-semibold text-foreground' : 'font-normal text-muted-foreground')}
+          title={scheduledLabel ?? (message.isDraft ? draftStatusLabel : (absoluteSentAt ?? unknownDate))}
         >
           {sentAtLabel}
         </span>

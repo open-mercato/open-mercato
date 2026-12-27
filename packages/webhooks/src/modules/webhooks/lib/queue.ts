@@ -100,7 +100,7 @@ export async function ensureLocalInboundQueueWorkerStarted(): Promise<void> {
     const queue = getInboundDispatchQueue()
 
     await queue.process(async (job) => {
-      const [{ createRequestContainer }, { processInboundDispatchJob }] = await Promise.all([
+      const [{ createRequestContainer }, { processInboundDispatchJob, maybeReclaimStaleInboundIngestions }] = await Promise.all([
         import('@open-mercato/shared/lib/di/container'),
         import('./inbound-dispatch'),
       ])
@@ -110,6 +110,14 @@ export async function ensureLocalInboundQueueWorkerStarted(): Promise<void> {
       await processInboundDispatchJob(em, job.payload, {
         resolve: <T,>(name: string) => container.resolve(name) as T,
       })
+      if (job.payload?.tenantId && job.payload?.organizationId) {
+        await maybeReclaimStaleInboundIngestions(em, {
+          tenantId: job.payload.tenantId,
+          organizationId: job.payload.organizationId,
+          sourceKey: job.payload.sourceKey,
+          startLocalWorker: false,
+        })
+      }
     })
   })().catch((error) => {
     delete globalStore[LOCAL_INBOUND_WORKER_PROMISE_KEY]
@@ -122,11 +130,15 @@ export async function ensureLocalInboundQueueWorkerStarted(): Promise<void> {
 
 export async function enqueueInboundDispatch(
   job: InboundDispatchJob,
-  options?: { startLocalWorker?: boolean; jobId?: string; timeoutMs?: number },
+  options?: { startLocalWorker?: boolean; jobId?: string; timeoutMs?: number; delayMs?: number },
 ): Promise<string> {
   const queue = getInboundDispatchQueue()
-  const jobId = options?.jobId !== undefined || options?.timeoutMs !== undefined
-    ? await queue.enqueue(job, { jobId: options.jobId, timeoutMs: options.timeoutMs })
+  const enqueueOptions: { jobId?: string; timeoutMs?: number; delayMs?: number } = {}
+  if (options?.jobId !== undefined) enqueueOptions.jobId = options.jobId
+  if (options?.timeoutMs !== undefined) enqueueOptions.timeoutMs = options.timeoutMs
+  if (options?.delayMs !== undefined && options.delayMs > 0) enqueueOptions.delayMs = options.delayMs
+  const jobId = Object.keys(enqueueOptions).length > 0
+    ? await queue.enqueue(job, enqueueOptions)
     : await queue.enqueue(job)
   if (options?.startLocalWorker !== false) await ensureLocalInboundQueueWorkerStarted()
   return jobId

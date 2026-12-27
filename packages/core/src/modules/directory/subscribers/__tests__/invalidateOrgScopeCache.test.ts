@@ -63,4 +63,18 @@ describe('directory/invalidateOrgScopeCache subscriber', () => {
       handler({ tenantId: 'tenant-123' }, makeCtx({ deleteByTags })),
     ).resolves.toBeUndefined()
   })
+
+  it('invalidates the tenant RBAC permission cache when rbacService is registered (#13872)', async () => {
+    const deleteByTags = jest.fn(async () => 1)
+    const invalidateTenantCache = jest.fn(async () => undefined)
+    await handler({ tenantId: 'tenant-123', id: 'org-xyz' }, {
+      resolve: <T = unknown>(name: string): T => {
+        if (name === 'cache') return { deleteByTags } as unknown as T
+        if (name === 'rbacService') return { invalidateTenantCache } as unknown as T
+        throw new Error(`unexpected DI key: ${name}`)
+      },
+    })
+    expect(deleteByTags).toHaveBeenCalledWith(['org-scope:v2:tenant:tenant-123'])
+    expect(invalidateTenantCache).toHaveBeenCalledWith('tenant-123')
+  })
 })

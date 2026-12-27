@@ -28,7 +28,7 @@ import { isRunManifestSpan, parseRunManifestAttributes, type RunManifestView } f
 export const RUN_EXPORT_ROOT_RUN_MAX_DEPTH = 10
 export const EFFECTOR_CLAIM_SPAN_PREFIX = 'proposal-execution:'
 
-export type RunExportTerminalStatus = Exclude<AgentRunStatus, 'running'>
+export type RunExportTerminalStatus = Exclude<AgentRunStatus, 'running' | 'waiting_external'>
 
 export type RunExportRun = {
   id: string
@@ -294,7 +294,7 @@ export async function loadRunExportBundle(
       ],
     },
   )
-  if (!run || run.status === 'running') return null
+  if (!run || run.status === 'running' || run.status === 'waiting_external') return null
   const status: RunExportTerminalStatus = run.status
 
   const scope: RunExportScope = { tenantId: run.tenantId, organizationId: run.organizationId }

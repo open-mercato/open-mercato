@@ -156,6 +156,69 @@ describe('directory organizations GET — cross-tenant ?ids= guard (#2696)', () 
     const body = await response.json()
     expect(body.items).toHaveLength(1)
   })
+
+  it('matches allowedIds case-insensitively during ?ids= tenant derivation', async () => {
+    authMock.mockResolvedValue({ sub: tenantlessUserId, tenantId: null, orgId: null })
+    resolveIsSuperAdminMock.mockResolvedValue(false)
+    resolveOrganizationScopeMock.mockResolvedValue({
+      selectedId: allowedOrgId,
+      filterIds: [allowedOrgId],
+      allowedIds: [allowedOrgId.toUpperCase()],
+      tenantId: null,
+    })
+    findWithDecryptionMock.mockResolvedValue([
+      { id: allowedOrgId, tenant: { id: foreignTenantId } },
+    ])
+    enforceTenantSelectionMock.mockImplementation(async () => {
+      throw forbidden('Not authorized to target this tenant.')
+    })
+
+    const response = await GET(
+      new Request(`http://localhost/api/directory/organizations?view=options&ids=${allowedOrgId.toUpperCase()}`),
+    )
+
+    expect(findWithDecryptionMock).toHaveBeenCalledTimes(1)
+    const filter = findWithDecryptionMock.mock.calls[0][2] as { id: { $in: string[] } }
+    expect(filter.id.$in).toEqual([allowedOrgId])
+    expect(response.status).toBe(403)
+  })
+
+  it('treats whitespace-only auth.tenantId as missing and refuses without running discovery query', async () => {
+    authMock.mockResolvedValue({ sub: tenantlessUserId, tenantId: '   ', orgId: null })
+    resolveIsSuperAdminMock.mockResolvedValue(false)
+    resolveOrganizationScopeMock.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: null,
+    })
+
+    const response = await GET(
+      new Request(`http://localhost/api/directory/organizations?view=options&ids=${foreignOrgId}`),
+    )
+
+    expect(response.status).toBe(400)
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    expect(await response.json()).toEqual({ items: [], error: 'Tenant scope required' })
+  })
+
+  it('returns 400 when super-admin ?ids= spans multiple tenants', async () => {
+    const secondTenantId = '77777777-7777-4777-8777-777777777777'
+    authMock.mockResolvedValue({ sub: superAdminUserId, tenantId: null, orgId: null })
+    resolveIsSuperAdminMock.mockResolvedValue(true)
+    findWithDecryptionMock.mockResolvedValue([
+      { id: allowedOrgId, tenant: { id: foreignTenantId } },
+      { id: foreignOrgId, tenant: { id: secondTenantId } },
+    ])
+
+    const response = await GET(
+      new Request(`http://localhost/api/directory/organizations?view=options&ids=${allowedOrgId},${foreignOrgId}`),
+    )
+
+    expect(response.status).toBe(400)
+    expect(enforceTenantSelectionMock).not.toHaveBeenCalled()
+    expect(await response.json()).toEqual({ items: [], error: 'Tenant scope required' })
+  })
 })
 
 describe('directory organizations GET — scoped options hierarchy', () => {
@@ -454,6 +517,21 @@ describe('directory organizations GET — malformed ?ids= are rejected at the bo
     const response = await GET(
       new Request(
         `http://localhost/api/directory/organizations?view=manage&tenantId=${foreignTenantId}&ids=${tenantOrgId}&page=1&pageSize=1`,
+      ),
+    )
+
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.items.map((item: { id: string }) => item.id)).toEqual([tenantOrgId])
+  })
+
+  it('matches uppercase ids in the manage view', async () => {
+    authMock.mockResolvedValue({ sub: superAdminUserId, tenantId: foreignTenantId, orgId: tenantOrgId })
+    emFind.mockResolvedValue([tenantOrgRow])
+
+    const response = await GET(
+      new Request(
+        `http://localhost/api/directory/organizations?view=manage&tenantId=${foreignTenantId}&ids=${tenantOrgId.toUpperCase()}&page=1&pageSize=1`,
       ),
     )
 
