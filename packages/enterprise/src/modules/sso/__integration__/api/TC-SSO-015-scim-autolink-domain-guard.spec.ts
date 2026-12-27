@@ -74,22 +74,44 @@ test.describe('TC-SSO-015: SCIM auto-link and allowed-domain guards (#13978)', (
       })
 
       // 1. Auto-link OFF + allowed domain + existing user => refused (403), no identity or deactivation created
-      const refusedAutoLinkOff = await scimRequest(request, 'POST', '/api/sso/scim/v2/Users', scimToken.rawToken, {
-        schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
-        userName: existingAllowedEmail,
-        externalId: `ext-refused-off-${stamp}`,
-        active: false,
-      })
+      const refusedAutoLinkOff = await scimRequest(
+        request,
+        'POST',
+        '/api/sso/scim/v2/Users',
+        scimToken.rawToken,
+        {
+          schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
+          userName: existingAllowedEmail,
+          externalId: `ext-refused-off-${stamp}`,
+          active: false,
+        },
+        { 'Accept-Language': 'pl' },
+      )
       expect(refusedAutoLinkOff.status()).toBe(403)
+      const refusedAutoLinkOffBody = await readJsonSafe<{ detail?: string }>(refusedAutoLinkOff)
+      expect(refusedAutoLinkOffBody?.detail).toBe(
+        'Automatyczne łączenie po adresie e-mail jest wyłączone w tej konfiguracji SSO.',
+      )
 
       // 2. Auto-link OFF + disallowed domain + existing user => refused (403)
-      const refusedDisallowedExisting = await scimRequest(request, 'POST', '/api/sso/scim/v2/Users', scimToken.rawToken, {
-        schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
-        userName: existingDisallowedEmail,
-        externalId: `ext-refused-domain-${stamp}`,
-        active: true,
-      })
+      const refusedDisallowedExisting = await scimRequest(
+        request,
+        'POST',
+        '/api/sso/scim/v2/Users',
+        scimToken.rawToken,
+        {
+          schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'],
+          userName: existingDisallowedEmail,
+          externalId: `ext-refused-domain-${stamp}`,
+          active: true,
+        },
+        { 'Accept-Language': 'pl' },
+      )
       expect(refusedDisallowedExisting.status()).toBe(403)
+      const refusedDisallowedExistingBody = await readJsonSafe<{ detail?: string }>(refusedDisallowedExisting)
+      expect(refusedDisallowedExistingBody?.detail).toBe(
+        'Domena adresu e-mail nie należy do dozwolonych domen w tej konfiguracji SSO.',
+      )
 
       // 3. Auto-link OFF + disallowed domain + new user => refused (403)
       const refusedDisallowedNew = await scimRequest(request, 'POST', '/api/sso/scim/v2/Users', scimToken.rawToken, {

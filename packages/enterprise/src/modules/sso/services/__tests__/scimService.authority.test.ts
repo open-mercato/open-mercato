@@ -350,7 +350,10 @@ describe('SCIM authority boundaries', () => {
         userName: user.email,
         externalId: 'attacker-subject',
         active: false,
-      }, scope, baseUrl)).rejects.toMatchObject({ statusCode: 403 })
+      }, scope, baseUrl)).rejects.toMatchObject({
+        statusCode: 403,
+        message: 'sso.errors.scimAutoLinkDisabled',
+      })
 
       expect(em.create).not.toHaveBeenCalled()
       expect(em.persist).not.toHaveBeenCalled()
@@ -367,7 +370,10 @@ describe('SCIM authority boundaries', () => {
         await expect(service.createUser({
           userName: user.email,
           externalId: 'attacker-subject',
-        }, scope, baseUrl)).rejects.toMatchObject({ statusCode: 403 })
+        }, scope, baseUrl)).rejects.toMatchObject({
+          statusCode: 403,
+          message: 'sso.errors.scimEmailDomainNotAllowed',
+        })
 
         expect(authorization.assertAccount).not.toHaveBeenCalled()
         expect(em.create).not.toHaveBeenCalled()
@@ -385,7 +391,10 @@ describe('SCIM authority boundaries', () => {
         await expect(service.createUser({
           userName: email,
           externalId: 'new-ext',
-        }, scope, baseUrl)).rejects.toMatchObject({ statusCode: 403 })
+        }, scope, baseUrl)).rejects.toMatchObject({
+          statusCode: 403,
+          message: 'sso.errors.scimEmailDomainNotAllowed',
+        })
 
         expect(authorization.assertConfiguration).not.toHaveBeenCalled()
         expect(em.create).not.toHaveBeenCalled()

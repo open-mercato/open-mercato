@@ -81,7 +81,14 @@ export class ScimService {
       }
 
       if (!isEmailDomainAllowed(scope.config, email)) {
-        throw new ScimServiceError(403, 'Email domain is not in the allowed domains for this SSO configuration')
+        const { translate } = await resolveTranslations()
+        throw new ScimServiceError(
+          403,
+          translate(
+            'sso.errors.scimEmailDomainNotAllowed',
+            'Email domain is not in the allowed domains for this SSO configuration.',
+          ),
+        )
       }
 
       const where: FilterQuery<User> = {
@@ -108,7 +115,14 @@ export class ScimService {
           throw new ScimServiceError(400, 'This email address is reserved for internal system use')
         }
         if (!isEmailDomainAllowed(scope.config, existingUser.email)) {
-          throw new ScimServiceError(403, 'Email domain is not in the allowed domains for this SSO configuration')
+          const { translate } = await resolveTranslations()
+          throw new ScimServiceError(
+            403,
+            translate(
+              'sso.errors.scimEmailDomainNotAllowed',
+              'Email domain is not in the allowed domains for this SSO configuration.',
+            ),
+          )
         }
         await authorization.assertAccount(txEm, scope.config, existingUser, scope.actorUserId ?? null)
         const existingLink = await txEm.findOne(SsoIdentity, {
@@ -122,7 +136,14 @@ export class ScimService {
           throw new ScimServiceError(409, `User with email ${email} is already linked to this SSO configuration`)
         }
         if (!scope.config.autoLinkByEmail) {
-          throw new ScimServiceError(403, 'Auto-link by email is disabled for this SSO configuration')
+          const { translate } = await resolveTranslations()
+          throw new ScimServiceError(
+            403,
+            translate(
+              'sso.errors.scimAutoLinkDisabled',
+              'Auto-link by email is disabled for this SSO configuration.',
+            ),
+          )
         }
 
         const now = new Date()
