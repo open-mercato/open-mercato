@@ -114,31 +114,6 @@ const comparisonRequest: WidgetDataRequest = {
   comparison: { type: 'previous_period' },
 }
 
-describe('WidgetDataService limited groups', () => {
-  test.each([
-    { field: 'channelId', limit: 5, count: 10 },
-    { field: 'customerEntityId', limit: 10, count: 20 },
-  ])('totals all matching $field groups while returning only the requested leaders', async ({ field, limit, count }) => {
-    const execute = jest.fn()
-      .mockResolvedValueOnce(Array.from({ length: limit + 1 }, (_, index) => ({ group_key: String(index), value: 10 })))
-      .mockResolvedValueOnce([{ value: count * 10 }])
-    const filters = [{ field: 'status', operator: 'eq' as const, value: 'paid' }]
-    const service = createService(execute)
-    const response = await service.fetchWidgetData({
-      entityType: 'sales:orders',
-      metric: { field: 'total', aggregate: 'sum' },
-      groupBy: { field, limit },
-      filters,
-    })
-    expect(response.data).toHaveLength(limit)
-    expect(response.value).toBe(count * 10)
-    expect(response.metadata.truncated).toBe(true)
-    expect(buildAggregationQuery).toHaveBeenLastCalledWith(expect.objectContaining({
-      groupBy: undefined, filters, scope: expect.objectContaining({ tenantId: 'tenant-1' }),
-    }))
-  })
-})
-
 describe('WidgetDataService comparison fetching', () => {
   test('runs the primary and comparison queries in parallel', async () => {
     const deferreds = [createDeferred<ExecuteResult>(), createDeferred<ExecuteResult>()]

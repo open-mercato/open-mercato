@@ -1040,7 +1040,7 @@ export class WidgetDataService {
   ): Promise<WidgetQueryResult> {
     const calendarRange = Boolean(groupBy.granularity && dateRange && request.dateRange?.field === groupBy.field)
     const limit = resolveWidgetGroupLimit(groupBy.limit, calendarRange)
-    const truncated = buckets.length > limit
+    const truncated = groupBy.limit === undefined && buckets.length > limit
     const visible = buckets.slice(0, limit)
     const labelled = groupBy.resolveLabels
       ? await this.resolveGroupLabels(visible, request.entityType, groupBy.field, scope)

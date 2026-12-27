@@ -99,7 +99,7 @@ const TONE_ICON: Record<StatusTone, LucideIcon> = {
 }
 
 /** Loads a block's data through the custom metric request builder, so scope, features and the dashboard date range apply as for that widget. */
-export function useQueryBlockData(settings: CustomMetricSettings, context: DashboardWidgetRenderContext, refreshToken: number): BlockState {
+export function useQueryBlockData(settings: CustomMetricSettings, context: DashboardWidgetRenderContext, refreshToken: number, withShares = false): BlockState {
   const t = useT()
   const locale = useLocale()
   const { catalog, loading: catalogLoading, error: catalogError } = useCustomMetricCatalog()
@@ -109,6 +109,7 @@ export function useQueryBlockData(settings: CustomMetricSettings, context: Dashb
   const request = React.useMemo(() => buildRequest(normalized, entity, context), [context, entity, normalized])
   const groupField = findField(entity, normalized.groupByField)
   const [data, setData] = React.useState<WidgetDataResponse | null>(null)
+  const [shareTotal, setShareTotal] = React.useState<number | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const loadError = t('dashboards.widgets.customMetric.errors.loadCatalog')
@@ -118,12 +119,21 @@ export function useQueryBlockData(settings: CustomMetricSettings, context: Dashb
     let cancelled = false
     setLoading(true)
     setError(null)
-    fetchWidgetData<WidgetDataResponse>(request)
-      .then((response) => { if (!cancelled) setData(response) })
+    const additive = request.metric.aggregate === 'sum' || request.metric.aggregate === 'count'
+    const needsTotal = withShares && additive && request.groupBy?.limit !== undefined
+    Promise.all([
+      fetchWidgetData<WidgetDataResponse>(request),
+      needsTotal ? fetchWidgetData<WidgetDataResponse>({ ...request, groupBy: undefined }) : null,
+    ])
+      .then(([response, total]) => {
+        if (cancelled) return
+        setData(response)
+        setShareTotal(withShares && additive ? (total ?? response).value : null)
+      })
       .catch(() => { if (!cancelled) setError(loadError) })
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [fetchWidgetData, loadError, refreshToken, request])
+  }, [fetchWidgetData, loadError, refreshToken, request, withShares])
 
   const unknownLabel = t('dashboards.analytics.labels.unknown')
   const rows = React.useMemo<GroupRow[]>(() => (data?.data ?? []).map((item) => ({
@@ -146,7 +156,7 @@ export function useQueryBlockData(settings: CustomMetricSettings, context: Dashb
     format,
     rows,
     value: data?.value ?? null,
-    shareTotal: normalized.aggregate === 'sum' || normalized.aggregate === 'count' ? data?.value ?? null : null,
+    shareTotal,
     loading: loading || catalogLoading,
     error: catalogError ? loadError : error,
     ready: !!request,
@@ -291,7 +301,7 @@ function isKnownRow(row: GroupRow, unknownLabel: string): boolean {
 export function LeaderBlock({ title, settings, context, refreshToken }: QueryBlockProps) {
   const t = useT()
   const locale = useLocale()
-  const state = useQueryBlockData(settings, context, refreshToken)
+  const state = useQueryBlockData(settings, context, refreshToken, true)
   const unknownLabel = t('dashboards.analytics.labels.unknown')
   const sorted = React.useMemo(
     () => [...state.rows].filter((row) => isKnownRow(row, unknownLabel)).sort((left, right) => right.value - left.value),
@@ -348,7 +358,7 @@ export function BreakdownBlock({ title, settings, context, refreshToken }: Query
 
 export function StatusStripBlock({ title, settings, context, refreshToken }: QueryBlockProps) {
   const locale = useLocale()
-  const state = useQueryBlockData(settings, context, refreshToken)
+  const state = useQueryBlockData(settings, context, refreshToken, true)
   const rows = React.useMemo(() => [...state.rows].sort((left, right) => right.value - left.value), [state.rows])
   const total = state.shareTotal ?? 0
   return (
