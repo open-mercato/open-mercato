@@ -81,6 +81,7 @@ import {
   normalizeTaxRateSummary,
   mergeTaxRateSummaries,
   buildOptionSchemaDefinition,
+  serializeProductOptionsForComparison,
   convertSchemaToProductOptions,
   normalizePriceKindSummary,
   buildOptionValuesKey,
@@ -347,6 +348,10 @@ export default function EditCatalogProductPage({
   const [isNotFound, setIsNotFound] = React.useState(false);
   const offerSnapshotsRef = React.useRef<OfferSnapshot[]>([]);
   const initialConversionsRef = React.useRef<ProductUnitConversionDraft[]>([]);
+  const initialOptionsFingerprintRef = React.useRef<string>(
+    serializeProductOptionsForComparison([]),
+  );
+  const needsLegacyOptionMigrationRef = React.useRef(false);
   const [categorizeOptions, setCategorizeOptions] = React.useState<{
     categories: ProductCategorizePickerOption[];
     channels: ProductCategorizePickerOption[];
@@ -678,6 +683,11 @@ export default function EditCatalogProductPage({
         if (!optionInputs.length) {
           optionInputs = readOptionSchema(metadata);
         }
+        const loadedOptionsFingerprint =
+          serializeProductOptionsForComparison(optionInputs);
+        const loadedNeedsLegacyOptionMigration = Boolean(
+          !optionSchemaId && optionInputs.length,
+        );
         const conversionRows = conversionsRes.ok
           ? readProductConversionRows(conversionsRes.result?.items)
           : [];
@@ -774,7 +784,18 @@ export default function EditCatalogProductPage({
                 : null,
         };
         if (!cancelled) {
+<<<<<<< HEAD
           setInitialValues({ ...initial, ...customValues });
+=======
+          initialOptionsFingerprintRef.current = loadedOptionsFingerprint;
+          needsLegacyOptionMigrationRef.current =
+            loadedNeedsLegacyOptionMigration;
+          setInitialValues({
+            ...initial,
+            ...customValues,
+            ...pickEnrichmentNamespaces(record),
+          });
+>>>>>>> 29a6af9629 (fix(catalog): prevent product saves from overwriting shared option templates (#13983) (#14490))
           setCategorizeOptions({
             categories: categoryOptions,
             channels: channelOptionEntries,
@@ -1330,14 +1351,22 @@ export default function EditCatalogProductPage({
       const tags = normalizeTagValues(values.tags);
       payload.categoryIds = categoryIds;
       payload.tags = tags;
-      const optionSchemaDefinition = buildOptionSchemaDefinition(
-        values.options,
-        title,
-      );
-      if (optionSchemaDefinition) {
-        payload.optionSchema = optionSchemaDefinition;
-      } else if (values.optionSchemaId) {
-        payload.optionSchemaId = null;
+      const currentOptionsFingerprint =
+        serializeProductOptionsForComparison(values.options);
+      const optionsChanged =
+        currentOptionsFingerprint !== initialOptionsFingerprintRef.current;
+      let clearedOptionSchema = false;
+      if (optionsChanged || needsLegacyOptionMigrationRef.current) {
+        const optionSchemaDefinition = buildOptionSchemaDefinition(
+          values.options,
+          title,
+        );
+        if (optionSchemaDefinition) {
+          payload.optionSchema = optionSchemaDefinition;
+        } else if (optionsChanged) {
+          payload.optionSchemaId = null;
+          clearedOptionSchema = true;
+        }
       }
       const customFields = collectCustomFieldValues(values);
       if (Object.keys(customFields).length) {
@@ -1400,11 +1429,24 @@ export default function EditCatalogProductPage({
       // whenever that prop's identity changes, so leaving the other fields at
       // their stale pre-edit snapshot here made a successful save visually
       // revert the field the user just changed back to its old value (#6170).
+<<<<<<< HEAD
+=======
+      if (refreshedOffers) offerSnapshotsRef.current = refreshedOffers;
+      initialOptionsFingerprintRef.current = currentOptionsFingerprint;
+      needsLegacyOptionMigrationRef.current = false;
+>>>>>>> 29a6af9629 (fix(catalog): prevent product saves from overwriting shared option templates (#13983) (#14490))
       setInitialValues((prev) =>
         prev
           ? {
               ...prev,
+<<<<<<< HEAD
               ...values,
+=======
+              ...withLocaleUomFields(values, locale),
+              ...refreshedEnrichments,
+              ...(clearedOptionSchema && { optionSchemaId: null }),
+              ...(refreshedOffers && { channelIds: extractChannelIds(refreshedOffers) }),
+>>>>>>> 29a6af9629 (fix(catalog): prevent product saves from overwriting shared option templates (#13983) (#14490))
               updatedAt: refreshedUpdatedAt ?? prev.updatedAt,
             }
           : prev,

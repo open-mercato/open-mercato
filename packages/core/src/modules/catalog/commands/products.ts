@@ -667,21 +667,106 @@ function ensureSchemaName(
   return "Product option schema";
 }
 
+const OPTION_SCHEMA_CODE_MAX_LENGTH = 150;
+
+type AssignedOptionSchemaResult = {
+  template: CatalogOptionSchemaTemplate;
+  action: "created" | "updated";
+};
+
+function withUniqueOptionSchemaCodeSuffix(
+  baseCode: string,
+  suffix: string,
+): string {
+  const cleanSuffix = suffix.toLowerCase().replace(/[^a-z0-9]/g, "") || "copy";
+  const maxPrefixLength = Math.max(
+    1,
+    OPTION_SCHEMA_CODE_MAX_LENGTH - cleanSuffix.length - 1,
+  );
+  const prefix =
+    baseCode.slice(0, maxPrefixLength).replace(/-+$/, "") || "schema";
+  return `${prefix}-${cleanSuffix}`;
+}
+
+async function resolveUniqueOptionSchemaCode(
+  lookupEm: EntityManager,
+  params: {
+    organizationId: string;
+    tenantId: string;
+    baseCode: string;
+    excludeId?: string | null;
+  },
+): Promise<string> {
+  const isCodeTaken = async (candidate: string): Promise<boolean> => {
+    const existing = await lookupEm.findOne(CatalogOptionSchemaTemplate, {
+      organizationId: params.organizationId,
+      tenantId: params.tenantId,
+      code: candidate,
+      ...(params.excludeId ? { id: { $ne: params.excludeId } } : {}),
+    });
+    return Boolean(existing);
+  };
+  if (!(await isCodeTaken(params.baseCode))) {
+    return params.baseCode;
+  }
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const candidate = withUniqueOptionSchemaCodeSuffix(
+      params.baseCode,
+      randomSuffix(8),
+    );
+    if (!(await isCodeTaken(candidate))) {
+      return candidate;
+    }
+  }
+  return withUniqueOptionSchemaCodeSuffix(
+    params.baseCode,
+    randomUUID().slice(0, 8),
+  );
+}
+
+async function canEditOptionSchemaTemplateInPlace(
+  lookupEm: EntityManager,
+  product: CatalogProduct,
+  template: CatalogOptionSchemaTemplate | string | null | undefined,
+): Promise<boolean> {
+  if (!isProductOwnedOptionSchemaTemplate(template)) {
+    return false;
+  }
+  if (template.deletedAt) {
+    return false;
+  }
+  if (
+    template.organizationId !== product.organizationId ||
+    template.tenantId !== product.tenantId
+  ) {
+    return false;
+  }
+  const otherUsage = await lookupEm.count(CatalogProduct, {
+    organizationId: product.organizationId,
+    tenantId: product.tenantId,
+    optionSchemaTemplate: template.id,
+    id: { $ne: product.id },
+    deletedAt: null,
+  });
+  return otherUsage === 0;
+}
+
 async function assignOptionSchemaTemplate(
   em: EntityManager,
   product: CatalogProduct,
   schema: CatalogProductOptionSchema,
   preferredName?: string | null,
-): Promise<CatalogOptionSchemaTemplate> {
+  options?: { allowInPlaceUpdate?: boolean },
+): Promise<AssignedOptionSchemaResult> {
   const resolvedName = ensureSchemaName(
     schema.name,
     preferredName ?? product.title,
   );
-  const templateCode = resolveOptionSchemaCode({
+  const rawBaseCode = resolveOptionSchemaCode({
     name: schema.name ?? resolvedName,
     fallback: `${resolvedName}-${product.id}`,
-    uniqueHint: product.id?.slice(0, 8),
   });
+<<<<<<< HEAD
   let template = product.optionSchemaTemplate ?? null;
   if (!template) {
     template = await em.findOne(CatalogOptionSchemaTemplate, {
@@ -708,9 +793,59 @@ async function assignOptionSchemaTemplate(
     template.name = resolvedName;
     template.description = schema.description ?? template.description ?? null;
     template.schema = cloneJson(schema);
+=======
+  const productHint = product.id?.slice(0, 8);
+  const baseCode = productHint
+    ? withUniqueOptionSchemaCodeSuffix(rawBaseCode, productHint)
+    : rawBaseCode;
+  const currentTemplate = product.optionSchemaTemplate ?? null;
+  const allowInPlaceUpdate = options?.allowInPlaceUpdate !== false;
+  if (
+    allowInPlaceUpdate &&
+    currentTemplate &&
+    (await canEditOptionSchemaTemplateInPlace(
+      lookupEm,
+      product,
+      currentTemplate,
+    ))
+  ) {
+    const templateCode =
+      currentTemplate.code === baseCode
+        ? baseCode
+        : await resolveUniqueOptionSchemaCode(lookupEm, {
+            organizationId: product.organizationId,
+            tenantId: product.tenantId,
+            baseCode,
+            excludeId: currentTemplate.id,
+          });
+    currentTemplate.code = templateCode;
+    currentTemplate.name = resolvedName;
+    currentTemplate.description =
+      schema.description ?? currentTemplate.description ?? null;
+    currentTemplate.schema = cloneJson(schema);
+    product.optionSchemaTemplate = currentTemplate;
+    return { template: currentTemplate, action: "updated" };
+>>>>>>> 29a6af9629 (fix(catalog): prevent product saves from overwriting shared option templates (#13983) (#14490))
   }
+  const templateCode = await resolveUniqueOptionSchemaCode(lookupEm, {
+    organizationId: product.organizationId,
+    tenantId: product.tenantId,
+    baseCode,
+  });
+  const template = em.create(CatalogOptionSchemaTemplate, {
+    id: randomUUID(),
+    organizationId: product.organizationId,
+    tenantId: product.tenantId,
+    name: resolvedName,
+    code: templateCode,
+    description: schema.description ?? null,
+    schema: cloneJson(schema),
+    metadata: { source: "product" },
+    isActive: true,
+  });
+  em.persist(template);
   product.optionSchemaTemplate = template;
-  return template;
+  return { template, action: "created" };
 }
 
 function serializeOffer(record: CatalogOffer): OfferSnapshot {
@@ -1599,6 +1734,7 @@ const createProductCommand: CommandHandler<
       updatedAt: now,
     });
     let optionSchemaTemplate: CatalogOptionSchemaTemplate | null = null;
+    let assignedOptionSchema: AssignedOptionSchemaResult | null = null;
     if (parsed.optionSchemaId) {
       optionSchemaTemplate = await requireOptionSchemaTemplate(
         em,
@@ -1613,12 +1749,14 @@ const createProductCommand: CommandHandler<
       );
       record.optionSchemaTemplate = optionSchemaTemplate;
     } else if (optionSchemaDefinition) {
-      optionSchemaTemplate = await assignOptionSchemaTemplate(
+      assignedOptionSchema = await assignOptionSchemaTemplate(
         em,
         record,
         optionSchemaDefinition,
         optionSchemaDefinition.name ?? parsed.title,
+        { allowInPlaceUpdate: false },
       );
+      optionSchemaTemplate = assignedOptionSchema.template;
     }
     em.persist(record);
     try {
@@ -1635,6 +1773,7 @@ const createProductCommand: CommandHandler<
     } catch (error) {
       await rethrowProductUniqueConstraint(error);
     }
+<<<<<<< HEAD
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await setCustomFieldsIfAny({
       dataEngine,
@@ -1644,6 +1783,28 @@ const createProductCommand: CommandHandler<
       tenantId: record.tenantId,
       values: custom,
     });
+=======
+    if (assignedOptionSchema) {
+      await invalidateCrudCache(
+        ctx.container,
+        "catalog.optionschema",
+        {
+          id: assignedOptionSchema.template.id,
+          organizationId: record.organizationId,
+          tenantId: record.tenantId,
+        },
+        record.tenantId,
+        "command:catalog.products.create",
+      );
+      await emitCatalogQueryIndexEvent(ctx, {
+        entityType: E.catalog.catalog_option_schema_template,
+        recordId: assignedOptionSchema.template.id,
+        organizationId: record.organizationId,
+        tenantId: record.tenantId,
+        action: assignedOptionSchema.action,
+      });
+    }
+>>>>>>> 29a6af9629 (fix(catalog): prevent product saves from overwriting shared option templates (#13983) (#14490))
     await emitProductCrudChange({
       dataEngine,
       action: "created",
@@ -1798,9 +1959,403 @@ const updateProductCommand: CommandHandler<
       : parsed.defaultSalesUnit;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     const { translate } = await resolveTranslations();
+<<<<<<< HEAD
     const record = await findOneWithDecryption(em, CatalogProduct, {
       id: parsed.id,
       deletedAt: null,
+=======
+    let record!: CatalogProduct;
+    let offerPlan: OfferChangePlan | undefined;
+    let offerReplay: OfferReplaySnapshots | null = null;
+    let replayedOffers: OfferReplaySnapshots | undefined;
+    let offerSnapshots: OfferChangesSnapshot[] | undefined;
+    let offerTranslationsHandled = false;
+    let assignedOptionSchema: AssignedOptionSchemaResult | undefined;
+    const offerEffects: OfferChangeEffect[] = [];
+    await withAtomicFlush(em, [
+      async () => {
+        const locked = await findOneWithDecryption(em, CatalogProduct, {
+          id: parsed.id,
+          deletedAt: null,
+          ...commandScopeWhere(ctx),
+        }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true });
+        const version = { resourceKind: "catalog.product", resourceId: parsed.id, request: ctx.request };
+        if (!locked) {
+          enforceRecordGoneIsConflict(version);
+          throw new CrudHttpError(404, {
+            error: translate("catalog.errors.productNotFound", "Catalog product not found"),
+          });
+        }
+        record = locked;
+        const organizationId = parsed.organizationId ?? record.organizationId;
+        const tenantId = parsed.tenantId ?? record.tenantId;
+        ensureTenantScope(ctx, tenantId);
+        ensureOrganizationScope(ctx, organizationId);
+        ensureSameScope(record, organizationId, tenantId);
+        await enforceCommandOptimisticLockWithGuards(ctx.container, { ...version, current: record.updatedAt });
+        offerReplay = redoLogEntry
+          ? resolveOfferReplay(redoLogEntry, record, parsed.offers, parsed.offerChanges)
+          : null;
+        const redoKeep = redoLogEntry
+          ? await keepEditsMadeAfterUndo({
+              em,
+              parsed,
+              custom,
+              flags: redoFlags,
+              record,
+              logEntry: redoLogEntry,
+              translate,
+            })
+          : { skipDimensions: false, skipWeight: false, skipOptionSchema: false };
+        if (parsed.offerChanges && !offerReplay) {
+          offerPlan = await planOfferChanges(em, record, parsed.offerChanges, ctx);
+        }
+        await ctx.beforeTransactionalWrite?.(em, rawInput);
+        // Re-validate range constraints against the merged record state: a partial
+        // update may carry only one half of a (min, max) or (from, until) pair
+        // while the other half is stored — payload-level zod cannot see it.
+        const mergedRangeViolation = (() => {
+          const minOrderQty =
+            parsed.minOrderQty !== undefined
+              ? (parsed.minOrderQty ?? null)
+              : (record.minOrderQty ?? null);
+          const maxOrderQty =
+            parsed.maxOrderQty !== undefined
+              ? (parsed.maxOrderQty ?? null)
+              : (record.maxOrderQty ?? null);
+          if (minOrderQty != null && maxOrderQty != null && maxOrderQty < minOrderQty) {
+            return {
+              field: "maxOrderQty",
+              key: "catalog.products.validation.orderQtyRange",
+              fallback: "Maximum order quantity cannot be lower than the minimum.",
+            };
+          }
+          const launchAt =
+            parsed.launchAt !== undefined
+              ? (parsed.launchAt ?? null)
+              : (record.launchAt ?? null);
+          const endOfLifeAt =
+            parsed.endOfLifeAt !== undefined
+              ? (parsed.endOfLifeAt ?? null)
+              : (record.endOfLifeAt ?? null);
+          if (launchAt && endOfLifeAt && endOfLifeAt < launchAt) {
+            return {
+              field: "endOfLifeAt",
+              key: "catalog.products.validation.lifecycleDateRange",
+              fallback: "End of life cannot be before the launch date.",
+            };
+          }
+          const availableFrom =
+            parsed.availableFrom !== undefined
+              ? (parsed.availableFrom ?? null)
+              : (record.availableFrom ?? null);
+          const availableUntil =
+            parsed.availableUntil !== undefined
+              ? (parsed.availableUntil ?? null)
+              : (record.availableUntil ?? null);
+          if (availableFrom && availableUntil && availableUntil < availableFrom) {
+            return {
+              field: "availableUntil",
+              key: "catalog.products.validation.availabilityDateRange",
+              fallback: "Available until cannot be before available from.",
+            };
+          }
+          return null;
+        })();
+        if (mergedRangeViolation) {
+          const message = translate(
+            mergedRangeViolation.key,
+            mergedRangeViolation.fallback,
+          );
+          throw new CrudHttpError(400, {
+            error: message,
+            fieldErrors: { [mergedRangeViolation.field]: message },
+            details: [
+              {
+                path: [mergedRangeViolation.field],
+                message,
+                code: "invalid",
+                origin: "validation",
+              },
+            ],
+          });
+        }
+        const { schema: optionSchemaDefinition, metadata: sanitizedMetadata } =
+          extractOptionSchemaInput(parsed);
+        const originalOptionSchemaId =
+          typeof record.optionSchemaTemplate === "string"
+            ? record.optionSchemaTemplate
+            : (record.optionSchemaTemplate?.id ?? null);
+        if (
+          !redoKeep.skipOptionSchema &&
+          optionSchemaDefinition &&
+          record.optionSchemaTemplate &&
+          typeof em.populate === "function"
+        ) {
+          await em.populate(record, ["optionSchemaTemplate"]);
+        }
+        const lookupEm = em.fork();
+        const taxRateProvided =
+          parsed.taxRateId !== undefined || parsed.taxRate !== undefined;
+        const resolvedTaxRate = taxRateProvided
+          ? await resolveScopedTaxRate(
+              lookupEm,
+              resolveCatalogCommerceLookup(ctx.container),
+              parsed.taxRateId ?? null,
+              parsed.taxRate,
+              organizationId,
+              tenantId,
+            )
+          : null;
+        record.organizationId = organizationId;
+        record.tenantId = tenantId;
+
+        if (parsed.title !== undefined) record.title = parsed.title;
+        if (parsed.subtitle !== undefined)
+          record.subtitle = parsed.subtitle ?? null;
+        if (parsed.description !== undefined)
+          record.description = parsed.description ?? null;
+        if (parsed.sku !== undefined) record.sku = parsed.sku ?? null;
+        if (parsed.handle !== undefined) record.handle = parsed.handle ?? null;
+        if (taxRateProvided) {
+          record.taxRateId = resolvedTaxRate?.taxRateId ?? null;
+          record.taxRate = resolvedTaxRate?.taxRate ?? null;
+        }
+        if (parsed.productType !== undefined)
+          record.productType = parsed.productType;
+        if (parsed.statusEntryId !== undefined)
+          record.statusEntryId = parsed.statusEntryId ?? null;
+        if (parsed.primaryCurrencyCode !== undefined) {
+          record.primaryCurrencyCode = parsed.primaryCurrencyCode ?? null;
+        }
+        const uomDefaultsTouched =
+          redoFlags.hasDefaultUnit ||
+          redoFlags.hasDefaultSalesUnit ||
+          parsed.defaultUnit !== undefined ||
+          parsed.defaultSalesUnit !== undefined ||
+          parsed.organizationId !== undefined ||
+          parsed.tenantId !== undefined;
+        if (uomDefaultsTouched) {
+          const resolvedUnits = await resolveProductUnitDefaults(lookupEm, {
+            organizationId,
+            tenantId,
+            defaultUnit: redoFlags.hasDefaultUnit
+              ? (requestedDefaultUnit as string | null | undefined)
+              : parsed.defaultUnit !== undefined
+                ? parsed.defaultUnit
+                : record.defaultUnit,
+            defaultSalesUnit: redoFlags.hasDefaultSalesUnit
+              ? (requestedDefaultSalesUnit as string | null | undefined)
+              : parsed.defaultSalesUnit !== undefined
+                ? parsed.defaultSalesUnit
+                : record.defaultSalesUnit,
+          });
+          await ensureBaseUnitCanBeRemoved(lookupEm, {
+            productId: record.id,
+            organizationId,
+            tenantId,
+            defaultUnit: resolvedUnits.defaultUnit,
+            defaultSalesUnit: resolvedUnits.defaultSalesUnit,
+          });
+          record.defaultUnit = resolvedUnits.defaultUnit;
+          record.defaultSalesUnit = resolvedUnits.defaultSalesUnit;
+        }
+        if (parsed.defaultSalesUnitQuantity !== undefined) {
+          record.defaultSalesUnitQuantity =
+            toNumericString(parsed.defaultSalesUnitQuantity) ?? "1";
+        }
+        if (parsed.uomRoundingScale !== undefined) {
+          record.uomRoundingScale = parsed.uomRoundingScale;
+        }
+        if (parsed.uomRoundingMode !== undefined) {
+          record.uomRoundingMode = parsed.uomRoundingMode;
+        }
+        const unitPriceInput = resolveUnitPriceInput(parsed);
+        if (unitPriceInput.enabledProvided) {
+          record.unitPriceEnabled = unitPriceInput.enabled ?? false;
+          if (!record.unitPriceEnabled) {
+            record.unitPriceReferenceUnit = null;
+            record.unitPriceBaseQuantity = null;
+          }
+        }
+        if (unitPriceInput.referenceProvided && record.unitPriceEnabled) {
+          record.unitPriceReferenceUnit = unitPriceInput.referenceUnit ?? null;
+        }
+        if (unitPriceInput.baseProvided && record.unitPriceEnabled) {
+          record.unitPriceBaseQuantity = unitPriceInput.baseQuantity ?? null;
+        }
+        if (parsed.defaultMediaId !== undefined) {
+          record.defaultMediaId = parsed.defaultMediaId ?? null;
+        }
+        if (parsed.defaultMediaUrl !== undefined) {
+          record.defaultMediaUrl = parsed.defaultMediaUrl ?? null;
+        }
+        const measurements = extractMeasurementsFromMetadata(sanitizedMetadata);
+        const normalizedDimensions =
+          parsed.dimensions !== undefined
+            ? normalizeDimensionsInput(parsed.dimensions)
+            : measurements.dimensions;
+        const weightValueFromInput =
+          parsed.weightValue === null
+            ? null
+            : parsed.weightValue !== undefined
+              ? toNumericString(parsed.weightValue)
+              : measurements.weightValue !== null
+                ? toNumericString(measurements.weightValue)
+                : null;
+        const weightUnitFromInput =
+          parsed.weightUnit !== undefined
+            ? (parsed.weightUnit ?? null)
+            : (measurements.weightUnit ?? null);
+        const weightProvided =
+          parsed.weightValue !== undefined ||
+          parsed.weightUnit !== undefined ||
+          measurements.weightValue !== null ||
+          measurements.weightUnit !== null;
+        if (!redoKeep.skipDimensions && (normalizedDimensions !== null || parsed.dimensions !== undefined)) {
+          record.dimensions = normalizedDimensions
+            ? cloneJson(normalizedDimensions)
+            : null;
+        }
+        if (!redoKeep.skipWeight && weightProvided) {
+          record.weightValue = weightValueFromInput;
+          record.weightUnit = weightUnitFromInput;
+        }
+        if (redoFlags.metadataProvided) {
+          record.metadata = measurements.metadata
+            ? cloneJson(measurements.metadata)
+            : null;
+        }
+        let switchedOptionSchemaTemplate = false;
+        if (parsed.optionSchemaId !== undefined) {
+          if (!parsed.optionSchemaId) {
+            record.optionSchemaTemplate = null;
+            switchedOptionSchemaTemplate = originalOptionSchemaId !== null;
+          } else {
+            const optionTemplate = await requireOptionSchemaTemplate(
+              lookupEm,
+              parsed.optionSchemaId,
+              { tenantId, organizationId },
+              translate("catalog.errors.optionSchemaNotFound", "Option schema not found"),
+            );
+            ensureSameScope(optionTemplate, organizationId, tenantId);
+            if (optionTemplate.id !== originalOptionSchemaId) {
+              record.optionSchemaTemplate = optionTemplate;
+              switchedOptionSchemaTemplate = true;
+            }
+          }
+        }
+        if (!redoKeep.skipOptionSchema && optionSchemaDefinition) {
+          assignedOptionSchema = await assignOptionSchemaTemplate(
+            em,
+            lookupEm,
+            record,
+            optionSchemaDefinition,
+            optionSchemaDefinition.name ?? parsed.title ?? record.title,
+            { allowInPlaceUpdate: !switchedOptionSchemaTemplate },
+          );
+        }
+        if (parsed.customFieldsetCode !== undefined) {
+          record.customFieldsetCode = parsed.customFieldsetCode ?? null;
+        }
+        if (parsed.isConfigurable !== undefined)
+          record.isConfigurable = parsed.isConfigurable;
+        if (parsed.isActive !== undefined) record.isActive = parsed.isActive;
+        if (parsed.countryOfOriginCode !== undefined)
+          record.countryOfOriginCode = parsed.countryOfOriginCode ?? null;
+        if (parsed.pkwiuCode !== undefined)
+          record.pkwiuCode = parsed.pkwiuCode ?? null;
+        if (parsed.cnCode !== undefined) record.cnCode = parsed.cnCode ?? null;
+        if (parsed.hsCode !== undefined) record.hsCode = parsed.hsCode ?? null;
+        if (parsed.taxClassificationCode !== undefined)
+          record.taxClassificationCode = parsed.taxClassificationCode ?? null;
+        if (parsed.gtuCodes !== undefined)
+          record.gtuCodes = parsed.gtuCodes ?? null;
+        if (parsed.ageMin !== undefined) record.ageMin = parsed.ageMin ?? null;
+        if (parsed.isExciseGood !== undefined)
+          record.isExciseGood = parsed.isExciseGood;
+        if (parsed.exciseCategory !== undefined)
+          record.exciseCategory = parsed.exciseCategory ?? null;
+        if (parsed.requiresPrescription !== undefined)
+          record.requiresPrescription = parsed.requiresPrescription;
+        if (parsed.hazmatClass !== undefined)
+          record.hazmatClass = parsed.hazmatClass ?? null;
+        if (parsed.unNumber !== undefined)
+          record.unNumber = parsed.unNumber ?? null;
+        if (parsed.hazmatPackingGroup !== undefined)
+          record.hazmatPackingGroup = parsed.hazmatPackingGroup ?? null;
+        if (parsed.containsLithiumBattery !== undefined)
+          record.containsLithiumBattery = parsed.containsLithiumBattery;
+        if (parsed.launchAt !== undefined)
+          record.launchAt = parsed.launchAt ?? null;
+        if (parsed.endOfLifeAt !== undefined)
+          record.endOfLifeAt = parsed.endOfLifeAt ?? null;
+        if (parsed.availableFrom !== undefined)
+          record.availableFrom = parsed.availableFrom ?? null;
+        if (parsed.availableUntil !== undefined)
+          record.availableUntil = parsed.availableUntil ?? null;
+        if (parsed.minOrderQty !== undefined)
+          record.minOrderQty = parsed.minOrderQty ?? null;
+        if (parsed.maxOrderQty !== undefined)
+          record.maxOrderQty = parsed.maxOrderQty ?? null;
+        if (parsed.orderQtyIncrement !== undefined)
+          record.orderQtyIncrement = parsed.orderQtyIncrement ?? null;
+        if (parsed.requiresShipping !== undefined)
+          record.requiresShipping = parsed.requiresShipping;
+        if (parsed.isQuoteOnly !== undefined)
+          record.isQuoteOnly = parsed.isQuoteOnly;
+        if (parsed.omnibusExempt !== undefined)
+          record.omnibusExempt = parsed.omnibusExempt ?? false;
+        if (parsed.firstListedAt !== undefined)
+          record.firstListedAt = parsed.firstListedAt ?? null;
+        if (parsed.seoTitle !== undefined)
+          record.seoTitle = parsed.seoTitle ?? null;
+        if (parsed.seoDescription !== undefined)
+          record.seoDescription = parsed.seoDescription ?? null;
+        if (parsed.canonicalUrl !== undefined)
+          record.canonicalUrl = parsed.canonicalUrl ?? null;
+        if (parsed.offerChanges) record.updatedAt = nextCatalogVersion(record.updatedAt);
+      },
+      () => em.flush(),
+      async () => {
+        if (offerReplay) {
+          await restoreOffersFromSnapshot(em, record, offerReplay.after, offerReplay.before, (snapshots) => {
+            replayedOffers = snapshots;
+          }, offerEffects);
+        } else if (offerPlan) {
+          offerTranslationsHandled = await applyOfferChanges(em, record, offerPlan);
+        } else {
+          await syncOffers(em, record, parsed.offers);
+        }
+      },
+      () => syncCategoryAssignments(em, record, parsed.categoryIds),
+      () => syncProductTags(em, record, parsed.tags),
+      async () => {
+        if (!Object.keys(custom).length) return;
+        await setCustomFieldsIfAny({
+          dataEngine,
+          entityId: E.catalog.catalog_product,
+          recordId: record.id,
+          organizationId: record.organizationId,
+          tenantId: record.tenantId,
+          values: custom,
+          transactionalEm: em,
+          notify: false,
+        });
+      },
+      async () => {
+        if (!parsed.offerChanges) return;
+        const scope = offerProductScope(record);
+        const offers = await findWithDecryption(em, CatalogOffer, { ...scope, deletedAt: null }, {
+          orderBy: { createdAt: "asc", id: "asc" },
+          refresh: true,
+        }, scope);
+        offerSnapshots = offers.map(snapshotVersionedOffer);
+      },
+    ], { transaction: true, label: "catalog.products.update" }).catch(async (error: unknown) => {
+      if (isDuplicateOfferChannel(error)) await duplicateOfferChannel();
+      await rethrowProductUniqueConstraint(error);
+>>>>>>> 29a6af9629 (fix(catalog): prevent product saves from overwriting shared option templates (#13983) (#14490))
     });
     if (!record)
       throw new CrudHttpError(404, {
@@ -1964,6 +2519,7 @@ const updateProductCommand: CommandHandler<
         record.unitPriceBaseQuantity = null;
       }
     }
+<<<<<<< HEAD
     if (unitPriceInput.referenceProvided && record.unitPriceEnabled) {
       record.unitPriceReferenceUnit = unitPriceInput.referenceUnit ?? null;
     }
@@ -2117,6 +2673,27 @@ const updateProductCommand: CommandHandler<
         organizationId: record.organizationId,
         tenantId: record.tenantId,
         values: custom,
+=======
+    await commitOfferEffects(ctx, dataEngine, { tenantId: record.tenantId, organizationId: record.organizationId }, offerEffects);
+    if (assignedOptionSchema) {
+      await invalidateCrudCache(
+        ctx.container,
+        "catalog.optionschema",
+        {
+          id: assignedOptionSchema.template.id,
+          organizationId: record.organizationId,
+          tenantId: record.tenantId,
+        },
+        record.tenantId,
+        "command:catalog.products.update",
+      );
+      await emitCatalogQueryIndexEvent(ctx, {
+        entityType: E.catalog.catalog_option_schema_template,
+        recordId: assignedOptionSchema.template.id,
+        organizationId: record.organizationId,
+        tenantId: record.tenantId,
+        action: assignedOptionSchema.action,
+>>>>>>> 29a6af9629 (fix(catalog): prevent product saves from overwriting shared option templates (#13983) (#14490))
       });
     }
     await emitProductCrudChange({

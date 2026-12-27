@@ -812,6 +812,27 @@ export function createLocalId(): string {
   return Math.random().toString(36).slice(2, 10);
 }
 
+export function serializeProductOptionsForComparison(
+  options: ProductOptionInput[] | undefined,
+): string {
+  const list = Array.isArray(options) ? options : [];
+  const normalized = list
+    .map((option) => {
+      const title = option.title?.trim() ?? "";
+      const values = Array.isArray(option.values)
+        ? option.values
+            .map((value) => value.label?.trim() ?? "")
+            .filter((label) => label.length > 0)
+        : [];
+      if (!title && !values.length) return null;
+      return { title, values };
+    })
+    .filter(
+      (entry): entry is { title: string; values: string[] } => entry !== null,
+    );
+  return JSON.stringify(normalized);
+}
+
 export function buildOptionSchemaDefinition(
   options: ProductOptionInput[] | undefined,
   name: string,
