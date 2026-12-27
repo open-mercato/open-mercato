@@ -383,6 +383,37 @@ export function normalizeFormValues(value: FormValues | null | undefined, t?: Tr
   }
 }
 
+function buildSettingsPayload(values: FormValues, mode: Props['mode'], locale: string, publish: boolean): FormValues {
+  const { flatRateShippingAmount, flatRateShippingCurrencyCode, cartTemplateLines, ...formValues } = values
+  const flatRateAmount = toSubmittedAmountExact(flatRateShippingAmount, locale)
+  return {
+    ...formValues,
+    status: publish ? 'active' : values.status,
+    flatRateShipping: flatRateAmount === null
+      ? null
+      : { amount: flatRateAmount, currencyCode: readString(flatRateShippingCurrencyCode) || 'USD' },
+    flatRateShippingTaxRate: toSubmittedAmountExact(values.flatRateShippingTaxRate, locale),
+    ...(mode === 'link'
+      ? { cartTemplateLines: values.checkoutType === 'simple_checkout' ? toCartTemplateLinesPayload(readCartTemplateLineDrafts(cartTemplateLines), locale) : [] }
+      : {}),
+    fixedPriceAmount: toSubmittedAmountExact(values.fixedPriceAmount, locale),
+    fixedPriceOriginalAmount: toSubmittedAmountExact(values.fixedPriceOriginalAmount, locale),
+    customAmountMin: toSubmittedAmountExact(values.customAmountMin, locale),
+    customAmountMax: toSubmittedAmountExact(values.customAmountMax, locale),
+    priceListItems: normalizePriceListItems(values.priceListItems).map((item) => ({
+      ...item,
+      amount: toSubmittedAmountExact(item.amount, locale) ?? Number.NaN,
+    })),
+    customFields: collectCustomFieldValues(values),
+  }
+}
+
+function comparableSubmittedValue(value: unknown): string | undefined {
+  return JSON.stringify(value, (_key, entry: unknown) => isRecord(entry)
+    ? Object.fromEntries(Object.entries(entry).sort(([left], [right]) => left.localeCompare(right)))
+    : entry)
+}
+
 function readError(errors: Record<string, string>, path: string): string | undefined {
   if (!path) return undefined
   if (errors[path]) return errors[path]
@@ -1888,28 +1919,17 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
                   Object.fromEntries(unparseableAmountPaths.map((path) => [path, invalidNumberMessage])),
                 )
               }
-              const { flatRateShippingAmount, flatRateShippingCurrencyCode, cartTemplateLines, ...formValues } = values
-              const flatRateAmount = toSubmittedAmountExact(flatRateShippingAmount, locale)
-              const payload = {
-                ...formValues,
-                status: submitIntent === 'publish' ? 'active' : values.status,
-                flatRateShipping: flatRateAmount === null
-                  ? null
-                  : { amount: flatRateAmount, currencyCode: readString(flatRateShippingCurrencyCode) || 'USD' },
-                flatRateShippingTaxRate: toSubmittedAmountExact(values.flatRateShippingTaxRate, locale),
-                ...(mode === 'link'
-                  ? { cartTemplateLines: values.checkoutType === 'simple_checkout' ? toCartTemplateLinesPayload(readCartTemplateLineDrafts(cartTemplateLines), locale) : [] }
-                  : {}),
-                fixedPriceAmount: toSubmittedAmountExact(values.fixedPriceAmount, locale),
-                fixedPriceOriginalAmount: toSubmittedAmountExact(values.fixedPriceOriginalAmount, locale),
-                customAmountMin: toSubmittedAmountExact(values.customAmountMin, locale),
-                customAmountMax: toSubmittedAmountExact(values.customAmountMax, locale),
-                priceListItems: normalizePriceListItems(values.priceListItems).map((item) => ({
-                  ...item,
-                  amount: toSubmittedAmountExact(item.amount, locale) ?? Number.NaN,
-                })),
-                customFields: collectCustomFieldValues(values),
-              }
+              const submitted = buildSettingsPayload(values, mode, locale, submitIntent === 'publish')
+              const previous = buildSettingsPayload(initialValues, mode, locale, false)
+              const preserveUnchangedSettings = Boolean(recordId)
+                && mode === 'link'
+                && values.checkoutType === 'simple_checkout'
+                && initialValues.checkoutType === 'simple_checkout'
+                && values.pricingMode === initialValues.pricingMode
+              const payload = preserveUnchangedSettings
+                ? Object.fromEntries(Object.entries(submitted).filter(([key, value]) =>
+                    comparableSubmittedValue(value) !== comparableSubmittedValue(previous[key])))
+                : submitted
               const endpoint = `/api/checkout/${mode === 'link' ? 'links' : 'templates'}${recordId ? `/${encodeURIComponent(recordId)}` : ''}`
               let response: { id?: string; slug?: string; ok?: boolean; roundedAmounts?: RoundedAmountNotice[] }
               try {

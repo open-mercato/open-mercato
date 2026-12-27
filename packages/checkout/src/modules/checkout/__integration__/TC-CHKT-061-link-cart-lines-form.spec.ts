@@ -6,10 +6,10 @@ import { createProductFixture, deleteCatalogProductIfExists } from '@open-mercat
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { bumpRecordViaApi, expectConflictBanner } from '@open-mercato/core/helpers/integration/optimisticLockUi'
 import { fillControlledInput } from '@open-mercato/core/helpers/integration/ui'
-import { deleteCheckoutEntityIfExists, readLink } from './helpers/fixtures'
+import { createLinkFixture, deleteCheckoutEntityIfExists, readLink } from './helpers/fixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['checkout', 'catalog', 'customers', 'currencies'],
+  dependsOnModules: ['checkout', 'audit_logs', 'catalog', 'customers', 'currencies'],
 }
 
 type SavedLine = { productId: string; name: string; unitPriceOverride: { amount: string; currencyCode: string } | null; currencyCode: string }
@@ -82,6 +82,45 @@ async function deleteCartTemplateRows(linkId: string | null): Promise<void> {
  * error; a stale save surfaces the record-conflict message (C20: lines are guarded by the link).
  */
 test.describe('TC-CHKT-061: link form cart lines', () => {
+  test('a line-only UI save preserves the whole persisted record including null settings and sparse customer fields', async ({ page, request }) => {
+    const stamp = `${Date.now()}-${randomUUID().slice(0, 8)}`
+    const productTitle = `QA Preservation ${stamp}`
+    let token: string | null = null
+    let productId: string | null = null
+    let linkId: string | null = null
+    try {
+      token = await getAuthToken(request)
+      productId = await createProductFixture(request, token, { title: productTitle, sku: `QA-PRESERVE-${stamp}` })
+      const input = { name: `QA TC-CHKT-061 preservation ${stamp}`, pricingMode: 'fixed' as const,
+        checkoutType: 'simple_checkout', gatewayProviderKey: 'mock', status: 'draft' as const, cartTemplateLines: [] }
+      linkId = (await createLinkFixture(request, token, input)).id
+      const before = await readLink(request, token, linkId) as unknown as Record<string, unknown>
+      expect(before).toMatchObject({ primaryColor: null, secondaryColor: null, backgroundColor: null,
+        fixedPriceCurrencyCode: null, customAmountCurrencyCode: null })
+      const customerFields = before.customerFieldsSchema as Array<Record<string, unknown>>
+      expect(customerFields.length).toBeGreaterThan(0)
+      expect(customerFields.every((field) => !Object.hasOwn(field, 'options'))).toBe(true)
+      await login(page, 'admin')
+      await openLinkEditor(page, linkId, 0)
+      const line = await addLineWithProduct(page, productTitle)
+      await line.getByRole('spinbutton').fill('3')
+      await line.getByLabel('Fixed gross price of line 1').fill('12.34')
+      await saveAndReturnToList(page)
+      const after = await readLink(request, token, linkId) as unknown as Record<string, unknown>
+      const { updatedAt: beforeVersion, cartTemplateLines: beforeLines, ...beforeSettings } = before
+      const { updatedAt: afterVersion, cartTemplateLines: afterLines, ...afterSettings } = after
+      expect(beforeLines).toEqual([])
+      expect(afterLines).toEqual([expect.objectContaining({ productId, quantity: 3,
+        unitPriceOverride: { amount: '12.34', currencyCode: 'USD' } })])
+      expect(afterVersion).not.toBe(beforeVersion)
+      expect(afterSettings).toEqual(beforeSettings)
+    } finally {
+      await deleteCheckoutEntityIfExists(request, token, 'links', linkId)
+      await deleteCartTemplateRows(linkId)
+      await deleteCatalogProductIfExists(request, token, productId)
+    }
+  })
+
   test('creates, reorders, reprices and removes cart lines; refuses a second currency; surfaces a conflict', async ({ page, request }) => {
     test.setTimeout(180_000)
     const stamp = `${Date.now()}-${randomUUID().slice(0, 8)}`

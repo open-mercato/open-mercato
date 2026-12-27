@@ -91,13 +91,13 @@ function persistedRecord() {
 
 type SubmitHandler = (values: Record<string, unknown>, context?: unknown) => Promise<void>
 
-async function renderPersistedForm(mode: 'link' | 'template') {
+async function renderPersistedForm(mode: 'link' | 'template', overrides: Record<string, unknown> = {}) {
   capturedCrudFormProps.current = null
   mockReadApiResultOrThrow.mockReset()
   mockReadApiResultOrThrow.mockImplementation(async (url: string, init?: { method?: string }) => {
     if (init?.method === 'PUT') return { ok: true }
     if (url.startsWith('/api/payment_gateways/providers')) return { items: [] }
-    if (url.startsWith(`/api/checkout/${mode === 'link' ? 'links' : 'templates'}/${RECORD_ID}`)) return persistedRecord()
+    if (url.startsWith(`/api/checkout/${mode === 'link' ? 'links' : 'templates'}/${RECORD_ID}`)) return { ...persistedRecord(), ...overrides }
     return { items: [] }
   })
   render(<LinkTemplateForm mode={mode} recordId={RECORD_ID} />)
@@ -192,5 +192,49 @@ describe('LinkTemplateForm price list exact amounts (PR #7324 finding F3)', () =
         { id: 'eth', description: 'ETH', amount: EXACT_AMOUNT, currencyCode: 'ETH' },
       ])
     })
+  })
+})
+
+
+describe('simple checkout link edit preservation', () => {
+  const existingLine = {
+    id: '00000000-0000-4000-8000-000000000001',
+    productId: '00000000-0000-4000-8000-000000000002',
+    name: 'Beans', quantity: 1, currencyCode: 'USD', unitPriceOverride: null,
+  }
+  const storedSettings = {
+    checkoutType: 'simple_checkout', pricingMode: 'fixed',
+    primaryColor: null, secondaryColor: null, backgroundColor: null,
+    fixedPriceCurrencyCode: null, customAmountCurrencyCode: null,
+    customerFieldsSchema: [{ key: 'name', label: 'Name', kind: 'text', required: true }],
+    cartTemplateLines: [existingLine],
+  }
+
+  it('submits only changed lines while preserving every untouched persisted setting', async () => {
+    const { initialValues, onSubmit } = await renderPersistedForm('link', storedSettings)
+    const lines = initialValues.cartTemplateLines as Array<Record<string, unknown>>
+    await act(async () => onSubmit({ ...initialValues, cartTemplateLines: [{ ...lines[0], quantity: '3' }] }))
+    const body = readSubmittedBody()
+    expect(Object.keys(body)).toEqual(['cartTemplateLines'])
+    expect(body.cartTemplateLines).toEqual([expect.objectContaining({ id: existingLine.id, quantity: 3 })])
+    expect({ ...storedSettings, ...body, cartTemplateLines: undefined }).toEqual({ ...storedSettings, cartTemplateLines: undefined })
+  })
+
+  it('omits unchanged child lines on a header-only save', async () => {
+    const { initialValues, onSubmit } = await renderPersistedForm('link', storedSettings)
+    await act(async () => onSubmit({ ...initialValues, title: 'New title' }))
+    expect(readSubmittedBody()).toEqual({ title: 'New title' })
+  })
+
+  it('retains explicit null, false and empty-array edits', async () => {
+    const { initialValues, onSubmit } = await renderPersistedForm('link', storedSettings)
+    await act(async () => onSubmit({ ...initialValues, primaryColor: null, sendStartEmail: false, cartTemplateLines: [] }))
+    expect(readSubmittedBody()).toEqual({ primaryColor: null, sendStartEmail: false, cartTemplateLines: [] })
+  })
+
+  it.each([{ checkoutType: 'pay_link' }, { pricingMode: 'custom_amount' }])('retains complete pricing defaults for a mode transition %j', async (changes) => {
+    const { initialValues, onSubmit } = await renderPersistedForm('link', storedSettings)
+    await act(async () => onSubmit({ ...initialValues, ...changes }))
+    expect(readSubmittedBody()).toMatchObject({ ...changes, fixedPriceCurrencyCode: 'USD', customAmountCurrencyCode: 'USD' })
   })
 })
