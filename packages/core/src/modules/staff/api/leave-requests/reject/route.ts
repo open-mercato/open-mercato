@@ -47,7 +47,13 @@ export async function POST(req: Request) {
   try {
     const { ctx, translate } = await buildContext(req)
     const body = await req.json().catch(() => ({}))
-    const input = parseScopedCommandInput(staffLeaveRequestDecisionSchema, body, ctx, translate)
+    const { decidedByUserId: _ignoredDecidedByUserId, ...sanitizedInput } = parseScopedCommandInput(
+      staffLeaveRequestDecisionSchema,
+      body,
+      ctx,
+      translate,
+    )
+    const input: StaffLeaveRequestDecisionInput = sanitizedInput
 
     const auth = ctx.auth
     const tenantId = auth?.tenantId ?? ''

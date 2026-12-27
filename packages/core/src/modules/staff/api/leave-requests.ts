@@ -300,8 +300,7 @@ const crud = makeCrudRoute({
           throw new CrudHttpError(403, { error: translate('staff.leaveRequests.errors.forbidden', 'Forbidden') })
         }
         const payload = raw && typeof raw === 'object' ? { ...(raw as Record<string, unknown>) } : {}
-        const actorUserId = resolveActorUserId(ctx)
-        if (actorUserId) payload.submittedByUserId = actorUserId
+        payload.submittedByUserId = resolveActorUserId(ctx)
         if (!access.canManage) {
           if (!access.memberId) {
             throw new CrudHttpError(400, { error: translate('staff.leaveRequests.errors.profileRequired', 'Create your profile first.') })
