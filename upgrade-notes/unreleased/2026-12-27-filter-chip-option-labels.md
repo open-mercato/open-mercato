@@ -1,4 +1,8 @@
-## Active filter chips show option labels
+---
+pr: 14589
+---
+
+## Active filter chips show option labels (#14589)
 
 No database migration and no action needed.
 
