@@ -3,8 +3,10 @@ import * as React from 'react'
 import { ListFilter } from 'lucide-react'
 import { Button } from '../primitives/button'
 import { SearchInput } from '../primitives/search-input'
-import { FilterDef, FilterOverlay, FilterValues } from './FilterOverlay'
+import { FilterDef, FilterOption, FilterOverlay, FilterValues } from './FilterOverlay'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+
+type OptionsLoader = NonNullable<FilterDef['loadOptions']>
 
 export type FilterBarProps = {
   searchValue?: string
@@ -61,6 +63,31 @@ export function FilterBar({
   const [searchDraft, setSearchDraft] = React.useState(searchValue ?? '')
   const searchInputRef = React.useRef<HTMLInputElement>(null)
   const lastAppliedSearchRef = React.useRef<string | null>(null)
+
+  // The overlay keeps only the latest page of async options and drops it with the search query, so
+  // every label a loader returned is remembered here for the chips of the values picked from it.
+  const [loadedLabels, setLoadedLabels] = React.useState<Record<string, Record<string, string>>>({})
+  const recordingLoadersRef = React.useRef(new Map<string, { source: OptionsLoader; recording: OptionsLoader }>())
+  const overlayFilters = React.useMemo(() => {
+    const rememberLabels = (filterId: string, options: FilterOption[]) => setLoadedLabels((prev) => ({
+      ...prev,
+      [filterId]: { ...prev[filterId], ...Object.fromEntries(options.map((option) => [option.value, option.label])) },
+    }))
+    return filters.map((filter) => {
+      const source = filter.loadOptions
+      if (!source) return filter
+      // The overlay reloads whenever the loader identity changes, so one source keeps one wrapper.
+      const known = recordingLoadersRef.current.get(filter.id)
+      if (known?.source === source) return { ...filter, loadOptions: known.recording }
+      const recording: OptionsLoader = async (query) => {
+        const options = await source(query)
+        if (Array.isArray(options)) rememberLabels(filter.id, options)
+        return options
+      }
+      recordingLoadersRef.current.set(filter.id, { source, recording })
+      return { ...filter, loadOptions: recording }
+    })
+  }, [filters])
 
   React.useLayoutEffect(() => {
     const next = searchValue ?? ''
@@ -151,9 +178,9 @@ export function FilterBar({
                 const formatted = f.formatValue(String(val))
                 if (formatted) return formatted
               }
-              if (f.type === 'select' && f.options) {
-                const o = f.options.find((o) => o.value === val)
-                return o ? o.label : String(val)
+              if (typeof val === 'string') {
+                const optionLabel = f.options?.find((o) => o.value === val)?.label ?? loadedLabels[f.id]?.[val]
+                if (optionLabel) return optionLabel
               }
               if (typeof val === 'object' && val.from == null && val.to == null) return null
               if (typeof val === 'object') {
@@ -190,7 +217,7 @@ export function FilterBar({
       )}
       <FilterOverlay
         title={t('ui.filterOverlay.title', 'Filters')}
-        filters={filters}
+        filters={overlayFilters}
         initialValues={values}
         open={open}
         onOpenChange={setOpen}
