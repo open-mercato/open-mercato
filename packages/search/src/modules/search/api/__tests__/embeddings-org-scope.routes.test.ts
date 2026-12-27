@@ -1,0 +1,172 @@
+/** @jest-environment node */
+
+const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+const ORG_A = '22222222-2222-4222-8222-222222222222'
+const ORG_B = '33333333-3333-4333-8333-333333333333'
+
+const mockGetAuthFromRequest = jest.fn()
+const mockCreateRequestContainer = jest.fn()
+const mockLoadAcl = jest.fn()
+const mockAcquireReindexLock = jest.fn()
+const mockClearReindexLock = jest.fn()
+const mockGetReindexLockStatus = jest.fn()
+const mockReindexAll = jest.fn()
+const mockCancelReindexProgress = jest.fn()
+const mockVectorCount = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/auth/server', () => ({
+  getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
+}))
+jest.mock('@open-mercato/shared/lib/di/container', () => ({
+  createRequestContainer: (...args: unknown[]) => mockCreateRequestContainer(...args),
+}))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    locale: 'en',
+    t: (_key: string, fallback?: string) => fallback ?? _key,
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
+}))
+jest.mock('../../lib/reindex-lock', () => ({
+  acquireReindexLock: (...args: unknown[]) => mockAcquireReindexLock(...args),
+  clearReindexLock: (...args: unknown[]) => mockClearReindexLock(...args),
+  getReindexLockStatus: (...args: unknown[]) => mockGetReindexLockStatus(...args),
+}))
+jest.mock('../../lib/embedding-config', () => ({
+  resolveEmbeddingConfigResult: jest.fn(async () => ({ config: null, source: 'env' })),
+  resolveEmbeddingRuntimeConfig: jest.fn(async () => ({ config: null, source: 'env' })),
+  resolveEmbeddingConfig: jest.fn(async () => null),
+  getConfiguredProviders: jest.fn(() => ['openai']),
+  getEffectiveDimension: jest.fn(() => 1536),
+}))
+jest.mock('../../lib/auto-indexing', () => ({
+  envDisablesAutoIndexing: jest.fn(() => false),
+  resolveAutoIndexingEnabled: jest.fn(async () => true),
+}))
+jest.mock('../../lib/reindex-scope', () => ({
+  resolveReindexOrganizationScope: jest.fn(async () => ({ ok: true, organizationIds: [ORG_B] })),
+  canReadReindexProgress: jest.fn(() => true),
+}))
+jest.mock('../../lib/reindex-progress', () => ({
+  ...jest.requireActual('../../lib/reindex-progress'),
+  resolveOptionalProgressService: jest.fn(() => null),
+  ensureReindexProgressJob: jest.fn(async () => null),
+  completeReindexProgress: jest.fn(async () => undefined),
+  failReindexProgress: jest.fn(async () => undefined),
+  cancelReindexProgress: (...args: unknown[]) => mockCancelReindexProgress(...args),
+}))
+jest.mock('@open-mercato/shared/lib/indexers/status-log', () => ({
+  recordIndexerLog: jest.fn(async () => undefined),
+}))
+
+import { POST as reindexEmbeddingsPost } from '../embeddings/reindex/route'
+import { POST as cancelReindexPost } from '../embeddings/reindex/cancel/route'
+import { GET as getEmbeddingsSettings } from '../embeddings/route'
+
+describe('Search embeddings org isolation (#13899: home org A, limited role on org B)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockAcquireReindexLock.mockResolvedValue({ acquired: true })
+    mockClearReindexLock.mockResolvedValue(undefined)
+    mockGetReindexLockStatus.mockResolvedValue(null)
+    mockReindexAll.mockResolvedValue({ entitiesProcessed: 1, recordsIndexed: 0, jobsEnqueued: 0, errors: [] })
+    mockCancelReindexProgress.mockResolvedValue(undefined)
+    mockVectorCount.mockResolvedValue(7)
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'user-a-limited-to-b',
+      tenantId: TENANT_ID,
+      orgId: ORG_A,
+      roles: ['org-b-search-admin'],
+      isSuperAdmin: false,
+    })
+    mockLoadAcl.mockResolvedValue({
+      isSuperAdmin: false,
+      features: ['search.reindex', 'search.settings.view'],
+      organizations: [ORG_B],
+    })
+    const em = {
+      getKysely: jest.fn(() => ({})),
+      find: jest.fn(async (Entity: { name?: string }) => {
+        if (Entity?.name === 'Organization') {
+          return [
+            { id: ORG_A, isActive: true, descendantIds: [] },
+            { id: ORG_B, isActive: true, descendantIds: [] },
+          ]
+        }
+        return []
+      }),
+    }
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        if (name === 'rbacService') return { loadAcl: mockLoadAcl }
+        if (name === 'searchIndexer') return { reindexAllToVector: mockReindexAll, reindexEntityToVector: mockReindexAll }
+        if (name === 'vectorDrivers') {
+          return [{ id: 'pgvector', isHealthy: async () => true, count: mockVectorCount, getTableDimension: async () => 1536 }]
+        }
+        if (name === 'vectorIndexService') return { isAvailable: () => true }
+        throw new Error(`Unexpected dependency: ${name}`)
+      },
+    })
+  })
+
+  it('POST /api/search/embeddings/reindex scopes lock and event to org B, never home org A', async () => {
+    const res = await reindexEmbeddingsPost(
+      new Request('http://localhost/api/search/embeddings/reindex', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Cookie: `om_selected_org=${ORG_B}` },
+        body: JSON.stringify({}),
+      }),
+    )
+
+    expect(res.status).toBe(200)
+    expect(mockAcquireReindexLock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_B }),
+    )
+    expect(mockReindexAll).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_B }),
+    )
+  })
+
+  it('GET /api/search/embeddings counts documents in org B, never home org A', async () => {
+    const res = await getEmbeddingsSettings(new Request('http://localhost/api/search/embeddings'))
+    expect(res.status).toBe(200)
+    expect(mockVectorCount).toHaveBeenCalledWith({ tenantId: TENANT_ID, organizationId: ORG_B })
+  })
+
+  it('POST /api/search/embeddings/reindex/cancel uses resolved org B and rejects unauthorized home org A with 422', async () => {
+    const okRes = await cancelReindexPost(
+      new Request('http://localhost/api/search/embeddings/reindex/cancel', {
+        method: 'POST',
+        headers: { Cookie: `om_selected_org=${ORG_B}` },
+      }),
+    )
+    expect(okRes.status).toBe(200)
+    expect(mockClearReindexLock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, 'vector', ORG_B)
+    expect(mockCancelReindexProgress).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_B }),
+    )
+
+    const rejectedRes = await cancelReindexPost(
+      new Request('http://localhost/api/search/embeddings/reindex/cancel', {
+        method: 'POST',
+        headers: { Cookie: `om_selected_org=${ORG_A}` },
+      }),
+    )
+    expect(rejectedRes.status).toBe(422)
+    expect(mockClearReindexLock).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects selecting unauthorized home org A with 422 on reindex', async () => {
+    const reindexRes = await reindexEmbeddingsPost(
+      new Request('http://localhost/api/search/embeddings/reindex', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Cookie: `om_selected_org=${ORG_A}` },
+        body: JSON.stringify({}),
+      }),
+    )
+    expect(reindexRes.status).toBe(422)
+    expect(mockAcquireReindexLock).not.toHaveBeenCalled()
+  })
+})

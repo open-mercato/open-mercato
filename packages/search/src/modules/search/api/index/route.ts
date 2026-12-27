@@ -50,6 +50,7 @@ export async function GET(req: Request) {
   const offset = parseOffset(url.searchParams.get('offset'))
 
   const container = await createRequestContainer()
+  let logOrganizationId: string | null = null
   try {
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const emptyPage = { entries: [], limit, offset }
@@ -197,6 +198,7 @@ export async function DELETE(req: Request) {
   }
 
   const container = await createRequestContainer()
+  let logOrganizationId: string | null = null
   try {
     const vectorStoreResolver = tryResolve<VectorStoreResolver>(container, 'vectorStoreResolver')
     if (vectorStoreResolver) {
@@ -262,6 +264,8 @@ export async function DELETE(req: Request) {
         ? scope.filterIds
         : [undefined]
 
+    logOrganizationId = selectedOrganizationId
+      ?? (Array.isArray(scope.filterIds) && scope.filterIds.length === 1 ? scope.filterIds[0] : null)
     const scopes = new Set<string>()
     const registerScope = (org: string | undefined) => {
       const key = org ?? '__null__'
@@ -270,7 +274,7 @@ export async function DELETE(req: Request) {
     for (const organizationId of purgeOrganizationIds) {
       if (organizationId === undefined) {
         registerScope(undefined)
-        if (auth.orgId) registerScope(auth.orgId)
+        if (logOrganizationId) registerScope(logOrganizationId)
       } else {
         registerScope(organizationId)
       }
@@ -286,7 +290,7 @@ export async function DELETE(req: Request) {
           : 'Vector purge requested for all entities',
         entityType: entityIdParam ?? null,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId: logOrganizationId,
         details: { entityIds },
       },
     ).catch(() => undefined)
@@ -361,7 +365,7 @@ export async function DELETE(req: Request) {
           : 'Vector purge completed for all entities',
         entityType: entityIdParam ?? null,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId: logOrganizationId,
         details: { entityIds },
       },
     ).catch(() => undefined)
@@ -397,7 +401,7 @@ export async function DELETE(req: Request) {
           : 'Vector purge failed for all entities',
         entityType: entityIdParam ?? null,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId: logOrganizationId,
         details: { error: errorMessage },
       },
     ).catch(() => undefined)

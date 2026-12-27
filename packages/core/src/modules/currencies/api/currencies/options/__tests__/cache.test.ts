@@ -37,10 +37,15 @@ const cache = {
   set: jest.fn(),
 } as { get: jest.Mock; set: jest.Mock }
 
+const organizationScopeService = {
+  resolveForRequest: jest.fn(),
+}
+
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'em') return em
     if (name === 'cache') return cache
+    if (name === 'organizationScopeService') return organizationScopeService
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -82,6 +87,12 @@ describe('GET /api/currencies/options caching', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     process.env = { ...ORIGINAL_ENV }
+    organizationScopeService.resolveForRequest.mockResolvedValue({
+      tenantId,
+      selectedId: orgId,
+      filterIds: [orgId],
+      allowedIds: [orgId],
+    })
   })
 
   afterAll(() => {

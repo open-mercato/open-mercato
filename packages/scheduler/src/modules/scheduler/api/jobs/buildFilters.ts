@@ -51,8 +51,34 @@ export async function buildSchedulerJobsFilters(
   const rawOrgIds = Array.isArray(ctx.organizationIds)
     ? ctx.organizationIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
     : []
-  const orgIdsForVisibility =
-    rawOrgIds.length > 0 ? rawOrgIds : ctx.auth?.orgId ? [ctx.auth.orgId] : []
+  const scopedFilterIds = Array.isArray(ctx.organizationScope?.filterIds)
+    ? ctx.organizationScope.filterIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    : null
+  const scopedAllowedIds = Array.isArray(ctx.organizationScope?.allowedIds)
+    ? ctx.organizationScope.allowedIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    : null
+  if (
+    (scopedFilterIds !== null && scopedFilterIds.length === 0)
+    || (scopedAllowedIds !== null && scopedAllowedIds.length === 0)
+  ) {
+    filters.id = { $eq: '00000000-0000-0000-0000-000000000000' }
+    return filters
+  }
+  const authOrgId = typeof ctx.auth?.orgId === 'string' && ctx.auth.orgId.trim().length > 0
+    ? ctx.auth.orgId.trim()
+    : null
+  const authOrgAllowed = authOrgId !== null
+    && (!ctx.organizationScope || (
+      (scopedAllowedIds === null || scopedAllowedIds.includes(authOrgId))
+      && (scopedFilterIds === null || scopedFilterIds.includes(authOrgId))
+    ))
+  const orgIdsForVisibility = rawOrgIds.length > 0
+    ? rawOrgIds
+    : scopedFilterIds && scopedFilterIds.length > 0
+      ? scopedFilterIds
+      : authOrgAllowed
+        ? [authOrgId]
+        : []
 
   const visibilityBranches: Record<string, unknown>[] = []
   if (hasAllOrganizationsScope) {

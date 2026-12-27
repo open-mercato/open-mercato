@@ -163,13 +163,29 @@ export class ScimTokenService {
 
   async revokeToken(tokenId: string, scope: SsoAdminScope): Promise<void> {
     const where: Record<string, unknown> = { id: tokenId }
-    if (!scope.isSuperAdmin) where.organizationId = scope.organizationId
+    if (!scope.isSuperAdmin) {
+      if (!scope.organizationId) {
+        throw new ScimTokenError('Organization context is required', 403, { key: 'sso.errors.organizationRequired' })
+      }
+      where.organizationId = scope.organizationId
+    }
 
-    const token = await this.em.findOne(ScimToken, where)
-    if (!token) throw new ScimTokenError('SCIM token not found', 404, { key: 'sso.errors.scimTokenNotFound' })
+    const revoke = async (em: EntityManager): Promise<ScimToken> => {
+      const token = await em.findOne(ScimToken, where)
+      if (!token) throw new ScimTokenError('SCIM token not found', 404, { key: 'sso.errors.scimTokenNotFound' })
 
-    token.isActive = false
-    await this.em.flush()
+      if (this.ssoAuthorizationService) {
+        await this.ssoAuthorizationService.assertFeature(em, token, scope.actorUserId ?? null, 'sso.scim.manage')
+      }
+
+      token.isActive = false
+      await em.flush()
+      return token
+    }
+
+    const token = this.ssoAuthorizationService
+      ? await this.em.transactional((txEm) => revoke(txEm as EntityManager))
+      : await revoke(this.em)
     const cache = this.cache
     if (cache) {
       try {
@@ -184,7 +200,12 @@ export class ScimTokenService {
 
   async listTokens(ssoConfigId: string, scope: SsoAdminScope): Promise<ScimTokenPublic[]> {
     const where: Record<string, unknown> = { ssoConfigId }
-    if (!scope.isSuperAdmin) where.organizationId = scope.organizationId
+    if (!scope.isSuperAdmin) {
+      if (!scope.organizationId) {
+        throw new ScimTokenError('Organization context is required', 403, { key: 'sso.errors.organizationRequired' })
+      }
+      where.organizationId = scope.organizationId
+    }
 
     const tokens = await this.em.find(ScimToken, where, {
       orderBy: { createdAt: 'desc' },

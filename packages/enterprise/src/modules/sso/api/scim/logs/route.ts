@@ -14,7 +14,7 @@ export const metadata = {
 
 export async function GET(req: Request) {
   try {
-    const { scope } = await resolveSsoAdminContext(req)
+    const { scope, container: resolvedContainer } = await resolveSsoAdminContext(req)
 
     const url = new URL(req.url)
     const ssoConfigId = url.searchParams.get('ssoConfigId')
@@ -28,7 +28,7 @@ export async function GET(req: Request) {
       where.organizationId = scope.organizationId
     }
 
-    const container = await createRequestContainer()
+    const container = resolvedContainer ?? await createRequestContainer()
     const em = container.resolve<EntityManager>('em')
 
     const logs = await findWithDecryption(
