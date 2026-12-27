@@ -128,26 +128,52 @@ test('monorepo dev-entrypoint.sh authorizes bundled Compose Postgres on normal a
   assert.deepEqual(skipRebuildCalls, ['dev --allow-remote-database=mercato-postgres-local:5432/open-mercato'])
 
   // External host must NOT be auto-authorized so dev-database-write-guard.mjs still refuses writes.
-  const externalCalls = harness.run({
-    DATABASE_URL: 'postgres://owner:secret@prod-db.example.com:5432/open-mercato',
-  })
+  const externalDbUrl = 'postgres://owner:secret@prod-db.example.com:5432/open-mercato'
+  const externalCalls = harness.run({ DATABASE_URL: externalDbUrl })
   assert.equal(externalCalls.at(-1), 'dev')
+  await assert.rejects(
+    assertDatabaseWriteAllowed({
+      projectDir: path.join(harness.appDir, 'apps', 'mercato'),
+      env: { DATABASE_URL: externalDbUrl },
+      argv: [],
+      input: {},
+      output: {},
+    }),
+    /Remote database writes are blocked for prod-db\.example\.com:5432\/open-mercato/,
+  )
 })
 
-test('create-app template dev-entrypoint.sh authorizes bundled postgres service and withholds authorization for external hosts', (t) => {
+test('create-app template dev-entrypoint.sh authorizes bundled postgres service and withholds authorization for external hosts', async (t) => {
   const harness = createEntrypointHarness({
     entrypointRelPath: 'packages/create-app/template/docker/scripts/dev-entrypoint.sh',
     isMonorepo: false,
   })
   t.after(() => harness.cleanup())
 
-  const bundledCalls = harness.run({
-    DATABASE_URL: 'postgres://postgres:postgres@postgres:5432/open-mercato',
-  })
+  const bundledDbUrl = 'postgres://postgres:postgres@postgres:5432/open-mercato'
+  const bundledCalls = harness.run({ DATABASE_URL: bundledDbUrl })
   assert.equal(bundledCalls.at(-1), 'dev --allow-remote-database=postgres:5432/open-mercato')
-
-  const externalCalls = harness.run({
-    DATABASE_URL: 'postgres://owner:secret@prod-db.example.com:5432/open-mercato',
+  const bundledArg = bundledCalls.at(-1).slice('dev '.length)
+  const allowed = await assertDatabaseWriteAllowed({
+    projectDir: harness.appDir,
+    env: { DATABASE_URL: bundledDbUrl },
+    argv: [bundledArg],
+    input: {},
+    output: {},
   })
+  assert.equal(allowed.target, 'postgres:5432/open-mercato')
+
+  const externalDbUrl = 'postgres://owner:secret@prod-db.example.com:5432/open-mercato'
+  const externalCalls = harness.run({ DATABASE_URL: externalDbUrl })
   assert.equal(externalCalls.at(-1), 'dev')
+  await assert.rejects(
+    assertDatabaseWriteAllowed({
+      projectDir: harness.appDir,
+      env: { DATABASE_URL: externalDbUrl },
+      argv: [],
+      input: {},
+      output: {},
+    }),
+    /Remote database writes are blocked for prod-db\.example\.com:5432\/open-mercato/,
+  )
 })
