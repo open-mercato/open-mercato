@@ -339,8 +339,8 @@ type ResolvedLine = JournalEntryPostCore['lines'][number] & { currencyId: string
 /**
  * Resolves every line's currency, rate and original amount at write time and
  * enforces the two consistency rules: `amountCurrency x exchangeRate`
- * matches the base `debit`/`credit` within half the smallest base-currency
- * unit (lines with `amountCurrency = 0` exempt), and a line on an account
+ * matches the base `debit`/`credit` exactly for base lines, within half a unit
+ * for foreign lines (exchange differences exempt), and a line on an account
  * that has a currency carries that currency.
  */
 function resolvePostingLines(
@@ -364,7 +364,8 @@ function resolvePostingLines(
         ),
       })
     }
-    if (!isLineConsistent(resolved.value, line, refs.baseCurrency.decimalPlaces)) {
+    const strictBaseId = input.type === 'REVERSAL' ? undefined : refs.baseCurrency.id
+    if (!isLineConsistent(resolved.value, line, refs.baseCurrency.decimalPlaces, strictBaseId)) {
       throw new CrudHttpError(422, {
         error: translate(
           'ledger.errors.lineAmountInconsistent',

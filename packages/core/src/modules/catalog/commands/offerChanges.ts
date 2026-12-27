@@ -35,6 +35,10 @@ export function offerProductScope(product: CatalogProduct) {
   return { product: product.id, tenantId: product.tenantId, organizationId: product.organizationId }
 }
 
+function offerTenantScope(scope: Scope): Scope {
+  return { tenantId: scope.tenantId, organizationId: scope.organizationId }
+}
+
 export async function assertOfferVersion(
   ctx: CommandRuntimeContext,
   record: CatalogOffer | null | undefined,
@@ -208,7 +212,7 @@ export async function applyOfferChanges(
   plan: OfferChangePlan,
 ) {
   if (plan.deletes.length) {
-    const translations = await captureDeletedTranslations(em, offerProductScope(product), plan.deletes.map(({ record }) => ({
+    const translations = await captureDeletedTranslations(em, offerTenantScope(product), plan.deletes.map(({ record }) => ({
       entityType: E.catalog.catalog_offer, entityId: record.id,
     })))
     for (const translation of translations) {
@@ -248,9 +252,10 @@ export async function commitOfferEffects(
   scope: Scope,
   effects: OfferChangeEffect[],
 ) {
+  const tenantScope = offerTenantScope(scope)
   for (const { id, action, custom, afterSuccess, translationsHandled } of effects) {
-    await setCustomFieldsIfAny({ dataEngine, entityId: E.catalog.catalog_offer, recordId: id, ...scope, values: custom })
-    await emitCatalogQueryIndexEvent(ctx, { entityType: E.catalog.catalog_offer, recordId: id, ...scope, action, translationsHandled })
+    await setCustomFieldsIfAny({ dataEngine, entityId: E.catalog.catalog_offer, recordId: id, ...tenantScope, values: custom })
+    await emitCatalogQueryIndexEvent(ctx, { entityType: E.catalog.catalog_offer, recordId: id, ...tenantScope, action, translationsHandled })
     await afterSuccess?.(id)
   }
 }

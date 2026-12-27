@@ -303,21 +303,20 @@ export function MitigationActionsSection({
   ], [locale, translate])
 
   return (
-    <section className="space-y-4 rounded-lg border border-border bg-card p-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-1">
-          <h2 className="text-lg font-semibold">{translate('eudr.mitigationActions.title')}</h2>
-          <p className="text-sm text-muted-foreground">{translate('eudr.mitigationActions.description')}</p>
-        </div>
-        <Button type="button" onClick={openCreateDialog}>
-          <Plus className="size-4" aria-hidden="true" />
-          {translate('eudr.mitigationActions.actions.add')}
-        </Button>
-      </div>
-
+    <section id="mitigation-actions" className="scroll-mt-20">
       <DataTable<MitigationActionRow>
-        title={translate('eudr.mitigationActions.tableTitle')}
+        title={translate('eudr.mitigationActions.title')}
+        titleHelp={{
+          title: translate('eudr.mitigationActions.title'),
+          body: translate('eudr.mitigationActions.description'),
+        }}
         titleHeadingLevel={2}
+        actions={(
+          <Button type="button" onClick={openCreateDialog}>
+            <Plus className="size-4" aria-hidden="true" />
+            {translate('eudr.mitigationActions.actions.add')}
+          </Button>
+        )}
         columns={columns}
         data={rows}
         isLoading={loading}
@@ -349,7 +348,8 @@ export function MitigationActionsSection({
           />
         )}
         perspective={{ tableId: 'eudr.risk_assessments.detail.mitigation_actions' }}
-        disableRowClick
+        rowClickActionIds={['edit']}
+        stickyFirstColumn
         stickyActionsColumn
       />
 
@@ -389,11 +389,14 @@ export function MitigationActionsSection({
                 notes: optionalText(values.notes),
               }
               if (dialogMode === 'edit' && editingRow) {
+                const changes = Object.fromEntries(Object.entries(payload).filter(([field]) =>
+                  field !== 'riskAssessmentId' && values[field] !== initialValues[field],
+                ))
                 await withScopedApiRequestHeaders(
                   buildOptimisticLockHeader(editingRow.updatedAt),
                   () => updateCrud('eudr/mitigation-actions', {
                     id: editingRow.id,
-                    ...payload,
+                    ...changes,
                   }, {
                     errorMessage: translate('eudr.mitigationActions.updateError'),
                   }),

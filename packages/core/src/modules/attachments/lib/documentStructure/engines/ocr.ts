@@ -208,7 +208,15 @@ export async function applyOcrFallback(
   const selectedPages = candidates.slice(0, maxPages)
   const cappedPages = candidates.slice(maxPages)
   const runInSlot = options.runInSlot ?? defaultRunInSlot
-  const preparePdfPages = options.preparePdfPages ?? defaultPreparePdfPages
+  const resolvedMaxBytes = (options.maxBytes ?? resolveMaxDocumentStructureBytes)()
+  const preparePdfPages: OcrPdfPagePreparer =
+    options.preparePdfPages
+    ?? ((filePath, prepareOptions) =>
+      defaultPreparePdfPages(filePath, {
+        maxBytes: resolvedMaxBytes,
+        ...(input.signal ? { expansionBudget: { signal: input.signal } } : {}),
+        ...prepareOptions,
+      }))
   const model = input.ocrModel ?? undefined
   const ocrBlocksByPage = new Map<number, DocumentBlock[]>()
   const ocrPages: number[] = []

@@ -1,9 +1,10 @@
 "use client"
 
 import * as React from 'react'
+import { normalizeReferencedStatements } from '../references'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Copy, Download } from 'lucide-react'
+import { Copy, Download, Plus } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
@@ -32,7 +33,7 @@ import {
 } from '../../../../components/formConfig'
 import { canDeleteStatement } from '../../../../lib/statement-lifecycle'
 import { StatementLifecycleBar } from '../../../../components/StatementLifecycleBar'
-import { StatementReadinessChecklist } from '../../../../components/StatementReadinessChecklist'
+import { useEudrPermissions } from '../../../../components/useEudrPermissions'
 import { StatementRiskSection, type StatementLatestRisk } from '../../../../components/StatementRiskSection'
 import { PlotMapPreview } from '../../../../components/PlotMapPreview'
 import type {
@@ -92,6 +93,9 @@ type StatementFormValues = {
 
 type LinkedSubmissionRow = {
   id: string
+  batchNumber: string | null
+  originCountry: string | null
+  quantityKg: number | string | null
   supplierEntityId: string
   supplierSnapshot: CompanySnapshot | null
   commodity: EudrCommodity
@@ -144,20 +148,6 @@ function isOrderSnapshot(value: unknown): value is OrderSnapshot {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function normalizeReferencedStatements(value: unknown): ReferencedStatementValue[] {
-  if (!Array.isArray(value)) return []
-  return value
-    .map((entry) => {
-      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null
-      const record = entry as Record<string, unknown>
-      const referenceNumber = optionalText(record.referenceNumber)
-      if (!referenceNumber) return null
-      const verificationNumber = optionalText(record.verificationNumber)
-      return verificationNumber ? { referenceNumber, verificationNumber } : { referenceNumber }
-    })
-    .filter((entry): entry is ReferencedStatementValue => entry !== null)
-}
-
 function getRouteId(params?: { id?: string }): string | null {
   const rawId = params?.id
   return typeof rawId === 'string' && rawId.trim().length ? rawId : null
@@ -169,10 +159,12 @@ function supplierLabel(row: LinkedSubmissionRow, unavailableLabel: string): stri
 
 export default function EditEudrStatementPage({ params }: { params?: { id?: string } }) {
   const translate = useT()
+  const { canManageSubmissions } = useEudrPermissions()
   const locale = useLocale()
   const router = useRouter()
   const statementId = React.useMemo(() => getRouteId(params), [params])
   const [record, setRecord] = React.useState<StatementRecord | null>(null)
+  const [hasUnsavedChanges, setHasUnsavedChanges] = React.useState(false)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [notFound, setNotFound] = React.useState(false)
@@ -464,7 +456,38 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
     {
       accessorKey: 'supplierEntityId',
       header: translate('eudr.statements.detail.columns.supplier'),
-      cell: ({ row }) => supplierLabel(row.original, translate('eudr.common.recordUnavailable')),
+      cell: ({ row }) => {
+        const label = (
+          <span className="block font-medium">
+            {supplierLabel(row.original, translate('eudr.common.recordUnavailable'))}
+            {row.original.batchNumber ? <span className="block text-xs text-muted-foreground">{row.original.batchNumber}</span> : null}
+          </span>
+        )
+        if (!canManageSubmissions) return label
+        return (
+          <Link
+            href={`/backend/eudr/evidence-submissions/${row.original.id}`}
+            className="block hover:underline"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {label}
+          </Link>
+        )
+      },
+    },
+    {
+      accessorKey: 'originCountry',
+      header: translate('eudr.evidenceSubmissions.list.columns.originCountry'),
+      cell: ({ row }) => row.original.originCountry || translate('eudr.common.empty'),
+    },
+    {
+      accessorKey: 'quantityKg',
+      header: translate('eudr.evidenceSubmissions.list.columns.quantityKg'),
+      cell: ({ row }) => (
+        <span className="block text-right tabular-nums">
+          {row.original.quantityKg == null ? translate('eudr.common.empty') : formatLocaleDecimalInput(row.original.quantityKg, locale)}
+        </span>
+      ),
     },
     {
       accessorKey: 'status',
@@ -478,9 +501,9 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
     {
       accessorKey: 'completenessScore',
       header: translate('eudr.statements.detail.columns.completeness'),
-      cell: ({ row }) => `${row.original.completenessScore}%`,
+      cell: ({ row }) => <span className="tabular-nums">{row.original.completenessScore}%</span>,
     },
-  ], [translate])
+  ], [canManageSubmissions, locale, translate])
 
   const initialValues = React.useMemo<StatementFormValues | null>(() => {
     if (!record) return null
@@ -566,9 +589,11 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
     <Page>
       <PageBody>
         <StatementLifecycleBar
+          key={record.updatedAt}
           statement={{
             id: record.id,
             status: record.status,
+            quantityKg: record.quantityKg == null ? null : formatLocaleDecimalInput(record.quantityKg, locale),
             referenceNumber: record.referenceNumber,
             verificationNumber: record.verificationNumber,
             referenceIssuedAt: record.referenceIssuedAt,
@@ -576,32 +601,30 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
             updatedAt: record.updatedAt,
           }}
           speciesMissing={speciesMissing}
+          hasUnsavedChanges={hasUnsavedChanges}
           onChanged={refreshRecord}
         />
 
-        <StatementReadinessChecklist
-          statementId={record.id}
-          status={record.status}
-          updatedAt={record.updatedAt}
-        />
-
         <CrudForm<StatementFormValues>
-          title={translate('eudr.statements.edit.title')}
+          title={record.title}
           titleHeadingLevel={1}
           backHref="/backend/eudr/statements"
           cancelHref="/backend/eudr/statements"
           deleteRedirect="/backend/eudr/statements"
           readOnly={record.status !== 'draft'}
+          onDirtyChange={setHasUnsavedChanges}
           readOnlyDisplay="fields"
           deleteVisible={canDeleteStatement(record.status)}
           submitLabel={translate('eudr.statements.form.submitUpdate')}
           fields={fields}
           groups={groups}
           initialValues={initialValues}
+          collapsibleGroups={{ pageType: 'eudr.statements.detail' }}
           extraActions={(
             <Button
               type="button"
               variant="outline"
+              disabled={hasUnsavedChanges}
               onClick={() => router.push(
                 `/backend/eudr/statements/create?duplicateFrom=${encodeURIComponent(record.id)}`,
               )}
@@ -629,7 +652,7 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
               verificationNumber: optionalText(values.verificationNumber),
               activityType: optionalText(values.activityType),
               actorRole: optionalText(values.actorRole),
-              referencedStatements: normalizeReferencedStatements(values.referencedStatements),
+              referencedStatements: normalizeReferencedStatements(values.referencedStatements, translate('eudr.statements.form.referencedStatementsValidation')),
               quantityKg: optionalNumber(values.quantityKg, translate, locale),
               supplementaryUnit: optionalText(values.supplementaryUnit),
               supplementaryQuantity: optionalSupplementaryNumber(values.supplementaryQuantity, translate, locale),
@@ -658,22 +681,28 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
           latestRisk={record.latestRisk}
         />
 
-        <section className="space-y-3">
-          <h2 className="text-lg font-semibold">{translate('eudr.statements.detail.submissions')}</h2>
+        <section id="linked-evidence" className="scroll-mt-20">
           <DataTable<LinkedSubmissionRow>
-            title={translate('eudr.statements.detail.submissionsTableTitle')}
+            title={translate('eudr.statements.detail.submissions')}
             titleHeadingLevel={2}
+            actions={record.status === 'draft' && canManageSubmissions ? (
+              <Button asChild type="button" variant="outline" size="sm">
+                <Link href={`/backend/eudr/evidence-submissions/create?statementId=${encodeURIComponent(record.id)}`}>
+                  <Plus className="size-4" aria-hidden />
+                  {translate('eudr.statements.detail.addEvidence')}
+                </Link>
+              </Button>
+            ) : undefined}
             columns={submissionColumns}
             data={submissionRows.slice((evidencePage - 1) * 100, evidencePage * 100)}
-            pagination={{
+            pagination={submissionRows.length > 100 ? {
               page: evidencePage,
               pageSize: 100,
               total: submissionRows.length,
-              // loadStatementEvidence drains capped pages before publishing rows.
               totalIsCapped: false,
-              totalPages: Math.max(1, Math.ceil(submissionRows.length / 100)),
+              totalPages: Math.ceil(submissionRows.length / 100),
               onPageChange: setEvidencePage,
-            }}
+            } : undefined}
             isLoading={submissionsLoading}
             error={submissionsError}
             emptyState={(
@@ -681,18 +710,10 @@ export default function EditEudrStatementPage({ params }: { params?: { id?: stri
                 size="sm"
                 variant="subtle"
                 title={translate('eudr.statements.detail.submissionsEmpty')}
-                description={translate('eudr.statements.detail.submissionsEmptyHint')}
-                actions={(
-                  <Button asChild type="button" variant="outline">
-                    <Link href={`/backend/eudr/evidence-submissions/create?statementId=${encodeURIComponent(record.id)}`}>
-                      {translate('eudr.statements.detail.createSubmission')}
-                    </Link>
-                  </Button>
-                )}
               />
             )}
             perspective={{ tableId: 'eudr.statements.detail.submissions' }}
-            disableRowClick
+            onRowClick={canManageSubmissions ? (row) => router.push(`/backend/eudr/evidence-submissions/${row.id}`) : undefined}
           />
         </section>
 

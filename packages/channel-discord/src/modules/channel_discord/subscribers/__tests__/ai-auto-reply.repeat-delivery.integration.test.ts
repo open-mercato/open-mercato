@@ -122,6 +122,8 @@ describeWithPostgres('channel_discord ai-auto-reply — repeat delivery on real 
       id: inboundId,
       type: 'channel.discord',
       visibility: 'public',
+      isDraft: false,
+      status: 'sent',
       subject: 'Discord',
       body,
       bodyFormat: 'text',

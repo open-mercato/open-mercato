@@ -8,6 +8,7 @@ import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Plus, Upload } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -15,13 +16,17 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useOrganizationScopeDetail, useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
+import { workspaceStorageKey } from '@open-mercato/ui/backend/utils/workspaceStorage'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import type { FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { loadLedgerAccountTypeLabelsByIds } from '../../lib/optionLoaders'
 import { DEFAULT_CHART_OF_ACCOUNTS_PL_COUNTS } from '../../../lib/defaultChartOfAccountsCounts'
+import { readPendingKey, useChartImport } from '../../lib/accountWriteIntent'
 
 type LedgerAccountRow = {
   id: string
@@ -75,6 +80,14 @@ export default function LedgerAccountsPage() {
   const [noAccounts, setNoAccounts] = React.useState<boolean | null>(null)
   const [noAccountTypes, setNoAccountTypes] = React.useState<boolean | null>(null)
   const chartIsEmpty = noAccounts === true && noAccountTypes === true
+  const scope = useOrganizationScopeDetail()
+  const importSlot = workspaceStorageKey('ledger.accounts.import_default_chart', useCurrentUserId(), scope)
+  const pendingImport = Boolean(readPendingKey(importSlot))
+  const { loading: importing, submit: submitChartImport } = useChartImport(
+    importSlot,
+    scope.organizationId,
+    t('ledger.idempotency.errors.storageUnavailable', 'Could not save this request for retry. Check your connection and browser storage.'),
+  )
   const [search, setSearch] = React.useState('')
   const [filters] = React.useState<FilterValues>({})
   const [isLoading, setIsLoading] = React.useState(true)
@@ -219,7 +232,9 @@ export default function LedgerAccountsPage() {
   // `api/accounts/import-default-chart-of-accounts/route.ts`'s own doc
   // comment). There is no per-row `resourceId` for this page-level action.
   const handleImportDefaultChartOfAccounts = React.useCallback(async () => {
-    const confirmed = await confirmDialog({
+    const version = getCurrentOrganizationScopeVersion()
+    const isCurrent = () => version === getCurrentOrganizationScopeVersion()
+    const confirmed = readPendingKey(importSlot) || await confirmDialog({
       title: t('ledger.accounts.list.confirmImport', 'Import the default chart of accounts?'),
       description: t(
         'ledger.accounts.list.confirmImportDescription',
@@ -227,23 +242,12 @@ export default function LedgerAccountsPage() {
         DEFAULT_CHART_COUNTS,
       ),
     })
-    if (!confirmed) return
+    if (!confirmed || !isCurrent()) return
 
     try {
       const result = await runMutation({
-        operation: async () => {
-          const call = await apiCall<{ ok: true; createdAccountTypeCount: number; createdAccountCount: number }>(
-            '/api/ledger/accounts/import-default-chart-of-accounts',
-            { method: 'POST' },
-          )
-          if (!call.ok) {
-            throw Object.assign(new Error('[internal] ledger.accounts.importDefaultChartOfAccounts failed'), {
-              status: call.status,
-              ...((call.result as Record<string, unknown> | null) ?? {}),
-            })
-          }
-          return call.result!
-        },
+        isCurrent,
+        operation: () => submitChartImport(),
         context: {
           formId: mutationContextId,
           resourceKind: 'ledger.chart_of_accounts_import',
@@ -252,27 +256,38 @@ export default function LedgerAccountsPage() {
         },
       })
 
+      if (!isCurrent()) return
       flash(
-        t('ledger.accounts.flash.imported', 'Imported {{typeCount}} account types and {{accountCount}} accounts', {
-          typeCount: result.createdAccountTypeCount,
-          accountCount: result.createdAccountCount,
-        }),
+        result === null
+          ? t('ledger.accounts.flash.importConfirmed', 'The previous chart import succeeded.')
+          : t('ledger.accounts.flash.imported', 'Imported {{typeCount}} account types and {{accountCount}} accounts', {
+              typeCount: result.createdAccountTypeCount,
+              accountCount: result.createdAccountCount,
+            }),
         'success',
       )
       setReloadToken((token) => token + 1)
     } catch (error) {
+      if (!isCurrent()) return
+      setReloadToken((token) => token + 1)
       // The command's own refusal (e.g. a non-empty chart of accounts) comes
       // back as `{ error: '<translated message>' }` with a 409 status (see
       // the route's own doc comment) — surface that message verbatim rather
       // than a generic one, per the spec's Backend Pages section.
-      const serverMessage = (error as { error?: unknown } | null)?.error
+      const failure = error as { error?: unknown; message?: unknown } | null
+      const serverMessage = typeof failure?.error === 'string' && failure.error.startsWith('idempotency_')
+        ? failure.message
+        : failure?.error
       if (typeof serverMessage === 'string' && serverMessage.length > 0) {
         flash(serverMessage, 'error')
         return
       }
-      flash(t('ledger.accounts.flash.importError', 'Could not import the default chart of accounts'), 'error')
+      const message = error instanceof TypeError
+        ? t('ledger.idempotency.errors.outcomeUnknown', 'The outcome of the original request is not known yet. Retry later with the same Idempotency-Key.')
+        : t('ledger.accounts.flash.importError', 'Could not import the default chart of accounts')
+      flash(message, 'error')
     }
-  }, [t, confirmDialog, mutationContextId, retryLastMutation, runMutation])
+  }, [t, confirmDialog, mutationContextId, retryLastMutation, runMutation, importSlot, submitChartImport])
 
   const columns = React.useMemo<ColumnDef<LedgerAccountRow>[]>(
     () => [
@@ -325,11 +340,13 @@ export default function LedgerAccountsPage() {
           searchPlaceholder={t('ledger.accounts.list.searchPlaceholder', 'Search accounts…')}
           actions={
             canManage ? (
-              <div className="flex items-center gap-2">
-                {chartIsEmpty ? (
-                  <Button variant="outline" onClick={handleImportDefaultChartOfAccounts}>
-                    <Upload className="mr-2 h-4 w-4" />
-                    {t('ledger.accounts.list.actions.importDefault', 'Import default chart of accounts')}
+              <>
+                {chartIsEmpty || pendingImport ? (
+                  <Button type="button" variant="outline" onClick={handleImportDefaultChartOfAccounts} disabled={importing} aria-busy={importing}>
+                    {importing ? <Spinner size="sm" /> : <Upload className="size-4" />}
+                    {pendingImport
+                      ? t('ledger.accounts.list.actions.retryImport', 'Retry chart import')
+                      : t('ledger.accounts.list.actions.importDefault', 'Import default chart of accounts')}
                   </Button>
                 ) : null}
                 <Button asChild>
@@ -338,7 +355,7 @@ export default function LedgerAccountsPage() {
                     {t('ledger.accounts.list.actions.create', 'New account')}
                   </Link>
                 </Button>
-              </div>
+              </>
             ) : undefined
           }
           rowActions={(row) => (

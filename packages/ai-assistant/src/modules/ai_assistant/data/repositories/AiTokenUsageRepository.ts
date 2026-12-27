@@ -28,6 +28,7 @@ export interface UpsertTokenUsageDailyInput {
   modelId: string
   providerId: string
   sessionId: string
+  turnId?: string
   inputTokens: number
   outputTokens: number
   cachedInputTokens: number
@@ -87,23 +88,29 @@ export class AiTokenUsageRepository {
    */
   async upsertDaily(input: UpsertTokenUsageDailyInput): Promise<void> {
     const connection = this.em.getConnection()
+    const transaction = this.em.getTransactionContext?.()
     const now = new Date()
     const orgValue = input.organizationId ?? null
 
-    // Determine if this is the first event for this session in the window
-    // (used to guard the session_count increment).
+    if (transaction) {
+      await connection.execute('select pg_advisory_xact_lock(hashtextextended(?, 0))',
+        [JSON.stringify([input.tenantId, orgValue, input.sessionId, input.agentId, input.modelId, input.day])],
+        'all', transaction)
+    }
     const sessionCheckSql = `
-      select exists (
-        select 1 from ai_token_usage_events
+      select count(*) > 0 as already_seen,
+        coalesce(bool_or(turn_id = ?::uuid), false) as turn_seen
+        from ai_token_usage_events
         where tenant_id = ?
           and session_id = ?::uuid
           and agent_id = ?
           and model_id = ?
-          and date_trunc('day', created_at) = ?::date
+          and date_trunc('day', created_at at time zone 'UTC') = ?::date
           ${orgValue !== null ? 'and organization_id = ?' : 'and organization_id is null'}
-      ) as already_seen
+
     `
     const sessionCheckParams: unknown[] = [
+      input.turnId ?? null,
       input.tenantId,
       input.sessionId,
       input.agentId,
@@ -112,13 +119,14 @@ export class AiTokenUsageRepository {
     ]
     if (orgValue !== null) sessionCheckParams.push(orgValue)
 
-    const sessionRows = await connection.execute(sessionCheckSql, sessionCheckParams, 'all')
+    const sessionRows = await connection.execute(sessionCheckSql, sessionCheckParams, 'all', transaction)
     const alreadySeen =
       Array.isArray(sessionRows) &&
       sessionRows.length > 0 &&
       (sessionRows[0] as Record<string, unknown>).already_seen === true
 
     const sessionDelta = alreadySeen ? 0 : 1
+    const turnDelta = Array.isArray(sessionRows) && sessionRows[0]?.turn_seen === true ? 0 : 1
 
     if (orgValue !== null) {
       await connection.execute(
@@ -130,7 +138,7 @@ export class AiTokenUsageRepository {
         ) values (
           gen_random_uuid(), ?, ?, ?::date, ?, ?, ?,
           ?, ?, ?, ?,
-          1, 1, ?, ?, ?
+          1, ?, ?, ?, ?
         )
         on conflict (tenant_id, day, agent_id, model_id, organization_id)
         where organization_id is not null
@@ -140,16 +148,16 @@ export class AiTokenUsageRepository {
           cached_input_tokens  = ai_token_usage_daily.cached_input_tokens + excluded.cached_input_tokens,
           reasoning_tokens     = ai_token_usage_daily.reasoning_tokens + excluded.reasoning_tokens,
           step_count           = ai_token_usage_daily.step_count + 1,
-          turn_count           = ai_token_usage_daily.turn_count + 1,
+          turn_count           = ai_token_usage_daily.turn_count + excluded.turn_count,
           session_count        = ai_token_usage_daily.session_count + excluded.session_count,
           updated_at           = excluded.updated_at
         `,
         [
           input.tenantId, orgValue, input.day, input.agentId, input.modelId, input.providerId,
           input.inputTokens, input.outputTokens, input.cachedInputTokens, input.reasoningTokens,
-          sessionDelta, now, now,
+          turnDelta, sessionDelta, now, now,
         ],
-        'run',
+        'run', transaction,
       )
     } else {
       await connection.execute(
@@ -161,7 +169,7 @@ export class AiTokenUsageRepository {
         ) values (
           gen_random_uuid(), ?, null, ?::date, ?, ?, ?,
           ?, ?, ?, ?,
-          1, 1, ?, ?, ?
+          1, ?, ?, ?, ?
         )
         on conflict (tenant_id, day, agent_id, model_id)
         where organization_id is null
@@ -171,16 +179,16 @@ export class AiTokenUsageRepository {
           cached_input_tokens  = ai_token_usage_daily.cached_input_tokens + excluded.cached_input_tokens,
           reasoning_tokens     = ai_token_usage_daily.reasoning_tokens + excluded.reasoning_tokens,
           step_count           = ai_token_usage_daily.step_count + 1,
-          turn_count           = ai_token_usage_daily.turn_count + 1,
+          turn_count           = ai_token_usage_daily.turn_count + excluded.turn_count,
           session_count        = ai_token_usage_daily.session_count + excluded.session_count,
           updated_at           = excluded.updated_at
         `,
         [
           input.tenantId, input.day, input.agentId, input.modelId, input.providerId,
           input.inputTokens, input.outputTokens, input.cachedInputTokens, input.reasoningTokens,
-          sessionDelta, now, now,
+          turnDelta, sessionDelta, now, now,
         ],
-        'run',
+        'run', transaction,
       )
     }
   }
@@ -189,10 +197,11 @@ export class AiTokenUsageRepository {
     tenantId: string,
     sessionId: string,
     limit = 200,
+    organizationIds?: string[] | null,
   ): Promise<AiTokenUsageEvent[]> {
     return this.em.find(
       AiTokenUsageEvent,
-      { tenantId, sessionId },
+      { tenantId, sessionId, ...(organizationIds ? { organizationId: { $in: organizationIds } } : {}) },
       { orderBy: { createdAt: 'ASC', stepIndex: 'ASC' }, limit },
     )
   }
@@ -201,9 +210,10 @@ export class AiTokenUsageRepository {
     tenantId: string,
     from: string,
     to: string,
-    filters: { agentId?: string; modelId?: string } = {},
+    filters: { agentId?: string; modelId?: string; organizationIds?: string[] | null } = {},
   ): Promise<AiTokenUsageDaily[]> {
     const where: Record<string, unknown> = { tenantId, day: { $gte: from, $lte: to } }
+    if (filters.organizationIds) where.organizationId = { $in: filters.organizationIds }
     if (filters.agentId) where.agentId = filters.agentId
     if (filters.modelId) where.modelId = filters.modelId
     return this.em.find(AiTokenUsageDaily, where, {

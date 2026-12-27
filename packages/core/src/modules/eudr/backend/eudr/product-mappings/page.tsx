@@ -195,11 +195,11 @@ export default function EudrProductMappingsPage() {
       header: translate('eudr.productMappings.list.columns.product'),
       enableSorting: false,
       cell: ({ row }) => (
-        <Link href={`/backend/eudr/product-mappings/${row.original.id}`} className="font-medium hover:underline">
+        <Link href={`/backend/eudr/product-mappings/${row.original.id}`} className="line-clamp-2 w-36 max-w-full whitespace-normal font-medium hover:underline md:block md:w-60 md:truncate" title={formatProduct(row.original, translate('eudr.common.recordUnavailable'))}>
           {formatProduct(row.original, translate('eudr.common.recordUnavailable'))}
         </Link>
       ),
-      meta: { maxWidth: '260px', truncate: true },
+      meta: { truncate: false },
     },
     {
       accessorKey: 'commodity',
@@ -249,6 +249,7 @@ export default function EudrProductMappingsPage() {
     <Page>
       <PageBody>
         <DataTable<ProductMappingRow>
+          stickyFirstColumn
         title={translate('eudr.productMappings.list.title')}
         titleHeadingLevel={1}
           columns={columns}

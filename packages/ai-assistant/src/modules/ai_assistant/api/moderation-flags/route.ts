@@ -1,10 +1,10 @@
+import { reportAiAssistantError } from '../../lib/report-ai-assistant-error'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { AiModerationFlagRepository } from '../../data/repositories/AiModerationFlagRepository'
 import { hasRequiredFeatures } from '../../lib/auth'
@@ -19,8 +19,8 @@ const querySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(50),
   agentId: z.string().min(1).max(256).optional(),
   userId: z.string().min(1).max(256).optional(),
-  from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'from must be a date in YYYY-MM-DD format').optional(),
-  to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'to must be a date in YYYY-MM-DD format').optional(),
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
 })
 
 export const openApi: OpenApiRouteDoc = {
@@ -63,7 +63,7 @@ function jsonError(status: number, message: string, code: string, extra?: Record
 }
 
 export async function GET(req: NextRequest): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req, true)
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
@@ -86,7 +86,7 @@ export async function GET(req: NextRequest): Promise<Response> {
   const { page, pageSize, agentId, userId, from, to } = queryResult.data
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
     const acl = await rbacService.loadAcl(auth.sub, {
       tenantId: auth.tenantId,
@@ -105,9 +105,7 @@ export async function GET(req: NextRequest): Promise<Response> {
     const repo = new AiModerationFlagRepository(em)
     const { items, total } = await repo.list({
       tenantId: auth.tenantId,
-      // Tenant-scoped abuse audit: do NOT narrow by organization_id. Tenant is
-      // the hard isolation boundary; portal-surface flags often carry no org,
-      // and a tenant admin reviewing abuse needs every flag in the tenant.
+      organizationIds: auth.filterIds ?? null,
       agentId,
       userId,
       // `to` is an inclusive day; extend to end-of-day so same-day rows match.
@@ -131,6 +129,7 @@ export async function GET(req: NextRequest): Promise<Response> {
 
     return NextResponse.json({ items: serialized, total, page, pageSize })
   } catch (error) {
+    reportAiAssistantError(error, 'ai_assistant.moderation_flags_get_failed')
     logger.error('Moderation flags GET failed', { err: error })
     return jsonError(500, 'Failed to fetch moderation flags.', 'internal_error')
   }

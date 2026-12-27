@@ -74,6 +74,7 @@ describe('workflows privacy', () => {
     })
 
     const em = {
+      transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>) => run(em)),
       findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
         if (where.id === TERM_INST_ID) return terminal
         if (where.id === RUN_INST_ID) return active
@@ -95,6 +96,8 @@ describe('workflows privacy', () => {
       TERM_INST_ID,
     )
     expect(deleted.deleted).toBe(true)
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(em.findOne).toHaveBeenCalledWith(WorkflowInstance, expect.objectContaining({ id: TERM_INST_ID }), expect.objectContaining({ refresh: true, lockMode: expect.anything() }))
     expect(deleted.counts).toEqual({ instances: 1, steps: 1, branches: 0, tasks: 1, events: 1 })
     expect(em.nativeDelete).toHaveBeenCalledWith(WorkflowInstance, {
       id: TERM_INST_ID,
@@ -105,6 +108,37 @@ describe('workflows privacy', () => {
     await expect(
       service.deleteTerminalInstance({ tenantId: TENANT_ID, organizationId: ORG_ID }, RUN_INST_ID),
     ).rejects.toThrow(/non-terminal/)
+  })
+
+  it('anonymizes staff references in place without disclosing or removing customer records', async () => {
+    const staffId = '66666666-6666-4666-8666-666666666666'
+    const scope = { tenantId: TENANT_ID, organizationId: ORG_ID }
+    const request = { scope, subject: { kind: 'auth:user', id: staffId }, lookup: {} }
+    const instance = { ...scope, id: TERM_INST_ID, status: 'COMPLETED', context: { customer: PERSON_ID } }
+    const task = { ...scope, id: 'task', workflowInstanceId: TERM_INST_ID, reassignedBy: staffId, escalatedTo: staffId, reassignReason: 'private' }
+    const event = { ...scope, id: '101', workflowInstanceId: TERM_INST_ID, userId: staffId, eventData: { reviewer: staffId, amount: 10 } }
+    const rows = new Map<unknown, unknown>([[WorkflowInstance, instance], [UserTask, task], [WorkflowEvent, event]])
+    const em = {
+      transactional: jest.fn(async (run: (tx: unknown) => Promise<unknown>) => run(em)),
+      find: jest.fn(async (entity: unknown) => rows.has(entity) ? [rows.get(entity)] : []),
+      findOne: jest.fn(async (entity: unknown) => rows.get(entity)),
+      flush: jest.fn(),
+      nativeDelete: jest.fn(),
+    }
+    const handler = createWorkflowsPrivacyHandler(em as never)
+    const exported = await handler.exportSubject!(request)
+    expect(JSON.stringify(exported)).not.toContain(PERSON_ID)
+    expect(JSON.stringify(exported)).not.toContain(staffId)
+    expect(JSON.stringify(exported)).not.toContain('private')
+    const preview = await handler.eraseSubject!(request, { dryRun: true, mode: 'anonymize' })
+    expect(preview).toMatchObject({ deleted: 0, anonymized: 2 })
+    expect(task.reassignedBy).toBe(staffId)
+    const result = await handler.eraseSubject!(request, { dryRun: false, mode: 'anonymize' })
+    expect(result).toMatchObject({ deleted: 0, anonymized: 2, deletedRefs: [] })
+    expect(task).toMatchObject({ reassignedBy: null, escalatedTo: null, reassignReason: null })
+    expect(event).toMatchObject({ id: '101', userId: null, eventData: { reviewer: null, amount: 10 } })
+    expect(instance.context.customer).toBe(PERSON_ID)
+    expect(em.nativeDelete).not.toHaveBeenCalled()
   })
 
   it('finds sparse matches for multiple candidates in one scoped, projected traversal', async () => {

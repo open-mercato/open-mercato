@@ -21,7 +21,12 @@ const container = {
       }
     }
     if (name === 'userTimeZoneLookup') return (...args: unknown[]) => userTimeZoneLookupMock(...args)
-    if (name === 'rbacService') return { getGrantedFeatures: (...args: unknown[]) => getGrantedFeaturesMock(...args) }
+    if (name === 'rbacService') {
+      return {
+        getGrantedFeatures: (...args: unknown[]) => getGrantedFeaturesMock(...args),
+        resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+      }
+    }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }

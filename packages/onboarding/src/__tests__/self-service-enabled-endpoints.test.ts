@@ -1,5 +1,9 @@
 import { GET as getOnboardingStatus } from '../modules/onboarding/api/get/onboarding/status'
 import { GET as verifyOnboardingRequest } from '../modules/onboarding/api/get/onboarding/verify'
+import {
+  GET as inspectOnboardingVerify,
+  POST as completeOnboardingVerify,
+} from '../modules/onboarding/api/verify/route'
 
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/consentClientIp', () => ({
   resolveConsentClientIp: jest.fn(),
@@ -21,10 +25,12 @@ describe('self-service onboarding route gate', () => {
   })
 
   it.each([
-    ['verify', verifyOnboardingRequest, 'https://app.example.com/api/onboarding/onboarding/verify'],
-    ['status', getOnboardingStatus, 'https://app.example.com/api/onboarding/onboarding/status'],
-  ])('returns 404 from the %s route when self-service onboarding is disabled', async (_name, handler, url) => {
-    const response = await handler(new Request(url))
+    ['legacy verify redirect', verifyOnboardingRequest, 'https://app.example.com/api/onboarding/onboarding/verify', 'GET'],
+    ['verify lookup', inspectOnboardingVerify, 'https://app.example.com/api/onboarding/verify?token=abc', 'GET'],
+    ['verify complete', completeOnboardingVerify, 'https://app.example.com/api/onboarding/verify', 'POST'],
+    ['status', getOnboardingStatus, 'https://app.example.com/api/onboarding/onboarding/status', 'GET'],
+  ])('returns 404 from the %s route when self-service onboarding is disabled', async (_name, handler, url, method) => {
+    const response = await handler(new Request(url, { method }))
 
     expect(response.status).toBe(404)
     await expect(response.json()).resolves.toEqual({

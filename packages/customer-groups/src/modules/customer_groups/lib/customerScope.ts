@@ -1,6 +1,13 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
+import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { conflict, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { QueryJoinEdge } from '@open-mercato/shared/lib/query/types'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveFeatureScopedOrganizationIds } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { CustomerGroup } from '../data/entities'
+import { CUSTOMER_GROUP_MAX_ANCESTOR_DEPTH } from '../data/validators'
 
 // Groups are tenant-scoped, but the customers a membership points at are
 // organization-scoped. Every membership read/write that names a customer — and
@@ -65,27 +72,41 @@ export async function isCustomerInScope(
 }
 
 const MEMBERSHIP_TABLE = 'customer_group_memberships'
+const CUSTOMER_GROUP_TABLE = 'customer_groups'
 
-// A group write that retires memberships in bulk (the group delete cascade) must not
-// reach a membership the caller could not remove one by one. Counts the group's live
-// memberships whose customer is outside the caller's organizations; an unrestricted
-// caller (`organizationIds: null`) never has any. A customer soft-deleted inside the
-// caller's organizations still counts as in scope, exactly like the membership routes'
-// `includeDeleted` lookup. Without a `customers` table no membership can be checked,
-// and none can have been created through the membership routes, so nothing counts.
+// A group write that affects a group's members — delete, update, commercial terms, or
+// reorder — must not reach a membership the caller could not manage one by one. Counts
+// live memberships on any of the given groups (or their live descendant groups, which
+// inherit terms and hierarchy from them) whose customer is outside the caller's
+// organizations; an unrestricted caller (`organizationIds: null`) never has any. A
+// customer soft-deleted inside the caller's organizations still counts as in scope,
+// exactly like the membership routes' `includeDeleted` lookup. Without a `customers`
+// table no membership can be checked, and none can have been created through the
+// membership routes, so nothing counts.
 export async function countGroupMembershipsOutsideScope(
   em: EntityManager,
-  groupId: string,
+  groupId: string | readonly string[],
   scope: CustomerScope,
 ): Promise<number> {
   const organizationIds = scope.organizationIds
   if (organizationIds === null) return 0
+  const groupIds = Array.from(new Set(Array.isArray(groupId) ? groupId : [groupId]))
+  if (groupIds.length === 0) return 0
   const transaction = em.getTransactionContext()
   if (!(await isCustomerTablePresent(em, transaction))) return 0
-  const params: string[] = [scope.tenantId, groupId]
-  let sql = `select count(*) as total from ${MEMBERSHIP_TABLE} m
+  const seedValues = groupIds.map(() => '(cast(? as uuid))').join(', ')
+  const params: string[] = [...groupIds, scope.tenantId, scope.tenantId]
+  let sql = `with recursive affected_groups(id) as (
+    values ${seedValues}
+    union
+    select child.id from ${CUSTOMER_GROUP_TABLE} child
+    inner join affected_groups ag on child.parent_id = ag.id
+    where child.tenant_id = ? and child.deleted_at is null
+  )
+  select count(*) as total from ${MEMBERSHIP_TABLE} m
     inner join ${CUSTOMER_TABLE} c on c.id = m.customer_id and c.tenant_id = m.tenant_id
-    where m.tenant_id = ? and m.group_id = ? and m.deleted_at is null`
+    where m.tenant_id = ? and m.deleted_at is null
+      and m.group_id in (select id from affected_groups)`
   if (organizationIds.length > 0) {
     sql += ` and (c.organization_id is null or c.organization_id not in (${organizationIds.map(() => '?').join(', ')}))`
     params.push(...organizationIds)
@@ -93,6 +114,173 @@ export async function countGroupMembershipsOutsideScope(
   const rows = await em.getConnection().execute(sql, params, 'all', transaction)
   const total = Array.isArray(rows) ? Number((rows[0] as { total?: unknown } | undefined)?.total ?? 0) : 0
   return Number.isFinite(total) ? total : 0
+}
+
+type Translate = (key: string, fallback?: string) => string
+
+export type GroupMembershipScopeAction = 'delete' | 'update' | 'terms' | 'reorder'
+
+export type AllOrganizationsAccessReason = 'defaultGroup' | 'priority' | 'adopt'
+
+// The organizations the caller's role may reach (`null` = unrestricted). This is the
+// permission boundary, not the header selection: an unrestricted admin working in one
+// organization may still manage a shared group.
+export function permittedOrganizationIds(
+  ctx: Pick<CommandRuntimeContext, 'organizationScope' | 'organizationIds'>,
+): string[] | null {
+  if (!ctx.organizationScope) return ctx.organizationIds
+  const allowedIds = ctx.organizationScope.allowedIds
+  return Array.isArray(allowedIds) ? Array.from(new Set(allowedIds)) : null
+}
+
+function resolveOptionalRbacService(container: CommandRuntimeContext['container']): RbacService | null {
+  if (!container) return null
+  const hasRegistration = (container as { hasRegistration?: (key: string) => boolean }).hasRegistration
+  if (typeof hasRegistration === 'function') {
+    return tryResolve<RbacService>(container, 'rbacService') ?? null
+  }
+  try {
+    return (container.resolve('rbacService', { allowUnregistered: true }) as RbacService | null | undefined) ?? null
+  } catch {
+    return null
+  }
+}
+
+// Intersects the caller's organization scope with the organizations where they actually
+// hold `feature` (e.g. `customer_groups.groups.manage` or `customer_groups.terms.manage`).
+// Prevents a user with an all-org view role plus an org-scoped manage role from bypassing
+// org-scope guards on write routes.
+export async function resolvePermittedOrganizationIdsForFeature(
+  ctx: Pick<CommandRuntimeContext, 'container' | 'auth' | 'organizationScope' | 'organizationIds'>,
+  em: EntityManager,
+  feature: string,
+): Promise<string[] | null> {
+  const baseIds = permittedOrganizationIds(ctx)
+  if (Array.isArray(baseIds) && baseIds.length === 0) return []
+  const tenantId = ctx.auth?.tenantId ?? null
+  const subject = ctx.auth?.sub ?? null
+  if (!tenantId || !subject) return baseIds
+  const rbac = resolveOptionalRbacService(ctx.container)
+  if (
+    !rbac
+    || typeof rbac.resolveFeatureOrganizationAccess !== 'function'
+    || typeof resolveFeatureScopedOrganizationIds !== 'function'
+  ) {
+    return baseIds
+  }
+  const featureIds = await resolveFeatureScopedOrganizationIds({
+    em,
+    rbac,
+    subject,
+    tenantId,
+    organizationIds: baseIds,
+    requiredFeatures: [feature],
+  })
+  if (featureIds === null) return baseIds
+  if (baseIds === null) return featureIds
+  const allowed = new Set(baseIds)
+  return featureIds.filter((id) => allowed.has(id))
+}
+
+export async function isDefaultGroupOrAncestor(
+  em: EntityManager,
+  tenantId: string,
+  groupId: string,
+): Promise<boolean> {
+  const defaultGroup = await em.findOne(
+    CustomerGroup,
+    { tenantId, isDefault: true, deletedAt: null },
+    { fields: ['id', 'parentId', 'isDefault'] },
+  )
+  if (!defaultGroup || !defaultGroup.isDefault) return false
+  if (defaultGroup.id === groupId) return true
+  let currentParentId = defaultGroup.parentId ?? null
+  const visited = new Set<string>([defaultGroup.id])
+  for (let depth = 0; depth < CUSTOMER_GROUP_MAX_ANCESTOR_DEPTH && currentParentId; depth += 1) {
+    if (currentParentId === groupId) return true
+    if (visited.has(currentParentId)) break
+    visited.add(currentParentId)
+    const parent = await em.findOne(
+      CustomerGroup,
+      { id: currentParentId, tenantId, deletedAt: null },
+      { fields: ['id', 'parentId'] },
+    )
+    currentParentId = parent?.parentId ?? null
+  }
+  return false
+}
+
+export async function assertGroupMembershipsInScope(
+  em: EntityManager,
+  tenantId: string,
+  groupId: string | readonly string[],
+  organizationIds: string[] | null,
+  translate: Translate,
+  action: GroupMembershipScopeAction = 'delete',
+): Promise<void> {
+  if ((await countGroupMembershipsOutsideScope(em, groupId, { tenantId, organizationIds })) === 0) return
+  switch (action) {
+    case 'update':
+      throw conflict(
+        translate(
+          'customer_groups.errors.updateMembersOutsideScope',
+          'This group has members in organizations you cannot access, so you cannot update it.',
+        ),
+      )
+    case 'terms':
+      throw conflict(
+        translate(
+          'customer_groups.errors.termsMembersOutsideScope',
+          'This group has members in organizations you cannot access, so you cannot change its commercial terms.',
+        ),
+      )
+    case 'reorder':
+      throw conflict(
+        translate(
+          'customer_groups.errors.reorderMembersOutsideScope',
+          'One or more groups have members in organizations you cannot access, so you cannot reorder them.',
+        ),
+      )
+    case 'delete':
+    default:
+      throw conflict(
+        translate(
+          'customer_groups.errors.deleteMembersOutsideScope',
+          'This group has members in organizations you cannot access, so you cannot delete it.',
+        ),
+      )
+  }
+}
+
+export function assertAllOrganizationsAccess(
+  organizationIds: string[] | null,
+  translate: Translate,
+  reason: AllOrganizationsAccessReason,
+): void {
+  if (organizationIds === null) return
+  switch (reason) {
+    case 'defaultGroup':
+      throw forbidden(
+        translate(
+          'customer_groups.errors.defaultGroupAllOrganizationsRequired',
+          'Managing the default customer group requires access to all organizations.',
+        ),
+      )
+    case 'priority':
+      throw forbidden(
+        translate(
+          'customer_groups.errors.priorityAllOrganizationsRequired',
+          'Changing customer group priority requires access to all organizations.',
+        ),
+      )
+    case 'adopt':
+      throw forbidden(
+        translate(
+          'customer_groups.errors.adoptAllOrganizationsRequired',
+          'Adopting orphaned customer groups requires access to all organizations.',
+        ),
+      )
+  }
 }
 
 // Membership lists that do not name a customer (by group, by id, or unfiltered) are
@@ -131,17 +319,18 @@ export function organizationIdsFromScope(
   fallbackOrganizationId: string | null,
 ): string[] | null {
   if (!scope) return fallbackOrganizationId ? [fallbackOrganizationId] : null
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0) return []
   const filterIds = Array.isArray(scope.filterIds)
     ? scope.filterIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
     : null
   if (filterIds === null) {
     if (scope.allowedIds === null) return null
-    return fallbackOrganizationId ? [fallbackOrganizationId] : null
+    return fallbackOrganizationId ? [fallbackOrganizationId] : Array.from(new Set(scope.allowedIds))
   }
   if (filterIds.length > 0) return Array.from(new Set(filterIds))
   if (!fallbackOrganizationId) return []
   const allowedIds = Array.isArray(scope.allowedIds) ? scope.allowedIds : null
-  if (allowedIds === null || allowedIds.length === 0 || allowedIds.includes(fallbackOrganizationId)) {
+  if (allowedIds === null || allowedIds.includes(fallbackOrganizationId)) {
     return [fallbackOrganizationId]
   }
   return []

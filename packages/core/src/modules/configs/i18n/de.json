@@ -73,6 +73,7 @@
   "configs.dateLocale.preview.timeZone": "Zeitzone",
   "configs.dateLocale.preview.weekStart": "Die Woche beginnt am",
   "configs.dateLocale.readOnly": "Sie können diese Einstellungen ansehen, aber nicht ändern.",
+  "configs.dateLocale.retry": "Erneut versuchen",
   "configs.dateLocale.save": "Einstellungen speichern",
   "configs.dateLocale.source.device": "keine Umgebungsvorgabe",
   "configs.dateLocale.source.env": "aus der Bereitstellungsumgebung",
