@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+jest.mock('node:dns/promises', () => ({ lookup: jest.fn(async () => [{ address: '93.184.216.34', family: 4 }]) }))
+
 import type { CreateScopedAttachmentInput } from '@open-mercato/core/modules/attachments'
 import { FakeInboxDb, ORG_ID, TENANT_ID, UPDATED_AT, type Row } from './support/fakeInboxDb'
 import {

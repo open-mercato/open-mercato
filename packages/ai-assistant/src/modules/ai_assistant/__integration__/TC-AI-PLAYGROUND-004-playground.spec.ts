@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
+import { openPlaygroundApproval } from './helpers/playgroundApproval';
 
 /**
  * TC-AI-PLAYGROUND-004: AI Playground page smoke (Step 4.4 / Phase 2 WS-B).
@@ -314,19 +315,11 @@ test.describe('TC-AI-PLAYGROUND-004: AI Playground', () => {
       });
     });
 
-    // Navigate with the debug seed that instructs the playground to inject
-    // the `mutation-preview-card` UI part. This is the Step 5.10 stub path
-    // until the dispatcher surfaces UI parts through the streamed body.
-    await page.goto(
-      `${playgroundPath}?uiPart=mutation-preview-card&pendingActionId=pa-stub-001`,
-      { waitUntil: 'domcontentloaded' },
-    );
+    await openPlaygroundApproval(page, pendingRow.pendingAction);
 
-    const container = page.locator('[data-ai-playground]');
-    await expect(container).toBeVisible({ timeout: 60_000 });
-
-    const previewCard = page.locator('[data-ai-mutation-preview]').first();
+    const previewCard = page.locator('[data-ai-message-ui-parts] [data-ai-mutation-preview]');
     await expect(previewCard).toBeVisible({ timeout: 15_000 });
+    await expect(previewCard).toContainText('Rename Alice to Alicia.');
     await expect(page.locator('[data-ai-mutation-preview-confirm]')).toBeVisible();
     await expect(page.locator('[data-ai-mutation-preview-cancel]')).toBeVisible();
   });

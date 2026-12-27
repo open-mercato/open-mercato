@@ -1,4 +1,19 @@
-import { webhookCreateSchema, webhookUpdateSchema } from '../validators'
+import { webhookCreateSchema, webhookDeliveryQuerySchema, webhookListQuerySchema, webhookUpdateSchema } from '../validators'
+
+describe('webhook pagination', () => {
+  it.each([
+    { page: '0' }, { page: '1.5' }, { page: '2147483648' }, { pageSize: '-1' }, { pageSize: '4.5' }, { pageSize: '101' },
+  ])('rejects invalid limits before issuing a query (%#)', (input) => {
+    expect(webhookListQuerySchema.safeParse(input).success).toBe(false)
+    expect(webhookDeliveryQuerySchema.safeParse(input).success).toBe(false)
+  })
+
+  it('allows the last supported page size for both lists', () => {
+    const input = { page: '2', pageSize: '100' }
+    expect(webhookListQuerySchema.parse(input)).toMatchObject(input)
+    expect(webhookDeliveryQuerySchema.parse(input)).toMatchObject({ page: 2, pageSize: 100 })
+  })
+})
 
 function baseInput(overrides: Partial<Record<string, unknown>> = {}) {
   return {
@@ -111,6 +126,38 @@ describe('webhookCreateSchema — reserved custom headers', () => {
   it('accepts non-reserved custom headers', () => {
     expect(webhookCreateSchema.safeParse(baseInput({ customHeaders: { 'x-api-key': 'value', authorization: 'Bearer token' } })).success).toBe(true)
     expect(webhookUpdateSchema.safeParse({ customHeaders: { 'x-api-key': 'value' } }).success).toBe(true)
+  })
+
+  it.each([
+    'Host',
+    'Content-Length',
+    'Transfer-Encoding',
+    'Connection',
+    'Keep-Alive',
+    'Upgrade',
+    'TE',
+    'Trailer',
+    'Proxy-Authorization',
+    'Proxy-Connection',
+  ])('rejects forbidden hop-by-hop or host header %s (WHK-12)', (headerName) => {
+    expect(webhookCreateSchema.safeParse(baseInput({ customHeaders: { [headerName]: 'val' } })).success).toBe(false)
+    expect(webhookUpdateSchema.safeParse({ customHeaders: { [headerName]: 'val' } }).success).toBe(false)
+  })
+
+  it('rejects invalid RFC 7230 header names, CR/LF/NUL values, excessive header count, and oversized headers (WHK-12)', () => {
+    expect(webhookCreateSchema.safeParse(baseInput({ customHeaders: { 'Bad Header': 'val' } })).success).toBe(false)
+    expect(webhookCreateSchema.safeParse(baseInput({ customHeaders: { 'x-test': 'line1\r\nInjected: yes' } })).success).toBe(false)
+    expect(webhookCreateSchema.safeParse(baseInput({ customHeaders: { 'x-test': 'nul\0byte' } })).success).toBe(false)
+    expect(webhookCreateSchema.safeParse(baseInput({ customHeaders: { ['x-' + 'a'.repeat(130)]: 'val' } })).success).toBe(false)
+    expect(webhookCreateSchema.safeParse(baseInput({ customHeaders: { 'x-test': 'v'.repeat(2049) } })).success).toBe(false)
+
+    const tooManyHeaders = Object.fromEntries(Array.from({ length: 21 }, (_, idx) => [`x-h-${idx}`, 'v']))
+    expect(webhookCreateSchema.safeParse(baseInput({ customHeaders: tooManyHeaders })).success).toBe(false)
+  })
+
+  it('rejects unknown fields on create and update schemas via .strict() (WHK-12)', () => {
+    expect(webhookCreateSchema.safeParse(baseInput({ unexpectedField: true })).success).toBe(false)
+    expect(webhookUpdateSchema.safeParse({ name: 'Ok', unknownKey: 'boom' }).success).toBe(false)
   })
 })
 

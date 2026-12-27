@@ -169,7 +169,7 @@ export async function reopenWorkflowInstance(
           updatedAt: new Date(),
           waitVersion: raw('wait_version + 1'),
         })
-        if (affected === 0) {
+        if (affected !== 1) {
           throw new WorkflowInstanceStatusChangedError(expectedStatus)
         }
       }
