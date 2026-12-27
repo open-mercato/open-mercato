@@ -532,11 +532,11 @@ async function lockAndReloadOrder(em: EntityManager, order: SalesOrder): Promise
 
 async function loadShippedTotals(
   em: EntityManager,
-  order: SalesOrder,
+  order: { id: string; tenantId: string; organizationId: string },
   excludeShipmentId?: string | null
 ): Promise<Map<string, number>> {
   const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
-  const shipments = (await findWithDecryption(em, SalesShipment, { order, deletedAt: null }, {}, scope)).filter(
+  const shipments = (await findWithDecryption(em, SalesShipment, { order: order.id, deletedAt: null }, {}, scope)).filter(
     (entry) => isActiveShipmentStatus(entry.status),
   )
   const shipmentIds = shipments
@@ -557,20 +557,63 @@ async function loadShippedTotals(
 }
 
 async function assertShipmentItemsStillShippable(em: EntityManager, snapshot: ShipmentSnapshot): Promise<void> {
-  const lineIds = Array.from(new Set((snapshot.items ?? []).map((item) => item.orderLineId).filter(Boolean)))
+  const items = Array.isArray(snapshot.items) ? snapshot.items : []
+  const lineIds = Array.from(new Set(items.map((item) => item.orderLineId).filter(Boolean)))
   if (!lineIds.length) return
   const scope = { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId }
-  const lines = await findWithDecryption(em, SalesOrderLine, { id: { $in: lineIds }, ...scope }, {}, scope)
-  const serviceLine = lines.find((line) => Boolean(line.serviceId))
-  if (!serviceLine) return
+  await lockSalesDocumentRow(em, 'sales_orders', snapshot.orderId, scope)
+  const lines = await findWithDecryption(
+    em,
+    SalesOrderLine,
+    { id: { $in: lineIds }, order: snapshot.orderId, deletedAt: null, ...scope },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
   const { translate } = await resolveTranslations()
-  throw new CrudHttpError(409, {
-    error: translate(
-      'sales.shipments.undo_service_line',
-      'This shipment cannot be restored because line {{line}} is now a service.',
-      { line: String(serviceLine.lineNumber) },
-    ),
-  })
+  const serviceLine = lines.find((line) => Boolean(line.serviceId))
+  if (serviceLine) {
+    throw new CrudHttpError(409, {
+      error: translate(
+        'sales.shipments.undo_service_line',
+        'This shipment cannot be restored because line {{line}} is now a service.',
+        { line: String(serviceLine.lineNumber) },
+      ),
+    })
+  }
+  if (!isActiveShipmentStatus(snapshot.status)) return
+  const lineMap = new Map(lines.filter((line) => !line.deletedAt).map((line) => [line.id, line]))
+  const shippedTotals = await loadShippedTotals(
+    em,
+    { id: snapshot.orderId, tenantId: snapshot.tenantId, organizationId: snapshot.organizationId },
+    snapshot.id,
+  )
+  const requestedTotals = new Map<string, number>()
+  for (const item of items) {
+    const lineId = item.orderLineId
+    const quantity = toNumber(item.quantity)
+    if (!lineId || quantity <= 0) continue
+    const line = lineMap.get(lineId)
+    if (!line) {
+      throw new CrudHttpError(409, {
+        error: translate(
+          'sales.shipments.undo_line_missing',
+          'This shipment cannot be restored because one of its order lines no longer exists.',
+        ),
+      })
+    }
+    const lineTotal = toNumber(line.quantity)
+    const alreadyShipped = shippedTotals.get(lineId) ?? 0
+    const nextTotal = (requestedTotals.get(lineId) ?? 0) + quantity
+    if (nextTotal + alreadyShipped - 1e-6 > lineTotal) {
+      throw new CrudHttpError(409, {
+        error: translate(
+          'sales.shipments.undo_quantity_exceeded',
+          'This shipment cannot be restored because it would exceed the remaining shippable quantity.',
+        ),
+      })
+    }
+    requestedTotals.set(lineId, nextTotal)
+  }
 }
 
 async function validateShipmentItems(params: {
@@ -968,24 +1011,38 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     let statusTransition = null as OrderStatusTransition | null
     let createdNotificationOrder = null as SalesOrder | null
     const shipment = await em.transactional(async (tx) => {
-      const shipmentEntity = await findOneWithDecryption(
+      const initialShipment = await findOneWithDecryption(
         tx,
         SalesShipment,
         { id: input.id },
         { populate: ['order'] },
         { tenantId: input.tenantId, organizationId: input.organizationId },
       )
-      if (!shipmentEntity || !shipmentEntity.order) {
+      if (!initialShipment || !initialShipment.order) {
         throw notFound('sales.shipments.not_found')
       }
-      ensureSameScope(shipmentEntity, input.organizationId, input.tenantId)
-      const order = shipmentEntity.order as SalesOrder
-      if (input.orderId && input.orderId !== order.id) {
+      ensureSameScope(initialShipment, input.organizationId, input.tenantId)
+      const initialOrder = initialShipment.order as SalesOrder
+      if (input.orderId && input.orderId !== initialOrder.id) {
         throw new CrudHttpError(400, { error: 'sales.shipments.invalid_order' })
       }
       // Guard the parent order's aggregate version (Gap B): updating a shipment
       // recalculates the order's fulfilled quantities, so a stale parent must 409
       // before we touch it.
+      await enforceSalesDocumentOptimisticLock(ctx, initialOrder, SALES_RESOURCE_KIND_ORDER)
+      const scope = { tenantId: initialShipment.tenantId, organizationId: initialShipment.organizationId }
+      await lockOrderBeforeLines(tx, initialOrder)
+      const shipmentEntity = await findOneWithDecryption(
+        tx,
+        SalesShipment,
+        { id: input.id },
+        { populate: ['order'], refresh: true },
+        scope,
+      )
+      if (!shipmentEntity || !shipmentEntity.order) {
+        throw notFound('sales.shipments.not_found')
+      }
+      const order = shipmentEntity.order as SalesOrder
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
 
       // Check if order is financially closed - prevent modifications to shipments
@@ -1009,7 +1066,6 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
       if (isFullyPaid) {
         throw new CrudHttpError(422, { error: translate('sales.shipments.payment_completed', 'Cannot modify shipment: order payment is completed') })
       }
-      const scope = { tenantId: shipmentEntity.tenantId, organizationId: shipmentEntity.organizationId }
       // Resolve the status label BEFORE mutating shipment scalars so this
       // dictionary read does not interleave with (and drop) the pending
       // shipment changeset under MikroORM v7 (SPEC-018 / #2453 class).
@@ -1282,9 +1338,11 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await em.transactional(async (tx) => {
+      const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
+      await lockSalesDocumentRow(tx, 'sales_orders', before.orderId, scope)
       await assertShipmentItemsStillShippable(tx, before)
       await restoreShipmentSnapshot(tx, before)
-      const order = await findOneWithDecryption(tx, SalesOrder, { id: before.orderId }, {}, { tenantId: before.tenantId, organizationId: before.organizationId })
+      const order = await findOneWithDecryption(tx, SalesOrder, { id: before.orderId }, { refresh: true }, scope)
       await tx.flush()
       if (order) {
         await recomputeFulfilledQuantities(tx, order)
@@ -1442,9 +1500,11 @@ const deleteShipmentCommand: CommandHandler<
     if (!snapshot) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await em.transactional(async (tx) => {
+      const scope = { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId }
+      await lockSalesDocumentRow(tx, 'sales_orders', snapshot.orderId, scope)
       await assertShipmentItemsStillShippable(tx, snapshot)
       await restoreShipmentSnapshot(tx, snapshot)
-      const order = await findOneWithDecryption(tx, SalesOrder, { id: snapshot.orderId }, {}, { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId })
+      const order = await findOneWithDecryption(tx, SalesOrder, { id: snapshot.orderId }, { refresh: true }, scope)
       await tx.flush()
       if (order) {
         await recomputeFulfilledQuantities(tx, order)
