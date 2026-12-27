@@ -2,6 +2,8 @@
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
+import { registerModules, tryGetModules } from '@open-mercato/shared/lib/modules/registry'
+import type { Module } from '@open-mercato/shared/modules/registry'
 import {
   resolveQuoteAcceptanceRecipientEmail,
   resolveQuoteSenderUserId,
@@ -48,10 +50,23 @@ describe('resolveQuoteSenderUserId', () => {
 
 describe('resolveQuoteAcceptanceRecipientEmail', () => {
   const originalAdminEmail = process.env.ADMIN_EMAIL
+  let previousModules: Module[] | null = null
 
   beforeEach(() => {
     jest.clearAllMocks()
+    previousModules = tryGetModules()
     process.env.ADMIN_EMAIL = 'operator-admin@instance.test'
+  })
+
+  afterEach(() => {
+    const registryGlobal = globalThis as Record<string, unknown>
+    if (previousModules === null) {
+      delete registryGlobal.__openMercatoModulesRegistry__
+      delete registryGlobal.__openMercatoModulesRegistrySnapshot__
+    } else {
+      registerModules(previousModules)
+    }
+    previousModules = null
   })
 
   afterAll(() => {
@@ -96,6 +111,79 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
     expect(loadAcl).toHaveBeenCalledWith(SENDER_ID, { tenantId: TENANT_ID, organizationId: ORG_ID })
   })
 
+  test('allows a multi-org non-superadmin whose home organization differs from the quote organization when ACL includes the quote org', async () => {
+    const loadAcl = jest.fn(async () => ({
+      isSuperAdmin: false,
+      features: ['sales.quotes.manage'],
+      organizations: [OTHER_ORG_ID, ORG_ID],
+    }))
+    const em = {
+      findOne: jest.fn(async (entity: unknown) => (
+        entity === User ? { id: SENDER_ID, email: 'multi-org@tenant-a.test', organizationId: OTHER_ORG_ID } : null
+      )),
+    }
+    const container = {
+      resolve: (name: string) => (name === 'rbacService' ? { loadAcl } : null),
+    }
+
+    const email = await resolveQuoteAcceptanceRecipientEmail({
+      em: em as never,
+      container,
+      quote: makeQuote({ metadata: { sentByUserId: SENDER_ID } }),
+    })
+
+    expect(email).toBe('multi-org@tenant-a.test')
+  })
+
+  test('allows a same-tenant superadmin with unrestricted organization scope', async () => {
+    const loadAcl = jest.fn(async () => ({
+      isSuperAdmin: true,
+      features: ['*'],
+      organizations: null,
+    }))
+    const em = {
+      findOne: jest.fn(async (entity: unknown) => (
+        entity === User ? { id: SENDER_ID, email: 'tenant-super@tenant-a.test', organizationId: null } : null
+      )),
+    }
+    const container = {
+      resolve: (name: string) => (name === 'rbacService' ? { loadAcl } : null),
+    }
+
+    const email = await resolveQuoteAcceptanceRecipientEmail({
+      em: em as never,
+      container,
+      quote: makeQuote({ metadata: { sentByUserId: SENDER_ID } }),
+    })
+
+    expect(email).toBe('tenant-super@tenant-a.test')
+  })
+
+  test('rejects a user in the quote organization who lacks sales features or has an empty org allowlist', async () => {
+    for (const acl of [
+      { isSuperAdmin: false, features: ['dashboards.view'], organizations: [ORG_ID] },
+      { isSuperAdmin: false, features: ['sales.quotes.manage'], organizations: [] as string[] },
+    ]) {
+      const loadAcl = jest.fn(async () => acl)
+      const em = {
+        findOne: jest.fn(async (entity: unknown) => (
+          entity === User ? { id: SENDER_ID, email: 'denied@tenant-a.test', organizationId: ORG_ID } : null
+        )),
+      }
+      const container = {
+        resolve: (name: string) => (name === 'rbacService' ? { loadAcl } : null),
+      }
+
+      const email = await resolveQuoteAcceptanceRecipientEmail({
+        em: em as never,
+        container,
+        quote: makeQuote({ metadata: { sentByUserId: SENDER_ID } }),
+      })
+
+      expect(email).toBeNull()
+    }
+  })
+
   test('rejects a sender whose ACL excludes the quote organization and falls back to quote creator (preferring onBehalfOfUserId)', async () => {
     const loadAcl = jest.fn(async (userId: string) => {
       if (userId === SENDER_ID) {
@@ -107,7 +195,7 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
       return { isSuperAdmin: false, features: [], organizations: [] }
     })
     const em = {
-      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>, options?: Record<string, unknown>) => {
         if (entity === User && where.id === SENDER_ID) {
           return { id: SENDER_ID, email: 'other-org@tenant-a.test', organizationId: OTHER_ORG_ID }
         }
@@ -119,6 +207,11 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
             resourceId: QUOTE_ID,
             commandId: 'sales.quotes.create',
             executionState: { $in: ['done', 'redone'] },
+            deletedAt: null,
+          })
+          expect(options).toEqual({
+            orderBy: { createdAt: 'desc' },
+            fields: ['actorUserId', 'onBehalfOfUserId'],
           })
           return { actorUserId: CREATOR_ID, onBehalfOfUserId: OBO_ID }
         }
@@ -142,14 +235,46 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
     expect(loadAcl).toHaveBeenCalledTimes(2)
   })
 
-  test('falls back to tenant/org-scoped SalesChannel contactEmail when no human sender or creator is eligible', async () => {
+  test('does not re-check the same user when sentByUserId equals the quote creator', async () => {
+    const loadAcl = jest.fn(async () => ({
+      isSuperAdmin: false,
+      features: ['dashboards.view'],
+      organizations: [ORG_ID],
+    }))
+    const em = {
+      findOne: jest.fn(async (entity: unknown) => {
+        if (entity === User) return { id: SENDER_ID, email: 'same@tenant-a.test', organizationId: ORG_ID }
+        if (entity === ActionLog) return { actorUserId: SENDER_ID, onBehalfOfUserId: null }
+        return null
+      }),
+    }
+    const container = {
+      resolve: (name: string) => (name === 'rbacService' ? { loadAcl } : null),
+    }
+
+    const email = await resolveQuoteAcceptanceRecipientEmail({
+      em: em as never,
+      container,
+      quote: makeQuote({ metadata: { sentByUserId: SENDER_ID } }),
+    })
+
+    expect(email).toBeNull()
+    expect(loadAcl).toHaveBeenCalledTimes(1)
+  })
+
+  test('skips ActionLog query when audit_logs module is disabled and falls back to active SalesChannel contactEmail', async () => {
+    registerModules([{ id: 'auth' }, { id: 'sales' }])
     const em = {
       findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === ActionLog) {
+          throw new Error('ActionLog should not be queried when audit_logs is disabled')
+        }
         if (entity === SalesChannel) {
           expect(where).toEqual({
             id: CHANNEL_ID,
             tenantId: TENANT_ID,
             organizationId: ORG_ID,
+            isActive: true,
             deletedAt: null,
           })
           return { id: CHANNEL_ID, contactEmail: 'sales-desk@tenant-a.test' }
@@ -168,7 +293,82 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
     expect(email).toBe('sales-desk@tenant-a.test')
   })
 
-  test('fails closed when rbacService throws and reports telemetry error instead of emailing user or ADMIN_EMAIL', async () => {
+  test('reports telemetry error when ActionLog lookup throws and still falls back to SalesChannel contactEmail', async () => {
+    const actionLogError = new Error('action_logs read timeout')
+    const em = {
+      findOne: jest.fn(async (entity: unknown) => {
+        if (entity === ActionLog) throw actionLogError
+        if (entity === SalesChannel) return { id: CHANNEL_ID, contactEmail: 'fallback@tenant-a.test' }
+        return null
+      }),
+    }
+    const container = { resolve: () => null }
+
+    const email = await resolveQuoteAcceptanceRecipientEmail({
+      em: em as never,
+      container,
+      quote: makeQuote({ channelId: CHANNEL_ID }),
+    })
+
+    expect(email).toBe('fallback@tenant-a.test')
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      actionLogError,
+      expect.objectContaining({
+        module: 'sales',
+        code: 'sales.quote_accept_creator_lookup_failed',
+        attributes: { quoteId: QUOTE_ID },
+      }),
+    )
+  })
+
+  test('fails closed and reports telemetry when rbacService is missing or throws on resolution', async () => {
+    const em = {
+      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === User && where.id === SENDER_ID) {
+          return { id: SENDER_ID, email: 'seller@tenant-a.test', organizationId: ORG_ID }
+        }
+        return null
+      }),
+    }
+
+    const missingEmail = await resolveQuoteAcceptanceRecipientEmail({
+      em: em as never,
+      container: { resolve: () => null },
+      quote: makeQuote({ metadata: { sentByUserId: SENDER_ID } }),
+    })
+    expect(missingEmail).toBeNull()
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        module: 'sales',
+        code: 'sales.quote_accept_recipient_rbac_unavailable',
+        attributes: { quoteId: QUOTE_ID },
+      }),
+    )
+
+    mockReportTelemetryError.mockClear()
+    const resolveError = new Error('DI registration missing')
+    const throwingEmail = await resolveQuoteAcceptanceRecipientEmail({
+      em: em as never,
+      container: {
+        resolve: () => {
+          throw resolveError
+        },
+      },
+      quote: makeQuote({ metadata: { sentByUserId: SENDER_ID } }),
+    })
+    expect(throwingEmail).toBeNull()
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(
+      resolveError,
+      expect.objectContaining({
+        module: 'sales',
+        code: 'sales.quote_accept_recipient_rbac_unavailable',
+        attributes: { quoteId: QUOTE_ID },
+      }),
+    )
+  })
+
+  test('fails closed when rbacService.loadAcl throws and reports telemetry error instead of emailing user or ADMIN_EMAIL', async () => {
     const rbacError = new Error('rbac database unavailable')
     const em = {
       findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
@@ -201,26 +401,6 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
         attributes: { quoteId: QUOTE_ID },
       }),
     )
-  })
-
-  test('without rbacService, rejects a user whose organizationId differs from the quote organization', async () => {
-    const em = {
-      findOne: jest.fn(async (entity: unknown) => {
-        if (entity === User) {
-          return { id: SENDER_ID, email: 'other-org@tenant-a.test', organizationId: OTHER_ORG_ID }
-        }
-        return null
-      }),
-    }
-    const container = { resolve: () => null }
-
-    const email = await resolveQuoteAcceptanceRecipientEmail({
-      em: em as never,
-      container,
-      quote: makeQuote({ metadata: { sentByUserId: SENDER_ID } }),
-    })
-
-    expect(email).toBeNull()
   })
 
   test('returns null and never falls back to ADMIN_EMAIL when no tenant-scoped recipient exists', async () => {

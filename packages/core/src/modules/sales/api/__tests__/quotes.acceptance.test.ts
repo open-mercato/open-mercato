@@ -21,6 +21,7 @@ const mockInvalidateCrudCache = jest.fn()
 const mockCommandBus = { execute: jest.fn() }
 const mockRateLimiterService = { trustProxyDepth: 1, consume: jest.fn() }
 const mockApprovalService = { getApproval: jest.fn() }
+const mockRbacService = { loadAcl: jest.fn() }
 const mockEm: Record<string, jest.Mock> = {
   fork: jest.fn(),
   findOne: jest.fn(),
@@ -46,6 +47,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     resolve: (token: string) => {
       if (token === 'commandBus') return mockCommandBus
       if (token === 'em') return mockEm
+      if (token === 'rbacService') return mockRbacService
       if (token === 'accessLogService') return null
       if (token === 'customerPurchaseApprovalService') {
         throw new Error('[test] the request-root approval service must not be used by quote acceptance')
@@ -1842,6 +1844,11 @@ describe('quote acceptance seller notification isolation (#13975)', () => {
     process.env.ADMIN_EMAIL = 'operator-admin@instance.test'
     mockEm.fork.mockReturnValue(mockEm)
     mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
+    mockRbacService.loadAcl.mockResolvedValue({
+      isSuperAdmin: false,
+      features: ['sales.quotes.manage'],
+      organizations: [ORG_ID],
+    })
     const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
     const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
     const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
@@ -2019,6 +2026,43 @@ describe('quote acceptance seller notification isolation (#13975)', () => {
       return null
     })
     mockCommandBus.execute.mockResolvedValue({ result: { orderId: 'order-13975-3' } })
+
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+    expect(res.status).toBe(200)
+
+    const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+    expect(sendEmail).not.toHaveBeenCalled()
+  })
+
+  test('accept skips emailing a sender whose sales permissions were revoked and never falls back to ADMIN_EMAIL', async () => {
+    mockRbacService.loadAcl.mockResolvedValueOnce({
+      isSuperAdmin: false,
+      features: ['dashboards.view'],
+      organizations: [ORG_ID],
+    })
+    const quote = {
+      id: '22222222-2222-4222-8222-222222222295',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      quoteNumber: 'SQ-13975-5',
+      status: 'sent',
+      statusEntryId: null,
+      validUntil: new Date(Date.now() + 60_000),
+      updatedAt: new Date(),
+      metadata: { sentByUserId: SELLER_USER_ID },
+      channelId: null,
+    }
+    mockEm.findOne.mockImplementation(async (cls: unknown, where: Record<string, unknown>) => {
+      if (cls === SalesQuote) return quote
+      if (cls === Dictionary) return { id: 'dict-1' }
+      if (cls === DictionaryEntry) return { id: 'entry-confirmed' }
+      if (cls === SalesOrder) return { id: 'order-13975-5', orderNumber: 'SO-13975-5', deletedAt: null }
+      if (cls === User && where?.id === SELLER_USER_ID) {
+        return { id: SELLER_USER_ID, email: 'revoked@tenant-a.test', organizationId: ORG_ID }
+      }
+      return null
+    })
+    mockCommandBus.execute.mockResolvedValue({ result: { orderId: 'order-13975-5' } })
 
     const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
     expect(res.status).toBe(200)

@@ -99,7 +99,7 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
     await seedSystemEmailChannel(request, token)
     await clearCapturedSystemEmails(request, token)
 
-    const stamp = Date.now()
+    const stamp = crypto.randomUUID()
     const customerEmail = `qa-sales-email-${stamp}@example.test`
     const sellerEmail = `qa-sales-seller-${stamp}@example.test`
     const sellerPassword = `QaSeller1!${stamp}`
@@ -225,10 +225,12 @@ test.describe('TC-SALES-EMAIL-001: Sales emails use system channel', () => {
       expect(acceptedEmail.content.bodyFormat).toBe('html')
 
       const capturedAfterAccept = await listCapturedSystemEmails(request, token)
-      const leakedToAdminEmail = capturedAfterAccept.filter(
-        (email) =>
-          String(email.metadata?.to ?? '').trim().toLowerCase() === adminEmail &&
-          String(email.metadata?.subject ?? '').includes('accepted'),
+      const acceptedEmails = capturedAfterAccept.filter((email) =>
+        String(email.metadata?.subject ?? '').includes('accepted'),
+      )
+      expect(acceptedEmails.map((email) => email.metadata?.to)).toEqual([sellerEmail])
+      const leakedToAdminEmail = acceptedEmails.filter(
+        (email) => String(email.metadata?.to ?? '').trim().toLowerCase() === adminEmail,
       )
       expect(leakedToAdminEmail).toEqual([])
     } finally {

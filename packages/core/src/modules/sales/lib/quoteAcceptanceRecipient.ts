@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -85,14 +86,26 @@ export function resolveQuoteSenderUserId(
 
 function resolveRbacService(
   container: RecipientResolverContainer,
+  quoteId: string,
 ): Pick<RbacService, 'loadAcl'> | null {
-  if (!container || typeof container.resolve !== 'function') return null
+  if (!container || typeof container.resolve !== 'function') {
+    const err = new Error('[internal] RBAC service container unavailable for quote acceptance recipient check')
+    logger.warn('sales.quotes.accept rbacService container unavailable', { quoteId })
+    reportRecipientError(err, 'sales.quote_accept_recipient_rbac_unavailable', { quoteId })
+    return null
+  }
   try {
     const candidate = container.resolve('rbacService') as Partial<RbacService> | null | undefined
-    return candidate && typeof candidate.loadAcl === 'function'
-      ? (candidate as Pick<RbacService, 'loadAcl'>)
-      : null
-  } catch {
+    if (candidate && typeof candidate.loadAcl === 'function') {
+      return candidate as Pick<RbacService, 'loadAcl'>
+    }
+    const err = new Error('[internal] rbacService is unavailable for quote acceptance recipient check')
+    logger.warn('sales.quotes.accept rbacService unavailable', { quoteId })
+    reportRecipientError(err, 'sales.quote_accept_recipient_rbac_unavailable', { quoteId })
+    return null
+  } catch (err) {
+    logger.warn('sales.quotes.accept rbacService resolution failed', { err, quoteId })
+    reportRecipientError(err, 'sales.quote_accept_recipient_rbac_unavailable', { quoteId })
     return null
   }
 }
@@ -103,6 +116,12 @@ function aclAllowsQuoteOrganization(
 ): boolean {
   if (acl.isSuperAdmin || !acl.organizations) return true
   return acl.organizations.includes('__all__') || acl.organizations.includes(organizationId)
+}
+
+function isAuditLogsModuleEnabled(): boolean {
+  const modules = tryGetModules()
+  if (!modules || modules.length === 0) return true
+  return modules.some((mod) => mod.id === 'audit_logs')
 }
 
 async function resolveAuthorizedUserEmail(input: {
@@ -133,37 +152,36 @@ async function resolveAuthorizedUserEmail(input: {
   const email = normalizeEmail(user.email)
   if (!email) return null
 
-  const rbacService = resolveRbacService(container)
-  if (rbacService) {
-    try {
-      const acl = await rbacService.loadAcl(user.id, scope)
-      const scopeAllowed = aclAllowsQuoteOrganization(acl, quote.organizationId)
-      const authorized = QUOTE_ACCEPTANCE_RECIPIENT_FEATURES.some((feature) =>
-        authorizeFeatures([feature], {
-          grantedFeatures: acl.features,
-          unrestricted: acl.isSuperAdmin,
-          scopeAllowed,
-        }),
-      )
-      return authorized ? email : null
-    } catch (err) {
-      logger.warn('sales.quotes.accept recipient authorization check failed', {
-        err,
-        quoteId: quote.id,
-        userId: user.id,
-      })
-      reportRecipientError(err, 'sales.quote_accept_recipient_auth_failed', { quoteId: quote.id })
-      return null
-    }
-  }
+  const rbacService = resolveRbacService(container, quote.id)
+  if (!rbacService) return null
 
-  return user.organizationId === quote.organizationId ? email : null
+  try {
+    const acl = await rbacService.loadAcl(user.id, scope)
+    const scopeAllowed = aclAllowsQuoteOrganization(acl, quote.organizationId)
+    const authorized = QUOTE_ACCEPTANCE_RECIPIENT_FEATURES.some((feature) =>
+      authorizeFeatures([feature], {
+        grantedFeatures: acl.features,
+        unrestricted: acl.isSuperAdmin,
+        scopeAllowed,
+      }),
+    )
+    return authorized ? email : null
+  } catch (err) {
+    logger.warn('sales.quotes.accept recipient authorization check failed', {
+      err,
+      quoteId: quote.id,
+      userId: user.id,
+    })
+    reportRecipientError(err, 'sales.quote_accept_recipient_auth_failed', { quoteId: quote.id })
+    return null
+  }
 }
 
 async function resolveQuoteCreatorUserId(
   em: EntityManager,
   quote: QuoteAcceptanceRecipientQuote,
 ): Promise<string | null> {
+  if (!isAuditLogsModuleEnabled()) return null
   if (!em || typeof em.findOne !== 'function') return null
   if (typeof em.getMetadata === 'function' && !em.getMetadata()?.find?.(ActionLog)) return null
   try {
@@ -176,8 +194,12 @@ async function resolveQuoteCreatorUserId(
         resourceId: quote.id,
         commandId: 'sales.quotes.create',
         executionState: { $in: ['done', 'redone'] },
+        deletedAt: null,
       },
-      { orderBy: { createdAt: 'desc' } },
+      {
+        orderBy: { createdAt: 'desc' },
+        fields: ['actorUserId', 'onBehalfOfUserId'],
+      },
     )
     return normalizeUuid(creationLog?.onBehalfOfUserId) ?? normalizeUuid(creationLog?.actorUserId)
   } catch (err) {
@@ -200,6 +222,7 @@ async function resolveSalesChannelContactEmail(
       id: quote.channelId,
       tenantId: quote.tenantId,
       organizationId: quote.organizationId,
+      isActive: true,
       deletedAt: null,
     },
     undefined,
@@ -213,7 +236,7 @@ async function resolveSalesChannelContactEmail(
  * Precedence:
  *   1. Active, authorized staff user who sent the quote (`metadata.sentByUserId`)
  *   2. Active, authorized staff user who created the quote (`ActionLog` for `sales.quotes.create`)
- *   3. Quote's `SalesChannel.contactEmail` within the same tenant & organization
+ *   3. Active `SalesChannel.contactEmail` within the same tenant & organization
  * Never falls back to instance-wide `process.env.ADMIN_EMAIL`.
  */
 export async function resolveQuoteAcceptanceRecipientEmail(input: {
