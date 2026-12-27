@@ -238,6 +238,8 @@ describe('messages access, delete, conversation-delete, and reply isolation for 
           let updated = 0
           for (const recipient of recipients) {
             if (where.id && recipient.id !== where.id) continue
+            if (where.messageId && recipient.messageId !== where.messageId) continue
+            if (where.recipientUserId && recipient.recipientUserId !== where.recipientUserId) continue
             if (where.deletedAt === null && recipient.deletedAt != null) continue
             if (where.status && recipient.status !== where.status) continue
             if ('status' in data && typeof data.status === 'string') recipient.status = data.status

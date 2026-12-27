@@ -163,7 +163,7 @@ test.describe('TC-CHANNEL-SHARED-INBOX-DELETE-13992: former assignee cannot glob
         )
         return {
           senderUserId: msg.rows[0]?.sender_user_id ?? null,
-          recipientUserIds: recs.rows.map((r) => r.recipient_user_id),
+          recipientUserIds: recs.rows.map((row) => row.recipient_user_id),
         }
       })
       expect(duringAssignDb.senderUserId, 'inbound mail sender must not be the assignee').not.toBe(formerAssigneeId)
@@ -236,6 +236,10 @@ test.describe('TC-CHANNEL-SHARED-INBOX-DELETE-13992: former assignee cannot glob
       // N still reads M1 (200) and messages.deleted_at remains NULL.
       const firstDeleteM1 = await apiRequest(request, 'DELETE', `/api/messages/${duringAssignId}`, { token: formerToken })
       expect(firstDeleteM1.status(), 'first DELETE removes only E recipient row').toBe(200)
+      expect(
+        (await apiRequest(request, 'GET', `/api/messages/${duringAssignId}?skipMarkRead=1`, { token: formerToken })).status(),
+        'E must get 403 reading M1 after deleting own recipient copy',
+      ).toBe(403)
       const secondDeleteM1 = await apiRequest(request, 'DELETE', `/api/messages/${duringAssignId}`, { token: formerToken })
       expect(secondDeleteM1.status(), 'second DELETE by former assignee must be refused').toBe(403)
       const convDeleteM1 = await apiRequest(request, 'DELETE', `/api/messages/${duringAssignId}/conversation`, { token: formerToken })
@@ -248,6 +252,10 @@ test.describe('TC-CHANNEL-SHARED-INBOX-DELETE-13992: former assignee cannot glob
       // (8) Step 2 defense-in-depth on legacy pre-fix row (M1b where sender_user_id = E and idempotency_key = NULL):
       const firstDeleteLegacy = await apiRequest(request, 'DELETE', `/api/messages/${legacyDuringAssignId}`, { token: formerToken })
       expect(firstDeleteLegacy.status(), 'first DELETE on legacy row removes only E recipient row').toBe(200)
+      expect(
+        (await apiRequest(request, 'GET', `/api/messages/${legacyDuringAssignId}?skipMarkRead=1`, { token: formerToken })).status(),
+        'E must get 403 reading legacy M1b after deleting own recipient copy (no sender-read bypass)',
+      ).toBe(403)
       const secondDeleteLegacy = await apiRequest(request, 'DELETE', `/api/messages/${legacyDuringAssignId}`, { token: formerToken })
       expect(secondDeleteLegacy.status(), 'second DELETE on legacy row must refuse sender global delete').toBe(403)
       const convDeleteLegacy = await apiRequest(request, 'DELETE', `/api/messages/${legacyDuringAssignId}/conversation`, { token: formerToken })
@@ -295,6 +303,10 @@ test.describe('TC-CHANNEL-SHARED-INBOX-DELETE-13992: former assignee cannot glob
           if (ingestedMessageIds.length > 0) {
             await client.query(
               'delete from message_channel_inbox_states where message_id = any($1::uuid[]) and tenant_id = $2',
+              [ingestedMessageIds, tenantId],
+            )
+            await client.query(
+              'delete from message_external_participants where message_id = any($1::uuid[]) and tenant_id = $2',
               [ingestedMessageIds, tenantId],
             )
             await client.query(
