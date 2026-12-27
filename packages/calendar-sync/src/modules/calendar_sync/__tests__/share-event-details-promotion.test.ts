@@ -15,7 +15,11 @@ import { hashAttendeeEmail } from '../lib/content-hash'
 import { handleInteractionRestored } from '../lib/demotion'
 import { CalendarFenceLostError } from '../lib/meeting-locks'
 import type { NormalizedCalendarEvent } from '../lib/provider/types'
-import { promoteExternalEvent, promoteMatchedExternalEvent } from '../lib/promote'
+import {
+  promoteExternalEvent,
+  promoteMatchedExternalEvent,
+  type PromoteExternalEventInput,
+} from '../lib/promote'
 import personChangedHandler from '../subscribers/person-changed'
 import promoteWorker from '../workers/promote'
 
@@ -622,6 +626,74 @@ describe('issue #13879 — shareEventDetails fail-closed auto-promotion guards',
 
       expect(harness.executedCommands).toHaveLength(0)
       expect(link.placement).toBe('external')
+    })
+
+    it('preserves PromoteExternalEventInput signature compatibility on promoteMatchedExternalEvent while enforcing sharing guards', async () => {
+      const harness = createMockHarness()
+      const conn = harness.addConnection(OWNER_ID, false)
+      const { link, ext } = harness.addExternalFixture(conn)
+
+      const autoInput: PromoteExternalEventInput = {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        externalEvent: ext,
+        link,
+        connection: conn,
+        personIds: [PERSON_ID],
+        trigger: 'person_created',
+        actorUserId: OWNER_ID,
+      }
+      await promoteMatchedExternalEvent(harness.deps, autoInput)
+      expect(harness.executedCommands).toHaveLength(0)
+      expect(link.placement).toBe('external')
+
+      for (const trigger of ['manual', 'link_existing'] as const) {
+        const colleagueInput: PromoteExternalEventInput = {
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          externalEvent: ext,
+          link,
+          connection: conn,
+          personIds: [PERSON_ID],
+          trigger,
+          actorUserId: COLLEAGUE_ID,
+        }
+        await expect(promoteMatchedExternalEvent(harness.deps, colleagueInput)).rejects.toMatchObject({
+          status: 403,
+          body: { code: 'details_hidden' },
+        })
+      }
+
+      const staleConn = Object.assign(new CalendarConnection(), { ...conn, shareEventDetails: true })
+      const concurrentColleagueInput: PromoteExternalEventInput = {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        externalEvent: ext,
+        link,
+        connection: staleConn,
+        personIds: [PERSON_ID],
+        trigger: 'manual',
+        actorUserId: COLLEAGUE_ID,
+      }
+      await expect(promoteMatchedExternalEvent(harness.deps, concurrentColleagueInput)).rejects.toBeInstanceOf(
+        CrudHttpError,
+      )
+      expect(harness.executedCommands).toHaveLength(0)
+      expect(link.placement).toBe('external')
+
+      const ownerManualInput: PromoteExternalEventInput = {
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        externalEvent: ext,
+        link,
+        connection: conn,
+        personIds: [PERSON_ID],
+        trigger: 'link_existing',
+        actorUserId: OWNER_ID,
+      }
+      await promoteMatchedExternalEvent(harness.deps, ownerManualInput)
+      expect(harness.executedCommands).toHaveLength(1)
+      expect(link.placement).toBe('interaction')
     })
 
     it('blocks non-owner (403 details_hidden) and automatic triggers in promoteExternalEvent when shareEventDetails is false, while preserving explicit owner promotion', async () => {

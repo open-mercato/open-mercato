@@ -125,13 +125,14 @@ export async function promoteExternalEvent(
 
 export async function promoteMatchedExternalEvent(
   deps: ApplyEventDeps,
-  input: Omit<PromoteExternalEventInput, 'trigger'> & { trigger: 'match' | 'person_created' },
+  input: PromoteExternalEventInput,
 ) {
-  if (
-    isHiddenOrPrivate(input) ||
-    !isConnectionAutoPromotable(input.connection)
-  ) {
-    return
+  if (isAutomaticTrigger(input.trigger)) {
+    if (isHiddenOrPrivate(input) || !isConnectionAutoPromotable(input.connection)) {
+      return
+    }
+  } else if (isHiddenOrPrivate(input) && input.actorUserId !== input.connection.userId) {
+    throw await createDetailsHiddenError()
   }
   const people = await resolvePersonLinks(deps.interactions, input.tenantId, input.organizationId, input.personIds, 'skipMissing')
   if (people.length === 0) return
