@@ -1,9 +1,15 @@
 import type { AwilixContainer } from 'awilix'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { PhoneCallProviderAdapter } from '@open-mercato/shared/modules/phone_calls/provider'
 import type { NormalizedPhoneCall } from '@open-mercato/shared/modules/phone_calls/types'
 import { createTillioAdapter } from '../lib/adapter'
 import { computeEnvFingerprint } from '../lib/operators-store'
 import { runTillioPullJob, type TillioPullJobPayload } from '../lib/pull-job'
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: jest.fn(),
+}))
 
 jest.mock('../lib/operators', () => ({
   ...jest.requireActual('../lib/operators'),
@@ -95,6 +101,11 @@ describe('runTillioPullJob', () => {
     await expect(runTillioPullJob({ container, payload, adapter })).resolves.toMatchObject({ fetched: 3, created: 2, failed: 1 })
     await expect(runTillioPullJob({ container, payload, adapter })).resolves.toMatchObject({ fetched: 3, updated: 2, failed: 1 })
     expect(seen).toEqual(new Set(['first', 'last']))
+    expect(reportTelemetryError).toHaveBeenCalledTimes(2)
+    expect(reportTelemetryError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '[internal] Tillio returned a call payload without a usable id.' }),
+      { module: 'tillio', code: 'tillio.call_normalization_failed' },
+    )
   })
 
   it('keeps the job alive through slow fetch and ingestion and stops after completion', async () => {

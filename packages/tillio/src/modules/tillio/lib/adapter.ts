@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { PhoneCallProviderAdapter } from '@open-mercato/shared/modules/phone_calls/provider'
 import type {
   FetchPhoneCallsInput,
@@ -99,7 +100,8 @@ export function createTillioAdapter(deps: TillioClientDeps = {}): PhoneCallProvi
         for (const rawCall of response.calls) {
           try {
             calls.push(normalizeTillioCall(rawCall, { operatorId: operator.id, plugin: operator.plugin, timeZone }))
-          } catch {
+          } catch (error) {
+            reportTelemetryError(error, { module: 'tillio', code: 'tillio.call_normalization_failed' })
             invalidCallCount += 1
           }
         }
