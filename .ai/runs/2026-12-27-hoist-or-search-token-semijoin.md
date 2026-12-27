@@ -50,6 +50,8 @@ Hoist a single top-level `b.id IN (...)` multi-field search-token semi-join pref
 
 ## Progress
 
+PR: #14581
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Multi-field search-token subquery contract and PostgreSQL provider
@@ -65,4 +67,4 @@ Hoist a single top-level `b.id IN (...)` multi-field search-token semi-join pref
 ### Phase 3: Real-Postgres integration tests and full validation
 
 - [x] 3.1 Add real-Postgres integration tests for cross-field semantics and EXPLAIN plan shape — 17b5dff63d4
-- [ ] 3.2 Run full validation gate, review pass, and finalize PR
+- [x] 3.2 Run full validation gate, review pass, and finalize PR — 8f4022c85fe
