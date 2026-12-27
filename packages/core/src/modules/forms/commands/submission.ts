@@ -98,7 +98,9 @@ const submitHandler: CommandHandler<SubmitArgs, { submissionId: string }> = {
   async execute(input, ctx: SubmissionCommandContext) {
     const service = resolveSubmissionService(ctx, input)
     await ctx.beforeSubmissionWrite?.()
-    const submission = await service.submit(input)
+    const submission = ctx.beforeSubmissionCommit
+      ? await service.submit(input, { beforeCommit: ctx.beforeSubmissionCommit })
+      : await service.submit(input)
     if (ctx.submissionResults) ctx.submissionResults.submit = submission
     return { submissionId: submission.id }
   },

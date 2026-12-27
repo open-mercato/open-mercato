@@ -1065,7 +1065,7 @@ describe('PrivacyRequestService', () => {
       ['missing the mode grant', ['privacy.requests.view', 'privacy.requests.execute']],
       ['missing the execution grant', ['privacy.requests.view', 'data_exit.subject_export']],
     ] as const)('hides retry in both views for an operator %s', async (_role, features) => {
-      const harness = makeHarness()
+      const harness = makeHarness({ actorFeatures: [...features] })
       const { request, run } = linkedExport(harness, 1, 'incomplete')
       run.retryable = true
       await harness.service.recoverPendingDispatches()
@@ -1075,6 +1075,25 @@ describe('PrivacyRequestService', () => {
       expect(await harness.service.getStaffRequestDetail(actor, request.id))
         .toMatchObject({ nextAction: 'review_action', linkedRun: { retryable: false } })
       await expect(harness.service.retryLinkedRun({ actor, requestId: request.id })).rejects.toMatchObject({ code: 'forbidden' })
+      expect(harness.subjectService!.retryRun).not.toHaveBeenCalled()
+      expect(run.retryable).toBe(true)
+    })
+
+    it('rechecks the export grant in the request organization when retrying from a stale inbox', async () => {
+      const harness = makeHarness()
+      const { request, run } = linkedExport(harness, 1, 'incomplete')
+      run.retryable = true
+      await harness.service.recoverPendingDispatches()
+      expect(await harness.service.getStaffRequestDetail(staffActor, request.id))
+        .toMatchObject({ nextAction: 'retry_run' })
+      harness.rbacService.loadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ['privacy.requests.view', 'privacy.requests.execute'],
+        organizations: [orgId],
+      })
+      await expect(harness.service.retryLinkedRun({ actor: staffActor, requestId: request.id }))
+        .rejects.toMatchObject({ code: 'forbidden' })
+      expect(harness.rbacService.loadAcl).toHaveBeenCalledWith(staffUserId, { tenantId, organizationId: orgId })
       expect(harness.subjectService!.retryRun).not.toHaveBeenCalled()
       expect(run.retryable).toBe(true)
     })
@@ -1419,8 +1438,10 @@ describe('PrivacyRequestService', () => {
     }
     runsById.set(recoveredRunId, recoveredRun)
     runsByOrigin.set(originKey, recoveredRun)
-    rbacService.loadAcl.mockResolvedValueOnce({ isSuperAdmin: false, features: [], organizations: [] })
+    const prevLoadAcl = rbacService.loadAcl.getMockImplementation()
+    rbacService.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: [], organizations: [] })
     const recovered = await service.recoverPendingDispatches()
+    if (prevLoadAcl) rbacService.loadAcl.mockImplementation(prevLoadAcl)
     expect(recovered.processed).toBe(1)
 
     const afterRecover = await service.getStaffRequestDetail(staffActor, request.id)
