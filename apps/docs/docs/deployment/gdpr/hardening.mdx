@@ -80,7 +80,7 @@ Multi-factor authentication for administrative accounts is strongly recommended 
 
 ## 9. Disable unused outbound flows and bound logs (OSS)
 
-- Review [Sub-processors](./sub-processors) and disable every external flow you do not use (`OM_DOCUMENT_OCR_PROVIDER=off`, `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true`, `OM_AI_INPUT_MODERATION=false`, `TELEMETRY_BACKEND` unset, `NEW_RELIC_LICENSE_KEY` unset, `NEXT_PUBLIC_OM_DEALS_MAP_TILE_URL` pointed at a self-hosted/contracted tile server).
+- Review [Sub-processors](./sub-processors) and disable every external flow you do not use (`OM_DOCUMENT_OCR_PROVIDER=off`, `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=true`, `OM_AI_INPUT_MODERATION=false`, `TELEMETRY_BACKEND` unset, `NEXT_PUBLIC_OM_DEALS_MAP_TILE_URL` pointed at a self-hosted/contracted tile server).
 - Configure your external log aggregator with access control and a bounded retention window. [CNIL logging guidance](https://www.cnil.fr/fr/la-cnil-publie-une-recommandation-relative-aux-mesures-de-journalisation) suggests **6–12 months** for security/access logs depending on context.
 
 ## 10. Encrypt and bound backups (OSS / Enterprise)

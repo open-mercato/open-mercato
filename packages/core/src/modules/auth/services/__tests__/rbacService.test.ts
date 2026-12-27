@@ -422,10 +422,139 @@ describe('RbacService', () => {
 
     it('keeps unbound machine-key role grants independent of the creator ACL', async () => {
       key.sessionUserId = null
+      key.actingUserId = null
       key.createdBy = baseUser.id
       await expect(service.userHasAllFeatures('api_key:delegated-key', ['customers.people.manage'], {
         tenantId: 'tenant-1', organizationId: 'org-2',
       })).resolves.toBe(true)
+    })
+
+    describe('actingUserId-bound one-time keys (#13909)', () => {
+      beforeEach(() => {
+        key.sessionUserId = null
+        key.sessionTokenHash = null
+        key.actingUserId = baseUser.id
+        ownerFeatures = ['workflows.*']
+        ownerOrganizations = ['org-1']
+        em.find.mockImplementation(async (entity: unknown) => entity === UserRole
+          ? ownerRoleIds.map((roleId) => ({ role: { id: roleId } }))
+          : entity === RoleAcl ? [{
+            featuresJson: ['auth.*', 'workflows.*', 'customers.*'],
+            organizationsJson: null,
+            isSuperAdmin: false,
+          }] : [])
+      })
+
+      it('caps features and organizations by the acting user personal ACL on cold and warm caches', async () => {
+        key.organizationId = 'org-1'
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          await expect(service.userHasAllFeatures('api_key:delegated-key', ['auth.users.list'], {
+            tenantId: 'tenant-1', organizationId: 'org-1',
+          })).resolves.toBe(false)
+          await expect(service.userHasAllFeatures('api_key:delegated-key', ['workflows.definitions.view'], {
+            tenantId: 'tenant-1', organizationId: 'org-1',
+          })).resolves.toBe(true)
+          await expect(service.loadAclWithEntityManager(em as never, 'api_key:delegated-key', {
+            tenantId: 'tenant-1', organizationId: 'org-1',
+          })).resolves.toEqual({
+            isSuperAdmin: false,
+            features: ['workflows.*'],
+            organizations: ['org-1'],
+          })
+        }
+
+        // Disallowed organization is denied even for an allowed feature
+        key.organizationId = 'org-2'
+        await expect(service.userHasAllFeatures('api_key:delegated-key', ['workflows.definitions.view'], {
+          tenantId: 'tenant-1', organizationId: 'org-2',
+        })).resolves.toBe(false)
+        await expect(service.loadAcl('api_key:delegated-key', {
+          tenantId: 'tenant-1', organizationId: 'org-2',
+        })).resolves.toEqual({
+          isSuperAdmin: false,
+          features: [],
+          organizations: [],
+        })
+
+        // Feature-organization projection and access filter also apply the acting user ceiling
+        key.organizationId = null
+        const candidates = [{ id: 'org-1' }, { id: 'org-2' }]
+        const allowedAccess = await service.resolveFeatureOrganizationAccess(
+          'api_key:delegated-key',
+          ['workflows.definitions.view'],
+          { tenantId: 'tenant-1' },
+        )
+        expect(allowedAccess.unrestricted).toBe(false)
+        expect(allowedAccess.filterOrganizationIds(candidates)).toEqual(['org-1'])
+
+        const deniedAccess = await service.resolveFeatureOrganizationAccess(
+          'api_key:delegated-key',
+          ['auth.users.list'],
+          { tenantId: 'tenant-1' },
+        )
+        expect(deniedAccess.filterOrganizationIds(candidates)).toEqual([])
+      })
+
+      it('leaves users without a personal UserAcl with their full role grants unchanged', async () => {
+        key.organizationId = 'org-1'
+        em.findOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
+          if (entity === ApiKey) return key
+          if (entity === User) return ownerExists && where.tenantId !== 'tenant-foreign' ? baseUser : null
+          if (entity === Organization) return { id: where.id, ancestorIds: [] }
+          if (entity === UserAcl) return null
+          return null
+        })
+
+        await expect(service.userHasAllFeatures('api_key:delegated-key', ['auth.users.list'], {
+          tenantId: 'tenant-1', organizationId: 'org-1',
+        })).resolves.toBe(true)
+        await expect(service.userHasAllFeatures('api_key:delegated-key', ['workflows.definitions.view'], {
+          tenantId: 'tenant-1', organizationId: 'org-1',
+        })).resolves.toBe(true)
+      })
+
+      it('reflects tightened acting-user UserAcl immediately without serving stale API-key cache', async () => {
+        key.organizationId = 'org-1'
+        await expect(service.userHasAllFeatures('api_key:delegated-key', ['workflows.definitions.view'], {
+          tenantId: 'tenant-1', organizationId: 'org-1',
+        })).resolves.toBe(true)
+
+        ownerFeatures = []
+        ownerOrganizations = []
+        await service.invalidateUserCache(baseUser.id!)
+
+        await expect(service.userHasAllFeatures('api_key:delegated-key', ['workflows.definitions.view'], {
+          tenantId: 'tenant-1', organizationId: 'org-1',
+        })).resolves.toBe(false)
+      })
+
+      it.each([
+        { label: 'blank actingUserId', patch: { actingUserId: '   ' } },
+        { label: 'conflicting sessionUserId and actingUserId', patch: { sessionUserId: 'other-user', actingUserId: baseUser.id } },
+      ])('fails closed on $label', async ({ patch }) => {
+        Object.assign(key, patch)
+        await expect(service.loadAcl('api_key:delegated-key', {
+          tenantId: 'tenant-1', organizationId: 'org-1',
+        })).resolves.toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+        const access = await service.resolveFeatureOrganizationAccess(
+          'api_key:delegated-key',
+          ['workflows.definitions.view'],
+          { tenantId: 'tenant-1' },
+        )
+        expect(access.filterOrganizationIds([{ id: 'org-1' }])).toEqual([])
+      })
+
+      it('fails closed when the acting user is deleted or in a foreign tenant', async () => {
+        ownerExists = false
+        await expect(service.loadAcl('api_key:delegated-key', {
+          tenantId: 'tenant-1', organizationId: 'org-1',
+        })).resolves.toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+
+        ownerExists = true
+        await expect(service.loadAclWithEntityManager(em as never, 'api_key:delegated-key', {
+          tenantId: 'tenant-foreign', organizationId: 'org-1',
+        })).resolves.toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+      })
     })
   })
 

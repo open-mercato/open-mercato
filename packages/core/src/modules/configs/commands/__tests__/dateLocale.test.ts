@@ -24,7 +24,10 @@ const container = {
       }
     }
     if (name === 'rbacService') {
-      return { userHasAllFeaturesWithEntityManager: (...args: unknown[]) => userHasAllFeaturesMock(...args) }
+      return {
+        userHasAllFeaturesWithEntityManager: (...args: unknown[]) => userHasAllFeaturesMock(...args),
+        resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+      }
     }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),

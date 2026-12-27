@@ -79,6 +79,7 @@ function fixture(options: { existingUser?: boolean; existingIdentity?: boolean; 
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
     nativeDelete: jest.fn(async () => 0),
+    count: jest.fn(async () => 0),
   }
   em.persist.mockReturnValue(em)
   em.transactional.mockImplementation(async (operation: (manager: EntityManager) => Promise<unknown>) => operation(em as unknown as EntityManager))
@@ -88,7 +89,7 @@ function fixture(options: { existingUser?: boolean; existingIdentity?: boolean; 
       return query.organizationId === config.organizationId && query.tenantId === config.tenantId ? config : null
     }
     if (entity === User) return options.existingUser ? user : null
-    if (entity === SsoUserDeactivation) return null
+    if (entity === SsoUserDeactivation) return deactivation
     throw new Error('[internal] Unexpected test entity')
   })
   const authorization = {
@@ -96,7 +97,8 @@ function fixture(options: { existingUser?: boolean; existingIdentity?: boolean; 
     assertAccount: jest.fn().mockResolvedValue('tenant-1'),
   }
   const service = new ScimService(em as unknown as EntityManager, authorization as unknown as SsoAuthorizationService)
-  return { config, scope, user, identity, em, authorization, service }
+  const setDeactivation = (value: SsoUserDeactivation | null) => { deactivation = value }
+  return { config, scope, user, identity, em, authorization, service, setDeactivation }
 }
 
 describe('SCIM authority boundaries', () => {
@@ -287,5 +289,51 @@ describe('SCIM authority boundaries', () => {
       { op: 'replace', path: 'displayName', value: 'Changed' },
     ], scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  describe('mirrors SCIM active onto the account flag (#13980)', () => {
+    it('deactivates the account on PATCH active=false so notifications stop', async () => {
+      const { service, scope, user } = fixture({ existingUser: true, existingIdentity: true })
+      user.isConfirmed = true
+      await service.patchUser('identity-1', [{ op: 'replace', path: 'active', value: false }], scope, baseUrl)
+      expect(user.isConfirmed).toBe(false)
+    })
+
+    it('deactivates the account on SCIM DELETE', async () => {
+      const { service, scope, user } = fixture({ existingUser: true, existingIdentity: true })
+      user.isConfirmed = true
+      await service.deleteUser('identity-1', scope)
+      expect(user.isConfirmed).toBe(false)
+    })
+
+    it('restores the account when the last open SCIM deactivation is closed', async () => {
+      const { service, scope, user, em, setDeactivation } = fixture({ existingUser: true, existingIdentity: true })
+      user.isConfirmed = false
+      const open = { id: 'deactivation-1', userId: user.id, reactivatedAt: null } as unknown as SsoUserDeactivation
+      setDeactivation(open)
+      await service.patchUser('identity-1', [{ op: 'replace', path: 'active', value: true }], scope, baseUrl)
+      expect(open.reactivatedAt).toBeInstanceOf(Date)
+      expect(em.count).toHaveBeenCalledWith(SsoUserDeactivation, {
+        userId: user.id, reactivatedAt: null, id: { $ne: 'deactivation-1' },
+      })
+      expect(user.isConfirmed).toBe(true)
+    })
+
+    it('keeps the account inactive while another SCIM deactivation is still open', async () => {
+      const { service, scope, user, em, setDeactivation } = fixture({ existingUser: true, existingIdentity: true })
+      user.isConfirmed = false
+      setDeactivation({ id: 'deactivation-1', userId: user.id, reactivatedAt: null } as unknown as SsoUserDeactivation)
+      em.count.mockResolvedValue(1)
+      await service.patchUser('identity-1', [{ op: 'replace', path: 'active', value: true }], scope, baseUrl)
+      expect(user.isConfirmed).toBe(false)
+    })
+
+    it('never re-enables a manually deactivated account without an open SCIM deactivation', async () => {
+      const { service, scope, user, em } = fixture({ existingUser: true, existingIdentity: true })
+      user.isConfirmed = false
+      await service.patchUser('identity-1', [{ op: 'replace', path: 'active', value: true }], scope, baseUrl)
+      expect(em.count).not.toHaveBeenCalled()
+      expect(user.isConfirmed).toBe(false)
+    })
   })
 })

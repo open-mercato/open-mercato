@@ -583,6 +583,21 @@ describe('customers deals list contradiction check', () => {
     expect(response.status).toBe(400)
     await expect(response.json()).resolves.toMatchObject({ code: 'undated_with_overdue', error: expect.any(String) })
   })
+
+  it('expands date-only created_at between ranges to full inclusive UTC day bounds', async () => {
+    const { makeRuleTree } = await import('@open-mercato/shared/lib/query/advanced-filter-tree')
+    const { serializeTree } = await import('@open-mercato/shared/lib/query/advanced-filter')
+    const tree = makeRuleTree({ field: 'created_at', operator: 'between', value: ['2026-12-23', '2026-12-23'] })
+    const query = dealListQuerySchema.parse(serializeTree(tree))
+    const { ctx } = createDealFilterContext([])
+    const filters = await buildDealListFilters(query, ctx)
+
+    const treeWhere = extractTreeWhere(filters)
+    expect(treeWhere.created_at).toEqual({
+      $gte: '2026-12-23T00:00:00.000Z',
+      $lte: '2026-12-23T23:59:59.999Z',
+    })
+  })
 })
 
 describe('customers deals list query schema stays extendable', () => {
