@@ -7,6 +7,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CheckoutLink } from '../../../../data/entities'
+import { checkoutPublicSlugSchema } from '../../../../data/validators'
 import { CHECKOUT_ENTITY_IDS } from '../../../../lib/constants'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { checkoutPublicViewRateLimitConfig, enforceCheckoutRateLimit } from '../../../../lib/rateLimiter'
@@ -98,6 +99,7 @@ async function readLogo(
 export async function GET(req: Request, { params }: { params: Promise<{ slug: string }> | { slug: string } }) {
   try {
     const resolvedParams = await params
+    const parsedSlug = checkoutPublicSlugSchema.safeParse(resolvedParams.slug)
     const previewRequested = new URL(req.url).searchParams.get('preview') === 'true'
     const previewContext = previewRequested ? await requirePreviewContext(req) : null
     const container = previewContext?.container ?? await createRequestContainer()
@@ -106,17 +108,19 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
       organizationId: previewContext.auth.orgId,
     } : undefined
     let linkLookup: Promise<CheckoutLink | null> | undefined
-    const loadLink = () => linkLookup ??= findOneWithDecryption(
-      previewContext?.em ?? container.resolve('em'),
-      CheckoutLink,
-      {
-        slug: resolvedParams.slug,
-        deletedAt: null,
-        ...previewScope,
-      },
-      undefined,
-      previewScope,
-    )
+    const loadLink = () => linkLookup ??= parsedSlug.success
+      ? findOneWithDecryption(
+        previewContext?.em ?? container.resolve('em'),
+        CheckoutLink,
+        {
+          slug: parsedSlug.data,
+          deletedAt: null,
+          ...previewScope,
+        },
+        undefined,
+        previewScope,
+      )
+      : Promise.resolve(null)
     if (!previewRequested) {
       const { t } = await resolveTranslations()
       const rateLimitResponse = await enforceCheckoutRateLimit({

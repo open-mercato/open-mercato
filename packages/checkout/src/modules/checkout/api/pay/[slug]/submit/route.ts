@@ -14,7 +14,7 @@ import type { PaymentGatewayClientSession } from '@open-mercato/shared/modules/p
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { GatewayTransaction } from '@open-mercato/core/modules/payment_gateways/data/entities'
 import { CheckoutLink, CheckoutTransaction } from '../../../../data/entities'
-import { publicSubmitEnvelopeSchema, publicSubmitSchema } from '../../../../data/validators'
+import { checkoutPublicSlugSchema, publicSubmitEnvelopeSchema, publicSubmitSchema } from '../../../../data/validators'
 import { handleCheckoutRouteError, requireCheckoutPasswordSession } from '../../../helpers'
 import { emitCheckoutEvent } from '../../../../events'
 import {
@@ -299,12 +299,15 @@ export const metadata = {
 export async function POST(req: Request, { params }: { params: Promise<{ slug: string }> | { slug: string } }) {
   try {
     const resolvedParams = await params
+    const parsedSlug = checkoutPublicSlugSchema.safeParse(resolvedParams.slug)
     const container = await createRequestContainer()
     let linkLookup: Promise<CheckoutLink | null> | undefined
-    const loadLink = () => linkLookup ??= findOneWithDecryption(container.resolve('em'), CheckoutLink, {
-      slug: resolvedParams.slug,
-      deletedAt: null,
-    })
+    const loadLink = () => linkLookup ??= parsedSlug.success
+      ? findOneWithDecryption(container.resolve('em'), CheckoutLink, {
+        slug: parsedSlug.data,
+        deletedAt: null,
+      })
+      : Promise.resolve(null)
     // Fail-closed: this endpoint creates payment sessions that can charge cards.
     const rateLimitResponse = await enforceCheckoutRateLimit({
       req,

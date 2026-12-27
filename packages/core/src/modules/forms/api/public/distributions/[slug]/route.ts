@@ -26,7 +26,7 @@ export async function GET(
   context: { params: { slug: string } | Promise<{ slug: string }> },
 ) {
   const params = await Promise.resolve(context.params)
-  const slug = String(params.slug)
+  const slug = typeof params.slug === 'string' ? params.slug : ''
 
   const limited = await enforcePublicRateLimit(
     req,

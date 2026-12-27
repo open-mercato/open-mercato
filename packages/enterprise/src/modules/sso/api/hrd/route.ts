@@ -12,6 +12,7 @@ import {
 } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { NextResponse } from 'next/server'
+import { z } from 'zod'
 import { ssoErrorResponse } from '../error-handler'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -118,7 +119,7 @@ export const openApi: OpenApiRouteDoc = {
       ],
       errors: [
         { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
-        { status: 400, description: 'Invalid request' },
+        { status: 400, description: 'Invalid request', schema: z.object({ error: z.string() }) },
         { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
       ],
     },

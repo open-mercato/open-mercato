@@ -111,7 +111,6 @@ async function readAttachmentImage(
   req: NextRequest,
   context: { params: Promise<{ id: string; slug?: string[] | undefined }> }
 ) {
-  const auth = await getAuthFromRequest(req)
   const { id } = await context.params
   if (!id) {
     return NextResponse.json({ error: 'Attachment id is required' }, { status: 400 })
@@ -128,6 +127,7 @@ async function readAttachmentImage(
   }
   const { width, height, cropType } = parsedQuery.data
 
+  const auth = await getAuthFromRequest(req)
   const container = await createRequestContainer()
   const rejection = await checkImageRequestBudget(req, auth, container)
   if (rejection) return rejection

@@ -92,6 +92,27 @@ describe('forms runtime error redaction and public slug validation (#13973)', ()
       'Forms runtime telemetry reporting failed',
       expect.objectContaining({ err: expect.any(Error) }),
     )
+    expect(mockLogger.warn).toHaveBeenCalledWith(
+      'Forms internal error translation failed',
+      expect.objectContaining({ err: expect.any(Error) }),
+    )
+  })
+
+  it('catches and redacts unexpected errors in embed-policy route', async () => {
+    mockCreateRequestContainer.mockRejectedValueOnce(new Error('invalid message format'))
+
+    const response = await getEmbedPolicy(
+      new Request('http://localhost/api/forms/public/distributions/valid-slug/embed-policy') as NextRequest,
+      { params: Promise.resolve({ slug: 'valid-slug' }) },
+    )
+
+    expect(response.status).toBe(500)
+    const body = await response.json()
+    expect(body).toEqual({
+      error: 'INTERNAL_ERROR',
+      message: 'Something went wrong. Please try again.',
+    })
+    expect(JSON.stringify(body)).not.toContain('invalid message format')
   })
 
   it.each(['\0', 'bad\0slug', 'has space', 'a'.repeat(201)])(

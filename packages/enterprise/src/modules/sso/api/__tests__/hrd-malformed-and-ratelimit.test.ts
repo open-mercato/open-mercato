@@ -61,7 +61,16 @@ describe('POST /api/sso/hrd malformed JSON and rate limiting (#13973)', () => {
     mockEnforceIpRateLimit.mockResolvedValue(null)
   })
 
-  it.each(['{invalid json', 'not-json', ''])('returns 400 for malformed or empty JSON body %j without 500', async (raw) => {
+  it.each([
+    '{invalid json',
+    'not-json',
+    '',
+    '"foo"',
+    '123',
+    '[]',
+    'null',
+    '{"email":"a\\u0000b@example.com"}',
+  ])('returns 400 for malformed, empty, or non-object JSON body %j without 500', async (raw) => {
     const req = new Request('https://app.example/api/sso/hrd', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

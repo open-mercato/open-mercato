@@ -30,8 +30,21 @@ async function resolveInternalErrorMessage(): Promise<string> {
   try {
     const { translate } = await resolveTranslations()
     return translate('forms.errors.internal', INTERNAL_ERROR_FALLBACK)
-  } catch {
+  } catch (translationError) {
+    logger.warn('Forms internal error translation failed', { err: translationError })
     return INTERNAL_ERROR_FALLBACK
+  }
+}
+
+function reportRuntimeError(
+  error: unknown,
+  code: 'forms.runtime_error' | 'forms.command_runtime_error',
+): void {
+  logger.error('Forms runtime request failed', { err: error })
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'forms', code })
+  } catch (telemetryError) {
+    logger.warn('Forms runtime telemetry reporting failed', { err: telemetryError })
   }
 }
 
@@ -40,6 +53,7 @@ export async function mapSubmissionError(error: unknown): Promise<NextResponse> 
   const rejection = getCommandInterceptorHttpRejection(error)
   if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })
   if (isCommandWriteRecoveryError(error) || isCommandInterceptorError(error)) {
+    reportRuntimeError(error, 'forms.command_runtime_error')
     return NextResponse.json({ error: 'INTERNAL_ERROR', message: await resolveInternalErrorMessage() }, { status: 500 })
   }
   if (isSubmissionServiceError(error)) {
@@ -54,12 +68,7 @@ export async function mapSubmissionError(error: unknown): Promise<NextResponse> 
       { status: 422 },
     )
   }
-  logger.error('Forms runtime request failed', { err: error })
-  try {
-    getTelemetryRuntime()?.reportError(error, { module: 'forms', code: 'forms.runtime_error' })
-  } catch (telemetryError) {
-    logger.warn('Forms runtime telemetry reporting failed', { err: telemetryError })
-  }
+  reportRuntimeError(error, 'forms.runtime_error')
   return NextResponse.json({ error: 'INTERNAL_ERROR', message: await resolveInternalErrorMessage() }, { status: 500 })
 }
 
