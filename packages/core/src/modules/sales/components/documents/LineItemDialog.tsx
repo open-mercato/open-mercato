@@ -1840,16 +1840,18 @@ export function LineItemDialog({
     [lineStatuses, loadLineStatuses],
   );
 
-  React.useEffect(() => {
-    if (!open) {
-      orgUnitOptionsRef.current = [];
-      setOrgUnitOptions([]);
-    }
-  }, [open]);
+  const shouldLoadOrgUnits =
+    open && lineMode !== "product" && Boolean(resolvedOrganizationId);
 
   React.useEffect(() => {
-    if (!open || lineMode === "product") return;
+    if (!shouldLoadOrgUnits) {
+      orgUnitOptionsRef.current = [];
+      setOrgUnitOptions([]);
+      return;
+    }
     let cancelled = false;
+    orgUnitOptionsRef.current = [];
+    setOrgUnitOptions([]);
     const loadOrgUnits = async () => {
       try {
         const listResponse = await apiCall<{
@@ -1858,11 +1860,19 @@ export function LineItemDialog({
             key?: string;
             organizationId?: string;
             isActive?: boolean;
-            isInherited?: boolean;
             createdAt?: string;
           }>;
-        }>("/api/dictionaries", undefined, { fallback: { items: [] } });
+        }>(
+          "/api/dictionaries",
+          { headers: OPTIONAL_CATALOG_SERVICE_HEADERS },
+          { fallback: { items: [] } },
+        );
         if (cancelled) return;
+        if (listResponse?.ok === false) {
+          orgUnitOptionsRef.current = [];
+          setOrgUnitOptions([]);
+          return;
+        }
         const dictionaries = Array.isArray(listResponse?.result?.items)
           ? listResponse.result.items
           : [];
@@ -1871,14 +1881,13 @@ export function LineItemDialog({
             if (!entry || typeof entry.id !== "string" || typeof entry.key !== "string") return false;
             if (entry.isActive === false) return false;
             if (!UNIT_DICTIONARY_KEYS.has(entry.key.trim().toLowerCase())) return false;
-            if (resolvedOrganizationId) {
-              return entry.organizationId === resolvedOrganizationId;
-            }
-            return entry.isInherited !== true;
+            return entry.organizationId === resolvedOrganizationId;
           })
           .sort((left, right) => {
-            const leftTime = left.createdAt ? Date.parse(left.createdAt) : 0;
-            const rightTime = right.createdAt ? Date.parse(right.createdAt) : 0;
+            const leftParsed = left.createdAt ? Date.parse(left.createdAt) : 0;
+            const rightParsed = right.createdAt ? Date.parse(right.createdAt) : 0;
+            const leftTime = Number.isFinite(leftParsed) ? leftParsed : 0;
+            const rightTime = Number.isFinite(rightParsed) ? rightParsed : 0;
             return leftTime - rightTime;
           });
         const unitDictionary = matching[0];
@@ -1891,10 +1900,15 @@ export function LineItemDialog({
           items?: Array<{ value?: string; label?: string }>;
         }>(
           `/api/dictionaries/${encodeURIComponent(unitDictionary.id)}/entries`,
-          undefined,
+          { headers: OPTIONAL_CATALOG_SERVICE_HEADERS },
           { fallback: { items: [] } },
         );
         if (cancelled) return;
+        if (entriesResponse?.ok === false) {
+          orgUnitOptionsRef.current = [];
+          setOrgUnitOptions([]);
+          return;
+        }
         const entries = Array.isArray(entriesResponse?.result?.items)
           ? entriesResponse.result.items
           : [];
@@ -1920,8 +1934,10 @@ export function LineItemDialog({
     void loadOrgUnits();
     return () => {
       cancelled = true;
+      orgUnitOptionsRef.current = [];
+      setOrgUnitOptions([]);
     };
-  }, [lineMode, open, resolvedOrganizationId, resolvedTenantId]);
+  }, [resolvedOrganizationId, resolvedTenantId, shouldLoadOrgUnits]);
 
   React.useEffect(() => {
     if (!open) return;

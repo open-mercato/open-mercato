@@ -8,7 +8,7 @@ import {
   deleteSalesEntityIfExists,
 } from '@open-mercato/core/helpers/integration/salesFixtures'
 
-export const integrationMeta = { dependsOnModules: ['sales', 'dictionaries', 'auth', 'directory'] }
+export const integrationMeta = { dependsOnModules: ['sales', 'catalog', 'dictionaries', 'auth', 'directory'] }
 
 const scenarios = [
   {
@@ -29,7 +29,7 @@ const scenarios = [
     nameLabel: /^Name/i,
     expectedPlaceholder: 'e.g. pc',
     invalidUnits: ['szt.'],
-    expectedErrorPrefix: 'The specified unit code was not found.',
+    expectedErrorPrefix: 'The specified unit code is not recognized.',
   },
 ] as const
 
@@ -57,12 +57,14 @@ test.describe('TC-SALES-10677: custom line unit placeholder and readable unknown
 
         const dialog = page.getByRole('dialog', { name: scenario.dialogTitle })
         await expect(dialog).toBeVisible()
+        await expect(dialog.getByText(/Loading|Ładowanie/i)).toHaveCount(0)
         await dialog.getByRole('button', { name: scenario.customLineButton, exact: true }).click()
 
         const unitField = dialog.locator('[data-crud-field-id="quantityUnit"]')
         const unitInput = unitField.locator('input').first()
         await expect(unitInput).toBeVisible()
         await expect(unitInput).toHaveAttribute('placeholder', scenario.expectedPlaceholder)
+        await expect(unitInput).toHaveAttribute('list', /.+/)
 
         await dialog.getByRole('textbox', { name: scenario.nameLabel }).fill(lineName)
         await dialog.locator('[data-crud-field-id="quantity"] input').first().fill('1')
@@ -72,7 +74,15 @@ test.describe('TC-SALES-10677: custom line unit placeholder and readable unknown
 
         for (const invalidUnit of scenario.invalidUnits) {
           await unitInput.fill(invalidUnit)
-          await submitButton.click()
+          const [rejectedResponse] = await Promise.all([
+            page.waitForResponse(
+              (res) =>
+                res.request().method() === 'POST'
+                && new URL(res.url()).pathname === '/api/sales/quote-lines',
+            ),
+            submitButton.click(),
+          ])
+          expect(rejectedResponse.status()).toBe(400)
 
           await expect(dialog).toBeVisible()
           await expect(dialog.getByText(scenario.expectedErrorPrefix, { exact: false }).first()).toBeVisible()
@@ -81,7 +91,15 @@ test.describe('TC-SALES-10677: custom line unit placeholder and readable unknown
         }
 
         await unitInput.fill('pc')
-        await submitButton.click()
+        const [savedResponse] = await Promise.all([
+          page.waitForResponse(
+            (res) =>
+              res.request().method() === 'POST'
+              && new URL(res.url()).pathname === '/api/sales/quote-lines',
+          ),
+          submitButton.click(),
+        ])
+        expect(savedResponse.status()).toBe(201)
         await expect(dialog).toBeHidden()
         await expect(page.getByText(lineName)).toBeVisible()
 

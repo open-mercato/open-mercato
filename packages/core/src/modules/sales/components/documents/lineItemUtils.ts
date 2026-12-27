@@ -73,13 +73,13 @@ export function translateLineItemServerError(
     if (suggestedUnits.length > 0) {
       return t(
         "sales.documents.items.errors.uom.unitNotFoundWithAvailable",
-        "The specified unit code was not found. Accepted units include: {{units}}.",
+        "The specified unit code is not recognized. Accepted units include: {{units}}.",
         { units: suggestedUnits.join(", ") },
       )
     }
     return t(
       "sales.documents.items.errors.uom.unitNotFound",
-      "The specified unit code was not found. Use an accepted unit code (e.g. pc, kg, m, l, hour).",
+      "The specified unit code is not recognized. Use an accepted unit code (e.g. pc, kg, m, l, hour).",
     )
   }
   const translations: Record<string, { key: string; fallback: string }> = {

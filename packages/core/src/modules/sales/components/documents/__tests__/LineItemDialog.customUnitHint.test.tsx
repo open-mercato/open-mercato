@@ -162,7 +162,10 @@ const translate = (key: string, fallback?: unknown, params?: Record<string, unkn
   )
 }
 
-const organizationScope = { organizationId: 'org-1', tenantId: 'tenant-1' }
+let organizationScope: { organizationId: string | null; tenantId: string | null } = {
+  organizationId: 'org-1',
+  tenantId: 'tenant-1',
+}
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => translate,
@@ -194,14 +197,14 @@ jest.mock('@open-mercato/core/modules/dictionaries/components/dictionaryAppearan
 
 import { LineItemDialog } from '../LineItemDialog'
 
-const renderDialog = () =>
+const renderDialog = (props?: { organizationId?: string | null; open?: boolean }) =>
   render(
     <LineItemDialog
-      open
+      open={props?.open ?? true}
       kind="quote"
       documentId="quote-1"
       currencyCode="USD"
-      organizationId="org-1"
+      organizationId={props && 'organizationId' in props ? props.organizationId : 'org-1'}
       tenantId="tenant-1"
       onOpenChange={() => {}}
       onSaved={async () => {}}
@@ -223,6 +226,7 @@ describe('LineItemDialog custom-line unit placeholder and hints (#10677)', () =>
   beforeEach(() => {
     jest.clearAllMocks()
     capturedSubmit = null
+    organizationScope = { organizationId: 'org-1', tenantId: 'tenant-1' }
     mockCreateCrud.mockResolvedValue({ ok: true, result: { id: 'line-1' } })
     mockUpdateCrud.mockResolvedValue({ ok: true, result: { id: 'line-1' } })
   })
@@ -272,6 +276,27 @@ describe('LineItemDialog custom-line unit placeholder and hints (#10677)', () =>
       const optionValues = Array.from(datalist?.querySelectorAll('option') ?? []).map((el) => el.getAttribute('value'))
       expect(optionValues).toEqual(['box', 'pc', 'kg'])
     })
+
+    expect(mockApiCall).toHaveBeenCalledWith(
+      '/api/dictionaries',
+      {
+        headers: {
+          'x-om-forbidden-redirect': '0',
+          'x-om-unauthorized-redirect': '0',
+        },
+      },
+      { fallback: { items: [] } },
+    )
+    expect(mockApiCall).toHaveBeenCalledWith(
+      '/api/dictionaries/dict-units-1/entries',
+      {
+        headers: {
+          'x-om-forbidden-redirect': '0',
+          'x-om-unauthorized-redirect': '0',
+        },
+      },
+      { fallback: { items: [] } },
+    )
 
     mockCreateCrud.mockRejectedValueOnce(
       Object.assign(new Error('uom.unit_not_found'), {
@@ -350,6 +375,75 @@ describe('LineItemDialog custom-line unit placeholder and hints (#10677)', () =>
       await expect(capturedSubmit?.(customLineValues('1'))).rejects.toThrow(
         plSalesMessages['sales.documents.items.errors.uom.unitNotFound'],
       )
+    })
+  })
+
+  it('skips loading organization unit dictionaries when no concrete organization is scoped', async () => {
+    organizationScope = { organizationId: null, tenantId: 'tenant-1' }
+    mockApiCall.mockResolvedValue({
+      ok: true,
+      result: {
+        items: [
+          { id: 'dict-org-a', key: 'measurement_units', organizationId: 'org-a', isActive: true },
+        ],
+      },
+    })
+
+    renderDialog({ organizationId: null })
+    fireEvent.click(screen.getByRole('button', { name: plSalesMessages['sales.documents.items.lineMode.custom'] }))
+
+    const unitField = screen.getByTestId('field-quantityUnit')
+    const unitInput = unitField.querySelector('input')
+    expect(unitInput).toHaveAttribute('placeholder', 'np. pc')
+    expect(unitInput?.getAttribute('list')).toBeNull()
+    expect(mockApiCall.mock.calls.filter(([url]) => url === '/api/dictionaries')).toHaveLength(0)
+  })
+
+  it('clears stale organization unit options when switching organizations', async () => {
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url === '/api/dictionaries') {
+        return {
+          ok: true,
+          result: {
+            items: [
+              { id: 'dict-org-1', key: 'measurement_units', organizationId: 'org-1', isActive: true },
+              { id: 'dict-org-2', key: 'measurement_units', organizationId: 'org-2', isActive: true },
+            ],
+          },
+        }
+      }
+      if (url === '/api/dictionaries/dict-org-1/entries') {
+        return { ok: true, result: { items: [{ value: 'crate', label: 'Crate' }] } }
+      }
+      if (url === '/api/dictionaries/dict-org-2/entries') {
+        return { ok: true, result: { items: [{ value: 'pallet', label: 'Pallet' }] } }
+      }
+      return { ok: true, result: { items: [] } }
+    })
+
+    const { rerender } = renderDialog({ organizationId: 'org-1' })
+    fireEvent.click(screen.getByRole('button', { name: plSalesMessages['sales.documents.items.lineMode.custom'] }))
+
+    const unitField = screen.getByTestId('field-quantityUnit')
+    await waitFor(() => {
+      expect(unitField.querySelector('input')).toHaveAttribute('placeholder', 'np. crate')
+    })
+
+    rerender(
+      <LineItemDialog
+        open
+        kind="quote"
+        documentId="quote-1"
+        currencyCode="USD"
+        organizationId="org-2"
+        tenantId="tenant-1"
+        onOpenChange={() => {}}
+        onSaved={async () => {}}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(unitField.querySelector('input')).toHaveAttribute('placeholder', 'np. pallet')
     })
   })
 })
