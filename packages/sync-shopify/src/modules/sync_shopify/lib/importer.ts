@@ -2,6 +2,17 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import {
+  compareMoney,
+  isNegativeMoney,
+  isPositiveMoney,
+  isZeroMoney,
+  moneySnapshotSchema,
+  resolveMoney,
+  restoreMoney,
+  snapshotMoney,
+  zeroMoney,
+} from '@open-mercato/shared/lib/money'
 import type { TenantScope } from '@open-mercato/core/modules/data_sync/lib/adapter'
 import type { ExternalIdMappingService } from '@open-mercato/core/modules/data_sync/lib/id-mapping'
 import {
@@ -24,12 +35,13 @@ import {
   sanitizeHandle,
   sanitizeSku,
   shopifyNumericId,
-  initialShopifyPayment,
+  shopifyOrderIsFullyPaid,
   splitPersonName,
   variantPriceAmount,
   type CatalogLink,
+  type InitialShopifyPayment,
 } from './map'
-import { SHOPIFY_INTEGRATION_ID, type ShopifyCustomerNode, type ShopifyMoney, type ShopifyOrderNode, type ShopifyProductNode } from './types'
+import { SHOPIFY_INTEGRATION_ID, type ShopifyCustomerNode, type ShopifyOrderNode, type ShopifyProductNode } from './types'
 
 const PRODUCT_ENTITY = 'catalog_product'
 const VARIANT_ENTITY = 'catalog_product_variant'
@@ -81,25 +93,18 @@ function unambiguousMatch<RecordType>(records: RecordType[]): RecordType | null 
   return records[0] ?? null
 }
 
-type InitialPayment = NonNullable<ReturnType<typeof initialShopifyPayment>>
-
-function isShopifyMoney(value: unknown): value is ShopifyMoney {
-  return !!value && typeof value === 'object'
-    && 'amount' in value && typeof value.amount === 'string'
-    && 'currencyCode' in value && typeof value.currencyCode === 'string'
-}
-
-function readInitialPayment(order: SalesOrder, sourceId: string): InitialPayment | null {
+function readInitialPayment(order: SalesOrder, sourceId: string): InitialShopifyPayment | null {
   const snapshot = order.metadata?.shopifyInitialPayment
   if (snapshot == null) return null
-  const { id, name, createdAt, currencyCode, displayFinancialStatus, received, refunded } = snapshot as Record<string, unknown>
+  const { id, name, createdAt, displayFinancialStatus, received, refunded } = snapshot as Record<string, unknown>
+  const captured = moneySnapshotSchema.safeParse(received)
+  const refund = moneySnapshotSchema.safeParse(refunded)
   if (id !== sourceId || typeof name !== 'string' || typeof createdAt !== 'string'
-    || currencyCode !== order.currencyCode
     || (displayFinancialStatus !== null && typeof displayFinancialStatus !== 'string')
-    || !isShopifyMoney(received) || (refunded !== null && !isShopifyMoney(refunded))) {
+    || !captured.success || !refund.success || captured.data.currencyCode !== order.currencyCode) {
     throw new Error('[internal] Invalid Shopify initial payment snapshot.')
   }
-  return { id, name, createdAt, currencyCode, displayFinancialStatus, received, refunded }
+  return { id, name, createdAt, displayFinancialStatus, received: captured.data, refunded: refund.data }
 }
 
 export async function createShopifyImporter(scope: TenantScope, signal?: AbortSignal): Promise<ShopifyImporter> {
@@ -202,18 +207,37 @@ export async function createShopifyImporter(scope: TenantScope, signal?: AbortSi
     })
   }
 
-  async function recordOrderPayment(orderId: string, order: InitialPayment, replay: boolean): Promise<boolean> {
+  async function initialPayment(order: ShopifyOrderNode): Promise<InitialShopifyPayment | null> {
+    const source = order.totalReceived
+      ?? (shopifyOrderIsFullyPaid(order.displayFinancialStatus) ? order.total : null)
+    if (!source) return null
+    const received = await resolveMoney(container, scope, source)
+    if (isZeroMoney(received)) return null
+    const refunded = order.totalRefunded
+      ? await resolveMoney(container, scope, order.totalRefunded)
+      : zeroMoney(received.currency)
+    if (received.currency.code !== order.currencyCode.trim().toUpperCase()) {
+      throw new Error('[internal] Shopify payment and order currencies differ.')
+    }
+    return {
+      id: order.id,
+      name: order.name,
+      createdAt: order.createdAt,
+      displayFinancialStatus: order.displayFinancialStatus,
+      received: snapshotMoney(received),
+      refunded: snapshotMoney(refunded),
+    }
+  }
+
+  async function recordOrderPayment(orderId: string, order: InitialShopifyPayment, replay: boolean): Promise<boolean> {
     const operationKey = `sync_shopify:initial:${order.id}`
     if (replay) {
       const sales = container.resolve<SalesDocumentLookupService>('salesDocumentLookupService')
       if (await sales.findPaymentByOperationKey({ ...scope, orderId, operationKey })) return false
     }
-    const amount = Number(order.received.amount)
-    const refundedAmount = order.refunded ? Number(order.refunded.amount) : 0
-    const currencyCode = order.currencyCode.trim().toUpperCase()
-    if (!Number.isFinite(amount) || amount <= 0 || !Number.isFinite(refundedAmount) || refundedAmount < 0
-      || refundedAmount > amount || order.received.currencyCode !== currencyCode
-      || (order.refunded && order.refunded.currencyCode !== currencyCode)) {
+    const received = restoreMoney(order.received)
+    const refunded = restoreMoney(order.refunded)
+    if (!isPositiveMoney(received) || isNegativeMoney(refunded) || compareMoney(refunded, received) > 0) {
       throw new Error('[internal] Invalid Shopify payment amounts.')
     }
     const statusEntryId = await resolvePaymentStatusEntryId(
@@ -227,10 +251,10 @@ export async function createShopifyImporter(scope: TenantScope, signal?: AbortSi
         tenantId: scope.tenantId,
         orderId,
         operationKey,
-        amount,
-        capturedAmount: amount,
-        refundedAmount,
-        currencyCode,
+        amount: received.amount.toFixed(),
+        capturedAmount: received.amount.toFixed(),
+        refundedAmount: refunded.amount.toFixed(),
+        currencyCode: received.currency.code,
         ...(statusEntryId ? { statusEntryId } : {}),
         receivedAt: placedAt,
         capturedAt: placedAt,
@@ -518,12 +542,14 @@ export async function createShopifyImporter(scope: TenantScope, signal?: AbortSi
           ? await resolvePaymentStatusEntryId(paymentStatusValue)
           : null
 
+        const payment = await initialPayment(order)
         const input = buildOrderCommandInput({
           scope,
           order,
           customerEntityId: liveCustomerId,
           catalogByVariantId,
           paymentStatusEntryId,
+          initialPayment: payment,
         })
         signal?.throwIfAborted()
         const { result } = await commandBus.execute('sales.orders.create', { input, ctx })
@@ -532,7 +558,6 @@ export async function createShopifyImporter(scope: TenantScope, signal?: AbortSi
         await mapping.storeExternalIdMapping(SHOPIFY_INTEGRATION_ID, ORDER_ENTITY, orderId, order.id, scope)
 
         signal?.throwIfAborted()
-        const payment = initialShopifyPayment(order)
         if (payment) await recordOrderPayment(orderId, payment, false)
 
         return {

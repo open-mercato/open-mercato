@@ -256,6 +256,8 @@ const financialOrders = [
     { id: '9006', status: 'PARTIALLY_PAID', received: '40.00', refunded: '0.00', current: '123.00', tax: '23.00', outstanding: '83.00' },
     { id: '9007', status: 'PARTIALLY_REFUNDED', received: '123.00', refunded: '61.50', current: '61.50', tax: '11.50', outstanding: '0.00' },
     { id: '9008', status: 'REFUNDED', received: '123.00', refunded: '123.00', current: '0.00', tax: '0.00', outstanding: '0.00' },
+    { id: '9009', status: 'PAID', received: '123.00', refunded: '0.00', current: '123.00', tax: '23.00', outstanding: '0.00' },
+    { id: '9010', status: 'PAID', received: '123.00', refunded: '0.00', current: '123.00', tax: '23.00', outstanding: '0.00' },
   ].map((fixture) => ({
     ...taxInclusiveOrder,
     id: `gid://shopify/Order/${fixture.id}`,

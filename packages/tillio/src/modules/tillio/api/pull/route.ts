@@ -1,10 +1,11 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { ProgressJob } from '@open-mercato/core/modules/progress/data/entities'
+import { hasActiveJobOfType } from '@open-mercato/core/modules/progress/lib/active-jobs'
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
@@ -62,7 +63,8 @@ export const openApi = {
 }
 
 function resolveProgressService(container: Awaited<ReturnType<typeof createRequestContainer>>) {
-  return container.resolve<ProgressService | undefined>('progressService', { allowUnregistered: true })
+  if (hasEnabledModulesRegistry() && !isModuleEnabled('progress')) return undefined
+  return tryResolve<ProgressService>(container, 'progressService')
 }
 
 export async function GET(req: Request) {
@@ -174,14 +176,7 @@ export async function POST(req: Request) {
   const withLock = createTillioLock(em, tillioPullLockKey(scope))
 
   return withLock(async () => {
-    const active = await findOneWithDecryption(em, ProgressJob, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      jobType: TILLIO_PULL_JOB_TYPE,
-      status: { $in: ['pending', 'running'] },
-      parentJobId: null,
-    }, { fields: ['id'], disableIdentityMap: true }, scope)
-    if (active) {
+    if (await hasActiveJobOfType(em, scope, TILLIO_PULL_JOB_TYPE)) {
       return NextResponse.json(
         { ok: false, code: 'pull_already_running', section: 'operator', message: 'A Tillio pull is already running.' },
         { status: 429 },

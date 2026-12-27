@@ -2516,7 +2516,7 @@ export function createRateLimiter(requestsPerSecond: number) {
 
 ### Import recovery and queue redelivery (#14513)
 
-Before creating work, check the registered adapter's direction and corresponding stream method. Reject unsupported manual launches and schedule writes for registered providers with 422. Recheck schedules at execution so a stale or unavailable adapter cannot enqueue work.
+Before creating work, check the registered adapter's direction and corresponding stream method. Reject unsupported manual launches and schedule writes for registered providers with 422. Recheck schedules at execution so a stale or unavailable adapter cannot enqueue work. Reject retries with 422 when the adapter is unavailable or no longer supports the run direction. File-backed adapters can verify that the input still exists inside the admission transaction before creating a progress job.
 
 An adapter that needs the original input can pin the initial cursor and mapping in the run's existing parameters. The server owns this snapshot and excludes it from operator parameters. Resume uses the last committed checkpoint. Restart uses the original cursor. Other adapters keep their existing mapping resolution.
 

@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 import type { AwilixContainer } from 'awilix'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SyncCursor } from '@open-mercato/core/modules/data_sync/data/entities'
 import { SyncExternalIdMapping } from '@open-mercato/core/modules/integrations/data/entities'
 
@@ -20,6 +20,7 @@ const SCOPE = { organizationId: 'org-1', tenantId: 'tenant-1', userId: 'user-1' 
 
 function buildHarness(productIds: string[]) {
   const liveIds = new Set(productIds)
+  ;(findOneWithDecryption as jest.Mock).mockResolvedValue(productIds.length ? { id: 'mapping-id' } : null)
   ;(findWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown) =>
     entity === SyncExternalIdMapping
       ? productIds.map((id) => ({ internalEntityId: id }))
@@ -47,7 +48,7 @@ function buildHarness(productIds: string[]) {
   }
   const container = { resolve: (key: string) => services[key] } as unknown as AwilixContainer
 
-  return { container, em, resetResumePosition, execute, failJob }
+  return { container, em, resetResumePosition, execute, failJob, liveIds }
 }
 
 describe('deleteImportedProductsWithProgress resets both cursor surfaces', () => {
@@ -100,6 +101,26 @@ describe('deleteImportedProductsWithProgress resets both cursor surfaces', () =>
       $or: [{ metadata: { source: 'akeneo' } }, { id: { $in: ['survivor', 'deleted'] } }],
     }), expect.anything(), SCOPE)
     expect(resetResumePosition).toHaveBeenCalledTimes(1)
+  })
+
+  it('finishes cleanup after a lost final acknowledgement and an interrupted cursor reset', async () => {
+    const { container, em, resetResumePosition, execute, liveIds } = buildHarness(['last'])
+    execute.mockImplementationOnce(async () => {
+      liveIds.clear()
+      throw new Error('lost acknowledgement')
+    })
+    const run = () => deleteImportedProductsWithProgress({ container, progressJobId: 'job-1', scope: SCOPE })
+    await expect(run()).resolves.toMatchObject({ skippedProductCount: 1 })
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+    resetResumePosition.mockRejectedValueOnce(new Error('interrupted reset'))
+    await expect(run()).rejects.toThrow('interrupted reset')
+    expect(em.nativeDelete).not.toHaveBeenCalledWith(SyncExternalIdMapping, expect.anything())
+    await expect(run()).resolves.toMatchObject({ requestedProductCount: 0 })
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(resetResumePosition).toHaveBeenCalledTimes(2)
+    expect(em.nativeDelete).toHaveBeenLastCalledWith(SyncExternalIdMapping, expect.objectContaining({
+      organizationId: SCOPE.organizationId, tenantId: SCOPE.tenantId, integrationId: 'sync_akeneo',
+    }))
   })
 
   it('does not reset anything when there was nothing imported to delete', async () => {

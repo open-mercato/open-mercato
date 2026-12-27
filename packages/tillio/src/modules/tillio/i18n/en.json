@@ -60,6 +60,7 @@
   "tillio.operators.tab": "Operator configuration",
   "tillio.operators.webhookDomain": "Webhook domain (X-Tenant-Domain)",
   "tillio.operators.webhookHint": "Register this URL in your operator panel so Tillio forwards its webhooks here.",
+  "tillio.optionalRequires.progress": "Progress tracking for call imports",
   "tillio.pull.action": "Pull calls",
   "tillio.pull.blocked": "Pull blocked by validation.",
   "tillio.pull.cancel": "Cancel",

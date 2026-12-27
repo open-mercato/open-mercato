@@ -60,6 +60,7 @@
   "tillio.operators.tab": "오퍼레이터 구성",
   "tillio.operators.webhookDomain": "웹훅 도메인 (X-Tenant-Domain)",
   "tillio.operators.webhookHint": "Tillio가 웹훅을 이곳으로 전달하도록 오퍼레이터 패널에 이 URL을 등록하세요.",
+  "tillio.optionalRequires.progress": "통화 가져오기 진행 상황 추적",
   "tillio.pull.action": "통화 가져오기",
   "tillio.pull.blocked": "검증에 의해 가져오기가 차단되었습니다.",
   "tillio.pull.cancel": "취소",

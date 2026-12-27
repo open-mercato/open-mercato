@@ -121,6 +121,15 @@ describe('data_sync retry route — integration state', () => {
     supportedEntities: ['customers.person'], streamImport: jest.fn(), getMapping: jest.fn(),
   })
 
+  it('refuses to queue a retry after the provider has been unregistered', async () => {
+    mockIntegrationStateService.isEnabled.mockResolvedValue(true)
+    mockGetDataSyncAdapter.mockReturnValueOnce(undefined)
+    const response = await callRetry()
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'unsupportedDirection' })
+    expect(mockStartDataSyncRun).not.toHaveBeenCalled()
+  })
+
   it('requires remapping when the provider needs a snapshot and the old run lacks one', async () => {
     mockIntegrationStateService.isEnabled.mockResolvedValue(true)
     mockGetDataSyncAdapter.mockReturnValueOnce(provider)
@@ -128,6 +137,30 @@ describe('data_sync retry route — integration state', () => {
     expect(response.status).toBe(422)
     await expect(response.json()).resolves.toMatchObject({ code: 'missingRunInput' })
     expect(mockStartDataSyncRun).not.toHaveBeenCalled()
+  })
+
+  it('refuses to create a retry when cleanup removed the input before admission took the lock', async () => {
+    mockIntegrationStateService.isEnabled.mockResolvedValue(true)
+    const available = jest.fn().mockResolvedValue(false)
+    mockGetDataSyncAdapter.mockReturnValueOnce(requireRunInput(provider, available))
+    const initialCursor = JSON.stringify({ uploadId: 'original', offset: 0 })
+    mockSyncRunService.getRun.mockResolvedValueOnce({
+      id: RUN_ID, integrationId: 'sync_excel', entityType: 'customers.person', direction: 'import', status: 'failed',
+      parameters: withRunInput(null, {
+        initialCursor, mapping: { entityType: 'customers.person', fields: [], matchStrategy: 'email' },
+      }),
+    })
+    const tx = {}
+    const enqueue = jest.fn()
+    mockStartDataSyncRun.mockImplementationOnce(async ({ onAdmitted }) => {
+      await onAdmitted(tx)
+      enqueue()
+    })
+    const response = await callRetry(true)
+    expect(available).toHaveBeenCalledWith(tx, initialCursor, { tenantId: 'tenant-1', organizationId: 'org-1' })
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'missingRunInput' })
+    expect(enqueue).not.toHaveBeenCalled()
   })
 
   it.each([true, false])('keeps the original source and mapping with fromBeginning=%s', async (fromBeginning) => {

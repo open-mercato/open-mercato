@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { ProgressService, ProgressServiceContext } from '@open-mercato/core/modules/progress/lib/progressService'
 import { CatalogProduct } from '@open-mercato/core/modules/catalog/data/entities'
@@ -119,6 +119,19 @@ export async function findAkeneoImportedProductIds(
   return liveProducts.map((product) => product.id)
 }
 
+export async function hasPendingAkeneoProductCleanup(
+  em: EntityManager,
+  scope: Pick<DeleteImportedProductsScope, 'organizationId' | 'tenantId'>,
+): Promise<boolean> {
+  return Boolean(await findOneWithDecryption(em, SyncExternalIdMapping, {
+    integrationId: 'sync_akeneo',
+    internalEntityType: { $in: [...PRODUCT_MAPPING_ENTITY_TYPES] },
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    deletedAt: null,
+  }, { fields: ['id'] }, scope))
+}
+
 export async function deleteImportedProductsWithProgress(params: {
   container: AwilixContainer
   progressJobId: string
@@ -146,7 +159,7 @@ export async function deleteImportedProductsWithProgress(params: {
     )
   }
 
-  if (productIds.length === 0) {
+  if (productIds.length === 0 && !await hasPendingAkeneoProductCleanup(em, scope)) {
     const summary = buildSummary(0, 0)
     await progressService.completeJob(progressJobId, { resultSummary: summary }, progressContext)
     return summary
@@ -187,13 +200,6 @@ export async function deleteImportedProductsWithProgress(params: {
     return summary
   }
 
-  await em.nativeDelete(SyncExternalIdMapping, {
-    integrationId: 'sync_akeneo',
-    internalEntityType: { $in: [...PRODUCT_MAPPING_ENTITY_TYPES] },
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-  })
-
   await em.nativeDelete(SyncCursor, {
     integrationId: 'sync_akeneo',
     entityType: 'products',
@@ -206,6 +212,13 @@ export async function deleteImportedProductsWithProgress(params: {
   // run-scoped position too, so this stays a full reset if the products adapter
   // ever opts out of the shared cursor.
   await syncRunService.resetResumePosition('sync_akeneo', 'products', 'import', {
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+  })
+
+  await em.nativeDelete(SyncExternalIdMapping, {
+    integrationId: 'sync_akeneo',
+    internalEntityType: { $in: [...PRODUCT_MAPPING_ENTITY_TYPES] },
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
   })

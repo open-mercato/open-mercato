@@ -504,6 +504,49 @@ describeWithPostgres('TC-SYNC-EXCEL-RET-001 against disposable real PostgreSQL',
     expect(await readAttachmentIds()).toEqual([...remainingAttachments].sort())
   })
 
+  it('waits for retry admission and preserves the expired upload while its new run is still pending', async () => {
+    const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
+    const syncRunId = await seedSyncRun({ ...scope, status: 'cancelled' })
+    const createdAt = new Date(Date.now() - UPLOAD_WINDOW_MS - HOUR_MS)
+    const upload = await seedUploadWithFile({ ...scope, syncRunId, createdAt, status: 'importing' })
+    let finishAdmission!: () => void
+    let startedAdmission!: () => void
+    const admitted = new Promise<void>((resolve) => { startedAdmission = resolve })
+    const pause = new Promise<void>((resolve) => { finishAdmission = resolve })
+    const retry = createSyncRunService(fork()).createRun({
+      integrationId: 'sync_excel',
+      entityType: 'customers.person',
+      direction: 'import',
+      parameters: withRunInput(null, {
+        mapping: { entityType: 'customers.person', fields: [], matchStrategy: 'email' },
+        initialCursor: createCursor(upload.uploadId, 0),
+      }),
+    }, scope, async () => {
+      startedAdmission()
+      await pause
+      return null
+    })
+    await Promise.race([admitted, retry])
+    const pruning = handleSyncExcelRetentionPruneJob(makeJob({ module: SYNC_EXCEL_MODULE_ID }), makeContext())
+    let waiting = false
+    try {
+      const deadline = Date.now() + 3000
+      do {
+        const locks = await fork().execute("select 1 from pg_locks where locktype = 'advisory' and not granted")
+        waiting = locks.length > 0
+        if (!waiting) await new Promise((resolve) => setTimeout(resolve, 10))
+      } while (!waiting && Date.now() < deadline)
+    } finally {
+      finishAdmission()
+    }
+    const [run, result] = await Promise.all([retry, pruning])
+    expect(waiting).toBe(true)
+    expect(run.status).toBe('pending')
+    expect(result?.affected).toBe(0)
+    expect(await readUploadIds()).toEqual([upload.uploadId])
+    expect(await pathExists(upload.diskPath)).toBe(true)
+  })
+
   it('respects OM_SYNC_EXCEL_SYNC_EXCEL_UPLOADS_RETENTION_DAYS=0 opt-off without deleting old rows or files', async () => {
     const scope = { tenantId: randomUUID(), organizationId: randomUUID() }
     const pastCutoff = new Date(Date.now() - UPLOAD_WINDOW_MS - 3 * HOUR_MS)

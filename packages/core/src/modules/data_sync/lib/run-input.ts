@@ -1,16 +1,24 @@
 import { z } from 'zod'
-import type { DataMapping, DataSyncAdapter } from './adapter'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { DataMapping, DataSyncAdapter, TenantScope } from './adapter'
 import { RUN_INPUT_KEY } from './run-parameters'
 
 const requiresInput = Symbol.for('@open-mercato/data-sync/requires-run-input')
 
-export function requireRunInput(adapter: DataSyncAdapter): DataSyncAdapter {
-  const configured = { ...adapter, [requiresInput]: true }
+type InputAvailable = (tx: EntityManager, initialCursor: string, scope: TenantScope) => Promise<boolean>
+
+export function requireRunInput(adapter: DataSyncAdapter, available?: InputAvailable): DataSyncAdapter {
+  const configured = { ...adapter, [requiresInput]: available ?? true }
   return configured
 }
 
 export function needsRunInput(adapter?: DataSyncAdapter | null): boolean {
-  return !!adapter && requiresInput in adapter && adapter[requiresInput] === true
+  return !!adapter && requiresInput in adapter
+}
+
+export function runInputAvailability(adapter: DataSyncAdapter): InputAvailable | undefined {
+  const check = (adapter as DataSyncAdapter & { [requiresInput]?: InputAvailable | true })[requiresInput]
+  return typeof check === 'function' ? check : undefined
 }
 
 const snapshotSchema = z.object({

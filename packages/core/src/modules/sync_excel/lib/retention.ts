@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { IsolationLevel } from '@mikro-orm/core'
 import { createRoutedQueueProducer, type Queue } from '@open-mercato/queue'
 import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -31,7 +32,7 @@ import {
 } from '@open-mercato/shared/lib/retention/windows'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readRunInput } from '@open-mercato/core/modules/data_sync/lib/run-input'
-import type { SyncRunService } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
+import { lockAndFindRunningOverlap, type SyncRunService } from '@open-mercato/core/modules/data_sync/lib/sync-run-service'
 import { createCursor, SYNC_EXCEL_UPLOAD_OWNER, SYNC_EXCEL_UPLOAD_PARTITION } from './upload-storage'
 
 export const SYNC_EXCEL_MODULE_ID = 'sync_excel'
@@ -225,8 +226,7 @@ async function hasActiveLinkedSyncRun(
     } else if (candidate.status === 'importing') {
       return true
     }
-    const active = await syncRunService.findRunningOverlap?.('sync_excel', 'customers.person', 'import', scope)
-    return !!active && readRunInput(active)?.initialCursor === createCursor(candidate.id, 0)
+    return false
   } catch (error) {
     // Fail safe: preserve the upload until its linked sync run status can be confirmed.
     activeLogger.error('Failed to verify linked sync run status during sync_excel retention prune', {
@@ -274,6 +274,13 @@ export async function pruneSingleSyncExcelUpload(
   }
 
   const outcome = await em.transactional(async (txEm) => {
+    const active = await lockAndFindRunningOverlap(txEm, 'sync_excel', 'customers.person', 'import', {
+      tenantId: candidate.tenantId,
+      organizationId: candidate.organizationId,
+    })
+    if (active && readRunInput(active)?.initialCursor === createCursor(candidate.id, 0)) {
+      return { deleted: false as const, cleanup: undefined }
+    }
     const deleteResult = await txEm.execute(
       `delete from sync_excel_uploads
        where id = ?
@@ -322,7 +329,7 @@ export async function pruneSingleSyncExcelUpload(
       }
       throw error
     }
-  })
+  }, { isolationLevel: IsolationLevel.READ_COMMITTED })
 
   if (!outcome.deleted) {
     return false

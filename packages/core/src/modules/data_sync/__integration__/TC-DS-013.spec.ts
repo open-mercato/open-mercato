@@ -1,11 +1,12 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
-import { readJson, uniqueIntegrationId } from './helpers/support'
+import { readJson } from './helpers/support'
+import { RETRY_CURSOR_FIXTURE_ID } from '../lib/testing/batch-size-adapter'
 import {
   decodeTokenScope,
   deleteIntegrationStatesByIntegration,
   deleteSyncCursorsByIntegration,
-  deleteSyncRunsByIntegration,
+  deleteSyncAdapterFixture,
   seedIntegrationStates,
   seedSyncCursors,
   seedSyncRuns,
@@ -28,8 +29,7 @@ import {
  * The third case is the one an earlier draft got wrong. For a failed run whose
  * own `cursor` is NULL it is tempting to call the two requests identical,
  * because `previous.cursor` is null either way. They are not: `false` falls
- * through to `resolveStartCursor`, which (for an integration with no registered
- * adapter, hence `persistsSharedCursor === true`) reads the shared
+ * through to `resolveStartCursor`, which reads the fixture adapter's shared
  * `sync_cursors` row. The fixture therefore SEEDS that row for both null-cursor
  * runs, so the difference is actually observable. Without it both branches
  * would return null and the case would pass vacuously while proving nothing.
@@ -56,7 +56,7 @@ test.describe('TC-DS-013: Data sync retry from the beginning vs. resume', () => 
   test('fromBeginning decides whether the new run inherits a start cursor', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const scope = decodeTokenScope(token)
-    const integrationId = uniqueIntegrationId('test_ds013')
+    const integrationId = RETRY_CURSOR_FIXTURE_ID
     const spawnedRunIds: string[] = []
 
     const [fullReplaySourceId, resumableSourceId, nullCursorFullReplayId, nullCursorResumableId] = await seedSyncRuns([
@@ -156,7 +156,7 @@ test.describe('TC-DS-013: Data sync retry from the beginning vs. resume', () => 
         await apiRequest(request, 'POST', `/api/data_sync/runs/${runId}/cancel`, { token })
       }
       await deleteSyncCursorsByIntegration(integrationId)
-      await deleteSyncRunsByIntegration(integrationId)
+      await deleteSyncAdapterFixture(integrationId, scope)
       await deleteIntegrationStatesByIntegration(integrationId)
     }
   })

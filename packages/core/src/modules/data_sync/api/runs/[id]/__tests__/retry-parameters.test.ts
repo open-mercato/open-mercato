@@ -103,6 +103,7 @@ describe('data_sync retry route — run parameters', () => {
     mockSyncRunService.findRunningOverlap.mockResolvedValue(null)
     mockSyncRunService.resolveCursor.mockResolvedValue(null)
     mockGetIntegration.mockReturnValue({ id: 'sync_excel', providerKey: 'excel' })
+    mockGetDataSyncAdapter.mockReturnValue({ direction: 'import', streamImport: jest.fn() })
     mockStartDataSyncRun.mockResolvedValue({
       run: { id: '44444444-4444-4444-8444-444444444444' },
       progressJob: null,

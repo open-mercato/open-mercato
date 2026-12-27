@@ -10,6 +10,6 @@ describe('Tillio time zone', () => {
 
   it('validates explicit time zones and identifies the field on failure', () => {
     expect(validateTillioCredentials({ timeZone: ' Europe/Warsaw ' })).toEqual({ credentials: { timeZone: 'Europe/Warsaw' } })
-    expect(validateTillioCredentials({ timeZone: 'Invalid/Zone' })).toEqual({ errorKey: 'tillio.credentials.timeZone.invalid' })
+    expect(validateTillioCredentials({ timeZone: 'Invalid/Zone' })).toEqual({ errorKey: 'tillio.credentials.timeZone.invalid', field: 'timeZone' })
   })
 })

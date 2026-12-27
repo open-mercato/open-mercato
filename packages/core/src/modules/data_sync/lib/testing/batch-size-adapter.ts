@@ -6,6 +6,9 @@ export const BATCH_SIZE_FIXTURE_ID = 'test_data_sync_batch_size'
 export const BATCH_SIZE_FIXTURE_TITLE = 'Test data sync batch size'
 export const BATCH_SIZE_FIXTURE_ENTITY = 'fixture.records'
 
+export const RETRY_CURSOR_FIXTURE_ID = 'test_data_sync_retry_cursor'
+export const RETRY_STATE_FIXTURE_ID = 'test_data_sync_retry_state'
+
 const adapter: DataSyncAdapter = {
   providerKey: BATCH_SIZE_FIXTURE_ID,
   direction: 'import',
@@ -31,4 +34,16 @@ export function registerBatchSizeFixture(): void {
     credentials: { fields: [] },
   })
   registerDataSyncAdapter(adapter)
+}
+
+export function registerRetryFixtures(): void {
+  for (const providerKey of [RETRY_CURSOR_FIXTURE_ID, RETRY_STATE_FIXTURE_ID]) {
+    registerDataSyncAdapter({
+      providerKey,
+      direction: 'import',
+      supportedEntities: ['catalog.product', 'catalog.category', 'sales.order', 'sales.shipment'],
+      getMapping: adapter.getMapping,
+      async *streamImport() {},
+    })
+  }
 }

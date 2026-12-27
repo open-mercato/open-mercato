@@ -2430,9 +2430,18 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     }
   }
 
-  async function upsertAsset(asset: DesiredAsset): Promise<string | null> {
-    const existingAttachmentId = await externalIdMappingService.lookupLocalId('sync_akeneo', 'attachment', asset.externalId, scope)
-    if (existingAttachmentId) return existingAttachmentId
+  async function upsertAsset(asset: DesiredAsset, existing: Attachment[]): Promise<string | null> {
+    const existingAttachment = existing.find((attachment) => {
+      const metadata = safeRecord(attachment.storageMetadata)
+      return metadata?.source === 'akeneo' && metadata.externalId === asset.externalId
+    })
+    if (existingAttachment) {
+      const mappedId = await externalIdMappingService.lookupLocalId('sync_akeneo', 'attachment', asset.externalId, scope)
+      if (mappedId !== existingAttachment.id) {
+        await externalIdMappingService.storeExternalIdMapping('sync_akeneo', 'attachment', existingAttachment.id, asset.externalId, scope)
+      }
+      return existingAttachment.id
+    }
 
     const rejectionKey = cacheService?.get && cacheService.set
       ? `${scope.tenantId}:${scope.organizationId}:sync_akeneo:media-rejection:${createHash('sha256').update(JSON.stringify([
@@ -2520,10 +2529,17 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     reconciliation: AkeneoReconciliationSettings
   }) {
     const desiredExternalIds = new Set(params.desiredAssets.map((asset) => asset.externalId))
-    const releasedImages = new Set<string>()
+    const staleAttachments: Attachment[] = []
+    const staleImages = new Set<string>()
+    const existing = await findWithDecryption(em, Attachment, {
+      entityId: params.entityId,
+      recordId: params.recordId,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+    }, undefined, scope)
     let heroAttachmentId: string | null = null
     for (const asset of params.desiredAssets) {
-      const attachmentId = await upsertAsset(asset)
+      const attachmentId = await upsertAsset(asset, existing)
       if (!attachmentId) {
         for (const prefix of params.managedPrefixes) {
           if (asset.externalId.startsWith(prefix)) params.managedPrefixes.delete(prefix)
@@ -2533,12 +2549,6 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
     }
     const heroAttachmentUrl = heroAttachmentId ? buildAttachmentImageUrl(heroAttachmentId) : null
 
-    const existing = await findWithDecryption(em, Attachment, {
-      entityId: params.entityId,
-      recordId: params.recordId,
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-    }, undefined, scope)
     for (const attachment of existing) {
       const metadata = safeRecord(attachment.storageMetadata)
       const externalId = typeof metadata?.externalId === 'string' ? metadata.externalId : null
@@ -2549,15 +2559,15 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
         ? params.reconciliation.deleteMissingMedia
         : params.reconciliation.deleteMissingAttachments
       if (!shouldDelete || desiredExternalIds.has(externalId)) continue
-      if (!(await releaseImportedAttachment(attachment))) continue
-      if (kind === 'image') releasedImages.add(attachment.id)
-      await emitAttachmentCrudChange('deleted', attachment)
+      staleAttachments.push(attachment)
+      if (kind === 'image') staleImages.add(attachment.id)
     }
 
     return {
       heroAttachmentId,
       heroAttachmentUrl,
-      releasedImages,
+      staleAttachments,
+      staleImages,
     }
   }
 
@@ -2984,6 +2994,7 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
       })
     }
 
+    const staleAttachments: Attachment[] = []
     const pendingVariantHeroUpdates: Array<{
       variantId: string
       defaultMediaId: string | null
@@ -2999,14 +3010,15 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
         ...target,
         reconciliation: settings.reconciliation,
       })
+      staleAttachments.push(...hero.staleAttachments)
       const isProduct = target.entityId === PRODUCT_ENTITY_ID
       if (!hero.heroAttachmentId) {
-        if (hero.releasedImages.size === 0) continue
+        if (hero.staleImages.size === 0) continue
         const ownerFilter = {
           organizationId: scope.organizationId,
           tenantId: scope.tenantId,
           deletedAt: null,
-          defaultMediaId: { $in: [...hero.releasedImages] },
+          defaultMediaId: { $in: [...hero.staleImages] },
         }
         const productOwnedImage = (isProduct || shouldMirrorVariantHeroToProduct)
           && await findOneWithDecryption(em, CatalogProduct, {
@@ -3078,6 +3090,12 @@ export async function createAkeneoImporter(client: AkeneoClient, scope: ImportSc
         defaultMediaId: mirroredProductHeroFromVariant.defaultMediaId,
         defaultMediaUrl: mirroredProductHeroFromVariant.defaultMediaUrl,
       })
+    }
+
+    for (const attachment of staleAttachments) {
+      if (!(await releaseImportedAttachment(attachment))) continue
+      await externalIdMappingService.deleteExternalIdMapping('sync_akeneo', 'attachment', attachment.id, scope)
+      await emitAttachmentCrudChange('deleted', attachment)
     }
 
     return [

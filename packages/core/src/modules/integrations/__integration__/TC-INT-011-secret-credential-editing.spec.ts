@@ -147,16 +147,27 @@ test.describe('TC-INT-011: manual probes preserve pending credentials and refres
       const checkedAt = '2026-08-21T12:01:00.000Z'
       const base = '**/api/integrations/gateway_stripe'
       let checked = false
-      await page.route(base, (route) => route.fulfill({
-        json: {
-          ...integrationDetail,
-          integration: {
-            ...integrationDetail.integration,
-            apiVersions: [{ id: 'v1', status: 'stable' }, { id: 'v2', status: 'stable' }],
+      let delayed = false
+      const refreshStarted = Promise.withResolvers<void>()
+      const releaseRefresh = Promise.withResolvers<void>()
+      await page.route(base, async (route) => {
+        if (checked && !delayed) {
+          delayed = true
+          refreshStarted.resolve()
+          await releaseRefresh.promise
+          if (action === 'state') return route.fulfill({ status: 503, json: {} })
+        }
+        await route.fulfill({
+          json: {
+            ...integrationDetail,
+            integration: {
+              ...integrationDetail.integration,
+              apiVersions: [{ id: 'v1', status: 'stable' }, { id: 'v2', status: 'stable' }],
+            },
+            state: { ...integrationDetail.state, updatedAt: checked ? checkedAt : integrationDetail.state.updatedAt },
           },
-          state: { ...integrationDetail.state, updatedAt: checked ? checkedAt : integrationDetail.state.updatedAt },
-        },
-      }))
+        })
+      })
       await page.route(`${base}/credentials`, (route) => route.fulfill({
         json: { credentials: { publishableKey: 'original' }, updatedAt: integrationDetail.credentialsUpdatedAt },
       }))
@@ -172,17 +183,28 @@ test.describe('TC-INT-011: manual probes preserve pending credentials and refres
       await draft.fill('unsaved')
       await page.getByRole('tab', { name: 'Health', exact: true }).click()
       const check = page.getByRole('button', { name: 'Run Check', exact: true })
-      const refresh = page.waitForResponse((response) => checked && response.url().endsWith('/api/integrations/gateway_stripe'))
+      const toggle = page.getByRole('switch').first()
+      const version = page.getByText('v2', { exact: true })
       await check.click()
-      await refresh
-      await expect(check).toBeEnabled()
-      const write = page.waitForRequest((request) => request.method() === 'PUT' && request.url().endsWith(`/gateway_stripe/${action}`))
-      if (action === 'state') {
-        await page.getByRole('switch').first().click()
-      } else {
-        await page.getByRole('tab', { name: 'Version', exact: true }).click()
-        await page.getByText('v2', { exact: true }).click()
+      try {
+        await refreshStarted.promise
+        await expect(toggle).toBeDisabled()
+        if (action === 'version') {
+          await page.getByRole('tab', { name: 'Version', exact: true }).click()
+          await expect(page.locator('[aria-disabled="true"]').filter({ has: version })).toBeVisible()
+        }
+      } finally {
+        releaseRefresh.resolve()
       }
+      if (action === 'state') {
+        await expect(page.getByText('Failed to load integration', { exact: true })).toBeVisible()
+        await expect(toggle).toBeDisabled()
+        await page.getByRole('button', { name: 'Refresh', exact: true }).first().click()
+      }
+      await expect(toggle).toBeEnabled()
+      const write = page.waitForRequest((request) => request.method() === 'PUT' && request.url().endsWith(`/gateway_stripe/${action}`))
+      if (action === 'state') await toggle.click()
+      else await version.click()
       expect(await (await write).headerValue('x-om-ext-optimistic-lock-expected-updated-at')).toBe(checkedAt)
       await page.getByRole('tab', { name: 'Credentials', exact: true }).click()
       await expect(draft).toHaveValue('unsaved')

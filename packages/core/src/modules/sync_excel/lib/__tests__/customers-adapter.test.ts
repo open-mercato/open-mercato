@@ -6,6 +6,7 @@ import {
   syncExcelCustomersAdapter,
 } from '../adapters/customers'
 import type { DataMapping } from '../../../data_sync/lib/adapter'
+import { runInputAvailability } from '../../../data_sync/lib/run-input'
 
 const mockOpenStream = jest.fn()
 const mockRelease = jest.fn(async () => undefined)
@@ -642,6 +643,19 @@ describe('sync_excel customers adapter', () => {
     expect(mockExternalIdMappingService.storeExternalIdMapping).not.toHaveBeenCalled()
   })
 
+  it('requires source ID matching before replacing an existing person’s email with an unmatched address', async () => {
+    setUploadCsv(['Record Id,Email,Lead Name', 'ext-a,new@example.com,Ada Lovelace'])
+    mockExternalIdMappingService.lookupLocalId.mockResolvedValue('person-a')
+    setLivePeople(['person-a'])
+    setEmailCandidates([{ id: 'person-a', primaryEmail: 'old@example.com' }])
+    const byEmail = await runImport({ ...personMapping, matchStrategy: 'email' })
+    expect(byEmail[0].items[0]).toMatchObject({ action: 'failed', data: { errorCode: 'sync_excel.email_mismatch' } })
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    expect(mockExternalIdMappingService.storeExternalIdMapping).not.toHaveBeenCalled()
+    const byId = await runImport(personMapping)
+    expect(byId[0].items[0]).toMatchObject({ action: 'update', data: { localId: 'person-a' } })
+  })
+
   it('refuses to choose between multiple people with the same normalized email', async () => {
     setUploadCsv(['Record Id,Email,Lead Name', ',ada@example.com,Ada Lovelace'])
     setEmailCandidates([
@@ -684,6 +698,54 @@ describe('sync_excel customers adapter', () => {
     }
     expect(mockCommandBus.execute).not.toHaveBeenCalled()
     expect(mockExternalIdMappingService.storeExternalIdMapping).not.toHaveBeenCalled()
+  })
+
+  it('recovers the external ID on replay when a create with no email committed before the acknowledgement was lost', async () => {
+    setUploadCsv(['Record Id,Email,Lead Name', 'ext-a,,Ada Lovelace'])
+    type Subscriber = { afterCreate: (input: unknown) => Promise<void> }
+    let subscriber!: Subscriber
+    const transaction = {}
+    const mappingEm = {}
+    const tx = {
+      getTransactionContext: () => transaction,
+      getEventManager: () => ({ registerSubscriber: (value: Subscriber) => { subscriber = value } }),
+      isInTransaction: () => true,
+      execute: jest.fn().mockResolvedValue([]),
+      fork: jest.fn().mockReturnValue(mappingEm),
+    }
+    setLivePeople(['person-a'])
+    let mappedId: string | null = null
+    mockExternalIdMappingService.lookupLocalId.mockImplementation(async () => mappedId)
+    mockExternalIdMappingService.storeExternalIdMapping.mockImplementation(async (_provider, _type, id) => { mappedId = id })
+    mockCommandBus.execute.mockImplementationOnce(async (_command, { ctx }) => {
+      await ctx.beforeTransactionalWrite(tx)
+      await subscriber.afterCreate({
+        em: tx,
+        entity: { kind: 'person', id: 'person-a', organizationId: 'org-1', tenantId: 'tenant-1' },
+      })
+      throw new Error('lost acknowledgement')
+    })
+    const first = await runImport(personMapping)
+    expect(first[0].items[0]).toMatchObject({ action: 'failed', data: { errorMessage: 'lost acknowledgement' } })
+    expect(tx.fork).toHaveBeenCalledWith({ keepTransactionContext: true })
+    expect(mockExternalIdMappingService.storeExternalIdMapping).toHaveBeenCalledWith(
+      'sync_excel', 'customers.person', 'person-a', 'ext-a', { organizationId: 'org-1', tenantId: 'tenant-1' }, mappingEm,
+    )
+    const retry = await runImport(personMapping)
+    expect(retry[0].items[0]).toMatchObject({ action: 'update', data: { localId: 'person-a' } })
+    expect(mockCommandBus.execute.mock.calls.map(([command]) => command)).toEqual([
+      'customers.people.create', 'customers.people.update',
+    ])
+  })
+
+  it('checks the scoped upload at admission before accepting a retry', async () => {
+    const available = runInputAvailability(syncExcelCustomersAdapter)!
+    const tx = { count: jest.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1) }
+    const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
+    const cursor = JSON.stringify({ uploadId: uploadRecord.id, offset: 0 })
+    expect(await available(tx as never, cursor, scope)).toBe(false)
+    expect(tx.count).toHaveBeenCalledWith(expect.anything(), { ...scope, id: uploadRecord.id, entityType: 'customers.person' })
+    expect(await available(tx as never, cursor, scope)).toBe(true)
   })
 
   it('does not settle a resumed upload when the previous generator closes late', async () => {

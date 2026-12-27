@@ -455,7 +455,11 @@ export async function PUT(req: Request, ctx: { params?: Promise<{ id?: string }>
       : undefined
     if (validated && 'errorKey' in validated) {
       const { t } = await resolveTranslations()
-      return NextResponse.json({ error: t(validated.errorKey) }, { status: 422 })
+      const message = t(validated.errorKey)
+      return NextResponse.json({
+        error: message,
+        ...(validated.field ? { details: { fieldErrors: { [validated.field]: message } } } : {}),
+      }, { status: 422 })
     }
     await locked.save(integration.id, validated?.credentials ?? credentialsToSave, scope)
     if (replacedUndecryptable) reportedUndecryptableReads.delete(undecryptableReportKey(integration.id, scope))

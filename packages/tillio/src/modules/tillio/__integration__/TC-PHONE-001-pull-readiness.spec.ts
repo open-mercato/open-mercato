@@ -53,7 +53,9 @@ test('TC-PHONE-001: selected organization owns the operator configuration and pu
     })
     const invalid = await save('Unknown/Zone')
     expect(invalid.status()).toBe(422)
-    expect(await invalid.text()).toContain('Tillio')
+    expect(await invalid.json()).toMatchObject({
+      details: { fieldErrors: { timeZone: expect.stringContaining('Tillio') } },
+    })
     for (const timeZone of ['Europe/Berlin', '  ']) {
       const result = await save(timeZone)
       expect(result.status()).toBe(200)
@@ -64,6 +66,11 @@ test('TC-PHONE-001: selected organization owns the operator configuration and pu
     const operators = await apiRequest(request, 'GET', '/api/tillio/operators', selected)
     expect(operators.status()).toBe(200)
     expect(await operators.json()).toMatchObject({ tenantSystemId: 'selected', operators: [] })
+    const home = await apiRequest(request, 'GET', '/api/tillio/operators', {
+      token: actor.token, headers: { Cookie: `om_selected_org=${actor.homeOrgId}` },
+    })
+    expect(home.status()).toBe(200)
+    expect((await home.json()).tenantSystemId).not.toBe('selected')
   } finally {
     try {
       await withClient(async (client) => {

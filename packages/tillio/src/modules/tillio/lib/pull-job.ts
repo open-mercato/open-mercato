@@ -1,3 +1,5 @@
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -225,7 +227,10 @@ export async function runTillioPullJob(params: {
     tenantId: payload.scope.tenantId,
   }
 
-  const progressService = container.resolve('progressService') as ProgressService
+  const progressService = hasEnabledModulesRegistry() && !isModuleEnabled('progress')
+    ? undefined
+    : tryResolve<ProgressService>(container, 'progressService')
+  if (!progressService) throw new Error('[internal] A queued Tillio pull requires the progress service.')
   const progressContext: ProgressServiceContext = {
     tenantId: payload.scope.tenantId,
     organizationId: payload.scope.organizationId,

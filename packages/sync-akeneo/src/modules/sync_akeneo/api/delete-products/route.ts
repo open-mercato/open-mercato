@@ -9,6 +9,7 @@ import { getSyncQueue } from '@open-mercato/core/modules/data_sync/lib/queue'
 import {
   AKENEO_DELETE_IMPORTED_PRODUCTS_QUEUE,
   findAkeneoImportedProductIds,
+  hasPendingAkeneoProductCleanup,
 } from '../../lib/delete-imported-products'
 import { resolveAkeneoRouteOrganizationId } from '../../lib/request-scope'
 
@@ -64,7 +65,7 @@ export async function POST(req: Request) {
   }
 
   const productIds = await findAkeneoImportedProductIds(em, scope)
-  if (productIds.length === 0) {
+  if (productIds.length === 0 && !await hasPendingAkeneoProductCleanup(em, scope)) {
     return NextResponse.json(responseSchema.parse({
       ok: true,
       progressJobId: null,
@@ -77,7 +78,7 @@ export async function POST(req: Request) {
       jobType: 'sync_akeneo.delete_imported_products',
       name: 'Delete imported Akeneo products',
       description: `Deleting ${productIds.length} imported catalog products`,
-      totalCount: productIds.length,
+      totalCount: productIds.length || undefined,
       cancellable: false,
       meta: {
         integrationId: 'sync_akeneo',

@@ -33,6 +33,7 @@ import {
   type SyncExcelDataMapping,
 } from '../source-mapping'
 import { createCursor, scopedSyncExcelUpload } from '../upload-storage'
+import { personExists, preparePersonIdentity } from '../person-identity'
 import { E } from '#generated/entities.ids.generated'
 
 type SyncExcelCursor = {
@@ -838,17 +839,6 @@ async function resolveUpload(em: EntityManager, runId: string | undefined, curso
   return null
 }
 
-async function personExists(em: EntityManager, personId: string, scope: TenantScope): Promise<boolean> {
-  const matches = await em.count(CustomerEntity, {
-    id: personId,
-    kind: 'person',
-    organizationId: scope.organizationId,
-    tenantId: scope.tenantId,
-    deletedAt: null,
-  })
-  return matches > 0
-}
-
 function rememberEmail(index: EmailDedupeIndex, personId: string, email: string): void {
   const previous = index.byPerson.get(personId)
   if (previous === email) return
@@ -907,7 +897,17 @@ async function resolvePersonIdentity(params: {
       errorMessage: translate('sync_excel.import.errors.identityConflict', 'The source record ID and email address match different people. Correct the row before retrying.'),
     }
   }
-  return { id: params.matchStrategy === 'email' ? emailId ?? externalMatch : externalMatch ?? emailId }
+  if (params.matchStrategy === 'email' && params.email) {
+    if (!emailId && externalMatch) {
+      const { translate } = await resolveTranslations()
+      return {
+        errorCode: 'sync_excel.email_mismatch',
+        errorMessage: translate('sync_excel.import.errors.emailMismatch', 'The email does not match the person linked to this source record ID. Check the email or select source record ID matching to change it.'),
+      }
+    }
+    return { id: emailId }
+  }
+  return { id: externalMatch ?? emailId }
 }
 
 function mappingHasEmailField(mapping: DataMapping): boolean {
@@ -1072,6 +1072,9 @@ async function processRow(params: {
       }
     }
 
+    const transactionalIdentity = externalId && !payload.values.primaryEmail
+      ? preparePersonIdentity(params.externalIdMappingService, externalId, params.scope)
+      : null
     const commandResult = await params.commandBus.execute<
       NonNullable<BuiltPersonPayload['createInput']>,
       { entityId: string; personId: string }
@@ -1080,10 +1083,14 @@ async function processRow(params: {
         ...payload.createInput!,
         ...(Object.keys(customFieldResult.values).length > 0 ? { customFields: customFieldResult.values } : {}),
       },
-      ctx: params.commandContext,
+      ctx: transactionalIdentity
+        ? { ...params.commandContext, beforeTransactionalWrite: transactionalIdentity.beforeTransactionalWrite }
+        : params.commandContext,
     })
 
-    await rememberPersonIdentity(commandResult.result.entityId)
+    if (!transactionalIdentity?.isRecorded(commandResult.result.entityId)) {
+      await rememberPersonIdentity(commandResult.result.entityId)
+    }
 
     await upsertPrimaryAddress({
       entityId: commandResult.result.entityId,
@@ -1232,4 +1239,13 @@ export const syncExcelCustomersAdapter: DataSyncAdapter = requireRunInput({
       }, { status: completed ? 'completed' : 'failed', updatedAt: new Date() })
     }
   },
+}, async (tx, initialCursor, scope) => {
+  const cursor = parseCursor(initialCursor)
+  if (!cursor || cursor.offset !== 0) return false
+  return await tx.count(SyncExcelUpload, {
+    id: cursor.uploadId,
+    entityType: 'customers.person',
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  }) > 0
 })

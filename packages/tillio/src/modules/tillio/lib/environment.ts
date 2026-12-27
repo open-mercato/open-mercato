@@ -17,7 +17,7 @@ const timeZoneSchema = z.preprocess(
 export function validateTillioCredentials(credentials: Readonly<Record<string, unknown>>) {
   const { timeZone, ...rest } = credentials
   const parsed = timeZoneSchema.safeParse(timeZone)
-  if (!parsed.success) return { errorKey: 'tillio.credentials.timeZone.invalid' } as const
+  if (!parsed.success) return { errorKey: 'tillio.credentials.timeZone.invalid', field: 'timeZone' } as const
   return { credentials: parsed.data ? { ...rest, timeZone: parsed.data } : rest }
 }
 

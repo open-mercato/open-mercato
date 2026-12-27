@@ -93,6 +93,12 @@ describe('Shopify imported payments', () => {
         if (key === 'em') return em
         if (key === 'externalIdMappingService') return mapping
         if (key === 'commandBus') return { execute }
+        if (key === 'currencyPrecisionService') return {
+          getCurrency: async (lookup: Record<string, unknown>) => {
+            expect(lookup).toMatchObject({ ...scope, code: 'EUR' })
+            return { code: 'EUR', decimalPlaces: 2, symbol: '€' }
+          },
+        }
         if (key === 'salesDocumentLookupService') return {
           findPaymentByOperationKey: async (lookup: Record<string, unknown>) => {
             expect(lookup).toMatchObject({ ...scope, orderId: 'order-1' })
@@ -128,9 +134,9 @@ describe('Shopify imported payments', () => {
       input: expect.objectContaining({
         ...scope,
         orderId: 'order-1',
-        amount: capturedAmount,
-        capturedAmount,
-        refundedAmount,
+        amount: String(capturedAmount),
+        capturedAmount: String(capturedAmount),
+        refundedAmount: String(refundedAmount),
         currencyCode: 'EUR',
       }),
     }))
@@ -156,9 +162,31 @@ describe('Shopify imported payments', () => {
     expect(paymentKey).toContain(order.id)
     for (const [, { input }] of payments) {
       expect(input).toMatchObject({
-        orderId: 'order-1', operationKey: paymentKey, capturedAmount: 90, refundedAmount: 25, currencyCode: 'EUR',
+        orderId: 'order-1', operationKey: paymentKey, capturedAmount: '90', refundedAmount: '25', currencyCode: 'EUR',
       })
     }
+  })
+
+  it('pins the tenant precision and keeps decimal strings exact through a JSON round trip', async () => {
+    interruption = 'before'
+    const importer = await createShopifyImporter(scope)
+    const received = '90071992547409.93'
+    const refunded = '12345678901234.51'
+    const source = { ...order, totalReceived: money(received), totalRefunded: money(refunded) }
+    expect((await importer.upsertOrder(source)).action).toBe('failed')
+    storedOrder = JSON.parse(JSON.stringify(storedOrder))
+    expect(storedOrder).toMatchObject({
+      metadata: { shopifyInitialPayment: {
+        received: { amount: received, currencyCode: 'EUR', currencyDecimalPlaces: 2 },
+        refunded: { amount: refunded, currencyCode: 'EUR', currencyDecimalPlaces: 2 },
+      } },
+    })
+    interruption = null
+    const resumed = await createShopifyImporter(scope)
+    expect((await resumed.upsertOrder(order)).action).toBe('update')
+    expect(execute).toHaveBeenLastCalledWith('sales.payments.create', expect.objectContaining({
+      input: expect.objectContaining({ amount: received, capturedAmount: received, refundedAmount: refunded }),
+    }))
   })
 
   it('resumes the pending payment when cancelled after the order write', async () => {
@@ -195,7 +223,7 @@ describe('Shopify imported payments', () => {
     const importer = await createShopifyImporter(scope)
     await importer.upsertOrder(order)
     expect(execute).toHaveBeenCalledWith('sales.payments.create', expect.objectContaining({
-      input: expect.objectContaining({ amount: 100, capturedAmount: 100, refundedAmount: 0 }),
+      input: expect.objectContaining({ amount: '100', capturedAmount: '100', refundedAmount: '0' }),
     }))
   })
 })

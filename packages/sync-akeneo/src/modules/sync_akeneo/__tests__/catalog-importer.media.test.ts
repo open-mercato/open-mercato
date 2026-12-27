@@ -77,11 +77,19 @@ function createMediaWorld(attachments: Attachment[], defaultMediaId = 'attachmen
     )),
     lookupExternalId: jest.fn(async () => null),
     storeExternalIdMapping: jest.fn(async () => undefined),
+    deleteExternalIdMapping: jest.fn(async () => true),
   }
   const dataEngine = { flushOrmEntityChanges: jest.fn(async () => undefined) }
+  const upload = jest.fn(async () => {
+    const restored = storedAttachment('attachment-restored', KEPT_EXTERNAL_ID)
+    restored.fileName = 'kept.png'
+    attachments.push(restored)
+    return restored
+  })
 
   mockContainerResolve.mockImplementation((key: string) => {
-    if (key === 'em') return { getMetadata: () => ({ has: () => true }), remove: () => ({ flush: async () => undefined }) }
+    if (key === 'em') return { getMetadata: () => ({ has: () => true }), flush: async () => undefined }
+    if (key === 'attachmentScopedUploadService') return { upload }
     if (key === 'attachmentService') return { releaseScoped: mockReleaseScoped }
     if (key === 'commandBus') return commandBus
     if (key === 'dataEngine') return dataEngine
@@ -111,11 +119,11 @@ function createMediaWorld(attachments: Attachment[], defaultMediaId = 'attachmen
         : null
     )),
     getProductModel: jest.fn(async () => null),
-    downloadMediaFile: jest.fn(async () => {
-      throw new Error('[internal] no download expected in test')
-    }),
+    downloadMediaFile: jest.fn(async () => ({
+      fileName: 'kept.png', contentType: 'image/png', buffer: Buffer.from('synthetic'),
+    })),
   }
-  return { client, commandBus }
+  return { client, commandBus, externalIdMappingService, upload }
 }
 
 function buildMediaMapping(): AkeneoDataMapping {
@@ -198,6 +206,50 @@ describe('akeneo catalog importer media reconciliation', () => {
     }))
   })
 
+  it('restores a cleared image even when a stale mapping still points to the released ID', async () => {
+    const attachments = [storedAttachment('attachment-kept', KEPT_EXTERNAL_ID)]
+    const world = createMediaWorld(attachments)
+    mockReleaseScoped.mockImplementation(async () => { attachments.length = 0 })
+    const importer = await createAkeneoImporter(world.client as never, scope)
+
+    await importer.upsertProduct({ ...product, values: { main_image: [] } }, buildMediaMapping())
+    expect(world.externalIdMappingService.deleteExternalIdMapping).toHaveBeenCalledWith(
+      'sync_akeneo', 'attachment', 'attachment-kept', scope,
+    )
+    await importer.upsertProduct(product, buildMediaMapping())
+    await importer.upsertProduct(product, buildMediaMapping())
+
+    expect(world.upload).toHaveBeenCalledTimes(1)
+    expect(world.externalIdMappingService.storeExternalIdMapping).toHaveBeenCalledWith(
+      'sync_akeneo', 'attachment', 'attachment-restored', KEPT_EXTERNAL_ID, scope,
+    )
+    expect(world.commandBus.execute).toHaveBeenCalledWith('catalog.products.update', expect.objectContaining({
+      input: expect.objectContaining({ defaultMediaId: 'attachment-restored' }),
+    }))
+  })
+
+  it('leaves the attachment available for retry until clearing its default succeeds', async () => {
+    const attachments = [storedAttachment('attachment-kept', KEPT_EXTERNAL_ID)]
+    const world = createMediaWorld(attachments)
+    const execute = world.commandBus.execute.getMockImplementation()!
+    const clear = jest.fn().mockRejectedValueOnce(new Error('interrupted default update')).mockResolvedValue(undefined)
+    world.commandBus.execute.mockImplementation(async (command, payload) => {
+      if (command === 'catalog.products.update' && payload.input.defaultMediaId === null) await clear()
+      return execute(command, payload)
+    })
+    mockReleaseScoped.mockImplementation(async () => { attachments.length = 0 })
+    const importer = await createAkeneoImporter(world.client as never, scope)
+    const cleared = { ...product, values: { main_image: [] } }
+
+    await expect(importer.upsertProduct(cleared, buildMediaMapping())).rejects.toThrow('interrupted default update')
+    expect(mockReleaseScoped).not.toHaveBeenCalled()
+    await importer.upsertProduct(cleared, buildMediaMapping())
+
+    expect(clear).toHaveBeenCalledTimes(2)
+    expect(mockReleaseScoped).toHaveBeenCalledTimes(1)
+    expect(attachments).toEqual([])
+  })
+
   it('does not clear a local default when releasing the final imported image', async () => {
     const world = createMediaWorld([storedAttachment('attachment-kept', KEPT_EXTERNAL_ID)], 'manual')
     const importer = await createAkeneoImporter(world.client as never, scope)
@@ -219,7 +271,7 @@ describe('akeneo catalog importer media reconciliation', () => {
 
   it('skips the deleted event without failing the product when a concurrent delete already removed the row', async () => {
     const stale = storedAttachment('attachment-stale', 'product:image:main_image:old.png:0')
-    const world = createMediaWorld([stale])
+    const world = createMediaWorld([storedAttachment('attachment-kept', KEPT_EXTERNAL_ID), stale])
     mockReleaseScoped.mockRejectedValue(new CrudHttpError(404, { error: 'Attachment not found' }))
     const importer = await createAkeneoImporter(world.client as never, scope)
 

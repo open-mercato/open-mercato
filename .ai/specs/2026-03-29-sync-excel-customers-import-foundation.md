@@ -247,9 +247,9 @@ New uploads use the configured private partition driver and fail before writing 
 
 ### Retained uploads and identity (#14513)
 
-Each import keeps its own column mapping and starting upload cursor. Reusing the same headers for another file cannot change a retry. If an older run has no verifiable mapping, select the columns again before importing. Cancelled or abandoned uploads become eligible for retention cleanup. Active work and queued retries keep their files.
+Each import keeps its own column mapping and starting upload cursor. Reusing the same headers for another file cannot change a retry. If an older run has no verifiable mapping, select the columns again before importing. Cancelled or abandoned uploads become eligible for retention cleanup. Cleanup takes the same scoped lock as run admission. If retry admission wins, cleanup preserves the file. If cleanup wins, the retry checks for the upload under the lock and returns 422 before queueing.
 
-Rows need a usable email or external ID. Resolve both identities before writing, reject ambiguous or conflicting matches and respect the configured match strategy. When an email changes, the old address must be available to another customer in a later batch.
+Rows need a usable email or external ID. Resolve both identities before writing, reject ambiguous or conflicting matches and respect the configured match strategy. With email matching, a supplied email that does not match the linked person fails the row. Select source ID matching to change it. The old address must be available to another customer in a later batch. For creates with only a source ID, the new person and the ID mapping commit in the same customer command transaction. A lost acknowledgement can then be retried without creating a second person.
 
 ## Test Plan
 

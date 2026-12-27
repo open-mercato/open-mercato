@@ -13,7 +13,7 @@ import { createExternalIdMappingService } from './lib/id-mapping'
 import { createSyncRunService } from './lib/sync-run-service'
 import { createSyncScheduleService } from './lib/sync-schedule-service'
 import { createSyncEngine } from './lib/sync-engine'
-import { registerBatchSizeFixture } from './lib/testing/batch-size-adapter'
+import { registerBatchSizeFixture, registerRetryFixtures } from './lib/testing/batch-size-adapter'
 
 type Cradle = {
   em: EntityManager
@@ -29,7 +29,10 @@ type Cradle = {
 }
 
 export function register(container: AppContainer) {
-  if (parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)) registerBatchSizeFixture()
+  if (parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)) {
+    registerBatchSizeFixture()
+    registerRetryFixtures()
+  }
 
   container.register({
     externalIdMappingService: asFunction(({ em }: Cradle) => createExternalIdMappingService(em)).scoped().proxy(),

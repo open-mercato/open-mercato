@@ -115,6 +115,7 @@ function createMediaWorld(
       mappings.find((row) => row.entityType === entityType && row.externalId === externalId)?.localId ?? null
     )),
     lookupExternalId: jest.fn(async () => null),
+    deleteExternalIdMapping: jest.fn(async () => true),
     storeExternalIdMapping: jest.fn(async (_integrationId: string, entityType: string, localId: string, externalId: string) => {
       mappings.push({ entityType, localId, externalId })
     }),

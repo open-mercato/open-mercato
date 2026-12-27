@@ -284,7 +284,7 @@ export function collectCredentialFieldValidationErrors(
 /** @internal Server-side validation of credentials after masked fields are resolved. */
 export type EffectiveCredentialsValidator = (
   credentials: Readonly<Record<string, unknown>>,
-) => { credentials: Record<string, unknown> } | { errorKey: string }
+) => { credentials: Record<string, unknown> } | { errorKey: string; field?: string }
 
 /** @internal The credentials route optionally resolves a provider-owned validator. */
 export function integrationCredentialsValidatorKey(integrationId: string): string {
