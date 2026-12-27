@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import { SYSTEM_SENDER_USER_ID } from '@open-mercato/core/modules/messages/lib/constants'
+const SYSTEM_SENDER_USER_ID = '00000000-0000-0000-0000-000000000000'
 
 const mockGetRecipientUserIdsForFeature = jest.fn()
 
@@ -74,7 +74,7 @@ describe('resolveMessageSenderUserId', () => {
 })
 
 describe('createMessageRecordForEmail', () => {
-  function createContext(em: any, execute: jest.Mock) {
+  function createContext(em: ReturnType<typeof createMockEm>, execute: jest.Mock) {
     return {
       container: {
         resolve: jest.fn((name: string) => {

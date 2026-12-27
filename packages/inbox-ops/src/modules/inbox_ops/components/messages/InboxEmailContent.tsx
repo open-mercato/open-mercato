@@ -12,16 +12,20 @@ type InboxEmailMessage = MessageContentProps['message'] & {
   externalName?: string | null
 }
 
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
 function readSnapshotString(
   snapshot: Record<string, unknown> | undefined,
   keys: readonly string[],
 ): string | null {
   if (!snapshot) return null
   for (const key of keys) {
-    const value = snapshot[key]
-    if (typeof value === 'string' && value.trim().length > 0) {
-      return value.trim()
-    }
+    const value = readNonEmptyString(snapshot[key])
+    if (value) return value
   }
   return null
 }
@@ -36,14 +40,14 @@ export function InboxEmailContent({ message, objects }: MessageContentProps) {
   const inboxMessage = message as InboxEmailMessage
   // Never render `message.senderName`: it comes from the platform `senderUserId`
   // (absent for SYSTEM_SENDER_USER_ID, or a mistakenly attributed staff member on legacy records).
-  const externalEmail = inboxMessage.externalEmail
+  const externalEmail = readNonEmptyString(inboxMessage.externalEmail)
     ?? readSnapshotString(emailObject?.snapshot, ['externalEmail', 'forwardedByAddress', 'from'])
-  const externalName = inboxMessage.externalName
+  const externalName = readNonEmptyString(inboxMessage.externalName)
     ?? readSnapshotString(emailObject?.snapshot, ['externalName', 'forwardedByName'])
   const externalSender = formatExternalEmailSender(externalName, externalEmail)
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" data-testid="inbox-email-content">
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="outline" className="text-xs">
           {t('inbox_ops.title', 'AI Inbox Actions')}

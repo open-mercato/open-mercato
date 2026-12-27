@@ -51,6 +51,12 @@ describe('externalSender formatting', () => {
       expect(result).not.toBeNull()
       expect(result!.length).toBeLessThanOrEqual(MAX_EXTERNAL_SENDER_NAME_LENGTH)
       expect(result!.endsWith(` <${email}>`)).toBe(true)
+
+      const alreadyTaggedLongName = `${'İ'.repeat(120)}${'B'.repeat(200)} <${email}>`
+      const taggedResult = formatExternalEmailSender(alreadyTaggedLongName, email, MAX_EXTERNAL_SENDER_NAME_LENGTH)
+      expect(taggedResult).not.toBeNull()
+      expect(taggedResult!.length).toBeLessThanOrEqual(MAX_EXTERNAL_SENDER_NAME_LENGTH)
+      expect(taggedResult!.endsWith(` <${email}>`)).toBe(true)
     })
 
     it('returns null when both inputs are empty', () => {

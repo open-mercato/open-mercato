@@ -2,7 +2,6 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getRecipientUserIdsForFeature } from '@open-mercato/core/modules/notifications/lib/notificationRecipients'
-import { SYSTEM_SENDER_USER_ID } from '@open-mercato/core/modules/messages/lib/constants'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { formatExternalEmailDisplayName } from './externalSender'
 
@@ -44,13 +43,17 @@ interface DraftReplyData {
   body: string
 }
 
+// Neutral zero-UUID system sender sentinel recognized by the Messages module
+// (matches SYSTEM_SENDER_USER_ID without introducing a cross-module import).
+const SYSTEM_USER_ID = '00000000-0000-0000-0000-000000000000'
+
 /**
  * Resolve the platform sender user ID for an incoming inbox email message.
  *
  * Incoming emails arrive from outside the platform with unauthenticated `From`
  * headers and MUST NOT be attributed to a staff member — neither by matching
  * the `From` address against `users` nor by falling back to a recipient.
- * Always returns the neutral `SYSTEM_SENDER_USER_ID` sentinel while the
+ * Always returns the neutral zero-UUID system sender sentinel while the
  * external sender identity is carried on `externalEmail` / `externalName`.
  */
 export async function resolveMessageSenderUserId(
@@ -59,7 +62,7 @@ export async function resolveMessageSenderUserId(
   _recipientUserIds: string[],
   _scope: { tenantId: string; organizationId: string },
 ): Promise<string> {
-  return SYSTEM_SENDER_USER_ID
+  return SYSTEM_USER_ID
 }
 
 function resolveCommandBus(container: ResolverLike): CommandBus | null {
@@ -106,7 +109,9 @@ export async function createMessageRecordForEmail(
     const senderUserId = await resolveMessageSenderUserId(
       em, email.forwardedByAddress, recipientUserIds, ctx.scope,
     )
-    const externalEmail = email.forwardedByAddress.trim() || undefined
+    const externalEmail = typeof email.forwardedByAddress === 'string'
+      ? (email.forwardedByAddress.trim() || undefined)
+      : undefined
     const externalName = formatExternalEmailDisplayName(email.forwardedByName, externalEmail)
 
     const { result } = await commandBus.execute('messages.messages.compose', {

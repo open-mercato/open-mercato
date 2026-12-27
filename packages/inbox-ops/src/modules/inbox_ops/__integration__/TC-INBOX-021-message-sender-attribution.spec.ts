@@ -122,7 +122,9 @@ test.describe('TC-INBOX-021: inbound inbox_ops email message sender attribution 
     expect(usersResponse.status(), 'should look up admin user details').toBe(200)
     const usersPayload = await readJsonSafe<{ items?: Array<{ id: string; email?: string | null; name?: string | null }> }>(usersResponse)
     const adminUser = usersPayload?.items?.find((item) => item.id === adminUserId)
-    const adminDisplayName = adminUser?.name?.trim() || 'Admin User'
+    const adminStaffEmail = adminUser?.email?.trim() || 'admin@acme.com'
+    const adminStaffLabel = adminUser?.name?.trim() || adminStaffEmail
+    const spoofedColleagueDisplayName = adminUser?.name?.trim() || 'Operations Manager'
 
     const createdEmailIds: string[] = []
     const createdMessageIds: string[] = []
@@ -170,14 +172,14 @@ test.describe('TC-INBOX-021: inbound inbox_ops email message sender attribution 
       const spoofedNameEmail = await seedInboxEmail({
         subject: spoofedNameSubject,
         forwardedByAddress: spoofedNameAddress,
-        forwardedByName: adminDisplayName,
+        forwardedByName: spoofedColleagueDisplayName,
         rawText: `Urgent payment update for ${stamp}.`,
       })
 
       const forgedStaffSubject = `Forged staff from ${stamp}`
       const forgedStaffEmail = await seedInboxEmail({
         subject: forgedStaffSubject,
-        forwardedByAddress: 'admin@acme.com',
+        forwardedByAddress: adminStaffEmail,
         forwardedByName: null,
         rawText: `Forged From header test ${stamp}.`,
       })
@@ -251,7 +253,7 @@ test.describe('TC-INBOX-021: inbound inbox_ops email message sender attribution 
       })
       expect(outsideDetail?.externalParticipants ?? []).toEqual([])
 
-      const expectedSpoofedLabel = `${adminDisplayName} <${spoofedNameAddress}>`
+      const expectedSpoofedLabel = `${spoofedColleagueDisplayName} <${spoofedNameAddress}>`
       const spoofedDetailRes = await apiRequest(request, 'GET', `/api/messages/${spoofedNameMessageId}?skipMarkRead=1`, {
         token: adminToken,
       })
@@ -280,7 +282,7 @@ test.describe('TC-INBOX-021: inbound inbox_ops email message sender attribution 
         senderUserId: SYSTEM_SENDER_USER_ID,
         senderName: null,
         senderEmail: null,
-        externalEmail: 'admin@acme.com',
+        externalEmail: adminStaffEmail,
         externalName: null,
       })
       expect(forgedDetail?.senderUserId).not.toBe(adminUserId)
@@ -303,7 +305,8 @@ test.describe('TC-INBOX-021: inbound inbox_ops email message sender attribution 
       const outsideRow = page.locator('[data-message-list-item]').filter({ hasText: outsideSubject })
       await expect(outsideRow).toBeVisible()
       await expect(outsideRow).toContainText(outsideAddress)
-      await expect(outsideRow).not.toContainText(adminDisplayName)
+      await expect(outsideRow).not.toContainText(adminStaffEmail)
+      await expect(outsideRow).not.toContainText(adminStaffLabel)
 
       const spoofedRow = page.locator('[data-message-list-item]').filter({ hasText: spoofedNameSubject })
       await expect(spoofedRow).toBeVisible()
@@ -320,6 +323,11 @@ test.describe('TC-INBOX-021: inbound inbox_ops email message sender attribution 
       await expect(page.getByText(`To: ${spoofedNameAddress}`)).toHaveCount(0)
       await expect(page.getByText('External email')).toBeVisible()
       await expect(page.getByText(spoofedNameAddress).first()).toBeVisible()
+
+      await page.goto(`/backend/messages/${forgedStaffMessageId}`)
+      await expect(page.getByText(`From: ${adminStaffEmail}`)).toBeVisible()
+      await expect(page.getByText(`To: ${adminStaffEmail}`)).toHaveCount(0)
+      await expect(page.getByText('External email')).toBeVisible()
 
       // 4. Legacy pre-fix message defense: even if an older DB row still has a staff sender_user_id,
       //    InboxEmailContent itself must not display the internal staff senderName.
@@ -358,10 +366,12 @@ test.describe('TC-INBOX-021: inbound inbox_ops email message sender attribution 
       })
 
       await page.goto(`/backend/messages/${legacyMessageId}`)
-      const contentCard = page.locator('div.space-y-4').filter({ has: page.getByText(`Legacy body ${stamp}`) }).first()
+      const contentCard = page.getByTestId('inbox-email-content')
       await expect(contentCard).toBeVisible()
       await expect(contentCard).toContainText('AI Inbox Actions')
-      await expect(contentCard).not.toContainText(adminDisplayName)
+      await expect(contentCard).toContainText(`Legacy body ${stamp}`)
+      await expect(contentCard).not.toContainText(adminStaffEmail)
+      await expect(contentCard).not.toContainText(adminStaffLabel)
     } finally {
       if (createdMessageIds.length > 0) {
         await withClient(async (client) => {

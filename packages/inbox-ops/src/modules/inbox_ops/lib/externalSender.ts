@@ -6,10 +6,6 @@ function normalizeHeaderPart(value: string | null | undefined): string | null {
   return cleaned.length > 0 ? cleaned : null
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
 /**
  * Formats an external email sender label so the external address is always
  * visible alongside any display name (e.g. `Alice <alice@example.com>`).
@@ -23,17 +19,18 @@ export function formatExternalEmailSender(
 ): string | null {
   const normalizedName = normalizeHeaderPart(name)
   const normalizedEmail = normalizeHeaderPart(email)
+  const limit = typeof maxLength === 'number' && maxLength > 0 ? maxLength : undefined
 
   if (!normalizedEmail) {
     if (!normalizedName) return null
-    if (maxLength && normalizedName.length > maxLength) {
-      return normalizedName.slice(0, maxLength).trimEnd() || null
+    if (limit && normalizedName.length > limit) {
+      return normalizedName.slice(0, limit).trimEnd() || null
     }
     return normalizedName
   }
 
   if (!normalizedName) {
-    if (maxLength && normalizedEmail.length > maxLength) return null
+    if (limit && normalizedEmail.length > limit) return null
     return normalizedEmail
   }
 
@@ -43,35 +40,39 @@ export function formatExternalEmailSender(
   const lowerEmailTag = emailTag.toLowerCase()
 
   if (lowerName === lowerEmail || lowerName === lowerEmailTag) {
-    if (maxLength && normalizedEmail.length > maxLength) return null
+    if (limit && normalizedEmail.length > limit) return null
     return normalizedEmail
   }
 
-  if (lowerName.endsWith(lowerEmailTag)) {
-    if (!maxLength || normalizedName.length <= maxLength) return normalizedName
+  const hasTrailingEmailTag =
+    normalizedName.length >= emailTag.length &&
+    normalizedName.slice(-emailTag.length).toLowerCase() === lowerEmailTag
+
+  if (hasTrailingEmailTag) {
+    if (!limit || normalizedName.length <= limit) return normalizedName
     const suffix = ` ${emailTag}`
-    const maxPrefixLength = maxLength - suffix.length
+    const maxPrefixLength = limit - suffix.length
     if (maxPrefixLength <= 0) {
-      return normalizedEmail.length <= maxLength ? normalizedEmail : null
+      return normalizedEmail.length <= limit ? normalizedEmail : null
     }
-    const prefix = normalizedName.replace(new RegExp(`\\s*${escapeRegExp(emailTag)}$`, 'i'), '').trim()
+    const prefix = normalizedName.slice(0, normalizedName.length - emailTag.length).trimEnd()
     if (!prefix) {
-      return normalizedEmail.length <= maxLength ? normalizedEmail : null
+      return normalizedEmail.length <= limit ? normalizedEmail : null
     }
     const truncatedPrefix = prefix.slice(0, maxPrefixLength).trimEnd()
-    return truncatedPrefix ? `${truncatedPrefix}${suffix}` : (normalizedEmail.length <= maxLength ? normalizedEmail : null)
+    return truncatedPrefix ? `${truncatedPrefix}${suffix}` : (normalizedEmail.length <= limit ? normalizedEmail : null)
   }
 
   const combined = `${normalizedName} ${emailTag}`
-  if (!maxLength || combined.length <= maxLength) return combined
+  if (!limit || combined.length <= limit) return combined
 
   const suffix = ` ${emailTag}`
-  const maxNameLength = maxLength - suffix.length
+  const maxNameLength = limit - suffix.length
   if (maxNameLength <= 0) {
-    return normalizedEmail.length <= maxLength ? normalizedEmail : null
+    return normalizedEmail.length <= limit ? normalizedEmail : null
   }
   const truncatedName = normalizedName.slice(0, maxNameLength).trimEnd()
-  return truncatedName ? `${truncatedName}${suffix}` : (normalizedEmail.length <= maxLength ? normalizedEmail : null)
+  return truncatedName ? `${truncatedName}${suffix}` : (normalizedEmail.length <= limit ? normalizedEmail : null)
 }
 
 /**

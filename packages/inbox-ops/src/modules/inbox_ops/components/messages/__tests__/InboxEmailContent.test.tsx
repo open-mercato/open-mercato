@@ -147,4 +147,33 @@ describe('InboxEmailContent sender display', () => {
     expect(screen.queryByText('Admin Colleague')).toBeNull()
     expect(screen.getByText('External Buyer <buyer@external.example>')).toBeTruthy()
   })
+
+  it('falls back to the linked inbox_email snapshot when externalEmail and externalName are whitespace-only', async () => {
+    apiCallMock.mockResolvedValue({ ok: true, status: 200, result: { items: [] } })
+    const baseProps = props([
+      {
+        ...EMAIL_OBJECT,
+        snapshot: {
+          forwardedByAddress: 'buyer@external.example',
+          forwardedByName: 'External Buyer',
+        },
+      },
+    ])
+    renderWithProviders(
+      <InboxEmailContent
+        {...baseProps}
+        message={{
+          ...baseProps.message,
+          senderUserId: '00000000-0000-0000-0000-000000000000',
+          senderName: 'Admin Colleague',
+          externalEmail: '   ',
+          externalName: '',
+        } as MessageContentProps['message']}
+      />,
+    )
+
+    await waitFor(() => expect(apiCallMock).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('Admin Colleague')).toBeNull()
+    expect(screen.getByText('External Buyer <buyer@external.example>')).toBeTruthy()
+  })
 })
