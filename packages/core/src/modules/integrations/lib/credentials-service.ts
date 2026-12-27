@@ -605,7 +605,8 @@ export function createCredentialsService(
       edit: (service: LockedCredentials) => Promise<Result>,
     ): Promise<Result> {
       const ids = [...new Set([integrationId, bundleFallthroughId(integrationId)])]
-        .filter((id): id is string => Boolean(id)).sort()
+        .filter((id): id is string => Boolean(id))
+        .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
       return em.transactional(async (tx) => {
         for (const id of ids) {
           await tx.execute(CREDENTIAL_LOCK_SQL, [scope.tenantId, scope.organizationId, id, scope.userId ?? null])
