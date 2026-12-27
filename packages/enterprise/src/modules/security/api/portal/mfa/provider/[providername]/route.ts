@@ -17,7 +17,7 @@ import {
 import {
   PORTAL_MFA_METHOD_NOT_ALLOWED_MESSAGE,
   completePortalMfaSignIn,
-  loadPortalPendingChallenge,
+  loadPortalPendingEnrollment,
   mapPortalChallengeError,
   portalMfaChallengeGone,
   resolvePortalMfaEnrollmentContext,
@@ -102,10 +102,11 @@ export async function POST(req: Request, routeContext: ProviderRouteContext) {
       const reauthError = await enforcePortalReauth(enrollment.context, reauth, req)
       if (reauthError) return reauthError
     } else {
-      const challenge = await loadPortalPendingChallenge(enrollment.context)
-      if (challenge instanceof NextResponse) return challenge
-      const policyError = await rejectMethodOutsidePortalPolicy(enrollment.context, providerType)
-      if (policyError) return policyError
+      const pendingEnrollment = await loadPortalPendingEnrollment(enrollment.context)
+      if (pendingEnrollment instanceof NextResponse) return pendingEnrollment
+      if (!isMethodAllowedByPolicy(providerType, pendingEnrollment.policy)) {
+        return securityApiError(403, PORTAL_MFA_METHOD_NOT_ALLOWED_MESSAGE)
+      }
     }
 
     const setup = await context.mfaService.setupMethod(context.principal, providerType, setupPayload, await buildPortalMfaRuntimeContext(context, req))
@@ -130,6 +131,9 @@ async function confirmForCustomer(
   if (policyError) return policyError
   const existingMethods = await listPortalActiveMethods(context)
   await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, await buildPortalMfaRuntimeContext(context, req))
+  await context.mfaVerificationService.expirePendingEnrollmentChallenges(context.principal, {
+    tenantId: context.tenantId,
+  })
   if (existingMethods.length > 0) {
     return NextResponse.json({ ok: true })
   }
@@ -146,25 +150,41 @@ async function confirmForPendingEnrollment(
   setupId: string,
   payload: Record<string, unknown>,
 ): Promise<NextResponse> {
-  const challenge = await loadPortalPendingChallenge(context)
-  if (challenge instanceof NextResponse) return challenge
-  const policyError = await rejectMethodOutsidePortalPolicy(context, providerType)
-  if (policyError) return policyError
+  const locked = await context.mfaVerificationService.runWithEnrollmentConfirmationLock(
+    context.principal,
+    context.tenantId,
+    async () => {
+      const pendingEnrollment = await loadPortalPendingEnrollment(context)
+      if (pendingEnrollment instanceof NextResponse) return pendingEnrollment
+      const { challenge, policy, existingMethods } = pendingEnrollment
+      if (!isMethodAllowedByPolicy(providerType, policy)) {
+        return securityApiError(403, PORTAL_MFA_METHOD_NOT_ALLOWED_MESSAGE)
+      }
 
-  const existingMethods = await listPortalActiveMethods(context)
-  const firstMethod = existingMethods.length === 0
-  const runtimeContext = await buildPortalMfaRuntimeContext(context, req)
+      const firstMethod = existingMethods.length === 0
+      const runtimeContext = await buildPortalMfaRuntimeContext(context, req)
 
-  const claimed = await context.mfaVerificationService.markChallengeVerified(challenge.id, context.principal, providerType)
-  if (!claimed) return portalMfaChallengeGone()
+      const claimed = await context.mfaVerificationService.markChallengeVerified(challenge.id, context.principal, providerType)
+      if (!claimed) return portalMfaChallengeGone()
 
-  try {
-    await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, runtimeContext)
-  } catch (error) {
-    await context.mfaVerificationService.releaseChallengeClaim(challenge.id, context.principal)
-    throw error
-  }
+      try {
+        await context.mfaService.confirmMethod(context.principal, setupId, payload, providerType, runtimeContext)
+      } catch (error) {
+        await context.mfaVerificationService.releaseChallengeClaim(challenge.id, context.principal)
+        throw error
+      }
 
+      await context.mfaVerificationService.expirePendingEnrollmentChallenges(context.principal, {
+        tenantId: context.tenantId,
+        excludeChallengeId: challenge.id,
+      })
+      return { challenge, firstMethod }
+    },
+  )
+  if (!locked.acquired) return portalMfaChallengeGone()
+  if (locked.value instanceof NextResponse) return locked.value
+
+  const { challenge, firstMethod } = locked.value
   const needsRecoveryCodes = firstMethod
     || (await context.mfaService.countRemainingRecoveryCodes(context.principal, context.tenantId)) === 0
   const recoveryCodes = needsRecoveryCodes ? await context.mfaService.generateRecoveryCodes(context.principal) : null

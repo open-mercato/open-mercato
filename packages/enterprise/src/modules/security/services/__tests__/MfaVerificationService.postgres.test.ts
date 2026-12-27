@@ -8,7 +8,7 @@ import { Migration20261202120000_portal_mfa_principal } from '../../migrations/M
 import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import { TOTP, Secret } from 'otpauth'
 import type { StartedTestContainer } from 'testcontainers'
-import { EnforcementAudience, EnforcementScope, MfaChallenge, MfaEnforcementPolicy, MfaRecoveryCode, MfaVerificationState, PrincipalType, UserMfaMethod } from '../../data/entities'
+import { EnforcementAudience, EnforcementScope, MfaChallenge, MfaChallengeStep, MfaEnforcementPolicy, MfaRecoveryCode, MfaVerificationState, PrincipalType, UserMfaMethod } from '../../data/entities'
 import { MfaProviderRegistry } from '../../lib/mfa-provider-registry'
 import { TotpProvider } from '../../lib/providers/TotpProvider'
 import { defaultSecurityModuleConfig } from '../../lib/security-config'
@@ -439,7 +439,10 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
           em,
           registry,
           mfaService,
-          { getEffectivePolicyForUser: async () => null } as unknown as MfaEnforcementService,
+          {
+            getEffectivePolicyForUser: async () => null,
+            resolveEffectivePolicy: async () => null,
+          } as unknown as MfaEnforcementService,
           config,
         ),
       }
@@ -628,6 +631,62 @@ describeWithPostgres('MFA verification PostgreSQL persistence and concurrency', 
       expect(await freshRecoveryService.verifyRecoveryCodeForChallenge(challengeId, principal, recoveryCodes[0]))
         .toEqual({ status: 'verified' })
       expect(await manager().count(MfaRecoveryCode, { userId: principal.id, isUsed: true })).toBe(1)
+    })
+
+    test('expiring pending enrolment challenges invalidates sibling setup challenges and blocks concurrent claims on PostgreSQL', async () => {
+      const principal = { type: PrincipalType.CUSTOMER_USER, id: randomUUID() } as const
+      const otherPrincipal = { type: PrincipalType.CUSTOMER_USER, id: randomUUID() } as const
+      const tenantId = randomUUID()
+      const organizationId = randomUUID()
+
+      const { service: setupService } = createPortalVerificationService()
+      const first = await setupService.createChallenge(principal, {
+        step: MfaChallengeStep.ENROLL,
+        tenantId,
+        organizationId,
+      })
+      const second = await setupService.createChallenge(principal, {
+        step: MfaChallengeStep.ENROLL,
+        tenantId,
+        organizationId,
+      })
+      const unrelated = await setupService.createChallenge(otherPrincipal, {
+        step: MfaChallengeStep.ENROLL,
+        tenantId,
+        organizationId,
+      })
+
+      let entered: () => void = () => undefined
+      let release: () => void = () => undefined
+      const reached = new Promise<void>((resolve) => { entered = resolve })
+      const gate = new Promise<void>((resolve) => { release = resolve })
+
+      const holder = createPortalVerificationService().service
+      const contender = createPortalVerificationService().service
+
+      const firstRun = holder.runWithEnrollmentConfirmationLock(principal, tenantId, async () => {
+        entered()
+        await gate
+        const claimed = await holder.markChallengeVerified(first.challengeId, principal, 'totp')
+        const expired = await holder.expirePendingEnrollmentChallenges(principal, {
+          tenantId,
+          excludeChallengeId: first.challengeId,
+        })
+        return { claimed, expired }
+      })
+
+      let secondRun: Promise<{ acquired: true; value: string } | { acquired: false }>
+      try {
+        await reached
+        secondRun = contender.runWithEnrollmentConfirmationLock(principal, tenantId, async () => 'should-not-run')
+        expect(await secondRun).toEqual({ acquired: false })
+      } finally {
+        release()
+      }
+
+      expect(await firstRun).toEqual({ acquired: true, value: { claimed: true, expired: 1 } })
+      await expect(contender.markChallengeVerified(second.challengeId, principal, 'passkey')).resolves.toBe(false)
+      await expect(contender.markChallengeVerified(unrelated.challengeId, otherPrincipal, 'totp')).resolves.toBe(true)
     })
   })
 })

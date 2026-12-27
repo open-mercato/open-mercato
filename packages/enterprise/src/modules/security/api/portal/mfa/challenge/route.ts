@@ -7,6 +7,7 @@ import { buildSecurityOpenApi, securityErrorSchema } from '../../../openapi'
 import { listPortalActiveMethods } from '../_shared'
 import {
   loadPortalPendingChallenge,
+  loadPortalPendingEnrollment,
   mapPortalChallengeError,
   resolvePortalMfaPendingContext,
 } from '../_pending'
@@ -58,10 +59,9 @@ async function getChallengeResponse(req: Request): Promise<NextResponse> {
   if (context instanceof NextResponse) return context
 
   try {
-    const challenge = await loadPortalPendingChallenge(context)
-    if (challenge instanceof NextResponse) return challenge
-
     if (context.claims.step === 'enroll') {
+      const pendingEnrollment = await loadPortalPendingEnrollment(context)
+      if (pendingEnrollment instanceof NextResponse) return pendingEnrollment
       const providers = await context.mfaService.getAvailableProviders(
         context.tenantId,
         context.organizationId ?? undefined,
@@ -75,6 +75,9 @@ async function getChallengeResponse(req: Request): Promise<NextResponse> {
         allowRecoveryCode: false,
       })
     }
+
+    const challenge = await loadPortalPendingChallenge(context)
+    if (challenge instanceof NextResponse) return challenge
 
     const providerDisplays = context.container
       .resolve<MfaProviderRegistry>('mfaProviderRegistry')

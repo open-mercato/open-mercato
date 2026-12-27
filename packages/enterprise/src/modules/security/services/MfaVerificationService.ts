@@ -194,11 +194,50 @@ export class MfaVerificationService {
   ): Promise<boolean> {
     const principal = toMfaPrincipal(principalInput)
     const filter = principalFilter(principal)
+    const now = new Date()
     const rows = await this.em.getConnection().execute<Array<{ id: string }>>(
-      'UPDATE mfa_challenges SET verified_at = ?, method_type = coalesce(?, method_type) WHERE id = ? AND user_id = ? AND principal_type = ? AND verified_at IS NULL RETURNING id',
-      [new Date(), methodType ?? null, challengeId, filter.userId, filter.principalType],
+      'UPDATE mfa_challenges SET verified_at = ?, method_type = coalesce(?, method_type) WHERE id = ? AND user_id = ? AND principal_type = ? AND verified_at IS NULL AND expires_at > ? RETURNING id',
+      [now, methodType ?? null, challengeId, filter.userId, filter.principalType, now],
     )
     return rows.length > 0
+  }
+
+  async expirePendingEnrollmentChallenges(
+    principalInput: string | MfaPrincipal,
+    options: { tenantId?: string; excludeChallengeId?: string } = {},
+  ): Promise<number> {
+    const principal = toMfaPrincipal(principalInput)
+    const now = new Date()
+    return this.em.nativeUpdate(
+      MfaChallenge,
+      {
+        ...principalFilter(principal),
+        ...(options.tenantId ? { tenantId: options.tenantId } : {}),
+        ...(options.excludeChallengeId ? { id: { $ne: options.excludeChallengeId } } : {}),
+        step: MfaChallengeStep.ENROLL,
+        verifiedAt: null,
+        expiresAt: { $gt: now },
+      },
+      { expiresAt: now },
+    )
+  }
+
+  async runWithEnrollmentConfirmationLock<T>(
+    principalInput: string | MfaPrincipal,
+    tenantId: string,
+    work: () => Promise<T>,
+  ): Promise<{ acquired: true; value: T } | { acquired: false }> {
+    const principal = toMfaPrincipal(principalInput)
+    const lockKey = `${mfaVerificationLockKey(tenantId, principal.id, principal.type)}:enroll`
+    return this.em.transactional(async (transactionalEm) => {
+      const [lock] = await transactionalEm.execute<Array<{ locked: boolean }>>(
+        'select pg_try_advisory_xact_lock(hashtextextended(?::text, 0)) as locked',
+        [lockKey],
+      )
+      if (!lock?.locked) return { acquired: false as const }
+      const value = await work()
+      return { acquired: true as const, value }
+    })
   }
 
   async releaseChallengeClaim(challengeId: string, principalInput: string | MfaPrincipal): Promise<void> {

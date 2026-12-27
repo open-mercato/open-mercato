@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { EnforcementAudience } from '../../../../data/constants'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../openapi'
 import { mapMfaError } from '../../../mfa/_shared'
-import { loadPortalPendingChallenge, mapPortalChallengeError, resolvePortalMfaEnrollmentContext } from '../_pending'
+import { loadPortalPendingEnrollment, mapPortalChallengeError, resolvePortalMfaEnrollmentContext } from '../_pending'
 
 const providersResponseSchema = z.object({
   providers: z.array(z.object({
@@ -40,15 +40,18 @@ export async function GET(req: Request) {
   const organizationId = context.organizationId ?? undefined
 
   try {
+    let policy
     if (enrollment.mode === 'pending') {
-      const challenge = await loadPortalPendingChallenge(enrollment.context)
-      if (challenge instanceof NextResponse) return challenge
+      const pendingEnrollment = await loadPortalPendingEnrollment(enrollment.context)
+      if (pendingEnrollment instanceof NextResponse) return pendingEnrollment
+      policy = pendingEnrollment.policy
+    } else {
+      policy = await context.mfaEnforcementService.resolveEffectivePolicy(
+        context.tenantId,
+        organizationId,
+        EnforcementAudience.PORTAL,
+      )
     }
-    const policy = await context.mfaEnforcementService.resolveEffectivePolicy(
-      context.tenantId,
-      organizationId,
-      EnforcementAudience.PORTAL,
-    )
     const enforced = policy?.isEnforced === true
     const allowedMethods = enforced && policy?.allowedMethods?.length ? policy.allowedMethods : null
     const providers = context.mfaService.getProviderDisplays(EnforcementAudience.PORTAL, allowedMethods)
