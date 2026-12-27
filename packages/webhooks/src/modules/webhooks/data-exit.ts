@@ -5,10 +5,16 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  * (`webhooks`) module.
  *
  * Preserves standard Data Exit table-json behavior (no custom strategies, no
- * exclusions, no tenant-shared opt-in, and defense-in-depth `denyFields` only
- * for columns already globally denied by `DENIED_COLUMNS`: `secret`,
- * `previous_secret`, `delivery_claim_token`, and `claim_token`) and
- * leaves operational retention pruning of terminal `webhook_deliveries` and
+ * exclusions, no tenant-shared opt-in) while denying secret-bearing columns
+ * across both standard and GDPR return exports:
+ * - globally denied signing/claim columns (`secret`, `previous_secret`,
+ *   `delivery_claim_token`, `claim_token`),
+ * - `webhooks.secrets`-gated webhook destination and credential configuration
+ *   (`url`, `custom_headers`, `strategy_config`), and
+ * - `webhooks.secrets`-gated delivery destination and unredacted remote
+ *   response/error columns (`target_url`, `response_body`, `response_headers`,
+ *   `error_message`).
+ * Leaves operational retention pruning of terminal `webhook_deliveries` and
  * `webhook_ingestions` untouched.
  *
  * Scoping notes:
@@ -71,7 +77,19 @@ import type { DataExitModuleDeclaration } from '@open-mercato/shared/modules/dat
  */
 export const dataExit: DataExitModuleDeclaration = {
   denyFields: {
-    'webhooks:webhook_entity': ['secret', 'previous_secret'],
+    'webhooks:webhook_entity': [
+      'secret',
+      'previous_secret',
+      'url',
+      'custom_headers',
+      'strategy_config',
+    ],
+    'webhooks:webhook_delivery_entity': [
+      'target_url',
+      'response_body',
+      'response_headers',
+      'error_message',
+    ],
     'webhooks:webhook_inbound_receipt_entity': ['delivery_claim_token'],
     'webhooks:webhook_ingestion_entity': ['claim_token'],
   },
