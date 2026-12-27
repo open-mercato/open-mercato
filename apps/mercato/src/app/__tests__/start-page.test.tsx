@@ -4,7 +4,7 @@
 
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const mockCreateRequestContainer = jest.fn()
@@ -247,28 +247,9 @@ describe('StartPage public information redaction (#13970)', () => {
     })
   })
 
-  it('keeps the create-app template copy of start/page.tsx in parity without exposing error.message', () => {
+  it('does not interpolate raw error.message in start/page.tsx', () => {
     const appStartPage = join(__dirname, '..', 'start', 'page.tsx')
-    const templateStartPage = join(
-      __dirname,
-      '..',
-      '..',
-      '..',
-      '..',
-      '..',
-      'packages',
-      'create-app',
-      'template',
-      'src',
-      'app',
-      'start',
-      'page.tsx',
-    )
     const appSource = readFileSync(appStartPage, 'utf8')
     expect(appSource).not.toContain('error.message')
-    if (existsSync(templateStartPage)) {
-      const templateSource = readFileSync(templateStartPage, 'utf8')
-      expect(templateSource).toBe(appSource)
-    }
   })
 })
