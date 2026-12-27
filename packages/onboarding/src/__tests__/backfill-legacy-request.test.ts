@@ -6,10 +6,23 @@ import type { TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import { OnboardingRequest } from '../modules/onboarding/data/entities'
 import { OnboardingService } from '../modules/onboarding/lib/service'
 import { defaultEncryptionMaps } from '../modules/onboarding/encryption'
+import { createPasswordHasher, setPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 
-jest.mock('bcryptjs', () => ({
-  hash: jest.fn().mockResolvedValue('freshly_hashed_password'),
-}))
+const mockBcryptHash = jest.fn(async () => 'freshly_hashed_password')
+
+beforeEach(() => {
+  mockBcryptHash.mockClear()
+  setPasswordHasher(createPasswordHasher(undefined, {
+    bcrypt: {
+      hash: mockBcryptHash,
+      compare: async () => false,
+    },
+  }))
+})
+
+afterEach(() => {
+  setPasswordHasher(null)
+})
 
 const LEGACY_EMAIL = 'legacy.signup@example.com'
 const SYSTEM_KEY = randomBytes(32).toString('base64')
