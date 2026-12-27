@@ -74,8 +74,6 @@ async function submitOnboarding(request: APIRequestContext, email: string, organ
       firstName: 'Preset',
       lastName: 'Scope',
       organizationName,
-      password: ONBOARDING_PASSWORD,
-      confirmPassword: ONBOARDING_PASSWORD,
       termsAccepted: true,
       marketingConsent: false,
       locale: 'en',
@@ -195,17 +193,30 @@ test.describe('TC-ONB-008: integration environment preset tenant isolation (#138
     let selfServiceTenantId: string | null = null
 
     try {
-      await submitOnboarding(request, email, `QA Preset Scope ${unique}`)
+      const organizationName = `QA Preset Scope ${unique}`
+      await submitOnboarding(request, email, organizationName)
       const requestId = await readOnboardingRequestId(email)
       const verificationLink = await waitForOnboardingVerificationLink(email)
-      const verifyUrl = new URL(verificationLink.pathname + verificationLink.search, BASE_URL).toString()
+      const token = verificationLink.searchParams.get('token')
+      expect(token, 'verification link should carry a token').toBeTruthy()
 
-      const verifyRes = await request.get(verifyUrl, { maxRedirects: 0, timeout: 120_000 })
-      expect(verifyRes.status()).toBe(307)
-      const location = verifyRes.headers()['location'] ?? ''
-      const tenantMatch = /tenant=([0-9a-f-]+)/i.exec(location)
-      expect(tenantMatch?.[1], 'redirect should include provisioned tenant id').toBeTruthy()
-      selfServiceTenantId = tenantMatch![1]
+      const verifyRes = await request.post(`${BASE_URL}/api/onboarding/verify`, {
+        data: {
+          token,
+          firstName: 'Preset',
+          lastName: 'Scope',
+          organizationName,
+          password: ONBOARDING_PASSWORD,
+          confirmPassword: ONBOARDING_PASSWORD,
+          locale: 'en',
+        },
+        timeout: 120_000,
+      })
+      expect(verifyRes.status()).toBe(200)
+      const verifyBody = await verifyRes.json() as { ok?: boolean; tenantId?: string; redirectUrl?: string }
+      expect(verifyBody.ok).toBe(true)
+      expect(verifyBody.tenantId, 'verify response should include provisioned tenant id').toBeTruthy()
+      selfServiceTenantId = verifyBody.tenantId!
 
       await waitForPreparationComplete(request, requestId, selfServiceTenantId)
 

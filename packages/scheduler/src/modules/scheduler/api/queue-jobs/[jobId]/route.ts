@@ -11,7 +11,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ScheduledJob } from '../../../data/entities.js'
-import { resolveScheduleAccess } from '../../../lib/scheduleAccess.js'
+import { resolveScheduleAccess, resolveScheduleRequestScope } from '../../../lib/scheduleAccess.js'
 import { inspectSchedulerQueueJob } from '../../../lib/triggerProviderOps.js'
 
 const logger = createLogger('scheduler').child({ component: 'queue-jobs' })
@@ -109,16 +109,30 @@ export async function GET(
         // route. A job without a resolvable schedule fails closed before logs load.
         const jobData = rawJobData as { payload?: { scheduleId?: unknown }; scheduleId?: unknown } | null | undefined
         const scheduleId = jobData?.payload?.scheduleId ?? jobData?.scheduleId ?? null
-        const schedule = scheduleIdSchema.safeParse(scheduleId).success
-          ? await loadSchedule(String(scheduleId))
-          : null
+        if (!scheduleIdSchema.safeParse(scheduleId).success) {
+          deniedStatus = 404
+          return false
+        }
+
+        const container = await createRequestContainer()
+        const em = container.resolve<EntityManager>('em')
+        // Load by id alone, then apply isolation to the loaded row. Folding the
+        // actor's tenant/org into the lookup would make system-scoped schedules
+        // unmatchable, the same reason the executions route loads this way.
+        const schedule = await em.findOne(ScheduledJob, { id: String(scheduleId), deletedAt: null })
 
         if (!schedule) {
           deniedStatus = 404
           return false
         }
 
-        const access = resolveScheduleAccess(schedule, auth)
+        const { auth: scopedAuth, organizationScope } = await resolveScheduleRequestScope({
+          container,
+          auth,
+          request: req,
+        })
+
+        const access = resolveScheduleAccess(schedule, scopedAuth, organizationScope)
         if (access === 'not_found') {
           deniedStatus = 404
           return false
@@ -176,15 +190,6 @@ export async function GET(
       { status: 500 }
     )
   }
-}
-
-async function loadSchedule(scheduleId: string) {
-  const container = await createRequestContainer()
-  const em = container.resolve<EntityManager>('em')
-  // Load by id alone, then apply isolation to the loaded row. Folding the
-  // actor's tenant/org into the lookup would make system-scoped schedules
-  // unmatchable, the same reason the executions route loads this way.
-  return em.findOne(ScheduledJob, { id: scheduleId, deletedAt: null })
 }
 
 // Query schemas

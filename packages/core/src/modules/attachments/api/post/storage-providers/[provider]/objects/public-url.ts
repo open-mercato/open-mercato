@@ -8,6 +8,8 @@ import {
 } from '@open-mercato/shared/lib/storage/storage-service'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
+  createReservedPartitionDeniedResponse,
+  isReservedStoragePath,
   mapStorageProviderHttpError,
   resolveStorageProviderRequest,
 } from '../../../../../lib/storage-provider-http'
@@ -47,6 +49,9 @@ export async function POST(req: Request, ctx: RouteContext) {
   const parsed = bodySchema.safeParse(json)
   if (!parsed.success) {
     return NextResponse.json({ error: t('attachments.storageProviders.errors.invalidRequest', 'Invalid payload.') }, { status: 400 })
+  }
+  if (isReservedStoragePath(parsed.data.key)) {
+    return createReservedPartitionDeniedResponse(t)
   }
 
   try {

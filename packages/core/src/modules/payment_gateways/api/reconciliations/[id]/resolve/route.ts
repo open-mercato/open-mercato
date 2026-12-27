@@ -14,13 +14,44 @@ import { paymentGatewaysTag } from '../../../openapi'
 
 export const metadata = { POST: { requireAuth: true, requireFeatures: ['payment_gateways.refund'] } }
 
+const RECONCILIATION_VALIDATION_FALLBACKS: Record<string, string> = {
+  'payment_gateways.errors.amountInvalid': 'Amount must be a valid decimal number within the supported range',
+  'payment_gateways.errors.amountMustBePositive': 'Amount must be greater than zero',
+}
+
+function buildInvalidReconciliationBody(
+  translate: Awaited<ReturnType<typeof resolvePaymentGatewayTranslator>>,
+  zodError: z.ZodError,
+) {
+  const fieldErrors: Record<string, string> = {}
+  const details = zodError.issues.map((issue) => {
+    const fallback = RECONCILIATION_VALIDATION_FALLBACKS[issue.message] ?? issue.message
+    const message = translate(issue.message, fallback)
+    const fieldKey = issue.path.map((segment) => String(segment)).join('.')
+    if (fieldKey && !fieldErrors[fieldKey]) {
+      fieldErrors[fieldKey] = message
+    }
+    return {
+      path: issue.path,
+      code: issue.code,
+      message,
+    }
+  })
+  return {
+    error: translate('payment_gateways.reconciliation.errors.invalidPayload', 'Provide valid, confirmed refund evidence.'),
+    ...(Object.keys(fieldErrors).length > 0 ? { fieldErrors } : {}),
+    details,
+  }
+}
+
 export async function POST(request: Request, context: { auth?: AuthContext | null; params: { id: string } | Promise<{ id: string }> }) {
   const translate = await resolvePaymentGatewayTranslator()
   const auth = context.auth === undefined ? await getAuthFromRequest(request) : context.auth
   if (!auth?.tenantId || !auth.sub) return NextResponse.json({ error: translate('payment_gateways.reconciliation.errors.unauthorized') }, { status: 401 })
   const params = z.object({ id: z.string().uuid() }).safeParse(await context.params)
+  if (!params.success) return NextResponse.json(buildInvalidReconciliationBody(translate, params.error), { status: 422 })
   const parsed = reconciliationResolutionSchema.safeParse(await readJsonSafe(request))
-  if (!params.success || !parsed.success) return NextResponse.json({ error: translate('payment_gateways.reconciliation.errors.invalidPayload') }, { status: 422 })
+  if (!parsed.success) return NextResponse.json(buildInvalidReconciliationBody(translate, parsed.error), { status: 422 })
   const container = await createRequestContainer()
   let organizationId: string | null = null
   try {
@@ -38,7 +69,7 @@ export async function POST(request: Request, context: { auth?: AuthContext | nul
   const guard = await runPaymentGatewayMutationGuards(container, { ...mutation, mutationPayload: parsed.data }, resolveUserFeatures(auth))
   if (!guard.ok) return NextResponse.json(guard.errorBody, { status: guard.errorStatus ?? 422 })
   const evidence = reconciliationResolutionSchema.safeParse(guard.modifiedPayload ?? parsed.data)
-  if (!evidence.success) return NextResponse.json({ error: translate('payment_gateways.reconciliation.errors.invalidPayload') }, { status: 422 })
+  if (!evidence.success) return NextResponse.json(buildInvalidReconciliationBody(translate, evidence.error), { status: 422 })
   try {
     const commandBus = container.resolve<CommandBus>('commandBus')
     const { result } = await commandBus.execute('payment_gateways.reconciliation.resolve', {

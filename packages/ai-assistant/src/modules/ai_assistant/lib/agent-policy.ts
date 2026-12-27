@@ -60,11 +60,12 @@ export interface AgentPolicyCheckInput {
 
 /**
  * Restrictiveness ranking of `AiAgentMutationPolicy` (most restrictive first).
- * `read-only` blocks all mutation tools. `destructive-confirm-required` forces
- * confirmation only for destructive writes; non-destructive writes run directly
- * on the in-process agent channel (on `mcp` / `tools-api` in approval mode every
- * write is still queued). `confirm-required` gates every write through a single
- * confirmation.
+ * `read-only` blocks all mutation tools. `confirm-required` gates every write
+ * through a human confirmation. `destructive-confirm-required` forces
+ * confirmation for destructive and unmarked writes while allowing writes
+ * explicitly marked non-destructive (`isDestructive: false` or a predicate
+ * returning `false`) to run directly on the in-process agent channel (on `mcp`
+ * / `tools-api` in approval mode every write is still queued).
  *
  * This ordering is load-bearing for both the runtime's effective-policy
  * computation AND the route-layer escalation guard. Changing the order is a
@@ -72,8 +73,8 @@ export interface AgentPolicyCheckInput {
  */
 const POLICY_RESTRICTIVENESS: Record<AiAgentMutationPolicy, number> = {
   'read-only': 0,
-  'destructive-confirm-required': 1,
-  'confirm-required': 2,
+  'confirm-required': 1,
+  'destructive-confirm-required': 2,
 }
 
 export function isKnownMutationPolicy(value: unknown): value is AiAgentMutationPolicy {

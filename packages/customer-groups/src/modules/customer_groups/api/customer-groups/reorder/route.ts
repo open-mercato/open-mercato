@@ -13,13 +13,14 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { organizationIdsFromScope } from '../../../lib/customerScope'
 
 const logger = createLogger('customer_groups')
 
-// Groups are tenant-scoped, not organization-scoped (see the doc comment on
-// `CustomerGroup.organizationId` in `../../../data/entities.ts`), so this route
-// resolves only tenant context — no `resolveOrganizationScopeForRequest` call,
-// unlike its template `customers/api/pipeline-stages/reorder/route.ts`.
+// Groups are tenant-scoped, but reordering rewrites tenant-wide priorities that
+// affect customers across organizations, so we resolve the caller's organization
+// scope and pass it to the command to enforce cross-org member and all-org checks.
 const CUSTOMER_GROUP_RESOURCE_KIND = 'customer_groups.group'
 
 // Upper bound on one reorder payload, enforced here rather than in the shared
@@ -50,14 +51,15 @@ export async function POST(req: Request) {
         { status: 400 },
       )
     }
-    const organizationId = auth.orgId ?? null
+    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const organizationId = organizationScope ? (organizationScope.selectedId ?? null) : (auth.orgId ?? null)
 
     const ctx: CommandRuntimeContext = {
       container,
       auth,
-      organizationScope: null,
+      organizationScope,
       selectedOrganizationId: organizationId,
-      organizationIds: organizationId ? [organizationId] : null,
+      organizationIds: organizationIdsFromScope(organizationScope, organizationId),
       request: req,
     }
 
@@ -135,7 +137,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: reorderErrorSchema },
         { status: 401, description: 'Unauthorized', schema: reorderErrorSchema },
-        { status: 409, description: 'Priority conflict', schema: reorderErrorSchema },
+        { status: 403, description: 'Changing customer group priority requires access to all organizations', schema: reorderErrorSchema },
+        { status: 409, description: 'Group has members outside the caller organization scope, or priority conflict', schema: reorderErrorSchema },
         { status: 500, description: 'Unexpected failure', schema: reorderErrorSchema },
       ],
     },

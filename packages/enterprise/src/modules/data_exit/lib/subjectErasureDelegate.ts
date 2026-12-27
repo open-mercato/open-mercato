@@ -28,7 +28,12 @@ function requireFeature(actor: DataExitSubjectActor, feature: string) {
 function operator(actor: DataExitSubjectActor, scope: DataExitSubjectScope) {
   assertActorScope(actor, scope)
   if (!actor.userId) throw new DataExitSubjectError('forbidden')
-  return { ...scope, actorUserId: actor.userId, isApiKey: actor.isApiKey, via: 'api' as const }
+  return {
+    ...scope,
+    actorUserId: actor.userId,
+    isApiKey: Boolean(actor.isApiKey) || actor.userId.trim().toLowerCase().startsWith('api_key:'),
+    via: 'api' as const,
+  }
 }
 
 function scopedRun(run: DataExitRun | null, scope: DataExitSubjectScope) {
@@ -181,7 +186,9 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
     },
 
     async approveRun(actor, { scope, runId, approvalProof }) {
-      if (actor.isApiKey) throw new DataExitSubjectError('approval_forbidden')
+      if (actor.isApiKey || (typeof actor.userId === 'string' && actor.userId.trim().toLowerCase().startsWith('api_key:'))) {
+        throw new DataExitSubjectError('approval_forbidden')
+      }
       const caller = operator(actor, scope)
       requireFeature(actor, DATA_EXIT_ERASURE_APPROVE_FEATURE)
       const run = scopedRun(await findRun(deps.em, runId), scope)
@@ -195,7 +202,11 @@ export function createDataExitSubjectErasureDelegate(deps: DataExitSubjectErasur
         })
       } catch (error) {
         if (error instanceof DataExitError) {
-          if (error.code === 'self_approval_forbidden') {
+          if (
+            error.code === 'self_approval_forbidden' ||
+            error.code === 'approval_requester_unknown' ||
+            error.code === 'api_key_approval_forbidden'
+          ) {
             throw new DataExitSubjectError('approval_forbidden')
           }
           if (error.code === 'blocked') {

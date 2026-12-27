@@ -26,8 +26,9 @@ const isPriceKindInTenantMock = jest.fn(async (..._args: unknown[]) => true)
 jest.mock('../../../../../lib/priceKindScope', () => ({
   isPriceKindInTenant: (...args: unknown[]) => isPriceKindInTenantMock(...args),
 }))
+const resolveOrganizationScopeMock = jest.fn(async (): Promise<unknown> => null)
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => null,
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeMock(...(args as [])),
 }))
 const resolveTermsMock = jest.fn()
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
@@ -166,6 +167,7 @@ function tenantDefaultResolvedTerms(): ResolvedTerms {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  resolveOrganizationScopeMock.mockResolvedValue(null)
   resolveTermsMock.mockResolvedValue(tenantDefaultResolvedTerms())
   process.env.OM_OPTIMISTIC_LOCK = 'all'
   mockAuth.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID } as never)
@@ -711,6 +713,107 @@ describe('PUT /api/customer-groups/[id]/terms', () => {
 
     expect(res.status).toBe(400)
     expect(reportErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects with 409 when an org-restricted admin changes terms of a group with out-of-scope members', async () => {
+    resolveOrganizationScopeMock.mockResolvedValueOnce({
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    const em = createFakeEm({ group: existingGroup, terms: null }) as unknown as Record<string, unknown> & { flush: jest.Mock }
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => {
+        if (sql.includes('to_regclass')) return [{ present: true }]
+        if (sql.includes('for update')) return [{ deleted_at: null }]
+        return [{ total: '1' }]
+      }),
+    })
+    setupContainer(em)
+
+    const res = await PUT(
+      jsonRequest({ allowPurchaseOnAccount: true, defaultCreditLimit: '100000' }),
+      routeCtx(),
+    )
+
+    expect(res.status).toBe(409)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(announceTermsUpdatedMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects with 403 when an org-restricted admin changes terms of the default group', async () => {
+    resolveOrganizationScopeMock.mockResolvedValueOnce({
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    const em = createFakeEm({ group: { ...existingGroup, isDefault: true }, terms: null }) as unknown as Record<string, unknown> & { flush: jest.Mock }
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => {
+        if (sql.includes('to_regclass')) return [{ present: true }]
+        if (sql.includes('for update')) return [{ deleted_at: null }]
+        return [{ total: '0' }]
+      }),
+    })
+    setupContainer(em)
+
+    const res = await PUT(jsonRequest({ paymentTermsDays: 60 }), routeCtx())
+
+    expect(res.status).toBe(403)
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('allows an unrestricted admin with a selected org to change terms even when other orgs have members', async () => {
+    resolveOrganizationScopeMock.mockResolvedValueOnce({
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+    const em = createFakeEm({ group: { ...existingGroup, isDefault: true }, terms: null }) as unknown as Record<string, unknown> & { flush: jest.Mock }
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => {
+        if (sql.includes('to_regclass')) return [{ present: true }]
+        if (sql.includes('for update')) return [{ deleted_at: null }]
+        return [{ total: '3' }]
+      }),
+    })
+    setupContainer(em)
+
+    const res = await PUT(jsonRequest({ paymentTermsDays: 60 }), routeCtx())
+
+    expect(res.status).toBe(200)
+    expect(em.flush).toHaveBeenCalled()
+  })
+
+  it('rejects undoing a terms edit after an out-of-scope member joined the group', async () => {
+    const terms = { ...existingTerms }
+    const em = createFakeEm({ group: existingGroup, terms }) as unknown as Record<string, unknown> & { flush: jest.Mock }
+    let outsideCount = '0'
+    em.getConnection = () => ({
+      execute: jest.fn(async (sql: string) => {
+        if (sql.includes('to_regclass')) return [{ present: true }]
+        if (sql.includes('for update')) return [{ deleted_at: null }]
+        return [{ total: outsideCount }]
+      }),
+    })
+    const ctx = {
+      container: { resolve: (name: string) => (name === 'em' ? em : undefined) },
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID },
+      selectedOrganizationId: ORG_ID,
+      organizationScope: { selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: [ORG_ID], tenantId: TENANT_ID },
+      organizationIds: [ORG_ID],
+    } as unknown as CommandRuntimeContext
+    const input = { groupId: GROUP_ID, observedTermsId: TERMS_ID, payload: { paymentTermsDays: 15 } }
+    const result = await upsertCustomerGroupTerms.execute(input, ctx)
+    const log = await upsertCustomerGroupTerms.buildLog!({ input, ctx, result, snapshots: {} })
+
+    outsideCount = '1'
+    await expect(
+      upsertCustomerGroupTerms.undo!({ input, ctx, logEntry: { commandPayload: log?.payload } }),
+    ).rejects.toMatchObject({ status: 409 })
   })
 })
 

@@ -2,6 +2,8 @@ import { GET as staffListGet, POST as staffPost } from '../api/requests/route'
 import { POST as portalPost, GET as portalListGet, metadata as portalRequestsMetadata } from '../api/portal/requests/route'
 import { GET as portalReceiptGet, metadata as portalReceiptMetadata } from '../api/portal/requests/[receipt]/route'
 import { GET as staffEvidenceGet } from '../api/requests/[id]/evidence/route'
+import { POST as staffApprovePost } from '../api/requests/[id]/actions/approve/route'
+import { createPrivacyRequestService } from '../lib/requestService'
 import * as accessMod from '../lib/access'
 import { captureTrustedRequestIp } from '../lib/ip'
 import { PrivacyRequestError } from '../lib/errors'
@@ -542,5 +544,69 @@ describe('privacy API routes security and contracts', () => {
     expect(res413.status).toBe(413)
     await expect(res413.json()).resolves.toMatchObject({ code: 'payload_too_large' })
     expect(mockService.createPortalRemovalRequest).not.toHaveBeenCalled()
+  })
+
+  it('POST /api/privacy/requests/[id]/actions/approve refuses API keys with 403 approval_forbidden before guards or service', async () => {
+    const approveLinkedRun = jest.fn()
+    resolveStaffMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        auth: {
+          sub: 'api_key:00000000-0000-4000-8000-000000000401',
+          tenantId,
+          orgId,
+          isApiKey: true,
+          keyId: '00000000-0000-4000-8000-000000000401',
+        },
+        actor: {
+          userId: 'api_key:00000000-0000-4000-8000-000000000401',
+          tenantId,
+          organizationId: orgId,
+          isSuperAdmin: false,
+          features: ['privacy.requests.view', 'data_exit.subject_erasure_approve', 'data_exit.subject_anonymize'],
+          allowedOrganizationIds: [orgId],
+          isApiKey: true,
+        },
+        container: { resolve: () => ({ approveLinkedRun }) },
+        em: {},
+      },
+    })
+
+    const res = await staffApprovePost(
+      new Request('https://app.example.com/api/privacy/requests/00000000-0000-4000-8000-000000000501/actions/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          runId: '00000000-0000-4000-8000-000000000502',
+          approvalProof: 'v1.token.sig',
+        }),
+      }),
+      { params: Promise.resolve({ id: '00000000-0000-4000-8000-000000000501' }) },
+    )
+    expect(res.status).toBe(403)
+    await expect(res.json()).resolves.toMatchObject({ code: 'approval_forbidden' })
+    expect(approveLinkedRun).not.toHaveBeenCalled()
+
+    // Service-level defense in depth also refuses API-key actors
+    const service = createPrivacyRequestService({
+      container: { hasRegistration: () => false } as unknown as Parameters<typeof createPrivacyRequestService>[0]['container'],
+      em: {} as unknown as Parameters<typeof createPrivacyRequestService>[0]['em'],
+    })
+    await expect(
+      service.approveLinkedRun({
+        actor: {
+          userId: 'api_key:00000000-0000-4000-8000-000000000401',
+          tenantId,
+          organizationId: orgId,
+          isSuperAdmin: false,
+          features: ['privacy.requests.view', 'data_exit.subject_erasure_approve', 'data_exit.subject_anonymize'],
+          allowedOrganizationIds: [orgId],
+          isApiKey: true,
+        },
+        requestId: '00000000-0000-4000-8000-000000000501',
+        runId: '00000000-0000-4000-8000-000000000502',
+        approvalProof: 'v1.token.sig',
+      }),
+    ).rejects.toMatchObject({ code: 'approval_forbidden', status: 403 })
   })
 })

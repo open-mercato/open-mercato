@@ -21,6 +21,8 @@ import {
 } from '../../../../lib/upload-limits'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
+  createReservedPartitionDeniedResponse,
+  isReservedSystemPartitionCode,
   mapStorageProviderHttpError,
   resolveStorageProviderRequest,
 } from '../../../../lib/storage-provider-http'
@@ -97,6 +99,9 @@ export async function POST(req: Request, ctx: RouteContext) {
 
   const namespaceRaw = form.get('namespace')
   const namespace = typeof namespaceRaw === 'string' ? namespaceRaw.trim() : ''
+  if (isReservedSystemPartitionCode(namespace)) {
+    return createReservedPartitionDeniedResponse(t)
+  }
   if (!STORAGE_NAMESPACE_PATTERN.test(namespace) || namespace === 'public') {
     return NextResponse.json(
       { error: t('attachments.storageProviders.errors.invalidNamespace', 'Invalid storage namespace.') },

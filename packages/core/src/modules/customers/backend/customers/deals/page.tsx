@@ -91,6 +91,8 @@ import {
   fetchAssignableStaffMembers,
   mapAssignableStaffToFilterOptions,
 } from '../../../lib/assignableStaff'
+import { expandCreatedAtDayRules } from '../../../lib/createdAtDayFilter'
+import { getUserTimeZone } from '../../../lib/localDay'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { UserCircle2 } from 'lucide-react'
 import { ReassignOwnerDialog } from './components/ReassignOwnerDialog'
@@ -371,7 +373,7 @@ export default function CustomersDealsPage() {
     if (selectedCompanyIds.length) params.set('companyId', selectedCompanyIds.join(','))
     if (needsAttentionOnly) params.set('needsAttention', 'true')
     if (hasExpectedCloseAt !== null) params.set('hasExpectedCloseAt', hasExpectedCloseAt ? 'true' : 'false')
-    const advancedParams = serializeTree(advancedFilterState)
+    const advancedParams = serializeTree(expandCreatedAtDayRules(advancedFilterState, getUserTimeZone()))
     for (const [key, val] of Object.entries(advancedParams)) {
       params.set(key, val)
     }

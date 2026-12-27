@@ -23,8 +23,9 @@ import {
 } from '@open-mercato/core/modules/core/__integration__/helpers/communicationChannelsFixtures';
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures';
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue';
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures';
 
-export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'messages'] }
 
 /**
  * TC-CRM-EMAIL-001: Outbound compose → subscriber → cross-user visibility chain
@@ -92,6 +93,8 @@ async function drainAndPollForInteraction(
 }
 
 test.describe('TC-CRM-EMAIL-001: outbound compose → subscriber → cross-user visibility', () => {
+  useRaisedExternalEmailBudget();
+
   test(
     'POST /emails accepts only the mailbox owner and keeps the sent interaction private',
     async ({ request }) => {

@@ -77,3 +77,15 @@ packages/onboarding/src/modules/onboarding/
 - Templates live in `emails/` — use the shared email utilities from `@open-mercato/shared/lib/email`
 - Keep email content translatable — reference i18n keys, not hardcoded strings
 - Test email rendering before committing
+
+## Pre-Provisioning Jurisdiction Screening
+
+- Configure operator-approved rules via the server-only environment variable `OM_ONBOARDING_JURISDICTION_RULES` (never exposed through tenant settings or APIs).
+- Format: ordered JSON array of strict rule objects `{ "id": "<unique-id>", "kind": "domain" | "tld", "value": "<dns-domain-or-tld>", "message"?: "<optional-en-notice>" }`.
+- Behavior:
+  - Unset, empty, or `[]` preserves default signup and verification behavior.
+  - Matching is case-insensitive on DNS-label boundaries (`domain` matches exact domain and subdomains; `tld` matches the last DNS label); the first matching rule wins.
+  - Evaluated before account lookup / request writes in `POST /api/onboarding/onboarding` (`403` JSON `{ ok: false, error }`) and after token/state validation before taking a processing lease in `GET /api/onboarding/onboarding/verify` (`403` plain text).
+  - Fail-closed: any malformed JSON, duplicate `id`, unsupported criterion/key, invalid DNS syntax, or evaluation error blocks signup/pending verification with `503` and an internal error code omitting raw configuration.
+  - Compliance and unavailable notices are always served in English (`Content-Language: en`, `Cache-Control: no-store`) from the English onboarding locale unless a rule specifies its own English `message`.
+  - Denied attempts emit a minimized structured audit log (`timestamp`, `phase`, `reason`, `ruleId`, `matchedDomain`) and the persistent internal event `onboarding.signup.blocked` (`timestamp`, `ruleId` when matched, `reason`, `phase`). Reporting errors never authorize provisioning.

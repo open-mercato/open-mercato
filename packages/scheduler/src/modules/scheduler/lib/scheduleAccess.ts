@@ -1,7 +1,30 @@
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import type {
+  OrganizationScope,
+  OrganizationScopeRequest,
+  OrganizationScopeService,
+} from '@open-mercato/shared/lib/auth/principal-service'
+
 export type ScheduleScopeActor = {
   tenantId?: string | null
   orgId?: string | null
   isSuperAdmin?: boolean
+}
+
+export type ScheduleOrganizationScope = Pick<
+  OrganizationScope,
+  'tenantId' | 'selectedId' | 'filterIds' | 'allowedIds'
+>
+
+export type ScheduleRequestScopeContainer = {
+  resolve<T = unknown>(token: string): T
+}
+
+export type ResolvedScheduleRequestScope = {
+  auth: NonNullable<AuthContext>
+  organizationScope: OrganizationScope
+  selectedOrganizationId: string | null
+  organizationIds: string[] | null
 }
 
 export type ScheduleScopeType = 'system' | 'organization' | 'tenant'
@@ -13,9 +36,8 @@ export type ScheduleScopeType = 'system' | 'organization' | 'tenant'
  *
  * `undefined` is therefore normalized to `null` on read. That is fail-closed where it
  * matters: an absent `tenantId` classifies the row as system-scoped, which restricts it to
- * super admins rather than widening it. An absent `organizationId` reads as "not bound to an
- * organization", the same as an explicit null, which is what the list endpoint's tenant
- * branch already treats as tenant-wide.
+ * super admins rather than widening it. An absent `organizationId` is reachable only when
+ * the row explicitly declares `scopeType === 'tenant'`, matching the list endpoint.
  */
 export type ScheduleScopeSubject = {
   scopeType?: ScheduleScopeType | null
@@ -24,6 +46,74 @@ export type ScheduleScopeSubject = {
 }
 
 export type ScheduleAccessDecision = 'allowed' | 'not_found' | 'forbidden'
+
+function normalizeOrganizationIds(ids: readonly string[] | null | undefined): string[] | null {
+  if (!Array.isArray(ids)) return null
+  return ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+}
+
+/**
+ * Resolves the caller's effective organization scope for hand-rolled scheduler routes
+ * through the decoupled `organizationScopeService` DI seam (`@open-mercato/shared`).
+ *
+ * Fails closed by throwing when `organizationScopeService` is unavailable so routes never
+ * silently degrade to comparing only the static JWT `auth.orgId`.
+ */
+export async function resolveScheduleRequestScope(input: {
+  container: ScheduleRequestScopeContainer
+  auth: NonNullable<AuthContext>
+  request: OrganizationScopeRequest
+}): Promise<ResolvedScheduleRequestScope> {
+  const organizationScopeService = input.container.resolve<OrganizationScopeService>('organizationScopeService')
+  if (!organizationScopeService || typeof organizationScopeService.resolveForRequest !== 'function') {
+    throw new Error('organizationScopeService is not available in the request container')
+  }
+
+  const scope = await organizationScopeService.resolveForRequest({
+    auth: input.auth,
+    request: input.request,
+  })
+  const scopedTenantId = scope.tenantId ?? null
+  const scopedOrgId = scope.selectedId ?? null
+  const scopedAuth: NonNullable<AuthContext> = {
+    ...input.auth,
+    tenantId: scopedTenantId,
+    orgId: scopedOrgId,
+  }
+
+  const normalizedFilterIds = normalizeOrganizationIds(scope.filterIds)
+  const normalizedAllowedIds = normalizeOrganizationIds(scope.allowedIds)
+  const hasExplicitEmptyScope =
+    (normalizedFilterIds !== null && normalizedFilterIds.length === 0)
+    || (normalizedAllowedIds !== null && normalizedAllowedIds.length === 0)
+
+  let organizationIds: string[] | null
+  if (hasExplicitEmptyScope) {
+    organizationIds = []
+  } else if (scope.filterIds === null) {
+    organizationIds = scope.allowedIds === null
+      ? null
+      : (normalizedAllowedIds && normalizedAllowedIds.length > 0
+          ? Array.from(new Set(normalizedAllowedIds))
+          : [])
+  } else if (normalizedFilterIds !== null && normalizedFilterIds.length > 0) {
+    organizationIds = Array.from(new Set(normalizedFilterIds))
+  } else if (
+    scopedOrgId
+    && (scope.allowedIds === null || (normalizedAllowedIds !== null && normalizedAllowedIds.includes(scopedOrgId)))
+  ) {
+    organizationIds = [scopedOrgId]
+  } else {
+    organizationIds = []
+  }
+
+  return {
+    auth: scopedAuth,
+    organizationScope: scope,
+    selectedOrganizationId: scopedOrgId,
+    organizationIds,
+  }
+}
 
 /**
  * Decides whether an actor may act on a single schedule that was loaded by id alone.
@@ -35,9 +125,9 @@ export type ScheduleAccessDecision = 'allowed' | 'not_found' | 'forbidden'
  * visibility this way.
  *
  * System scope is classified exactly as `ensureCanManageSystemScopedJob` classifies it —
- * `scopeType === 'system' || tenantId == null` — so update, delete, trigger and executions
- * cannot disagree about what a system-scoped row is. `organizationId` deliberately plays no
- * part in that test: a row with a null tenant is system-scoped whether or not an
+ * `scopeType === 'system' || tenantId == null` — so update, delete, trigger, executions and
+ * queue-jobs cannot disagree about what a system-scoped row is. `organizationId` deliberately
+ * plays no part in that test: a row with a null tenant is system-scoped whether or not an
  * organization is set, which is how the create validator's scope refinement and the two
  * command guards already read it.
  *
@@ -53,29 +143,24 @@ export type ScheduleAccessDecision = 'allowed' | 'not_found' | 'forbidden'
  * Super-admin status reads the immutable `isSuperAdmin` flag derived from RoleAcl/UserAcl at
  * session resolution. Never compare role names, which are tenant-mutable and spoofable.
  *
- * Organization isolation compares the actor's single `orgId`, where the list endpoint uses
- * the resolved organization scope (`filterIds`: the selected organization plus its
- * descendants). The two diverge in **both** directions, and the second is the permissive one:
- *
- * - Narrower: an actor whose scope spans several organizations sees those rows in the list
- *   but is answered `not_found` here.
- * - Wider: an actor carrying no `orgId` at all reaches any org-bound row inside its tenant,
- *   because the organization comparison below short-circuits — while the list hides those
- *   rows entirely, emitting its organization branch only when at least one id is known.
- *
- * Both directions are inherited from the lookup this helper replaces, which compared the same
- * single id and omitted the clause entirely when it was absent. They are preserved rather
- * than corrected here, because widening or narrowing silently would change access the
- * previous lookup granted; reconciling the two paths is tracked separately.
+ * Organization isolation uses the resolved `OrganizationScope` when provided:
+ * - An explicit empty scope (`filterIds: []` or `allowedIds: []`) fails closed with `not_found`
+ *   for every tenant- and organization-bound schedule, matching `buildSchedulerJobsFilters`.
+ * - An org-null non-system row is reachable only when `scopeType === 'tenant'`.
+ * - An org-bound row is allowed when its organization id is permitted by `scope.allowedIds`
+ *   (or `allowedIds === null`) and matched by `scope.filterIds` (or `filterIds === null`
+ *   under an explicit unrestricted "All organizations" selection where `allowedIds === null`).
+ * - When `scope` is omitted (non-HTTP / unit callers), org-bound rows require a non-null
+ *   `actor.orgId` equal to `schedule.organizationId`, failing closed when `actor.orgId` is null.
  */
 export function resolveScheduleAccess(
   schedule: ScheduleScopeSubject,
   actor: ScheduleScopeActor | null | undefined,
+  scope?: ScheduleOrganizationScope | null,
 ): ScheduleAccessDecision {
   const isSuperAdmin = actor?.isSuperAdmin === true
   const scheduleTenantId = schedule.tenantId ?? null
-
-  const actorTenantId = actor?.tenantId ?? null
+  const actorTenantId = scope ? (scope.tenantId ?? null) : (actor?.tenantId ?? null)
 
   if (schedule.scopeType === 'system' || scheduleTenantId === null) {
     if (isSuperAdmin) return 'allowed'
@@ -90,13 +175,36 @@ export function resolveScheduleAccess(
   if (actorTenantId === null) return 'not_found'
   if (scheduleTenantId !== actorTenantId) return 'not_found'
 
-  // Unlike the list endpoint's equivalent branch, which pins `scope_type = 'tenant'`
-  // (buildFilters.ts), an org-null row is reachable here whatever its `scopeType`. Same
-  // scope-inconsistent-row class as above and equally not producible by the create path;
-  // left loose deliberately rather than diverging from the pre-existing lookup.
+  const normalizedFilterIds = normalizeOrganizationIds(scope?.filterIds)
+  const normalizedAllowedIds = normalizeOrganizationIds(scope?.allowedIds)
+  if (
+    (normalizedFilterIds !== null && normalizedFilterIds.length === 0)
+    || (normalizedAllowedIds !== null && normalizedAllowedIds.length === 0)
+  ) {
+    return 'not_found'
+  }
+
   const scheduleOrganizationId = schedule.organizationId ?? null
+  if (scheduleOrganizationId === null) {
+    return schedule.scopeType === 'tenant' ? 'allowed' : 'not_found'
+  }
+
+  if (scope) {
+    if (scope.allowedIds !== null) {
+      if (normalizedAllowedIds === null || !normalizedAllowedIds.includes(scheduleOrganizationId)) {
+        return 'not_found'
+      }
+    }
+    if (scope.filterIds !== null) {
+      if (normalizedFilterIds === null || !normalizedFilterIds.includes(scheduleOrganizationId)) {
+        return 'not_found'
+      }
+    }
+    return 'allowed'
+  }
+
   const actorOrganizationId = actor?.orgId ?? null
-  if (scheduleOrganizationId !== null && actorOrganizationId !== null && scheduleOrganizationId !== actorOrganizationId) {
+  if (actorOrganizationId === null || scheduleOrganizationId !== actorOrganizationId) {
     return 'not_found'
   }
 

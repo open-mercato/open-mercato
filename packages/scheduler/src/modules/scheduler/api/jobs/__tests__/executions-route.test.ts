@@ -2,11 +2,13 @@ import { NextRequest } from 'next/server'
 const userId = '33333333-3333-4333-8333-333333333333'
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const secondaryOrganizationId = '66666666-6666-4666-8666-666666666666'
 const scheduleId = '44444444-4444-4444-8444-444444444444'
 const guidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const findOneMock = jest.fn()
 const executeMock = jest.fn()
+const mockResolveScopeForRequest = jest.fn()
 const mockGetActiveProvider = jest.fn()
 const mockResolveSelection = jest.fn()
 const mockListExecutions = jest.fn()
@@ -49,6 +51,11 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
           getTransactionContext: () => undefined,
         }
       }
+      if (token === 'organizationScopeService') {
+        return {
+          resolveForRequest: mockResolveScopeForRequest,
+        }
+      }
       return {}
     },
   })),
@@ -79,6 +86,12 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
     process.env.QUEUE_STRATEGY = 'async'
     mockGetActiveProvider.mockReturnValue(null)
     mockResolveSelection.mockReturnValue({ providerId: 'open-mercato/bullmq' })
+    mockResolveScopeForRequest.mockResolvedValue({
+      tenantId,
+      selectedId: organizationId,
+      filterIds: [organizationId],
+      allowedIds: [organizationId],
+    })
     mockGetCompleted.mockResolvedValue([])
     mockGetFailed.mockResolvedValue([])
     mockGetActive.mockResolvedValue([])
@@ -249,6 +262,76 @@ describe('GET /api/scheduler/jobs/[id]/executions', () => {
     expect((await GET(request(scheduleId), { params: { id: scheduleId } })).status).toBe(404)
     expect(executeMock).not.toHaveBeenCalled()
     expect(mockGetActiveProvider).not.toHaveBeenCalled()
+  })
+
+  it('allows reading execution history for a non-home organization included in the resolved scope', async () => {
+    mockResolveScopeForRequest.mockResolvedValueOnce({
+      tenantId,
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [organizationId, secondaryOrganizationId],
+    })
+    findOneMock.mockResolvedValue({
+      id: scheduleId,
+      scopeType: 'organization',
+      tenantId,
+      organizationId: secondaryOrganizationId,
+    })
+    executeMock.mockResolvedValue([{ items: [], total: '2' }])
+
+    const response = await GET(request(scheduleId, '?view=durable'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items: [], total: 2, page: 1, pageSize: 20 })
+    expect(mockResolveScopeForRequest).toHaveBeenCalledWith(expect.objectContaining({
+      auth: { sub: userId, tenantId, orgId: organizationId },
+    }))
+  })
+
+  it('allows reading execution history under an unrestricted All organizations scope', async () => {
+    mockResolveScopeForRequest.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    })
+    findOneMock.mockResolvedValue({
+      id: scheduleId,
+      scopeType: 'organization',
+      tenantId,
+      organizationId: secondaryOrganizationId,
+    })
+    executeMock.mockResolvedValue([{ items: [], total: '1' }])
+
+    const response = await GET(request(scheduleId, '?view=durable'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ items: [], total: 1, page: 1, pageSize: 20 })
+  })
+
+  it('returns 404 when resolved organization scope is explicitly empty', async () => {
+    mockResolveScopeForRequest.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+    })
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+
+    const response = await GET(request(scheduleId, '?view=durable'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(404)
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 500 when organizationScopeService rejects', async () => {
+    mockResolveScopeForRequest.mockRejectedValueOnce(new Error('scope service unavailable'))
+    findOneMock.mockResolvedValue({ id: scheduleId, scopeType: 'organization', tenantId, organizationId })
+
+    const response = await GET(request(scheduleId, '?view=durable'), { params: { id: scheduleId } })
+
+    expect(response.status).toBe(500)
+    expect(executeMock).not.toHaveBeenCalled()
   })
 
   it('serves PostgreSQL occurrence history without BullMQ when scheduler-execution is externally routed', async () => {

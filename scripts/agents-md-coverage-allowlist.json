@@ -38,7 +38,6 @@
     "packages/core/src/modules/eudr": "Pre-existing gap recorded when the coverage check landed (#5866); write the sheet the next time this module is worked on.",
     "packages/core/src/modules/feature_toggles": "Pre-existing gap recorded when the coverage check landed (#5866); write the sheet the next time this module is worked on.",
     "packages/core/src/modules/forms": "Pre-existing gap on main when this check was brought up to date (#5866); write the sheet the next time this module is worked on.",
-    "packages/core/src/modules/inbox_ops": "Pre-existing gap recorded when the coverage check landed (#5866); write the sheet the next time this module is worked on.",
     "packages/core/src/modules/messages": "Pre-existing gap recorded when the coverage check landed (#5866); write the sheet the next time this module is worked on.",
     "packages/core/src/modules/payment_gateways": "Pre-existing gap recorded when the coverage check landed (#5866); write the sheet the next time this module is worked on.",
     "packages/core/src/modules/perspectives": "Pre-existing gap recorded when the coverage check landed (#5866); write the sheet the next time this module is worked on.",

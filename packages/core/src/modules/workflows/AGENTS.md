@@ -381,6 +381,12 @@ as it always did (guarded by a regression test in `lib/__tests__/error-routing.t
 - **HTTP signals are untrusted** (#10609): the signal routes call `sendSignal({ origin: 'external' })`,
   which refuses reserved payload keys, engine-internal signal names and INVOKE_AGENT/SUB_WORKFLOW
   waits (`lib/signal-input-guard.ts`). Engine senders keep the default `origin`.
+- **Sub-workflow parent linkage labels are engine-owned** (#13906): `POST /api/workflows/instances`
+  strips `parentInstanceId`, `parentStepId`, and `parentStepInstanceId` from client `metadata.labels`
+  (`lib/sub-workflow-labels.ts`), `enqueueSubWorkflowParentResume` verifies `SUB_WORKFLOW_STARTED`
+  child ownership before enqueueing, and `resumeParentAfterSubWorkflow` verifies both the parent's
+  active `SUB_WORKFLOW` `StepInstance` and its `SUB_WORKFLOW_STARTED` event before resuming or failing
+  the parent.
 
 ## Task Entity Registration (app-owned bindings)
 
