@@ -72,6 +72,11 @@ export const COMMUNICATION_CHANNELS_QUEUES = {
    * `system_email_deliveries` row; the payload carries the row id only.
    */
   systemEmail: 'communication-channels-system-email',
+  /**
+   * Delayed credential revocation & hard-deletion after a user disconnects or
+   * deletes a channel and the undo window elapses.
+   */
+  credentialCleanup: 'communication-channels-credential-cleanup',
 } as const
 
 export type CommunicationChannelsQueueName =

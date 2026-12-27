@@ -9,6 +9,10 @@ import { emitCommunicationChannelsEvent } from '../events'
 import { pushUnregister } from './push-unregister'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { ChannelCredentialsService } from '../lib/channel-credentials'
+import {
+  resolveCommittedLifecycleGeneration,
+  scheduleDisconnectedChannelCredentialCleanup,
+} from '../lib/credential-cleanup'
 import { bumpChannelLifecycleGeneration } from '../lib/lifecycle-generation'
 
 const logger = createLogger('communication_channels').child({ component: 'disconnect-channel' })
@@ -56,7 +60,10 @@ export const COMMUNICATION_CHANNELS_DISCONNECT_CHANNEL_COMMAND_ID =
  * channel up by accident. `isPrimary` is cleared too — keeping it set would
  * leave the user without a working primary and any future `send-as-user` call
  * would 404 the lookup. The `credentials_ref` row in `integration_credentials`
- * is left orphaned; the integrations module's retention policy sweeps it.
+ * is kept only for the disconnect undo window so undo can restore the
+ * connection; a delayed cleanup worker (with the `integrations:credentials-pruner`
+ * retention job as backstop) attempts provider token revocation and
+ * hard-deletes the row once the window elapses.
  *
  * The command is undoable: the `before` snapshot captures the four-tuple
  * (status, is_active, is_primary, credentials_ref) so undo can restore the
@@ -134,10 +141,11 @@ const disconnectChannelCommand: CommandHandler<
       }
     }
 
+    const previousLifecycleGeneration = channel.lifecycleGeneration
     channel.isPrimary = false
     channel.lastError = 'user-disconnected'
     channel.lastPolledAt = new Date()
-    bumpChannelLifecycleGeneration(channel, {
+    const lifecycleBumped = bumpChannelLifecycleGeneration(channel, {
       status: 'disconnected',
       isActive: false,
       credentialsRef: null,
@@ -158,6 +166,25 @@ const disconnectChannelCommand: CommandHandler<
       },
       { persistent: true },
     )
+
+    // Schedule delayed revocation + hard-delete of the disconnected credential
+    // row once the undo window expires (best-effort; retention sweep backstops).
+    if (undo.previousCredentialsRef && channel.userId && channel.providerKey) {
+      const committedGeneration = resolveCommittedLifecycleGeneration(
+        previousLifecycleGeneration,
+        channel.lifecycleGeneration,
+        lifecycleBumped,
+      )
+      await scheduleDisconnectedChannelCredentialCleanup({
+        channelId: channel.id,
+        credentialsRef: undo.previousCredentialsRef,
+        providerKey: channel.providerKey,
+        tenantId: input.scope.tenantId,
+        organizationId: channel.organizationId ?? input.scope.organizationId ?? null,
+        userId: channel.userId,
+        ...(committedGeneration !== undefined ? { lifecycleGeneration: committedGeneration } : {}),
+      })
+    }
 
     return { status: 'disconnected', channelId: channel.id, undo }
   },

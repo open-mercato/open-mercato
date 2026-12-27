@@ -174,6 +174,9 @@ export async function assertChannelRestorable(
 export async function restoreDeletedChannel(
   em: EntityManager,
   target: { channelId: string; tenantId: string } & ChannelRestoreRecord,
+  options?: {
+    onBeforeFlush?: (channel: CommunicationChannel, txEm: EntityManager) => Promise<void> | void
+  },
 ): Promise<CommunicationChannel | null> {
   const where = { id: target.channelId, tenantId: target.tenantId }
   const decryptionScope = { tenantId: target.tenantId, organizationId: null }
@@ -184,6 +187,9 @@ export async function restoreDeletedChannel(
     if (!channel || !channel.deletedAt) return null
     await assertChannelRestorable(txEm, channel, target)
     bumpChannelLifecycleGeneration(channel, { deletedAt: null })
+    if (options?.onBeforeFlush) {
+      await options.onBeforeFlush(channel, txEm)
+    }
     await txEm.flush()
     return channel
   })
