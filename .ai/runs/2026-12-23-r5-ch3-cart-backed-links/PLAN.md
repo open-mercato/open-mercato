@@ -32,6 +32,7 @@
 | 3 | 3.3 | Checkout spec §21 v2.4.21 and Status line | inline | done | 4d73ff92de |
 | 3 | 3.3-review-fix | Integration specs: gross price fixture with tax rate; created link id read from the DB | inline | done | b403c4e770 |
 | 3 | 3.2-review-fix | Declare catalog and sales as optional checkout peers and guard the form pickers (module coupling) | inline | done | a37a68811c |
+| 3 | review-fix-1 | om-auto-review-pr: simple checkout currency checks (pricing currency skipped, flat rate vs lines), http(s) image URLs | inline | done | ac9b9c8a16 |
 
 Prompt Step N maps to row N in table order (prompt Step 1 = 1.1 … Step 12 = 3.2, "Last Step" = 3.3).
 

@@ -17,6 +17,7 @@ import {
 } from '../data/validators'
 import { emitCheckoutEvent } from '../events'
 import {
+  assertFlatRateMatchesLineCurrency,
   CART_TEMPLATE_OVERRIDE_INVALID_MESSAGE,
   CART_TEMPLATE_SINGLE_CURRENCY_MESSAGE,
   loadLiveCartTemplateLines,
@@ -130,6 +131,7 @@ function assertLineCurrency(link: CheckoutLink, siblings: CheckoutLinkCartTempla
     })
   }
   validateDescriptorCurrencies(link.gatewayProviderKey ?? null, [currencyCode])
+  assertFlatRateMatchesLineCurrency(link.flatRateShipping?.currencyCode, currencyCode)
 }
 
 async function resolveUnitPriceOverride(

@@ -7,6 +7,7 @@ import { checkoutLinkCartTemplateLinesSchema } from '../../../data/validators'
 import { serializeLinkRecord } from '../../../commands/links'
 import {
   loadLiveCartTemplateLines,
+  assertFlatRateMatchesLineCurrency,
   prepareLinkCartTemplateLines,
   resolveCartTemplateTarget,
   serializeCartTemplateLine,
@@ -70,7 +71,8 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
     const { linkBody, rawLines, present } = splitCartTemplateLinesBody(body)
     const scope = requireCheckoutScope({ auth })
     const ctx = buildCommandRuntimeContext(req, container, auth)
-    const link = present
+    const flatRateChanges = Object.prototype.hasOwnProperty.call(linkBody, 'flatRateShipping')
+    const link = present || flatRateChanges
       ? await findOneWithDecryption(em, CheckoutLink, {
           id: resolvedParams.id,
           organizationId: scope.organizationId,
@@ -79,15 +81,19 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
         }, undefined, scope)
       : null
     const existingRows = link ? await loadLiveCartTemplateLines(em, link.id, scope) : []
-    const lines = link
+    const target = link ? resolveCartTemplateTarget(linkBody, link) : null
+    const lines = target && present
       ? await prepareLinkCartTemplateLines({
           rawLines,
-          target: resolveCartTemplateTarget(linkBody, link),
+          target,
           existingRows,
           container,
           scope,
         })
       : null
+    if (target && !present && target.checkoutType === 'simple_checkout') {
+      assertFlatRateMatchesLineCurrency(target.flatRateCurrencyCode, existingRows[0]?.currencyCode)
+    }
     const { result, logEntry } = await commandBus.execute<Record<string, unknown>, { ok: true; slug: string }>('checkout.link.update', {
       input: { ...linkBody, id: resolvedParams.id },
       ctx,

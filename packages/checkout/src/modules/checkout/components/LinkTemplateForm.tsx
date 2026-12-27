@@ -1698,7 +1698,7 @@ export function LinkTemplateForm({ mode, recordId }: Props) {
           value={readCartTemplateLineDrafts(ctx.values.cartTemplateLines)}
           onChange={(next) => ctx.setValue('cartTemplateLines', next)}
           errors={ctx.errors}
-          fallbackCurrencyCode={readString(ctx.values.fixedPriceCurrencyCode) || 'USD'}
+          fallbackCurrencyCode={readString(ctx.values.flatRateShippingCurrencyCode) || readString(ctx.values.fixedPriceCurrencyCode) || 'USD'}
         />
       ),
     }] : []),

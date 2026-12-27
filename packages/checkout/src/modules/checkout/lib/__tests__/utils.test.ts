@@ -5,6 +5,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { CheckoutLink, CheckoutLinkSlugOwner, CheckoutTransaction } from '../../data/entities'
 import { createLinkSchema } from '../../data/validators'
 import {
+  deriveConfiguredCurrencies,
   applyTerminalTransactionState,
   buildConsentProof,
   ensureUniqueSlug,
@@ -463,6 +464,24 @@ describe('checkout utils', () => {
 
     expect(() => validateDescriptorCurrencies('stripe', ['PLN'])).toThrow(CrudHttpError)
     expect(() => validateDescriptorCurrencies('stripe', ['USD'])).not.toThrow()
+  })
+
+  it('ignores the hidden pricing currency of a simple checkout link but keeps its flat rate currency', () => {
+    const flatRateShipping = { amount: '5', currencyCode: 'PLN' }
+    expect(deriveConfiguredCurrencies({
+      name: 'Cart link',
+      checkoutType: 'simple_checkout',
+      pricingMode: 'fixed',
+      fixedPriceCurrencyCode: 'USD',
+      flatRateShipping,
+    } as Parameters<typeof deriveConfiguredCurrencies>[0])).toEqual(['PLN'])
+    expect(deriveConfiguredCurrencies({
+      name: 'Pay link',
+      checkoutType: 'pay_link',
+      pricingMode: 'fixed',
+      fixedPriceCurrencyCode: 'USD',
+      flatRateShipping,
+    } as Parameters<typeof deriveConfiguredCurrencies>[0]).sort()).toEqual(['PLN', 'USD'])
   })
 
   it('keeps external logo url separate from attachment preview url when serializing', () => {

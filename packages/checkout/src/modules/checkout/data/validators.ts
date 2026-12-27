@@ -41,6 +41,14 @@ const optionalUrlSchema = z.preprocess(
   normalizeBlankString,
   z.string().url('checkout.validation.common.invalidUrl').optional().nullable(),
 )
+const optionalHttpUrlSchema = z.preprocess(
+  normalizeBlankString,
+  z.string()
+    .url('checkout.validation.common.invalidUrl')
+    .refine((value) => /^https?:\/\//i.test(value), 'checkout.validation.common.invalidUrl')
+    .optional()
+    .nullable(),
+)
 const optionalFieldsetCodeSchema = z.preprocess(
   normalizeBlankString,
   z.string().regex(fieldsetCodeRegex, {
@@ -306,7 +314,7 @@ export const checkoutLinkCartTemplateLineSchema = z.object({
     .max(CHECKOUT_LINK_CART_TEMPLATE_QUANTITY_MAX, cartTemplateQuantityMessage),
   unitPriceOverride: nonNegativeMoneyInputSchema.optional().nullable(),
   currencyCode: currencyCodeSchema,
-  imageUrl: optionalUrlSchema,
+  imageUrl: optionalHttpUrlSchema,
   isQuantityEditable: z.boolean().optional(),
   sortOrder: z.coerce.number().int('checkout.validation.common.integer').min(0, {
     message: 'checkout.validation.common.nonNegativeInteger',

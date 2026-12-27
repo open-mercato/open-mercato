@@ -487,6 +487,12 @@ describe('checkout link cart template lines', () => {
     expect(checkoutLinkCartTemplateLineSchema.parse({ ...line, unitPriceOverride: null }).unitPriceOverride).toBeNull()
   })
 
+  test('accepts only http and https image urls', () => {
+    expect(checkoutLinkCartTemplateLineSchema.parse({ ...line, imageUrl: 'https://cdn.example/kit.png' }).imageUrl).toBe('https://cdn.example/kit.png')
+    expect(checkoutLinkCartTemplateLineSchema.safeParse({ ...line, imageUrl: 'javascript:alert(1)' }).success).toBe(false)
+    expect(checkoutLinkCartTemplateLineSchema.safeParse({ ...line, imageUrl: 'data:image/png;base64,AAAA' }).success).toBe(false)
+  })
+
   test('requires a catalog product on every line', () => {
     const { productId: _productId, ...withoutProduct } = line
     expect(checkoutLinkCartTemplateLineSchema.safeParse(withoutProduct).success).toBe(false)

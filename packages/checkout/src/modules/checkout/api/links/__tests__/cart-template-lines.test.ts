@@ -74,6 +74,7 @@ const commandBus = {
     if (commandId === 'checkout.link.update') {
       const link = mockStore.links.find((row) => row.id === options.input.id)
       if (link && typeof options.input.checkoutType === 'string') link.checkoutType = options.input.checkoutType
+      if (link && Object.prototype.hasOwnProperty.call(options.input, 'flatRateShipping')) link.flatRateShipping = options.input.flatRateShipping
       return { result: { ok: true, slug: 'cart-link' }, logEntry: null }
     }
     const handler = commandRegistry.get(commandId)
@@ -287,6 +288,28 @@ describe('link API cartTemplateLines', () => {
     expect((await response.json()).fieldErrors).toEqual({ cartTemplateLines: 'checkout.validation.cartTemplateLines.simpleCheckoutOnly' })
     expect((await POST(request('POST', { name: 'Plain link', cartTemplateLines: [line] }))).status).toBe(422)
     expect(executed).toEqual([])
+  })
+
+  it('refuses lines in another currency than the link flat rate before anything changes', async () => {
+    seedLink({ flatRateShipping: { amount: '5', currencyCode: 'EUR', currencyDecimalPlaces: 2 } })
+    const line = { productId: PRODUCT_ID, name: 'Coffee', quantity: 1, currencyCode: 'USD' }
+    const response = await put({ cartTemplateLines: [line] })
+    expect(response.status).toBe(422)
+    expect((await response.json()).fieldErrors).toEqual({ flatRateShipping: 'checkout.validation.flatRateShipping.lineCurrencyMismatch' })
+    const sameRequest = await put({ flatRateShipping: { amount: '5', currencyCode: 'USD' }, cartTemplateLines: [line] })
+    expect(sameRequest.status).toBe(200)
+    expect(executed[0]?.commandId).toBe('checkout.link.update')
+  })
+
+  it('refuses a flat rate change to another currency than the saved lines', async () => {
+    seedLink()
+    seedLine(LINE_A, { currencyCode: 'USD' })
+    const response = await put({ flatRateShipping: { amount: '5', currencyCode: 'EUR' } })
+    expect(response.status).toBe(422)
+    expect((await response.json()).fieldErrors).toEqual({ flatRateShipping: 'checkout.validation.flatRateShipping.lineCurrencyMismatch' })
+    expect(executed).toEqual([])
+    expect((await put({ flatRateShipping: { amount: '5', currencyCode: 'USD' } })).status).toBe(200)
+    expect((await put({ flatRateShipping: null })).status).toBe(200)
   })
 
   it('creates the link first and then its lines in list order', async () => {

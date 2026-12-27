@@ -178,12 +178,13 @@ function normalizeJsonRecord(value: unknown): Record<string, unknown> {
 
 export function deriveConfiguredCurrencies(input: TemplateOrLinkInput): string[] {
   const currencies = new Set<string>()
+  if (input.flatRateShipping) currencies.add(input.flatRateShipping.currencyCode)
+  if (input.checkoutType === 'simple_checkout') return Array.from(currencies)
   if (input.pricingMode === 'fixed' && input.fixedPriceCurrencyCode) currencies.add(input.fixedPriceCurrencyCode)
   if (input.pricingMode === 'custom_amount' && input.customAmountCurrencyCode) currencies.add(input.customAmountCurrencyCode)
   if (input.pricingMode === 'price_list') {
     for (const item of input.priceListItems ?? []) currencies.add(item.currencyCode)
   }
-  if (input.flatRateShipping) currencies.add(input.flatRateShipping.currencyCode)
   return Array.from(currencies)
 }
 

@@ -18,6 +18,19 @@ const CURRENCY_RULE_MESSAGES = new Set([
 
 export const CART_TEMPLATE_SINGLE_CURRENCY_MESSAGE = 'checkout.validation.cartTemplateLines.singleCurrency'
 export const CART_TEMPLATE_OVERRIDE_INVALID_MESSAGE = 'checkout.validation.cartTemplateLines.unitPriceOverrideInvalid'
+export const FLAT_RATE_LINE_CURRENCY_MISMATCH_MESSAGE = 'checkout.validation.flatRateShipping.lineCurrencyMismatch'
+
+/** The link flat rate is quoted only in the cart currency, so it must use the lines' currency (422). */
+export function assertFlatRateMatchesLineCurrency(
+  flatRateCurrencyCode: string | null | undefined,
+  lineCurrencyCode: string | null | undefined,
+): void {
+  if (!flatRateCurrencyCode || !lineCurrencyCode || flatRateCurrencyCode === lineCurrencyCode) return
+  throw new CrudHttpError(422, {
+    error: 'Validation failed',
+    fieldErrors: { flatRateShipping: FLAT_RATE_LINE_CURRENCY_MISMATCH_MESSAGE },
+  })
+}
 
 /** A currency rule answers 422 (spec §4.3); any other schema issue answers 400. */
 export function toCartTemplateValidationError(
@@ -80,6 +93,7 @@ type MoneyContainer = Parameters<typeof resolveMoneyColumnsInput>[0]
 type CartTemplateTargetSource = {
   checkoutType?: string | null
   gatewayProviderKey?: string | null
+  flatRateShipping?: { currencyCode: string } | null
 } | null
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -105,7 +119,12 @@ export function resolveCartTemplateTarget(linkBody: Record<string, unknown>, cur
   const gatewayProviderKey = Object.prototype.hasOwnProperty.call(linkBody, 'gatewayProviderKey')
     ? (typeof linkBody.gatewayProviderKey === 'string' ? linkBody.gatewayProviderKey : null)
     : current?.gatewayProviderKey ?? null
-  return { checkoutType, gatewayProviderKey }
+  const flatRateCurrencyCode = Object.prototype.hasOwnProperty.call(linkBody, 'flatRateShipping')
+    ? (isRecord(linkBody.flatRateShipping) && typeof linkBody.flatRateShipping.currencyCode === 'string'
+        ? linkBody.flatRateShipping.currencyCode
+        : null)
+    : current?.flatRateShipping?.currencyCode ?? null
+  return { checkoutType, gatewayProviderKey, flatRateCurrencyCode }
 }
 
 /**
@@ -115,7 +134,7 @@ export function resolveCartTemplateTarget(linkBody: Record<string, unknown>, cur
  */
 export async function prepareLinkCartTemplateLines(params: {
   rawLines: unknown
-  target: { checkoutType: string; gatewayProviderKey: string | null }
+  target: { checkoutType: string; gatewayProviderKey: string | null; flatRateCurrencyCode?: string | null }
   existingRows: CheckoutLinkCartTemplate[]
   container: MoneyContainer
   scope: CheckoutScope
@@ -139,7 +158,10 @@ export async function prepareLinkCartTemplateLines(params: {
     }
     seenIds.add(line.id)
   })
-  if (lines[0]) validateDescriptorCurrencies(params.target.gatewayProviderKey, [lines[0].currencyCode])
+  if (lines[0]) {
+    validateDescriptorCurrencies(params.target.gatewayProviderKey, [lines[0].currencyCode])
+    assertFlatRateMatchesLineCurrency(params.target.flatRateCurrencyCode, lines[0].currencyCode)
+  }
   for (const [index, line] of lines.entries()) {
     await resolveMoneyColumnsInput(params.container, params.scope, line.unitPriceOverride ?? null, {
       field: `cartTemplateLines.${index}.unitPriceOverride`,

@@ -336,6 +336,18 @@ describe('checkout.cartTemplate.* commands', () => {
     expect(em.persist).not.toHaveBeenCalled()
   })
 
+  it('refuses a line in another currency than the link flat rate with a 422 flat rate field error', async () => {
+    seedLink({ flatRateShipping: Object.assign(new MoneyColumns(), { amount: '5', currencyCode: 'EUR', currencyDecimalPlaces: 2 }) })
+    const { ctx, em } = makeContext()
+    await expect(run('checkout.cartTemplate.create', { ...lineInput, linkId: LINK_ID }, ctx)).rejects.toMatchObject({
+      status: 422,
+      body: { fieldErrors: { flatRateShipping: 'checkout.validation.flatRateShipping.lineCurrencyMismatch' } },
+    })
+    expect(em.persist).not.toHaveBeenCalled()
+    await run('checkout.cartTemplate.create', { ...lineInput, linkId: LINK_ID, currencyCode: 'EUR' }, ctx)
+    expect(liveLines()).toHaveLength(1)
+  })
+
   it('refuses every write on a locked link with the link edit message', async () => {
     seedLink({ isLocked: true })
     seedLine(LINE_A)
