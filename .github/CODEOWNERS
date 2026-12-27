@@ -2,12 +2,12 @@
 # Changes to CI, infrastructure, and publish tooling must be reviewed by a maintainer
 # even if another reviewer has already approved the PR.
 #
-# The organization admins own workflow and action files, listed individually. The core team
+# Workflow files, action files and this file have individually listed owners. The core team
 # owns the other maintainer rules below.
 
 # CI/CD and publish pipeline — any change requires maintainer sign-off
-.github/workflows/                     @dominikpalatynski @MStaniaszek1998 @patzick @pkarw @tkarwatka
-.github/actions/                       @dominikpalatynski @MStaniaszek1998 @patzick @pkarw @tkarwatka
+.github/workflows/                     @patzick @pkarw @dominikpalatynski
+.github/actions/                       @patzick @pkarw @dominikpalatynski
 scripts/publish-packages.sh            @open-mercato/core-team
 scripts/release-line.mts               @open-mercato/core-team
 scripts/lib/release-line.mts           @open-mercato/core-team
@@ -22,7 +22,7 @@ docker-compose.fullapp.yml             @open-mercato/core-team
 
 # Security policy and tooling
 SECURITY.md                            @open-mercato/core-team
-.github/CODEOWNERS                     @open-mercato/core-team
+.github/CODEOWNERS                     @patzick @pkarw @dominikpalatynski
 
 # Design-system governance — changes require the design owner's review.
 # These files encode how the design system is governed (rules, tokens, lint
@@ -40,4 +40,4 @@ packages/create-app/template/src/app/globals.css  @zielivia
 # Certified partner gate: this registry decides who may run `/label` on pull requests.
 # The workflow that reads it is covered by the `.github/workflows/` rule above;
 # CODEOWNERS applies the LAST matching pattern, so do not add a narrower rule for a workflow.
-.github/certified-partners.yml         @dominikpalatynski @MStaniaszek1998 @patzick @pkarw @tkarwatka
+.github/certified-partners.yml         @patzick @pkarw @dominikpalatynski
