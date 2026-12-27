@@ -226,14 +226,21 @@ export function scanDesignSystem(root = process.cwd(), options = {}) {
     }
   }
 
-  const staleIgnores = ignore.entries
-    .filter((entry) => !entry.matched)
-    .map((entry) => ({ file: entry.file, rule: entry.rule, match: entry.match, line: entry.line ?? null }))
+  const staleIgnores = []
+  const missingFileIgnores = []
+  for (const entry of ignore.entries) {
+    if (entry.matched) continue
+    // An entry for a deleted scaffold file cannot hide anything, so it is reported without failing the check.
+    const fileIsMissing = typeof entry.file === 'string' && !fs.existsSync(path.join(normalizedRoot, entry.file))
+    const target = fileIsMissing ? missingFileIgnores : staleIgnores
+    target.push({ file: entry.file, rule: entry.rule, match: entry.match, line: entry.line ?? null })
+  }
   return {
     ok: findings.length === 0 && staleIgnores.length === 0 && ignore.errors.length === 0,
     filesScanned: sourceFiles.length,
     findings,
     staleIgnores,
+    missingFileIgnores,
     errors: ignore.errors,
   }
 }
@@ -253,6 +260,10 @@ function runCli() {
       process.stderr.write(`.ds-check-ignore [stale] ${stale.file} ${stale.rule}${stale.match ? ` ${stale.match}` : ''}\n`)
     }
     for (const error of result.errors) process.stderr.write(`[ds:check] ${error}\n`)
+  }
+  if (!json && result.missingFileIgnores.length > 0) {
+    const files = [...new Set(result.missingFileIgnores.map((entry) => entry.file))]
+    process.stderr.write(`[ds:check] .ds-check-ignore has entries for files that no longer exist; you can remove them: ${files.join(', ')}\n`)
   }
   process.exitCode = result.ok ? 0 : 1
 }

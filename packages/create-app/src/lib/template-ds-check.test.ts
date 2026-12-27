@@ -137,6 +137,33 @@ test('standalone ds checker honors justified ignores and rejects stale entries',
   }
 })
 
+test('standalone ds checker does not fail on ignores for deleted scaffold files', () => {
+  const page = 'src/modules/example/backend/page.tsx'
+  const root = createFixture(
+    { [page]: `export const Page = () => <div className="text-amber-600" />` },
+    {
+      version: 1,
+      entries: [{ file: page, rule: 'hardcoded-palette', match: 'text-amber-600', reason: 'Scaffold baseline.' }],
+    },
+  )
+  try {
+    fs.rmSync(path.join(root, 'src/modules/example'), { recursive: true })
+    const deleted = scanDesignSystem(root)
+    assert.equal(deleted.ok, true)
+    assert.deepEqual(deleted.staleIgnores, [])
+    assert.deepEqual(deleted.missingFileIgnores.map((entry: { file: string }) => entry.file), [page])
+
+    const moved = path.join(root, 'src/modules/renamed/backend/page.tsx')
+    fs.mkdirSync(path.dirname(moved), { recursive: true })
+    fs.writeFileSync(moved, `export const Page = () => <div className="text-amber-600" />`)
+    const renamed = scanDesignSystem(root)
+    assert.equal(renamed.ok, false)
+    assert.deepEqual(renamed.findings.map((finding) => finding.match), ['text-amber-600'])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('standalone ds checker consumes each ignore once and reports an added violation', () => {
   const root = createFixture(
     { 'src/modules/example/backend/page.tsx': `export const Page = () => <div className="text-amber-600 text-red-500" />` },
