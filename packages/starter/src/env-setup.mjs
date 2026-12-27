@@ -102,12 +102,12 @@ export function ensureEnvFiles(repoRoot, { log = console.log, warn = console.war
   setSecret('MEILISEARCH_MASTER_KEY', meiliKey)
   const appUrl = `http://localhost:${readEnvValue(rootEnv, 'APP_PORT')?.trim() || '3000'}`
   setValue('APP_URL', appUrl)
+  for (const [key, value] of Object.entries(extraDefaults)) {
+    setSecret(key, String(value))
+  }
   const portalBaseUrl = readEnvValue(rootEnv, 'APP_URL')?.trim() || appUrl
   if (addEnvValue(rootEnv, 'PLATFORM_PORTAL_BASE_URL', portalBaseUrl, { replaceEmpty: true })) {
     log(`  set PLATFORM_PORTAL_BASE_URL=${portalBaseUrl}`)
-  }
-  for (const [key, value] of Object.entries(extraDefaults)) {
-    setSecret(key, String(value))
   }
   // Dev-default credentials, not secrets (see header). Set after extraDefaults
   // so a company preset — like anything already in .env — wins.

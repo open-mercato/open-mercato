@@ -1207,25 +1207,56 @@ test('infrastructure starting detail is separated from its step heading by a bla
   assert.equal(messages[detail - 1], '')
 })
 
-test('ensureEnvFiles populates PLATFORM_PORTAL_BASE_URL for compose.fullapp.dev.yml without overwriting custom values', () => {
-  const repo = makeFakeRepo()
+test('ensureEnvFiles populates PLATFORM_PORTAL_BASE_URL for compose.fullapp.dev.yml without overwriting custom values', async (t) => {
+  const tempRepos = []
+  const makeTrackedRepo = () => {
+    const dir = makeFakeRepo()
+    tempRepos.push(dir)
+    return dir
+  }
+  t.after(() => {
+    for (const dir of tempRepos) {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  const repo = makeTrackedRepo()
   const { rootEnv } = ensureEnvFiles(repo, { log() {}, warn() {}, env: {} })
   assert.equal(readEnvValue(rootEnv, 'PLATFORM_PORTAL_BASE_URL'), 'http://localhost:3000')
 
-  const customRepo = makeFakeRepo()
+  const customRepo = makeTrackedRepo()
   fs.writeFileSync(path.join(customRepo, '.env'), 'APP_PORT=3100\nPLATFORM_PORTAL_BASE_URL=https://portal.example.test\n')
   const customResult = ensureEnvFiles(customRepo, { log() {}, warn() {}, env: {} })
   assert.equal(readEnvValue(customResult.rootEnv, 'PLATFORM_PORTAL_BASE_URL'), 'https://portal.example.test')
 
-  const emptyRepo = makeFakeRepo()
+  const emptyRepo = makeTrackedRepo()
   fs.writeFileSync(path.join(emptyRepo, '.env'), 'APP_PORT=3200\nPLATFORM_PORTAL_BASE_URL=\n')
   const emptyResult = ensureEnvFiles(emptyRepo, { log() {}, warn() {}, env: {} })
   assert.equal(readEnvValue(emptyResult.rootEnv, 'PLATFORM_PORTAL_BASE_URL'), 'http://localhost:3200')
 
+  const customAppUrlRepo = makeTrackedRepo()
+  fs.writeFileSync(path.join(customAppUrlRepo, '.env'), 'APP_URL=https://dev.shop.example.test\n')
+  const customAppUrlResult = ensureEnvFiles(customAppUrlRepo, { log() {}, warn() {}, env: {} })
+  assert.equal(readEnvValue(customAppUrlResult.rootEnv, 'PLATFORM_PORTAL_BASE_URL'), 'https://dev.shop.example.test')
+
+  const presetRepo = makeTrackedRepo()
+  const presetResult = ensureEnvFiles(presetRepo, {
+    log() {},
+    warn() {},
+    env: {},
+    extraDefaults: { PLATFORM_PORTAL_BASE_URL: 'https://portal.corp.example.test' },
+  })
+  assert.equal(readEnvValue(presetResult.rootEnv, 'PLATFORM_PORTAL_BASE_URL'), 'https://portal.corp.example.test')
+
   const composeBin = process.env.DOCKER_COMPOSE_BIN || 'docker'
   const composeArgs = process.env.DOCKER_COMPOSE_BIN ? [] : ['compose']
   const versionCheck = spawnSync(composeBin, [...composeArgs, 'version', '--short'], { encoding: 'utf8', timeout: 15_000 })
-  if (versionCheck.status === 0) {
+  const composeUnavailable = versionCheck.error?.code === 'ENOENT' || versionCheck.status !== 0
+  const skipReason = composeUnavailable && !process.env.DOCKER_COMPOSE_BIN
+    ? 'Docker Compose is unavailable; set DOCKER_COMPOSE_BIN to a standalone Compose binary'
+    : false
+
+  await t.test('renders starters/docker/compose.fullapp.dev.yml with generated root .env', { skip: skipReason }, () => {
     const monorepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
     const rendered = spawnSync(
       composeBin,
@@ -1253,5 +1284,5 @@ test('ensureEnvFiles populates PLATFORM_PORTAL_BASE_URL for compose.fullapp.dev.
     assert.equal(rendered.status, 0, rendered.error?.message || rendered.stderr)
     const config = JSON.parse(rendered.stdout)
     assert.equal(config.services.app.environment.PLATFORM_PORTAL_BASE_URL, 'http://localhost:3000')
-  }
+  })
 })
