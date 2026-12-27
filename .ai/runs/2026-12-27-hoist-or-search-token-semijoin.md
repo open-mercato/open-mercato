@@ -54,8 +54,8 @@ Hoist a single top-level `b.id IN (...)` multi-field search-token semi-join pref
 
 ### Phase 1: Multi-field search-token subquery contract and PostgreSQL provider
 
-- [ ] 1.1 Extend SearchTokenSubqueryInput and Postgres buildPositiveSubquery for multi-field queries
-- [ ] 1.2 Add multi-field buildPositiveSubquery unit tests in read.test.ts
+- [x] 1.1 Extend SearchTokenSubqueryInput and Postgres buildPositiveSubquery for multi-field queries — a76c7741e43
+- [x] 1.2 Add multi-field buildPositiveSubquery unit tests in read.test.ts — a800b786a79
 
 ### Phase 2: Homogeneous `$or` semi-join hoisting in `HybridQueryEngine`
 
