@@ -64,5 +64,5 @@ Hoist a single top-level `b.id IN (...)` multi-field search-token semi-join pref
 
 ### Phase 3: Real-Postgres integration tests and full validation
 
-- [ ] 3.1 Add real-Postgres integration tests for cross-field semantics and EXPLAIN plan shape
+- [x] 3.1 Add real-Postgres integration tests for cross-field semantics and EXPLAIN plan shape — 17b5dff63d4
 - [ ] 3.2 Run full validation gate, review pass, and finalize PR
