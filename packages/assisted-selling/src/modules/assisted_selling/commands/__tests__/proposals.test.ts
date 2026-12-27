@@ -25,7 +25,7 @@ import {
 import { resolveEffectiveAssistedSellingSettings } from '../../lib/settings'
 import { computeAssistedSellingRequestDigest } from '../../lib/requestDigest'
 import { ORG_A, ORG_B, STORE, TENANT_A, participant, proposal, thread } from '../../lib/__tests__/conversationStore'
-import { authorProposalCommand } from '../proposals'
+import { authorProposalCommand, withdrawProposalCommand } from '../proposals'
 import {
   REP_ID,
   THREAD_ID,
@@ -502,5 +502,151 @@ describe('assisted_selling.proposal.author', () => {
       status: 403,
     })
     expect(deps.calls).toEqual([])
+  })
+})
+
+describe('assisted_selling.proposal.withdraw', () => {
+  const PROPOSAL_ID = 'f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0'
+  const VERSION = '2026-12-01T10:00:00.000Z'
+  const withdrawInput = { tenantId: TENANT_A, organizationIds: [ORG_A], proposalId: PROPOSAL_ID }
+  const live = (extra: Record<string, unknown> = {}) => proposal(PROPOSAL_ID, THREAD_ID, { status: 'published', rejectionReason: null, ...extra })
+
+  function seeded(options: { proposal?: Record<string, unknown>; thread?: Record<string, unknown> | null } = {}) {
+    return createActionStore({
+      threads: options.thread === null ? [] : [thread(THREAD_ID, { liveProposalCount: 1, ...(options.thread ?? {}) })],
+      proposals: [live(options.proposal)],
+    })
+  }
+
+  it('rejects the cart first, then claims the row, decrements the count and emits', async () => {
+    const store = seeded()
+    const deps = makeServices()
+
+    const result = await withdrawProposalCommand.execute({ ...withdrawInput, updatedAt: VERSION }, makeActionCtx({ em: store.em, services: deps.services }))
+
+    expect(result).toEqual({ proposalId: PROPOSAL_ID, threadId: THREAD_ID, organizationId: ORG_A, status: 'withdrawn', updatedAt: expect.any(String) })
+    expect(deps.calls.map((call) => call.id)).toEqual(['cart.proposal.reject'])
+    expect(deps.rejects()[0]).toEqual({
+      id: 'cart.proposal.reject',
+      input: { proposalCartId: `${PROPOSAL_ID.slice(0, 35)}d`, tenantId: TENANT_A, organizationId: ORG_A, rejectedBy: 'author' },
+      ctx: expect.objectContaining({ selectedOrganizationId: ORG_A, organizationScope: null }),
+    })
+    expect(store.rows(AssistedSellingProposal)[0]).toMatchObject({ status: 'withdrawn', resolvedAt: new Date(result.updatedAt), updatedAt: new Date(result.updatedAt) })
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(0)
+    expect(mockEmit.mock.calls).toEqual([
+      [
+        'assisted_selling.proposal.withdrawn',
+        { threadId: THREAD_ID, proposalId: PROPOSAL_ID, tenantId: TENANT_A, organizationId: ORG_A },
+        { tenantId: TENANT_A, organizationId: ORG_A },
+      ],
+    ])
+  })
+
+  it('needs no version, and answers 409 for a stale one from the body or the header', async () => {
+    const store = seeded()
+    await withdrawProposalCommand.execute(withdrawInput, makeActionCtx({ em: store.em, services: makeServices().services }))
+    expect(store.rows(AssistedSellingProposal)[0].status).toBe('withdrawn')
+
+    const stale = seeded()
+    const staleDeps = makeServices()
+    expect((await rejection(withdrawProposalCommand.execute({ ...withdrawInput, updatedAt: '2026-11-30T10:00:00.000Z' }, makeActionCtx({ em: stale.em, services: staleDeps.services })))).status).toBe(409)
+    const request = new Request('http://localhost', { headers: { 'x-om-ext-optimistic-lock-expected-updated-at': '2026-11-30T10:00:00.000Z' } })
+    expect((await rejection(withdrawProposalCommand.execute(withdrawInput, makeActionCtx({ em: stale.em, request, services: staleDeps.services })))).status).toBe(409)
+    expect(staleDeps.calls).toEqual([])
+    expect(stale.rows(AssistedSellingProposal)[0].status).toBe('published')
+  })
+
+  it.each(['withdrawn', 'superseded', 'accepted', 'expired', 'rejected'])('answers 409 proposal_not_live for a %s proposal before any cart call', async (status) => {
+    const store = seeded({ proposal: { status } })
+    const deps = makeServices()
+
+    const error = await rejection(withdrawProposalCommand.execute(withdrawInput, makeActionCtx({ em: store.em, services: deps.services })))
+
+    expect(error).toMatchObject({ status: 409, body: { code: 'proposal_not_live', status } })
+    expect(deps.calls).toEqual([])
+  })
+
+  it('answers 409 proposal_already_resolved with the cart status when another ending won, writing nothing', async () => {
+    const store = seeded()
+    const deps = makeServices({ reject: (rejectInput) => ({ proposalCartId: rejectInput.proposalCartId, status: 'merged', alreadyResolved: true }) })
+
+    const error = await rejection(withdrawProposalCommand.execute(withdrawInput, makeActionCtx({ em: store.em, services: deps.services })))
+
+    expect(error).toMatchObject({ status: 409, body: { code: 'proposal_already_resolved', status: 'merged' } })
+    expect(store.rows(AssistedSellingProposal)[0].status).toBe('published')
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(1)
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('resumes when its own earlier reject already left the cart abandoned', async () => {
+    const store = seeded()
+    const deps = makeServices({ reject: (rejectInput) => ({ proposalCartId: rejectInput.proposalCartId, status: 'abandoned', alreadyResolved: true }) })
+
+    await withdrawProposalCommand.execute(withdrawInput, makeActionCtx({ em: store.em, services: deps.services }))
+
+    expect(store.rows(AssistedSellingProposal)[0].status).toBe('withdrawn')
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(0)
+  })
+
+  it('answers 409 proposal_not_live with the current status when it loses the claim, without decrementing or emitting', async () => {
+    const store = seeded()
+    const deps = makeServices()
+    store.beforeNextNativeUpdate(() => Object.assign(store.rows(AssistedSellingProposal)[0], { status: 'withdrawn' }))
+
+    const error = await rejection(withdrawProposalCommand.execute(withdrawInput, makeActionCtx({ em: store.em, services: deps.services })))
+
+    expect(error).toMatchObject({ status: 409, body: { code: 'proposal_not_live', status: 'withdrawn' } })
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(1)
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('withdraws on a closed thread and on an erased thread (D-AS3-1 B)', async () => {
+    const closed = seeded({ thread: { status: 'closed' } })
+    await withdrawProposalCommand.execute(withdrawInput, makeActionCtx({ em: closed.em, services: makeServices().services }))
+    expect(closed.rows(AssistedSellingProposal)[0].status).toBe('withdrawn')
+
+    const erased = seeded({ thread: null })
+    await withdrawProposalCommand.execute(withdrawInput, makeActionCtx({ em: erased.em, services: makeServices().services }))
+    expect(erased.rows(AssistedSellingProposal)[0].status).toBe('withdrawn')
+  })
+
+  it('passes a cart error through the mapping and writes nothing', async () => {
+    const store = seeded()
+    const deps = makeServices({ reject: () => { throw new CrudHttpError(404, { error: '[internal] gone' }) } })
+
+    const error = await rejection(withdrawProposalCommand.execute(withdrawInput, makeActionCtx({ em: store.em, services: deps.services })))
+
+    expect(error).toMatchObject({ status: 404, body: { code: 'cart_not_found' } })
+    expect(store.rows(AssistedSellingProposal)[0].status).toBe('published')
+  })
+
+  it('answers 404 proposal_not_found for another organization, another tenant and an erased row, before the feature check', async () => {
+    const rbac = makeRbac([])
+    for (const extra of [{ organizationId: ORG_B }, { tenantId: 'aaaaaaaa-0000-4000-8000-000000000000' }, { deletedAt: new Date() }]) {
+      const store = seeded({ proposal: extra })
+      const error = await rejection(withdrawProposalCommand.execute(withdrawInput, makeActionCtx({ em: store.em, rbac, services: makeServices().services })))
+      expect(error).toMatchObject({ status: 404, body: { code: 'proposal_not_found' } })
+    }
+    expect(rbac.userHasAllFeatures).not.toHaveBeenCalled()
+  })
+
+  it('checks the features in the proposal organization', async () => {
+    const store = seeded({ proposal: { organizationId: ORG_B } })
+    const rbac = makeRbac(['assisted_selling.*', 'cart.*'])
+    const ctx = { ...makeActionCtx({ em: store.em, rbac, services: makeServices().services }), selectedOrganizationId: ORG_A }
+
+    await withdrawProposalCommand.execute({ ...withdrawInput, organizationIds: [ORG_A, ORG_B] }, ctx as CommandRuntimeContext)
+
+    expect(rbac.userHasAllFeatures).toHaveBeenCalledWith(REP_ID, ['assisted_selling.proposals.author', 'cart.proposals.author'], { tenantId: TENANT_A, organizationId: ORG_B })
+  })
+
+  it('withdraws as the user an API key acts for and refuses a key without one', async () => {
+    const store = seeded()
+    await withdrawProposalCommand.execute(withdrawInput, withApiKeyAuth(makeActionCtx({ em: store.em, services: makeServices().services }), REP_ID))
+    expect(store.rows(AssistedSellingProposal)[0].status).toBe('withdrawn')
+
+    const other = seeded()
+    const error = await rejection(withdrawProposalCommand.execute(withdrawInput, withApiKeyAuth(makeActionCtx({ em: other.em, services: makeServices().services }), null)))
+    expect(error).toMatchObject({ status: 403, body: { code: 'forbidden' } })
   })
 })

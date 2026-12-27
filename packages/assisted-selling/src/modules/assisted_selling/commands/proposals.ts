@@ -5,7 +5,9 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AssistedSellingMessage, AssistedSellingProposal, type AssistedSellingThread } from '../data/entities'
@@ -26,7 +28,13 @@ import {
 import { resolveOrBuildRepParticipant } from '../lib/participants'
 import { computeAssistedSellingRequestDigest } from '../lib/requestDigest'
 import { resolveEffectiveAssistedSellingSettings } from '../lib/settings'
-import { applyLiveProposalCountDelta, ensureTenantScope, requireAssistedSellingFeatures } from './shared'
+import {
+  ASSISTED_SELLING_PROPOSAL_RESOURCE_KIND,
+  applyLiveProposalCountDelta,
+  enforceAssistedSellingOptimisticLock,
+  ensureTenantScope,
+  requireAssistedSellingFeatures,
+} from './shared'
 import {
   PARTICIPANT_UNIQUE_INDEX,
   emitParticipantJoined,
@@ -60,6 +68,14 @@ export type AssistedSellingProposalAuthorResult = AssistedSellingProposalSnapsho
 
 export function proposalNotFound(): CrudHttpError {
   return new CrudHttpError(404, { error: 'assisted_selling.errors.proposal_not_found', code: 'proposal_not_found' })
+}
+
+export function proposalNotLive(status: string): CrudHttpError {
+  return new CrudHttpError(409, { error: 'assisted_selling.errors.proposal_not_live', code: 'proposal_not_live', status })
+}
+
+function proposalAlreadyResolved(status: string): CrudHttpError {
+  return new CrudHttpError(409, { error: 'assisted_selling.errors.proposal_already_resolved', code: 'proposal_already_resolved', status })
 }
 
 function idempotencyKeyMismatch(): CrudHttpError {
@@ -451,6 +467,125 @@ const authorProposalCommand: CommandHandler<AssistedSellingProposalAuthorInput, 
   },
 }
 
-registerCommand(authorProposalCommand)
+/**
+ * The author-side reject (spec §6.4): a cart already `abandoned` is this module's own earlier
+ * ending and lets the caller resume; any other resolved outcome won and refuses with its status.
+ */
+async function rejectOwnProposalCart(ctx: CommandRuntimeContext, proposal: AssistedSellingProposal): Promise<void> {
+  const rejected = await rejectProposalCart(ctx, scopeOf(proposal), proposal.proposalCartId)
+  if (rejected.alreadyResolved && rejected.status !== 'abandoned') throw proposalAlreadyResolved(rejected.status)
+}
 
-export { authorProposalCommand }
+/**
+ * Conditional `published → withdrawn` of one proposal and, only when it matched, the `−1` delta in
+ * the same transaction. Returns whether this caller made the transition.
+ */
+export async function claimProposalWithdrawn(
+  em: EntityManager,
+  proposal: Pick<AssistedSellingProposal, 'id' | 'tenantId' | 'organizationId' | 'threadId'>,
+  extraWhere: Record<string, unknown> = {},
+): Promise<Date | null> {
+  let claimedAt: Date | null = null
+  await withAtomicFlush(
+    em,
+    [
+      async () => {
+        const now = new Date()
+        const claimed = await em.nativeUpdate(
+          AssistedSellingProposal,
+          { id: proposal.id, tenantId: proposal.tenantId, organizationId: proposal.organizationId, status: 'published', ...extraWhere },
+          { status: 'withdrawn' as const, resolvedAt: now, updatedAt: now },
+        )
+        if (claimed > 0) claimedAt = now
+      },
+      async () => {
+        const now = claimedAt as Date | null
+        if (now) {
+          await applyLiveProposalCountDelta(
+            em,
+            { id: proposal.threadId, tenantId: proposal.tenantId, organizationId: proposal.organizationId },
+            -1,
+            now,
+          )
+        }
+      },
+    ],
+    { transaction: true, label: 'assisted_selling.proposal.withdraw' },
+  )
+  return claimedAt
+}
+
+async function readProposalStatus(ctx: CommandRuntimeContext, proposal: AssistedSellingProposal): Promise<string> {
+  // Read the committed status outside the identity map that still holds the stale row.
+  const current = await findOneWithDecryption(
+    forkEm(ctx),
+    AssistedSellingProposal,
+    { id: proposal.id, tenantId: proposal.tenantId, organizationId: proposal.organizationId },
+    undefined,
+    scopeOf(proposal),
+  )
+  return current?.status ?? proposal.status
+}
+
+export type AssistedSellingProposalWithdrawInput = AssistedSellingCallerScope & {
+  proposalId: string
+  updatedAt?: string
+}
+
+export type AssistedSellingProposalWithdrawResult = {
+  proposalId: string
+  threadId: string
+  organizationId: string
+  status: 'withdrawn'
+  updatedAt: string
+}
+
+const withdrawProposalCommand: CommandHandler<AssistedSellingProposalWithdrawInput, AssistedSellingProposalWithdrawResult> = {
+  id: 'assisted_selling.proposal.withdraw',
+  isUndoable: false,
+  async execute(input, ctx: CommandRuntimeContext) {
+    ensureTenantScope(ctx, input.tenantId)
+    requireActorId(ctx)
+    const proposal = await resolveProposalForCaller(forkEm(ctx), input, input.proposalId)
+    await requireAssistedSellingFeatures(ctx, ASSISTED_SELLING_PROPOSAL_AUTHOR_FEATURES, proposal.organizationId)
+    const expected = input.updatedAt?.trim() || readOptimisticLockExpected(ctx.request ?? null)
+    if (expected) await enforceAssistedSellingOptimisticLock(ctx, proposal, ASSISTED_SELLING_PROPOSAL_RESOURCE_KIND, expected)
+    if (proposal.status !== 'published') throw proposalNotLive(proposal.status)
+
+    await rejectOwnProposalCart(ctx, proposal)
+
+    // A fresh unit of work for the conditional claim, apart from the lookup's identity map.
+    const claimedAt = await claimProposalWithdrawn(forkEm(ctx), proposal)
+    if (!claimedAt) throw proposalNotLive(await readProposalStatus(ctx, proposal))
+
+    const scope = scopeOf(proposal)
+    await emitAssistedSellingEvent(
+      'assisted_selling.proposal.withdrawn',
+      { threadId: proposal.threadId, proposalId: proposal.id, ...scope },
+      scope,
+    )
+    return {
+      proposalId: proposal.id,
+      threadId: proposal.threadId,
+      organizationId: proposal.organizationId,
+      status: 'withdrawn',
+      updatedAt: claimedAt.toISOString(),
+    }
+  },
+  buildLog: async ({ input, result }) => {
+    const { translate } = await resolveTranslations()
+    return {
+      actionLabel: translate('assisted_selling.audit.proposal.withdraw', 'Withdraw proposal'),
+      resourceKind: ASSISTED_SELLING_PROPOSAL_RESOURCE_KIND,
+      resourceId: result.proposalId,
+      tenantId: input.tenantId,
+      organizationId: result.organizationId,
+      changes: { status: result.status },
+    }
+  },
+}
+
+registerCommand(authorProposalCommand)
+registerCommand(withdrawProposalCommand)
+
+export { authorProposalCommand, withdrawProposalCommand }
