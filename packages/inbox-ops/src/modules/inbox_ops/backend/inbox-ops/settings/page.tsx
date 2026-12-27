@@ -62,33 +62,41 @@ export default function InboxSettingsPage() {
     return () => { cancelled = true }
   }, [t])
 
-  const handleCopy = React.useCallback(() => {
-    if (settings?.inboxAddress) {
-      navigator.clipboard.writeText(settings.inboxAddress)
+  const handleCopy = React.useCallback(async () => {
+    if (!settings?.inboxAddress) return
+    try {
+      await navigator.clipboard.writeText(settings.inboxAddress)
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
+    } catch {
+      flash(t('inbox_ops.settings.copy_failed', 'Could not copy the inbox address'), 'error')
     }
-  }, [settings])
+  }, [settings, t])
 
   const handleLanguageChange = React.useCallback(async (workingLanguage: string) => {
     setIsSavingLanguage(true)
-    const result = await runMutation({
-      operation: () => withScopedApiRequestHeaders(
-        buildOptimisticLockHeader(settings?.updatedAt ?? null),
-        () => apiCall<{ ok: boolean; settings: { workingLanguage: string; updatedAt?: string | null } }>('/api/inbox_ops/settings', {
-          method: 'PATCH',
-          body: JSON.stringify({ workingLanguage }),
-        }),
-      ),
-      context: {},
-    })
-    if (result?.ok && result.result?.ok) {
-      setSettings((prev) => prev ? { ...prev, workingLanguage: result.result!.settings.workingLanguage, updatedAt: result.result!.settings.updatedAt ?? prev.updatedAt } : prev)
-      flash(t('inbox_ops.settings.language_saved', 'Working language updated'), 'success')
-    } else if (!surfaceRecordConflict({ status: result?.status, body: result?.result }, t)) {
+    try {
+      const result = await runMutation({
+        operation: () => withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(settings?.updatedAt ?? null),
+          () => apiCall<{ ok: boolean; settings: { workingLanguage: string; updatedAt?: string | null } }>('/api/inbox_ops/settings', {
+            method: 'PATCH',
+            body: JSON.stringify({ workingLanguage }),
+          }),
+        ),
+        context: {},
+      })
+      if (result?.ok && result.result?.ok) {
+        setSettings((prev) => prev ? { ...prev, workingLanguage: result.result!.settings.workingLanguage, updatedAt: result.result!.settings.updatedAt ?? prev.updatedAt } : prev)
+        flash(t('inbox_ops.settings.language_saved', 'Working language updated'), 'success')
+      } else if (!surfaceRecordConflict({ status: result?.status, body: result?.result }, t)) {
+        flash(t('inbox_ops.settings.language_save_failed', 'Failed to update working language'), 'error')
+      }
+    } catch {
       flash(t('inbox_ops.settings.language_save_failed', 'Failed to update working language'), 'error')
+    } finally {
+      setIsSavingLanguage(false)
     }
-    setIsSavingLanguage(false)
   }, [t, runMutation, settings?.updatedAt])
 
   return (
@@ -120,7 +128,7 @@ export default function InboxSettingsPage() {
                     <code className="text-sm font-mono">{settings.inboxAddress}</code>
                   </div>
                   <Button type="button" variant="outline" size="sm" className="h-11 md:h-9" onClick={handleCopy}>
-                    {copied ? <CheckCircle className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4" />}
+                    {copied ? <CheckCircle className="h-4 w-4 text-status-success-text" /> : <Copy className="h-4 w-4" />}
                     <span className="ml-1">{copied ? t('inbox_ops.settings.copied', 'Copied') : t('inbox_ops.settings.copy', 'Copy')}</span>
                   </Button>
                 </div>
@@ -130,7 +138,7 @@ export default function InboxSettingsPage() {
                 <label className="text-sm font-medium text-foreground">{t('inbox_ops.settings.status', 'Status')}</label>
                 <div className="mt-1">
                   <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-                    settings.isActive ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
+                    settings.isActive ? 'bg-status-success-bg text-status-success-text' : 'bg-status-error-bg text-status-error-text'
                   }`}>
                     {settings.isActive ? t('inbox_ops.settings.active', 'Active') : t('inbox_ops.settings.inactive', 'Inactive')}
                   </span>

@@ -406,4 +406,44 @@ describe('event bus browser-delivery coalescing', () => {
 
     expect(order).toEqual(['inline', 'publish'])
   })
+
+  it('EVT-11: registers broadcast coalescer flush with deferred shutdown hooks for draining workers', async () => {
+    const {
+      enableDeferredShutdown,
+      resetDeferredShutdownForTests,
+      runDeferredShutdownHooks,
+    } = await import('@open-mercato/shared/lib/runtime/deferred-shutdown')
+
+    resetDeferredShutdownForTests()
+    delete (globalThis as Record<string, unknown>).__openMercatoBroadcastCoalescerShutdown__
+    process.env.OM_BROADCAST_COALESCE_INTERVAL_MS = '60000'
+    enableDeferredShutdown()
+
+    const tappedIds: string[] = []
+    unregisterTap = registerGlobalEventTap((_event, payload) => {
+      tappedIds.push(String((payload as { id: string }).id))
+    })
+
+    try {
+      const bus = createEventBus({ resolve, queueStrategy: 'local' })
+      await bus.emit(
+        'coalesce_test.bulk.created',
+        { id: 'drain-leading', tenantId: 'tenant-1', organizationId: 'org-1' },
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+      await bus.emit(
+        'coalesce_test.bulk.created',
+        { id: 'drain-tail', tenantId: 'tenant-1', organizationId: 'org-1' },
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+      expect(tappedIds).toEqual(['drain-leading'])
+
+      // Running deferred shutdown hooks flushes the pending trailing broadcast.
+      await runDeferredShutdownHooks()
+      expect(tappedIds).toEqual(['drain-leading', 'drain-tail'])
+    } finally {
+      resetDeferredShutdownForTests()
+      delete (globalThis as Record<string, unknown>).__openMercatoBroadcastCoalescerShutdown__
+    }
+  })
 })

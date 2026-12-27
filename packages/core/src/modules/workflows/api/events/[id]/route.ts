@@ -5,10 +5,12 @@
  * - GET /api/workflows/events/[id] - Get a single workflow event by ID
  */
 
+import { reportErrorSafely } from '../../../lib/report-error-safely'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth } from '../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -20,7 +22,7 @@ const logger = createLogger('workflows')
 
 export const metadata = {
   requireAuth: true,
-  requireFeatures: ['workflows.instances.view'],
+  requireFeatures: ['workflows.events.view'],
 }
 
 interface RouteContext {
@@ -34,13 +36,16 @@ interface RouteContext {
  *
  * Get a single workflow event by ID
  */
-export async function GET(request: NextRequest, context: RouteContext) {
+export async function GET(request: NextRequest, context: RouteContext & WorkflowRouteAuth) {
   try {
     const params = await context.params
+    if (!/^\d{1,19}$/.test(params.id) || BigInt(params.id) > BigInt('9223372036854775807')) {
+      return NextResponse.json({ error: 'Invalid workflow event ID' }, { status: 400 })
+    }
 
     const container = await createRequestContainer()
     const em = container.resolve<EntityManager>('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
 
     if (!auth) {
@@ -63,7 +68,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const rbacService = container.resolve('rbacService')
     const hasPermission = await rbacService.userHasAllFeatures(
       auth.sub,
-      ['workflows.instances.view'],
+      ['workflows.events.view'],
       { tenantId, organizationId: orgFilter.rbacOrganizationId }
     )
 
@@ -75,11 +80,11 @@ export async function GET(request: NextRequest, context: RouteContext) {
     }
 
     // Find the event with proper filters
-    const event = await em.findOne(WorkflowEvent, {
+    const event = await findOneWithDecryption(em, WorkflowEvent, {
       id: params.id,
       tenantId,
       ...orgFilter.where,
-    })
+    }, undefined, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })
 
     if (!event) {
       return NextResponse.json(
@@ -89,15 +94,16 @@ export async function GET(request: NextRequest, context: RouteContext) {
     }
 
     // Fetch related workflow instance
-    const instance = await em.findOne(WorkflowInstance, {
+    const instance = await findOneWithDecryption(em, WorkflowInstance, {
+      deletedAt: null,
       id: event.workflowInstanceId,
       tenantId,
       ...orgFilter.where,
-    })
+    }, undefined, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })
 
     // Build response
     const response = {
-      id: event.id,
+      id: String(event.id),
       workflowInstanceId: event.workflowInstanceId,
       stepInstanceId: event.stepInstanceId,
       eventType: event.eventType,
@@ -122,6 +128,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     return NextResponse.json(response)
   } catch (error) {
     logger.error('Error getting workflow event', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.events_[id].get' })
     return NextResponse.json(
       { error: 'Failed to get workflow event' },
       { status: 500 }
@@ -135,7 +142,7 @@ export const openApi = {
       summary: 'Get workflow event by ID',
       description: 'Get detailed information about a specific workflow event',
       tags: ['Workflows'],
-      params: z.object({
+      pathParams: z.object({
         id: z.string(),
       }),
       responses: [

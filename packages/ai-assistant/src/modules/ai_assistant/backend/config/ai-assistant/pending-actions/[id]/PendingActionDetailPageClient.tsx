@@ -480,8 +480,10 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
     void refreshPendingActionsNavBadge(t)
   }, [query, t])
 
+  const deciding = React.useRef(false)
   const handleApprove = React.useCallback(async () => {
-    if (submitting) return
+    if (submitting || deciding.current) return
+    deciding.current = true
     setSubmitting('confirm')
     try {
       const result = await runMutation({
@@ -498,14 +500,17 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
     } catch (error) {
       flash(pendingActionErrorMessage(t, errorCodeOf(error)), 'error')
     } finally {
-      setSubmitting(null)
-      await afterDecision()
+      try { await afterDecision() } finally {
+        deciding.current = false
+        setSubmitting(null)
+      }
     }
   }, [afterDecision, id, injectionContext, runMutation, submitting, t])
 
   const handleReject = React.useCallback(
     async (reason: string) => {
-      if (submitting) return
+      if (submitting || deciding.current) return
+      deciding.current = true
       setSubmitting('cancel')
       try {
         await runMutation({
@@ -518,8 +523,10 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
       } catch (error) {
         flash(pendingActionErrorMessage(t, errorCodeOf(error)), 'error')
       } finally {
-        setSubmitting(null)
-        await afterDecision()
+        try { await afterDecision() } finally {
+          deciding.current = false
+          setSubmitting(null)
+        }
       }
     },
     [afterDecision, id, injectionContext, runMutation, submitting, t],
@@ -532,7 +539,8 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
       reason: string
       recordId: string
     }) => {
-      if (submitting) return
+      if (submitting || deciding.current) return
+      deciding.current = true
       setSubmitting('reconcile')
       try {
         await runMutation({
@@ -554,8 +562,10 @@ export function PendingActionDetailPageClient({ id }: { id: string }) {
       } catch (error) {
         flash(pendingActionErrorMessage(t, errorCodeOf(error)), 'error')
       } finally {
-        setSubmitting(null)
-        await afterDecision()
+        try { await afterDecision() } finally {
+          deciding.current = false
+          setSubmitting(null)
+        }
       }
     },
     [afterDecision, id, injectionContext, runMutation, submitting, t],

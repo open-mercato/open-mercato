@@ -1,5 +1,6 @@
 "use client"
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import * as React from 'react'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -47,6 +48,11 @@ type DictionaryEntry = {
 const WORKFLOW_ID = 'sales.order-approval'
 
 export default function OrderApprovalWidget({ data }: InjectionWidgetComponentProps<unknown, OrderRecord>) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedOrderApprovalWidget key={`${scopeVersion}:${data?.id}`} scopeVersion={scopeVersion} data={data} />
+}
+
+function ScopedOrderApprovalWidget({ scopeVersion, data }: { scopeVersion: number } & Pick<InjectionWidgetComponentProps<unknown, OrderRecord>, 'data'>) {
   const t = useT()
   const queryClient = useQueryClient()
   const orderId = data?.id
@@ -60,19 +66,21 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
 
   // Fetch current order status directly (to detect when workflow updates it)
   // Use list endpoint with ID filter since single-item endpoint doesn't exist
-  const { data: orderData } = useQuery({
-    queryKey: ['order-status', orderId],
+  const { data: orderData, isError: orderError } = useQuery({
+    queryKey: ['order-status', orderId, scopeVersion],
     queryFn: async () => {
       if (!orderId) return null
       const result = await apiCall<{ items: Array<{ id: string; status?: string | null }> }>(
         `/api/sales/orders?id=${orderId}&pageSize=1`
       )
-      return result.ok && result.result?.items?.[0] ? result.result.items[0] : null
+      if (!result.ok) throw new Error(t('workflows.orderApproval.loadFailed'))
+      return result.result?.items?.[0] ?? null
     },
     enabled: Boolean(orderId),
     staleTime: 5_000,
     // Poll when waiting for processing to detect status change
-    refetchInterval: isWaitingForProcessing ? 2_000 : false,
+    retry: false,
+    refetchInterval: (query) => isWaitingForProcessing && query.state.status !== 'error' ? 2_000 : false,
   })
 
   // Use fresh order status from query, fallback to prop data
@@ -80,19 +88,21 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
   const currentOrderStatus = orderData?.status || data?.status
 
   // Fetch active workflow instances for this order
-  const { data: instancesData, isLoading: instancesLoading } = useQuery({
-    queryKey: ['workflow-instances', orderId],
+  const { data: instancesData, isLoading: instancesLoading, isError: instancesError } = useQuery({
+    queryKey: ['workflow-instances', orderId, scopeVersion],
     queryFn: async () => {
       if (!orderId) return { data: [] }
       const result = await apiCall<{ data: WorkflowInstance[] }>(
         `/api/workflows/instances?entityId=${orderId}&status=RUNNING,PAUSED,WAITING_FOR_ACTIVITIES`
       )
-      return result.ok ? result.result : { data: [] }
+      if (!result.ok) throw new Error(t('workflows.orderApproval.loadFailed'))
+      return result.result ?? { data: [] }
     },
     enabled: Boolean(orderId),
     staleTime: 5_000,
     // Poll every 2 seconds when waiting for processing
-    refetchInterval: isWaitingForProcessing ? 2_000 : false,
+    retry: false,
+    refetchInterval: (query) => isWaitingForProcessing && query.state.status !== 'error' ? 2_000 : false,
   })
 
   const activeInstance = instancesData?.data?.find(
@@ -100,37 +110,39 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
   )
 
   // Fetch pending user tasks for active instance
-  const { data: tasksData, isLoading: tasksLoading } = useQuery({
-    queryKey: ['workflow-tasks', activeInstance?.id],
+  const { data: tasksData, isLoading: tasksLoading, isError: tasksError } = useQuery({
+    queryKey: ['workflow-tasks', activeInstance?.id, scopeVersion],
     queryFn: async () => {
       if (!activeInstance?.id) return { data: [] }
       const result = await apiCall<{ data: UserTask[] }>(
         `/api/workflows/tasks?workflowInstanceId=${activeInstance.id}&status=PENDING,IN_PROGRESS`
       )
-      return result.ok ? result.result : { data: [] }
+      if (!result.ok) throw new Error(t('workflows.orderApproval.loadFailed'))
+      return result.result ?? { data: [] }
     },
     enabled: Boolean(activeInstance?.id),
     staleTime: 5_000,
     // Poll every 2 seconds when waiting for processing
-    refetchInterval: isWaitingForProcessing ? 2_000 : false,
+    retry: false,
+    refetchInterval: (query) => isWaitingForProcessing && query.state.status !== 'error' ? 2_000 : false,
   })
 
   const pendingTask = tasksData?.data?.[0]
 
   // Auto-detect when workflow is processing (active instance but no pending task)
-  const isProcessing = activeInstance && !pendingTask && !['COMPLETED', 'FAILED', 'CANCELLED'].includes(activeInstance.status)
+  const loadFailed = orderError || instancesError || tasksError
+  const isProcessing = !loadFailed && !pendingTask && (activeInstance?.status === 'RUNNING' || activeInstance?.status === 'WAITING_FOR_ACTIVITIES')
 
   // Track previous status to detect changes
   const prevStatusRef = React.useRef<string | undefined>(data?.status)
 
   // Update polling state when processing state changes
   React.useEffect(() => {
-    if (isProcessing) {
-      setIsWaitingForProcessing(true)
-    } else if (!activeInstance || activeInstance.status === 'COMPLETED') {
-      setIsWaitingForProcessing(false)
-    }
-  }, [isProcessing, activeInstance])
+    setIsWaitingForProcessing(isProcessing)
+    if (!isProcessing) return
+    const timer = setTimeout(() => setIsWaitingForProcessing(false), 60_000)
+    return () => clearTimeout(timer)
+  }, [isProcessing, activeInstance?.id])
 
   // When order status changes, emit refresh event to update the page
   React.useEffect(() => {
@@ -149,7 +161,7 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
 
   // First fetch dictionaries to find the order_status dictionary ID
   const { data: dictionariesData } = useQuery({
-    queryKey: ['dictionaries'],
+    queryKey: ['dictionaries', scopeVersion],
     queryFn: async () => {
       const result = await apiCall<{ items: Array<{ id: string; key: string }> }>(
         '/api/dictionaries'
@@ -166,7 +178,7 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
 
   // Fetch order status dictionary entries using the dictionary ID
   const { data: statusEntriesData } = useQuery({
-    queryKey: ['dictionary-entries', orderStatusDictionaryId],
+    queryKey: ['dictionary-entries', orderStatusDictionaryId, scopeVersion],
     queryFn: async (): Promise<{ items: DictionaryEntry[] }> => {
       if (!orderStatusDictionaryId) return { items: [] }
       const result = await fetchAllDictionaryEntries(orderStatusDictionaryId)
@@ -238,9 +250,11 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
     },
     onSuccess: () => {
       setError(null)
+      queryClient.invalidateQueries({ queryKey: ['order-status', orderId] })
       queryClient.invalidateQueries({ queryKey: ['workflow-instances', orderId] })
     },
     onError: (err: Error) => {
+      setIsWaitingForProcessing(false)
       setError(err.message)
     },
   })
@@ -265,20 +279,20 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
       setDecision('')
       setComments('')
       // Start polling immediately after submitting decision
-      setIsWaitingForProcessing(true)
+      queryClient.invalidateQueries({ queryKey: ['order-status', orderId] })
       queryClient.invalidateQueries({ queryKey: ['workflow-instances', orderId] })
       queryClient.invalidateQueries({ queryKey: ['workflow-tasks', activeInstance?.id] })
       // Also refresh the order data
       queryClient.invalidateQueries({ queryKey: ['sales-order', orderId] })
     },
     onError: (err: Error) => {
+      setIsWaitingForProcessing(false)
       setError(err.message)
     },
   })
 
   const handleStartWorkflow = () => {
     // Start polling after starting workflow
-    setIsWaitingForProcessing(true)
     startWorkflowMutation.mutate()
   }
 
@@ -313,6 +327,8 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
   }
 
   // Loading state
+  if (loadFailed) return <p role="alert" className="text-sm text-destructive">{t('workflows.orderApproval.loadFailed')}</p>
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center p-4">
@@ -337,7 +353,7 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
 
     return (
       <Badge variant={statusVariants[activeInstance.status] || 'outline'}>
-        {t(`workflows.instances.statuses.${activeInstance.status}`, activeInstance.status)}
+        {t(`workflows.instances.status.${activeInstance.status}`, activeInstance.status)}
       </Badge>
     )
   }
@@ -357,7 +373,7 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
       </div>
 
       {error && (
-        <div className="rounded-md border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+        <div className="rounded-md border border-status-error-border bg-status-error-bg p-3 text-xs text-status-error-text">
           {error}
         </div>
       )}
@@ -383,11 +399,11 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
       {/* Active workflow with pending task - show approve/reject UI */}
       {activeInstance && pendingTask && (
         <div className="space-y-3" onKeyDown={handleKeyDown}>
-          <div className="rounded-md border border-amber-200 bg-amber-50 p-3">
-            <p className="text-sm font-medium text-amber-800">
+          <div className="rounded-md border border-status-warning-border bg-status-warning-bg p-3">
+            <p className="text-sm font-medium text-status-warning-text">
               {t('workflows.orderApproval.pendingTitle', 'Pending Approval')}
             </p>
-            <p className="text-xs text-amber-700 mt-1">
+            <p className="text-xs text-status-warning-text mt-1">
               {t('workflows.orderApproval.pendingDescription', 'This order requires approval before processing.')}
             </p>
           </div>
@@ -401,7 +417,7 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
                 variant={decision === 'approve' ? 'default' : 'outline'}
                 size="sm"
                 onClick={() => setDecision('approve')}
-                className={decision === 'approve' ? 'bg-emerald-600 hover:bg-emerald-700' : ''}
+                className={decision === 'approve' ? 'bg-primary hover:bg-primary/90' : ''}
               >
                 {t('workflows.orderApproval.approveButton', 'Approve')}
               </Button>
@@ -442,8 +458,8 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
 
       {/* Active workflow but no pending task (processing) */}
       {activeInstance && !pendingTask && activeInstance.status !== 'COMPLETED' && (
-        <div className="rounded-md border border-blue-200 bg-blue-50 p-3">
-          <p className="text-sm text-blue-800">
+        <div className="rounded-md border border-status-info-border bg-status-info-bg p-3">
+          <p className="text-sm text-status-info-text">
             {t('workflows.orderApproval.processing', 'Workflow is processing...')}
           </p>
         </div>
@@ -451,8 +467,8 @@ export default function OrderApprovalWidget({ data }: InjectionWidgetComponentPr
 
       {/* Completed workflow */}
       {activeInstance && activeInstance.status === 'COMPLETED' && (
-        <div className="rounded-md border border-emerald-200 bg-emerald-50 p-3">
-          <p className="text-sm text-emerald-800">
+        <div className="rounded-md border border-status-success-border bg-status-success-bg p-3">
+          <p className="text-sm text-status-success-text">
             {t('workflows.orderApproval.completed', 'Approval workflow completed.')}
           </p>
         </div>

@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { parse } from 'yaml'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const entrypointPath = path.join(repoRoot, 'docker/opencode/entrypoint.sh')
@@ -130,6 +131,37 @@ test('create-app template ships the same OpenCode entrypoint and example config'
     )
   }
 })
+
+test('standalone MCP provisions the shared file like the monorepo from the generated app root', () => {
+  const script = 'docker/scripts/mcp-entrypoint.sh'
+  const repository = fs.readFileSync(path.join(repoRoot, script), 'utf8')
+  const standalone = fs.readFileSync(path.join(repoRoot, 'packages/create-app/template', script), 'utf8')
+
+  // Standalone images put package.json and the CLI wrapper directly under /app.
+  assert.match(standalone, /^\s*cd \/app \|\|/m)
+  assert.equal(standalone, repository.replace('cd /app/apps/mercato ', 'cd /app '))
+})
+
+for (const variant of ['fullapp', 'fullapp.dev']) {
+  test(variant + ' grants the OpenCode reader the MCP file group in both layouts', () => {
+    for (const [prefix, script] of [
+      ['starters/docker/compose', 'docker/scripts/mcp-entrypoint.sh'],
+      ['packages/create-app/template/docker-compose', 'packages/create-app/template/docker/scripts/mcp-entrypoint.sh'],
+    ]) {
+      const file = prefix + '.' + variant + '.yml'
+      const { mcp, opencode } = parse(fs.readFileSync(path.join(repoRoot, file), 'utf8'), { merge: true }).services
+      const writer = fs.readFileSync(path.join(repoRoot, script), 'utf8')
+      const group = writer.match(/chgrp (\d+) "\$KEY_FILE"/)?.[1]
+      assert.ok(group, script)
+      assert.match(writer, /chmod 0640 "\$KEY_FILE"/)
+      assert.ok(opencode.group_add?.map(String).includes(group), file)
+      assert.ok(opencode.volumes.includes('mcp_shared:/run/mcp-shared:ro'), file)
+      assert.ok(mcp.volumes.includes('mcp_shared:/run/mcp-shared'), file)
+      assert.equal(mcp.environment.MCP_SERVER_API_KEY_FILE, '/run/mcp-shared/mcp-api-key')
+      assert.equal(opencode.environment.MCP_SERVER_API_KEY_FILE, mcp.environment.MCP_SERVER_API_KEY_FILE)
+    }
+  })
+}
 
 test('OpenCode entrypoint rejects empty credentials before configuring or starting the server', () => {
   const { config, result } = runEntrypoint({ OPENCODE_SERVER_PASSWORD: ' ' })

@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { describe, test, expect, beforeEach, jest } from '@jest/globals'
+import { QueryOrder } from '@mikro-orm/core'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import { createAuthMock, createMockCache, createMockContainer, createMockEntityManager } from './test-helpers'
 import * as ruleEngine from '../../lib/rule-engine'
@@ -29,7 +30,10 @@ const mockGetAuthFromRequest = createAuthMock()
 const mockEm = createMockEntityManager()
 const mockCache = createMockCache()
 const mockUserHasAllFeatures = jest.fn(async () => true)
-const mockContainer = createMockContainer(mockEm, mockCache, { userHasAllFeatures: mockUserHasAllFeatures })
+const mockContainer = createMockContainer(mockEm, mockCache, {
+  userHasAllFeatures: mockUserHasAllFeatures,
+  loadAcl: jest.fn(async () => ({ organizations: null, isSuperAdmin: false })),
+})
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
@@ -112,6 +116,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
     mockUserHasAllFeatures.mockResolvedValue(true)
     mockAssertActorCanGrantRoles.mockResolvedValue(undefined)
     mockEm.find.mockImplementation(async (Entity: any, query: any) => {
+      if (Entity?.name === 'Organization') return [{ id: validOrgId, descendantIds: [] }]
       if (Entity?.name === 'Role' && Array.isArray(query?.id?.$in)) {
         return query.id.$in.map((id: string) => ({ id, tenantId: validTenantId }))
       }
@@ -133,7 +138,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       tenantId: validTenantId,
       organizationId: validOrgId,
     }, { cache: mockCache })
-    expect(mockEm.find).toHaveBeenCalledTimes(1)
+    expect(mockEm.find.mock.calls.filter(([entity]) => entity.name === 'BusinessRule')).toHaveLength(1)
   }
 
   async function expectRuleDiscoveryCacheInvalidated() {
@@ -144,7 +149,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       tenantId: validTenantId,
       organizationId: validOrgId,
     }, { cache: mockCache })
-    expect(mockEm.find).toHaveBeenCalledTimes(2)
+    expect(mockEm.find.mock.calls.filter(([entity]) => entity.name === 'BusinessRule')).toHaveLength(2)
   }
 
   describe('Metadata', () => {
@@ -238,7 +243,10 @@ describe('Business Rules API - /api/business_rules/rules', () => {
 
       expect(mockEm.findAndCount).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ ruleName: { $ilike: '%validation%' } }),
+        expect.objectContaining({ $or: [
+          { ruleName: { $ilike: '%validation%' } },
+          { ruleId: { $ilike: '%validation%' } },
+        ] }),
         expect.anything()
       )
     })
@@ -469,7 +477,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       consoleError.mockRestore()
     })
 
-    test('should return 409 when Rule ID already exists for the tenant', async () => {
+    test('returns a scoped field conflict without exposing a concurrent duplicate create error', async () => {
       const newRule = {
         ruleId: 'QA_DUP_1',
         ruleName: 'Duplicate Rule',
@@ -486,6 +494,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       )
 
       mockEm.create.mockReturnValue({ id: '723e4567-e89b-12d3-a456-426614174009', ...newRule })
+      mockEm.findOne.mockResolvedValueOnce({ id: '723e4567-e89b-12d3-a456-426614174010', deletedAt: null })
       mockEm.flush.mockRejectedValue(uniqueViolation)
       mockLogger.error.mockClear()
 
@@ -501,10 +510,15 @@ describe('Business Rules API - /api/business_rules/rules', () => {
         enStrings['business_rules.errors.duplicateRuleId'].replace('{{ruleId}}', 'QA_DUP_1')
       )
       expect(body.fieldErrors).toEqual({ ruleId: body.error })
+      expect(mockEm.findOne).toHaveBeenLastCalledWith(
+        expect.anything(),
+        { ruleId: 'QA_DUP_1', tenantId: validTenantId, organizationId: validOrgId },
+        { fields: ['id', 'deletedAt'], orderBy: { deletedAt: QueryOrder.ASC_NULLS_FIRST } },
+      )
       expect(mockLogger.error).not.toHaveBeenCalled()
     })
 
-    test('should return 409 with deleted-reserved message when reusing the Rule ID of a soft-deleted rule', async () => {
+    test('returns a deleted-ID conflict when a legacy tenant-wide constraint rejects reuse on create', async () => {
       const newRule = {
         ruleId: 'QA_DUP_1',
         ruleName: 'Rule After Delete',
@@ -545,7 +559,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       expect(mockEm.findOne).toHaveBeenCalledWith(
         expect.anything(),
         { ruleId: 'QA_DUP_1', tenantId: validTenantId, organizationId: validOrgId },
-        { fields: ['id', 'deletedAt'] },
+        { fields: ['id', 'deletedAt'], orderBy: { deletedAt: QueryOrder.ASC_NULLS_FIRST } },
       )
       expect(mockLogger.error).not.toHaveBeenCalled()
     })
@@ -787,7 +801,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       expect(mockLogger.error).not.toHaveBeenCalled()
     })
 
-    test('should return 409 with deleted-reserved message when renaming to a soft-deleted Rule ID', async () => {
+    test('returns a deleted-ID conflict when a legacy tenant-wide constraint rejects reuse on rename', async () => {
       const existingRule = {
         id: '123e4567-e89b-12d3-a456-426614174001',
         ruleId: 'RULE-001',
@@ -840,7 +854,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
           organizationId: validOrgId,
           id: { $ne: existingRule.id },
         },
-        { fields: ['id', 'deletedAt'] },
+        { fields: ['id', 'deletedAt'], orderBy: { deletedAt: QueryOrder.ASC_NULLS_FIRST } },
       )
       expect(mockLogger.error).not.toHaveBeenCalled()
     })

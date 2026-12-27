@@ -93,28 +93,35 @@ export async function GET(req: Request) {
 
     const [emails, allActions, allDiscrepancies] = await Promise.all([
       emailIds.length > 0
-        ? findWithDecryption(ctx.em, InboxEmail, { id: { $in: emailIds }, organizationId: ctx.organizationId, tenantId: ctx.tenantId }, {}, ctx.scope)
+        ? findWithDecryption(ctx.em, InboxEmail, { id: { $in: emailIds }, organizationId: ctx.organizationId, tenantId: ctx.tenantId, deletedAt: null }, { fields: ['id', 'subject', 'forwardedByAddress', 'forwardedByName', 'receivedAt'] }, ctx.scope)
         : Promise.resolve([] as InboxEmail[]),
       proposalIds.length > 0
-        ? findWithDecryption(ctx.em, InboxProposalAction, { proposalId: { $in: proposalIds }, organizationId: ctx.organizationId, tenantId: ctx.tenantId, deletedAt: null }, {}, ctx.scope)
+        ? findWithDecryption(ctx.em, InboxProposalAction, { proposalId: { $in: proposalIds }, organizationId: ctx.organizationId, tenantId: ctx.tenantId, deletedAt: null }, { fields: ['proposalId', 'status'] }, ctx.scope)
         : Promise.resolve([] as InboxProposalAction[]),
       proposalIds.length > 0
-        ? findWithDecryption(ctx.em, InboxDiscrepancy, { proposalId: { $in: proposalIds }, organizationId: ctx.organizationId, tenantId: ctx.tenantId, resolved: false }, {}, ctx.scope)
+        ? findWithDecryption(ctx.em, InboxDiscrepancy, { proposalId: { $in: proposalIds }, organizationId: ctx.organizationId, tenantId: ctx.tenantId, resolved: false, deletedAt: null }, { fields: ['proposalId'] }, ctx.scope)
         : Promise.resolve([] as InboxDiscrepancy[]),
     ])
 
     const emailMap = new Map(emails.map((e) => [e.id, e]))
 
+    const counts = new Map<string, { actionCount: number; pendingActionCount: number; discrepancyCount: number }>()
+    for (const id of proposalIds) counts.set(id, { actionCount: 0, pendingActionCount: 0, discrepancyCount: 0 })
+    for (const action of allActions) {
+      const row = counts.get(action.proposalId)
+      if (!row) continue
+      row.actionCount++
+      if (action.status === 'pending') row.pendingActionCount++
+    }
+    for (const discrepancy of allDiscrepancies) {
+      const row = counts.get(discrepancy.proposalId)
+      if (row) row.discrepancyCount++
+    }
     const enrichedItems = items.map((proposal) => {
       const email = emailMap.get(proposal.inboxEmailId)
-      const proposalActions = allActions.filter((a) => a.proposalId === proposal.id)
-      const proposalDiscrepancies = allDiscrepancies.filter((d) => d.proposalId === proposal.id)
-
       return {
         ...proposal,
-        actionCount: proposalActions.length,
-        pendingActionCount: proposalActions.filter((a) => a.status === 'pending').length,
-        discrepancyCount: proposalDiscrepancies.length,
+        ...counts.get(proposal.id),
         emailSubject: email?.subject || null,
         emailFrom: email?.forwardedByName || email?.forwardedByAddress || null,
         receivedAt: email?.receivedAt || proposal.createdAt,

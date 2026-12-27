@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import type { NextRequest } from 'next/server'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   createOrganizationFixture,
@@ -28,6 +29,7 @@ export const integrationMeta = { dependsOnModules: ['catalog', 'workflows'] }
 
 const CHAT_AGENT_ID = 'catalog.catalog_assistant'
 const OBJECT_AGENT_ID = 'workflows.workflow_author'
+const FILE_AGENT_ID = 'workflows.org_scope_attachment_fixture'
 const FAKE_ANSWER = 'om-fake-answer-13997'
 const ROLE_FEATURES = [
   'ai_assistant.view',
@@ -48,6 +50,10 @@ type RoutePost = (request: NextRequest) => Promise<Response>
 type Runtime = {
   chat: RoutePost
   runObject: RoutePost
+  registry: typeof import('../lib/agent-registry')
+  agentRuntime: typeof import('../lib/agent-runtime')
+  getAuthFromRequest: typeof import('@open-mercato/shared/lib/auth/server').getAuthFromRequest
+  createRequestContainer: typeof import('@open-mercato/shared/lib/di/container').createRequestContainer
   buildApiKeyRequest: (path: string, apiKeySecret: string, body: unknown) => NextRequest
 }
 
@@ -56,7 +62,7 @@ async function loadRuntime(): Promise<Runtime> {
     typeof import('@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook')
   >('@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook')
   installNextSubpathResolveHook()
-  const [{ bootstrapFromAppRoot }, nextServer, chat, runObject] = await Promise.all([
+  const [{ bootstrapFromAppRoot }, nextServer, chat, runObject, registry, agentRuntime, auth, di] = await Promise.all([
     importFromAppRuntime<typeof import('@open-mercato/shared/lib/bootstrap/dynamicLoader')>(
       '@open-mercato/shared/lib/bootstrap/dynamicLoader',
     ),
@@ -67,12 +73,20 @@ async function loadRuntime(): Promise<Runtime> {
     importFromAppRuntime<typeof import('@open-mercato/ai-assistant/modules/ai_assistant/api/ai/run-object/route')>(
       '@open-mercato/ai-assistant/modules/ai_assistant/api/ai/run-object/route',
     ),
+    importFromAppRuntime<typeof import('../lib/agent-registry')>('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-registry'),
+    importFromAppRuntime<typeof import('../lib/agent-runtime')>('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-runtime'),
+    importFromAppRuntime<typeof import('@open-mercato/shared/lib/auth/server')>('@open-mercato/shared/lib/auth/server'),
+    importFromAppRuntime<typeof import('@open-mercato/shared/lib/di/container')>('@open-mercato/shared/lib/di/container'),
   ])
   await bootstrapFromAppRoot(resolveAppRoot())
   const origin = process.env.BASE_URL?.trim() || 'http://localhost:3000'
   return {
     chat: chat.POST,
     runObject: runObject.POST,
+    registry,
+    agentRuntime,
+    getAuthFromRequest: auth.getAuthFromRequest,
+    createRequestContainer: di.createRequestContainer,
     buildApiKeyRequest: (path, apiKeySecret, body) =>
       new nextServer.NextRequest(new URL(path, origin), {
         method: 'POST',
@@ -87,12 +101,10 @@ async function loadRuntime(): Promise<Runtime> {
 
 /**
  * TC-AI-ATTACHMENT-ORG-SCOPE-13997:
- * Verifies that an API key created without an organization (`organizationId: null`)
- * whose custom role is restricted to organization B:
- *   (a) cannot feed an organization A attachment to POST /api/ai_assistant/ai/chat
- *       or POST /api/ai_assistant/ai/run-object (attachment A is never sent to the model),
- *   (b) can still feed an authorized organization B attachment, and
- *   (c) an org-less API key with an unrestricted all-org role can still read both.
+ * The HTTP routes reject library rows because chat turns require the caller's
+ * own chat uploads. The server-side agent runtime also handles library rows.
+ * Exercise its real organization filtering with restricted and unrestricted
+ * org-less keys, including both text and structured model requests.
  */
 test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed org attachment to AI chat or run-object', async ({
   request,
@@ -188,7 +200,9 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
     expect(rowB?.content, 'org B text content extracted').toContain(orgBAllowedMarker)
 
     const runtime = await loadRuntime()
-    const messages = [{ id: randomUUID(), role: 'user' as const, content: 'Summarize attached files.' }]
+    const prompt = 'Summarize attached files.'
+    const messages = [{ id: randomUUID(), role: 'user' as const, content: prompt }]
+    const modelMessages = [{ id: randomUUID(), role: 'user' as const, parts: [{ type: 'text' as const, text: prompt }] }]
     const attachmentIds = [attOrgA.id, attOrgB.id]
     const sentToModel = () =>
       llm.requests
@@ -196,17 +210,50 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
         .map((entry) => entry.raw)
         .join('\n')
 
+    const chatPath = `/api/ai_assistant/ai/chat?agent=${CHAT_AGENT_ID}`
+    const objectPath = '/api/ai_assistant/ai/run-object'
+    const container = await runtime.createRequestContainer()
+    const keyContext = async (key: { id: string; secret: string }) => {
+      const auth = await runtime.getAuthFromRequest(runtime.buildApiKeyRequest(chatPath, key.secret, { messages }))
+      if (!auth?.isApiKey || auth.keyId !== key.id || auth.tenantId !== tenantId || auth.orgId !== null) {
+        throw new Error('Expected the authenticated org-less fixture key')
+      }
+      const acl = await container.resolve<RbacService>('rbacService').loadAcl(auth.sub, { tenantId, organizationId: null })
+      expect(acl.isSuperAdmin).toBe(false)
+      return {
+        tenantId, organizationId: null, userId: auth.sub, principalApiKeyId: auth.keyId,
+        features: acl.features, isSuperAdmin: acl.isSuperAdmin,
+      }
+    }
+
     try {
       await withFakeLlmEnvironment(llm, async () => {
-        // (a) Org-less API key limited to org B -> chat must withhold org A attachment and allow org B attachment
+        await runtime.registry.loadAgentRegistry()
+        const workflow = runtime.registry.getAgent(OBJECT_AGENT_ID)
+        expect(workflow?.executionMode).toBe('object')
+        expect(await runtime.registry.registerRuntimeAiAgents([
+          { ...workflow, id: FILE_AGENT_ID, acceptedMediaTypes: ['file'] },
+        ])).toEqual([FILE_AGENT_ID])
+
+        for (const key of [restrictedKey, unrestrictedKey]) {
+          const deniedChat = await runtime.chat(runtime.buildApiKeyRequest(chatPath, key.secret, { messages, attachmentIds }))
+          const deniedObject = await runtime.runObject(runtime.buildApiKeyRequest(objectPath, key.secret, {
+            agent: FILE_AGENT_ID, messages, attachmentIds,
+          }))
+          for (const denied of [deniedChat, deniedObject]) {
+            expect(denied.status).toBe(403)
+            expect(await denied.json()).toMatchObject({ code: 'attachment_access_denied' })
+          }
+          expect(llm.requests).toHaveLength(0)
+        }
+
+        const restricted = await keyContext(restrictedKey)
+        const unrestricted = await keyContext(unrestrictedKey)
+        // A server-side agent given both files must still scope the batch to org B.
         llm.reset()
-        const restrictedChatRes = await runtime.chat(
-          runtime.buildApiKeyRequest(
-            `/api/ai_assistant/ai/chat?agent=${CHAT_AGENT_ID}`,
-            restrictedKey.secret,
-            { messages, attachmentIds },
-          ),
-        )
+        const restrictedChatRes = await runtime.agentRuntime.runAiAgentText({
+          agentId: CHAT_AGENT_ID, messages: modelMessages, attachmentIds, container, authContext: restricted,
+        })
         const restrictedChatText = await restrictedChatRes.text()
         expect(restrictedChatRes.status, `restricted chat response: ${restrictedChatText.slice(0, 500)}`).toBe(200)
         expect(restrictedChatText).toContain(FAKE_ANSWER)
@@ -224,19 +271,12 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
           attOrgA.id,
         )
 
-        // (a2) Same check on POST /api/ai_assistant/ai/run-object
+        // Exercise the same scope in object mode with a file-enabled agent.
         llm.reset()
-        const restrictedObjRes = await runtime.runObject(
-          runtime.buildApiKeyRequest('/api/ai_assistant/ai/run-object', restrictedKey.secret, {
-            agent: OBJECT_AGENT_ID,
-            messages,
-            attachmentIds,
-          }),
-        )
-        const restrictedObjBody = (await restrictedObjRes.json()) as { object?: unknown; error?: string }
-        expect(restrictedObjRes.status, `restricted run-object response: ${JSON.stringify(restrictedObjBody)}`).toBe(
-          200,
-        )
+        const restrictedObjBody = await runtime.agentRuntime.runAiAgentObject({
+          agentId: FILE_AGENT_ID, input: modelMessages, attachmentIds, container, authContext: restricted,
+        })
+        if (restrictedObjBody.mode !== 'generate') throw new Error('Expected a structured workflow draft')
         expect(restrictedObjBody.object).toEqual(WORKFLOW_DRAFT)
 
         const restrictedObjPrompt = sentToModel()
@@ -255,13 +295,9 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
 
         // (b) Control case: org-less API key with unrestricted all-org role still receives both attachments
         llm.reset()
-        const unrestrictedChatRes = await runtime.chat(
-          runtime.buildApiKeyRequest(
-            `/api/ai_assistant/ai/chat?agent=${CHAT_AGENT_ID}`,
-            unrestrictedKey.secret,
-            { messages, attachmentIds },
-          ),
-        )
+        const unrestrictedChatRes = await runtime.agentRuntime.runAiAgentText({
+          agentId: CHAT_AGENT_ID, messages: modelMessages, attachmentIds, container, authContext: unrestricted,
+        })
         const unrestrictedChatText = await unrestrictedChatRes.text()
         expect(
           unrestrictedChatRes.status,
@@ -272,6 +308,8 @@ test('TC-AI-ATTACHMENT-ORG-SCOPE-13997: org-less API key cannot feed disallowed 
         expect(unrestrictedPrompt, 'all-org key can read org B attachment').toContain(orgBAllowedMarker)
       })
     } finally {
+      runtime.registry.resetAgentRegistryForTests()
+      await container.dispose()
       await deleteFakeLlmUsageInDb()
     }
   } finally {

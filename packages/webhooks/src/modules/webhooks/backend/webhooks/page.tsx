@@ -65,6 +65,13 @@ export default function WebhooksListPage() {
   const access = useWebhookFeatureAccess()
 
   React.useEffect(() => {
+    setPage(1)
+    setRows([])
+    setTotal(0)
+    setTotalPages(1)
+  }, [scopeVersion])
+
+  React.useEffect(() => {
     let cancelled = false
     async function load() {
       setIsLoading(true)
@@ -90,6 +97,10 @@ export default function WebhooksListPage() {
         }
         const payload = call.result ?? fallback
         if (!cancelled) {
+          if (page > Math.max(1, payload.totalPages)) {
+            setPage(Math.max(1, payload.totalPages))
+            return
+          }
           setRows(Array.isArray(payload.items) ? payload.items : [])
           setTotal(payload.total || 0)
           setTotalPages(payload.totalPages || 1)
@@ -141,18 +152,25 @@ export default function WebhooksListPage() {
         `/api/webhooks/${encodeURIComponent(row.id)}`,
         {
           method: 'PUT',
-          headers: { 'content-type': 'application/json' },
+          headers: {
+            'content-type': 'application/json',
+            ...buildOptimisticLockHeader(row.updatedAt),
+          },
           body: JSON.stringify({ isActive: !row.isActive }),
         },
         { fallback: null },
       )
       if (!call.ok) {
-        flash(t('webhooks.form.updateError'), 'error')
+        if (surfaceRecordConflict({ status: call.status, body: call.result }, t)) return
+        const errorPayload = call.result as { error?: string } | undefined
+        const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('webhooks.form.updateError')
+        flash(message, 'error')
         return
       }
       flash(t('webhooks.form.updateSuccess'), 'success')
       setReloadToken((token) => token + 1)
     } catch (error) {
+      if (surfaceRecordConflict(error, t)) return
       flash(error instanceof Error ? error.message : t('webhooks.form.updateError'), 'error')
     }
   }, [t])

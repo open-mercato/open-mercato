@@ -15,16 +15,19 @@ import { getTokenScope, readJsonSafe } from '@open-mercato/core/modules/core/__i
  * provider is needed.
  */
 
+export const integrationMeta = { dependsOnModules: ['sales'] }
+
 const CONCURRENT_COMPLETIONS = 8
 const ROUNDS = 3
 
 type Scope = { tenantId: string; organizationId: string }
 
-type Fixture = { emailId: string; proposalId: string; actionId: string }
+type Fixture = { emailId: string; proposalId: string; actionId: string; updatedAt: string; orderIds: string[] }
 
-async function seedPendingAction(scope: Scope, status: 'pending' | 'failed' = 'pending'): Promise<Fixture> {
-  const fixture: Fixture = { emailId: randomUUID(), proposalId: randomUUID(), actionId: randomUUID() }
-  await withClient(async (client) => {
+async function seedPendingAction(scope: Scope, orderCount: number, status: 'pending' | 'failed' = 'pending'): Promise<Fixture> {
+  const fixture = { emailId: randomUUID(), proposalId: randomUUID(), actionId: randomUUID() }
+  return withClient(async (client) => {
+    await client.query('begin')
     await client.query(
       `insert into inbox_emails
          (id, forwarded_by_address, to_address, subject, received_at, status, is_active, organization_id, tenant_id, created_at, updated_at)
@@ -37,17 +40,26 @@ async function seedPendingAction(scope: Scope, status: 'pending' | 'failed' = 'p
        values ($1, $2, 'TC-INBOX-012 proposal', '[]'::jsonb, 0.95, 'pending', false, true, $3, $4, now(), now())`,
       [fixture.proposalId, fixture.emailId, scope.organizationId, scope.tenantId],
     )
-    await client.query(
+    const action = await client.query<{ updated_at: Date }>(
       `insert into inbox_proposal_actions
          (id, proposal_id, sort_order, action_type, description, payload, status, confidence, is_active, organization_id, tenant_id, created_at, updated_at)
-       values ($1, $2, 0, 'create_order', 'TC-INBOX-012 action', '{}'::jsonb, $3, 0.90, true, $4, $5, now() - interval '1 hour', now() - interval '1 hour')`,
+       values ($1, $2, 0, 'create_order', 'TC-INBOX-012 action', '{}'::jsonb, $3, 0.90, true, $4, $5, now() - interval '1 hour', now() - interval '1 hour')
+       returning updated_at`,
       [fixture.actionId, fixture.proposalId, status, scope.organizationId, scope.tenantId],
     )
+    const orders = await client.query<{ id: string }>(
+      `insert into sales_orders (organization_id, tenant_id, order_number, currency_code, created_at, updated_at)
+       select $1, $2, 'TC-INBOX-012-' || $3::text || '-' || candidate, 'USD', now(), now()
+       from generate_series(1, $4::int) as candidates(candidate)
+       returning id`,
+      [scope.organizationId, scope.tenantId, fixture.actionId, orderCount],
+    )
+    await client.query('commit')
+    return { ...fixture, updatedAt: action.rows[0].updated_at.toISOString(), orderIds: orders.rows.map((order) => order.id) }
   })
-  return fixture
 }
 
-async function deleteFixtures(fixtures: Fixture[]): Promise<void> {
+async function deleteFixtures(scope: Scope, fixtures: Fixture[]): Promise<void> {
   if (fixtures.length === 0) return
   await withClient(async (client) => {
     await client.query(
@@ -57,6 +69,10 @@ async function deleteFixtures(fixtures: Fixture[]): Promise<void> {
     await client.query('delete from inbox_proposal_actions where id = any($1::uuid[])', [fixtures.map((item) => item.actionId)])
     await client.query('delete from inbox_proposals where id = any($1::uuid[])', [fixtures.map((item) => item.proposalId)])
     await client.query('delete from inbox_emails where id = any($1::uuid[])', [fixtures.map((item) => item.emailId)])
+    await client.query(
+      'delete from sales_orders where organization_id = $1 and tenant_id = $2 and id = any($3::uuid[])',
+      [scope.organizationId, scope.tenantId, fixtures.flatMap((item) => item.orderIds)],
+    )
   })
 }
 
@@ -81,19 +97,23 @@ function completePath(fixture: Fixture): string {
   return `/api/inbox_ops/proposals/${fixture.proposalId}/actions/${fixture.actionId}/complete`
 }
 
+function receipt(fixture: Fixture, createdEntityId: string) {
+  return { createdEntityId, createdEntityType: 'sales_order', expectedUpdatedAt: fixture.updatedAt }
+}
+
 test.describe('TC-INBOX-012: complete action claims the transition exactly once', () => {
   test('a failed action can be completed externally', async ({ request }) => {
     const token = await getAuthToken(request)
     const scope = getTokenScope(token)
     const fixtures: Fixture[] = []
     try {
-      const fixture = await seedPendingAction(scope, 'failed')
+      const fixture = await seedPendingAction(scope, 2, 'failed')
       fixtures.push(fixture)
-      const createdEntityId = randomUUID()
+      const [createdEntityId, alternateId] = fixture.orderIds
 
       const response = await apiRequest(request, 'PATCH', completePath(fixture), {
         token,
-        data: { createdEntityId, createdEntityType: 'sales_order' },
+        data: receipt(fixture, createdEntityId),
       })
       expect(response.status()).toBe(200)
       const body = await readJsonSafe<{ action?: { status?: string; createdEntityId?: string } }>(response)
@@ -107,12 +127,12 @@ test.describe('TC-INBOX-012: complete action claims the transition exactly once'
 
       const repeat = await apiRequest(request, 'PATCH', completePath(fixture), {
         token,
-        data: { createdEntityId: randomUUID(), createdEntityType: 'sales_order' },
+        data: receipt(fixture, alternateId),
       })
       expect(repeat.status()).toBe(409)
       expect((await readAction(fixture.actionId)).created_entity_id).toBe(createdEntityId)
     } finally {
-      await deleteFixtures(fixtures)
+      await deleteFixtures(scope, fixtures)
     }
   })
 
@@ -123,15 +143,15 @@ test.describe('TC-INBOX-012: complete action claims the transition exactly once'
     const fixtures: Fixture[] = []
     try {
       for (let round = 0; round < ROUNDS; round += 1) {
-        const fixture = await seedPendingAction(scope)
+        const fixture = await seedPendingAction(scope, CONCURRENT_COMPLETIONS)
         fixtures.push(fixture)
-        const candidateIds = Array.from({ length: CONCURRENT_COMPLETIONS }, () => randomUUID())
+        const candidateIds = fixture.orderIds
 
         const responses = await Promise.all(
           candidateIds.map((createdEntityId) =>
             apiRequest(request, 'PATCH', completePath(fixture), {
               token,
-              data: { createdEntityId, createdEntityType: 'sales_order' },
+              data: receipt(fixture, createdEntityId),
               retryTransport: false,
             }),
           ),
@@ -169,7 +189,7 @@ test.describe('TC-INBOX-012: complete action claims the transition exactly once'
         }])
       }
     } finally {
-      await deleteFixtures(fixtures)
+      await deleteFixtures(scope, fixtures)
     }
   })
 })
