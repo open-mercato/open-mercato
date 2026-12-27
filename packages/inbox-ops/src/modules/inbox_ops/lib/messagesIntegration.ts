@@ -2,7 +2,9 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getRecipientUserIdsForFeature } from '@open-mercato/core/modules/notifications/lib/notificationRecipients'
+import { SYSTEM_SENDER_USER_ID } from '@open-mercato/core/modules/messages/lib/constants'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { formatExternalEmailDisplayName } from './externalSender'
 
 const logger = createLogger('inbox_ops').child({ component: 'messages' })
 
@@ -42,39 +44,22 @@ interface DraftReplyData {
   body: string
 }
 
-const SYSTEM_USER_ID = '00000000-0000-0000-0000-000000000000'
-
 /**
- * Resolve a real user ID to use as the message sender.
- * Tries to find the forwarding user by email in the auth users table,
- * then falls back to the first recipient (admin with proposals.view).
- * Last resort: SYSTEM_USER_ID (zero UUID).
+ * Resolve the platform sender user ID for an incoming inbox email message.
+ *
+ * Incoming emails arrive from outside the platform with unauthenticated `From`
+ * headers and MUST NOT be attributed to a staff member — neither by matching
+ * the `From` address against `users` nor by falling back to a recipient.
+ * Always returns the neutral `SYSTEM_SENDER_USER_ID` sentinel while the
+ * external sender identity is carried on `externalEmail` / `externalName`.
  */
 export async function resolveMessageSenderUserId(
-  em: EntityManager,
-  forwardedByEmail: string,
-  recipientUserIds: string[],
-  scope: { tenantId: string; organizationId: string },
+  _em: EntityManager,
+  _forwardedByEmail: string,
+  _recipientUserIds: string[],
+  _scope: { tenantId: string; organizationId: string },
 ): Promise<string> {
-  try {
-    // users.email is a plaintext login field, not encrypted at field level,
-    // so findOneWithDecryption is unnecessary here.
-    const db = em.getKysely<any>() as any
-    const normalizedEmail = forwardedByEmail.trim().toLowerCase()
-    if (normalizedEmail) {
-      const row = await db
-        .selectFrom('users')
-        .select('id')
-        .where('email', '=', normalizedEmail)
-        .where('deleted_at', 'is', null)
-        .executeTakeFirst() as { id?: string } | undefined
-      if (row?.id) return row.id
-    }
-  } catch {
-    // User lookup failed — fall through
-  }
-  if (recipientUserIds.length > 0) return recipientUserIds[0]
-  return SYSTEM_USER_ID
+  return SYSTEM_SENDER_USER_ID
 }
 
 function resolveCommandBus(container: ResolverLike): CommandBus | null {
@@ -114,12 +99,15 @@ export async function createMessageRecordForEmail(
     // the Messages module preserves the complete email conversation.
     const bodyText = email.rawText || email.cleanedText || ''
 
-    // Resolve a real user as sender — prefer the forwarding user, fall back
-    // to the first recipient (admin with proposals.view feature) so the
-    // Messages UI can display an actual user name instead of the zero UUID.
+    // Always attribute incoming external mail to the neutral system sender so
+    // an outside email never impersonates a staff member; carry the external
+    // address on `externalEmail` / `externalName` and mark `inboundFromChannel`
+    // so the external sender is not recorded as an outbound "To" participant.
     const senderUserId = await resolveMessageSenderUserId(
       em, email.forwardedByAddress, recipientUserIds, ctx.scope,
     )
+    const externalEmail = email.forwardedByAddress.trim() || undefined
+    const externalName = formatExternalEmailDisplayName(email.forwardedByName, externalEmail)
 
     const { result } = await commandBus.execute('messages.messages.compose', {
       input: {
@@ -127,8 +115,9 @@ export async function createMessageRecordForEmail(
         visibility: recipients.length > 0 ? 'internal' as const : 'public' as const,
         sourceEntityType: 'inbox_ops:inbox_email',
         sourceEntityId: email.id,
-        externalEmail: email.forwardedByAddress,
-        externalName: email.forwardedByName || undefined,
+        externalEmail,
+        externalName,
+        inboundFromChannel: true,
         recipients,
         subject: email.subject,
         body: bodyText.slice(0, 50000),
