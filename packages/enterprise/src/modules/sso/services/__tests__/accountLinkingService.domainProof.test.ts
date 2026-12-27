@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SsoConfig, SsoDomainProof, SsoIdentity } from '../../data/entities'
@@ -14,6 +15,7 @@ const version = new Date('2026-12-27T00:00:00.000Z')
 function buildFixture(options: {
   autoLinkByEmail?: boolean
   jitEnabled?: boolean
+  existingIdentity?: SsoIdentity | null
   existingUser?: User | null
   proof?: Partial<SsoDomainProof> | null
 } = {}) {
@@ -68,7 +70,7 @@ function buildFixture(options: {
 
   jest.mocked(findOneWithDecryption).mockImplementation(async (_em, entity) => {
     if (entity === SsoConfig) return config
-    if (entity === SsoIdentity) return null
+    if (entity === SsoIdentity) return options.existingIdentity ?? null
     if (entity === User) return existingUser
     return null
   })
@@ -95,21 +97,37 @@ describe('AccountLinkingService returned email domain verification (#13943)', ()
     else process.env[DOMAIN_OWNERSHIP_COMPAT_ENV] = savedCompat
   })
 
-  it('refuses auto-linking by email when the returned domain is listed but unverified', async () => {
+  it('refuses auto-linking by email when the returned domain is listed but unverified and acquires a shared proof lock', async () => {
     const { config, em, authorization, service } = buildFixture({ autoLinkByEmail: true, jitEnabled: false, proof: null })
 
     await expect(
       service.resolveUser(config, { subject: 'sub-ceo', email: 'ceo@b.com', emailVerified: true }, 'tenant-1'),
     ).rejects.toThrow('Email domain is not verified')
 
-    expect(em.findOne).toHaveBeenCalledWith(SsoDomainProof, {
-      domain: 'b.com',
-      verifiedAt: { $ne: null },
-      releasedAt: null,
-    })
+    expect(em.findOne).toHaveBeenCalledWith(
+      SsoDomainProof,
+      {
+        domain: 'b.com',
+        verifiedAt: { $ne: null },
+        releasedAt: null,
+      },
+      { refresh: true, lockMode: LockMode.PESSIMISTIC_READ },
+    )
     expect(authorization.authorizeAccount).not.toHaveBeenCalled()
     expect(em.create).not.toHaveBeenCalled()
     expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  it('refuses even an already-linked SsoIdentity when the returned domain proof is missing or released under enforcement', async () => {
+    const existingIdentity = { id: 'identity-existing', userId: 'user-ceo', lastLoginAt: null } as SsoIdentity
+    const { config, em, authorization, service } = buildFixture({ existingIdentity, proof: null })
+
+    await expect(
+      service.resolveUser(config, { subject: 'sub-ceo', email: 'ceo@b.com', emailVerified: true }, 'tenant-1'),
+    ).rejects.toThrow('Email domain is not verified')
+
+    expect(authorization.authorizeAccount).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
   it('refuses JIT provisioning when the returned domain is listed but unverified', async () => {
@@ -144,11 +162,11 @@ describe('AccountLinkingService returned email domain verification (#13943)', ()
     expect(em.create).not.toHaveBeenCalled()
   })
 
-  it('refuses malformed multi-at returned email addresses', async () => {
-    const { config, em, service } = buildFixture({ proof: { domain: 'a.com' } })
+  it.each(['ceo@a.com@b.com', 'ceo@ b.com', 'ceo @b.com'])('refuses malformed returned email address %j', async (badEmail) => {
+    const { config, em, service } = buildFixture({ proof: { domain: 'b.com' } })
 
     await expect(
-      service.resolveUser(config, { subject: 'sub-ceo', email: 'ceo@a.com@b.com', emailVerified: true }, 'tenant-1'),
+      service.resolveUser(config, { subject: 'sub-ceo', email: badEmail, emailVerified: true }, 'tenant-1'),
     ).rejects.toThrow('Email domain is not in the allowed domains')
 
     expect(em.findOne).not.toHaveBeenCalled()

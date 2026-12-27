@@ -1,14 +1,27 @@
-import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandInterceptor } from '@open-mercato/shared/lib/commands/command-interceptor'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
-import { SsoConfig } from '../data/entities'
 import { normalizeDomain } from '../lib/domains'
 
 type SelfEmailChange = {
   userId: string
   email: string
+}
+
+type SsoInterceptorDatabase = {
+  organizations: {
+    id: string
+    tenant_id: string | null
+    deleted_at: Date | null
+  }
+  sso_configs: {
+    tenant_id: string | null
+    organization_id: string
+    allowed_domains: string[] | null
+    deleted_at: Date | null
+  }
 }
 
 function isSameUserId(candidateId: unknown, actorUserId: string): boolean {
@@ -28,6 +41,7 @@ function normalizeEmail(email: string): string {
 
 function readEmailDomain(email: string): string | null {
   const trimmed = email.trim()
+  if (/\s/.test(trimmed)) return null
   const separatorIndex = trimmed.lastIndexOf('@')
   if (separatorIndex <= 0 || trimmed.indexOf('@') !== separatorIndex) return null
   const domain = normalizeDomain(trimmed.slice(separatorIndex + 1))
@@ -46,19 +60,52 @@ async function isDomainClaimedBySsoConfig(
 ): Promise<boolean> {
   if (!tenantId && !organizationId) return false
 
-  const scopes: FilterQuery<SsoConfig>[] = []
-  if (tenantId) scopes.push({ tenantId })
-  if (organizationId) scopes.push({ organizationId })
+  const db = em.getKysely<SsoInterceptorDatabase>()
+  let resolvedTenantId = tenantId
+  if (!resolvedTenantId && organizationId) {
+    const orgRow = await db
+      .selectFrom('organizations')
+      .select('tenant_id')
+      .where('id', '=', organizationId)
+      .where('deleted_at', 'is', null)
+      .executeTakeFirst()
+    resolvedTenantId = readScopeId(orgRow?.tenant_id)
+  }
 
-  const configs = await findWithDecryption(
-    em,
-    SsoConfig,
-    { deletedAt: null, $or: scopes },
-    undefined,
-    { tenantId, organizationId: null },
-  )
+  const scopedOrgIds = new Set<string>()
+  if (organizationId) scopedOrgIds.add(organizationId)
+  if (resolvedTenantId) {
+    const tenantOrgs = await db
+      .selectFrom('organizations')
+      .select('id')
+      .where('tenant_id', '=', resolvedTenantId)
+      .where('deleted_at', 'is', null)
+      .execute()
+    for (const org of tenantOrgs) {
+      if (org.id) scopedOrgIds.add(org.id)
+    }
+  }
+
+  const orgIds = Array.from(scopedOrgIds)
+  if (!resolvedTenantId && orgIds.length === 0) return false
+
+  const configs = await db
+    .selectFrom('sso_configs')
+    .select('allowed_domains')
+    .where('deleted_at', 'is', null)
+    .where((eb) => {
+      const predicates = []
+      if (resolvedTenantId) predicates.push(eb('tenant_id', '=', resolvedTenantId))
+      if (orgIds.length > 0) predicates.push(eb('organization_id', 'in', orgIds))
+      return eb.or(predicates)
+    })
+    .execute()
+
   return configs.some((config) =>
-    (config.allowedDomains ?? []).some((allowedDomain) => normalizeDomain(allowedDomain) === domain),
+    Array.isArray(config.allowed_domains)
+    && config.allowed_domains.some(
+      (allowedDomain) => typeof allowedDomain === 'string' && normalizeDomain(allowedDomain) === domain,
+    ),
   )
 }
 

@@ -24,9 +24,25 @@ const config = {
 } as SsoConfig
 
 function createService(manager: EntityManager): AccountLinkingService {
-  const em = manager as EntityManager & { transactional?: EntityManager['transactional'] }
+  const em = manager as EntityManager & { transactional?: EntityManager['transactional']; findOne?: EntityManager['findOne'] }
   if (!em.transactional) {
     em.transactional = jest.fn(async (callback: (transaction: EntityManager) => Promise<unknown>) => callback(em)) as EntityManager['transactional']
+  }
+  if (!em.findOne) {
+    em.findOne = jest.fn(async (entity: unknown, where?: { domain?: string }) => {
+      if (entity === SsoDomainProof) {
+        return {
+          id: 'proof-1',
+          ssoConfigId: config.id,
+          tenantId: config.tenantId ?? null,
+          organizationId: config.organizationId,
+          domain: where?.domain ?? 'example.com',
+          verifiedAt: new Date('2026-11-15T00:00:00.000Z'),
+          releasedAt: null,
+        }
+      }
+      return null
+    }) as unknown as EntityManager['findOne']
   }
   const authorization = {
     resolveTenant: jest.fn(async () => 'tenant-1'),
@@ -422,7 +438,18 @@ describe('SSO app role mappings', () => {
         if (entity === UserRole) return [staleMembership]
         return []
       }),
-      findOne: jest.fn(async (entity: unknown) => {
+      findOne: jest.fn(async (entity: unknown, where?: { domain?: string }) => {
+        if (entity === SsoDomainProof) {
+          return {
+            id: 'proof-1',
+            ssoConfigId: roleConfig.id,
+            tenantId: roleConfig.tenantId ?? null,
+            organizationId: roleConfig.organizationId,
+            domain: where?.domain ?? 'example.com',
+            verifiedAt: new Date('2026-11-15T00:00:00.000Z'),
+            releasedAt: null,
+          }
+        }
         if (entity === UserRole) return removed.includes(staleMembership) ? null : staleMembership
         if (entity === SsoRoleGrant) return removed.includes(staleGrant) ? null : staleGrant
         return null

@@ -26,6 +26,7 @@ const millisecondsPerDay = 24 * 60 * 60 * 1000
 function extractEmailDomain(email: unknown): string | null {
   if (typeof email !== 'string') return null
   const trimmed = email.trim()
+  if (/\s/.test(trimmed)) return null
   const separatorIndex = trimmed.lastIndexOf('@')
   if (separatorIndex <= 0 || trimmed.indexOf('@') !== separatorIndex) return null
   const domain = normalizeDomain(trimmed.slice(separatorIndex + 1))
@@ -182,8 +183,9 @@ export class SsoService {
 
     if (enforced) {
       const returnedDomain = extractEmailDomain(idpPayload.email)
+      const freshEm = typeof this.em.fork === 'function' ? this.em.fork() : this.em
       const returnedConfig = returnedDomain
-        ? await findEligibleConfigForDomain(this.em, {
+        ? await findEligibleConfigForDomain(freshEm, {
           domain: returnedDomain,
           tenantId: flowState.tenantId ?? null,
           configId: config.id,

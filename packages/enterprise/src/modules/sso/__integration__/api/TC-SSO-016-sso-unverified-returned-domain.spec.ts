@@ -32,19 +32,20 @@ test.describe('TC-SSO-016: SSO sign-in requires verified ownership for the retur
     const previousCompat = process.env[DOMAIN_OWNERSHIP_COMPAT_ENV]
     const previousJwtSecret = process.env.JWT_SECRET
     const previousStateSecret = process.env.SSO_STATE_SECRET
-    delete process.env[DOMAIN_OWNERSHIP_COMPAT_ENV]
-    process.env.JWT_SECRET = process.env.JWT_SECRET || randomBytes(32).toString('hex')
-    process.env.SSO_STATE_SECRET = process.env.SSO_STATE_SECRET || randomBytes(32).toString('hex')
-
-    const orm = await MikroORM.init({
-      clientUrl: resolveIntegrationDatabaseUrl(),
-      entities: [Tenant, Organization, User, SsoConfig, SsoDomainProof, SsoIdentity, SsoUserDeactivation, ScimToken],
-      metadataProvider: ReflectMetadataProvider,
-      schema,
-      driverOptions: { options: `-c search_path=${schema} -c lock_timeout=8000` },
-    })
+    let orm: MikroORM | null = null
 
     try {
+      delete process.env[DOMAIN_OWNERSHIP_COMPAT_ENV]
+      process.env.JWT_SECRET = process.env.JWT_SECRET || randomBytes(32).toString('hex')
+      process.env.SSO_STATE_SECRET = process.env.SSO_STATE_SECRET || randomBytes(32).toString('hex')
+
+      orm = await MikroORM.init({
+        clientUrl: resolveIntegrationDatabaseUrl(),
+        entities: [Tenant, Organization, User, SsoConfig, SsoDomainProof, SsoIdentity, SsoUserDeactivation, ScimToken],
+        metadataProvider: ReflectMetadataProvider,
+        schema,
+        driverOptions: { options: `-c search_path=${schema} -c lock_timeout=8000` },
+      })
       await orm.schema.create()
       const setupEm = orm.em.fork()
       await setupEm.execute(`create unique index sso_domain_proofs_verified_domain_uq
@@ -285,21 +286,46 @@ test.describe('TC-SSO-016: SSO sign-in requires verified ownership for the retur
       expect(verifiedCrossDomainRun.sessionsCreated).toEqual([{ userId: ceoUser.id }])
       expect(await orm.em.fork().count(SsoIdentity, { ssoConfigId: config.id, userId: ceoUser.id })).toBe(1)
 
-      // 6. After releasing b.com's proof, unlinked login returning b.com is refused again.
+      // 6. After releasing b.com's proof, both already-linked and unlinked logins returning b.com are refused.
       const releaseEm = orm.em.fork()
       await releaseDomainProofs(releaseEm, { ssoConfigId: config.id, domain: unverifiedDomain, reason: 'dispute_release' })
 
-      const postReleaseRun = buildServices(orm.em.fork(), `after-release@${unverifiedDomain}`, 'sub-after-release')
-      const initiated5 = await postReleaseRun.sso.initiateLogin(
+      const postReleaseLinkedRun = buildServices(orm.em.fork(), ceoEmail, 'sub-ceo-verified')
+      const initiated5 = await postReleaseLinkedRun.sso.initiateLogin(
         config.id,
         '/backend',
         'https://app.example/api/sso/callback/oidc',
         { domain: verifiedDomain, tenantId },
       )
       await expect(
-        postReleaseRun.sso.handleOidcCallback(
-          { state: postReleaseRun.getState(), code: 'code-5' },
+        postReleaseLinkedRun.sso.handleOidcCallback(
+          { state: postReleaseLinkedRun.getState(), code: 'code-5' },
           initiated5.stateCookie,
+          'https://app.example/api/sso/callback/oidc',
+        ),
+      ).rejects.toThrow('Returned email domain is not verified')
+
+      const directPostReleaseLinking = new AccountLinkingService(orm.em.fork(), authorization as SsoAuthorizationService)
+      await expect(
+        directPostReleaseLinking.resolveUser(
+          config,
+          { subject: 'sub-ceo-verified', email: ceoEmail, emailVerified: true },
+          tenantId,
+          config.updatedAt.getTime(),
+        ),
+      ).rejects.toThrow('Email domain is not verified')
+
+      const postReleaseUnlinkedRun = buildServices(orm.em.fork(), `after-release@${unverifiedDomain}`, 'sub-after-release')
+      const initiated6 = await postReleaseUnlinkedRun.sso.initiateLogin(
+        config.id,
+        '/backend',
+        'https://app.example/api/sso/callback/oidc',
+        { domain: verifiedDomain, tenantId },
+      )
+      await expect(
+        postReleaseUnlinkedRun.sso.handleOidcCallback(
+          { state: postReleaseUnlinkedRun.getState(), code: 'code-6' },
+          initiated6.stateCookie,
           'https://app.example/api/sso/callback/oidc',
         ),
       ).rejects.toThrow('Returned email domain is not verified')
@@ -310,10 +336,12 @@ test.describe('TC-SSO-016: SSO sign-in requires verified ownership for the retur
       else process.env.JWT_SECRET = previousJwtSecret
       if (previousStateSecret === undefined) delete process.env.SSO_STATE_SECRET
       else process.env.SSO_STATE_SECRET = previousStateSecret
-      try {
-        await orm.em.getConnection().execute(`drop schema if exists "${schema}" cascade`)
-      } finally {
-        await orm.close(true)
+      if (orm) {
+        try {
+          await orm.em.getConnection().execute(`drop schema if exists "${schema}" cascade`)
+        } finally {
+          await orm.close(true)
+        }
       }
     }
   })
