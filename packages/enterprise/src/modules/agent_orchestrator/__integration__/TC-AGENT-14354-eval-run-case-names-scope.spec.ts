@@ -8,6 +8,7 @@ import {
   RequestCostUnavailableError,
   expectWithinBudget,
   measureRequest,
+  type MeasuredRequestCost,
   type RequestBudget,
 } from '@open-mercato/core/helpers/integration/requestBudget'
 import { createMultiOrgAdmin, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
@@ -30,15 +31,30 @@ import { deleteEvalSuiteRunsByIds, firstRegisteredAgentId } from './helpers/eval
  *   `agent_eval_cases` fetch across multiple case runs (no N+1).
  */
 
-// Measured warm on ephemeral Postgres with multi-org actor:
-// - DB-backed suite run (5 case runs): 12 non-policy statements (incl. 1 batched
-//   `agent_eval_cases` query) + 3-4 `encryption_maps` reads, 3 containers, 0 schema probes.
-// - File-backed suite run: 11 non-policy statements (`agent_eval_cases` = 0) + 3-4
-//   `encryption_maps` reads, 3 containers, 0 schema probes.
+// `statements` excludes encryption-policy reads and the query-index bridge reads described below.
+// - DB-backed suite run (5 case runs): 13 = 4 route reads (suite run, case runs, snapshot, 1 batched
+//   `agent_eval_cases`) + 8 auth/RBAC/organization-scope reads + 1 MFA enforcement read, which only
+//   runs with the `security` module (on in CI; 12 without it).
+// - File-backed suite run: 12, the same without the `agent_eval_cases` read.
+// - `encryptionPolicyReads` is the highest count seen: 3-4 without `security`, 6 in CI.
 const DETAIL_BUDGETS = {
-  dbSuiteRun: { statements: 13, encryptionPolicyReads: 5, containers: 3 },
-  fileSuiteRun: { statements: 12, encryptionPolicyReads: 5, containers: 3 },
+  dbSuiteRun: { statements: 13, encryptionPolicyReads: 6, containers: 3 },
+  fileSuiteRun: { statements: 12, encryptionPolicyReads: 6, containers: 3 },
 } satisfies Record<string, RequestBudget>
+
+/**
+ * Every request container built without `OM_PROCESS_CONTAINER_ROOT` wires the query-index CRUD
+ * bridge from a 10 ms timer (`query_index/di.ts`), and that reads `custom_field_defs` once. The
+ * read counts toward the request only when the request outlives the timer (0 locally, 2 on CI
+ * runners), so it is capped at one per container instead of being part of the exact budget.
+ */
+const QUERY_INDEX_BRIDGE_TABLE = 'custom_field_defs'
+
+function expectDetailWithinBudget(label: string, cost: MeasuredRequestCost, budget: RequestBudget): void {
+  const bridgeReads = cost.byTable[QUERY_INDEX_BRIDGE_TABLE] ?? 0
+  expect(bridgeReads, `${label}: at most one query-index bridge read per container`).toBeLessThanOrEqual(cost.containers)
+  expectWithinBudget(label, { ...cost, statements: cost.statements - bridgeReads }, budget)
+}
 
 type EvalRunDetailResponse = {
   run?: {
@@ -248,7 +264,7 @@ test.describe('TC-AGENT-14354: eval-runs detail case-name scope and statement bu
         dbCost.byTable.agent_eval_cases ?? 0,
         'DB-backed eval run should batch-load agent_eval_cases in a single query across 5 case runs',
       ).toBe(1)
-      expectWithinBudget('GET /api/agent_orchestrator/eval-runs/[id] (db)', dbCost, DETAIL_BUDGETS.dbSuiteRun)
+      expectDetailWithinBudget('GET /api/agent_orchestrator/eval-runs/[id] (db)', dbCost, DETAIL_BUDGETS.dbSuiteRun)
 
       const fileCost = await measureOrSkip('GET /api/agent_orchestrator/eval-runs/[id] (file)', () =>
         apiRequest(request, 'GET', fileDetailPath, {
@@ -260,7 +276,7 @@ test.describe('TC-AGENT-14354: eval-runs detail case-name scope and statement bu
         fileCost.byTable.agent_eval_cases ?? 0,
         'file-backed eval run must skip querying agent_eval_cases',
       ).toBe(0)
-      expectWithinBudget('GET /api/agent_orchestrator/eval-runs/[id] (file)', fileCost, DETAIL_BUDGETS.fileSuiteRun)
+      expectDetailWithinBudget('GET /api/agent_orchestrator/eval-runs/[id] (file)', fileCost, DETAIL_BUDGETS.fileSuiteRun)
     } finally {
       await deleteEvalSuiteRunsByIds(suiteRunIds).catch(() => {})
       await deleteAgentEvalCasesByIds(evalCaseIds).catch(() => {})
