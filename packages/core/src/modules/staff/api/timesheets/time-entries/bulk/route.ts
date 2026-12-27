@@ -13,7 +13,7 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { withExactAmounts, type WithExactAmounts } from '@open-mercato/shared/lib/decimal'
 import { emitCrudSideEffects, flushCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { StaffTimeEntry, StaffTimeProject, StaffTimeTask } from '../../../../data/entities'
@@ -384,9 +384,9 @@ export async function POST(req: Request) {
         timeProjectId: { $in: [...new Set(idlessRows.map((row) => row.timeProjectId))] },
       })
     }
+    const existingIdSet = new Set(existingIds)
+    const idlessCellSet = new Set(idlessCells)
     if (lockConditions.length > 0) {
-      const existingIdSet = new Set(existingIds)
-      const idlessCellSet = new Set(idlessCells)
       const lockedCandidates = await em.find(
         StaffTimeEntry,
         {
@@ -431,21 +431,66 @@ export async function POST(req: Request) {
       let deleted = 0
       const changes: PendingChange[] = []
 
-      // Locked, and re-read live, before any zeroed row's segments are loaded below:
-      // the segment create route inserts under a PESSIMISTIC_WRITE lock on the same
-      // live parent, so a segment either commits first and is cascaded here, or
-      // waits and then finds its parent deleted. Ordered by id so two batches
-      // touching the same rows always queue on them in the same order.
-      const existingEntries = existingIds.length > 0
-        ? await findWithDecryption(
+      // Locked, and re-read live, before any freeze re-check or segment cascade:
+      // report close locks entries in ascending id order (`loadReportData`) and
+      // segment creation locks the live parent, so locking all target rows and
+      // id-less cell candidates in one ascending-id query serializes with both
+      // without deadlocking. Re-checking `lockedReportId` under that lock closes
+      // the window where a report closes between pre-flight and this transaction.
+      const trxLockWhere: FilterQuery<StaffTimeEntry> | null =
+        existingIds.length > 0 && idlessRows.length > 0
+          ? {
+              tenantId,
+              organizationId,
+              staffMemberId,
+              deletedAt: null,
+              $or: [
+                { id: { $in: existingIds } },
+                {
+                  date: { $in: idlessRows.map((row) => row.entry.date) },
+                  timeProjectId: { $in: [...new Set(idlessRows.map((row) => row.timeProjectId))] },
+                },
+              ],
+            }
+          : existingIds.length > 0
+            ? { id: { $in: existingIds }, tenantId, organizationId, staffMemberId, deletedAt: null }
+            : idlessRows.length > 0
+              ? {
+                  tenantId,
+                  organizationId,
+                  staffMemberId,
+                  deletedAt: null,
+                  date: { $in: idlessRows.map((row) => row.entry.date) },
+                  timeProjectId: { $in: [...new Set(idlessRows.map((row) => row.timeProjectId))] },
+                }
+              : null
+
+      const lockedEntries = trxLockWhere
+        ? await findWithDecryption<StaffTimeEntry>(
             trx,
             StaffTimeEntry,
-            { id: { $in: existingIds }, tenantId, organizationId, staffMemberId, deletedAt: null },
-            { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } },
+            trxLockWhere,
+            { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true },
             scopeCtx,
           )
         : []
 
+      const blockedInTrx: LockedTimeEntryRef[] = lockedEntries.filter(
+        (entry) =>
+          Boolean(entry.lockedReportId) &&
+          (existingIdSet.has(entry.id) ||
+            idlessCellSet.has(`${cellDateKey(entry.date)}|${entry.timeProjectId ?? ''}`)),
+      )
+      if (blockedInTrx.length > 0) {
+        throw buildTimeEntryLockedError(
+          blockedInTrx.map((entry) => ({ id: entry.id, lockedReportId: entry.lockedReportId })),
+          translate,
+        )
+      }
+
+      const existingEntries = existingIds.length > 0
+        ? lockedEntries.filter((entry) => existingIdSet.has(entry.id))
+        : []
       const existingMap = new Map(existingEntries.map((entry) => [entry.id, entry]))
 
       // Zeroing a cell cascades to the entry's segments. Their read happens here,

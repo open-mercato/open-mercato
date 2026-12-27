@@ -347,10 +347,124 @@ describe('POST /api/staff/timesheets/time-entries/bulk lock gate (T4.2 / TC-TT-0
     const parentReadIndex = reads.findIndex((read) => read.where.staffMemberId === STAFF_MEMBER_ID)
     const segmentReadIndex = reads.findIndex((read) => 'timeEntryId' in read.where)
     expect(parentReadIndex).toBeGreaterThanOrEqual(0)
-    expect(reads[parentReadIndex].options).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' } })
+    expect(reads[parentReadIndex].options).toEqual({
+      lockMode: LockMode.PESSIMISTIC_WRITE,
+      orderBy: { id: 'asc' },
+      refresh: true,
+    })
     expect(reads[parentReadIndex].where).toMatchObject({ deletedAt: null })
     expect(segmentReadIndex).toBeGreaterThan(parentReadIndex)
     expect(existing.deletedAt).toBeInstanceOf(Date)
+  })
+
+  it('refuses with 409 when an existing entry is locked between pre-flight and the transactional row lock (#13985)', async () => {
+    wireEntityManagerFind({ existingIds: [LOCKED_ENTRY_ID, FREE_ENTRY_ID], locked: [] })
+    const lockedAfterPreflight = {
+      id: LOCKED_ENTRY_ID,
+      date: new Date('2026-08-03T00:00:00.000Z'),
+      timeProjectId: PROJECT_ID,
+      durationMinutes: 60,
+      roundedMinutes: 60,
+      notes: null,
+      lockedReportId: REPORT_ID,
+      deletedAt: null,
+    }
+    const unlockedEntry = {
+      id: FREE_ENTRY_ID,
+      date: new Date('2026-08-04T00:00:00.000Z'),
+      timeProjectId: PROJECT_ID,
+      durationMinutes: 60,
+      roundedMinutes: 60,
+      notes: null,
+      lockedReportId: null,
+      deletedAt: null,
+    }
+    mockFindWithDecryption.mockResolvedValue([lockedAfterPreflight, unlockedEntry])
+    const { POST } = await loadRoute()
+
+    const response = await POST(
+      buildRequest([
+        { id: FREE_ENTRY_ID, date: '2026-08-04', timeProjectId: PROJECT_ID, durationMinutes: 90 },
+        { id: LOCKED_ENTRY_ID, date: '2026-08-03', timeProjectId: PROJECT_ID, durationMinutes: 120 },
+      ]),
+    )
+
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'time_entry_locked',
+      lockedReportId: REPORT_ID,
+      lockedEntryIds: [LOCKED_ENTRY_ID],
+      lockedReportIds: [REPORT_ID],
+    })
+    expect(lockedAfterPreflight.durationMinutes).toBe(60)
+    expect(unlockedEntry.durationMinutes).toBe(60)
+    expect(mockTrxFlush).not.toHaveBeenCalled()
+    expect(mockTrxCreate).not.toHaveBeenCalled()
+  })
+
+  it('refuses with 409 when an id-less cell is locked between pre-flight and the transactional row lock (#13985)', async () => {
+    wireEntityManagerFind({ locked: [] })
+    const lockedOnCell = {
+      id: LOCKED_ENTRY_ID,
+      date: new Date('2026-08-03T00:00:00.000Z'),
+      timeProjectId: PROJECT_ID,
+      durationMinutes: 60,
+      roundedMinutes: 60,
+      notes: null,
+      lockedReportId: REPORT_ID,
+      deletedAt: null,
+    }
+    mockFindWithDecryption.mockResolvedValue([lockedOnCell])
+    const { POST } = await loadRoute()
+    const { LockMode } = await import('@mikro-orm/core')
+
+    const response = await POST(
+      buildRequest([{ date: '2026-08-03', timeProjectId: PROJECT_ID, durationMinutes: 120 }]),
+    )
+
+    expect(response.status).toBe(409)
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'time_entry_locked',
+      lockedReportId: REPORT_ID,
+      lockedEntryIds: [LOCKED_ENTRY_ID],
+      lockedReportIds: [REPORT_ID],
+    })
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ tenantId: TENANT_ID, organizationId: ORG_ID, staffMemberId: STAFF_MEMBER_ID, deletedAt: null }),
+      { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'asc' }, refresh: true },
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    expect(mockTrxCreate).not.toHaveBeenCalled()
+    expect(mockTrxFlush).not.toHaveBeenCalled()
+  })
+
+  it('ignores a locked cross-product cell returned inside the transaction that the payload never touches', async () => {
+    wireEntityManagerFind({ locked: [] })
+    mockFindWithDecryption.mockResolvedValue([
+      {
+        id: LOCKED_ENTRY_ID,
+        date: new Date('2026-08-04T00:00:00.000Z'),
+        timeProjectId: OTHER_PROJECT_ID,
+        durationMinutes: 60,
+        roundedMinutes: 60,
+        lockedReportId: REPORT_ID,
+        deletedAt: null,
+      },
+    ])
+    const { POST } = await loadRoute()
+
+    const response = await POST(
+      buildRequest([
+        { date: '2026-08-03', timeProjectId: PROJECT_ID, durationMinutes: 120 },
+        { date: '2026-08-04', timeProjectId: PROJECT_ID, durationMinutes: 60 },
+      ]),
+    )
+
+    expect(response.status).toBe(200)
+    expect(mockTrxCreate).toHaveBeenCalledTimes(2)
+    expect(mockTrxFlush).toHaveBeenCalledTimes(1)
   })
 
   it('falls back to the documented rounding defaults when tenant settings are unreadable', async () => {
