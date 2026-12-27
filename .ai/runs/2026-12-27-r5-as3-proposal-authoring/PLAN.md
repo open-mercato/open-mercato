@@ -25,7 +25,7 @@
 | 3 | 3.1 | Playwright TC-ASSIST-010 proposal authoring, withdraw and re-author | dispatch | done | 38666c8f93 |
 | 3 | 3.2 | Playwright TC-ASSIST-011 proposal races | dispatch | done | bf3c6f8a50 |
 | 3 | 3.3 | Upgrade note fragment assisted-selling-proposal-authoring | inline | done | dbe34510f4 |
-| 4 | 4.1-review-fix | Re-author: keep a successor a same-key request linked, refuse a replay of a discarded successor, withdraw the old row when the link fails, emit withdrawn on compensation, refuse accepted in the merge helper | inline | done | pending |
+| 4 | 4.1-review-fix | Re-author: keep a successor a same-key request linked, refuse a replay of a discarded successor, withdraw the old row when the link fails, emit withdrawn on compensation, refuse accepted in the merge helper | inline | done | c8455c88a5 |
 
 ## Goal
 

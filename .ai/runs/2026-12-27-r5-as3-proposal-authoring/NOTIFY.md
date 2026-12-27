@@ -16,3 +16,8 @@
 ## 2026-12-27T13:01:21Z — final gate
 - Steps 3.1 and 3.2 were delegated to one executor subagent, run one after the other; both specs pass on the ephemeral runner (15/15). The executor found no implementation bugs.
 - validation.commands: all pass except `yarn test`, whose failures are pre-existing (Polish locale, bc-guard budget, create-app sandbox); see final-gate-checks.md.
+
+## 2026-12-27T13:31:05Z — review and run end
+- Delegated an independent read-only review. Verdict: changes requested (1 major: a same-key re-author race; 3 minors). Fixed in 4.1-review-fix (c8455c88a5); the re-review is approvable. The Playwright re-run passed 15/15.
+- The PR is marked ready and stays in `review` (the author cannot approve its own PR). Labels: review, feature, needs-qa, priority-medium, risk-high.
+- Run ended. PR: https://github.com/open-mercato/open-mercato/pull/14570
