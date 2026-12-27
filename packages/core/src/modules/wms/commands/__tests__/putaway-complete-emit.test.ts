@@ -465,15 +465,16 @@ describe('wms.putaway-tasks.complete event emit', () => {
       TENANT,
       TARGET_LOC,
     ])
-    const targetLookup = findOneWithDecryption.mock.calls.find(
-      ([, entity, where]) =>
-        entity === WarehouseLocation && (where as { id?: string }).id === TARGET_LOC,
-    )
-    expect(targetLookup?.[3]).toEqual({ lockMode: LockMode.PESSIMISTIC_WRITE })
     const stockLocks = findOneWithDecryption.mock.calls
-      .filter(([, entity, , options]) => (entity === Warehouse || entity === WarehouseLocation) && options?.lockMode === LockMode.PESSIMISTIC_WRITE)
-      .map(([, , where]) => where.id)
-    expect(stockLocks).toEqual([task.warehouse.id, TARGET_LOC, task.sourceLocationId])
+      .filter(([, entity, , options]) =>
+        (entity === Warehouse || entity === WarehouseLocation) && options?.lockMode !== undefined,
+      )
+      .map(([, entity, where, options]) => [entity, where.id, options])
+    expect(stockLocks).toEqual([
+      [Warehouse, task.warehouse.id, { lockMode: LockMode.PESSIMISTIC_READ }],
+      [WarehouseLocation, TARGET_LOC, { lockMode: LockMode.PESSIMISTIC_WRITE }],
+      [WarehouseLocation, task.sourceLocationId, { lockMode: LockMode.PESSIMISTIC_WRITE }],
+    ])
   })
 
   it('completes putaway that fits the remaining destination capacity', async () => {
