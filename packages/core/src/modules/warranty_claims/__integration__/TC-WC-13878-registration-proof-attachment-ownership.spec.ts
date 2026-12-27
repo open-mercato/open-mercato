@@ -14,6 +14,7 @@ import {
   deleteAttachmentIfExists,
   uploadAttachmentFixture,
 } from '@open-mercato/core/helpers/integration/attachmentsFixtures'
+import { readAttachmentRowInDb } from '@open-mercato/core/helpers/integration/attachmentAccessFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   deleteWarrantyRegistrationIfExists,
@@ -152,6 +153,20 @@ test('TC-WC-13878: warranty registrations validate proofAttachmentId ownership a
 
     const reg = await readWarrantyRegistration(request, staffToken, registrationId)
     expect(reg.proofAttachmentId).toBe(ownDraftAttId)
+    // Draft upload must be rebound to the created registration's id so GDPR export/erasure tracks it
+    const reboundRow = await readAttachmentRowInDb(ownDraftAttId)
+    expect(reboundRow?.record_id).toBe(registrationId)
+
+    // A second registration cannot reuse an attachment already bound to the first registration
+    const reuseRes = await apiRequest(request, 'POST', '/api/warranty_claims/registrations', {
+      token: staffToken,
+      data: {
+        serialNumber: `SER-REUSE-${stamp}`,
+        productName: 'QA Duplicate Proof Attempt',
+        proofAttachmentId: ownDraftAttId,
+      },
+    })
+    expect(reuseRes.status(), 'POST second registration reusing bound proof attachment must be refused').toBe(403)
 
     // PUT refusals: cannot swap proofAttachmentId to foreign-org or wrong-entity attachment
     for (const [label, badAttId] of [
@@ -192,7 +207,7 @@ test('TC-WC-13878: warranty registrations validate proofAttachmentId ownership a
     await deleteAttachmentIfExists(request, superadminToken, ownDraftAttId)
     await deleteAttachmentIfExists(request, superadminToken, otherUserRegAttId)
     await deleteAttachmentIfExists(request, superadminToken, wrongEntityAttId)
-    await deleteAttachmentIfExists(request, superadminToken, foreignOrgAttId)
+    await deleteAttachmentIfExists(request, superadminToken, foreignOrgAttId, orgBId)
     await deleteUserIfExists(request, superadminToken, userId)
     await deleteRoleIfExists(request, superadminToken, roleId)
     await deleteOrganizationIfExists(request, superadminToken, orgBId)

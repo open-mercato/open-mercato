@@ -3,7 +3,8 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createAttachmentAccessContext, evaluateAttachmentAccess } from '@open-mercato/core/modules/attachments/lib/access-runner'
 import { resolveAttachmentPartition } from '@open-mercato/core/modules/attachments/lib/partitionScope'
 import { withUploadProvenance } from '@open-mercato/core/modules/attachments/lib/uploadProvenance'
-import { assertProofAttachmentAuthorized } from '../proofAttachmentAccess'
+import { WarrantyClaimRegistration } from '../../data/entities'
+import { assertProofAttachmentAuthorized, rebindDraftProofAttachment } from '../proofAttachmentAccess'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
@@ -59,7 +60,7 @@ describe('assertProofAttachmentAuthorized', () => {
     expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
 
-  it('allows caller-uploaded registration draft proof on create', async () => {
+  it('allows caller-uploaded registration draft proof on create and enforces requireAllParentEntities', async () => {
     const row = makeAttachment()
     jest.mocked(findOneWithDecryption).mockResolvedValueOnce(row as never)
 
@@ -73,6 +74,44 @@ describe('assertProofAttachmentAuthorized', () => {
         action: 'reassign',
         requireAuthForPublic: true,
         requireParentEntityAccess: true,
+        requireAllParentEntities: true,
+      }),
+    )
+  })
+
+  it('evaluates selected organization (not home orgId) for non-superadmin multi-org callers', async () => {
+    const selectedScope = { tenantId: TENANT_ID, organizationId: OTHER_ORG_ID }
+    const multiOrgAuth = { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID }
+    const row = makeAttachment({
+      organizationId: OTHER_ORG_ID,
+      storageMetadata: withUploadProvenance({}, { ...multiOrgAuth, orgId: OTHER_ORG_ID }),
+    })
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(row as never)
+
+    await expect(
+      assertProofAttachmentAuthorized(em as never, { auth: multiOrgAuth, container: {} as never }, selectedScope, ATT_ID, null, translate),
+    ).resolves.toBeUndefined()
+
+    expect(evaluateAttachmentAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: expect.objectContaining({ sub: USER_ID, tenantId: TENANT_ID, orgId: OTHER_ORG_ID }),
+      }),
+    )
+  })
+
+  it('allows API-key callers with matching upload provenance and owner access', async () => {
+    const apiKeyAuth = { sub: 'api_key:key-123', isApiKey: true, keyId: 'key-123', tenantId: TENANT_ID, orgId: ORG_ID }
+    const row = makeAttachment({
+      storageMetadata: withUploadProvenance({}, apiKeyAuth),
+    })
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(row as never)
+
+    await expect(
+      assertProofAttachmentAuthorized(em as never, { auth: apiKeyAuth, container: {} as never }, scope, ATT_ID, null, translate),
+    ).resolves.toBeUndefined()
+    expect(evaluateAttachmentAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: expect.objectContaining({ sub: 'api_key:key-123', isApiKey: true, keyId: 'key-123' }),
       }),
     )
   })
@@ -85,7 +124,14 @@ describe('assertProofAttachmentAuthorized', () => {
     jest.mocked(findOneWithDecryption).mockResolvedValueOnce(row as never)
 
     await expect(assertProofAttachmentAuthorized(em as never, ctx, scope, ATT_ID, REG_ID, translate)).resolves.toBeUndefined()
-    expect(em.count).not.toHaveBeenCalled()
+    // Only the cross-registration proofAttachmentId reuse check ran; recordId owner lookup was skipped
+    expect(em.count).toHaveBeenCalledTimes(1)
+    expect(em.count).toHaveBeenCalledWith(WarrantyClaimRegistration, {
+      proofAttachmentId: ATT_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      id: { $ne: REG_ID },
+    })
   })
 
   it('refuses when attachment does not exist in caller tenant/organization scope', async () => {
@@ -110,13 +156,31 @@ describe('assertProofAttachmentAuthorized', () => {
     expect(evaluateAttachmentAccess).not.toHaveBeenCalled()
   })
 
-  it('refuses an attachment whose recordId belongs to a different existing registration', async () => {
-    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(makeAttachment({ recordId: OTHER_REG_ID }) as never)
+  it('refuses an attachment already referenced as proofAttachmentId by another live or soft-deleted registration', async () => {
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(makeAttachment() as never)
     em.count.mockResolvedValueOnce(1)
+
+    await expect(assertProofAttachmentAuthorized(em as never, ctx, scope, ATT_ID, null, translate))
+      .rejects.toMatchObject({ status: 403 })
+    expect(em.count).toHaveBeenCalledWith(WarrantyClaimRegistration, {
+      proofAttachmentId: ATT_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+    expect(evaluateAttachmentAccess).not.toHaveBeenCalled()
+  })
+
+  it('refuses an attachment whose recordId belongs to a different live or soft-deleted registration', async () => {
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(makeAttachment({ recordId: OTHER_REG_ID }) as never)
+    em.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1)
 
     await expect(assertProofAttachmentAuthorized(em as never, ctx, scope, ATT_ID, REG_ID, translate))
       .rejects.toMatchObject({ status: 403 })
-    expect(em.count).toHaveBeenCalled()
+    expect(em.count).toHaveBeenNthCalledWith(2, WarrantyClaimRegistration, {
+      id: OTHER_REG_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
   })
 
   it('refuses when owner-access evaluation denies the caller', async () => {
@@ -125,5 +189,45 @@ describe('assertProofAttachmentAuthorized', () => {
 
     await expect(assertProofAttachmentAuthorized(em as never, ctx, scope, ATT_ID, null, translate))
       .rejects.toMatchObject({ status: 403 })
+  })
+})
+
+describe('rebindDraftProofAttachment', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('rebinds a draft registration proof attachment recordId and owner assignment to the created registration', async () => {
+    const draftId = '66666666-6666-4666-8666-666666666666'
+    const row = makeAttachment({
+      recordId: draftId,
+      storageMetadata: withUploadProvenance(
+        {
+          assignments: [
+            { type: 'warranty_claims:warranty_claim_registration', id: draftId },
+          ],
+        },
+        auth,
+      ),
+    })
+    const flush = jest.fn(async () => undefined)
+    const tx = {
+      count: jest.fn(async () => 0),
+      flush,
+    }
+    const em = {
+      fork: jest.fn(() => ({
+        transactional: jest.fn(async (fn: (innerTx: unknown) => Promise<void>) => fn(tx)),
+      })),
+    }
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(row as never)
+
+    await rebindDraftProofAttachment(em as never, scope, REG_ID, ATT_ID)
+
+    expect(row.recordId).toBe(REG_ID)
+    expect((row.storageMetadata as { assignments?: Array<{ type: string; id: string }> }).assignments).toEqual([
+      { type: 'warranty_claims:warranty_claim_registration', id: REG_ID },
+    ])
+    expect(flush).toHaveBeenCalledTimes(1)
   })
 })

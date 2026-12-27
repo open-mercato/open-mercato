@@ -486,13 +486,14 @@ export function createAiAssistantPrivacyHandler(
         for (const msg of records.messages) pushDeleted('ai_assistant:ai_chat_message', msg.id, msg.organizationId)
         for (const part of records.participants) pushDeleted('ai_assistant:ai_chat_conversation_participant', part.id, part.organizationId)
         for (const conv of records.conversations) pushDeleted('ai_assistant:ai_chat_conversation', conv.id, conv.organizationId)
+        const attachmentOwnerRefs: PrivacyRecordRef[] = []
         const seenUploadOwners = new Set<string>()
         for (const upload of uploads) {
           const uploadOrgId = upload.organizationId ?? orgId
           const ownerKey = `${upload.entityId}\0${upload.recordId}\0${uploadOrgId ?? ''}`
           if (seenUploadOwners.has(ownerKey)) continue
           seenUploadOwners.add(ownerKey)
-          touched.push({
+          attachmentOwnerRefs.push({
             entityType: upload.entityId,
             recordId: upload.recordId,
             organizationId: uploadOrgId,
@@ -521,6 +522,7 @@ export function createAiAssistantPrivacyHandler(
             filesToDelete,
             deletedRefs,
             anonymizedRefs: [],
+            attachmentOwnerRefs,
             blockers: [],
             tableBreakdown,
           }
@@ -562,6 +564,7 @@ export function createAiAssistantPrivacyHandler(
           filesToDelete,
           deletedRefs,
           anonymizedRefs: [],
+          attachmentOwnerRefs,
           blockers: [],
           tableBreakdown,
         }

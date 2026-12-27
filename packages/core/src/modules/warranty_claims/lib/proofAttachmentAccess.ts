@@ -3,13 +3,16 @@ import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
+import {
+  ATTACHMENT_ROW_WRITE_LOCK,
+  moveAttachmentOwnerAssignments,
+} from '@open-mercato/core/modules/attachments/lib/access-rows'
 import { createAttachmentAccessContext, evaluateAttachmentAccess } from '@open-mercato/core/modules/attachments/lib/access-runner'
 import { resolveAttachmentPartition } from '@open-mercato/core/modules/attachments/lib/partitionScope'
 import { hasUploadProvenance } from '@open-mercato/core/modules/attachments/lib/uploadProvenance'
-import { E } from '#generated/entities.ids.generated'
 import { WarrantyClaimRegistration } from '../data/entities'
 
-const REGISTRATION_ATTACHMENT_ENTITY_ID = E.warranty_claims.warranty_claim_registration
+const REGISTRATION_ATTACHMENT_ENTITY_ID = 'warranty_claims:warranty_claim_registration'
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export type ProofAttachmentScope = { organizationId: string; tenantId: string }
@@ -18,7 +21,8 @@ export type ProofAttachmentScope = { organizationId: string; tenantId: string }
  * Verifies that a caller-supplied `proofAttachmentId` belongs to the caller's
  * tenant/organization scope and is bound to `warranty_claims:warranty_claim_registration`
  * (either already owned by the target registration, or uploaded by the caller and not
- * owned by another registration), and passes attachment owner-access policies.
+ * owned or referenced by any other live or soft-deleted registration), and passes
+ * attachment owner-access policies across all parent entities.
  */
 export async function assertProofAttachmentAuthorized(
   em: EntityManager,
@@ -60,16 +64,26 @@ export async function assertProofAttachmentAuthorized(
   ) {
     throw denyError()
   }
+
+  // Prevent reusing an attachment already referenced by any other (live or soft-deleted) registration.
+  const referencedByOtherRegistration = await em.count(WarrantyClaimRegistration, {
+    proofAttachmentId: attachment.id,
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    ...(registrationId ? { id: { $ne: registrationId } } : {}),
+  })
+  if (referencedByOtherRegistration > 0) throw denyError()
+
   const ownedByThisRegistration = registrationId !== null
     && attachment.recordId.toLowerCase() === registrationId.toLowerCase()
   if (!ownedByThisRegistration) {
     if (!hasUploadProvenance(attachment.storageMetadata, scopedAuth)) throw denyError()
     if (UUID_RE.test(attachment.recordId)) {
+      // Include soft-deleted registrations so a deleted registration's proof file cannot be hijacked.
       const existingOwnerCount = await em.count(WarrantyClaimRegistration, {
         id: attachment.recordId,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
-        deletedAt: null,
       })
       if (existingOwnerCount > 0) throw denyError()
     }
@@ -86,6 +100,57 @@ export async function assertProofAttachmentAuthorized(
     em,
     requireAuthForPublic: true,
     requireParentEntityAccess: true,
+    requireAllParentEntities: true,
   })
   if (!access.ok) throw denyError()
+}
+
+/**
+ * Rebinds a draft `warranty_claims:warranty_claim_registration` proof attachment
+ * to the persisted registration's ID so GDPR export/erasure (`listByRecordRefs`)
+ * and `requirePrimaryOwnerInTouchedRefs` track it as owned by that registration.
+ */
+export async function rebindDraftProofAttachment(
+  em: EntityManager,
+  scope: ProofAttachmentScope,
+  registrationId: string,
+  proofAttachmentId: string | null | undefined,
+): Promise<void> {
+  if (!proofAttachmentId || !registrationId) return
+  await em.fork().transactional(async (tx) => {
+    const attachment = await findOneWithDecryption(
+      tx,
+      Attachment,
+      {
+        id: proofAttachmentId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      },
+      ATTACHMENT_ROW_WRITE_LOCK,
+      scope,
+    )
+    if (!attachment) return
+    if (
+      attachment.tenantId !== scope.tenantId
+      || attachment.organizationId !== scope.organizationId
+      || attachment.entityId !== REGISTRATION_ATTACHMENT_ENTITY_ID
+    ) {
+      return
+    }
+    if (attachment.recordId.toLowerCase() === registrationId.toLowerCase()) return
+    if (UUID_RE.test(attachment.recordId)) {
+      const existingOwnerCount = await tx.count(WarrantyClaimRegistration, {
+        id: attachment.recordId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      if (existingOwnerCount > 0) return
+    }
+    attachment.storageMetadata = moveAttachmentOwnerAssignments(attachment, {
+      entityId: REGISTRATION_ATTACHMENT_ENTITY_ID,
+      recordId: registrationId,
+    })
+    attachment.recordId = registrationId
+    await tx.flush()
+  })
 }

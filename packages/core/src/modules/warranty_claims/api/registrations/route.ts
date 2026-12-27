@@ -10,7 +10,7 @@ import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/warranty_claim_registration'
 import { WarrantyClaimRegistration } from '../../data/entities'
 import { assertOrderBelongsToCustomer } from '../../lib/orderOwnership'
-import { assertProofAttachmentAuthorized } from '../../lib/proofAttachmentAccess'
+import { assertProofAttachmentAuthorized, rebindDraftProofAttachment } from '../../lib/proofAttachmentAccess'
 import { emitWarrantyClaimsEvent } from '../../events'
 import {
   registrationCreateSchema,
@@ -366,8 +366,24 @@ const crud = makeCrudRoute<RawRegistrationInput, RawRegistrationInput, Registrat
         }
       }
     },
-    afterCreate: async (entity) => {
+    afterCreate: async (entity, ctx) => {
+      const record = toRecord(entity)
+      const registrationId = typeof record.id === 'string' ? record.id : null
+      const proofAttachmentId = typeof record.proofAttachmentId === 'string' ? record.proofAttachmentId : null
+      if (registrationId && proofAttachmentId) {
+        const em = ctx.container.resolve('em') as EntityManager
+        await rebindDraftProofAttachment(em, scopeFromContext(ctx), registrationId, proofAttachmentId)
+      }
       await emitRegistrationCreatedEvent(entity)
+    },
+    afterUpdate: async (entity, ctx) => {
+      const record = toRecord(entity)
+      const registrationId = typeof record.id === 'string' ? record.id : null
+      const proofAttachmentId = typeof record.proofAttachmentId === 'string' ? record.proofAttachmentId : null
+      if (registrationId && proofAttachmentId) {
+        const em = ctx.container.resolve('em') as EntityManager
+        await rebindDraftProofAttachment(em, scopeFromContext(ctx), registrationId, proofAttachmentId)
+      }
     },
   },
   update: {

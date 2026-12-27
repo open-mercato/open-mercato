@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { PrivacyHandler } from '@open-mercato/shared/modules/privacy'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   createOrganizationFixture,
@@ -21,7 +21,7 @@ import { readAttachmentRowInDb } from '@open-mercato/core/helpers/integration/at
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 
-export const integrationMeta = { dependsOnModules: ['ai_assistant', 'attachments'] }
+export const integrationMeta = { dependsOnModules: ['ai_assistant', 'attachments', 'catalog'] }
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
@@ -229,22 +229,22 @@ test('TC-AI-13878: chat import, chat route, and retention refuse/preserve foreig
     const { createRequestContainer } = await importFromAppRuntime<
       typeof import('@open-mercato/shared/lib/di/container')
     >('@open-mercato/shared/lib/di/container')
-    const { createAiAssistantPrivacyHandler } = await importFromAppRuntime<
-      typeof import('../lib/privacy')
-    >('@open-mercato/ai-assistant/modules/ai_assistant/lib/privacy')
 
     await bootstrapFromAppRoot(resolveAppRoot())
     const container = await createRequestContainer()
-    const em = container.resolve<EntityManager>('em').fork()
-    const attachmentService = container.resolve('attachmentService')
-    const privacyHandler = createAiAssistantPrivacyHandler(em, attachmentService as never)
+    const privacyHandler = container.resolve<PrivacyHandler>('aiAssistantPrivacyHandler')
 
-    const pruneResult = await privacyHandler.pruneExpired!(
-      { tenantId },
-      new Date('2021-01-01T00:00:00.000Z'),
-      { dryRun: false, limit: 50 },
-    )
-    expect(pruneResult.deleted).toBeGreaterThanOrEqual(2)
+    let totalPruned = 0
+    for (let batch = 0; batch < 10; batch += 1) {
+      const pruneResult = await privacyHandler.pruneExpired!(
+        { tenantId },
+        new Date('2021-01-01T00:00:00.000Z'),
+        { dryRun: false, limit: 50 },
+      )
+      totalPruned += pruneResult.deleted
+      if (pruneResult.done) break
+    }
+    expect(totalPruned).toBeGreaterThanOrEqual(2)
 
     // Foreign victim file and unnamed control file MUST still exist; employee's own expired upload IS deleted
     expect(await readAttachmentRowInDb(foreignVictimAttId)).not.toBeNull()
@@ -270,8 +270,8 @@ test('TC-AI-13878: chat import, chat route, and retention refuse/preserve foreig
     }
     await deleteAttachmentIfExists(request, superadminToken, ownDraftAttId)
     await deleteAttachmentIfExists(request, superadminToken, ownImportAttId)
-    await deleteAttachmentIfExists(request, superadminToken, foreignVictimAttId)
-    await deleteAttachmentIfExists(request, superadminToken, foreignControlAttId)
+    await deleteAttachmentIfExists(request, superadminToken, foreignVictimAttId, orgBId)
+    await deleteAttachmentIfExists(request, superadminToken, foreignControlAttId, orgBId)
     await deleteUserIfExists(request, superadminToken, userId)
     await deleteRoleIfExists(request, superadminToken, roleId)
     await deleteOrganizationIfExists(request, superadminToken, orgBId)

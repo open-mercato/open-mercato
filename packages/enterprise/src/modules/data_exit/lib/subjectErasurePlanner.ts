@@ -555,6 +555,7 @@ export async function previewSubjectErasure(
 
   const classResults: SubjectErasurePreviewClass[] = []
   const allTouchedRefs: PrivacyErasureRecordRef[] = []
+  const allAttachmentOwnerRefs: PrivacyErasureRecordRef[] = []
   const allDeletedRefs: PrivacyErasureRecordRef[] = []
   const allAnonymizedRefs: PrivacyErasureRecordRef[] = []
   const allFilesToDelete = new Set<string>()
@@ -770,6 +771,7 @@ export async function previewSubjectErasure(
       allTouchedRefs.push(...normalizeErasureRefs(result.touched, fallbackOrgId))
       allDeletedRefs.push(...normalizeErasureRefs(result.deletedRefs, fallbackOrgId))
       allAnonymizedRefs.push(...normalizeErasureRefs(result.anonymizedRefs, fallbackOrgId))
+      allAttachmentOwnerRefs.push(...normalizeErasureRefs(result.attachmentOwnerRefs, fallbackOrgId))
       if (result.filesToDelete?.length) {
         filesCount += result.filesToDelete.length
         for (const fileId of result.filesToDelete) allFilesToDelete.add(fileId)
@@ -812,6 +814,7 @@ export async function previewSubjectErasure(
   const dedupedTouched = dedupeRefs(allTouchedRefs)
   const dedupedDeleted = dedupeRefs(allDeletedRefs)
   const dedupedAnonymized = dedupeRefs(allAnonymizedRefs)
+  const dedupedAttachmentOwners = dedupeRefs(allAttachmentOwnerRefs)
   const dedupedFiles = Array.from(allFilesToDelete).sort((a, b) => a.localeCompare(b))
 
   const canonicalSubjectKinds = getCanonicalSubjectKinds(deps.registry)
@@ -824,6 +827,7 @@ export async function previewSubjectErasure(
     touchedRefs: dedupedTouched,
     deletedRefs: dedupedDeleted,
     anonymizedRefs: dedupedAnonymized,
+    attachmentOwnerRefs: dedupedAttachmentOwners,
     filesToDelete: dedupedFiles,
   }
 

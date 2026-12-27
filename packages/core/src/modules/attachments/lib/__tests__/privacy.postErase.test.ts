@@ -66,9 +66,10 @@ describe('attachments postErase driver', () => {
         scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
         mode: 'hard_delete',
         subjects: [{ kind: 'customers:person', id: PERSON_ID }],
-        touchedRefs: [],
-        deletedRefs: [],
+        touchedRefs: [{ entityType: 'customers:customer_entity', recordId: PERSON_ID, organizationId: ORG_ID }],
+        deletedRefs: [{ entityType: 'customers:customer_entity', recordId: PERSON_ID, organizationId: ORG_ID }],
         anonymizedRefs: [],
+        attachmentOwnerRefs: [{ entityType: 'ai-chat-draft', recordId: 'batch-1', organizationId: ORG_ID }],
         filesToDelete: ['att-1', 'att-retry'],
       },
       { dryRun: false, mode: 'hard_delete', previousPending: { fileIds: ['att-retry'] } },
@@ -79,7 +80,10 @@ describe('attachments postErase driver', () => {
       ['att-retry'],
       expect.objectContaining({
         dryRun: false,
-        touchedRefs: [],
+        touchedRefs: [
+          { entityType: 'customers:customer_entity', recordId: PERSON_ID, organizationId: ORG_ID },
+          { entityType: 'ai-chat-draft', recordId: 'batch-1', organizationId: ORG_ID },
+        ],
         requirePrimaryOwnerInTouchedRefs: true,
       }),
     )

@@ -288,7 +288,7 @@ describe('ai_assistant eraseSubject -> attachments.files postErase (real Default
       { dryRun: false, mode: 'hard_delete' },
     )
 
-    // Verify ai_assistant emitted verified owned upload primary-owner refs in touched (so postErase enforces requirePrimaryOwnerInTouchedRefs)
+    // Verify ai_assistant emitted verified owned upload primary-owner refs in attachmentOwnerRefs (NEVER in touched, so audit/search/query_index never see caller-chosen draft recordIds)
     expect(aiEm.transactional).toHaveBeenCalledTimes(1)
     expect(aiEm.nativeDelete).toHaveBeenCalledWith(AiChatMessage, {
       ...scope, id: { $in: [targetMsg.id] },
@@ -296,12 +296,13 @@ describe('ai_assistant eraseSubject -> attachments.files postErase (real Default
     expect(aiEraseResult.filesToDelete.sort()).toEqual(
       [targetDraftAttId, pendingDraftAttId, sharedDraftAttId].sort(),
     )
-    expect(aiEraseResult.touched).toEqual(expect.arrayContaining([
+    expect(aiEraseResult.touched.some((ref) => ref.entityType === 'ai-chat-draft')).toBe(false)
+    expect(aiEraseResult.attachmentOwnerRefs).toEqual(expect.arrayContaining([
       { entityType: 'ai-chat-draft', recordId: 'batch-target-msg', organizationId: ORG_ID },
       { entityType: 'ai-chat-draft', recordId: 'batch-target-pending', organizationId: ORG_ID },
       { entityType: 'ai-chat-draft', recordId: 'batch-shared', organizationId: ORG_ID },
     ]))
-    expect(aiEraseResult.touched.some((ref) => ref.recordId === 'batch-other-user')).toBe(false)
+    expect(aiEraseResult.attachmentOwnerRefs?.some((ref) => ref.recordId === 'batch-other-user')).toBe(false)
 
     // Defense-in-depth: even if another user's attachment ID is injected into postContext.filesToDelete,
     // attachments.postErase enforces requirePrimaryOwnerInTouchedRefs and refuses to delete it.
@@ -312,6 +313,7 @@ describe('ai_assistant eraseSubject -> attachments.files postErase (real Default
       touchedRefs: aiEraseResult.touched.map((ref) => ({ ...ref, organizationId: ref.organizationId ?? null })),
       deletedRefs: (aiEraseResult.deletedRefs ?? []).map((ref) => ({ ...ref, organizationId: ref.organizationId ?? null })),
       anonymizedRefs: [],
+      attachmentOwnerRefs: (aiEraseResult.attachmentOwnerRefs ?? []).map((ref) => ({ ...ref, organizationId: ref.organizationId ?? null })),
       filesToDelete: [...aiEraseResult.filesToDelete, otherUserDraftAttId],
     }
 
