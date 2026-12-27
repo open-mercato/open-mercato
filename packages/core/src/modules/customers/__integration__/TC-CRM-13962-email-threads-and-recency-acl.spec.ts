@@ -39,7 +39,7 @@ const PRIVATE_EMAIL_AT = '2025-03-03T10:00:00.000Z'
  *    no last-contact timestamp on the linked company card.
  */
 test.describe('TC-CRM-13962: email-threads and enriched company recency ACL', () => {
-  test('enforces customers.interactions.view and private-email visibility across API and UI', async ({ page, request }) => {
+  test('enforces customers.interactions.view and private-email visibility across API and UI', async ({ page, request }, testInfo) => {
     test.slow()
 
     const adminToken = await getAuthToken(request, 'admin')
@@ -187,6 +187,9 @@ test.describe('TC-CRM-13962: email-threads and enriched company recency ACL', ()
       await expect(page.getByRole('heading', { name: personName })).toBeVisible()
       await expect(page.getByRole('tab', { name: 'Emails', exact: true })).toHaveCount(0)
       expect(forbiddenPaths).toEqual([])
+      if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
+        await page.screenshot({ path: testInfo.outputPath('13962-people-only-no-emails-tab.png'), fullPage: true })
+      }
 
       // 5. UI verification: people+companies viewer (no interactions.view) sees company card with "—" for LAST CONTACT.
       await peopleCompaniesOnly.openSession(page)
@@ -196,11 +199,40 @@ test.describe('TC-CRM-13962: email-threads and enriched company recency ACL', ()
       )
       await page.goto(`/backend/customers/people-v2/${personId}?tab=companies`)
       await enrichedLoaded
-      await expect(page.getByText(companyName, { exact: true })).toBeVisible()
-      const lastContactColumn = page.getByText('LAST CONTACT', { exact: true }).locator('..')
+      const companiesPanel = page.getByRole('tabpanel')
+      await expect(companiesPanel.getByText(companyName, { exact: true })).toBeVisible()
+      const lastContactColumn = companiesPanel.getByText('LAST CONTACT', { exact: true }).locator('..')
       await expect(lastContactColumn).toContainText('—')
       await expect(page.getByRole('tab', { name: 'Emails', exact: true })).toHaveCount(0)
       expect(forbiddenPaths).toEqual([])
+      if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
+        await page.screenshot({ path: testInfo.outputPath('13962-companies-no-interactions-last-contact-hidden.png'), fullPage: true })
+      }
+
+      // 6. UI verification: owner (with interactions.view) sees Emails tab (200) and real LAST CONTACT value.
+      await owner.openSession(page)
+
+      const ownerEnrichedLoaded = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === `/api/customers/people/${personId}/companies/enriched` && response.ok(),
+      )
+      await page.goto(`/backend/customers/people-v2/${personId}?tab=companies`)
+      await ownerEnrichedLoaded
+      await expect(companiesPanel.getByText(companyName, { exact: true })).toBeVisible()
+      await expect(companiesPanel.getByText('LAST CONTACT', { exact: true }).locator('..')).not.toContainText('—')
+      await expect(page.getByRole('tab', { name: 'Emails', exact: true })).toBeVisible()
+      if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
+        await page.screenshot({ path: testInfo.outputPath('13962-owner-companies-last-contact-visible.png'), fullPage: true })
+      }
+
+      const ownerThreadsLoaded = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === `/api/customers/people/${personId}/email-threads` && response.ok(),
+      )
+      await page.getByRole('tab', { name: 'Emails', exact: true }).click()
+      await ownerThreadsLoaded
+      await expect(page.getByRole('tab', { name: 'Emails', exact: true })).toHaveAttribute('aria-selected', 'true')
+      if (process.env.PW_CAPTURE_SCREENSHOTS === '1') {
+        await page.screenshot({ path: testInfo.outputPath('13962-owner-emails-tab-allowed.png'), fullPage: true })
+      }
     } finally {
       for (const interactionId of interactionIds) {
         if (owner) {
