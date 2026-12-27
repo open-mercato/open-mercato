@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createHmac, timingSafeEqual } from 'crypto'
 import bcrypt from 'bcryptjs'
 import { slugify } from '@open-mercato/shared/lib/slugify'
@@ -217,18 +218,21 @@ export async function resolveMoneyColumnsInput(
   fieldError: { field: string; message: string },
 ): Promise<MoneyColumns | null | undefined> {
   if (input === undefined || input === null) return input
-  const invalid = () => new CrudHttpError(400, {
-    error: 'Validation failed',
-    fieldErrors: { [fieldError.field]: fieldError.message },
-  })
+  const invalid = async () => {
+    const { translate } = await resolveTranslations()
+    return new CrudHttpError(400, {
+      error: translate('checkout.validation.failed', 'Validation failed'),
+      fieldErrors: { [fieldError.field]: fieldError.message },
+    })
+  }
   let money
   try {
     money = await resolveMoney(container, scope, input)
   } catch (error) {
-    if (error instanceof CurrencyNotResolvedError || error instanceof InvalidMoneyInputError) throw invalid()
+    if (error instanceof CurrencyNotResolvedError || error instanceof InvalidMoneyInputError) throw await invalid()
     throw error
   }
-  if (!fitsCurrencyPrecision(money)) throw invalid()
+  if (!fitsCurrencyPrecision(money)) throw await invalid()
   return moneyToColumns(money)
 }
 

@@ -5,6 +5,7 @@ import { moneyInputSchema as sharedMoneyInputSchema } from '@open-mercato/shared
 import { DEFAULT_CHECKOUT_CUSTOMER_FIELDS } from '../lib/defaults'
 import { CHECKOUT_LINK_STATUSES } from '../lib/constants'
 import { CHECKOUT_SESSION_STEPS } from '../lib/sessionSteps'
+import { findConflictingCartTemplatePriceIndexes } from '../lib/cartTemplatePricing'
 import type { CheckoutSessionStatus } from './entities'
 
 function normalizeBlankString(value: unknown): unknown {
@@ -334,6 +335,13 @@ export const checkoutLinkCartTemplateLinesSchema = z
   .max(CHECKOUT_LINK_CART_TEMPLATE_LINES_MAX, { message: 'checkout.validation.cartTemplateLines.tooMany' })
   .superRefine((lines, ctx) => {
     const firstCurrency = lines[0]?.currencyCode
+    for (const index of findConflictingCartTemplatePriceIndexes(lines)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'checkout.validation.cartTemplateLines.conflictingPrices',
+        path: [index, 'unitPriceOverride'],
+      })
+    }
     lines.forEach((line, index) => {
       if (line.currencyCode !== firstCurrency) {
         ctx.addIssue({

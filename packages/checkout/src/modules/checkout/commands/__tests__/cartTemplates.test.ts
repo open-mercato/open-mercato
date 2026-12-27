@@ -3,6 +3,7 @@
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
+import { beginTransactionLifetime, completeTransactionLifetime } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import {
   clearPaymentGatewayDescriptors,
   registerPaymentGatewayDescriptor,
@@ -179,7 +180,7 @@ describe('checkout.cartTemplate.* commands', () => {
 
   it('creates a line with a gross override, touches the link and emits after the flush; undo and redo remove and restore it', async () => {
     const link = seedLink()
-    seedLine(LINE_A, { sortOrder: 0 })
+    seedLine(LINE_A, { sortOrder: 0, productId: '123e4567-e89b-12d3-a456-426614174041' })
     const { ctx } = makeContext()
 
     const { result, log } = await run('checkout.cartTemplate.create', {
@@ -381,4 +382,36 @@ describe('checkout.cartTemplate.* commands', () => {
     await expect(run('checkout.cartTemplate.reorder', { linkId: LINK_ID, orderedIds: [] }, ctx)).rejects.toMatchObject({ status: 404 })
     expect(em.flush).not.toHaveBeenCalled()
   })
+  it('advances the parent version on every child write even when the clock is behind its previous version', async () => {
+    const previous = Date.now() + 60_000
+    const link = seedLink({ updatedAt: new Date(previous) })
+    const { ctx } = makeContext()
+    const { result } = await run('checkout.cartTemplate.create', { ...lineInput, linkId: LINK_ID }, ctx)
+    expect((link.updatedAt as Date).getTime()).toBe(previous + 1)
+    await run('checkout.cartTemplate.delete', { id: result.id }, ctx)
+    expect((link.updatedAt as Date).getTime()).toBe(previous + 2)
+  })
+
+  it.each(['committed', 'rolled_back'] as const)('publishes child events only after a committed transaction, outcome %s', async (outcome) => {
+    seedLink()
+    const { ctx, em } = makeContext()
+    const transactionalEm = em as unknown as NonNullable<CommandRuntimeContext['transactionalEm']>
+    const transactionLifetime = beginTransactionLifetime(transactionalEm)
+    await run('checkout.cartTemplate.create', { ...lineInput, linkId: LINK_ID }, { ...ctx, transactionalEm, transactionLifetime })
+    expect(emitCheckoutEvent).not.toHaveBeenCalled()
+    await completeTransactionLifetime(transactionalEm, transactionLifetime, outcome)
+    expect(emitCheckoutEvent).toHaveBeenCalledTimes(outcome === 'committed' ? 1 : 0)
+  })
+
+  it('does not persist or emit when the enclosing transactional write guard refuses the child input', async () => {
+    seedLink()
+    const { ctx, em } = makeContext()
+    const refusal = new Error('[internal] enclosing write refused')
+    ctx.beforeTransactionalWrite = async () => { throw refusal }
+    await expect(run('checkout.cartTemplate.create', { ...lineInput, linkId: LINK_ID }, ctx)).rejects.toBe(refusal)
+    expect(em.persist).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(emitCheckoutEvent).not.toHaveBeenCalled()
+  })
+
 })

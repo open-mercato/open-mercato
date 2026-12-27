@@ -7,12 +7,8 @@ import { checkoutLinkCartTemplateLinesSchema } from '../../../data/validators'
 import { serializeLinkRecord } from '../../../commands/links'
 import {
   loadLiveCartTemplateLines,
-  assertFlatRateMatchesLineCurrency,
-  prepareLinkCartTemplateLines,
-  resolveCartTemplateTarget,
   serializeCartTemplateLine,
   splitCartTemplateLinesBody,
-  syncLinkCartTemplateLines,
 } from '../../../lib/cartTemplateLines'
 import { CHECKOUT_ENTITY_IDS } from '../../../lib/constants'
 import { requireCheckoutScope, resolveLoadedCheckoutCustomFields } from '../../../lib/utils'
@@ -65,40 +61,15 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> | { id: string } }) {
   try {
-    const { auth, container, commandBus, em } = await requireAdminContext(req)
+    const { auth, container, commandBus } = await requireAdminContext(req)
     const resolvedParams = await params
     const body = await req.json().catch(() => ({}))
     const { linkBody, rawLines, present } = splitCartTemplateLinesBody(body)
-    const scope = requireCheckoutScope({ auth })
     const ctx = buildCommandRuntimeContext(req, container, auth)
-    const flatRateChanges = Object.prototype.hasOwnProperty.call(linkBody, 'flatRateShipping')
-    const link = present || flatRateChanges
-      ? await findOneWithDecryption(em, CheckoutLink, {
-          id: resolvedParams.id,
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-          deletedAt: null,
-        }, undefined, scope)
-      : null
-    const existingRows = link ? await loadLiveCartTemplateLines(em, link.id, scope) : []
-    const target = link ? resolveCartTemplateTarget(linkBody, link) : null
-    const lines = target && present
-      ? await prepareLinkCartTemplateLines({
-          rawLines,
-          target,
-          existingRows,
-          container,
-          scope,
-        })
-      : null
-    if (target && !present && target.checkoutType === 'simple_checkout') {
-      assertFlatRateMatchesLineCurrency(target.flatRateCurrencyCode, existingRows[0]?.currencyCode)
-    }
     const { result, logEntry } = await commandBus.execute<Record<string, unknown>, { ok: true; slug: string }>('checkout.link.update', {
-      input: { ...linkBody, id: resolvedParams.id },
+      input: { ...linkBody, id: resolvedParams.id, ...(present ? { cartTemplateLines: rawLines } : {}) },
       ctx,
     })
-    if (link && lines) await syncLinkCartTemplateLines({ commandBus, ctx, linkId: link.id, lines, existingRows })
     return attachOperationMetadataHeader(
       NextResponse.json(result),
       logEntry,
@@ -159,7 +130,7 @@ export const openApi = {
     },
     PUT: {
       summary: 'Update a checkout link',
-      description: 'Accepts the link fields. `cartTemplateLines`, when present, is the full desired list in order: lines not named are deleted, named lines are updated, new lines are created. Absent leaves the lines unchanged.',
+      description: 'Accepts the link fields. `cartTemplateLines`, when present, is the full desired list in order: lines not named are deleted, named lines are updated, new lines are created. Absent leaves the lines unchanged. The link and all line changes commit, undo and redo as one operation.',
       requestBody: {
         schema: z.object({ cartTemplateLines: checkoutLinkCartTemplateLinesSchema.optional() }).loose(),
       },

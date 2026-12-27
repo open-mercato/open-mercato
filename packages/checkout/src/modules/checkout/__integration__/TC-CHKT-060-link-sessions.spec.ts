@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { expectOperation, undoOk, redoOk, redoByLogId, skipIfUndoTestsDisabled } from '@open-mercato/core/helpers/integration/undoHarness'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
@@ -377,4 +380,187 @@ test.describe('TC-CHKT-060: checkout sessions from simple checkout links', () =>
     expect(foreign.text).toBe(unknown.text)
     expect(await readLinkCartIds(link.id)).toEqual([])
   })
+  type AggregateLine = TemplateLineInput & { id: string; variantId?: string | null; sortOrder: number }
+  type AggregateLink = { title: string | null; updatedAt: string; cartTemplateLines: AggregateLine[] }
+
+  async function readAggregateLink(request: APIRequestContext, linkId: string): Promise<AggregateLink> {
+    const response = await apiRequest(request, 'GET', `${LINKS_PATH}/${linkId}`, { token: adminToken })
+    expect(response.status(), await response.text()).toBe(200)
+    const body = await readJsonSafe<AggregateLink>(response)
+    if (!body) throw new Error('[internal] Missing aggregate link response')
+    return body
+  }
+
+  function aggregateState(record: AggregateLink) {
+    return {
+      title: record.title,
+      lines: record.cartTemplateLines.map((line) => ({
+        id: line.id, productId: line.productId, variantId: line.variantId ?? null,
+        name: line.name, quantity: line.quantity, currencyCode: line.currencyCode,
+        unitPriceOverride: line.unitPriceOverride ?? null, sortOrder: line.sortOrder,
+      })),
+    }
+  }
+
+  async function putAggregate(request: APIRequestContext, linkId: string, before: AggregateLink, data: Record<string, unknown>) {
+    return apiRequest(request, 'PUT', `${LINKS_PATH}/${linkId}`, {
+      token: adminToken, headers: buildOptimisticLockHeader(before.updatedAt), data,
+    })
+  }
+
+  test('conflicting duplicate prices are refused before a legacy template can create an orphan cart', async ({ request }) => {
+    const link = await createSimpleCheckoutLink(request, { cartTemplateLines: [templateLines()[0]] })
+    const before = await readAggregateLink(request, link.id)
+    const duplicate = { ...before.cartTemplateLines[0], id: undefined, unitPriceOverride: { amount: '20', currencyCode: 'EUR' } }
+    const refused = await putAggregate(request, link.id, before, { cartTemplateLines: [before.cartTemplateLines[0], duplicate] })
+    expect(refused.status(), await refused.text()).toBe(422)
+    expect(aggregateState(await readAggregateLink(request, link.id))).toEqual(aggregateState(before))
+
+    await withClient(async (client) => {
+      await client.query(`insert into checkout_link_cart_templates
+        (id, organization_id, tenant_id, link_id, product_id, name, quantity, unit_price_override_amount,
+         unit_price_override_currency_code, unit_price_override_currency_decimal_places, currency_code,
+         sort_order, created_at, updated_at)
+        select gen_random_uuid(), organization_id, tenant_id, link_id, product_id, name, 1, 20,
+         'EUR', 2, 'EUR', 1, now(), now() from checkout_link_cart_templates where id = $1`, [before.cartTemplateLines[0]!.id])
+    })
+    const countCarts = () => withClient(async (client) => Number((await client.query<{ count: string }>(
+      'select count(*)::text as count from carts where sales_channel_id = $1 and channel = $2',
+      [store!.salesChannelId, 'pay_link'],
+    )).rows[0]!.count))
+    const cartCount = await countCarts()
+    const response = await openLinkSession(link.slug)
+    expect(response.status, response.text).toBe(422)
+    expect((response.body as { error?: string }).error).toBe('link_unavailable')
+    expect(await countCarts()).toBe(cartCount)
+    expect(await readLinkCartIds(link.id)).toEqual([])
+  })
+
+  test('equal fixed-price duplicate rows still seed the correct combined quantity and price', async ({ request }) => {
+    const first = { ...templateLines()[0]!, quantity: 1 }
+    const link = await createSimpleCheckoutLink(request, { cartTemplateLines: [first, { ...first, unitPriceOverride: { amount: '7.500', currencyCode: 'EUR' } }] })
+    const response = await openLinkSession(link.slug)
+    expect(response.status, response.text).toBe(201)
+    const row = await readSessionRow((response.body as CreatedSession).session.id)
+    const lines = await readCartLines(String(row?.cart_id))
+    expect(lines).toHaveLength(1)
+    expect(Number(lines[0]!.quantity)).toBe(2)
+    expect(Number(lines[0]!.unitPriceGross)).toBe(Number(OVERRIDE_GROSS))
+  })
+
+  test('the returned operation restores line-only and mixed header/line saves through repeated undo and redo', async ({ request }) => {
+    skipIfUndoTestsDisabled()
+    const link = await createSimpleCheckoutLink(request)
+    for (const mixed of [false, true]) {
+      const before = await readAggregateLink(request, link.id)
+      const lines = mixed
+        ? [{ ...before.cartTemplateLines[1]!, quantity: 4 }, { ...templateLines()[0]!, quantity: 3 }]
+        : before.cartTemplateLines.map((line, index) => index === 0 ? { ...line, quantity: line.quantity + 1 } : line)
+      const response = await putAggregate(request, link.id, before, {
+        ...(mixed ? { title: `Aggregate title ${uniqueStamp()}` } : {}), cartTemplateLines: lines,
+      })
+      expect(response.status(), await response.text()).toBe(200)
+      const operation = expectOperation(response, 'aggregate link update')
+      expect(operation.commandId).toBe('checkout.link.update')
+      const after = await readAggregateLink(request, link.id)
+      expect(aggregateState(after)).not.toEqual(aggregateState(before))
+      await undoOk(request, adminToken, operation.undoToken, 'undo aggregate link update')
+      expect(aggregateState(await readAggregateLink(request, link.id))).toEqual(aggregateState(before))
+      const replayed = await redoOk(request, adminToken, operation.logId, 'redo aggregate link update')
+      expect(aggregateState(await readAggregateLink(request, link.id))).toEqual(aggregateState(after))
+      expect(replayed.undoToken).toBeTruthy()
+      await undoOk(request, adminToken, replayed.undoToken!, 'undo replayed aggregate link update')
+      expect(aggregateState(await readAggregateLink(request, link.id))).toEqual(aggregateState(before))
+      await redoOk(request, adminToken, replayed.logId, 'redo aggregate link update twice')
+      expect(aggregateState(await readAggregateLink(request, link.id))).toEqual(aggregateState(after))
+    }
+  })
+
+  test('omitted lines stay unchanged while an explicit empty list has its own complete undo', async ({ request }) => {
+    skipIfUndoTestsDisabled()
+    const link = await createSimpleCheckoutLink(request)
+    const before = await readAggregateLink(request, link.id)
+    const headerOnly = await putAggregate(request, link.id, before, { title: `Header only ${uniqueStamp()}` })
+    expect(headerOnly.status(), await headerOnly.text()).toBe(200)
+    expect(aggregateState(await readAggregateLink(request, link.id)).lines).toEqual(aggregateState(before).lines)
+    const headerOperation = expectOperation(headerOnly, 'header-only update')
+    await undoOk(request, adminToken, headerOperation.undoToken, 'undo header-only update')
+    expect(aggregateState(await readAggregateLink(request, link.id))).toEqual(aggregateState(before))
+    const current = await readAggregateLink(request, link.id)
+    const cleared = await putAggregate(request, link.id, current, { cartTemplateLines: [] })
+    expect(cleared.status(), await cleared.text()).toBe(200)
+    expect((await readAggregateLink(request, link.id)).cartTemplateLines).toEqual([])
+    const operation = expectOperation(cleared, 'clear all cart template lines')
+    await undoOk(request, adminToken, operation.undoToken, 'undo empty line list')
+    expect(aggregateState(await readAggregateLink(request, link.id))).toEqual(aggregateState(before))
+    await redoOk(request, adminToken, operation.logId, 'redo empty line list')
+    expect((await readAggregateLink(request, link.id)).cartTemplateLines).toEqual([])
+  })
+
+  test('competing parent versions refuse the stale save and later independent line ABA refuses stale redo', async ({ request }) => {
+    skipIfUndoTestsDisabled()
+    const link = await createSimpleCheckoutLink(request)
+    const before = await readAggregateLink(request, link.id)
+    const edit = (quantity: number) => putAggregate(request, link.id, before, {
+      cartTemplateLines: before.cartTemplateLines.map((line, index) => index === 0 ? { ...line, quantity } : line),
+    })
+    const responses = await Promise.all([edit(5), edit(6)])
+    expect(responses.map((response) => response.status()).sort()).toEqual([200, 409])
+    const operation = expectOperation(responses.find((response) => response.status() === 200)!, 'winning aggregate edit')
+    await undoOk(request, adminToken, operation.undoToken, 'undo winning edit')
+    for (const quantity of [9, before.cartTemplateLines[0]!.quantity]) {
+      const current = await readAggregateLink(request, link.id)
+      const response = await putAggregate(request, link.id, current, {
+        cartTemplateLines: current.cartTemplateLines.map((line, index) => index === 0 ? { ...line, quantity } : line),
+      })
+      expect(response.status(), await response.text()).toBe(200)
+    }
+    const unchanged = await readAggregateLink(request, link.id)
+    const replay = await redoByLogId(request, adminToken, operation.logId)
+    expect(replay.status(), await replay.text()).toBe(409)
+    expect(aggregateState(await readAggregateLink(request, link.id))).toEqual(aggregateState(unchanged))
+  })
+
+  test('a child persistence failure rolls back the header, earlier lines and a newly created parent', async ({ request }) => {
+    const link = await createSimpleCheckoutLink(request)
+    const before = await readAggregateLink(request, link.id)
+    const suffix = `${Date.now()}_${randomUUID().replaceAll('-', '').slice(0, 8)}`
+    const fault = `om_chkt060_fault_${suffix}`
+    const failedLineName = `fault_${suffix}`
+    const firstLineName = `first_${suffix}`
+    const parentName = `rollback_parent_${suffix}`
+    try {
+      await withClient(async (client) => {
+        await client.query(`create function "${fault}"() returns trigger language plpgsql as $$
+          begin raise exception 'injected checkout line persistence failure'; end; $$`)
+        await client.query(`create trigger "${fault}" before insert or update on checkout_link_cart_templates
+          for each row when (new.name = '${failedLineName}') execute function "${fault}"()`)
+      })
+      const response = await putAggregate(request, link.id, before, {
+        title: `Must roll back ${suffix}`,
+        cartTemplateLines: before.cartTemplateLines.map((line, index) => index === 0
+          ? { ...line, quantity: 99 } : { ...line, name: failedLineName }),
+      })
+      expect(response.status(), await response.text()).toBeGreaterThanOrEqual(500)
+      expect(await readAggregateLink(request, link.id)).toEqual(before)
+      const created = await apiRequest(request, 'POST', LINKS_PATH, {
+        token: adminToken,
+        data: { name: parentName, checkoutType: 'simple_checkout', gatewayProviderKey: 'mock',
+          salesChannelId: store!.salesChannelId, status: 'draft',
+          cartTemplateLines: templateLines().map((line, index) => ({ ...line, name: index === 0 ? firstLineName : failedLineName })),
+        },
+      })
+      expect(created.status(), await created.text()).toBeGreaterThanOrEqual(500)
+      await withClient(async (client) => {
+        expect(Number((await client.query<{ count: string }>('select count(*)::text as count from checkout_links where name = $1', [parentName])).rows[0]!.count)).toBe(0)
+        expect(Number((await client.query<{ count: string }>('select count(*)::text as count from checkout_link_cart_templates where name = any($1::text[])', [[firstLineName, failedLineName]])).rows[0]!.count)).toBe(0)
+      })
+    } finally {
+      await withClient(async (client) => {
+        await client.query(`drop trigger if exists "${fault}" on checkout_link_cart_templates`)
+        await client.query(`drop function if exists "${fault}"()`)
+      })
+    }
+  })
+
 })

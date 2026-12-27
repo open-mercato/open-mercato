@@ -10,6 +10,7 @@ import { CheckoutLink, CheckoutLinkTemplate } from '../data/entities'
 import { findUncollectedPayerFields, resolveRequiredPayerFields } from '../lib/payerFieldRequirements'
 import { requireCheckoutScope, type CheckoutScope } from '../lib/utils'
 import { serializeTemplateOrLink } from '../lib/utils'
+import type { CheckoutCartTemplateLineSnapshot } from './cartTemplates'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -50,6 +51,7 @@ export type CheckoutLinkSnapshot = CheckoutTemplateSnapshot & {
   completionCount: number
   activeReservationCount: number
   isLocked: boolean
+  cartTemplateLines?: CheckoutCartTemplateLineSnapshot[]
 }
 
 const PROPAGATED_TEMPLATE_FIELD_KEYS = [

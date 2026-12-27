@@ -551,4 +551,39 @@ describe('checkout link cart template lines', () => {
     expect(result.success).toBe(false)
     if (!result.success) expect(result.error.issues[0]?.message).toBe('checkout.validation.cartTemplateLines.tooMany')
   })
+
+  test.each([
+    ['10', '20'],
+    ['20', '10'],
+    ['10', null],
+    [null, '10'],
+  ])('rejects duplicate product/variant prices %p and %p at the conflicting row', (firstPrice, secondPrice) => {
+    const override = (amount: string | null) => amount === null ? null : { amount, currencyCode: 'PLN' }
+    const result = checkoutLinkCartTemplateLinesSchema.safeParse([
+      { ...line, unitPriceOverride: override(firstPrice) },
+      { ...line, unitPriceOverride: override(secondPrice) },
+    ])
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.issues).toEqual([
+        expect.objectContaining({
+          path: [1, 'unitPriceOverride'],
+          message: 'checkout.validation.cartTemplateLines.conflictingPrices',
+        }),
+      ])
+    }
+  })
+
+  test.each([
+    ['10', '10.0'],
+    [null, null],
+  ])('allows duplicate product/variant rows with equivalent prices %p and %p', (firstPrice, secondPrice) => {
+    const override = (amount: string | null) => amount === null ? null : { amount, currencyCode: 'PLN' }
+
+    expect(checkoutLinkCartTemplateLinesSchema.safeParse([
+      { ...line, unitPriceOverride: override(firstPrice) },
+      { ...line, unitPriceOverride: override(secondPrice) },
+    ]).success).toBe(true)
+  })
 })

@@ -1,6 +1,8 @@
 /** @jest-environment node */
 
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { deserializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -70,12 +72,12 @@ const em = {
 const commandBus = {
   execute: jest.fn(async (commandId: string, options: { input: Record<string, unknown>; ctx: CommandRuntimeContext }) => {
     executed.push({ commandId, input: options.input })
-    if (commandId === 'checkout.link.create') return { result: { id: LINK_ID, slug: 'cart-link' }, logEntry: null }
+    if (commandId === 'checkout.link.create') return { result: { id: LINK_ID, slug: 'cart-link' }, logEntry: { id: 'parent-log', undoToken: 'parent-token', commandId } }
     if (commandId === 'checkout.link.update') {
       const link = mockStore.links.find((row) => row.id === options.input.id)
       if (link && typeof options.input.checkoutType === 'string') link.checkoutType = options.input.checkoutType
       if (link && Object.prototype.hasOwnProperty.call(options.input, 'flatRateShipping')) link.flatRateShipping = options.input.flatRateShipping
-      return { result: { ok: true, slug: 'cart-link' }, logEntry: null }
+      return { result: { ok: true, slug: 'cart-link' }, logEntry: { id: 'parent-log', undoToken: 'parent-token', commandId } }
     }
     const handler = commandRegistry.get(commandId)
     if (!handler) throw new Error(`[internal] command ${commandId} not registered`)
@@ -176,171 +178,48 @@ describe('link API cartTemplateLines', () => {
     } as unknown as Awaited<ReturnType<typeof createRequestContainer>>)
   })
 
-  it('syncs the full list in one PUT: deletes the unnamed line, updates the changed one, creates the new one and reorders', async () => {
+  it('passes a full ordered list to one parent update operation and returns its undo header', async () => {
     seedLink()
-    const lineA = seedLine(LINE_A, { sortOrder: 0 })
-    seedLine(LINE_B, { sortOrder: 1 })
-    const lineC = seedLine(LINE_C, { sortOrder: 2 })
-
-    const response = await put({
-      title: 'Coffee box',
-      cartTemplateLines: [
-        { ...wireLine(lineC), name: 'Espresso', quantity: 4 },
-        { productId: PRODUCT_ID, name: 'Mug', quantity: 1, currencyCode: 'USD', unitPriceOverride: { amount: '9.90', currencyCode: 'USD' } },
-        wireLine(lineA),
-      ],
-    })
-
+    const lineA = seedLine(LINE_A)
+    const cartTemplateLines = [wireLine(lineA), { productId: PRODUCT_ID, name: 'New', quantity: 2, currencyCode: 'USD' }]
+    const response = await put({ title: 'Coffee box', cartTemplateLines })
     expect(response.status).toBe(200)
-    expect(executed.map((entry) => entry.commandId)).toEqual([
-      'checkout.link.update',
-      'checkout.cartTemplate.delete',
-      'checkout.cartTemplate.update',
-      'checkout.cartTemplate.create',
-      'checkout.cartTemplate.reorder',
-    ])
-    expect(executed[0]?.input).toEqual({ title: 'Coffee box', id: LINK_ID })
-    expect(executed[1]?.input).toEqual({ id: LINE_B })
-    expect(executed[2]?.input).toMatchObject({ id: LINE_C, name: 'Espresso', quantity: 4 })
-    const ordered = liveLines()
-    expect(ordered.map((line) => line.name)).toEqual(['Espresso', 'Mug', 'Line a1'])
-    expect(ordered[1]?.unitPriceOverride).toMatchObject({ amount: '9.9', currencyCode: 'USD', currencyDecimalPlaces: 2 })
-    expect(executed[4]?.input).toEqual({ linkId: LINK_ID, orderedIds: ordered.map((line) => line.id) })
+    expect(executed).toEqual([{ commandId: 'checkout.link.update', input: { title: 'Coffee box', id: LINK_ID, cartTemplateLines } }])
+    expect(cartCommands()).toEqual([])
+    expect(liveLines().map((row) => row.id)).toEqual([LINE_A])
+    expect(deserializeOperationMetadata(response.headers.get('x-om-operation'))).toMatchObject({
+      id: 'parent-log', undoToken: 'parent-token', commandId: 'checkout.link.update', resourceKind: 'checkout.link', resourceId: LINK_ID,
+    })
   })
 
-  it('issues no command for unchanged lines in their current order', async () => {
-    seedLink()
-    const lineA = seedLine(LINE_A, { sortOrder: 0 })
-    const lineB = seedLine(LINE_B, { sortOrder: 1 })
-    expect((await put({ cartTemplateLines: [wireLine(lineA), wireLine(lineB)] })).status).toBe(200)
+  it('preserves the distinction between an absent list and an explicitly empty list', async () => {
+    expect((await put({ title: 'Renamed' })).status).toBe(200)
+    expect(executed[0].input).toEqual({ title: 'Renamed', id: LINK_ID })
+    expect((await put({ checkoutType: 'pay_link', cartTemplateLines: [] })).status).toBe(200)
+    expect(executed[1].input).toEqual({ checkoutType: 'pay_link', cartTemplateLines: [], id: LINK_ID })
     expect(cartCommands()).toEqual([])
   })
 
-  it('leaves the lines untouched when the key is absent', async () => {
-    seedLink()
-    seedLine(LINE_A)
-    expect((await put({ title: 'Renamed' })).status).toBe(200)
-    expect(executed.map((entry) => entry.commandId)).toEqual(['checkout.link.update'])
-    expect(liveLines().map((line) => line.id)).toEqual([LINE_A])
-  })
-
-  it('deletes every line for an empty list, also on a link switched to pay_link', async () => {
-    seedLink()
-    seedLine(LINE_A, { sortOrder: 0 })
-    seedLine(LINE_B, { sortOrder: 1 })
-    const response = await put({ checkoutType: 'pay_link', cartTemplateLines: [] })
-    expect(response.status).toBe(200)
-    expect(mockStore.links[0]?.checkoutType).toBe('pay_link')
-    expect(cartCommands().map((entry) => entry.commandId)).toEqual(['checkout.cartTemplate.delete', 'checkout.cartTemplate.delete'])
-    expect(liveLines()).toEqual([])
-  })
-
-  it('recreates the lines when the list moves to another currency', async () => {
-    seedLink()
-    const lineA = seedLine(LINE_A, { sortOrder: 0 })
-    const lineB = seedLine(LINE_B, { sortOrder: 1 })
-    const response = await put({
-      cartTemplateLines: [{ ...wireLine(lineA), currencyCode: 'EUR' }, { ...wireLine(lineB), currencyCode: 'EUR' }],
+  it('delegates link creation and template selection with the complete lines to one parent command', async () => {
+    const cartTemplateLines = [{ productId: PRODUCT_ID, name: 'Coffee', quantity: 2, currencyCode: 'USD' }]
+    const response = await POST(request('POST', { name: 'Cart link', templateId: TEMPLATE_ID, cartTemplateLines }))
+    expect(response.status).toBe(201)
+    expect(executed).toEqual([{ commandId: 'checkout.link.create', input: { name: 'Cart link', templateId: TEMPLATE_ID, cartTemplateLines } }])
+    expect(deserializeOperationMetadata(response.headers.get('x-om-operation'))).toMatchObject({
+      id: 'parent-log', undoToken: 'parent-token', commandId: 'checkout.link.create', resourceId: LINK_ID,
     })
-    expect(response.status).toBe(200)
-    expect(cartCommands().map((entry) => entry.commandId)).toEqual([
-      'checkout.cartTemplate.delete',
-      'checkout.cartTemplate.delete',
-      'checkout.cartTemplate.create',
-      'checkout.cartTemplate.create',
-    ])
-    expect(liveLines().map((line) => [line.name, line.currencyCode])).toEqual([['Line a1', 'EUR'], ['Line a2', 'EUR']])
+    expect(cartCommands()).toEqual([])
   })
 
-  it.each([
-    ['two currencies', 422, 'cartTemplateLines.1.currencyCode', [
-      { productId: PRODUCT_ID, name: 'Coffee', quantity: 1, currencyCode: 'USD' },
-      { productId: PRODUCT_ID, name: 'Tea', quantity: 1, currencyCode: 'EUR' },
-    ]],
-    ['an override in another currency', 422, 'cartTemplateLines.0.unitPriceOverride', [
-      { productId: PRODUCT_ID, name: 'Coffee', quantity: 1, currencyCode: 'USD', unitPriceOverride: { amount: '1', currencyCode: 'EUR' } },
-    ]],
-    ['an override with too many decimals', 400, 'cartTemplateLines.0.unitPriceOverride', [
-      { productId: PRODUCT_ID, name: 'Coffee', quantity: 1, currencyCode: 'USD', unitPriceOverride: { amount: '1.234', currencyCode: 'USD' } },
-    ]],
-    ['a line without a product', 400, 'cartTemplateLines.0.productId', [
-      { name: 'Coffee', quantity: 1, currencyCode: 'USD' },
-    ]],
-    ['an id of no line of this link', 422, 'cartTemplateLines.0.id', [
-      { id: '99999999-9999-4999-8999-999999999999', productId: PRODUCT_ID, name: 'Coffee', quantity: 1, currencyCode: 'USD' },
-    ]],
-  ])('changes nothing for a list with %s', async (_label, status, field, cartTemplateLines) => {
-    seedLink()
-    seedLine(LINE_A)
-    const response = await put({ title: 'Renamed', cartTemplateLines })
-    expect(response.status).toBe(status)
-    const body = await response.json()
-    expect(Object.keys(body.fieldErrors)).toContain(field)
-    expect(executed).toEqual([])
-    expect(liveLines().map((line) => line.name)).toEqual(['Line a1'])
-  })
-
-  it('refuses lines for a link that stays or becomes pay_link before anything changes', async () => {
-    seedLink({ checkoutType: 'pay_link' })
-    const line = { productId: PRODUCT_ID, name: 'Coffee', quantity: 1, currencyCode: 'USD' }
-    const response = await put({ cartTemplateLines: [line] })
-    expect(response.status).toBe(422)
-    expect((await response.json()).fieldErrors).toEqual({ cartTemplateLines: 'checkout.validation.cartTemplateLines.simpleCheckoutOnly' })
-    expect((await POST(request('POST', { name: 'Plain link', cartTemplateLines: [line] }))).status).toBe(422)
-    expect(executed).toEqual([])
-  })
-
-  it('refuses lines in another currency than the link flat rate before anything changes', async () => {
-    seedLink({ flatRateShipping: { amount: '5', currencyCode: 'EUR', currencyDecimalPlaces: 2 } })
-    const line = { productId: PRODUCT_ID, name: 'Coffee', quantity: 1, currencyCode: 'USD' }
-    const response = await put({ cartTemplateLines: [line] })
-    expect(response.status).toBe(422)
-    expect((await response.json()).fieldErrors).toEqual({ flatRateShipping: 'checkout.validation.flatRateShipping.lineCurrencyMismatch' })
-    const sameRequest = await put({ flatRateShipping: { amount: '5', currencyCode: 'USD' }, cartTemplateLines: [line] })
-    expect(sameRequest.status).toBe(200)
-    expect(executed[0]?.commandId).toBe('checkout.link.update')
-  })
-
-  it('refuses a flat rate change to another currency than the saved lines', async () => {
-    seedLink()
-    seedLine(LINE_A, { currencyCode: 'USD' })
-    const response = await put({ flatRateShipping: { amount: '5', currencyCode: 'EUR' } })
-    expect(response.status).toBe(422)
-    expect((await response.json()).fieldErrors).toEqual({ flatRateShipping: 'checkout.validation.flatRateShipping.lineCurrencyMismatch' })
-    expect(executed).toEqual([])
-    expect((await put({ flatRateShipping: { amount: '5', currencyCode: 'USD' } })).status).toBe(200)
-    expect((await put({ flatRateShipping: null })).status).toBe(200)
-  })
-
-  it('creates the link first and then its lines in list order', async () => {
-    seedLink()
-    const response = await POST(request('POST', {
-      name: 'Cart link',
-      checkoutType: 'simple_checkout',
-      cartTemplateLines: [
-        { productId: PRODUCT_ID, name: 'Coffee', quantity: 2, currencyCode: 'USD' },
-        { productId: PRODUCT_ID, name: 'Mug', quantity: 1, currencyCode: 'USD' },
-      ],
+  it('forwards a parent validation rejection without attempting child writes', async () => {
+    commandBus.execute.mockRejectedValueOnce(new CrudHttpError(422, {
+      error: 'Validation failed', fieldErrors: { 'cartTemplateLines.0.id': 'checkout.validation.cartTemplateLines.unknownId' },
     }))
-    expect(response.status).toBe(201)
-    expect(executed.map((entry) => entry.commandId)).toEqual([
-      'checkout.link.create',
-      'checkout.cartTemplate.create',
-      'checkout.cartTemplate.create',
-    ])
-    expect(executed[0]?.input).toEqual({ name: 'Cart link', checkoutType: 'simple_checkout' })
-    expect(liveLines().map((line) => [line.name, line.sortOrder])).toEqual([['Coffee', 0], ['Mug', 1]])
-  })
-
-  it('takes the checkout type of the template a new link is created from', async () => {
-    seedLink()
-    mockStore.templates.push({ id: TEMPLATE_ID, organizationId: ORG_ID, tenantId: TENANT_ID, checkoutType: 'simple_checkout', gatewayProviderKey: null, deletedAt: null })
-    const response = await POST(request('POST', {
-      templateId: TEMPLATE_ID,
-      cartTemplateLines: [{ productId: PRODUCT_ID, name: 'Coffee', quantity: 1, currencyCode: 'USD' }],
-    }))
-    expect(response.status).toBe(201)
-    expect(liveLines().map((line) => line.name)).toEqual(['Coffee'])
+    const response = await put({ cartTemplateLines: [{ id: LINE_A }] })
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ fieldErrors: { 'cartTemplateLines.0.id': 'checkout.validation.cartTemplateLines.unknownId' } })
+    expect(cartCommands()).toEqual([])
+    expect(response.headers.has('x-om-operation')).toBe(false)
   })
 
   it('returns the live lines ordered by sort order with the override as { amount, currencyCode }', async () => {

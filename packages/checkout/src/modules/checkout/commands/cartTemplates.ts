@@ -1,7 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { LockMode } from '@mikro-orm/core'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { onTransactionLifetimeComplete } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
@@ -16,6 +18,7 @@ import {
   type CheckoutLinkCartTemplateLineInput,
 } from '../data/validators'
 import { emitCheckoutEvent } from '../events'
+import { findConflictingCartTemplatePriceIndexes } from '../lib/cartTemplatePricing'
 import {
   assertFlatRateMatchesLineCurrency,
   CART_TEMPLATE_OVERRIDE_INVALID_MESSAGE,
@@ -66,7 +69,7 @@ type CartTemplateLineResult = { id: string; linkId: string }
 const LOCKED_LINK_MESSAGE = 'This link has active transactions and cannot be edited'
 
 function resolveEm(ctx: CommandRuntimeContext): EntityManager {
-  return ctx.container.resolve('em') as EntityManager
+  return ctx.transactionalEm ?? ctx.container.resolve('em') as EntityManager
 }
 
 async function lockedLinkError(): Promise<CrudHttpError> {
@@ -80,7 +83,7 @@ async function loadLink(em: EntityManager, linkId: string, scope: CheckoutScope)
     organizationId: scope.organizationId,
     tenantId: scope.tenantId,
     deletedAt: null,
-  }, undefined, scope)
+  }, em.isInTransaction?.() ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : undefined, scope)
 }
 
 async function loadUnlockedLink(
@@ -90,7 +93,10 @@ async function loadUnlockedLink(
   options: { requireSimpleCheckout: boolean },
 ): Promise<CheckoutLink> {
   const link = await loadLink(em, linkId, scope)
-  if (!link) throw new CrudHttpError(404, { error: 'Link not found' })
+  if (!link) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('checkout.errors.cartTemplate.linkNotFound', 'Link not found') })
+  }
   if (link.isLocked) throw await lockedLinkError()
   if (options.requireSimpleCheckout && link.checkoutType !== 'simple_checkout') {
     throw new CrudHttpError(422, { error: '[internal] Cart template lines belong only to simple checkout links' })
@@ -105,8 +111,20 @@ async function loadLiveLine(em: EntityManager, id: string, scope: CheckoutScope)
     tenantId: scope.tenantId,
     deletedAt: null,
   }, undefined, scope)
-  if (!row) throw new CrudHttpError(404, { error: 'Cart template line not found' })
+  if (!row) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('checkout.errors.cartTemplate.lineNotFound', 'Cart template line not found') })
+  }
   return row
+}
+
+async function refreshLiveLineAfterParentLock(ctx: CommandRuntimeContext, row: CheckoutLinkCartTemplate, scope: CheckoutScope): Promise<void> {
+  if (!ctx.transactionalEm) return
+  const refreshed = await ctx.transactionalEm.refresh(row)
+  if (!refreshed || row.deletedAt || row.tenantId !== scope.tenantId || row.organizationId !== scope.organizationId) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('checkout.errors.cartTemplate.lineNotFound', 'Cart template line not found') })
+  }
 }
 
 async function loadAnyLine(em: EntityManager, id: string, scope: CheckoutScope): Promise<CheckoutLinkCartTemplate | null> {
@@ -117,21 +135,36 @@ async function loadAnyLine(em: EntityManager, id: string, scope: CheckoutScope):
   }, undefined, scope)
 }
 
+async function stabilizeCartTemplateParent(ctx: CommandRuntimeContext, linkId: string, scope: CheckoutScope): Promise<void> {
+  const em = resolveEm(ctx)
+  const link = await findOneWithDecryption(em, CheckoutLink, { id: linkId, ...scope },
+    ctx.transactionalEm ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : undefined, scope)
+  if (link?.isLocked) throw await lockedLinkError()
+}
+
 async function loadLinkForUndo(em: EntityManager, linkId: string, scope: CheckoutScope): Promise<CheckoutLink | null> {
   const link = await loadLink(em, linkId, scope)
   if (link?.isLocked) throw await lockedLinkError()
   return link
 }
 
-function assertLineCurrency(link: CheckoutLink, siblings: CheckoutLinkCartTemplate[], currencyCode: string): void {
+async function assertLineCurrency(link: CheckoutLink, siblings: CheckoutLinkCartTemplate[], input: CheckoutLinkCartTemplateLineInput): Promise<void> {
+  const { currencyCode } = input
+  const { translate } = await resolveTranslations()
   if (siblings.some((sibling) => sibling.currencyCode !== currencyCode)) {
     throw new CrudHttpError(422, {
-      error: 'Validation failed',
+      error: translate('checkout.validation.failed', 'Validation failed'),
       fieldErrors: { currencyCode: CART_TEMPLATE_SINGLE_CURRENCY_MESSAGE },
     })
   }
+  if (findConflictingCartTemplatePriceIndexes([...siblings, input]).length > 0) {
+    throw new CrudHttpError(422, {
+      error: translate('checkout.validation.failed', 'Validation failed'),
+      fieldErrors: { unitPriceOverride: 'checkout.validation.cartTemplateLines.conflictingPrices' },
+    })
+  }
   validateDescriptorCurrencies(link.gatewayProviderKey ?? null, [currencyCode])
-  assertFlatRateMatchesLineCurrency(link.flatRateShipping?.currencyCode, currencyCode)
+  await assertFlatRateMatchesLineCurrency(link.flatRateShipping?.currencyCode, currencyCode)
 }
 
 async function resolveUnitPriceOverride(
@@ -162,7 +195,7 @@ function lineFields(input: CheckoutLinkCartTemplateLineInput, unitPriceOverride:
 }
 
 function touchLink(link: CheckoutLink | null): void {
-  if (link) link.updatedAt = new Date()
+  if (link) link.updatedAt = new Date(Math.max(Date.now(), (link.updatedAt?.getTime() ?? 0) + 1))
 }
 
 export function captureCartTemplateLineSnapshot(row: CheckoutLinkCartTemplate): CheckoutCartTemplateLineSnapshot {
@@ -226,22 +259,34 @@ function restoreLineFromSnapshot(em: EntityManager, row: CheckoutLinkCartTemplat
 
 async function captureLineAfter(ctx: CommandRuntimeContext, id: string): Promise<CheckoutCartTemplateLineSnapshot | null> {
   const scope = resolveCommandScope(ctx)
-  const row = await loadAnyLine(resolveEm(ctx).fork(), id, scope)
+  const em = resolveEm(ctx)
+  const row = await loadAnyLine(ctx.transactionalEm ? em : em.fork(), id, scope)
   return row ? captureCartTemplateLineSnapshot(row) : null
 }
 
+async function afterCommit(ctx: CommandRuntimeContext, effect: () => Promise<unknown>): Promise<void> {
+  if (ctx.transactionalEm && ctx.transactionLifetime) {
+    onTransactionLifetimeComplete(ctx.transactionalEm, async (outcome) => {
+      if (outcome === 'committed') await effect()
+    })
+    return
+  }
+  await effect()
+}
+
 async function emitLineEvent(
+  ctx: CommandRuntimeContext,
   eventId: 'checkout.cartTemplate.created' | 'checkout.cartTemplate.updated' | 'checkout.cartTemplate.deleted',
   linkId: string,
   templateLineId: string,
   scope: CheckoutScope,
 ): Promise<void> {
-  await emitCheckoutEvent(eventId, {
+  await afterCommit(ctx, () => emitCheckoutEvent(eventId, {
     linkId,
     templateLineId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
-  }, organizationEventScope(scope)).catch(() => undefined)
+  }, organizationEventScope(scope)).catch(() => undefined))
 }
 
 function lineLogTarget(snapshot: CheckoutCartTemplateLineSnapshot | null | undefined, fallbackId: string | null) {
@@ -257,15 +302,24 @@ function lineLogTarget(snapshot: CheckoutCartTemplateLineSnapshot | null | undef
 
 const createCartTemplateLineCommand: CommandHandler<Record<string, unknown>, CartTemplateLineResult> = {
   id: 'checkout.cartTemplate.create',
+  stabilizeReplay: async ({ ctx, logEntry }) => {
+    const saved = extractUndoPayload<CartTemplateLineUndoPayload>(logEntry)
+    const snapshot = saved?.before ?? saved?.after
+    if (snapshot) await stabilizeCartTemplateParent(ctx, snapshot.linkId, resolveUndoScope(ctx, snapshot))
+  },
+  atomicWrite: true,
+  atomicReplay: true,
+  prepareSnapshotInsideTransaction: true,
   async execute(rawInput, ctx) {
-    const input = parseCartTemplateInput(cartTemplateLineCreateSchema, rawInput)
+    const input = await parseCartTemplateInput(cartTemplateLineCreateSchema, rawInput)
     const scope = resolveCommandScope(ctx)
     const em = resolveEm(ctx)
     const link = await loadUnlockedLink(em, input.linkId, scope, { requireSimpleCheckout: true })
     const siblings = await loadLiveCartTemplateLines(em, link.id, scope)
-    assertLineCurrency(link, siblings, input.currencyCode)
+    await assertLineCurrency(link, siblings, input)
     const unitPriceOverride = await resolveUnitPriceOverride(ctx, scope, input.unitPriceOverride)
     const sortOrder = input.sortOrder ?? siblings.reduce((max, sibling) => Math.max(max, sibling.sortOrder + 1), 0)
+    await ctx.beforeTransactionalWrite?.(em, rawInput)
     const row = em.create(CheckoutLinkCartTemplate, {
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
@@ -276,7 +330,7 @@ const createCartTemplateLineCommand: CommandHandler<Record<string, unknown>, Car
     em.persist(row)
     touchLink(link)
     await em.flush()
-    await emitLineEvent('checkout.cartTemplate.created', link.id, row.id, scope)
+    await emitLineEvent(ctx, 'checkout.cartTemplate.created', link.id, row.id, scope)
     return { id: row.id, linkId: link.id }
   },
   captureAfter: async (_input, result, ctx) => captureLineAfter(ctx, result.id),
@@ -301,6 +355,7 @@ const createCartTemplateLineCommand: CommandHandler<Record<string, unknown>, Car
     row.deletedAt = new Date()
     touchLink(link)
     await em.flush()
+    await emitLineEvent(ctx, 'checkout.cartTemplate.deleted', after.linkId, row.id, scope)
   },
   redo: async ({ logEntry, ctx }) => {
     const after = resolveRedoSnapshot<CheckoutCartTemplateLineSnapshot>(logEntry)
@@ -311,32 +366,42 @@ const createCartTemplateLineCommand: CommandHandler<Record<string, unknown>, Car
     const row = restoreLineFromSnapshot(em, await loadAnyLine(em, after.id, scope), after)
     touchLink(link)
     await em.flush()
-    await emitLineEvent('checkout.cartTemplate.created', after.linkId, row.id, scope)
+    await emitLineEvent(ctx, 'checkout.cartTemplate.created', after.linkId, row.id, scope)
     return { id: row.id, linkId: after.linkId }
   },
 }
 
 const updateCartTemplateLineCommand: CommandHandler<Record<string, unknown>, CartTemplateLineResult> = {
   id: 'checkout.cartTemplate.update',
+  stabilizeReplay: async ({ ctx, logEntry }) => {
+    const saved = extractUndoPayload<CartTemplateLineUndoPayload>(logEntry)
+    const snapshot = saved?.before ?? saved?.after
+    if (snapshot) await stabilizeCartTemplateParent(ctx, snapshot.linkId, resolveUndoScope(ctx, snapshot))
+  },
+  atomicWrite: true,
+  atomicReplay: true,
+  prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const scope = resolveCommandScope(ctx)
     const row = await loadAnyLine(resolveEm(ctx), readCommandId(rawInput, 'Cart template line id is required'), scope)
     return row && !row.deletedAt ? { before: captureCartTemplateLineSnapshot(row) } : {}
   },
   async execute(rawInput, ctx) {
-    const input = parseCartTemplateInput(cartTemplateLineUpdateSchema, rawInput)
+    const input = await parseCartTemplateInput(cartTemplateLineUpdateSchema, rawInput)
     const scope = resolveCommandScope(ctx)
     const em = resolveEm(ctx)
     const row = await loadLiveLine(em, input.id, scope)
     const link = await loadUnlockedLink(em, row.linkId, scope, { requireSimpleCheckout: true })
+    await refreshLiveLineAfterParentLock(ctx, row, scope)
     const siblings = (await loadLiveCartTemplateLines(em, link.id, scope)).filter((sibling) => sibling.id !== row.id)
-    assertLineCurrency(link, siblings, input.currencyCode)
+    await assertLineCurrency(link, siblings, input)
     const unitPriceOverride = await resolveUnitPriceOverride(ctx, scope, input.unitPriceOverride)
+    await ctx.beforeTransactionalWrite?.(em, rawInput)
     Object.assign(row, lineFields(input, unitPriceOverride))
     if (input.sortOrder !== undefined) row.sortOrder = input.sortOrder
     touchLink(link)
     await em.flush()
-    await emitLineEvent('checkout.cartTemplate.updated', link.id, row.id, scope)
+    await emitLineEvent(ctx, 'checkout.cartTemplate.updated', link.id, row.id, scope)
     return { id: row.id, linkId: link.id }
   },
   captureAfter: async (_input, result, ctx) => captureLineAfter(ctx, result.id),
@@ -363,11 +428,20 @@ const updateCartTemplateLineCommand: CommandHandler<Record<string, unknown>, Car
     Object.assign(row, snapshotRowData(before))
     touchLink(link)
     await em.flush()
+    await emitLineEvent(ctx, 'checkout.cartTemplate.updated', before.linkId, row.id, scope)
   },
 }
 
 const deleteCartTemplateLineCommand: CommandHandler<Record<string, unknown>, CartTemplateLineResult> = {
   id: 'checkout.cartTemplate.delete',
+  stabilizeReplay: async ({ ctx, logEntry }) => {
+    const saved = extractUndoPayload<CartTemplateLineUndoPayload>(logEntry)
+    const snapshot = saved?.before ?? saved?.after
+    if (snapshot) await stabilizeCartTemplateParent(ctx, snapshot.linkId, resolveUndoScope(ctx, snapshot))
+  },
+  atomicWrite: true,
+  atomicReplay: true,
+  prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const scope = resolveCommandScope(ctx)
     const row = await loadAnyLine(resolveEm(ctx), readCommandId(rawInput, 'Cart template line id is required'), scope)
@@ -379,10 +453,12 @@ const deleteCartTemplateLineCommand: CommandHandler<Record<string, unknown>, Car
     const em = resolveEm(ctx)
     const row = await loadLiveLine(em, id, scope)
     const link = await loadUnlockedLink(em, row.linkId, scope, { requireSimpleCheckout: false })
+    await refreshLiveLineAfterParentLock(ctx, row, scope)
+    await ctx.beforeTransactionalWrite?.(em, rawInput)
     row.deletedAt = new Date()
     touchLink(link)
     await em.flush()
-    await emitLineEvent('checkout.cartTemplate.deleted', link.id, row.id, scope)
+    await emitLineEvent(ctx, 'checkout.cartTemplate.deleted', link.id, row.id, scope)
     return { id: row.id, linkId: link.id }
   },
   buildLog: async ({ result, snapshots }) => {
@@ -401,9 +477,10 @@ const deleteCartTemplateLineCommand: CommandHandler<Record<string, unknown>, Car
     const scope = resolveUndoScope(ctx, before)
     const em = resolveEm(ctx)
     const link = await loadLinkForUndo(em, before.linkId, scope)
-    restoreLineFromSnapshot(em, await loadAnyLine(em, before.id, scope), before)
+    const row = restoreLineFromSnapshot(em, await loadAnyLine(em, before.id, scope), before)
     touchLink(link)
     await em.flush()
+    await emitLineEvent(ctx, 'checkout.cartTemplate.created', before.linkId, row.id, scope)
   },
 }
 
@@ -418,14 +495,22 @@ function captureOrder(linkId: string, scope: CheckoutScope, rows: CheckoutLinkCa
 
 const reorderCartTemplateLinesCommand: CommandHandler<Record<string, unknown>, { linkId: string }> = {
   id: 'checkout.cartTemplate.reorder',
+  stabilizeReplay: async ({ ctx, logEntry }) => {
+    const saved = extractUndoPayload<CartTemplateReorderUndoPayload>(logEntry)
+    const snapshot = saved?.before ?? saved?.after
+    if (snapshot) await stabilizeCartTemplateParent(ctx, snapshot.linkId, resolveUndoScope(ctx, snapshot))
+  },
+  atomicWrite: true,
+  atomicReplay: true,
+  prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
-    const input = parseCartTemplateInput(cartTemplateLinesReorderSchema, rawInput)
+    const input = await parseCartTemplateInput(cartTemplateLinesReorderSchema, rawInput)
     const scope = resolveCommandScope(ctx)
     const rows = await loadLiveCartTemplateLines(resolveEm(ctx), input.linkId, scope)
     return { before: captureOrder(input.linkId, scope, rows) }
   },
   async execute(rawInput, ctx) {
-    const input = parseCartTemplateInput(cartTemplateLinesReorderSchema, rawInput)
+    const input = await parseCartTemplateInput(cartTemplateLinesReorderSchema, rawInput)
     const scope = resolveCommandScope(ctx)
     const em = resolveEm(ctx)
     const link = await loadUnlockedLink(em, input.linkId, scope, { requireSimpleCheckout: true })
@@ -437,22 +522,24 @@ const reorderCartTemplateLinesCommand: CommandHandler<Record<string, unknown>, {
     if (!namesEveryRowOnce) {
       throw new CrudHttpError(422, { error: '[internal] orderedIds must name every live cart template line of the link once' })
     }
+    await ctx.beforeTransactionalWrite?.(em, rawInput)
     input.orderedIds.forEach((id, index) => {
       const row = rowsById.get(id)
       if (row) row.sortOrder = index
     })
     touchLink(link)
     await em.flush()
-    await emitCheckoutEvent('checkout.cartTemplate.reordered', {
+    await afterCommit(ctx, () => emitCheckoutEvent('checkout.cartTemplate.reordered', {
       linkId: link.id,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
-    }, organizationEventScope(scope)).catch(() => undefined)
+    }, organizationEventScope(scope)).catch(() => undefined))
     return { linkId: link.id }
   },
   captureAfter: async (_input, result, ctx) => {
     const scope = resolveCommandScope(ctx)
-    const rows = await loadLiveCartTemplateLines(resolveEm(ctx).fork(), result.linkId, scope)
+    const em = resolveEm(ctx)
+    const rows = await loadLiveCartTemplateLines(ctx.transactionalEm ? em : em.fork(), result.linkId, scope)
     return captureOrder(result.linkId, scope, rows)
   },
   buildLog: async ({ result, snapshots }) => {
@@ -484,6 +571,9 @@ const reorderCartTemplateLinesCommand: CommandHandler<Record<string, unknown>, {
     }
     touchLink(link)
     await em.flush()
+    await afterCommit(ctx, () => emitCheckoutEvent('checkout.cartTemplate.reordered', {
+      linkId: before.linkId, tenantId: scope.tenantId, organizationId: scope.organizationId,
+    }, organizationEventScope(scope)).catch(() => undefined))
   },
 }
 

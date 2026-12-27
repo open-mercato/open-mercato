@@ -1,8 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { z } from 'zod'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CommandExecuteResult, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { compareDecimals } from '@open-mercato/shared/lib/decimal'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { moneyFromColumns } from '@open-mercato/shared/lib/db/moneyColumns'
@@ -14,6 +15,7 @@ import { resolveMoneyColumnsInput, toIsoString, validateDescriptorCurrencies, ty
 const CURRENCY_RULE_MESSAGES = new Set([
   'checkout.validation.cartTemplateLines.singleCurrency',
   'checkout.validation.cartTemplateLines.overrideCurrency',
+  'checkout.validation.cartTemplateLines.conflictingPrices',
 ])
 
 export const CART_TEMPLATE_SINGLE_CURRENCY_MESSAGE = 'checkout.validation.cartTemplateLines.singleCurrency'
@@ -21,38 +23,40 @@ export const CART_TEMPLATE_OVERRIDE_INVALID_MESSAGE = 'checkout.validation.cartT
 export const FLAT_RATE_LINE_CURRENCY_MISMATCH_MESSAGE = 'checkout.validation.flatRateShipping.lineCurrencyMismatch'
 
 /** The link flat rate is quoted only in the cart currency, so it must use the lines' currency (422). */
-export function assertFlatRateMatchesLineCurrency(
+export async function assertFlatRateMatchesLineCurrency(
   flatRateCurrencyCode: string | null | undefined,
   lineCurrencyCode: string | null | undefined,
-): void {
+): Promise<void> {
   if (!flatRateCurrencyCode || !lineCurrencyCode || flatRateCurrencyCode === lineCurrencyCode) return
+  const { translate } = await resolveTranslations()
   throw new CrudHttpError(422, {
-    error: 'Validation failed',
+    error: translate('checkout.validation.failed', 'Validation failed'),
     fieldErrors: { flatRateShipping: FLAT_RATE_LINE_CURRENCY_MISMATCH_MESSAGE },
   })
 }
 
 /** A currency rule answers 422 (spec §4.3); any other schema issue answers 400. */
-export function toCartTemplateValidationError(
+export async function toCartTemplateValidationError(
   error: z.ZodError,
   pathPrefix: Array<string | number> = [],
-): CrudHttpError {
+): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
   const fieldErrors: Record<string, string> = {}
   for (const issue of error.issues) {
     const path = [...pathPrefix, ...issue.path].map((part) => String(part)).join('.') || 'cartTemplateLines'
     if (!fieldErrors[path]) fieldErrors[path] = issue.message
   }
   const status = error.issues.every((issue) => CURRENCY_RULE_MESSAGES.has(issue.message)) ? 422 : 400
-  return new CrudHttpError(status, { error: 'Validation failed', fieldErrors })
+  return new CrudHttpError(status, { error: translate('checkout.validation.failed', 'Validation failed'), fieldErrors })
 }
 
-export function parseCartTemplateInput<TSchema extends z.ZodType>(
+export async function parseCartTemplateInput<TSchema extends z.ZodType>(
   schema: TSchema,
   input: unknown,
   pathPrefix: Array<string | number> = [],
-): z.infer<TSchema> {
+): Promise<z.infer<TSchema>> {
   const result = schema.safeParse(input)
-  if (!result.success) throw toCartTemplateValidationError(result.error, pathPrefix)
+  if (!result.success) throw await toCartTemplateValidationError(result.error, pathPrefix)
   return result.data
 }
 
@@ -139,10 +143,11 @@ export async function prepareLinkCartTemplateLines(params: {
   container: MoneyContainer
   scope: CheckoutScope
 }): Promise<CheckoutLinkCartTemplateLineInput[]> {
-  const lines = parseCartTemplateInput(checkoutLinkCartTemplateLinesSchema, params.rawLines, ['cartTemplateLines'])
+  const lines = await parseCartTemplateInput(checkoutLinkCartTemplateLinesSchema, params.rawLines, ['cartTemplateLines'])
+  const { translate } = await resolveTranslations()
   if (lines.length > 0 && params.target.checkoutType !== 'simple_checkout') {
     throw new CrudHttpError(422, {
-      error: 'Validation failed',
+      error: translate('checkout.validation.failed', 'Validation failed'),
       fieldErrors: { cartTemplateLines: 'checkout.validation.cartTemplateLines.simpleCheckoutOnly' },
     })
   }
@@ -152,7 +157,7 @@ export async function prepareLinkCartTemplateLines(params: {
     if (!line.id) return
     if (!knownIds.has(line.id) || seenIds.has(line.id)) {
       throw new CrudHttpError(422, {
-        error: 'Validation failed',
+        error: translate('checkout.validation.failed', 'Validation failed'),
         fieldErrors: { [`cartTemplateLines.${index}.id`]: 'checkout.validation.cartTemplateLines.unknownLine' },
       })
     }
@@ -160,7 +165,7 @@ export async function prepareLinkCartTemplateLines(params: {
   })
   if (lines[0]) {
     validateDescriptorCurrencies(params.target.gatewayProviderKey, [lines[0].currencyCode])
-    assertFlatRateMatchesLineCurrency(params.target.flatRateCurrencyCode, lines[0].currencyCode)
+    await assertFlatRateMatchesLineCurrency(params.target.flatRateCurrencyCode, lines[0].currencyCode)
   }
   for (const [index, line] of lines.entries()) {
     await resolveMoneyColumnsInput(params.container, params.scope, line.unitPriceOverride ?? null, {
@@ -201,10 +206,14 @@ export async function syncLinkCartTemplateLines(params: {
   linkId: string
   lines: CheckoutLinkCartTemplateLineInput[]
   existingRows: CheckoutLinkCartTemplate[]
+  onCommand?: (execution: CommandExecuteResult<unknown>, commandId: string) => void
 }): Promise<void> {
-  const { commandBus, ctx, linkId, lines, existingRows } = params
-  const execute = <TResult>(commandId: string, input: Record<string, unknown>) =>
-    commandBus.execute<Record<string, unknown>, TResult>(commandId, { input, ctx })
+  const { commandBus, ctx, linkId, lines, existingRows, onCommand } = params
+  const execute = async <TResult>(commandId: string, input: Record<string, unknown>) => {
+    const execution = await commandBus.execute<Record<string, unknown>, TResult>(commandId, { input, ctx })
+    onCommand?.(execution, commandId)
+    return execution
+  }
   const targetCurrency = lines[0]?.currencyCode
   const switchesCurrency = targetCurrency !== undefined && existingRows.some((row) => row.currencyCode !== targetCurrency)
   const keptRows = new Map(switchesCurrency ? [] : existingRows.map((row) => [row.id, row]))

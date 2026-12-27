@@ -9,6 +9,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CheckoutLink, CheckoutLinkCartTemplate } from '../data/entities'
 import { readCustomerAuth } from './cartCheckoutView'
 import { loadLiveCartTemplateLines } from './cartTemplateLines'
+import { cartTemplatePricesEqual, findConflictingCartTemplatePriceIndexes } from './cartTemplatePricing'
 import { isCheckoutLinkPublic, readCheckoutAccessCookie, verifyCheckoutAccessToken } from './utils'
 
 export const LINK_USAGE_LIMIT_REACHED_CODE = 'link_usage_limit_reached'
@@ -98,7 +99,9 @@ export async function resolveCheckoutLinkCartBuyer(
   }
 }
 
-type CartLinesAddOutcome = { status: string; reason?: string }
+type CartLinesAddOutcome =
+  | { status: 'added' | 'merged'; line?: { id: string } }
+  | { status: 'rejected'; reason?: string }
 
 function unitPriceOverrideInput(line: CheckoutLinkCartTemplate): { unitPriceOverride?: { amount: Money; basis: 'gross' } } {
   return line.unitPriceOverride ? { unitPriceOverride: { amount: moneyFromColumns(line.unitPriceOverride), basis: 'gross' } } : {}
@@ -118,6 +121,9 @@ export async function seedCartFromCheckoutLink(params: {
   locale: string
 }): Promise<{ cartId: string }> {
   const { container, commandBus, link, lines, customerUserId, locale } = params
+  if (findConflictingCartTemplatePriceIndexes(lines).length > 0) {
+    throw checkoutLinkUnavailableError('template lines with conflicting prices would merge')
+  }
   const { ctx: trustedCtx, auditMetadata } = buildTrustedCommandContext({
     tenantId: link.tenantId,
     organizationId: link.organizationId,
@@ -143,6 +149,7 @@ export async function seedCartFromCheckoutLink(params: {
     metadata: auditMetadata,
   })
   const cartId = created.result.cartId
+  const templatePriceByCartLineId = new Map<string, CheckoutLinkCartTemplate>()
 
   for (const line of lines) {
     const { result } = await commandBus.execute<Record<string, unknown>, CartLinesAddOutcome>('cart.lines.add', {
@@ -170,6 +177,14 @@ export async function seedCartFromCheckoutLink(params: {
       })
       throw error
     }
+    const cartLineId = result.line?.id
+    if (result.status === 'merged') {
+      const previousLine = cartLineId ? templatePriceByCartLineId.get(cartLineId) : null
+      if (!previousLine || !cartTemplatePricesEqual(previousLine, line)) {
+        throw checkoutLinkUnavailableError('template lines with conflicting or unknown prices merged')
+      }
+    }
+    if (cartLineId) templatePriceByCartLineId.set(cartLineId, line)
   }
   return { cartId }
 }

@@ -198,6 +198,86 @@ describe('seedCartFromCheckoutLink', () => {
     expect(result).toEqual({ cartId: 'cart-1' })
     expect(JSON.stringify(result)).not.toContain(CART_TOKEN)
   })
+
+  it.each([
+    ['10', '20'],
+    ['20', '10'],
+    ['10', null],
+    [null, '10'],
+  ])('refuses duplicate product/variant prices %p and %p before creating a cart', async (firstPrice, secondPrice) => {
+    const { bus, execute } = makeBus()
+    const override = (amount: string | null) => amount === null ? null : { amount, currencyCode: 'EUR', currencyDecimalPlaces: 2 }
+
+    await expect(seed(bus, [
+      makeLine({ id: 'line-a', unitPriceOverride: override(firstPrice) }),
+      makeLine({ id: 'line-b', unitPriceOverride: override(secondPrice) }),
+    ])).rejects.toMatchObject({ status: 422, body: expect.objectContaining({ code: 'link_unavailable' }) })
+
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['10', '10.0'],
+    [null, null],
+  ])('allows equal prices %p and %p to merge onto the same cart line', async (firstPrice, secondPrice) => {
+    const { bus, execute } = makeBus([
+      { status: 'added', line: { id: 'cart-line-1' } },
+      { status: 'merged', line: { id: 'cart-line-1' } },
+    ])
+    const override = (amount: string | null) => amount === null ? null : { amount, currencyCode: 'EUR', currencyDecimalPlaces: 2 }
+
+    await expect(seed(bus, [
+      makeLine({ id: 'line-a', unitPriceOverride: override(firstPrice) }),
+      makeLine({ id: 'line-b', unitPriceOverride: override(secondPrice) }),
+    ])).resolves.toEqual({ cartId: 'cart-1' })
+
+    expect(execute.mock.calls.filter(([commandId]) => commandId === 'cart.lines.add')).toHaveLength(2)
+  })
+
+  it.each([
+    ['10', '20'],
+    ['20', '10'],
+    ['10', null],
+    [null, '10'],
+  ])('refuses conflicting prices %p and %p when an implicit variant merges with an explicit one', async (firstPrice, secondPrice) => {
+    const { bus, execute } = makeBus([
+      { status: 'added', line: { id: 'cart-line-1' } },
+      { status: 'merged', line: { id: 'cart-line-1' } },
+    ])
+    const override = (amount: string | null) => amount === null ? null : { amount, currencyCode: 'EUR', currencyDecimalPlaces: 2 }
+
+    await expect(seed(bus, [
+      makeLine({ id: 'line-a', variantId: null, unitPriceOverride: override(firstPrice) }),
+      makeLine({ id: 'line-b', variantId: 'default-variant', unitPriceOverride: override(secondPrice) }),
+    ])).rejects.toMatchObject({ status: 422, body: expect.objectContaining({ code: 'link_unavailable' }) })
+    expect(execute.mock.calls.filter(([commandId]) => commandId === 'cart.create')).toHaveLength(1)
+    expect(execute.mock.calls.filter(([commandId]) => commandId === 'cart.lines.add')).toHaveLength(2)
+  })
+
+  it('allows an implicit variant to merge with an explicit variant at the same fixed price', async () => {
+    const { bus } = makeBus([
+      { status: 'added', line: { id: 'cart-line-1' } },
+      { status: 'merged', line: { id: 'cart-line-1' } },
+    ])
+
+    await expect(seed(bus, [
+      makeLine({ id: 'line-a', variantId: null, unitPriceOverride: { amount: '10', currencyCode: 'EUR', currencyDecimalPlaces: 2 } }),
+      makeLine({ id: 'line-b', variantId: 'default-variant', unitPriceOverride: { amount: '10.0', currencyCode: 'EUR', currencyDecimalPlaces: 2 } }),
+    ])).resolves.toEqual({ cartId: 'cart-1' })
+  })
+
+  it.each([
+    { status: 'merged' },
+    { status: 'merged', line: { id: 'unknown-cart-line' } },
+  ])('refuses a merge whose previous line price cannot be verified: %p', async (merged) => {
+    const { bus } = makeBus([
+      { status: 'added', line: { id: 'cart-line-1' } },
+      merged,
+    ])
+
+    await expect(seed(bus, [makeLine({ id: 'line-a' }), makeLine({ id: 'line-b' })]))
+      .rejects.toMatchObject({ status: 422, body: expect.objectContaining({ code: 'link_unavailable' }) })
+  })
 })
 
 describe('resolveCheckoutLinkCartBuyer', () => {

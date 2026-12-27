@@ -3,16 +3,12 @@ import { z } from 'zod'
 import type { FilterQuery } from '@mikro-orm/postgresql'
 import { findAndCountWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
-import { CheckoutLink, CheckoutLinkTemplate } from '../../data/entities'
+import { CheckoutLink } from '../../data/entities'
 import { checkoutLinkCartTemplateLinesSchema, createLinkSchema } from '../../data/validators'
 import { serializeLinkRecord } from '../../commands/links'
 import {
-  prepareLinkCartTemplateLines,
-  resolveCartTemplateTarget,
   splitCartTemplateLinesBody,
-  syncLinkCartTemplateLines,
 } from '../../lib/cartTemplateLines'
-import { requireCheckoutScope } from '../../lib/utils'
 import {
   attachOperationMetadataHeader,
   buildCommandRuntimeContext,
@@ -79,33 +75,14 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const { auth, container, commandBus, em } = await requireAdminContext(req)
+    const { auth, container, commandBus } = await requireAdminContext(req)
     const body = await req.json().catch(() => ({}))
     const { linkBody, rawLines, present } = splitCartTemplateLinesBody(body)
-    const scope = requireCheckoutScope({ auth })
     const ctx = buildCommandRuntimeContext(req, container, auth)
-    const template = present && typeof linkBody.templateId === 'string'
-      ? await findOneWithDecryption(em, CheckoutLinkTemplate, {
-          id: linkBody.templateId,
-          organizationId: scope.organizationId,
-          tenantId: scope.tenantId,
-          deletedAt: null,
-        }, undefined, scope)
-      : null
-    const lines = present
-      ? await prepareLinkCartTemplateLines({
-          rawLines,
-          target: resolveCartTemplateTarget(linkBody, template),
-          existingRows: [],
-          container,
-          scope,
-        })
-      : null
     const { result, logEntry } = await commandBus.execute<Record<string, unknown>, { id: string; slug: string }>('checkout.link.create', {
-      input: linkBody,
+      input: { ...linkBody, ...(present ? { cartTemplateLines: rawLines } : {}) },
       ctx,
     })
-    if (lines) await syncLinkCartTemplateLines({ commandBus, ctx, linkId: result.id, lines, existingRows: [] })
     return attachOperationMetadataHeader(
       NextResponse.json(result, { status: 201 }),
       logEntry,
@@ -205,7 +182,7 @@ export const openApi = {
     },
     POST: {
       summary: 'Create a checkout link',
-      description: 'Optional `cartTemplateLines` (simple checkout links only) is validated as a whole and saved in order after the link.',
+      description: 'Optional `cartTemplateLines` (simple checkout links only) is validated and saved atomically with the link, with one undoable operation.',
       requestBody: {
         schema: createLinkSchema.safeExtend({ cartTemplateLines: checkoutLinkCartTemplateLinesSchema.optional() }),
       },

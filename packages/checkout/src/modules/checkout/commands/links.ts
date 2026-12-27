@@ -1,9 +1,10 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { onTransactionLifetimeComplete } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { buildCustomFieldResetMap, loadCustomFieldSnapshot } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { setCustomFieldsIfAny } from '@open-mercato/shared/lib/commands/helpers'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
@@ -18,6 +19,13 @@ import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_g
 import { CheckoutLink, CheckoutLinkTemplate, CheckoutTransaction } from '../data/entities'
 import { createLinkSchema, withSimpleCheckoutPricingDefault, updateLinkSchema } from '../data/validators'
 import { CHECKOUT_ENTITY_IDS } from '../lib/constants'
+import { assertFlatRateMatchesLineCurrency, loadLiveCartTemplateLines, splitCartTemplateLinesBody } from '../lib/cartTemplateLines'
+import {
+  assertAggregateReplayVersion, captureAggregateLines, isAggregateParentWrite, lockCheckoutLinkAggregate,
+  readAggregateChildOperations, recordAggregateUndoVersion, redoAggregateChildren,
+  resolveLinkCommandEm, saveAggregateLines, touchCheckoutLinkVersion, undoAggregateChildren,
+  type CartTemplateChildOperation,
+} from './linkCartTemplateAggregate'
 import {
   ensureGatewayProviderConfigured,
   type PaymentGatewayDescriptorService,
@@ -53,9 +61,20 @@ import {
 const ACTIVE_TRANSACTION_STATUSES = ['pending', 'processing']
 const logger = createLogger('checkout').child({ component: 'links' })
 
+async function emitLinkEvent(ctx: CommandRuntimeContext, ...args: Parameters<typeof emitCheckoutEvent>): Promise<void> {
+  if (ctx.transactionalEm && ctx.transactionLifetime) {
+    onTransactionLifetimeComplete(ctx.transactionalEm, async (outcome) => {
+      if (outcome === 'committed') await emitCheckoutEvent(...args)
+    })
+    return
+  }
+  await emitCheckoutEvent(...args)
+}
+
 type CheckoutLinkUndoPayload = {
   before?: CheckoutLinkSnapshot | null
   after?: CheckoutLinkSnapshot | null
+  cartTemplateChildren?: CartTemplateChildOperation[]
 }
 
 async function resolveRestoredLinkSlug(
@@ -76,11 +95,28 @@ async function resolveRestoredLinkSlug(
 
 const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; slug: string; roundedAmounts?: CheckoutRoundedAmount[] }> = {
   id: 'checkout.link.create',
+  stabilizeReplay: async ({ ctx, logEntry }) => {
+    const saved = extractUndoPayload<CheckoutLinkUndoPayload>(logEntry)
+    const snapshot = saved?.before ?? saved?.after
+    if (snapshot) {
+      resolveUndoScope(ctx, snapshot)
+      await lockCheckoutLinkAggregate(ctx, snapshot.id)
+    }
+  },
+  atomicWrite: true,
+  atomicReplay: true,
   async execute(rawInput, ctx) {
     const { parsed, customFields } = parseCheckoutInput(withSimpleCheckoutPricingDefault(rawInput), createLinkSchema.parse)
     const scope = resolveCommandScope(ctx)
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = resolveLinkCommandEm(ctx)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
+    await ctx.beforeTransactionalWrite?.(em, rawInput)
+    const aggregate = splitCartTemplateLinesBody(rawInput)
+    if (aggregate.present) {
+      return saveAggregateLines(ctx, aggregate.rawLines,
+        async (parentCtx) => await createLinkCommand.execute(aggregate.linkBody, parentCtx),
+        (result) => result.id)
+    }
 
     let sourceValues = parsed
     let templateCustomFields: Record<string, unknown> = {}
@@ -137,13 +173,14 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
     await em.flush()
     await setCustomFieldsIfAny({
       dataEngine,
+      ...(ctx.transactionalEm ? { transactionalEm: ctx.transactionalEm } : {}),
       entityId: CHECKOUT_ENTITY_IDS.link,
       recordId: link.id,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       values: { ...templateCustomFields, ...customFields },
     })
-    await emitCheckoutEvent('checkout.link.created', {
+    await emitLinkEvent(ctx, 'checkout.link.created', {
       id: link.id,
       slug: link.slug,
       status: link.status,
@@ -151,7 +188,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
       organizationId: scope.organizationId,
     }, organizationEventScope(scope)).catch(() => undefined)
     if (link.status === 'active') {
-      await emitCheckoutEvent('checkout.link.published', {
+      await emitLinkEvent(ctx, 'checkout.link.published', {
         id: link.id,
         slug: link.slug,
         tenantId: scope.tenantId,
@@ -160,9 +197,10 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
     }
     return { id: link.id, slug: link.slug, ...(roundedAmounts.length > 0 ? { roundedAmounts } : {}) }
   },
-  captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const link = await findOneWithDecryption(em, CheckoutLink, { id: result.id })
+  captureAfter: async (input, result, ctx) => {
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    const scope = resolveCommandScope(ctx)
+    const link = await findOneWithDecryption(em, CheckoutLink, { id: result.id, ...scope }, undefined, scope)
     if (!link) return null
     const custom = await loadCustomFieldSnapshot(em, {
       entityId: CHECKOUT_ENTITY_IDS.link,
@@ -170,7 +208,9 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
       tenantId: link.tenantId,
       organizationId: link.organizationId,
     })
-    return captureLinkSnapshot(link, custom)
+    const snapshot = captureLinkSnapshot(link, custom)
+    if (splitCartTemplateLinesBody(input).present) snapshot.cartTemplateLines = await captureAggregateLines(ctx, link.id)
+    return snapshot
   },
   buildLog: async ({ result, snapshots }) => {
     const { translate } = await resolveTranslations()
@@ -185,20 +225,27 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
       payload: {
         undo: {
           after: after ?? null,
+          ...(readAggregateChildOperations(result) ? { cartTemplateChildren: readAggregateChildOperations(result) } : {}),
         } satisfies CheckoutLinkUndoPayload,
       },
     }
   },
   undo: async ({ logEntry, ctx }) => {
-    const after = extractUndoPayload<CheckoutLinkUndoPayload>(logEntry)?.after
+    const undo = extractUndoPayload<CheckoutLinkUndoPayload>(logEntry)
+    const after = undo?.after
     if (!after) return
+    if (after.cartTemplateLines) {
+      await assertAggregateReplayVersion(ctx, logEntry, after, 'undo')
+      await undoAggregateChildren(ctx, after.id, undo?.cartTemplateChildren ?? [])
+    }
     const scope = resolveUndoScope(ctx, after)
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = resolveLinkCommandEm(ctx)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     const reset = buildCustomFieldResetMap(undefined, after.custom)
     if (Object.keys(reset).length) {
       await setCustomFieldsIfAny({
         dataEngine,
+        ...(ctx.transactionalEm ? { transactionalEm: ctx.transactionalEm } : {}),
         entityId: CHECKOUT_ENTITY_IDS.link,
         recordId: after.id,
         tenantId: after.tenantId,
@@ -210,13 +257,21 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
     const link = await em.findOne(CheckoutLink, { id: after.id, ...scope })
     if (!link) return
     link.deletedAt = new Date()
+    touchCheckoutLinkVersion(link)
     await em.flush()
+    if (after.cartTemplateLines) {
+      await recordAggregateUndoVersion(ctx, logEntry, link)
+      await emitLinkEvent(ctx, 'checkout.link.deleted', { id: link.id, slug: link.slug,
+        tenantId: link.tenantId, organizationId: link.organizationId }, organizationEventScope(link))
+    }
   },
   redo: async ({ logEntry, ctx }) => {
     const after = resolveRedoSnapshot<CheckoutLinkSnapshot>(logEntry)
     if (!after) throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for checkout link create' })
     const scope = resolveUndoScope(ctx, after)
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = resolveLinkCommandEm(ctx)
+    if (after.cartTemplateLines) await assertAggregateReplayVersion(ctx, logEntry, { ...after, cartTemplateLines: [] }, 'redo')
+    await ctx.beforeTransactionalWrite?.(em, {})
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     let link = await findOneWithDecryption(em, CheckoutLink, { id: after.id, ...scope }, {}, scope)
     if (link) {
@@ -235,6 +290,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
     if (Object.keys(reset).length) {
       await setCustomFieldsIfAny({
         dataEngine,
+        ...(ctx.transactionalEm ? { transactionalEm: ctx.transactionalEm } : {}),
         entityId: CHECKOUT_ENTITY_IDS.link,
         recordId: after.id,
         tenantId: after.tenantId,
@@ -243,7 +299,7 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
         notify: false,
       })
     }
-    await emitCheckoutEvent('checkout.link.created', {
+    await emitLinkEvent(ctx, 'checkout.link.created', {
       id: link.id,
       slug: link.slug,
       status: link.status,
@@ -251,23 +307,41 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
       organizationId: after.organizationId,
     }, organizationEventScope(after)).catch(() => undefined)
     if (link.status === 'active') {
-      await emitCheckoutEvent('checkout.link.published', {
+      await emitLinkEvent(ctx, 'checkout.link.published', {
         id: link.id,
         slug: link.slug,
         tenantId: after.tenantId,
         organizationId: after.organizationId,
       }).catch(() => undefined)
     }
-    return { id: link.id, slug: link.slug }
+    touchCheckoutLinkVersion(link)
+    await em.flush()
+    const result = { id: link.id, slug: link.slug }
+    if (after.cartTemplateLines) {
+      const undo = extractUndoPayload<CheckoutLinkUndoPayload>(logEntry)
+      return redoAggregateChildren(ctx, link.id, undo?.cartTemplateChildren ?? [], result)
+    }
+    return result
   },
 }
 
 const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slug: string; roundedAmounts?: CheckoutRoundedAmount[] }> = {
   id: 'checkout.link.update',
+  stabilizeReplay: async ({ ctx, logEntry }) => {
+    const saved = extractUndoPayload<CheckoutLinkUndoPayload>(logEntry)
+    const snapshot = saved?.before ?? saved?.after
+    if (snapshot) {
+      resolveUndoScope(ctx, snapshot)
+      await lockCheckoutLinkAggregate(ctx, snapshot.id)
+    }
+  },
+  atomicWrite: true,
+  atomicReplay: true,
+  prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const { parsed } = parseCheckoutInput(rawInput, updateLinkSchema.parse)
     const scope = resolveCommandScope(ctx)
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = resolveLinkCommandEm(ctx)
     const link = await findOneWithDecryption(em, CheckoutLink, {
       id: parsed.id,
       organizationId: scope.organizationId,
@@ -281,20 +355,17 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
       tenantId: link.tenantId,
       organizationId: link.organizationId,
     })
-    return { before: captureLinkSnapshot(link, custom) }
+    const before = captureLinkSnapshot(link, custom)
+    if (splitCartTemplateLinesBody(rawInput).present) before.cartTemplateLines = await captureAggregateLines(ctx, link.id)
+    return { before }
   },
   async execute(rawInput, ctx) {
     const { parsed, customFields } = parseCheckoutInput(rawInput, updateLinkSchema.parse)
     const scope = resolveCommandScope(ctx)
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = resolveLinkCommandEm(ctx)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
-    const link = await findOneWithDecryption(em, CheckoutLink, {
-      id: parsed.id,
-      organizationId: scope.organizationId,
-      tenantId: scope.tenantId,
-      deletedAt: null,
-    }, undefined, scope)
-    if (!link) throw new CrudHttpError(404, { error: 'Link not found' })
+    const link = await lockCheckoutLinkAggregate(ctx, parsed.id)
+    if (!link || link.deletedAt) throw new CrudHttpError(404, { error: 'Link not found' })
     await enforceCommandOptimisticLockWithGuards(ctx.container, {
       resourceKind: 'checkout.link',
       resourceId: link.id,
@@ -304,7 +375,19 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
     if (link.isLocked) {
       throw new CrudHttpError(422, { error: 'This link has active transactions and cannot be edited' })
     }
+    await ctx.beforeTransactionalWrite?.(em, rawInput)
+    const aggregate = splitCartTemplateLinesBody(rawInput)
+    if (aggregate.present) {
+      return saveAggregateLines(ctx, aggregate.rawLines,
+        async (parentCtx) => await updateLinkCommand.execute(aggregate.linkBody, parentCtx),
+        () => parsed.id)
+    }
     const nextValues = toTemplateOrLinkMutationInput(link, parsed)
+    if (!isAggregateParentWrite(ctx) && Object.prototype.hasOwnProperty.call(rawInput, 'flatRateShipping')
+      && nextValues.checkoutType === 'simple_checkout') {
+      const rows = await loadLiveCartTemplateLines(em, link.id, scope)
+      await assertFlatRateMatchesLineCurrency(nextValues.flatRateShipping?.currencyCode, rows[0]?.currencyCode)
+    }
     validateDescriptorCurrencies(
       parsed.gatewayProviderKey ?? link.gatewayProviderKey ?? null,
       deriveConfiguredCurrencies(nextValues),
@@ -332,16 +415,18 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
       slug,
       passwordHash,
     })
+    touchCheckoutLinkVersion(link)
     await em.flush()
     await setCustomFieldsIfAny({
       dataEngine,
+      ...(ctx.transactionalEm ? { transactionalEm: ctx.transactionalEm } : {}),
       entityId: CHECKOUT_ENTITY_IDS.link,
       recordId: link.id,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       values: customFields,
     })
-    await emitCheckoutEvent('checkout.link.updated', {
+    await emitLinkEvent(ctx, 'checkout.link.updated', {
       id: link.id,
       slug: link.slug,
       status: link.status,
@@ -350,7 +435,7 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
       organizationId: scope.organizationId,
     }, organizationEventScope(scope)).catch(() => undefined)
     if (previousStatus !== 'active' && link.status === 'active') {
-      await emitCheckoutEvent('checkout.link.published', {
+      await emitLinkEvent(ctx, 'checkout.link.published', {
         id: link.id,
         slug: link.slug,
         tenantId: scope.tenantId,
@@ -359,9 +444,10 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
     }
     return { ok: true, slug: link.slug, ...(roundedAmounts.length > 0 ? { roundedAmounts } : {}) }
   },
-  captureAfter: async (_input, result, ctx) => {
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const link = await findOneWithDecryption(em, CheckoutLink, { slug: result.slug, deletedAt: null })
+  captureAfter: async (input, result, ctx) => {
+    const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
+    const scope = resolveCommandScope(ctx)
+    const link = await findOneWithDecryption(em, CheckoutLink, { id: readCommandId(input, '[internal] checkout link snapshot requires its id'), ...scope, deletedAt: null }, undefined, scope)
     if (!link) return null
     const custom = await loadCustomFieldSnapshot(em, {
       entityId: CHECKOUT_ENTITY_IDS.link,
@@ -369,7 +455,9 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
       tenantId: link.tenantId,
       organizationId: link.organizationId,
     })
-    return captureLinkSnapshot(link, custom)
+    const snapshot = captureLinkSnapshot(link, custom)
+    if (splitCartTemplateLinesBody(input).present) snapshot.cartTemplateLines = await captureAggregateLines(ctx, link.id)
+    return snapshot
   },
   buildLog: async ({ snapshots, result }) => {
     const { translate } = await resolveTranslations()
@@ -387,6 +475,7 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
         undo: {
           before: before ?? null,
           after: after ?? null,
+          ...(readAggregateChildOperations(result) ? { cartTemplateChildren: readAggregateChildOperations(result) } : {}),
         } satisfies CheckoutLinkUndoPayload,
       },
       context: result.slug ? { slug: result.slug } : null,
@@ -397,8 +486,12 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
     const before = undo?.before
     const after = undo?.after
     if (!before) return
+    if (after?.cartTemplateLines) {
+      await assertAggregateReplayVersion(ctx, logEntry, after, 'undo')
+      await undoAggregateChildren(ctx, before.id, undo?.cartTemplateChildren ?? [])
+    }
     const scope = resolveUndoScope(ctx, before)
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = resolveLinkCommandEm(ctx)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     const link = await em.findOne(CheckoutLink, { id: before.id, ...scope, deletedAt: null })
     if (!link) return
@@ -408,6 +501,7 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
         error: translate('checkout.errors.links.lockedEdit', 'This link has active transactions and cannot be edited'),
       })
     }
+    const previousStatus = link.status
     restoreLinkFromSnapshot(link, before)
     link.slug = await resolveRestoredLinkSlug(em, before)
     await em.flush()
@@ -415,6 +509,7 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
     if (Object.keys(reset).length) {
       await setCustomFieldsIfAny({
         dataEngine,
+        ...(ctx.transactionalEm ? { transactionalEm: ctx.transactionalEm } : {}),
         entityId: CHECKOUT_ENTITY_IDS.link,
         recordId: before.id,
         tenantId: before.tenantId,
@@ -423,6 +518,43 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
         notify: false,
       })
     }
+    if (after?.cartTemplateLines) {
+      await recordAggregateUndoVersion(ctx, logEntry, link)
+      await emitLinkEvent(ctx, 'checkout.link.updated', { id: link.id, slug: link.slug, status: link.status, previousStatus,
+        tenantId: link.tenantId, organizationId: link.organizationId }, organizationEventScope(link))
+      if (previousStatus !== 'active' && link.status === 'active') {
+        await emitLinkEvent(ctx, 'checkout.link.published', { id: link.id, slug: link.slug,
+          tenantId: link.tenantId, organizationId: link.organizationId })
+      }
+    }
+  },
+  redo: async ({ input, logEntry, ctx }) => {
+    const undo = extractUndoPayload<CheckoutLinkUndoPayload>(logEntry)
+    const before = undo?.before
+    const after = undo?.after
+    if (!before?.cartTemplateLines || !after?.cartTemplateLines) return updateLinkCommand.execute(input, ctx)
+    const link = await assertAggregateReplayVersion(ctx, logEntry, before, 'redo')
+    const em = resolveLinkCommandEm(ctx)
+    await ctx.beforeTransactionalWrite?.(em, input)
+    const previousStatus = link.status
+    restoreLinkFromSnapshot(link, after)
+    link.slug = await resolveRestoredLinkSlug(em, after)
+    touchCheckoutLinkVersion(link)
+    await em.flush()
+    const reset = buildCustomFieldResetMap(after.custom, before.custom)
+    await setCustomFieldsIfAny({ dataEngine: ctx.container.resolve('dataEngine'), entityId: CHECKOUT_ENTITY_IDS.link,
+      recordId: link.id, ...resolveCommandScope(ctx), values: reset, notify: false, transactionalEm: ctx.transactionalEm })
+    const result = { ok: true as const, slug: link.slug }
+    await redoAggregateChildren(ctx, link.id, undo?.cartTemplateChildren ?? [], result)
+    touchCheckoutLinkVersion(link)
+    await em.flush()
+    await emitLinkEvent(ctx, 'checkout.link.updated', { id: link.id, slug: link.slug, status: link.status, previousStatus,
+      tenantId: link.tenantId, organizationId: link.organizationId }, organizationEventScope(link))
+    if (previousStatus !== 'active' && link.status === 'active') {
+      await emitLinkEvent(ctx, 'checkout.link.published', { id: link.id, slug: link.slug,
+        tenantId: link.tenantId, organizationId: link.organizationId })
+    }
+    return result
   },
 }
 
@@ -431,7 +563,7 @@ const deleteLinkCommand: CommandHandler<Record<string, unknown>, { ok: true }> =
   async prepare(rawInput, ctx) {
     const linkId = readCommandId(rawInput, 'Link id is required')
     const scope = resolveCommandScope(ctx)
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = resolveLinkCommandEm(ctx)
     const link = await findOneWithDecryption(em, CheckoutLink, {
       id: linkId,
       organizationId: scope.organizationId,
@@ -450,7 +582,7 @@ const deleteLinkCommand: CommandHandler<Record<string, unknown>, { ok: true }> =
   async execute(rawInput, ctx) {
     const linkId = readCommandId(rawInput, 'Link id is required')
     const scope = resolveCommandScope(ctx)
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = resolveLinkCommandEm(ctx)
     const link = await findOneWithDecryption(em, CheckoutLink, {
       id: linkId,
       organizationId: scope.organizationId,
@@ -475,7 +607,7 @@ const deleteLinkCommand: CommandHandler<Record<string, unknown>, { ok: true }> =
     }
     link.deletedAt = new Date()
     await em.flush()
-    await emitCheckoutEvent('checkout.link.deleted', {
+    await emitLinkEvent(ctx, 'checkout.link.deleted', {
       id: link.id,
       slug: link.slug,
       tenantId: scope.tenantId,
@@ -504,7 +636,7 @@ const deleteLinkCommand: CommandHandler<Record<string, unknown>, { ok: true }> =
     const before = extractUndoPayload<CheckoutLinkUndoPayload>(logEntry)?.before
     if (!before) return
     const scope = resolveUndoScope(ctx, before)
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = resolveLinkCommandEm(ctx)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
     let link = await em.findOne(CheckoutLink, { id: before.id, ...scope })
     if (link) {
@@ -522,6 +654,7 @@ const deleteLinkCommand: CommandHandler<Record<string, unknown>, { ok: true }> =
     if (Object.keys(reset).length) {
       await setCustomFieldsIfAny({
         dataEngine,
+        ...(ctx.transactionalEm ? { transactionalEm: ctx.transactionalEm } : {}),
         entityId: CHECKOUT_ENTITY_IDS.link,
         recordId: before.id,
         tenantId: before.tenantId,
@@ -559,7 +692,7 @@ const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, Re
   async prepare(rawInput, ctx) {
     const linkId = readCommandId(rawInput, 'Link id is required')
     const scope = resolveCommandScope(ctx)
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = resolveLinkCommandEm(ctx)
     const link = await findOneWithDecryption(em, CheckoutLink, {
       id: linkId,
       organizationId: scope.organizationId,
@@ -572,7 +705,7 @@ const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, Re
   async execute(rawInput, ctx) {
     const linkId = readCommandId(rawInput, 'Link id is required')
     const scope = resolveCommandScope(ctx)
-    const em = ctx.container.resolve('em') as EntityManager
+    const em = resolveLinkCommandEm(ctx)
     const commandBus = ctx.container.resolve('commandBus') as CommandBus
     const link = await findOneWithDecryption(em, CheckoutLink, {
       id: linkId,

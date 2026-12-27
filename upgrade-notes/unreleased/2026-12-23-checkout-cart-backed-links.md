@@ -20,6 +20,7 @@ Run `yarn db:migrate` (migration `Migration20261223161355_checkout`). It is addi
 - New optional keys on the link and link-template create and update bodies and responses: `salesChannelId` (uuid), `flatRateShipping` (a `MoneyInput`, `{ "amount": "4.90", "currencyCode": "EUR" }`, answered as a money snapshot), `flatRateShippingLabel` and `flatRateShippingTaxRate` (a decimal string, 0 or more).
 - `POST /api/checkout/links` and `PUT /api/checkout/links/:id` accept `cartTemplateLines`, and `GET /api/checkout/links/:id` returns it. On `PUT` the list is the full desired list in order: lines not named are deleted, named lines are updated, new lines are created; without the key the lines stay as they are. Each line needs a `productId`, a `quantity` from 1 to 10000 and a `currencyCode`; `unitPriceOverride` is an optional gross `MoneyInput` in the line currency. At most 100 lines, all in one currency (`422` otherwise). Lines are accepted only on `simple_checkout` links (`422` on `cartTemplateLines` for a pay link).
 - The pricing fields of a `simple_checkout` link (`pricingMode` and its amounts) are no longer required; they are stored as sent.
+- Link saves with `cartTemplateLines` commit the link, ordered line changes and action history together. Their returned operation restores the entire aggregate on undo/redo; stale aggregate replay returns `409 checkout_link_aggregate_conflict`. A failed child/history write leaves no partial save. Header-only writes leave lines unchanged, while an explicit empty list clears them.
 - Four new undoable commands: `checkout.cartTemplate.create`, `checkout.cartTemplate.update`, `checkout.cartTemplate.delete` and `checkout.cartTemplate.reorder`, with the events `checkout.cartTemplate.created`, `.updated`, `.deleted` and `.reordered`.
 
 ### Sessions from a link
@@ -34,6 +35,8 @@ Run `yarn db:migrate` (migration `Migration20261223161355_checkout`). It is addi
 | `422` | `link_unavailable` | The link has no lines, lines in more than one currency, or a line the cart refuses |
 | `409` | `link_usage_limit_reached` | The link has no completion left (`maxCompletions`) |
 | `422` | `sales_channel_unresolved` | The link has no sales channel |
+
+- **Duplicate product lines.** Rows with the same product and resolved variant must both use catalog pricing or the same fixed gross price. Conflicting explicit rows are rejected by admin validation and before cart creation; a conflicting implicit/default-variant merge returns `422 link_unavailable`. Equal-price duplicates remain supported.
 
 - **Pay-link slots.** A slot of a link with `maxCompletions` is reserved when the buyer submits the session (step CH4), never when a session is created. Creating a session only checks that a slot is still free and writes no counter.
 - **Delivery.** A link session is quoted the link's flat rate (in the session currency only) instead of the store flat rate, and the link tax rate applies to its delivery options. When `flatRateShippingLabel` is set it replaces the translated flat-rate label.
