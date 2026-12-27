@@ -1362,6 +1362,7 @@ function ScopedDealsTimelineBoard({
                         showWon={showWonAmounts}
                         scopeLabel={columnLabel(column, bucket)}
                         capped={data.amountsCapped === true}
+                        highContrast={column.isCurrent}
                       />
                     ) : null}
                   </div>
