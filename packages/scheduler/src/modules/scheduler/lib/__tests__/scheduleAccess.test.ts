@@ -415,7 +415,18 @@ describe('resolveScheduleAccess — tenant-wide mutation/trigger guard (#13945)'
     ).toBe('allowed')
   })
 
-  it('hasAllOrganizationsAccess rejects explicit empty filterIds or null tenantId even when allowedIds is null', () => {
+  it('hasAllOrganizationsAccess rejects explicit empty filterIds, missing actor, or missing/blank tenantId', () => {
+    expect(hasAllOrganizationsAccess(null)).toBe(false)
+    expect(hasAllOrganizationsAccess(undefined)).toBe(false)
+    expect(
+      hasAllOrganizationsAccess(null, { tenantId: 't1', selectedId: null, filterIds: null, allowedIds: null }),
+    ).toBe(false)
+    expect(
+      hasAllOrganizationsAccess({ tenantId: null, orgId: null, isSuperAdmin: false }),
+    ).toBe(false)
+    expect(
+      hasAllOrganizationsAccess({ tenantId: '   ', orgId: null, isSuperAdmin: false }),
+    ).toBe(false)
     expect(
       hasAllOrganizationsAccess(
         { tenantId: 't1', orgId: null, isSuperAdmin: false },

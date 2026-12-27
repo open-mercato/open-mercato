@@ -71,20 +71,23 @@ function normalizeOrganizationIds(ids: readonly string[] | null | undefined): st
 /**
  * Determines whether an actor has unrestricted access to all organizations in the tenant.
  *
+ * - A missing actor fails closed (`false`).
  * - Super admins always satisfy the check.
- * - When a resolved `OrganizationScope` is supplied, explicit empty scopes fail closed and
- *   non-super-admins must have `allowedIds === null`.
- * - When `scope` is omitted (non-HTTP / direct callers), any explicit `organizationIds` array
- *   or non-null `actor.orgId` fails closed; only an actor with no organization binding passes.
+ * - When a resolved `OrganizationScope` is supplied, explicit empty scopes or a missing
+ *   `tenantId` fail closed and non-super-admins must have `allowedIds === null`.
+ * - When `scope` is omitted (non-HTTP / direct callers), a missing `actor.tenantId`, any
+ *   explicit `organizationIds` array, or a non-null `actor.orgId` fails closed; only a
+ *   tenant-bound actor with no organization binding passes.
  */
 export function hasAllOrganizationsAccess(
   actor: ScheduleScopeActor | null | undefined,
   scope?: ScheduleOrganizationScope | null,
   organizationIds?: readonly string[] | null,
 ): boolean {
-  if (actor?.isSuperAdmin === true) return true
+  if (!actor) return false
+  if (actor.isSuperAdmin === true) return true
   if (scope) {
-    if (!scope.tenantId) {
+    if (typeof scope.tenantId !== 'string' || scope.tenantId.trim().length === 0) {
       return false
     }
     const normalizedFilterIds = normalizeOrganizationIds(scope.filterIds)
@@ -100,10 +103,13 @@ export function hasAllOrganizationsAccess(
       allowedOrganizationIds: scope.allowedIds,
     })
   }
+  if (typeof actor.tenantId !== 'string' || actor.tenantId.trim().length === 0) {
+    return false
+  }
   if (Array.isArray(organizationIds)) {
     return false
   }
-  return (actor?.orgId ?? null) === null
+  return (actor.orgId ?? null) === null
 }
 
 /**
