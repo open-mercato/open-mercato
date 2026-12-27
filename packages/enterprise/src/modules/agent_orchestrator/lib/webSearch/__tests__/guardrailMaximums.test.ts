@@ -77,3 +77,24 @@ describe('tenant guardrail maximums', () => {
     expect(settings.guardrails.maxFetchBytes).toBe(operatorBytes)
   })
 })
+
+
+describe('operator-aware tenant write ceilings', () => {
+  it.each([
+    ['searchesPerRun', 'OM_WEB_SEARCH_RATE_PER_RUN'],
+    ['fetchesPerRun', 'OM_WEB_FETCH_RATE_PER_RUN'],
+    ['callsPerTenantPerMinute', 'OM_WEB_SEARCH_RATE_PER_TENANT_PER_MINUTE'],
+    ['maxFetchBytes', 'OM_WEB_FETCH_MAX_BYTES'],
+  ] as const)('accepts the operator limit for %s but rejects anything larger', (field, environmentKey) => {
+    const previous = process.env[environmentKey]
+    const operatorLimit = GUARDRAIL_MAXIMUMS[field] * 2
+    process.env[environmentKey] = String(operatorLimit)
+    try {
+      expect(guardrailsSchema.safeParse({ [field]: operatorLimit }).success).toBe(true)
+      expect(guardrailsSchema.safeParse({ [field]: operatorLimit + 1 }).success).toBe(false)
+    } finally {
+      if (previous === undefined) delete process.env[environmentKey]
+      else process.env[environmentKey] = previous
+    }
+  })
+})

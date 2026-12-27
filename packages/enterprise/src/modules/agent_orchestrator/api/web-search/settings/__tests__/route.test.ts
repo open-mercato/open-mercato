@@ -258,3 +258,30 @@ describe('partial settings saves after another manager writes', () => {
     expect(mockEncrypt.mock.calls[0][2]).toEqual({ tavily: original, firecrawl: original, exa: original })
   })
 })
+
+
+describe('operator guardrails through the settings write boundary', () => {
+  it.each([false, true])('round-trips an operator fetch limit and rejects an excess: exceeds=%s', async (exceeds) => {
+    const previous = process.env.OM_WEB_FETCH_MAX_BYTES
+    const operatorLimit = 8 * 1024 * 1024
+    process.env.OM_WEB_FETCH_MAX_BYTES = String(operatorLimit)
+    try {
+      const response = await PUT(new Request('http://localhost/api/agent_orchestrator/web-search/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guardrails: { maxFetchBytes: operatorLimit + (exceeds ? 1 : 0) } }),
+      }))
+      expect(response.status).toBe(exceeds ? 400 : 200)
+      if (exceeds) {
+        expectNoWrite()
+      } else {
+        expect(mockSetValue).toHaveBeenCalledWith('agent_orchestrator', 'web_search', expect.objectContaining({
+          guardrails: expect.objectContaining({ maxFetchBytes: operatorLimit }),
+        }), { tenantId: TENANT })
+      }
+    } finally {
+      if (previous === undefined) delete process.env.OM_WEB_FETCH_MAX_BYTES
+      else process.env.OM_WEB_FETCH_MAX_BYTES = previous
+    }
+  })
+})

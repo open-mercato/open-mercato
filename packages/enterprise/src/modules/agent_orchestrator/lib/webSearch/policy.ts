@@ -185,6 +185,15 @@ function boundedStoredLimit(
   return Math.min(value, Math.max(GUARDRAIL_MAXIMUMS[field], base[field]))
 }
 
+function boundedGuardrailSchema(field: BoundedGuardrail, minimum: number) {
+  return z.number().int().min(minimum).superRefine((value, context) => {
+    const maximum = Math.max(GUARDRAIL_MAXIMUMS[field], resolveEnvSettings().guardrails[field])
+    if (value > maximum) {
+      context.addIssue({ code: 'too_big', origin: 'number', maximum, inclusive: true })
+    }
+  })
+}
+
 /**
  * The guardrails a TENANT may store.
  *
@@ -203,10 +212,10 @@ function boundedStoredLimit(
 export const guardrailsSchema = z.object({
   allowDomains: z.array(z.string()).optional(),
   denyDomains: z.array(z.string()).optional(),
-  searchesPerRun: z.number().int().min(1).max(GUARDRAIL_MAXIMUMS.searchesPerRun).optional(),
-  fetchesPerRun: z.number().int().min(1).max(GUARDRAIL_MAXIMUMS.fetchesPerRun).optional(),
-  callsPerTenantPerMinute: z.number().int().min(1).max(GUARDRAIL_MAXIMUMS.callsPerTenantPerMinute).optional(),
-  maxFetchBytes: z.number().int().min(1024).max(GUARDRAIL_MAXIMUMS.maxFetchBytes).optional(),
+  searchesPerRun: boundedGuardrailSchema('searchesPerRun', 1).optional(),
+  fetchesPerRun: boundedGuardrailSchema('fetchesPerRun', 1).optional(),
+  callsPerTenantPerMinute: boundedGuardrailSchema('callsPerTenantPerMinute', 1).optional(),
+  maxFetchBytes: boundedGuardrailSchema('maxFetchBytes', 1024).optional(),
 }).strict()
 
 const FORBIDDEN_OPTION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
