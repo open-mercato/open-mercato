@@ -2,6 +2,7 @@
 import { POST as issue } from '@open-mercato/core/modules/auth/api/login-tokens/route'
 import { GET as exchangeGet, POST as exchangePost } from '@open-mercato/core/modules/auth/api/login-tokens/exchange/route'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import { consumeLoginToken, issueLoginToken, peekLoginToken } from '@open-mercato/core/modules/auth/lib/loginTokens'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -65,6 +66,7 @@ jest.mock('@open-mercato/core/modules/auth/lib/loginTokens', () => {
 })
 
 const getAuthMock = getAuthFromRequest as jest.MockedFunction<typeof getAuthFromRequest>
+const tenantActiveMock = isStaffTenantActive as jest.MockedFunction<typeof isStaffTenantActive>
 const issueMock = issueLoginToken as jest.MockedFunction<typeof issueLoginToken>
 const consumeMock = consumeLoginToken as jest.MockedFunction<typeof consumeLoginToken>
 const peekMock = peekLoginToken as jest.MockedFunction<typeof peekLoginToken>
@@ -207,6 +209,7 @@ describe('login token exchange', () => {
     jest.clearAllMocks()
     process.env = { ...ORIGINAL_ENV, OM_LOGIN_TOKENS_ENABLED: 'true' }
     mockFindOne.mockResolvedValue(targetUser)
+    tenantActiveMock.mockResolvedValue(true)
     rbacMock.loadAcl.mockResolvedValue({ isSuperAdmin: false })
     consumeMock.mockResolvedValue({ ...sessionRecord } as never)
     peekMock.mockResolvedValue({ ...sessionRecord } as never)
@@ -280,6 +283,39 @@ describe('login token exchange', () => {
     const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
     expect(res.headers.get('location')).toContain('/login')
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test('refuses inactive tenants at exchange time', async () => {
+    tenantActiveMock.mockResolvedValue(false)
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(res.status).toBe(303)
+    expect(res.headers.get('location')).toContain('/login')
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
+
+  test('honors OM_SESSION_COOKIE_PREFIX when setting session cookies', async () => {
+    process.env.OM_SESSION_COOKIE_PREFIX = '__Host-'
+    const res = await exchangeGet(exchangeUrl(`?token=${RAW_TOKEN}`))
+    expect(res.status).toBe(303)
+    const setCookies = res.headers.getSetCookie()
+    const authCookie = setCookies.find((entry) => entry.startsWith('__Host-auth_token=jwt-token;'))
+    const sessionCookie = setCookies.find((entry) => entry.startsWith('__Host-session_token=refresh-token;'))
+    expect(authCookie).toBeDefined()
+    expect(sessionCookie).toBeDefined()
+    expect(authCookie).toMatch(/;\s*Path=\//i)
+    expect(authCookie).toMatch(/;\s*Secure/i)
+    expect(sessionCookie).toMatch(/;\s*Secure/i)
+  })
+
+  test('rejects oversized POST bodies without consuming the token', async () => {
+    const res = await exchangePost(new Request('http://localhost/api/auth/login-tokens/exchange', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `token=${RAW_TOKEN}&pad=${'x'.repeat(20_000)}`,
+    }))
+    expect(res.status).toBe(303)
+    expect(res.headers.get('location')).toContain('/login')
+    expect(consumeMock).not.toHaveBeenCalled()
   })
 
   test('accepts a form post so the token stays out of the URL', async () => {

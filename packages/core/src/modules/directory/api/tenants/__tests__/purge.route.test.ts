@@ -14,8 +14,9 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
+const runAfterSuccessMock = jest.fn(async () => undefined)
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
-  runRouteMutationGuards: jest.fn(async () => ({ ok: true, runAfterSuccess: async () => undefined })),
+  runRouteMutationGuards: jest.fn(async () => ({ ok: true, runAfterSuccess: runAfterSuccessMock })),
 }))
 jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({ resolveIsSuperAdmin: jest.fn() }))
 jest.mock('@open-mercato/core/modules/directory/lib/tenantHardPurge', () => {
@@ -61,6 +62,7 @@ describe('POST /api/directory/tenants/purge', () => {
     const res = await POST(request({ tenantId: TARGET }))
     expect(res.status).toBe(200)
     expect(purgeMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ tenantId: TARGET, dryRun: true }))
+    expect(runAfterSuccessMock).not.toHaveBeenCalled()
   })
 
   test('requires super admin', async () => {
@@ -78,6 +80,7 @@ describe('POST /api/directory/tenants/purge', () => {
     const res = await POST(request({ tenantId: TARGET, dryRun: false, confirm: TARGET }))
     expect(res.status).toBe(200)
     expect(purgeMock).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ dryRun: false, confirm: TARGET, actorId: 'root' }))
+    expect(runAfterSuccessMock).toHaveBeenCalledWith(TARGET)
   })
 
   test('maps purge refusals to client errors', async () => {

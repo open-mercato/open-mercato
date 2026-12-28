@@ -60,15 +60,17 @@ export async function POST(req: Request) {
     return jsonError('directory.tenantPurge.errors.confirmationRequired', 'Confirm the purge by repeating the tenant id', 422)
   }
 
+  let runAfterGuardSuccess: ((resourceId?: string) => Promise<void>) | null = null
   if (!dryRun) {
     const guardResult = await runRouteMutationGuards({
       container,
       req,
-      auth: { tenantId: auth.tenantId ?? '', organizationId: auth.orgId ?? null, userId: auth.sub ?? '' },
+      auth: { tenantId: auth.tenantId ?? '', organizationId: null, userId: auth.sub ?? '' },
       input: { resourceKind: 'directory.tenant', resourceId: tenantId, operation: 'delete' },
       legacyOperation: 'delete',
     })
     if (!guardResult.ok) return guardResult.response
+    runAfterGuardSuccess = guardResult.runAfterSuccess
   }
 
   try {
@@ -78,6 +80,7 @@ export async function POST(req: Request) {
       confirm,
       actorId: auth.sub ?? null,
     })
+    if (runAfterGuardSuccess) await runAfterGuardSuccess(tenantId)
     return NextResponse.json(result, { headers: noStoreHeaders })
   } catch (error) {
     if (error instanceof TenantHardPurgeError) {

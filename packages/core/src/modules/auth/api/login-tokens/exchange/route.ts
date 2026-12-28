@@ -4,6 +4,11 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
+import {
+  buildSessionCookieOptions,
+  getStaffAuthCookieName,
+  getStaffSessionCookieName,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -11,6 +16,7 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { EMBEDDED_MODE_COOKIE, buildEmbeddedModeCookieOptions } from '@open-mercato/shared/lib/embedded/mode'
+import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -18,6 +24,7 @@ import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimi
 import { buildSafeRedirectResponse, resolveTrustedRedirectBase } from '@open-mercato/core/modules/auth/lib/requestRedirect'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
 import { isAuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
+import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import {
   LOGIN_TOKEN_DEFAULT_REDIRECT,
   buildLoginTokenSwitchAccountPath,
@@ -36,6 +43,7 @@ const exchangeRateLimitConfig = readEndpointRateLimitConfig('LOGIN_TOKEN_EXCHANG
 })
 
 const LOGIN_FALLBACK_PATH = '/login'
+const EXCHANGE_POST_MAX_BYTES = 16 * 1024
 
 export const metadata = { requireAuth: false }
 
@@ -125,7 +133,7 @@ async function exchange(
     {},
     { tenantId, organizationId: record.organizationId ?? null },
   )
-  if (!user || user.isConfirmed === false) {
+  if (!user || user.isConfirmed === false || !(await isStaffTenantActive(em, tenantId))) {
     logger.warn('Login token exchange rejected', { reason: 'user_unavailable', loginTokenId: String(record.id) })
     return failRedirect(req)
   }
@@ -179,9 +187,9 @@ async function exchange(
   }, scope).catch(() => undefined)
 
   const res = hardenRedirect(buildSafeRedirectResponse(req, resolveRedirectTarget(req, queryRedirect, record.redirectPath), 303))
-  const secure = process.env.NODE_ENV === 'production'
-  res.cookies.set('auth_token', token, { httpOnly: true, path: '/', sameSite: 'lax', secure, maxAge: sessionMaxAgeSeconds })
-  res.cookies.set('session_token', created.token, { httpOnly: true, path: '/', sameSite: 'lax', secure, maxAge: sessionMaxAgeSeconds })
+  const sessionCookieOptions = buildSessionCookieOptions({ maxAge: sessionMaxAgeSeconds })
+  res.cookies.set(getStaffAuthCookieName(), token, sessionCookieOptions)
+  res.cookies.set(getStaffSessionCookieName(), created.token, sessionCookieOptions)
   res.cookies.set(SELECTED_ORGANIZATION_COOKIE, '', { path: '/', maxAge: 0 })
   res.cookies.set(SELECTED_TENANT_COOKIE, '', { path: '/', maxAge: 0 })
   if (record.embedded) {
@@ -198,7 +206,14 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const contentType = (req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
   if (contentType !== 'application/x-www-form-urlencoded') return failRedirect(req)
-  const params = new URLSearchParams(await req.text())
+  let rawBody: string
+  try {
+    rawBody = Buffer.from(await readBoundedRequestBytes(req, { maxBytes: EXCHANGE_POST_MAX_BYTES })).toString('utf8')
+  } catch (error) {
+    if (error instanceof WebhookBodyTooLargeError) return failRedirect(req)
+    throw error
+  }
+  const params = new URLSearchParams(rawBody)
   return exchange(req, params.get('token'), params.get('redirect'), {
     method: 'POST',
     confirmSwitch: params.get('confirmSwitch') === '1',
