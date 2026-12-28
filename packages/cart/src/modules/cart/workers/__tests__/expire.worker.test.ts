@@ -54,8 +54,8 @@ describe('cart:expire worker', () => {
     expect(cartsScope).toEqual({ tenantId: TENANT })
     expect(proposalsScope).toEqual({ tenantId: TENANT })
     expect(proposalsNow).toBe(cartsNow)
-    expect(cartsOptions).toEqual({ codeService })
-    expect(proposalsOptions).toEqual({ codeService })
+    expect(cartsOptions).toEqual({ codeService, approvalService: null })
+    expect(proposalsOptions).toEqual({ codeService, approvalService: null })
   })
 
   it('still runs the proposal sweep when the basket sweep throws, then rethrows the basket error', async () => {

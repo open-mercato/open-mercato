@@ -172,6 +172,7 @@
         {
           "key": "credentialsEnvPrefix",
           "type": "text",
+          "superAdminOrAllowlistedOnly": true,
           "labelKey": "attachments.partitions.form.s3CredsPrefixLabel",
           "defaultLabel": "Credentials Env Prefix",
           "helpKey": "attachments.partitions.form.s3CredsPrefixHelp",

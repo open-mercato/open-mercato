@@ -513,7 +513,7 @@ stay uniform.
 | DI keys | `channelMs365Adapter`, `channelMs365HealthCheck` |
 | Widget id / spot | `channel_ms365.injection.connect` @ `profile:communication-channels:connect` |
 | i18n keys | `communication_channels.profile.connect.ms365` (+ reuse of existing connect keys) |
-| Env vars (optional) | `OM_CHANNEL_MS365_GRAPH_BASE_URL` (default `https://graph.microsoft.com/v1.0`, for sovereign clouds), `OM_CHANNEL_MS365_LOGIN_BASE_URL` (default `https://login.microsoftonline.com`), `OM_CHANNEL_MS365_DELTA_PAGE_SIZE` (default `50`, max `200`), `OM_CHANNEL_MS365_MAX_MIME_BYTES` (default 50 MB; larger messages are skipped) |
+| Env vars (optional) | `OM_CHANNEL_MS365_GRAPH_BASE_URL` (default `https://graph.microsoft.com/v1.0`, for sovereign clouds), `OM_CHANNEL_MS365_LOGIN_BASE_URL` (default `https://login.microsoftonline.com`), `OM_CHANNEL_MS365_DELTA_PAGE_SIZE` (default `50`, max `200`), `OM_CHANNEL_MS365_MAX_MIME_BYTES` (default 50 MB; larger messages are skipped), `OM_CHANNEL_MS365_MAX_PAGE_BYTES` (default 100 MB; raw MIME bytes one sync call holds before returning `hasMore: true`) |
 
 ### Error contract (adapter → hub)
 

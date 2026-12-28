@@ -219,6 +219,11 @@ describe('module-facts BC resolve guard (T2)', () => {
     // privacy coverage rollout (`## Privacy` sections across all 93 platform
     // modules; measured ~2,453,204 bytes markdown / ~2,650,000 bytes directory
     // markdown — keeping ~15% headroom).
+    // Re-measured at 105 modules (was 100 at the sign-in activity raise): markdown
+    // 2,840,654 / directory markdown 3,115,591 bytes, up ~11% each, in step with
+    // completeJson (+10.8%) and the extension delta (+9.5%). The growth is new
+    // modules plus larger existing ones, with no repeated rows inside a section.
+    // Both caps keep ~15% headroom.
     // Re-measured with the reports module and current `main` (Dec 22): 2,872,976 bytes
     // markdown / 3,151,146 bytes directory markdown. Keep ~15% headroom.
     expect(markdownBytes).toBeLessThan(3_300_000)

@@ -64,7 +64,7 @@ The `Dockerfile` still builds a self-hosted image. It is not the production path
       - Zone Resources: *Specific zone › openmercato.com*.
    4. Create the token and copy it. Cloudflare shows it only once.
    5. Find the **Account ID** on the *openmercato.com zone → Overview* page, in the right sidebar under *API*.
-2. **GitHub secrets.** Go to *Settings → Secrets and variables → Actions → New repository secret* and add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+2. **GitHub secrets.** Go to *Settings → Environments → docs-production → Add environment secret* and add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
 3. **Domain cutover.** Cloudflare refuses to attach the custom domain while another DNS record exists for that hostname.
    1. In the *openmercato.com* zone, go to *DNS → Records* and delete the existing `docs` record, which points to the previous host.
    2. Right after that, merge the PR that introduces the workflow, or run *Docs Deploy* by hand. The site is unavailable between deleting the record and the end of the first deploy.

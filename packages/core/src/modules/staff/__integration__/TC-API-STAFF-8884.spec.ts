@@ -53,13 +53,21 @@ async function scenario(request: APIRequestContext, decision: 'accept' | 'reject
           foreignScope === 'organization' ? randomUUID() : scope.organizationId, memberId, userId],
       )
     })
+    const objectActionType = decision === 'accept' ? 'approve' : 'reject'
     const response = await apiRequest(request, 'POST', '/api/messages', {
       token,
       data: {
+        type: 'staff.leave_request_approval',
         recipients: [{ userId, type: 'to' }], subject: `Staff leave decision ${stamp}`, body: 'Synthetic approval request',
-        sendViaEmail: false, sourceEntityId: requestId,
+        sendViaEmail: false,
+        objects: [{
+          entityModule: 'staff',
+          entityType: 'leave_request',
+          entityId: requestId,
+          actionRequired: true,
+          actionType: objectActionType,
+        }],
         actionData: { actions: [
-          { id: decision, label: 'Decide', commandId: `staff.leave-requests.${decision}`, isTerminal: true },
           { id: 'ack', label: 'Acknowledge', href: '/backend/messages', isTerminal: true },
         ] },
       },
@@ -68,6 +76,12 @@ async function scenario(request: APIRequestContext, decision: 'accept' | 'reject
     const composed = await readJsonSafe<{ id: string }>(response)
     expect(composed?.id).toBeTruthy()
     messageId = composed!.id
+    const attachedObjectId = await withClient(async (client) => {
+      const res = await client.query<{ id: string }>('select id from message_objects where message_id = $1 limit 1', [messageId])
+      return res.rows[0]?.id ?? null
+    })
+    expect(attachedObjectId).toBeTruthy()
+    const messageActionId = `object:${attachedObjectId}:${objectActionType}`
     const before = await state(requestId, memberId, messageId)
     if (checkNativeVersion) {
       const endpoint = `/api/staff/leave-requests/${decision}`
@@ -108,10 +122,10 @@ async function scenario(request: APIRequestContext, decision: 'accept' | 'reject
       ? withCredentialIsolatedRequest((isolated) => isolated.post(`/api/staff/leave-requests/${decision}`, {
         headers: { 'x-api-key': keySecret! }, data: { id: requestId },
       }))
-      : apiRequest(request, 'POST', `/api/messages/${messageId}/actions/${decision}`, { token, data: { id: requestId } })
+      : apiRequest(request, 'POST', `/api/messages/${messageId}/actions/${messageActionId}`, { token, data: { id: requestId } })
     const result = await decide()
     if (!grant || foreignScope) {
-      expect(result.status()).toBe(foreignScope ? 404 : 403)
+      expect(result.status()).toBe(foreignScope && asApiKey ? 404 : 403)
       expect(await state(requestId, memberId, messageId)).toEqual(before)
       const retry = await decide()
       expect(retry.status()).toBe(result.status())
@@ -125,7 +139,7 @@ async function scenario(request: APIRequestContext, decision: 'accept' | 'reject
       expect(after.rules).toHaveLength(decision === 'accept' ? 1 : 0)
       expect(after.message[0]).toMatchObject(asApiKey
         ? { action_taken: null, action_taken_by_user_id: null }
-        : { action_taken: decision, action_taken_by_user_id: userId })
+        : { action_taken: messageActionId, action_taken_by_user_id: userId })
     }
   } finally {
     if (keyId) await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${keyId}`, { token: adminToken })

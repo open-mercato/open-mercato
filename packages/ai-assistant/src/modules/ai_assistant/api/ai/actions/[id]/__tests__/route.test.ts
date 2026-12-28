@@ -1,3 +1,12 @@
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
+}))
+
+import { reportAiAssistantError } from '../../../../../lib/report-ai-assistant-error'
+
+jest.mock('../../../../../lib/report-ai-assistant-error')
+
 import { z } from 'zod'
 
 const authMock = jest.fn()
@@ -449,12 +458,19 @@ describe('GET /api/ai/actions/:id route (Step 5.7)', () => {
   })
 
   it('returns 500 when the repository throws', async () => {
-    repoGetByIdMock.mockRejectedValueOnce(new Error('db down'))
+    const failure = new Error('Mock repository failure')
+    repoGetByIdMock.mockRejectedValueOnce(failure)
 
-    const response = await GET(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+    const response = await GET(
+      buildRequest() as Parameters<typeof GET>[0],
+      buildContext(PENDING_ACTION_ID),
+    )
 
     expect(response.status).toBe(500)
-    const body = await response.json()
-    expect(body.code).toBe('internal_error')
+    expect(await response.json()).toEqual({
+      error: 'Failed to load pending action.',
+      code: 'internal_error',
+    })
+    expect(reportAiAssistantError).toHaveBeenCalledWith(failure, 'ai_assistant.pending_action_load_failed')
   })
 })

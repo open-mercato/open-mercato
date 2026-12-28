@@ -21,6 +21,23 @@ beforeEach(() => mockBumpReportRevision.mockReset())
 describe('ledgerPostingsBaseCurrencyGuard', () => {
   const change = { ...scope, operation: 'update' as const, before: ['a'], after: ['b'] }
 
+  it('protects the same base id after a posting, even when only the code or precision changes', async () => {
+    const em = fakeEm({ fenced: 'a', posted: true })
+    const result = await ledgerPostingsBaseCurrencyGuard.checkReference!(em as never, { ...scope, id: 'a', isBase: true })
+    expect(result).toMatchObject({ status: 409, code: 'base_currency_locked' })
+    expect(mockBumpReportRevision).toHaveBeenCalledWith(em, scope)
+  })
+
+  it.each([true, false])('checks scoped references to non-base currency (referenced = %s)', async (referenced) => {
+    const em = { execute: jest.fn(async () => [{ referenced }]) }
+    const result = await ledgerPostingsBaseCurrencyGuard.checkReference!(em as never, { ...scope, id: 'b', isBase: false })
+    expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('journal_entry_lines'), [
+      't-1', 'o-1', 'b', 't-1', 'o-1', 'b', 't-1', 'o-1', 'b',
+    ])
+    if (referenced) expect(result).toMatchObject({ status: 409, code: 'currency_in_use' })
+    else expect(result).toBeNull()
+  })
+
   it('allows a base change in a scope without postings or a fenced base', async () => {
     expect(await ledgerPostingsBaseCurrencyGuard.check(fakeEm({ fenced: null, posted: false }) as never, change)).toBeNull()
     expect(mockBumpReportRevision).not.toHaveBeenCalled()

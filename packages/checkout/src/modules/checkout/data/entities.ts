@@ -342,6 +342,7 @@ export type CheckoutSessionStatus =
   | 'expired'
 
 export type CheckoutSessionStep = 'contact' | 'addresses' | 'delivery' | 'payment' | 'review'
+export type CheckoutSessionInvalidationReason = 'address_changed' | 'cart_changed'
 
 export type CheckoutSessionChannel = 'storefront' | 'pos' | 'pay_link' | 'agent' | 'api'
 
@@ -380,6 +381,7 @@ export class CheckoutSession {
     | 'billingSameAsShipping'
     | 'shippingMethod'
     | 'quotedTotals'
+    | 'invalidationReason'
     | 'deliveryWindowId'
     | 'paymentMethodCode'
     | 'paymentIntentRef'
@@ -469,6 +471,10 @@ export class CheckoutSession {
 
   @Property({ name: 'quoted_totals', type: 'jsonb', nullable: true })
   quotedTotals?: Record<string, unknown> | null
+
+  /** §5.2: why `shipping_method` or `quoted_totals` was last cleared; reset by the next write that stores `quoted_totals`. */
+  @Property({ name: 'invalidation_reason', type: 'text', nullable: true })
+  invalidationReason?: CheckoutSessionInvalidationReason | null
 
   @Property({ name: 'delivery_window_id', type: 'uuid', nullable: true })
   deliveryWindowId?: string | null

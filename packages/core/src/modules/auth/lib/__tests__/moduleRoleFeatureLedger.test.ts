@@ -118,8 +118,8 @@ describe('applyNewModuleDefaultRoleFeatures', () => {
   })
 
   test('grants a fresh module and records the ledger row', async () => {
-    const adminRole = { id: 'role-admin', name: 'admin' }
-    const employeeRole = { id: 'role-employee', name: 'employee' }
+    const adminRole = { id: 'role-admin', name: 'admin', seededKey: 'admin' }
+    const employeeRole = { id: 'role-employee', name: 'employee', seededKey: 'employee' }
     mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
       entity === RoleAcl
         ? [{ role: adminRole, featuresJson: [] }, { role: employeeRole, featuresJson: [] }]
@@ -141,8 +141,54 @@ describe('applyNewModuleDefaultRoleFeatures', () => {
     )
   })
 
+  test('does not grant features to an unseeded custom role matching a module-declared role name (#13885)', async () => {
+    const warranty: TestModule = {
+      id: 'warranty_claims',
+      setup: { defaultRoleFeatures: { admin: ['warranty_claims.*'], owner: ['warranty_claims.claim.delete'] } },
+    }
+    const adminRole = { id: 'role-admin', name: 'admin', seededKey: 'admin' }
+    const unseededOwner = { id: 'role-custom-owner', name: 'owner', seededKey: null }
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
+      entity === RoleAcl
+        ? [{ role: adminRole, featuresJson: [] }]
+        : [adminRole, unseededOwner]
+    ))
+    const store = createLedgerStore({ value: {}, source: 'tenant' })
+    const em = {} as unknown as EntityManager
+
+    const grants = await applyNewModuleDefaultRoleFeatures(em, 'tenant-1', [warranty], store)
+
+    const roleCalls = mockFindWithDecryption.mock.calls.filter(([, entity]) => entity !== RoleAcl)
+    expect(roleCalls[0]?.[2]).toEqual(
+      expect.objectContaining({ tenantId: 'tenant-1', seededKey: { $in: ['admin', 'owner'] }, deletedAt: null }),
+    )
+    expect(grants).toEqual([{ moduleId: 'warranty_claims', roleName: 'admin', features: ['warranty_claims.*'] }])
+    expect(mockEnsureRoleAclFor).toHaveBeenCalledTimes(1)
+    expect(mockEnsureRoleAclFor).toHaveBeenCalledWith(em, adminRole, 'tenant-1', ['warranty_claims.*'])
+    expect(store.setValue).toHaveBeenCalledWith(
+      'auth',
+      DEFAULT_ROLE_FEATURES_LEDGER_NAME,
+      { warranty_claims: { admin: ['warranty_claims.*'] } },
+      { tenantId: 'tenant-1', organizationId: null },
+    )
+  })
+
+  test('targets a renamed seeded role by its seededKey rather than mutable name (#13885)', async () => {
+    const renamedSeededEmployee = { id: 'role-emp-id', name: 'Staff Member', seededKey: 'employee' }
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
+      entity === RoleAcl ? [] : [renamedSeededEmployee]
+    ))
+    const store = createLedgerStore({ value: {}, source: 'tenant' })
+    const em = {} as unknown as EntityManager
+
+    const grants = await applyNewModuleDefaultRoleFeatures(em, 'tenant-1', [records], store)
+
+    expect(grants).toEqual([{ moduleId: 'record_access', roleName: 'employee', features: ['record_access.view'] }])
+    expect(mockEnsureRoleAclFor).toHaveBeenCalledWith(em, renamedSeededEmployee, 'tenant-1', ['record_access.view'])
+  })
+
   test('creates the ledger row on the first run of a tenant whose modules are already in use', async () => {
-    const adminRole = { id: 'role-admin', name: 'admin' }
+    const adminRole = { id: 'role-admin', name: 'admin', seededKey: 'admin' }
     mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
       entity === RoleAcl ? [{ role: adminRole, featuresJson: ['record_access.manage'] }] : [adminRole]
     ))
@@ -163,7 +209,7 @@ describe('applyNewModuleDefaultRoleFeatures', () => {
   })
 
   test('ignores an instance-level fallback row and baselines the tenant', async () => {
-    const adminRole = { id: 'role-admin', name: 'admin' }
+    const adminRole = { id: 'role-admin', name: 'admin', seededKey: 'admin' }
     mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
       entity === RoleAcl ? [{ role: adminRole, featuresJson: ['record_access.manage'] }] : [adminRole]
     ))
@@ -181,8 +227,8 @@ describe('applyNewModuleDefaultRoleFeatures', () => {
   })
 
   test('loads every role ACL of the tenant in one query', async () => {
-    const adminRole = { id: 'role-admin', name: 'admin' }
-    const employeeRole = { id: 'role-employee', name: 'employee' }
+    const adminRole = { id: 'role-admin', name: 'admin', seededKey: 'admin' }
+    const employeeRole = { id: 'role-employee', name: 'employee', seededKey: 'employee' }
     mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (
       entity === RoleAcl ? [] : [adminRole, employeeRole]
     ))
@@ -230,7 +276,7 @@ describe('applyNewModuleDefaultRoleFeaturesForAllTenants', () => {
     } as unknown as EntityManager
     mockFindWithDecryption.mockImplementation(async (forkedEm: unknown, entity: unknown) => {
       if (forkedEm === forks[0]) throw new Error('boom')
-      return entity === RoleAcl ? [] : [{ id: 'role-admin', name: 'admin' }]
+      return entity === RoleAcl ? [] : [{ id: 'role-admin', name: 'admin', seededKey: 'admin' }]
     })
     const store = createLedgerStore({ value: {}, source: 'tenant' })
 

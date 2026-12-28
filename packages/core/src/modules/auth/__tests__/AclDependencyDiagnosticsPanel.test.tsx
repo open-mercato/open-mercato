@@ -148,4 +148,23 @@ describe('AclDependencyDiagnosticsPanel', () => {
     )
     expect(screen.getByTestId('unknown-a')).toBeTruthy()
   })
+
+  it('allows long dependency action button labels to wrap within narrow containers', () => {
+    renderPanel(['customers.people.manage'])
+    const addBtn = screen.getByTestId('add-missing-customers.people.manage-customers.people.view')
+    const restoreBtn = screen.getByTestId('restore-customers.people.view')
+    const dropBtn = screen.getByTestId('drop-dependents-customers.people.view')
+
+    for (const btn of [addBtn, restoreBtn, dropBtn]) {
+      const tokens = btn.className.split(/\s+/)
+      expect(tokens).toContain('whitespace-normal')
+      expect(tokens).toContain('max-w-full')
+      expect(tokens).toContain('h-auto')
+      expect(tokens).toContain('shrink')
+      expect(tokens).not.toContain('whitespace-nowrap')
+      expect(tokens).not.toContain('shrink-0')
+    }
+    expect(addBtn.parentElement?.className).toContain('flex-wrap')
+    expect(addBtn.parentElement?.className).toContain('max-w-full')
+  })
 })

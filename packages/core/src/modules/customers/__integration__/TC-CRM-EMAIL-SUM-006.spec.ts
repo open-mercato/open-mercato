@@ -13,6 +13,7 @@ import { customerTestPassword, uniqueSuffix } from '@open-mercato/core/helpers/i
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import {
   MAILBOX_OWNER_FEATURES,
   SEEDING_SKIP_REASON,
@@ -332,6 +333,7 @@ async function withErasureScenario(
  * Spec: .ai/specs/2026-12-18-crm-email-thread-summary.md (Phase 3)
  */
 test.describe('TC-CRM-EMAIL-SUM-006: GDPR erasure purges email thread summaries', () => {
+  useRaisedExternalEmailBudget()
   bootstrapSummaryRuntimeBeforeAll()
 
   test('erasing a person removes the summaries of the scope, also one generated after the preview', async ({ request }) => {

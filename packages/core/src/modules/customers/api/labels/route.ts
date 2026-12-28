@@ -4,7 +4,11 @@ import { CustomerLabel, CustomerLabelAssignment } from '../../data/entities'
 import { labelCreateCommandSchema, labelCreateSchema, type LabelCreateCommandInput } from '../../data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { getSelectedOrganizationFromRequest, resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  getSelectedOrganizationFromRequest,
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { resolveWriteOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -27,6 +31,15 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+
+function resolveOptionalRbacService(container: { resolve: (name: string) => unknown }): Partial<RbacService> | null {
+  try {
+    return (container.resolve('rbacService') as Partial<RbacService> | null | undefined) ?? null
+  } catch {
+    return null
+  }
+}
 
 const logger = createLogger('customers')
 
@@ -76,9 +89,24 @@ export async function GET(req: Request) {
       request: req,
       selectedId: query.organizationId ?? undefined,
     })
+    if (query.organizationId && (scope.selectionRejected || scope.selectedId !== query.organizationId)) {
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+    }
     const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
     if (!organizationId) {
       throw new CrudHttpError(400, { error: translate('customers.errors.organization_required', 'Organization context is required') })
+    }
+    if (query.organizationId && auth.sub) {
+      const rbac = resolveOptionalRbacService(container)
+      if (rbac && typeof rbac.userHasAllFeatures === 'function') {
+        const allowed = await rbac.userHasAllFeatures(auth.sub, ['customers.people.view'], {
+          tenantId: scope.tenantId ?? auth.tenantId,
+          organizationId,
+        })
+        if (!allowed) {
+          throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+        }
+      }
     }
 
     // `label` is encrypted at rest; SQL can't sort it meaningfully, so the
@@ -203,12 +231,27 @@ export async function POST(req: Request) {
       request: req,
       selectedId: body.organizationId ?? undefined,
     })
+    if (body.organizationId && isSelectionRejectedByFeatureScope(scope)) {
+      throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+    }
     const organizationId = resolveWriteOrganizationIdOrDeny(scope, auth, {
       requestedOrganizationId: body.organizationId ?? getSelectedOrganizationFromRequest(req),
       translate,
     })
     if (!organizationId) {
       throw new CrudHttpError(400, { error: translate('customers.errors.organization_required', 'Organization context is required') })
+    }
+    if (body.organizationId && auth.sub) {
+      const rbac = resolveOptionalRbacService(container)
+      if (rbac && typeof rbac.userHasAllFeatures === 'function') {
+        const allowed = await rbac.userHasAllFeatures(auth.sub, ['customers.people.manage'], {
+          tenantId: scope.tenantId ?? auth.tenantId,
+          organizationId,
+        })
+        if (!allowed) {
+          throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
+        }
+      }
     }
     function resolveSlug(label: string, requestedSlug?: string | null) {
       const slug = requestedSlug || slugifyLabel(label)

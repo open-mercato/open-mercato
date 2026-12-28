@@ -121,6 +121,7 @@ export async function POST(req: Request) {
       context,
       parsedBody.data.scope,
       scopeIdFromPolicyInput(parsedBody.data),
+      effectiveAudience,
     )
     const unsupportedMethods = findUnsupportedEnforcementAllowedMethods(
       effectiveAudience,

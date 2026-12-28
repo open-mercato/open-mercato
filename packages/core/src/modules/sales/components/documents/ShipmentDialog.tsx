@@ -1271,37 +1271,61 @@ export function ShipmentDialog({
 
           if (amountGross !== null || amountNet !== null) {
             try {
-              await createCrud(
-                'sales/order-adjustments',
-                {
-                  orderId,
-                  organizationId: organizationId ?? undefined,
-                  tenantId: tenantId ?? undefined,
-                  scope: 'order',
-                  kind: 'shipping',
-                  calculatorKey: manualCharge && method?.providerKey ? `shipping-provider:${method.providerKey}` : undefined,
-                  label:
-                    method?.name ??
-                    t('sales.documents.shipments.shippingAdjustmentLabel', 'Shipping cost'),
-                  code: shipmentNumber ? `ship-${shipmentNumber}` : undefined,
-                  amountGross: amountGross ?? undefined,
-                  amountNet: amountNet ?? undefined,
-                  currencyCode: currency ?? undefined,
-                  metadata: {
-                    ...manualCharge?.taxMetadata,
-                    shipmentId,
-                    shippingMethodId,
-                    ...(manualCharge && method?.providerKey ? { manualOverride: true } : {}),
-                    calculation: manualCharge ? 'manual_document_currency' : 'per_item_base_rate',
-                    quantity: totalQuantity,
+              // The shipment save above may have advanced `order.updated_at` (e.g. when
+              // changing order status), so fetch the post-shipment version instead of
+              // letting CrudForm's outer scoped headers resend a now-stale `reviewedUpdatedAt`.
+              let postShipmentUpdatedAt: string | null | undefined = salesDocumentMutationVersion(
+                { kind: 'order', id: orderId, updatedAt: documentUpdatedAt },
+                t,
+              )
+              try {
+                const orderRes = await apiCall<{ items?: Array<Record<string, unknown>> }>(
+                  `/api/sales/orders?id=${encodeURIComponent(orderId)}&page=1&pageSize=1`,
+                  undefined,
+                  { fallback: { items: [] } },
+                )
+                const latestOrder = orderRes.result?.items?.find((entry) => entry?.id === orderId) ?? orderRes.result?.items?.[0]
+                const rawUpdatedAt = latestOrder?.updated_at ?? latestOrder?.updatedAt
+                if (typeof rawUpdatedAt === 'string' && rawUpdatedAt.length > 0) {
+                  postShipmentUpdatedAt = rawUpdatedAt
+                }
+              } catch {
+                // Keep fallback version when lookup fails; adjustment creation still runs.
+              }
+              await withScopedApiRequestHeaders(
+                buildOptimisticLockHeader(postShipmentUpdatedAt),
+                () => createCrud(
+                  'sales/order-adjustments',
+                  {
+                    orderId,
+                    organizationId: organizationId ?? undefined,
+                    tenantId: tenantId ?? undefined,
+                    scope: 'order',
+                    kind: 'shipping',
+                    calculatorKey: manualCharge && method?.providerKey ? `shipping-provider:${method.providerKey}` : undefined,
+                    label:
+                      method?.name ??
+                      t('sales.documents.shipments.shippingAdjustmentLabel', 'Shipping cost'),
+                    code: shipmentNumber ? `ship-${shipmentNumber}` : undefined,
+                    amountGross: amountGross ?? undefined,
+                    amountNet: amountNet ?? undefined,
+                    currencyCode: currency ?? undefined,
+                    metadata: {
+                      ...manualCharge?.taxMetadata,
+                      shipmentId,
+                      shippingMethodId,
+                      ...(manualCharge && method?.providerKey ? { manualOverride: true } : {}),
+                      calculation: manualCharge ? 'manual_document_currency' : 'per_item_base_rate',
+                      quantity: totalQuantity,
+                    },
                   },
-                },
-                {
-                  errorMessage: t(
-                    'sales.documents.shipments.shippingAdjustmentError',
-                    'Failed to add shipping cost adjustment.',
-                  ),
-                },
+                  {
+                    errorMessage: t(
+                      'sales.documents.shipments.shippingAdjustmentError',
+                      'Failed to add shipping cost adjustment.',
+                    ),
+                  },
+                ),
               )
             } catch (err) {
               logger.warn('sales.shipments.adjustment.create', { err })

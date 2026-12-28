@@ -1,3 +1,4 @@
+import { lockOverride } from './override-lock'
 import {
   createCommandOptimisticLockGuardService,
   enforceCommandOptimisticLockWithGuards,
@@ -110,15 +111,14 @@ export class AiAgentRuntimeOverrideRepository {
 
     const orgFilter = ctx.organizationId ?? null
 
-    // Try agent-specific first when caller provided an agentId.
+    let agentRow: AiAgentRuntimeOverride | null = null
     if (ctx.agentId) {
-      const agentRow = await this.em.findOne(AiAgentRuntimeOverride, {
+      agentRow = await this.em.findOne(AiAgentRuntimeOverride, {
         tenantId: ctx.tenantId,
         organizationId: orgFilter,
         agentId: ctx.agentId,
         deletedAt: null,
       } satisfies FilterQuery<AiAgentRuntimeOverride>)
-      if (agentRow) return agentRow
     }
 
     // Fall back to tenant-wide row (agentId = null).
@@ -128,7 +128,22 @@ export class AiAgentRuntimeOverrideRepository {
       agentId: null,
       deletedAt: null,
     } satisfies FilterQuery<AiAgentRuntimeOverride>)
-    return tenantRow ?? null
+    if (!agentRow) return tenantRow ?? null
+    if (!tenantRow) return agentRow
+    // Keep managed rows untouched when inheriting individual tenant defaults.
+    return Object.assign(new AiAgentRuntimeOverride(), agentRow, {
+      providerId: agentRow.providerId ?? tenantRow.providerId,
+      modelId: agentRow.modelId ?? tenantRow.modelId,
+      baseUrl: agentRow.baseUrl ?? tenantRow.baseUrl,
+    })
+  }
+
+  async listForAgents(ctx: { tenantId: string; organizationId: string | null }, agentIds: string[]) {
+    if (!ctx.tenantId || !agentIds.length) return new Map<string, AiAgentRuntimeOverride>()
+    const rows = await this.em.find(AiAgentRuntimeOverride, {
+      tenantId: ctx.tenantId, organizationId: ctx.organizationId, agentId: { $in: agentIds }, deletedAt: null,
+    })
+    return new Map(rows.map(row => [row.agentId, row]))
   }
 
   async getExact(ctx: {
@@ -274,6 +289,7 @@ export class AiAgentRuntimeOverrideRepository {
     const hasAllowedOverrideModels = Object.prototype.hasOwnProperty.call(input, 'allowedOverrideModelsByProvider')
 
     return this.em.transactional(async (tx) => {
+      await lockOverride(tx, runtimeOverrideResource, ctx, agentIdFilter)
       const existing = await findOneWithDecryption(tx, AiAgentRuntimeOverride, {
         tenantId: ctx.tenantId,
         organizationId: orgFilter,
@@ -365,6 +381,7 @@ export class AiAgentRuntimeOverrideRepository {
     const agentIdFilter = ctx.agentId ?? null
 
     return this.em.transactional(async (tx) => {
+      await lockOverride(tx, runtimeOverrideResource, ctx, agentIdFilter)
       const existing = await findOneWithDecryption(tx, AiAgentRuntimeOverride, {
         tenantId: ctx.tenantId,
         organizationId: orgFilter,
@@ -382,6 +399,14 @@ export class AiAgentRuntimeOverrideRepository {
       }
       await this.enforceVersion(existing, ctx.expectedUpdatedAt)
       if (
+        existing.inputModeration != null ||
+        existing.loopDisabled != null ||
+        existing.loopMaxSteps != null ||
+        existing.loopMaxToolCalls != null ||
+        existing.loopMaxWallClockMs != null ||
+        existing.loopMaxTokens != null ||
+        existing.loopStopWhenJson != null ||
+        existing.loopActiveToolsJson != null ||
         existing.allowedOverrideProviders != null ||
         Object.keys(existing.allowedOverrideModelsByProvider ?? {}).length > 0
       ) {

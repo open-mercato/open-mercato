@@ -154,6 +154,21 @@ describe('VariantBasicsSection', () => {
     expect(screen.getByPlaceholderText('EAN, UPC, etc.')).toBeInTheDocument()
   })
 
+  it('displays SKU validation error inline and marks the SKU input invalid', () => {
+    const setValue = jest.fn()
+    render(
+      <VariantBasicsSection
+        values={createDefaultValues({ sku: 'BAD\u200BSKU' })}
+        setValue={setValue}
+        errors={{ sku: 'SKU must not contain control characters, invisible formatting characters, or line breaks.' }}
+      />,
+    )
+    expect(screen.getByPlaceholderText('Unique identifier')).toHaveAttribute('aria-invalid', 'true')
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'SKU must not contain control characters, invisible formatting characters, or line breaks.',
+    )
+  })
+
   it('displays name value from form values', () => {
     const setValue = jest.fn()
     render(<VariantBasicsSection values={createDefaultValues({ name: 'Blue / Small' })} setValue={setValue} errors={{}} />)

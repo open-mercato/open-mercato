@@ -4,6 +4,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { Message, MessageRecipient } from '../../../data/entities'
 import { buildForwardPreview } from '../../../lib/forwarding'
 import { hasChannelThreadReadAccess, hasOrganizationAccess, resolveMessageContext } from '../../../lib/routeHelpers'
+import { isTechnicalSenderMessage } from '../../../lib/technicalSender'
 import {
   errorResponseSchema,
   forwardPreviewResponseSchema,
@@ -37,18 +38,26 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     return Response.json({ error: 'Access denied' }, { status: 403 })
   }
 
-  const recipient = await em.findOne(MessageRecipient, {
-    messageId: params.id,
-    recipientUserId: scope.userId,
-    deletedAt: null,
-  })
-
   const isSender = message.senderUserId === scope.userId
+    && !(await isTechnicalSenderMessage(ctx.container, em, scope, message))
+  if (message.isDraft && !isSender) {
+    return Response.json({ error: 'Access denied' }, { status: 403 })
+  }
+
+  const recipient = message.isDraft
+    ? null
+    : await em.findOne(MessageRecipient, {
+        messageId: params.id,
+        recipientUserId: scope.userId,
+        deletedAt: null,
+      })
+
   const isRecipient = Boolean(recipient)
   // Mirrors `messages.messages.forward` (#6355): an operator working a channel
   // thread may forward its public messages, and the preview must show the same
   // conversation the forward will carry.
   const viaChannelThread = !isSender && !isRecipient
+    && !message.isDraft
     && message.visibility === 'public'
     && await hasChannelThreadReadAccess(ctx, scope, message)
   if (!isSender && !isRecipient && !viaChannelThread) {
@@ -60,7 +69,7 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       userId: scope.userId,
-    }, message, { includePublicThreadMessages: viaChannelThread })
+    }, message, { includePublicThreadMessages: viaChannelThread, container: ctx.container })
     return Response.json(preview)
   } catch (error) {
     if (error instanceof Error && error.message === 'Forward body exceeds maximum length') {

@@ -13,6 +13,7 @@
  * its state to a screen reader.
  */
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import * as React from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -77,8 +78,9 @@ export function useDefinitionMetrics(
     [workflowIds],
   )
 
+  const scopeVersion = useOrganizationScopeVersion()
   const query = useQuery({
-    queryKey: ['workflow-definition-metrics', window, ids],
+    queryKey: ['workflow-definition-metrics', window, ids, scopeVersion],
     enabled: ids.length > 0,
     queryFn: async (): Promise<MetricsResponse> => {
       const params = new URLSearchParams({ window, workflowIds: ids.join(',') })

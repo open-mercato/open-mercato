@@ -6,15 +6,6 @@ export const DEAL_STATUS_WIN = 'win' as const
 export const DEAL_STATUS_LOST = 'lost' as const
 export const DEAL_STATUS_CLOSED = 'closed' as const
 
-/**
- * @deprecated Misspelling of the lost-deal status, canonical until 0.7.0. Writers now
- * persist {@link DEAL_STATUS_LOST}. This export stays so downstream modules keep
- * compiling and readers keep matching rows written before the 0.7.1 migration; it is
- * scheduled for removal no earlier than 0.9.0.
- * earliest-removal=0.9.0
- */
-export const DEAL_STATUS_LOSE = 'loose' as const
-
 export const WON_DEAL_STATUS_LIST: readonly string[] = DEFAULT_DEAL_STATUS_VOCABULARY.won
 export const LOST_DEAL_STATUS_LIST: readonly string[] = DEFAULT_DEAL_STATUS_VOCABULARY.lost
 export const CLOSED_DEAL_STATUS_LIST: readonly string[] = [

@@ -17,13 +17,14 @@ import {
   undoByToken,
   undoOk,
 } from '@open-mercato/core/helpers/integration/undoHarness'
+import english from '../i18n/en.json' with { type: 'json' }
 
 export const integrationMeta = {
   dependsOnModules: ['eudr', 'audit_logs', 'customers'],
 }
 
 const CONFLICT_CODE = 'eudr.errors.undoConflict'
-const CONFLICT_MESSAGE = 'This record changed after the action you are undoing. Undo was refused.'
+const CONFLICT_MESSAGE = english[CONFLICT_CODE]
 const PASSWORD = 'StrongSecret123!'
 const STATEMENTS_PATH = '/api/eudr/statements'
 const PLOTS_PATH = '/api/eudr/plots'
@@ -300,12 +301,17 @@ test.describe('TC-EUDR-020: EUDR undo never overwrites a later edit by another u
       await page.goto('/backend/audit-logs')
       const updateRow = page.getByRole('row').filter({ hasText: 'Update EUDR plot' }).first()
       await expect(updateRow).toBeVisible({ timeout: 20_000 })
+      const undoAction = updateRow.getByRole('button', { name: 'Undo this action' })
       const undoResponse = page.waitForResponse((response) => (
         response.url().includes('/api/audit_logs/audit-logs/actions/undo') && response.request().method() === 'POST'
       ))
-      await updateRow.getByRole('button', { name: 'Undo this action' }).click()
+      await undoAction.click()
       expect((await undoResponse).status(), 'UI undo must be refused').toBe(409)
       await expect(page.getByText(CONFLICT_MESSAGE).first()).toBeVisible({ timeout: 10_000 })
+      await expect(undoAction).toHaveCount(0)
+      await page.reload()
+      await expect(updateRow).toBeVisible()
+      await expect(undoAction).toHaveCount(0)
 
       expect(await readField(active, PLOTS_PATH, plot.id, 'name'), 'the admin rename survives the refused UI undo').toBe(laterName)
     } finally {

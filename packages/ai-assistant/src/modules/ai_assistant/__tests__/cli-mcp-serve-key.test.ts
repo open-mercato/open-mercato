@@ -4,7 +4,7 @@ import cliCommands from '../cli'
 const mockRunMcpServer = jest.fn(async () => undefined)
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: jest.fn(async () => ({})),
+  createRequestContainer: jest.fn(async () => ({ dispose: jest.fn() })),
   getDiRegistrars: jest.fn(() => []),
 }))
 

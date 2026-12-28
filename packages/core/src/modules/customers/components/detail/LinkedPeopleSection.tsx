@@ -15,6 +15,7 @@ import {
   writeVersionedIdSet,
 } from '@open-mercato/shared/lib/browser/versionedPreference'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useEffectiveDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import type { TabEmptyStateConfig, Translator } from './types'
 import {
@@ -262,13 +263,14 @@ export function LinkedPeopleSection<
   showLinkedDate = true,
   refreshKey = 0,
   disabled = false,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   translator,
   runGuardedMutation,
   onLoadingChange,
   header,
   renderFooter,
 }: LinkedPeopleSectionProps<TDetails, TLinkSettings>) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const tHook = useT()
   const fallbackTranslator = React.useMemo<Translator>(
     () => createTranslatorWithFallback(tHook),
@@ -371,6 +373,7 @@ export function LinkedPeopleSection<
 
   const handleLinkConfirm = React.useCallback(
     async (input: LinkEntityConfirmInput<TLinkSettings>) => {
+      if (readOnly) return
       onLoadingChange?.(true)
       try {
         await onLinkConfirm(input)
@@ -379,12 +382,12 @@ export function LinkedPeopleSection<
         onLoadingChange?.(false)
       }
     },
-    [loadVisiblePeople, onLinkConfirm, onLoadingChange],
+    [loadVisiblePeople, onLinkConfirm, onLoadingChange, readOnly],
   )
 
   const handleRemove = React.useCallback(
     async (personId: string) => {
-      if (!personId || removingId) return
+      if (readOnly || !personId || removingId) return
       setRemovingId(personId)
       onLoadingChange?.(true)
       try {
@@ -397,7 +400,7 @@ export function LinkedPeopleSection<
         onLoadingChange?.(false)
       }
     },
-    [loadVisiblePeople, onLoadingChange, onUnlink, removingId],
+    [loadVisiblePeople, onLoadingChange, onUnlink, readOnly, removingId],
   )
 
   const handleSortingChange = React.useCallback(

@@ -388,6 +388,48 @@ describeWithPostgres('cart approval gate (real commands, PostgreSQL) — TC-CART
     expect(refusal.body).toMatchObject({ code: 'cart_requires_approval' })
   })
 
+  describe('TC-CART-LOCK-07 (rev 10.19 — RL-62): a purpose switch on the holder\'s live lock', () => {
+    it('quote → order runs the gate; refused, the quote lock stays live', async () => {
+      const fixture = await seedFixture({ lines: 2 })
+      await memberThreshold(fixture, '20.00')
+      expectFulfilled(await lock(fixture, { purpose: 'quote' }))
+      const before = await h().readCart(fixture.cart.cartId)
+
+      const refusal = expectHttpRejection(await lock(fixture, { purpose: 'order' }))
+
+      expect(refusal.body).toMatchObject({ code: 'cart_requires_approval', approval: null })
+      const after = await h().readCart(fixture.cart.cartId)
+      expect(after).toMatchObject({ status: 'locked', lockPurpose: 'quote', checkoutSessionId: `session-${fixture.cart.cartId}` })
+      expect(after.lockExpiresAt?.getTime()).toBe(before.lockExpiresAt?.getTime())
+      expect(after.lockExpiresAt!.getTime()).toBeGreaterThan(Date.now())
+    })
+
+    it('quote → order with a qualifying approval switches to order', async () => {
+      const fixture = await seedFixture({ lines: 2 })
+      await memberThreshold(fixture, '20.00')
+      expectFulfilled(await lock(fixture, { purpose: 'quote' }))
+      await approve(fixture, '24.00')
+
+      const switched = expectFulfilled(await lock(fixture, { purpose: 'order' }))
+
+      expect(switched.extended).toBe(false)
+      expect((await h().readCart(fixture.cart.cartId)).lockPurpose).toBe('order')
+    })
+
+    it('order → quote skips the gate', async () => {
+      const fixture = await seedFixture({ lines: 2 })
+      await memberThreshold(fixture, '20.00')
+      await approve(fixture, '24.00')
+      expectFulfilled(await lock(fixture, { purpose: 'order' }))
+      await h().setCartApprovalId(fixture.cart.cartId, null)
+
+      const switched = expectFulfilled(await lock(fixture, { purpose: 'quote' }))
+
+      expect(switched.extended).toBe(false)
+      expect((await h().readCart(fixture.cart.cartId)).lockPurpose).toBe('quote')
+    })
+  })
+
   describe('TC-CART-APR-10: pay_link and api carts are gated like a storefront cart (D-R5-29)', () => {
     it.each([
       ['pay_link', 'system'],

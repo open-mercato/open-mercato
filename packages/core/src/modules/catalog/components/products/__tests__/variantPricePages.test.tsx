@@ -202,4 +202,53 @@ describe.each(['create', 'edit'] as const)('Variant %s price submission', (mode)
     expect(jest.mocked(createCrud).mock.calls.filter(([entity]) => entity === 'catalog/prices')).toEqual([])
     expect(jest.mocked(updateCrud).mock.calls.filter(([entity]) => entity === 'catalog/prices')).toEqual([])
   })
+
+  it.each(['\uFEFFSKU-1', '\u2028SKU-1', 'SKU-1\u2029', 'SKU\u200B-1', 'SKU\u202E-1'])(
+    'rejects raw invalid variant SKU %p before trimming and renders the SKU field error',
+    async (sku) => {
+      const form = await loadForm()
+      const values: VariantFormValues = { ...form.initialValues, name: 'Variant', sku }
+      let fieldErrors: CrudFormError['fieldErrors']
+      await act(async () => {
+        try { await form.onSubmit(values) } catch (error) { fieldErrors = (error as CrudFormError).fieldErrors }
+      })
+      expect(fieldErrors).toEqual({
+        sku: 'SKU must not contain control characters, invisible formatting characters, or line breaks.',
+      })
+      expect(createCrud).not.toHaveBeenCalled()
+      expect(updateCrud).not.toHaveBeenCalled()
+      const generalGroup = form.groups.find((group) => group.id === 'general')!
+      render(<>{generalGroup.component!({ values, setValue: jest.fn(), errors: fieldErrors as Record<string, string> })}</>)
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'SKU must not contain control characters, invisible formatting characters, or line breaks.',
+      )
+      expect(screen.getByPlaceholderText('Unique identifier')).toHaveAttribute('aria-invalid', 'true')
+    },
+  )
+
+  if (mode === 'edit') {
+    it('omits an unchanged legacy disallowed SKU on unrelated variant edits while still rejecting SKU changes', async () => {
+      jest.mocked(apiCall).mockImplementation(async (url) => {
+        const path = String(url)
+        const items = path.includes('/catalog/variants?')
+          ? [{
+              id: 'variant-1',
+              product_id: 'product-1',
+              name: 'Variant',
+              sku: '\u2028LEGACY\u200BSKU',
+              option_values: {},
+              updated_at: '2026-11-19T10:00:00.000Z',
+            }]
+          : path.includes('/catalog/products?') ? [{ id: 'product-1', title: 'Product' }] : []
+        return { ok: true, result: { items } } as never
+      })
+      const form = await loadForm()
+      expect(form.initialValues.sku).toBe('\u2028LEGACY\u200BSKU')
+
+      await act(async () => form.onSubmit({ ...form.initialValues, name: 'Renamed variant' }))
+      const savedVariant = jest.mocked(updateCrud).mock.calls.find(([entity]) => entity === 'catalog/variants')?.[1]
+      expect(savedVariant).toMatchObject({ id: 'variant-1', name: 'Renamed variant' })
+      expect(savedVariant).not.toHaveProperty('sku')
+    })
+  }
 })

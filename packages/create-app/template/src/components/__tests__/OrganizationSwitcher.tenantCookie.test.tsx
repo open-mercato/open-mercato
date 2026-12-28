@@ -238,6 +238,115 @@ describe('OrganizationSwitcher tenant cookie', () => {
     expect(apiCallMock).toHaveBeenCalledTimes(2)
   })
 
+  it('shows the load error and preserves scope when both validation attempts become stale', async () => {
+    const siblingOrganizationId = '33333333-3333-4333-8333-333333333333'
+    document.cookie = `om_selected_tenant=${tenantId}; path=/; max-age=3600`
+    document.cookie = `om_selected_org=${organizationId}; path=/; max-age=3600`
+
+    const response = {
+      ok: true,
+      status: 200,
+      result: {
+        items: [{ id: organizationId, name: 'Previous organization', depth: 0, children: [] }],
+        selectedId: organizationId,
+        tenantId,
+      },
+    }
+    apiCallMock
+      .mockImplementationOnce(async () => {
+        document.cookie = `om_selected_org=${siblingOrganizationId}; path=/; max-age=3600`
+        return response
+      })
+      .mockImplementationOnce(async () => {
+        document.cookie = 'om_selected_org=__all__; path=/; max-age=3600'
+        return response
+      })
+
+    render(<OrganizationSwitcher />)
+
+    expect(await screen.findByText('organizationSwitcher.error')).toBeInTheDocument()
+    expect(screen.queryByText('organizationSwitcher.loading')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+    expect(readSelectedOrgCookie()).toBe('__all__')
+    expect(readTenantCookie()).toBe(tenantId)
+    expect(emitOrganizationScopeChangedMock).not.toHaveBeenCalled()
+    expect(router.refresh).not.toHaveBeenCalled()
+  })
+
+  it('settles failure and recovers on a subsequent normal sync after two stale validation attempts', async () => {
+    const siblingOrganizationId = '33333333-3333-4333-8333-333333333333'
+    document.cookie = `om_selected_tenant=${tenantId}; path=/; max-age=3600`
+    document.cookie = `om_selected_org=${organizationId}; path=/; max-age=3600`
+
+    const staleResponse = {
+      ok: true,
+      status: 200,
+      result: {
+        items: [{ id: organizationId, name: 'Previous organization', depth: 0, selectable: true, children: [] }],
+        selectedId: organizationId,
+        tenantId,
+      },
+    }
+    apiCallMock
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        result: {
+          items: [{ id: organizationId, name: 'Acme Corp', depth: 0, selectable: true, children: [] }],
+          selectedId: organizationId,
+          canManage: false,
+          tenantId,
+          tenants: [{ id: tenantId, name: 'Acme Corp', isActive: true }],
+          isSuperAdmin: true,
+        },
+      })
+      .mockImplementationOnce(async () => {
+        document.cookie = `om_selected_org=${siblingOrganizationId}; path=/; max-age=3600`
+        return staleResponse
+      })
+      .mockImplementationOnce(async () => {
+        document.cookie = 'om_selected_org=__all__; path=/; max-age=3600'
+        return staleResponse
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        result: {
+          items: [{ id: organizationId, name: 'Acme Corp', depth: 0, selectable: true, children: [] }],
+          selectedId: null,
+          canManage: false,
+          canViewAllOrganizations: true,
+          tenantId,
+          tenants: [{ id: tenantId, name: 'Acme Corp', isActive: true }],
+          isSuperAdmin: true,
+        },
+      })
+
+    render(<OrganizationSwitcher />)
+    await screen.findByRole('button', { name: 'organizationSwitcher.label: Acme Corp' })
+
+    const failedSyncSettled = jest.fn()
+    await act(async () => {
+      for (const handler of syncHandlers) handler({ onSettled: failedSyncSettled })
+    })
+
+    expect(await screen.findByText('organizationSwitcher.error')).toBeInTheDocument()
+    expect(screen.queryByText('organizationSwitcher.loading')).not.toBeInTheDocument()
+    expect(failedSyncSettled).toHaveBeenCalledWith({ ok: false, scope: null })
+
+    const recoveredSyncSettled = jest.fn()
+    await act(async () => {
+      for (const handler of syncHandlers) handler({ onSettled: recoveredSyncSettled })
+    })
+
+    await screen.findByRole('button', { name: /All organizations/ })
+    expect(recoveredSyncSettled).toHaveBeenCalledWith({
+      ok: true,
+      scope: { organizationId: null, tenantId },
+    })
+  })
+
   it('does not overwrite an external __all__ cookie with a stale in-flight selectedId response', async () => {
     const siblingOrganizationId = '33333333-3333-4333-8333-333333333333'
     document.cookie = `om_selected_tenant=${tenantId}; path=/; max-age=3600`

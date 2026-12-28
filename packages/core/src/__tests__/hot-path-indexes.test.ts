@@ -274,4 +274,180 @@ describe('hot-path indexes (#2966)', () => {
       )
     })
   })
+
+  describe('entity_indexes active coverage partial index (#13708)', () => {
+    const indexName = 'entity_indexes_type_tenant_org_active_idx'
+
+    it('declares the partial active index on the EntityIndexRow entity', () => {
+      const source = readEntities('query_index')
+      expect(source).toContain(
+        `create index "${indexName}" on "entity_indexes" ("entity_type", "tenant_id", "organization_id") where "deleted_at" is null`,
+      )
+    })
+
+    it('creates the partial active index concurrently in a query_index migration', () => {
+      const sql = readAllMigrationSql('query_index')
+      expect(sql).toContain(
+        `create index concurrently "${indexName}" on "entity_indexes" ("entity_type", "tenant_id", "organization_id") where "deleted_at" is null`,
+      )
+    })
+
+    it('records the partial active index in the query_index schema snapshot', () => {
+      expect(readSnapshotIndexNames('query_index', 'entity_indexes')).toContain(indexName)
+    })
+  })
+
+  /**
+   * catalog_product_variant_prices (offer_id, organization_id, tenant_id) (#13706).
+   *
+   * `GET /api/catalog/offers` decorates listed offers by querying
+   * `CatalogProductPrice` with `offer_id IN (...)` and `GET /api/catalog/prices?offerId=...`
+   * filters by `offer_id = ...`. Without a partial index leading with `offer_id`,
+   * both queries scan the full `catalog_product_variant_prices` table.
+   */
+  describe('catalog_product_variant_prices offer_id lookup (#13706)', () => {
+    const indexName = 'catalog_product_variant_prices_offer_scope_idx'
+    const expectedExpression =
+      'create index "catalog_product_variant_prices_offer_scope_idx" on "catalog_product_variant_prices" ("offer_id", "organization_id", "tenant_id") where "offer_id" is not null'
+
+    it('declares the partial composite offer_id index on CatalogProductPrice', () => {
+      const source = readEntities('catalog')
+      expect(source).toContain(`name: '${indexName}'`)
+      expect(source).toContain(expectedExpression)
+    })
+
+    it('creates the partial offer_id index concurrently in a catalog migration', () => {
+      const sql = readAllMigrationSql('catalog')
+      expect(sql).toContain(
+        `create index concurrently "${indexName}" on "catalog_product_variant_prices" ("offer_id", "organization_id", "tenant_id") where "offer_id" is not null`,
+      )
+    })
+
+    it('records the partial offer_id index in the catalog schema snapshot', () => {
+      expect(readSnapshotIndexNames('catalog', 'catalog_product_variant_prices')).toContain(indexName)
+    })
+  })
+
+  /**
+   * sales_orders channel_id and order_number trigram lookups (#14070).
+   *
+   * Sales order list/count queries filter by (organization_id, tenant_id, channel_id)
+   * with deleted_at IS NULL and search by leading-wildcard `order_number ILIKE '%...%'`.
+   * Without these partial indexes, both queries scan the entire tenant/org partition via
+   * sales_orders_org_tenant_idx.
+   */
+  describe('sales_orders channel_id and order_number trigram lookups (#14070)', () => {
+    const channelIndexName = 'sales_orders_channel_scope_idx'
+    const orderNumberIndexName = 'sales_orders_order_number_trgm_idx'
+    const expectedChannelExpression =
+      'create index "sales_orders_channel_scope_idx" on "sales_orders" ("organization_id", "tenant_id", "channel_id") where "channel_id" is not null and "deleted_at" is null'
+
+    it('declares the partial channel_id index on SalesOrder and keeps the pg_trgm index migration-only', () => {
+      const source = readEntities('sales')
+      expect(source).toContain(`name: '${channelIndexName}'`)
+      expect(source).toContain(expectedChannelExpression)
+      expect(source).not.toContain(`name: '${orderNumberIndexName}'`)
+      expect(source).not.toContain('using gin ("order_number" gin_trgm_ops)')
+    })
+
+    it('creates both partial indexes concurrently in a sales migration', () => {
+      const sql = readAllMigrationSql('sales')
+      expect(sql).toContain(
+        `create index concurrently "\${SALES_ORDERS_CHANNEL_SCOPE_INDEX}" on "sales_orders" ("organization_id", "tenant_id", "channel_id") where "channel_id" is not null and "deleted_at" is null`,
+      )
+      expect(sql).toContain(
+        `create index concurrently "\${SALES_ORDERS_ORDER_NUMBER_TRGM_INDEX}" on "sales_orders" using gin ("order_number" gin_trgm_ops) where "deleted_at" is null`,
+      )
+      expect(sql).toContain(`export const SALES_ORDERS_CHANNEL_SCOPE_INDEX = '${channelIndexName}'`)
+      expect(sql).toContain(`export const SALES_ORDERS_ORDER_NUMBER_TRGM_INDEX = '${orderNumberIndexName}'`)
+    })
+
+    it('records the partial channel_id index in the sales schema snapshot while keeping the pg_trgm index migration-only', () => {
+      const snapshotIndexes = readSnapshotIndexNames('sales', 'sales_orders')
+      expect(snapshotIndexes).toContain(channelIndexName)
+      expect(snapshotIndexes).not.toContain(orderNumberIndexName)
+    })
+  })
+
+  /**
+   * WMS movements, balances, lots, and reservations partial composite indexes (#14320).
+   *
+   * Hot org-scoped queries on wms_inventory_movements, wms_inventory_balances,
+   * wms_inventory_lots, and wms_inventory_reservations fell back to sequential or
+   * skip-prefix scans when querying without warehouse_id or filtering by location,
+   * status/expires_at, or status/created_at.
+   */
+  describe('wms partial composite indexes (#14320)', () => {
+    const expectedIndexes = [
+      {
+        table: 'wms_inventory_movements',
+        name: 'wms_inventory_movements_org_performed_at_idx',
+        entityExpression:
+          'create index "wms_inventory_movements_org_performed_at_idx" on "wms_inventory_movements" ("organization_id", "performed_at" desc) where deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_movements_org_performed_at_idx" on "wms_inventory_movements" ("organization_id", "performed_at" desc) where deleted_at is null',
+      },
+      {
+        table: 'wms_inventory_movements',
+        name: 'wms_inventory_movements_org_location_from_performed_idx',
+        entityExpression:
+          'create index "wms_inventory_movements_org_location_from_performed_idx" on "wms_inventory_movements" ("organization_id", "location_from_id", "performed_at" desc) where location_from_id is not null and deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_movements_org_location_from_performed_idx" on "wms_inventory_movements" ("organization_id", "location_from_id", "performed_at" desc) where location_from_id is not null and deleted_at is null',
+      },
+      {
+        table: 'wms_inventory_movements',
+        name: 'wms_inventory_movements_org_location_to_performed_idx',
+        entityExpression:
+          'create index "wms_inventory_movements_org_location_to_performed_idx" on "wms_inventory_movements" ("organization_id", "location_to_id", "performed_at" desc) where location_to_id is not null and deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_movements_org_location_to_performed_idx" on "wms_inventory_movements" ("organization_id", "location_to_id", "performed_at" desc) where location_to_id is not null and deleted_at is null',
+      },
+      {
+        table: 'wms_inventory_balances',
+        name: 'wms_inventory_balances_org_variant_idx',
+        entityExpression:
+          'create index "wms_inventory_balances_org_variant_idx" on "wms_inventory_balances" ("organization_id", "catalog_variant_id") where deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_balances_org_variant_idx" on "wms_inventory_balances" ("organization_id", "catalog_variant_id") where deleted_at is null',
+      },
+      {
+        table: 'wms_inventory_lots',
+        name: 'wms_inventory_lots_org_status_expires_idx',
+        entityExpression:
+          'create index "wms_inventory_lots_org_status_expires_idx" on "wms_inventory_lots" ("organization_id", "status", "expires_at") where deleted_at is null and expires_at is not null',
+        migrationSql:
+          'create index concurrently "wms_inventory_lots_org_status_expires_idx" on "wms_inventory_lots" ("organization_id", "status", "expires_at") where deleted_at is null and expires_at is not null',
+      },
+      {
+        table: 'wms_inventory_reservations',
+        name: 'wms_inventory_reservations_org_status_created_idx',
+        entityExpression:
+          'create index "wms_inventory_reservations_org_status_created_idx" on "wms_inventory_reservations" ("organization_id", "status", "created_at") where deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_reservations_org_status_created_idx" on "wms_inventory_reservations" ("organization_id", "status", "created_at") where deleted_at is null',
+      },
+    ] as const
+
+    it('declares all six partial composite indexes on the WMS entities', () => {
+      const source = readEntities('wms')
+      for (const idx of expectedIndexes) {
+        expect(source).toContain(`name: '${idx.name}'`)
+        expect(source).toContain(idx.entityExpression)
+      }
+    })
+
+    it('creates all six partial composite indexes concurrently in a WMS migration', () => {
+      const sql = readAllMigrationSql('wms')
+      for (const idx of expectedIndexes) {
+        expect(sql).toContain(idx.migrationSql)
+      }
+    })
+
+    it('records all six partial composite indexes in the WMS schema snapshot', () => {
+      for (const idx of expectedIndexes) {
+        expect(readSnapshotIndexNames('wms', idx.table)).toContain(idx.name)
+      }
+    })
+  })
 })

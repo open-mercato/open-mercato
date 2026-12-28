@@ -124,7 +124,7 @@ describe('TagsSection — canEdit and autoSave gating', () => {
     await waitFor(() => expect(loadOptions).toHaveBeenCalledTimes(2))
   })
 
-  it('hides the hover pencil icon in non-autoSave mode when interaction is disabled', () => {
+  it('hides the header edit button and hover pencil icon in non-autoSave mode when non-editable', () => {
     const props = buildProps({ autoSave: false, canEdit: false })
     const { container } = renderWithI18n(props)
 
@@ -136,6 +136,6 @@ describe('TagsSection — canEdit and autoSave gating', () => {
     fireEvent.click(readOnlyBox!)
     expect(screen.queryByPlaceholderText(labels.placeholder)).not.toBeInTheDocument()
     expect(props.loadOptions).not.toHaveBeenCalled()
-    expect(container.querySelector('button[disabled]')).not.toBeNull()
+    expect(container.querySelector('button')).toBeNull()
   })
 })

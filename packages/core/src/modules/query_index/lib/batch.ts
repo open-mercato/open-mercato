@@ -1,3 +1,4 @@
+import { isReservedSystemEntityType } from '@open-mercato/shared/lib/entities/system-entities'
 import { isQueryIndexEntityExcluded } from './entity-exclusions'
 import { type Kysely, sql } from 'kysely'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
@@ -193,7 +194,7 @@ export async function upsertIndexBatch(
   scope: ScopeOverrides,
   options: IndexBatchOptions = {},
 ): Promise<UpsertIndexBatchResult> {
-  if (!rows.length || isQueryIndexEntityExcluded(entityType)) return createEmptyUpsertIndexBatchResult()
+  if (!rows.length || isQueryIndexEntityExcluded(entityType) || isReservedSystemEntityType(entityType)) return createEmptyUpsertIndexBatchResult()
   const recordIds = rows.map((row) => normalizeId(row.id))
 
   const failedRecordIds: string[] = []

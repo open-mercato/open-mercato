@@ -7,6 +7,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Pagination } from '@open-mercato/ui/primitives/pagination'
+import { useEffectiveDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import {
   LinkEntityDialog,
   type LinkEntityAdapter,
@@ -30,6 +31,8 @@ type DealLinkedEntitiesTabProps = {
   linkedCount?: number
   selectedIds: string[]
   disabled?: boolean
+  readOnly?: boolean
+  canViewItems?: boolean
   savePending?: boolean
   hrefBuilder: (id: string) => string
   onSaveSelection: (nextIds: string[]) => Promise<void> | void
@@ -71,6 +74,8 @@ export function DealLinkedEntitiesTab({
   linkedCount,
   selectedIds,
   disabled = false,
+  readOnly: readOnlyProp = false,
+  canViewItems = true,
   savePending = false,
   hrefBuilder,
   onSaveSelection,
@@ -79,6 +84,7 @@ export function DealLinkedEntitiesTab({
   fetchEntitiesByIds,
   icon,
 }: DealLinkedEntitiesTabProps) {
+  const effectiveReadOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const t = useT()
   const useRemoteLinkedList = typeof loadLinkedPage === 'function'
   const [pageSearch, setPageSearch] = React.useState('')
@@ -87,6 +93,11 @@ export function DealLinkedEntitiesTab({
   const [remoteLinkedTotalPages, setRemoteLinkedTotalPages] = React.useState(1)
   const [remoteLinkedLoading, setRemoteLinkedLoading] = React.useState(false)
   const [dialogOpen, setDialogOpen] = React.useState(false)
+  React.useEffect(() => {
+    if (effectiveReadOnly && dialogOpen) {
+      setDialogOpen(false)
+    }
+  }, [dialogOpen, effectiveReadOnly])
   const selectedIdsKey = React.useMemo(() => selectedIds.join('|'), [selectedIds])
 
   const refreshRemoteLinkedList = React.useCallback(
@@ -238,7 +249,9 @@ export function DealLinkedEntitiesTab({
       <div className="space-y-5">
         <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-muted/10 p-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-1">
-            <div className="text-sm font-semibold text-foreground">{manageLabel}</div>
+            <div className="text-sm font-semibold text-foreground">
+              {effectiveReadOnly ? entityLabelPlural : manageLabel}
+            </div>
             <div className="text-sm text-muted-foreground">
               {t(
                 'customers.deals.detail.linkedEntities.summary',
@@ -261,41 +274,60 @@ export function DealLinkedEntitiesTab({
                 placeholder={searchPlaceholder}
               />
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-9 rounded-lg px-3"
-              onClick={() => setDialogOpen(true)}
-              disabled={disabled || savePending}
-            >
-              <Link2 className="mr-2 size-4" />
-              {t('customers.deals.detail.linkedEntities.manage', 'Manage links')}
-            </Button>
+            {!effectiveReadOnly ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-9 rounded-lg px-3"
+                onClick={() => setDialogOpen(true)}
+                disabled={disabled || savePending}
+              >
+                <Link2 className="mr-2 size-4" />
+                {t('customers.deals.detail.linkedEntities.manage', 'Manage links')}
+              </Button>
+            ) : null}
           </div>
         </div>
 
         {visibleLinkedItems.length ? (
           <div className="space-y-3">
-            {visibleLinkedItems.map((item) => (
-              <Link
-                key={item.id}
-                href={hrefBuilder(item.id)}
-                className="flex items-start gap-3 rounded-xl border border-border/70 bg-card px-4 py-4 transition-colors hover:bg-accent"
-              >
-                <div className="mt-0.5 rounded-full bg-muted p-2 text-muted-foreground">
-                  {icon}
-                </div>
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-semibold text-foreground">
-                    {item.label}
+            {visibleLinkedItems.map((item) => {
+              const cardBody = (
+                <>
+                  <div className="mt-0.5 rounded-full bg-muted p-2 text-muted-foreground">
+                    {icon}
                   </div>
-                  <div className="mt-1 text-xs text-muted-foreground">
-                    {item.subtitle || '—'}
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold text-foreground">
+                      {item.label}
+                    </div>
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {item.subtitle || '—'}
+                    </div>
                   </div>
-                </div>
-              </Link>
-            ))}
+                </>
+              )
+              if (!canViewItems) {
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-start gap-3 rounded-xl border border-border/70 bg-card px-4 py-4"
+                  >
+                    {cardBody}
+                  </div>
+                )
+              }
+              return (
+                <Link
+                  key={item.id}
+                  href={hrefBuilder(item.id)}
+                  className="flex items-start gap-3 rounded-xl border border-border/70 bg-card px-4 py-4 transition-colors hover:bg-accent"
+                >
+                  {cardBody}
+                </Link>
+              )
+            })}
             {visibleTotalPages > 1 ? (
               <Pagination
                 className="border-t border-border/70 pt-3"
@@ -322,13 +354,15 @@ export function DealLinkedEntitiesTab({
         )}
       </div>
 
-      <LinkEntityDialog
-        open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        adapter={adapter}
-        initialSelectedIds={selectedIds}
-        onConfirm={handleDialogConfirm}
-      />
+      {!effectiveReadOnly ? (
+        <LinkEntityDialog
+          open={dialogOpen}
+          onOpenChange={setDialogOpen}
+          adapter={adapter}
+          initialSelectedIds={selectedIds}
+          onConfirm={handleDialogConfirm}
+        />
+      ) : null}
     </>
   )
 }

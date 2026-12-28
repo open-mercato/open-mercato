@@ -59,6 +59,7 @@ export const dataExit: DataExitModuleDeclaration = {
           'gateway_status',
           'amount',
           'captured_amount',
+          'refunded_amount',
           'currency_code',
           'last_webhook_at',
           'last_polled_at',

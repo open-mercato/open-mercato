@@ -57,9 +57,9 @@ const COVERED_PRIMITIVE =
 // A tokenless `buildOptimisticLockHeader(undefined|null)` — sends no version.
 const TOKENLESS_HEADER = /buildOptimisticLockHeader\s*\(\s*(undefined|null)\s*\)/
 const INLINE_EXEMPT = /optimistic-lock-exempt/
-// 49: main's 48 plus one documented exemption in reports PerformanceSettings for the
+// 48: main's 47 plus one documented exemption in reports PerformanceSettings for the
 // materialisation upsert, which replaces materialisation rows and does not edit the report row.
-const INLINE_EXEMPT_CEILING = 49
+const INLINE_EXEMPT_CEILING = 48
 // A real version reference (anything that is NOT only the tokenless call). When a
 // file references a lock primitive AND it is not the tokenless form, it is wired.
 const HEADER_WITH_TOKEN = /buildOptimisticLockHeader\s*\(\s*(?!undefined\b|null\b)/
@@ -80,11 +80,6 @@ const WORKSPACE_ALLOWLIST: Record<string, string> = {
   // --- agent_orchestrator model pricing (immutable price versions + global sync) ---
   'packages/enterprise/src/modules/agent_orchestrator/backend/settings/model-pricing/page.tsx':
     'exempt — queues the global price sync job (deduplicated) and toggles a watched-model set membership (idempotent add/remove); neither edits a versioned record.',
-  // --- ai_assistant per-tenant config surfaces (single-admin settings) ---
-  'packages/ai-assistant/src/modules/ai_assistant/backend/config/ai-assistant/agents/AiAgentSettingsPageClient.tsx':
-    'exempt — per-tenant AI agent enablement/override config (single-admin settings toggles), not a collaborative-edit record surface. Outside Step-5 named scope.',
-  'packages/ai-assistant/src/modules/ai_assistant/backend/config/ai-assistant/allowlist/AiTenantAllowlistPageClient.tsx':
-    'exempt — per-tenant AI allowlist config (single-admin settings), not a collaborative-edit record surface. Outside Step-5 named scope.',
   // --- enterprise security config surfaces ---
   'packages/enterprise/src/modules/security/backend/security/enforcement/[id]/page.tsx':
     'exempt — tenant security-enforcement policy config (single-admin), not a collaborative-edit record surface. Outside Step-5 named scope.',

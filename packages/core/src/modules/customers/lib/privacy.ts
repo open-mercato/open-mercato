@@ -1,4 +1,5 @@
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { looksLikeEncryptedPayload, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -32,6 +33,8 @@ import {
   CustomerCompanyProfile,
   CustomerDeal,
   CustomerDealCompanyLink,
+  CustomerDealLineCreateReceipt,
+  CustomerDealLineItem,
   CustomerDealPersonLink,
   CustomerDealStageTransition,
   CustomerEmailConversationShare,
@@ -906,6 +909,20 @@ export function createCustomersPrivacyHandler(
           ['customer_email_conversation_shares', conversationShares.length],
         ]
 
+        const soleDealChildren = { dealId: { $in: soleDealIds }, ...base }
+        if (!opts.dryRun && soleDealIds.length > 0) {
+          await findWithDecryption(ownerEm, CustomerDeal, { id: { $in: soleDealIds }, ...base }, {
+            fields: ['id'], orderBy: { id: 'asc' }, lockMode: LockMode.PESSIMISTIC_WRITE,
+          }, base)
+        }
+        const dealLines = soleDealIds.length > 0
+          ? await findWithDecryption(ownerEm, CustomerDealLineItem, soleDealChildren, { fields: ['id'] }, base)
+          : []
+        const dealLineReceiptCount = soleDealIds.length > 0
+          ? await ownerEm.count(CustomerDealLineCreateReceipt, soleDealChildren)
+          : 0
+        if (dealLineReceiptCount > 0) childCounts.push(['customer_deal_line_create_receipts', dealLineReceiptCount])
+
         const childDeletedCount = childCounts.reduce((sum, [, count]) => sum + count, 0)
         const tableBreakdown: PrivacyEraseTableBreakdown[] = []
 
@@ -956,6 +973,11 @@ export function createCustomersPrivacyHandler(
           recordId: dealId,
           organizationId: orgId,
         }))
+        const dealLineRefs: PrivacyRecordRef[] = dealLines.map((line) => ({
+          entityType: 'customers:customer_deal_line_item',
+          recordId: line.id,
+          organizationId: orgId,
+        }))
         const childDeletedRefs: PrivacyRecordRef[] = [
           ...addresses.map((row) => ({ entityType: 'customers:customer_address', recordId: row.id, organizationId: orgId })),
           ...comments.map((row) => ({ entityType: 'customers:customer_comment', recordId: row.id, organizationId: orgId })),
@@ -978,6 +1000,11 @@ export function createCustomersPrivacyHandler(
             deletedTotal += soleDealIds.length
             deletedRefs.push(...soleDealRefs)
           }
+          if (dealLines.length > 0) {
+            tableBreakdown.push({ table: 'customer_deal_line_items', action: 'delete', count: dealLines.length })
+            deletedTotal += dealLines.length
+            deletedRefs.push(...dealLineRefs)
+          }
           if (profiles.length > 0) {
             tableBreakdown.push({ table: 'customer_people', action: 'delete', count: profiles.length })
             deletedTotal += profiles.length
@@ -991,6 +1018,11 @@ export function createCustomersPrivacyHandler(
             tableBreakdown.push({ table: 'customer_deals', action: 'anonymize', count: soleDealIds.length })
             anonymizedTotal += soleDealIds.length
             anonymizedRefs.push(...soleDealRefs)
+          }
+          if (dealLines.length > 0) {
+            tableBreakdown.push({ table: 'customer_deal_line_items', action: 'anonymize', count: dealLines.length })
+            anonymizedTotal += dealLines.length
+            anonymizedRefs.push(...dealLineRefs)
           }
           if (profiles.length > 0) {
             tableBreakdown.push({ table: 'customer_people', action: 'anonymize', count: profiles.length })
@@ -1032,9 +1064,12 @@ export function createCustomersPrivacyHandler(
           await tx.nativeDelete(CustomerTodoLink, { entity: person.id, ...base })
           await tx.nativeDelete(CustomerEmailConversationShare, { personEntity: person.id, ...base })
 
+          if (soleDealIds.length > 0) await tx.nativeDelete(CustomerDealLineCreateReceipt, soleDealChildren)
+
           if (effectiveRootMode === 'hard_delete') {
             await tx.nativeDelete(CustomerDealPersonLink, { person: person.id })
             if (soleDealIds.length > 0) {
+              await tx.nativeDelete(CustomerDealLineItem, soleDealChildren)
               await tx.nativeDelete(CustomerDealStageTransition, { deal: { $in: soleDealIds }, ...base })
               await tx.nativeDelete(CustomerActivity, { deal: { $in: soleDealIds }, ...base })
               await tx.nativeDelete(CustomerComment, { deal: { $in: soleDealIds }, ...base })
@@ -1049,6 +1084,11 @@ export function createCustomersPrivacyHandler(
                 deal.title = 'Anonymized deal'
                 deal.description = null
                 deal.lossNotes = null
+              }
+              const managedLines = await findWithDecryption(tx, CustomerDealLineItem, soleDealChildren, undefined, base)
+              for (const line of managedLines) {
+                line.name = 'Anonymized line'
+                line.sku = null
               }
             }
             const managedProfiles = await tx.find(CustomerPersonProfile, { entity: person.id, ...base })
@@ -1081,8 +1121,7 @@ export function createCustomersPrivacyHandler(
             await tx.flush()
           }
         }
-        if (ownerTx) await mutate(ownerTx)
-        else await em.fork().transactional(mutate)
+        await mutate(ownerEm)
 
         return {
           deleted: deletedTotal,
@@ -1096,8 +1135,10 @@ export function createCustomersPrivacyHandler(
           tableBreakdown,
         }
       }
-      const withReceipt = opts.dryRun ? undefined : opts.execution?.withReceipt
-      const result = withReceipt ? await withReceipt('erase', erase) : await erase()
+      const withReceipt = opts.execution?.withReceipt
+      const result = opts.dryRun
+        ? await erase()
+        : withReceipt ? await withReceipt('erase', erase) : await em.fork().transactional(erase)
       const rootRef = opts.dryRun || request.subject?.kind !== 'customers:person'
         ? undefined
         : result.touched.find((ref) => ref.entityType === 'customers:customer_entity' && ref.recordId === request.subject?.id)

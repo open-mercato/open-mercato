@@ -40,6 +40,7 @@ async function loadRecipientForMutation(em: EntityManager, input: RecipientMutat
   })
   if (!message) throw new Error('Message not found')
   assertOrganizationAccess(input as MessageScopeInput, message)
+  if (message.isDraft) throw new Error('Access denied')
 
   const recipient = await em.findOne(MessageRecipient, {
     messageId: input.messageId,

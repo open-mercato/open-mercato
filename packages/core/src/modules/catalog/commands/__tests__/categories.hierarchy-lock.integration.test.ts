@@ -143,7 +143,7 @@ describeWithPostgres('catalog category hierarchy serialization', () => {
       dataEngine: { markOrmEntityChange: jest.fn() },
     }
     const ctx = {
-      container: { resolve: (token: string) => dependencies[token] } as unknown as AwilixContainer,
+      container: { hasRegistration: (token: string) => Object.hasOwn(dependencies, token), resolve: (token: string) => dependencies[token] } as unknown as AwilixContainer,
       auth: { sub: randomUUID(), tenantId: scope.tenantId, orgId: scope.organizationId },
       organizationScope: null,
       selectedOrganizationId: scope.organizationId,
@@ -214,7 +214,7 @@ describeWithPostgres('catalog category hierarchy serialization', () => {
     }
     const dependencies: Record<string, unknown> = { em, actionLogService, dataEngine }
     const ctx = {
-      container: { resolve: (token: string) => dependencies[token] } as unknown as AwilixContainer,
+      container: { hasRegistration: (token: string) => Object.hasOwn(dependencies, token), resolve: (token: string) => dependencies[token] } as unknown as AwilixContainer,
       auth: { sub: randomUUID(), tenantId: scope.tenantId, orgId: scope.organizationId },
       organizationScope: null,
       selectedOrganizationId: scope.organizationId,
@@ -225,6 +225,7 @@ describeWithPostgres('catalog category hierarchy serialization', () => {
     const firstCtx = {
       ...ctx,
       container: {
+        hasRegistration: (token: string) => Object.hasOwn(dependencies, token),
         resolve: (token: string) => token === 'actionLogService' ? firstActionLogService : dependencies[token],
       } as unknown as AwilixContainer,
     }

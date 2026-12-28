@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { moneyInputSchema } from '@open-mercato/shared/lib/money'
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { splitCustomFieldPayload, extractAllCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-fields'
@@ -45,6 +46,8 @@ import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/te
 import { readDocumentEmail } from '../../lib/documentEmail'
 import { addressCustomValuesSchema, loadAddressCustomFieldDefinitions } from '@open-mercato/core/modules/entities/lib/addressCustomFields'
 import { serializePrimaryAddressValues } from '../../lib/addressCustomValues'
+import { computeDocumentLineSubtotals } from '../../lib/lineSubtotals'
+import { sanitizeMethodSnapshot } from '../../lib/providers/sanitization'
 
 type DocumentKind = 'order' | 'quote'
 
@@ -284,10 +287,10 @@ const mapUpdateResponse = (entity: any) => {
     billingAddressSnapshot: normalizeJsonRecord(entity?.billingAddressSnapshot),
     shippingMethodId: entity?.shippingMethodId ?? null,
     shippingMethodCode: entity?.shippingMethodCode ?? null,
-    shippingMethodSnapshot: normalizeJsonRecord(entity?.shippingMethodSnapshot),
+    shippingMethodSnapshot: sanitizeMethodSnapshot('shipping', normalizeJsonRecord(entity?.shippingMethodSnapshot)),
     paymentMethodId: entity?.paymentMethodId ?? null,
     paymentMethodCode: entity?.paymentMethodCode ?? null,
-    paymentMethodSnapshot: normalizeJsonRecord(entity?.paymentMethodSnapshot),
+    paymentMethodSnapshot: sanitizeMethodSnapshot('payment', normalizeJsonRecord(entity?.paymentMethodSnapshot)),
     // Return the fresh version so the client can refresh its optimistic-lock
     // token after a successful inline save — otherwise a second save on the same
     // page sends the now-stale updatedAt and falsely 409s (#2055 QA).
@@ -504,6 +507,39 @@ async function attachPrimaryAddressCustomValues(
   Object.assign(item, serializePrimaryAddressValues(values, definitions))
 }
 
+async function attachLineSubtotals(
+  kind: DocumentKind,
+  payload: { items?: Array<Record<string, unknown>> },
+  ctx: CrudCtx & { query?: ListQuery },
+) {
+  if (!ctx.query?.id || ctx.query.format) return
+  const id = ctx.query.id.toLowerCase()
+  const item = payload.items?.find((entry) => typeof entry.id === 'string' && entry.id.toLowerCase() === id)
+  if (!item || item.totalsMode === 'external') return
+  const organizationId = typeof item.organizationId === 'string' ? item.organizationId : null
+  const currencyCode = typeof item.currencyCode === 'string' ? item.currencyCode : null
+  if (!organizationId || !currencyCode) return
+  const tenantScope = resolveEnrichmentTenantScope({ id }, ctx)
+  if (!tenantScope.allowed) return
+  const itemTenantId = typeof item.tenantId === 'string' ? item.tenantId : null
+  if (tenantScope.tenantId && itemTenantId && itemTenantId !== tenantScope.tenantId) return
+  const tenantId = tenantScope.tenantId ?? itemTenantId
+  if (!tenantId) return
+  const em = ctx.container?.resolve ? (ctx.container.resolve('em') as EntityManager) : null
+  if (!em) return
+  const subtotals = await computeDocumentLineSubtotals({
+    container: ctx.container,
+    em,
+    kind,
+    documentId: String(item.id),
+    currencyCode,
+    scope: { tenantId, organizationId },
+  })
+  if (!subtotals) return
+  item.lineSubtotalNet = subtotals.lineSubtotalNet
+  item.lineSubtotalGross = subtotals.lineSubtotalGross
+}
+
 export const attachChannelNames = async (
   payload: { items?: Array<Record<string, unknown>> },
   ctx: CrudCtx,
@@ -695,10 +731,10 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
           shippingAddressId: item.shipping_address_id ?? null,
           shippingMethodId: item.shipping_method_id ?? null,
           shippingMethodCode: item.shipping_method_code ?? null,
-          shippingMethodSnapshot: normalizeJsonRecord(item.shipping_method_snapshot),
+          shippingMethodSnapshot: sanitizeMethodSnapshot('shipping', normalizeJsonRecord(item.shipping_method_snapshot)),
           paymentMethodId: item.payment_method_id ?? null,
           paymentMethodCode: item.payment_method_code ?? null,
-          paymentMethodSnapshot: normalizeJsonRecord(item.payment_method_snapshot),
+          paymentMethodSnapshot: sanitizeMethodSnapshot('payment', normalizeJsonRecord(item.payment_method_snapshot)),
           currencyCode: item.currency_code ?? null,
           channelId: item.channel_id ?? null,
           externalReference: item.external_reference ?? null,
@@ -809,6 +845,7 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
         await attachRecurrences(payload, ctx, binding.kind)
         await attachContactEmails(binding.entity, payload, ctx)
         await attachPrimaryAddressCustomValues(binding.entity, payload, ctx)
+        await attachLineSubtotals(binding.kind, payload, ctx)
         const documentId = ctx.query?.id
         const item = documentId ? payload.items?.find((candidate) => candidate.id === documentId) : undefined
         if (!item) return
@@ -908,6 +945,8 @@ export function buildDocumentOpenApi(binding: DocumentBinding) {
     subtotalNetAmountExact: z.string().nullable().optional(),
     subtotalGrossAmount: z.number().nullable().optional(),
     subtotalGrossAmountExact: z.string().nullable().optional(),
+    lineSubtotalNet: moneyInputSchema.nullable().optional().describe('Pre-adjustment exact net sum of active document lines. Returned on single-document reads for computed documents.'),
+    lineSubtotalGross: moneyInputSchema.nullable().optional().describe('Pre-adjustment exact gross sum of active document lines. Returned on single-document reads for computed documents.'),
     discountTotalAmount: z.number().nullable().optional(),
     discountTotalAmountExact: z.string().nullable().optional(),
     taxTotalAmount: z.number().nullable().optional(),
