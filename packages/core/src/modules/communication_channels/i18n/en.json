@@ -34,6 +34,11 @@
   "communication_channels.errors.messageNotFound": "Message not found",
   "communication_channels.errors.missingChannelId": "No channel selected.",
   "communication_channels.errors.pollNowPushDriven": "Channel is push-driven — polling does not apply. Inbound messages arrive through the provider push connection.",
+<<<<<<< HEAD
+=======
+  "communication_channels.errors.pollNowRequiresReauth": "Channel needs reauthentication — reconnect from /backend/profile/communication-channels",
+  "communication_channels.errors.providerTenantScoped": "This provider is tenant-scoped and cannot be used through a personal channel.",
+>>>>>>> e4b9521c4c (fix(channel_ses): restrict SES to tenant scope, require server identity opt-in, and budget test-send (#13915) (#14188))
   "communication_channels.errors.reactionFailed": "Reaction failed",
   "communication_channels.errors.reactionNotFound": "Reaction not found",
   "communication_channels.errors.reactionUnavailable": "This message is not available for channel reactions.",
@@ -175,13 +180,16 @@
   "communication_channels.push.connect.description": "This is a shared, tenant-wide channel — every user's devices in this workspace are served by it.",
   "communication_channels.push.connect.displayName": "Display name",
   "communication_channels.push.connect.errors.fields.invalid": "This value is invalid.",
+  "communication_channels.push.connect.errors.fields.invalid_aws_region": "Enter a valid AWS region identifier (for example eu-west-2).",
   "communication_channels.push.connect.errors.fields.invalid_bundle_id": "A Bundle ID looks like com.example.app.",
+  "communication_channels.push.connect.errors.fields.invalid_email": "Enter a valid email address.",
   "communication_channels.push.connect.errors.fields.invalid_json": "This is not valid JSON. Paste the service account file exactly as Firebase generated it.",
   "communication_channels.push.connect.errors.fields.invalid_key_id": "An APNs Key ID is 10 alphanumeric characters.",
   "communication_channels.push.connect.errors.fields.invalid_p8": "This is not a readable APNs .p8 signing key. Paste the whole file including the BEGIN and END lines.",
   "communication_channels.push.connect.errors.fields.invalid_team_id": "An Apple Team ID is 10 alphanumeric characters.",
   "communication_channels.push.connect.errors.fields.missing_fields": "The service account JSON is missing required fields (project_id, client_email, private_key).",
   "communication_channels.push.connect.errors.fields.required": "This field is required.",
+  "communication_channels.push.connect.errors.fields.server_identity_disabled": "Amazon SES channels use the server AWS identity, which is disabled by default. An operator must set OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true to allow SES channels.",
   "communication_channels.push.connect.errors.mailbox_already_connected": "This channel is already connected via another provider. Disconnect it there before reconnecting.",
   "communication_channels.push.connect.errors.provider_not_tenant_scoped": "This provider connects per-user channels; use the personal channel connect flow instead.",
   "communication_channels.push.connect.errors.wrong_scope_for_route": "Unexpected channel scope. Please try again or contact support.",
@@ -215,5 +223,14 @@
   "communication_channels.status.error": "Error",
   "communication_channels.status.inactive": "Inactive",
   "communication_channels.status.requiresReauth": "Needs reconnection",
+<<<<<<< HEAD
+=======
+  "communication_channels.upgrades.disablePersonalSesChannels.cta": "Disable personal SES channels",
+  "communication_channels.upgrades.disablePersonalSesChannels.message": "Disable any existing per-user Amazon SES channels in this tenant. Amazon SES uses the server AWS identity and is restricted to tenant-wide administrator connections.",
+  "communication_channels.upgrades.disablePersonalSesChannels.success": "Existing personal Amazon SES channels disabled.",
+  "communication_channels.upgrades.purgeTerminalErrors.cta": "Remove diagnostics",
+  "communication_channels.upgrades.purgeTerminalErrors.message": "Remove historical terminal system email diagnostics across this tenant, including deliveries without an organization. Pending deliveries are preserved.",
+  "communication_channels.upgrades.purgeTerminalErrors.success": "Historical terminal system email diagnostics removed.",
+>>>>>>> e4b9521c4c (fix(channel_ses): restrict SES to tenant scope, require server identity opt-in, and budget test-send (#13915) (#14188))
   "notifications.categories.communication_channels": "Communication"
 }
