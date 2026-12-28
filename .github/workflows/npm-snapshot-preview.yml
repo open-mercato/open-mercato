@@ -282,15 +282,19 @@ jobs:
           --health-retries 5
 
     steps:
+      # Check out the trusted dispatched base ref (main) rather than the PR head SHA.
+      # Executing PR-controlled workspace scripts in an unprivileged workflow_dispatch job
+      # on main exposes the default-branch Actions cache scope (CodeQL
+      # actions/cache-poisoning/poisonable-step). The PR's published packages are still
+      # tested end-to-end via the exact snapshot_version scaffolded below.
       - name: Checkout monorepo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.resolve-pr.outputs.head_sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24.19.0'
+          package-manager-cache: false
 
       - name: Enable Corepack
         run: corepack enable
