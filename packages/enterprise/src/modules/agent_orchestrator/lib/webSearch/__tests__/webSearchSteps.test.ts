@@ -1,5 +1,10 @@
 import type { SearchStep } from '@open-mercato/web-research'
-import { toProgressPayload, type WebSearchProgressScope } from '../steps'
+import { createStepEmitter, toProgressPayload, type WebSearchProgressScope } from '../steps'
+
+const mockEmit = jest.fn(async () => undefined)
+jest.mock('../../../events', () => ({
+  emitAgentOrchestratorEvent: (...args: unknown[]) => mockEmit(...(args as [])),
+}))
 
 const scope: WebSearchProgressScope = {
   runId: 'run-1',
@@ -56,10 +61,31 @@ describe('toProgressPayload', () => {
     expect(JSON.stringify(payload).length).toBeLessThan(4096)
   })
 
-  it('falls back to the query as correlation id outside a run', () => {
-    const payload = toProgressPayload(step(), { ...scope, runId: null })
-    expect(payload.id).toBe('open mercato pricing')
+  it('uses an opaque correlation id outside a run and never copies the search query', () => {
+    const secretQuery = 'confidential acquisition target open mercato pricing'
+    const payload = toProgressPayload(step(), { ...scope, runId: null, query: secretQuery })
+    expect(payload.id).toBeTruthy()
+    expect(payload.id).not.toBe(secretQuery)
+    expect(payload.id).not.toContain('confidential')
+    expect(payload.id).not.toContain('open mercato pricing')
     expect(payload.runId).toBeNull()
+  })
+
+  it('uses explicit searchId when provided outside a run and reuses one opaque id per emitter', () => {
+    mockEmit.mockClear()
+    const explicit = toProgressPayload(step(), { ...scope, runId: null, searchId: 'search-42' })
+    expect(explicit.id).toBe('search-42')
+
+    const emit = createStepEmitter({ ...scope, runId: null, query: 'secret-search-marker' })
+    emit(step({ seq: 1, event: 'started' }))
+    emit(step({ seq: 2, event: 'ok' }))
+
+    expect(mockEmit).toHaveBeenCalledTimes(2)
+    const firstPayload = mockEmit.mock.calls[0]?.[1] as { id: string }
+    const secondPayload = mockEmit.mock.calls[1]?.[1] as { id: string }
+    expect(firstPayload.id).toBeTruthy()
+    expect(firstPayload.id).toBe(secondPayload.id)
+    expect(firstPayload.id).not.toContain('secret-search-marker')
   })
 
   it('nulls absent optional fields rather than omitting them', () => {

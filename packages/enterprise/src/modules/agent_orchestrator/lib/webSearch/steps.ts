@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { SearchStep } from '@open-mercato/web-research'
 import { emitAgentOrchestratorEvent } from '../../events'
 
@@ -22,6 +23,7 @@ const MAX_DETAIL_CHARS = 240
 
 export type WebSearchProgressScope = {
   readonly runId: string | null
+  readonly searchId?: string | null
   readonly agentId: string | null
   readonly tenantId: string | null
   readonly organizationId: string | null
@@ -44,10 +46,18 @@ export type WebSearchProgressPayload = {
   readonly query: string
 }
 
+function resolveProgressCorrelationId(scope: Pick<WebSearchProgressScope, 'runId' | 'searchId'>): string {
+  const runId = scope.runId?.trim()
+  if (runId) return runId
+  const searchId = scope.searchId?.trim()
+  if (searchId) return searchId
+  return randomUUID()
+}
+
 export function toProgressPayload(step: SearchStep, scope: WebSearchProgressScope): WebSearchProgressPayload {
   const detail = step.detail ?? null
   return {
-    id: scope.runId ?? scope.query,
+    id: resolveProgressCorrelationId(scope),
     runId: scope.runId,
     agentId: scope.agentId,
     tenantId: scope.tenantId,
@@ -68,9 +78,12 @@ export function toProgressPayload(step: SearchStep, scope: WebSearchProgressScop
  * a search must not fail, or even slow down, because the event bus is unhappy.
  */
 export function createStepEmitter(scope: WebSearchProgressScope): (step: SearchStep) => void {
+  const boundScope: WebSearchProgressScope = scope.runId?.trim()
+    ? scope
+    : { ...scope, searchId: resolveProgressCorrelationId(scope) }
   return (step) => {
     if (!NARRATED_EVENTS.has(step.event)) return
-    void emitAgentOrchestratorEvent(WEB_SEARCH_PROGRESS_EVENT, toProgressPayload(step, scope)).catch(
+    void emitAgentOrchestratorEvent(WEB_SEARCH_PROGRESS_EVENT, toProgressPayload(step, boundScope)).catch(
       () => undefined,
     )
   }
