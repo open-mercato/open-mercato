@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalAssertion, AgentRun, type AgentRunSource } from '../../data/entities'
 import { AGENT_ORCHESTRATOR_LLM_JUDGE_QUEUE, getAgentOrchestratorQueue } from '../queue'
 import { resolveEffectiveAssertions } from './assertionResolution'
@@ -55,13 +56,19 @@ export async function enqueueSampledLiveJudge(
       if (run?.source === 'eval') return false
     }
 
-    const judgeAssertions = await em.find(AgentEvalAssertion, {
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      type: 'llm_judge',
-      deletedAt: null,
-      appliesTo: { $in: [agentId, '*'] },
-    })
+    const judgeAssertions = await findWithDecryption(
+      em,
+      AgentEvalAssertion,
+      {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        type: 'llm_judge',
+        deletedAt: null,
+        appliesTo: { $in: [agentId, '*'] },
+      },
+      undefined,
+      scope,
+    )
     if (resolveEffectiveAssertions(judgeAssertions, []).length === 0) return false
 
     const normalizedScope: LiveJudgeScope = {

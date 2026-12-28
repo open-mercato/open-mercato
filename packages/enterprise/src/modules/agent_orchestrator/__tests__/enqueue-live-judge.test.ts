@@ -7,6 +7,11 @@ import { captureLogs } from './support/captureLogs'
 const mockEnqueue = jest.fn(async () => undefined)
 const mockGetQueue = jest.fn((_name: string) => ({ enqueue: mockEnqueue }))
 const mockReportError = jest.fn()
+const mockFindWithDecryption = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
+}))
 
 jest.mock('../lib/queue', () => ({
   AGENT_ORCHESTRATOR_LLM_JUDGE_QUEUE: 'agent-orchestrator-llm-judge',
@@ -68,6 +73,9 @@ function judgeAssertion(overrides: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockFindWithDecryption.mockImplementation(
+    (em: EntityManager, entity: typeof AgentEvalAssertion, where: Record<string, unknown>) => em.find(entity, where),
+  )
   delete process.env.OM_AGENT_LLM_JUDGE_SAMPLE_RATE
 })
 
@@ -105,6 +113,13 @@ describe('enqueueSampledLiveJudge', () => {
     const enqueued = await enqueueSampledLiveJudge(em, SCOPE, RUN_ID, AGENT_ID)
 
     expect(enqueued).toBe(true)
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em,
+      AgentEvalAssertion,
+      expect.objectContaining({ tenantId: SCOPE.tenantId, organizationId: SCOPE.organizationId }),
+      undefined,
+      SCOPE,
+    )
     expect(mockGetQueue).toHaveBeenCalledWith(AGENT_ORCHESTRATOR_LLM_JUDGE_QUEUE)
     expect(mockEnqueue).toHaveBeenCalledTimes(1)
     expect(mockEnqueue).toHaveBeenCalledWith({ runId: RUN_ID, scope: SCOPE })
