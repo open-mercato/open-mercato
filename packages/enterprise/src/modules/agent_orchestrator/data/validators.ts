@@ -281,7 +281,7 @@ export const normalizeRunIdPrefix = normalizeUuidPrefix
 /** The run-list spelling of the same uuid range (`GET /runs?idPrefix=`). */
 export const runIdPrefixRange = uuidPrefixRange
 
-export const runSourceSchema = z.enum(['runtime', 'eval'])
+export const runSourceSchema = z.enum(['runtime', 'eval', 'draft'])
 export type RunSource = z.infer<typeof runSourceSchema>
 
 /** Run-level integrity outcome stamped on `agent_runs.integrity_outcome`. */
