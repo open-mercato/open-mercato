@@ -31,7 +31,7 @@ async function safeFill(page: Page, locator: Locator, value: string): Promise<vo
   await expect(locator).toBeEnabled({ timeout: 15_000 });
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    await locator.click({ force: true });
+    await locator.click();
     await locator.focus();
     await locator.fill('').catch(async () => {
       await locator.press('ControlOrMeta+a');
