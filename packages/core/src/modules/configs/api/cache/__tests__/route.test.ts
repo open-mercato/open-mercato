@@ -260,6 +260,15 @@ describe('configs cache route — redaction (#13963) and tenant-wide org scope (
       ['configs.cache.manage'],
       { tenantId },
     )
+    expect(mockRunRouteMutationGuards).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: {
+          tenantId,
+          organizationId: null,
+          userId: userA,
+        },
+      }),
+    )
   })
 
   it('POST passes the authorized selected organization to runRouteMutationGuards instead of home auth.orgId', async () => {

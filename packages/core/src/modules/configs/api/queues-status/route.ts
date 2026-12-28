@@ -113,6 +113,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid query parameters', schema: configErrorSchema },
         { status: 401, description: 'Unauthorized', schema: configErrorSchema },
         { status: 403, description: 'Missing configs.queues_status.view', schema: configErrorSchema },
+        { status: 422, description: 'Invalid organization selection', schema: configErrorSchema },
         { status: 500, description: 'Failed to load queue status', schema: configErrorSchema },
       ],
     },

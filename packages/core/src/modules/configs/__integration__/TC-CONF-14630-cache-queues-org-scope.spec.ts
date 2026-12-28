@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import {
   apiRequestWithSelectedOrg,
   createOrganizationFixture,
@@ -255,6 +255,17 @@ test.describe('TC-CONF-14630: Configs cache tenant-wide scope and queues-status 
         'selecting Org B must NOT bleed inspect_payloads from home Org A',
       ).toBe(false)
 
+      const splitInspectorOrgBDenied = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/configs/queues-status/jobs?queue=${QUEUE_STATUS_TEST_QUEUE}&type=${encodeURIComponent(jobType)}&limit=5`,
+        { token: splitUserToken, selectedOrgId: orgB },
+      )
+      expect(
+        splitInspectorOrgBDenied.status(),
+        'selecting Org B (view-only) must be denied with 403 on jobs inspector',
+      ).toBe(403)
+
       // Scenario B: user's home org is Org A (unauthorized), while Org B grants view + inspect_payloads.
       const orgBInspectorRoleId = await createRoleFixture(request, superadminToken, {
         name: `tc-conf-14630-orgb-inspect-${randomUUID()}`,
@@ -292,7 +303,10 @@ test.describe('TC-CONF-14630: Configs cache tenant-wide scope and queues-status 
         `/api/configs/queues-status?queue=${QUEUE_STATUS_TEST_QUEUE}`,
         { token: orgBOnlyToken, selectedOrgId: orgA },
       )
-      expect(orgADeniedStatus.status(), 'selecting unauthorized home Org A must be denied').toBe(403)
+      expect(orgADeniedStatus.status(), 'selecting unauthorized home Org A must be rejected with 422').toBe(422)
+      expect(await readJsonSafe<{ code?: string }>(orgADeniedStatus)).toMatchObject({
+        code: 'organization_selection_invalid',
+      })
 
       const jobId = await queue.enqueue(
         { tenantId, organizationId: orgB, jobType, note: 'org-b-job' },
@@ -315,7 +329,10 @@ test.describe('TC-CONF-14630: Configs cache tenant-wide scope and queues-status 
         `/api/configs/queues-status/jobs?queue=${QUEUE_STATUS_TEST_QUEUE}&type=${encodeURIComponent(jobType)}&limit=5`,
         { token: orgBOnlyToken, selectedOrgId: orgA },
       )
-      expect(inspectOrgADenied.status(), 'selecting unauthorized home Org A on jobs inspector must be denied').toBe(403)
+      expect(inspectOrgADenied.status(), 'selecting unauthorized home Org A on jobs inspector must be rejected with 422').toBe(422)
+      expect(await readJsonSafe<{ code?: string }>(inspectOrgADenied)).toMatchObject({
+        code: 'organization_selection_invalid',
+      })
 
       const auditResponse = await apiRequestWithSelectedOrg(
         request,
@@ -332,9 +349,12 @@ test.describe('TC-CONF-14630: Configs cache tenant-wide scope and queues-status 
       expect(matchedAudit?.organizationId).toBe(orgB)
       if (matchedAudit?.id) cleanup.auditIds.push(matchedAudit.id)
 
-      // Also verify an unauthenticated request fails cleanly.
-      const anon = await apiRequest(request, 'GET', '/api/configs/cache', { token: '' })
-      expect([401, 403]).toContain(anon.status())
+      // Also verify an unauthenticated request (from an isolated cookie jar) fails with 401.
+      const anonStatus = await withCredentialIsolatedRequest(async (isolatedRequest) => {
+        const anon = await isolatedRequest.get('/api/configs/cache')
+        return anon.status()
+      })
+      expect(anonStatus).toBe(401)
     } finally {
       try {
         if (tenantIdForQueue) {

@@ -127,10 +127,11 @@ export async function POST(req: Request) {
 
   try {
     const container = await createRequestContainer()
+    const accessTenantId = resolveTenantWideAccessTenantId(auth)
     await requireTenantWideWriteAccess({
       container,
       userId: auth.sub,
-      tenantId: resolveTenantWideAccessTenantId(auth),
+      tenantId: accessTenantId,
       features: ['configs.cache.manage'],
     })
     const organizationId = await resolveAuthorizedOrganizationIdForRequest({
@@ -179,7 +180,7 @@ export async function POST(req: Request) {
       container,
       req,
       auth: {
-        tenantId: tenantScope ?? '',
+        tenantId: tenantScope ?? accessTenantId ?? '',
         organizationId,
         userId: auth.sub,
       },

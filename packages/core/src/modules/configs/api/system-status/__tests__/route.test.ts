@@ -106,4 +106,52 @@ describe('POST /api/configs/system-status — tenant-wide cache purge access (#1
     expect(res.status).toBe(422)
     expect(mockCache.clear).not.toHaveBeenCalled()
   })
+
+  it('returns 401 when tenantId is missing for a non-superadmin', async () => {
+    mockAuth.mockResolvedValue({ sub: userA, tenantId: null, orgId: orgA, isSuperAdmin: false })
+
+    const res = await POST(new Request('http://localhost/api/configs/system-status', { method: 'POST' }))
+    expect(res.status).toBe(401)
+    expect(mockCache.clear).not.toHaveBeenCalled()
+  })
+
+  it('allows a superadmin in global scope using actorTenantId and forwards it to mutation guards', async () => {
+    mockAuth.mockResolvedValue({
+      sub: userA,
+      tenantId: null,
+      actorTenantId: tenantId,
+      orgId: null,
+      isSuperAdmin: true,
+    })
+    mockResolveAuthorizedOrganizationIdForRequest.mockResolvedValueOnce(null)
+
+    const res = await POST(new Request('http://localhost/api/configs/system-status', { method: 'POST' }))
+    expect(res.status).toBe(200)
+    expect(mockResolveFeatureOrganizationAccess).toHaveBeenCalledWith(userA, ['configs.manage'], { tenantId })
+    expect(mockRunRouteMutationGuards).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: {
+          tenantId,
+          organizationId: null,
+          userId: userA,
+        },
+      }),
+    )
+    expect(mockCache.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns the mutation guard rejection response without clearing the cache', async () => {
+    mockRunRouteMutationGuards.mockResolvedValueOnce({
+      ok: false,
+      response: new Response(JSON.stringify({ error: 'Locked' }), {
+        status: 423,
+        headers: { 'content-type': 'application/json' },
+      }),
+    })
+
+    const res = await POST(new Request('http://localhost/api/configs/system-status', { method: 'POST' }))
+    expect(res.status).toBe(423)
+    expect(await res.json()).toEqual({ error: 'Locked' })
+    expect(mockCache.clear).not.toHaveBeenCalled()
+  })
 })

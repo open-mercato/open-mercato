@@ -57,10 +57,13 @@ export async function POST(req: Request) {
 
   try {
     const container = await createRequestContainer()
+    const normalizedTenantId = typeof auth.tenantId === 'string' && auth.tenantId.trim().length > 0
+      ? auth.tenantId
+      : null
     const actorTenantId = typeof auth.actorTenantId === 'string' && auth.actorTenantId.trim().length > 0
       ? auth.actorTenantId
       : null
-    const accessTenantId = auth.tenantId ?? (auth.isSuperAdmin === true ? actorTenantId : null)
+    const accessTenantId = normalizedTenantId ?? (auth.isSuperAdmin === true ? actorTenantId : null)
     await requireTenantWideWriteAccess({
       container,
       userId: auth.sub,
@@ -93,7 +96,7 @@ export async function POST(req: Request) {
       container,
       req,
       auth: {
-        tenantId: tenantScope ?? '',
+        tenantId: tenantScope ?? accessTenantId ?? '',
         organizationId,
         userId: auth.sub,
       },
