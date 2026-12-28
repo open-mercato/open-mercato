@@ -17,7 +17,7 @@ The same lifecycle powers server actions and background jobs; in each case we cr
 
 ## Optional process DI root
 
-Set `OM_PROCESS_CONTAINER_ROOT=on` to initialize audited module registrations once per process generation. The default is `off`. Node startup initializes the root after the generated bootstrap; CLI and worker callers initialize it lazily. Each `createRequestContainer()` still returns an independent caller scope with its own EntityManager, command bus, encryption and query services. Do not use this option to share a unit of work between separate callers.
+By default, the runtime initializes audited registrations once per process generation. Node startup initializes the root after the generated bootstrap. CLI and worker callers initialize it lazily. Each `createRequestContainer()` still returns an independent caller scope with its own EntityManager, command bus, encryption and query services. To restore the per-caller builder, set `OM_PROCESS_CONTAINER_ROOT=off` and restart the affected processes. Older environments copied from `.env.example` may already have this setting. Remove it to use the default.
 
 `OM_REQUEST_CONTAINER_MEMO` is a compatibility alias used only when `OM_PROCESS_CONTAINER_ROOT` is unset. An explicit process-root value, including `off`, takes precedence. The alias selects the same process-wide reuse for HTTP, workers, CLI and server-rendered pages, with isolated caller services. `{ fresh: true }` remains accepted by `createRequestContainer()`; separate callers are always isolated.
 

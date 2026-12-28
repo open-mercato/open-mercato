@@ -3,6 +3,7 @@ import { bootstrap } from '@/bootstrap-api'
 import { POST as loginPost } from '@open-mercato/core/modules/auth/api/login'
 import { readRateLimitTrustProxyDepth } from '@open-mercato/shared/lib/ratelimit/config'
 import { getClientIp, RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { admitRequest } from '@open-mercato/shared/lib/runtime/request-gate'
 import {
   hasTelemetryMetricConsumer,
@@ -54,7 +55,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     return admission.response
   }
   try {
-    return await loginPost(req)
+    return await runInOwnedRequestScope(() => loginPost(req))
   } finally {
     admission.release()
   }

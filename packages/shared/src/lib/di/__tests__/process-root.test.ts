@@ -354,7 +354,7 @@ it('cleans unpublished generation-owned instances when activation fails and retr
   expect(dispose).toHaveBeenCalledTimes(1)
 })
 
-it('keeps a retired generation alive for a response stream until its owner cancels it', async () => {
+it.each(['on', 'off'])('keeps a stream bound to its retired generation when the next caller uses root mode %s', async (mode) => {
   const disposed = jest.fn()
   registerDiRegistrars([defineProcessDiRegistrar((root) => {
     root.register({
@@ -367,9 +367,16 @@ it('keeps a retired generation alive for a response stream until its owner cance
   const response = new Response(new ReadableStream({
     pull(controller) { controller.enqueue(new TextEncoder().encode(service.auth())) },
     cancel: () => caller.dispose(),
-  }))
+  }, { highWaterMark: 0 }))
+  process.env.OM_PROCESS_CONTAINER_ROOT = mode
+  process.env.OM_REQUEST_CONTAINER_MEMO = 'on'
   invalidateProcessContainer()
+  const before = getProcessContainerStats()
   const replacement = await createRequestContainer()
+  const after = getProcessContainerStats()
+  expect(after.legacyContainers - before.legacyContainers).toBe(mode === 'off' ? 1 : 0)
+  expect(after.rootInitializations - before.rootInitializations).toBe(mode === 'on' ? 1 : 0)
+  expect(replacement.resolve('em')).not.toBe(caller.resolve('em'))
   replacement.register('auth', asValue('replacement-caller'))
   const reader = response.body!.getReader()
   expect(new TextDecoder().decode((await reader.read()).value)).toBe('original-caller')
@@ -728,7 +735,8 @@ it('rebuilds if the final bootstrap activation disposes its unpublished root', a
 })
 
 it.each([
-  [undefined, undefined, false],
+  [undefined, undefined, true],
+  ['invalid', 'on', false],
   [undefined, 'on', true],
   [undefined, 'off', false],
   ['off', 'on', false],

@@ -1,7 +1,7 @@
 # Process DI root with isolated caller scopes
 
 ## TLDR
-The process DI root for #8989 landed in [#9628](https://github.com/open-mercato/open-mercato/pull/9628) with the implementation from [#9837](https://github.com/open-mercato/open-mercato/pull/9837). It is available behind `OM_PROCESS_CONTAINER_ROOT=on` and defaults to `off`. Each `createRequestContainer()` call keeps its own EntityManager and mutation boundary. The remaining rollout decision is whether to enable the root by default.
+The process DI root for #8989 landed in [#9628](https://github.com/open-mercato/open-mercato/pull/9628) with the implementation from [#9837](https://github.com/open-mercato/open-mercato/pull/9837). Compatible installations now reuse audited registrations by default. Each `createRequestContainer()` call keeps its own EntityManager and mutation boundary. Set `OM_PROCESS_CONTAINER_ROOT=off` to restore the per-caller builder.
 
 ## Overview and problem statement
 The legacy builder repeats module registrars, core bootstrap, subscriber discovery and query-index subscription setup. Its opt-in bootstrap cache can replay objects capturing the first caller's container or EntityManager. #9717 demonstrated that sharing the EntityManager causes unrelated dirty entities to flush, and that factories closing over a parent container cannot see caller-local auth. Reducing setup work must preserve both contracts.
@@ -13,7 +13,7 @@ Related work includes execution-local event selection (#2963/#9628) and the shar
 2. Preserve `register(container)` and existing DI import paths. Add explicit audited process-registration opt-in and a helper whose scoped factories receive the actual resolving container. Do not infer safety by executing registrars or proxying a mutable "latest container".
 3. Use the complete legacy builder when an enabled module or app registrar has not opted in, any composed module DI override is present, a module or app supplies a custom event bus, or required process infrastructure sharing is disabled. Fallback preserves legacy ordering and setup side effects. `getProcessContainerStats()` reports the fallback reason.
 4. Keep #8990–#8994 independent. This change includes only the isolation, count, and integration checks necessary to validate its lifetime split.
-5. Keep `OM_PROCESS_CONTAINER_ROOT` off by default. Use the rollout acceptance criteria below for a separate maintainer decision on changing the default. Preserve the explicit off switch.
+5. Enable reuse when neither flag is configured. Honor the explicit process-root flag before the memo alias, and keep invalid or empty values on the legacy path.
 
 ## Shipped implementation and architecture
 
@@ -76,7 +76,7 @@ The agent workspace manager owns process-wide concurrency capacity, so its activ
 | Cold initialization race or failed startup | High | Shared generation promise, rejection eviction, stale-publication test |
 | Scope disposed before streaming/background work completes | High | Preserve caller ownership; no eager response-finally disposal; explicit task scopes |
 | KMS outage pins encryption off | Critical | Shared KMS health remains dynamic; subscriber attached by static config and tested through recovery |
-| Default rollout without workload proof | High | Keep the flag off by default until the rollout decision. Measure roots, registrations and callers separately |
+| Default rollout without workload proof | High | Preserve explicit rollback and the compatibility fallback. Measure roots, registrations and callers separately |
 
 ## Completed implementation and rollout decision
 
@@ -88,7 +88,9 @@ The agent workspace manager owns process-wide concurrency capacity, so its activ
 
 The [recorded workload and isolation results](https://github.com/open-mercato/open-mercato/blob/8ddb50257500d64dd0055e268c4f3ace0ed19e5d/.ai/runs/2026-11-18-process-root-request-scopes.md#L73-L83) report 13 of 13 production-runtime scenarios passing per mode, with 120 distinct caller EntityManagers in both modes. The enabled workload executed 63 registrars for the cold generation and none across 100 warm callers. The disabled workload executed 7,560 registrars across the same 120 callers. These counts measure setup work with warm ORM and imports. The [final lifecycle checks](https://github.com/open-mercato/open-mercato/blob/8ddb50257500d64dd0055e268c4f3ace0ed19e5d/.ai/runs/2026-11-18-process-root-request-scopes.md#L138-L144) also cover response completion and cancellation in both modes.
 
-**Default-on remains a separate rollout decision.** Before proposing a default change, record the acceptance results below on the proposed rollout revision. Compare both flag modes in representative app and standalone workloads, including fallback configurations, and check that caller isolation, scope disposal and rollback hold. A maintainer must review that evidence and explicitly decide whether to change the default. The opt-in implementation is already available.
+**Default rollout.** The 2026-12-28 qualification covered the classic standalone template, an augmented cart and promotions template and the monorepo app. With both flags unset, 40 warm standalone company requests used 240 independent scopes with no new registrations or query-index discovery queries. Explicit rollback produced 120 legacy containers, 7,080 registrations and 120 discovery queries. The earlier monorepo configuration retained the full fallback because it included unmarked integrations. After #14348, the same workload on the updated monorepo app used 240 scopes and left zero active, with no warm registrar calls or discovery queries. Explicit rollback restored 9,360 registrar calls and 120 discovery queries.
+
+In the 30-minute standalone trial at 40 requests per second per process, all 144,000 responses succeeded. Enabled CPU time fell from 12.31 to 8.57 ms per request and p95 from 92.98 to 73.03 ms. Collected heap was 56.6 MiB higher with reuse. Separate checks covered login cleanup, cancellation, interleaved writes, two workers, rollback and cart and promotion calculations. Existing settings in copied environment files remain authoritative.
 
 ## Acceptance matrix
 - Cold concurrent initialization: 20 concurrent callers, one root initialization, each opted-in registrar invoked once per generation, 20 distinct caller EMs and scoped service sets.
@@ -103,9 +105,10 @@ The [recorded workload and isolation results](https://github.com/open-mercato/op
 - Contracts: additive helpers; legacy registrar and helper semantics retained; no public route/data changes.
 - Tenant/data safety: scoped services, separate identity maps, explicit event resolution, isolation tests required.
 - Scope: DI lifetime optimization only; later artifact-roadmap capabilities remain separate.
-- Verification: the shipped unit and enabled/disabled integration coverage supports opt-in use. The default change requires the separate rollout decision above.
+- Verification: the acceptance matrix applies to changes in the default and compatibility checks.
 - Rollback: feature off returns to compatible legacy construction.
 
 ## Changelog
 - 2026-11-18: Initial design from #8989 and the concrete isolation regressions found in #9717; separates registration reuse from unit-of-work sharing.
 - 2026-11-23 recorded the opt-in implementation shipped in #9628, the full legacy fallback and scope-disposal rules, and the outstanding default-on decision.
+- 2026-12-28: Enabled audited registration reuse by default, retained explicit rollback and documented measured fallback behavior.

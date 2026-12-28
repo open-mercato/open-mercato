@@ -267,7 +267,7 @@ function getProcessRootState(): ProcessRootState {
 }
 
 export function isProcessContainerRootEnabled(): boolean {
-  return parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)
+  return parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO ?? 'on', false)
 }
 
 export function invalidateProcessContainer(): void {

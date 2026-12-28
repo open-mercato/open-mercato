@@ -25,7 +25,8 @@ describe('process container startup', () => {
     jest.dontMock('@open-mercato/shared/lib/auth/jwt')
   })
 
-  it('completes app registration before initializing the process root', async () => {
+  it.each([undefined, 'on'])('completes app registration before initializing the process root with flag=%s', async (flag) => {
+    if (flag === undefined) delete process.env.OM_PROCESS_CONTAINER_ROOT
     initialize.mockImplementation(async () => {
       expect(bootstrap).toHaveBeenCalledTimes(1)
     })
@@ -60,7 +61,6 @@ describe('process container startup', () => {
 
   it.each([
     ['nodejs', 'phase-production-server', 'off'],
-    ['nodejs', 'phase-production-server', undefined],
     ['edge', 'phase-production-server', 'on'],
     ['nodejs', 'phase-production-build', 'on'],
   ])('does not load app DI for runtime=%s phase=%s flag=%s', async (runtime, phase, flag) => {

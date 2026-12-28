@@ -96,6 +96,7 @@ import {
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createModuleEvents } from '@open-mercato/shared/modules/events'
 import { GET, metadata, openApi } from '@open-mercato/events/modules/events/api/stream/route'
+import { runInOwnedRequestScope, trackRequestScopeDisposal } from '@open-mercato/shared/lib/di/request-scope'
 
 createModuleEvents({
   moduleId: 'stream_privacy_test',
@@ -273,6 +274,34 @@ describe('SSE event stream — abort listener hygiene', () => {
       request: validationRequest,
     })
     await reader.cancel()
+  })
+
+  it('releases each authorization check while the stream keeps its original scope', async () => {
+    jest.useFakeTimers()
+    process.env.OM_EVENTS_SSE_AUTH_REVALIDATION_INTERVAL_MS = '1000'
+    const releaseStream = jest.fn(async () => {})
+    const releaseCheck = jest.fn(async () => {})
+    mockResolveRequestContext.mockImplementation(async () => {
+      trackRequestScopeDisposal({ dispose: releaseCheck })
+      return buildResolvedContext()
+    })
+    mockResolveRequestContext.mockImplementationOnce(async () => {
+      trackRequestScopeDisposal({ dispose: releaseStream })
+      return buildResolvedContext()
+    })
+    const { req } = makeTrackedRequest()
+    const response = await runInOwnedRequestScope(() => GET(req))
+    const reader = response.body!.getReader()
+    try {
+      await reader.read()
+      await jest.advanceTimersByTimeAsync(3000)
+      expect(releaseCheck).toHaveBeenCalledTimes(3)
+      expect(releaseStream).not.toHaveBeenCalled()
+    } finally {
+      await reader.cancel()
+    }
+    expect(releaseStream).toHaveBeenCalledTimes(1)
+    expect(releaseCheck).toHaveBeenCalledTimes(3)
   })
 
   it('registers the abort listener with { once: true }', async () => {
@@ -982,11 +1011,21 @@ describe('SSE event stream — abort listener hygiene', () => {
     const reader = response.body!.getReader()
     await reader.read()
 
-    mockResolveRequestContext.mockRejectedValue(new Error('validation unavailable'))
+    const cleanup = deferred<void>()
+    const dispose = jest.fn(() => cleanup.promise)
+    mockResolveRequestContext.mockImplementationOnce(async () => {
+      trackRequestScopeDisposal({ dispose })
+      throw new Error('validation unavailable')
+    })
     await jest.advanceTimersByTimeAsync(1000)
 
-    await expect(reader.read()).resolves.toEqual({ value: undefined, done: true })
-    expect(jest.getTimerCount()).toBe(0)
+    try {
+      expect(dispose).toHaveBeenCalledTimes(1)
+      expect(jest.getTimerCount()).toBe(0)
+      await expect(reader.read()).resolves.toEqual({ value: undefined, done: true })
+    } finally {
+      cleanup.resolve()
+    }
   })
 
   it('caps connection lifetime and leaves EventSource free to reconnect', async () => {

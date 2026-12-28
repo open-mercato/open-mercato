@@ -99,7 +99,7 @@ export async function register(): Promise<void> {
       await hook()
     }
 
-    const processContainerEnabled = parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO, false)
+    const processContainerEnabled = parseBooleanWithDefault(process.env.OM_PROCESS_CONTAINER_ROOT ?? process.env.OM_REQUEST_CONTAINER_MEMO ?? 'on', false)
     const passwordScheduleConfigured = process.env.OM_PASSWORD_VERIFY_SCHEDULE !== undefined
     if (processContainerEnabled || passwordScheduleConfigured) {
       try {

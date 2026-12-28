@@ -7,7 +7,7 @@ describe('Vault capability check startup (D68 R1, T7)', () => {
     startVaultCapabilityCheck.mockReset().mockReturnValue(new Promise<void>(() => undefined))
     process.env.NEXT_RUNTIME = 'nodejs'
     process.env.NEXT_PHASE = 'phase-production-server'
-    delete process.env.OM_PROCESS_CONTAINER_ROOT
+    process.env.OM_PROCESS_CONTAINER_ROOT = 'off'
     delete process.env.OM_REQUEST_CONTAINER_MEMO
     delete process.env.TELEMETRY_BACKEND
     jest.doMock('@open-mercato/shared/lib/auth/jwt', () => ({ assertJwtSecretPolicy: jest.fn() }))

@@ -70,6 +70,8 @@ jest.mock(
   () => ({
     __esModule: true,
     bootstrap: async () => {},
+    bootstrapProcessRoot: async () => () => {},
+    finalizeProcessRoot: async () => {},
   }),
   { virtual: true },
 )

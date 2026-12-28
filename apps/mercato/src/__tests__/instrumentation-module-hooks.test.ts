@@ -102,7 +102,7 @@ describe('instrumentation module hooks', () => {
     currentHooks = []
     process.env.NEXT_RUNTIME = 'nodejs'
     process.env.NEXT_PHASE = 'phase-production-server'
-    delete process.env.OM_PROCESS_CONTAINER_ROOT
+    process.env.OM_PROCESS_CONTAINER_ROOT = 'off'
     delete process.env.OM_REQUEST_CONTAINER_MEMO
     delete process.env.VECTOR_STORE_PROVIDER
     delete process.env.FULLTEXT_DRIVER

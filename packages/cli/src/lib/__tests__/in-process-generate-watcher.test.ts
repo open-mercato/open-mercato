@@ -1,3 +1,5 @@
+import path from 'node:path'
+import { createGenerateWatchChangeSignal } from '../generate-watch-events'
 import {
   startInProcessGenerateWatcher,
   type GenerateWatcherChangeSignal,
@@ -154,6 +156,50 @@ describe('startInProcessGenerateWatcher', () => {
     expect(computeStructureChecksum).toHaveBeenCalledTimes(1)
     expect(runGenerators).not.toHaveBeenCalled()
     await handle.close()
+  })
+
+  it('avoids rediscovery while skipped roots stay missing and refreshes when any appears', async () => {
+    const packages = path.resolve('packages')
+    const mirror = path.resolve('node_modules/example/src/modules')
+    const existing = new Set<string>()
+    const getWatchTargets = jest.fn(() => [
+      { directory: packages, recursive: false },
+      { directory: mirror, recursive: true },
+    ])
+    const watchDirectory = jest.fn(() => ({ close: jest.fn() }))
+    const changeSignal = createGenerateWatchChangeSignal({
+      getWatchTargets,
+      directoryExists: (directory) => existing.has(directory),
+      watchDirectory,
+    })
+    const computeStructureChecksum = jest.fn(() => String(existing.size))
+    const runGenerators = jest.fn(async () => undefined)
+    const handle = startInProcessGenerateWatcher({
+      skipInitial: true,
+      quiet: true,
+      changeSignal,
+      computeStructureChecksum,
+      runGenerators,
+    })
+    try {
+      await jest.advanceTimersByTimeAsync(3000)
+      expect(getWatchTargets).toHaveBeenCalledTimes(1)
+      expect(computeStructureChecksum).toHaveBeenCalledTimes(1)
+
+      existing.add(mirror)
+      await jest.advanceTimersByTimeAsync(2000)
+      expect(getWatchTargets).toHaveBeenCalledTimes(2)
+      expect(watchDirectory).toHaveBeenCalledTimes(1)
+      expect(runGenerators).toHaveBeenCalledTimes(1)
+
+      existing.add(packages)
+      await jest.advanceTimersByTimeAsync(1000)
+      expect(getWatchTargets).toHaveBeenCalledTimes(3)
+      expect(watchDirectory).toHaveBeenCalledTimes(2)
+      expect(runGenerators).toHaveBeenCalledTimes(2)
+    } finally {
+      await handle.close()
+    }
   })
 
   it('discovers skipped roots during event-gated idle polling', async () => {

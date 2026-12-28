@@ -96,7 +96,7 @@ describe('instrumentation startup Enterprise GDPR notice', () => {
     delete process.env[ENTERPRISE_GDPR_STARTUP_WARNING_EMITTED_ENV]
     delete process.env.OM_DISABLE_GDPR_WARNING
     delete process.env.OM_ENABLE_ENTERPRISE_MODULES
-    delete process.env.OM_PROCESS_CONTAINER_ROOT
+    process.env.OM_PROCESS_CONTAINER_ROOT = 'off'
     delete process.env.OM_REQUEST_CONTAINER_MEMO
     delete process.env.VECTOR_STORE_PROVIDER
     delete process.env.FULLTEXT_DRIVER

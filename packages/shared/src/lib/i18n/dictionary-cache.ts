@@ -11,12 +11,21 @@ import type { Dict } from './context'
 // those instances. See ../modules/registry.ts for the original workaround.
 const GLOBAL_KEY = '__openMercatoI18nDictionaryCache__'
 
+const PENDING_KEY = '__openMercatoI18nPendingDictionaries__'
+
+type DictionaryGlobals = typeof globalThis & {
+  [GLOBAL_KEY]?: Map<Locale, Dict>
+  [PENDING_KEY]?: Map<Locale, Promise<Dict>>
+}
+
 function getCache(): Map<Locale, Dict> {
-  const globalScope = globalThis as any
-  if (!globalScope[GLOBAL_KEY]) {
-    globalScope[GLOBAL_KEY] = new Map<Locale, Dict>()
-  }
-  return globalScope[GLOBAL_KEY]
+  const scope = globalThis as DictionaryGlobals
+  return scope[GLOBAL_KEY] ??= new Map()
+}
+
+export function getPendingDictionaryLoads(): Map<Locale, Promise<Dict>> {
+  const scope = globalThis as DictionaryGlobals
+  return scope[PENDING_KEY] ??= new Map()
 }
 
 export function getCachedDictionary(locale: Locale): Dict | undefined {
@@ -32,8 +41,11 @@ export function setCachedDictionary(locale: Locale, dict: Dict): void {
 // app dictionary loader registration (base translations).
 export function invalidateDictionaryCache(): void {
   getCache().clear()
+  getPendingDictionaryLoads().clear()
 }
 
+// Locale bundles register during the app loader. In-flight builds read the
+// updated registry synchronously after that loader resolves.
 export function invalidateDictionaryCacheLocales(locales: readonly Locale[]): void {
   const cache = getCache()
   for (const locale of locales) cache.delete(locale)
