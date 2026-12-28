@@ -46,6 +46,7 @@
   "integrations.detail.health.meaning.unconfigured": "자격 증명을 추가하고 상태 확인을 실행하거나 예약된 프로브를 기다리세요.",
   "integrations.detail.health.missingOauthStateSecret": "OAuth 상태 보안 비밀이 구성되지 않았습니다.",
   "integrations.detail.health.neverChecked": "확인된 적 없음",
+  "integrations.detail.health.serverIdentityDisabled": "Amazon SES 채널은 기본적으로 비활성화된 서버 AWS 자격 증명을 사용합니다. SES 채널을 허용하려면 운영자가 OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true를 설정해야 합니다.",
   "integrations.detail.health.title": "상태",
   "integrations.detail.health.unconfigured": "구성되지 않음",
   "integrations.detail.health.unhealthy": "비정상",

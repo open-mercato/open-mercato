@@ -73,6 +73,19 @@ export async function POST(req: NextRequest, context?: { auth?: AuthContext }) {
       )
     }
 
+    if (resolvedScope.organizationScope?.selectionRejected) {
+      return NextResponse.json(
+        {
+          error: translate(
+            'directory.errors.organizationSelectionInvalid',
+            'Your selected organization is no longer available. Please re-select an organization and try again.',
+          ),
+          code: 'organization_selection_invalid',
+        },
+        { status: 422 },
+      )
+    }
+
     const ctx: CommandRuntimeContext = {
       container,
       auth: resolvedScope.auth,
