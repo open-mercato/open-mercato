@@ -557,6 +557,8 @@ const subjectEraseCommand: ModuleCli = {
       }
       const operator = {
         actorUserId: actor.id,
+        actorTenantId: args.tenantId,
+        actorOrganizationId: organizationId,
         tenantId: args.tenantId,
         organizationId,
         via: 'cli' as const,

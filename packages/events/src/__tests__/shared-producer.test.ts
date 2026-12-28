@@ -87,8 +87,10 @@ describe('persistent-events producer memoization (#2959)', () => {
     expect(createQueueMock).toHaveBeenCalledWith('events', 'async', { connection })
   })
 
-  test('kill switch OM_EVENTS_SHARED_PRODUCER=0 restores per-bus producers', async () => {
+  test('kill switch OM_EVENTS_SHARED_PRODUCER=0 restores per-bus producers and closes them on deferred shutdown', async () => {
     process.env.OM_EVENTS_SHARED_PRODUCER = '0'
+    const { enableDeferredShutdown, runDeferredShutdownHooks } = await import('@open-mercato/shared/lib/runtime/deferred-shutdown')
+    enableDeferredShutdown()
     const busA = createEventBus({ resolve, queueStrategy: 'async' })
     const busB = createEventBus({ resolve, queueStrategy: 'async' })
 
@@ -97,6 +99,15 @@ describe('persistent-events producer memoization (#2959)', () => {
 
     expect(createQueueMock).toHaveBeenCalledTimes(2)
     expect((globalThis as Record<string, unknown>)[PRODUCER_QUEUE_KEY]).toBeUndefined()
+
+    const q0 = createQueueMock.mock.results[0].value as { close: jest.Mock }
+    const q1 = createQueueMock.mock.results[1].value as { close: jest.Mock }
+    expect(q0.close).not.toHaveBeenCalled()
+    expect(q1.close).not.toHaveBeenCalled()
+
+    await runDeferredShutdownHooks()
+    expect(q0.close).toHaveBeenCalledTimes(1)
+    expect(q1.close).toHaveBeenCalledTimes(1)
   })
 
   test('separate Redis URLs get separate producers', async () => {

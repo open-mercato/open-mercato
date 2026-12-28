@@ -26,6 +26,8 @@ import type {
   LlmModelInfo,
   LlmProvider,
 } from '@open-mercato/shared/lib/ai/llm-provider'
+import { isLoopbackHostname } from '../baseurl-allowlist'
+import { createHardenedAiFetch } from '../llm-fetch'
 
 /**
  * Configuration for a single OpenAI-compatible provider instance.
@@ -178,9 +180,18 @@ export function createOpenAICompatibleProvider(
     createModel(options: LlmCreateModelOptions): unknown {
       // Per-request baseURL override wins over preset/env defaults.
       const baseURL = options.baseURL ?? resolveBaseURL()
+      let allowStaticLoopback = false
+      if (!options.baseURL && preset.baseURL) {
+        try {
+          allowStaticLoopback = isLoopbackHostname(new URL(preset.baseURL).hostname)
+        } catch {
+          allowStaticLoopback = false
+        }
+      }
       const openai = createOpenAI({
         apiKey: options.apiKey,
         ...(baseURL ? { baseURL } : {}),
+        fetch: createHardenedAiFetch({ allowStaticLoopback }),
       })
       return apiMode === 'responses'
         ? openai.responses(options.modelId)

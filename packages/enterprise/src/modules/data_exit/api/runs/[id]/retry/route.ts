@@ -5,6 +5,8 @@ import { dataExitRunIdSchema } from '../../../../data/validators'
 import {
   apiError,
   authorizeRunAction,
+  handleErasureTargetAuthError,
+  isApiKeyAuth,
   loadAccessibleRun,
   resolveDataExitRequest,
   runDataExitGuards,
@@ -48,7 +50,10 @@ export async function POST(req: Request, route: RouteContext) {
     const result = await service.retryErasure(
       {
         actorUserId: ctx.auth.sub,
-        isApiKey: ctx.auth.isApiKey,
+        isApiKey: isApiKeyAuth(ctx.auth),
+        actorTenantId: ctx.auth.tenantId ?? null,
+        actorOrganizationId: ctx.auth.orgId ?? null,
+        allowedOrganizationIds: ctx.access.allowedOrganizationIds,
         tenantId: run.tenantId,
         organizationId: run.organizationId ?? null,
         via: 'api',
@@ -58,6 +63,8 @@ export async function POST(req: Request, route: RouteContext) {
     await guarded.afterSuccess()
     return NextResponse.json(result, { status: 202 })
   } catch (error) {
+    const authErrorResponse = await handleErasureTargetAuthError(error)
+    if (authErrorResponse) return authErrorResponse
     if (error instanceof ErasureBlockedError) {
       return apiError('blocked', 422, {
         errorCode: 'data_exit.erasure.blocked',
