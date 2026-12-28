@@ -192,6 +192,9 @@ export function createRowEncryptor(options: RowEncryptorOptions): RowEncryptor {
       throw new Error('[internal] perfSeed: tenant data encryption is enabled but TenantDataEncryptionService is unavailable')
     }
 
+    // Fork the EntityManager per batch so TenantDataEncryptionService's EM-scoped policy memo
+    // stays deduplicated within the batch while refreshing if encryption maps change between batches.
+    const batchEm = typeof options.em?.fork === 'function' ? options.em.fork() : options.em
     const batchEncryptedColumnsCache = new Map<string, string[]>()
     const loadEncryptedColumns = async (
       tenantId: string | null,
@@ -203,7 +206,7 @@ export function createRowEncryptor(options: RowEncryptorOptions): RowEncryptor {
       if (cached !== undefined) return cached
       const fields = await service.getEncryptedFieldNames(entityId, tenantId, organizationId, {
         ignoreRuntimeHealth: true,
-        em: options.em,
+        em: batchEm,
       })
       const normalized = fields.map(toSnakeCase)
       batchEncryptedColumnsCache.set(cacheKey, normalized)
@@ -234,7 +237,7 @@ export function createRowEncryptor(options: RowEncryptorOptions): RowEncryptor {
         continue
       }
       const encrypted = await service.encryptEntityPayload(entityId, { ...row }, tenantId, organizationId, {
-        em: options.em,
+        em: batchEm,
       })
       const encryptedSet = new Set(columns ?? [])
       const stored = normalizeRow(table, encrypted, encryptedSet)

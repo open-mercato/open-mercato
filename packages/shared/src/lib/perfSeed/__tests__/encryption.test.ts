@@ -90,15 +90,28 @@ describe('perfSeed encryption', () => {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce(['comments'])
     const service = { encryptEntityPayload, getEncryptedFieldNames } as unknown as TenantDataEncryptionService
+    const fork1 = { id: 'fork-1' } as unknown as EntityManager
+    const fork2 = { id: 'fork-2' } as unknown as EntityManager
+    const rootEm = {
+      fork: jest.fn().mockReturnValueOnce(fork1).mockReturnValueOnce(fork2),
+    } as unknown as EntityManager
 
-    const encryptor = createRowEncryptor({ service, scope: SCOPE })
+    const encryptor = createRowEncryptor({ service, em: rootEm, scope: SCOPE })
     const batch1 = [
       { id: '1', tenant_id: SCOPE.tenantId, organization_id: SCOPE.organizationId, comments: 'plain-1' },
       { id: '2', tenant_id: SCOPE.tenantId, organization_id: SCOPE.organizationId, comments: 'plain-2' },
     ]
     const result1 = await encryptor.encryptRows('sales:sales_order_line', 'sales_order_lines', batch1)
     expect(result1).toBe(batch1)
+    expect(rootEm.fork).toHaveBeenCalledTimes(1)
     expect(getEncryptedFieldNames).toHaveBeenCalledTimes(1)
+    expect(getEncryptedFieldNames).toHaveBeenNthCalledWith(
+      1,
+      'sales:sales_order_line',
+      SCOPE.tenantId,
+      SCOPE.organizationId,
+      { ignoreRuntimeHealth: true, em: fork1 },
+    )
     expect(encryptEntityPayload).not.toHaveBeenCalled()
 
     const batch2 = [
@@ -106,8 +119,32 @@ describe('perfSeed encryption', () => {
       { id: '4', tenant_id: SCOPE.tenantId, organization_id: SCOPE.organizationId, comments: 'secret-4' },
     ]
     const result2 = await encryptor.encryptRows('sales:sales_order_line', 'sales_order_lines', batch2)
+    expect(rootEm.fork).toHaveBeenCalledTimes(2)
     expect(getEncryptedFieldNames).toHaveBeenCalledTimes(2)
+    expect(getEncryptedFieldNames).toHaveBeenNthCalledWith(
+      2,
+      'sales:sales_order_line',
+      SCOPE.tenantId,
+      SCOPE.organizationId,
+      { ignoreRuntimeHealth: true, em: fork2 },
+    )
     expect(encryptEntityPayload).toHaveBeenCalledTimes(2)
+    expect(encryptEntityPayload).toHaveBeenNthCalledWith(
+      1,
+      'sales:sales_order_line',
+      batch2[0],
+      SCOPE.tenantId,
+      SCOPE.organizationId,
+      { em: fork2 },
+    )
+    expect(encryptEntityPayload).toHaveBeenNthCalledWith(
+      2,
+      'sales:sales_order_line',
+      batch2[1],
+      SCOPE.tenantId,
+      SCOPE.organizationId,
+      { em: fork2 },
+    )
     expect(result2[0].comments).toBe('enc:secret-3')
     expect(result2[1].comments).toBe('enc:secret-4')
   })
