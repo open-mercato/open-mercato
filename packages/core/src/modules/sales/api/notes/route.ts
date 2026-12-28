@@ -63,7 +63,8 @@ async function ensureNotePermission(
   ctx: CrudCtx,
   action: NoteAction,
   contextType: SalesDocumentKind | null,
-  translate: (key: string, fallback?: string) => string
+  translate: (key: string, fallback?: string) => string,
+  targetScope?: { tenantId?: string | null; organizationId?: string | null },
 ) {
   const auth = ctx.auth
   if (!auth?.sub) {
@@ -73,8 +74,8 @@ async function ensureNotePermission(
   const requiredFeatures = requiredNoteFeatures(action, contextType)
   const rbac = ctx.container.resolve<RbacService>('rbacService')
   const ok = await rbac.userHasAllFeatures(auth.sub, requiredFeatures, {
-    tenantId: auth.tenantId ?? null,
-    organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
+    tenantId: auth.isSuperAdmin ? (targetScope?.tenantId ?? auth.tenantId ?? null) : (auth.tenantId ?? null),
+    organizationId: targetScope?.organizationId ?? ctx.selectedOrganizationId ?? auth.orgId ?? null,
   })
 
   if (!ok) {
@@ -90,8 +91,14 @@ async function loadNoteForPermission(
   id: string,
   translate: (key: string, fallback?: string) => string
 ): Promise<SalesNote> {
+  if (!ctx.auth?.isSuperAdmin && !ctx.auth?.tenantId) {
+    throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
+  }
   const em = ctx.container.resolve<EntityManager>('em')
-  const note = await findOneWithDecryption(em, SalesNote, { id }, {}, {
+  const where = ctx.auth?.isSuperAdmin
+    ? { id }
+    : { id, tenantId: ctx.auth!.tenantId! }
+  const note = await findOneWithDecryption(em, SalesNote, where, {}, {
     tenantId: ctx.auth?.tenantId ?? undefined,
     organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined,
   })
@@ -110,7 +117,10 @@ async function ensureExistingNotePermission(
   translate: (key: string, fallback?: string) => string
 ) {
   const note = await loadNoteForPermission(ctx, id, translate)
-  await ensureNotePermission(ctx, action, note.contextType, translate)
+  await ensureNotePermission(ctx, action, note.contextType, translate, {
+    tenantId: note.tenantId,
+    organizationId: note.organizationId,
+  })
 }
 
 const routeMetadata = {
@@ -177,7 +187,10 @@ const crud = makeCrudRoute({
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
         const input = noteCreateSchema.parse(withScopedPayload(raw ?? {}, ctx, translate))
-        await ensureNotePermission(ctx, 'manage', input.contextType, translate)
+        await ensureNotePermission(ctx, 'manage', input.contextType, translate, {
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+        })
         return input
       },
       response: ({ result }) => ({

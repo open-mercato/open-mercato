@@ -119,6 +119,7 @@ async function ensureDocumentAddressAccess(
   ctx: CrudCtx,
   requiredFeatures: string[],
   translate?: Translate,
+  targetScope?: { tenantId?: string | null; organizationId?: string | null },
 ): Promise<void> {
   const resolvedTranslate = translate ?? (await resolveTranslations()).translate
   const auth = ctx.auth
@@ -135,8 +136,8 @@ async function ensureDocumentAddressAccess(
 
   const ok = rbac
     ? await rbac.userHasAllFeatures(auth.sub, requiredFeatures, {
-        tenantId: auth.tenantId ?? null,
-        organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
+        tenantId: auth.isSuperAdmin ? (targetScope?.tenantId ?? auth.tenantId ?? null) : (auth.tenantId ?? null),
+        organizationId: targetScope?.organizationId ?? ctx.selectedOrganizationId ?? auth.orgId ?? null,
       })
     : false
   if (!ok) {
@@ -152,8 +153,14 @@ async function ensureDocumentAddressKindAccess(
   documentKind: DocumentKind,
   access: DocumentAddressAccess,
   translate?: Translate,
+  targetScope?: { tenantId?: string | null; organizationId?: string | null },
 ): Promise<void> {
-  await ensureDocumentAddressAccess(ctx, [DOCUMENT_ADDRESS_FEATURES[documentKind][access]], translate)
+  await ensureDocumentAddressAccess(
+    ctx,
+    [DOCUMENT_ADDRESS_FEATURES[documentKind][access]],
+    translate,
+    targetScope,
+  )
 }
 
 async function ensureDocumentAddressMutationAccess(
@@ -173,6 +180,7 @@ async function ensureDocumentAddressMutationAccess(
     ctx,
     [...featureKinds].map((kind) => DOCUMENT_ADDRESS_FEATURES[kind].manage),
     options.translate,
+    { tenantId: input.tenantId, organizationId: input.organizationId },
   )
 }
 
@@ -282,7 +290,10 @@ const crud = makeCrudRoute({
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
         const input = documentAddressCreateSchema.parse(withScopedPayload(raw ?? {}, ctx, translate))
-        await ensureDocumentAddressKindAccess(ctx, input.documentKind, 'manage', translate)
+        await ensureDocumentAddressKindAccess(ctx, input.documentKind, 'manage', translate, {
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+        })
         return input
       },
       response: ({ result }) => ({ id: result?.id ?? null }),
