@@ -248,7 +248,7 @@ describe('staff command target scoping', () => {
         { tenantId: TENANT_ID, organizationId: ORG_ID, memberId: MEMBER_ID, tag: 'vip' },
         createNullScopeCtx(em),
       ),
-    ).rejects.toMatchObject<Partial<CrudHttpError>>({ status: 403 })
+    ).rejects.toMatchObject<Partial<CrudHttpError>>({ status: 404 })
 
     expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
@@ -269,7 +269,7 @@ describe('staff command target scoping', () => {
         },
         createNullScopeCtx(em),
       ),
-    ).rejects.toMatchObject<Partial<CrudHttpError>>({ status: 403 })
+    ).rejects.toMatchObject<Partial<CrudHttpError>>({ status: 404 })
 
     expect(em.findOne).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()

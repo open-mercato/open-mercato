@@ -33,6 +33,7 @@ const owner = {
   id: 'user-1',
   tenantId: 'tenant-1',
   email: 'superadmin@acme.com',
+  organizationId: 'org-1',
 }
 
 function createEm() {
@@ -79,14 +80,14 @@ describe('ensureMcpApiKey', () => {
       const opened = jest.spyOn(fs, 'open')
       await ensureMcpApiKey({ em, filePath })
       expect(mockedCreateApiKey).toHaveBeenCalledWith(em, expect.objectContaining({
-        createdBy: owner.id, sessionUserId: owner.id, tenantId: owner.tenantId, roles: ['role-1'],
+        createdBy: owner.id, sessionUserId: owner.id, tenantId: owner.tenantId, organizationId: owner.organizationId, roles: ['role-1'],
       }), expect.anything())
       expect((await fs.stat(join(workDir, '.mercato', 'mcp-shared'))).mode & 0o777).toBe(0o700)
       const initial = await fs.stat(filePath)
       expect(initial.mode & 0o777).toBe(0o600)
       mockedFindApiKeyBySecret.mockResolvedValue({
         id: 'key-new', name: DEFAULT_MCP_KEY_NAME, createdBy: owner.id,
-        sessionUserId: owner.id, tenantId: owner.tenantId, rolesJson: ['role-1'],
+        sessionUserId: owner.id, tenantId: owner.tenantId, organizationId: owner.organizationId, rolesJson: ['role-1'],
       })
       expect((await ensureMcpApiKey({ em, filePath })).status).toBe('valid')
       expect((await fs.stat(filePath)).ino).toBe(initial.ino)
@@ -172,6 +173,7 @@ describe('ensureMcpApiKey', () => {
       id: 'key-old',
       name: DEFAULT_MCP_KEY_NAME,
       keyPrefix: 'omk_old1.sec',
+      sessionUserId: owner.id, tenantId: owner.tenantId, organizationId: owner.organizationId, rolesJson: [],
     })
 
     const em = createEm()
@@ -204,8 +206,9 @@ describe('ensureMcpApiKey', () => {
       expect.objectContaining({
         name: DEFAULT_MCP_KEY_NAME,
         tenantId: 'tenant-1',
-        organizationId: null,
-        roles: ['role-1'],
+        organizationId: owner.organizationId,
+        sessionUserId: owner.id,
+        roles: [],
         createdBy: 'user-1',
       }),
       expect.anything(),

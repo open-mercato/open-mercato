@@ -1,5 +1,7 @@
 'use client'
 
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+
 import * as React from 'react'
 import { ArrowLeft, Wrench, MessageSquare } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -12,6 +14,7 @@ interface CommandHeaderProps {
 }
 
 export function CommandHeader({ phase, selectedTool, onBack }: CommandHeaderProps) {
+  const t = useT()
   // Only show header when not in idle phase
   if (phase === 'idle') {
     return null
@@ -32,7 +35,7 @@ export function CommandHeader({ phase, selectedTool, onBack }: CommandHeaderProp
         >
           <ArrowLeft className="h-4 w-4" />
         </button>
-        <span className="text-sm text-muted-foreground">Processing...</span>
+        <span className="text-sm text-muted-foreground">{t('ai_assistant.palette.processing')}</span>
       </div>
     )
   }
@@ -67,7 +70,7 @@ export function CommandHeader({ phase, selectedTool, onBack }: CommandHeaderProp
             <MessageSquare className="h-3 w-3" />
           </div>
           <div className="flex-1 min-w-0">
-            <p className="text-sm font-medium truncate">Chat</p>
+            <p className="text-sm font-medium truncate">{t('ai_assistant.palette.chat')}</p>
           </div>
         </div>
       )}

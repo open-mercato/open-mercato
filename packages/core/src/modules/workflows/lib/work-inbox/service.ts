@@ -284,7 +284,8 @@ export async function listWorkInbox(
 
       if (failed) {
         excluded.add(failed)
-        kinds.splice(kinds.indexOf(failed.entry.provider.kind), 1)
+        const kindIndex = kinds.indexOf(failed.entry.provider.kind)
+        if (kindIndex >= 0) kinds.splice(kindIndex, 1)
         markIssue(failed.entry, 'source-failed')
         continue
       }
@@ -353,7 +354,8 @@ export async function listClaimableWorkInbox(
   query: WorkInboxQuery,
   context: WorkInboxSourceContext,
 ): Promise<WorkInboxRow[]> {
-  const result = await listWorkInbox(query, context)
+  if (!context.scope.roles.length) return []
+  const result = await listWorkInbox({ ...query, unassignedOnly: true, roles: context.scope.roles }, context)
   return result.rows.filter(
     (row) =>
       row.status === 'PENDING' &&

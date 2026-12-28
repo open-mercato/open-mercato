@@ -11,10 +11,8 @@ import {
  *
  * Threading:
  *   - `externalMessageId`     := MIME `Message-ID` header (RFC2822). Required by
- *     IMAP/SMTP; if missing we fall back to `imap:<uid>@<account>` so downstream
- *     idempotency still has a deterministic key. A message read from a mailbox
- *     other than INBOX falls back to `imap:<encoded path>:<uidValidity>:<uid>@<account>`,
- *     because a UID is unique only within one mailbox and UIDVALIDITY.
+ *     IMAP/SMTP. Fallbacks include the mailbox and UIDVALIDITY when known.
+ *     For INBOX we also supply the old UID-only key for replay detection.
  *   - `replyToExternalId`     := `In-Reply-To` header (single value).
  *   - `externalConversationId` := the root of the References chain when present,
  *     otherwise the message id itself (single-message thread).
@@ -38,10 +36,9 @@ export interface NormalizeInboundOptions {
 
 export function buildImapFallbackMessageId(options: Pick<NormalizeInboundOptions, 'uid' | 'accountIdentifier' | 'mailbox' | 'uidValidity'>): string {
   const uid = options.uid ?? 'unknown'
-  if (options.mailbox && options.mailbox.toUpperCase() !== 'INBOX') {
-    return `imap:${encodeURIComponent(options.mailbox)}:${options.uidValidity ?? 'unknown'}:${uid}@${options.accountIdentifier}`
-  }
-  return `imap:${uid}@${options.accountIdentifier}`
+  const mailbox = options.mailbox && options.mailbox.toUpperCase() !== 'INBOX' ? options.mailbox : 'INBOX'
+  if (mailbox === 'INBOX' && options.uidValidity === undefined) return `imap:${uid}@${options.accountIdentifier}`
+  return `imap:${encodeURIComponent(mailbox)}:${options.uidValidity ?? 'unknown'}:${uid}@${options.accountIdentifier}`
 }
 
 export async function normalizeInboundImapMessage(
@@ -52,13 +49,21 @@ export async function normalizeInboundImapMessage(
   }
   const parsed = await mailparser.simpleParser(options.rawMessage)
 
-  return normalizeMimeInbound({
+  const fallbackMessageId = buildImapFallbackMessageId(options)
+  const normalized = normalizeMimeInbound({
     parsed,
     accountIdentifier: options.accountIdentifier,
-    fallbackMessageId: buildImapFallbackMessageId(options),
+    fallbackMessageId,
     resolveConversationId: ({ messageId, references }) => references[0] ?? messageId,
     receivedAt: options.receivedAt,
     fallbackDate: options.fallbackDate,
     channelMetadata: () => (options.mailbox ? { uid: options.uid, mailbox: options.mailbox } : { uid: options.uid }),
   })
+  if (normalized.externalMessageId === fallbackMessageId && options.uidValidity !== undefined && (options.mailbox ?? 'INBOX').toUpperCase() === 'INBOX') {
+    normalized.channelMetadata = {
+      ...normalized.channelMetadata,
+      legacyExternalMessageId: buildImapFallbackMessageId({ uid: options.uid, accountIdentifier: options.accountIdentifier }),
+    }
+  }
+  return normalized
 }

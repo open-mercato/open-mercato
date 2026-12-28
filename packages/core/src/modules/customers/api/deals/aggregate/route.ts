@@ -80,6 +80,8 @@ const querySchema = z.object({
   needsAttention: dealListQuerySchema.shape.needsAttention,
   expectedCloseAtFrom: z.string().optional(),
   expectedCloseAtTo: z.string().optional(),
+  closedAtFrom: dealListQuerySchema.shape.closedAtFrom,
+  closedAtTo: dealListQuerySchema.shape.closedAtTo,
 })
 
 type AggregateQuery = z.infer<typeof querySchema>
@@ -110,6 +112,8 @@ function buildDealsAggregateCacheKey(params: {
     companyId: normalizeStringSet(params.query.companyId),
     expectedCloseAtFrom: params.query.expectedCloseAtFrom ?? null,
     expectedCloseAtTo: params.query.expectedCloseAtTo ?? null,
+    closedAtFrom: params.query.closedAtFrom ?? null,
+    closedAtTo: params.query.closedAtTo ?? null,
     isOverdue: params.query.isOverdue === true,
   }
   const digest = createHash('sha256').update(JSON.stringify(signature)).digest('hex')
@@ -197,6 +201,8 @@ function parseEffectiveAggregateQuery(rawQuery: Record<string, unknown>): Parsed
     needsAttention: rawQuery.needsAttention,
     expectedCloseAtFrom: rawQuery.expectedCloseAtFrom ?? undefined,
     expectedCloseAtTo: rawQuery.expectedCloseAtTo ?? undefined,
+    closedAtFrom: rawQuery.closedAtFrom ?? undefined,
+    closedAtTo: rawQuery.closedAtTo ?? undefined,
   })
   if (!parsed.success) {
     return { ok: false, status: 400, errorKey: 'customers.errors.invalid_query', errorFallback: 'Invalid query parameters' }
@@ -402,6 +408,14 @@ async function buildLegacyFilterClauses(args: {
     where.push('expected_close_at <= ?')
     values.push(query.expectedCloseAtTo)
   }
+  if (query.closedAtFrom) {
+    where.push('closed_at >= ?')
+    values.push(query.closedAtFrom)
+  }
+  if (query.closedAtTo) {
+    where.push('closed_at <= ?')
+    values.push(query.closedAtTo)
+  }
   if (query.isOverdue) {
     // Mirror the list route's precedence: the caller-supplied status filter wins, and
     // status='open' is injected only when none was provided.
@@ -507,13 +521,13 @@ export const openApi: OpenApiRouteDoc = {
   },
 }
 
-async function canAggregateDealFields(recordAccess: RecordReadGuard): Promise<boolean> {
+async function canAggregateDealFields(recordAccess: RecordReadGuard, query: AggregateQuery): Promise<boolean> {
   const fieldHook = recordAccess.access.fieldHook
   if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return true
   if (!recordAccess.subject) return false
   try {
     await fieldHook.validateQuery(E.customers.customer_deal, recordAccess.subject, {
-      filter: [],
+      filter: query.closedAtFrom || query.closedAtTo ? ['closed_at'] : [],
       sort: [],
       group: ['pipeline_stage_id', 'value_currency'],
       aggregate: ['value_amount'],
@@ -580,6 +594,8 @@ export async function GET(req: Request) {
     needsAttention: params.get('needsAttention') ?? undefined,
     expectedCloseAtFrom: params.get('expectedCloseAtFrom') ?? undefined,
     expectedCloseAtTo: params.get('expectedCloseAtTo') ?? undefined,
+    closedAtFrom: params.get('closedAtFrom') ?? undefined,
+    closedAtTo: params.get('closedAtTo') ?? undefined,
   })
   if (!parsed.success) {
     const { translate } = await resolveTranslations()
@@ -605,7 +621,7 @@ export async function GET(req: Request) {
   const { vocabulary } = await resolveDealStatusVocabulary(container, effectiveTenantId)
   const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
   const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
-  if (!(await canAggregateDealFields(recordAccess))) {
+  if (!(await canAggregateDealFields(recordAccess, parsed.data))) {
     const { translate } = await resolveTranslations()
     return NextResponse.json(
       { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: ACCESS_FIELD_QUERY_DENIED_CODE },

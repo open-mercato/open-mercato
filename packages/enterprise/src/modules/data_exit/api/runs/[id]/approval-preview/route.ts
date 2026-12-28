@@ -3,6 +3,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { dataExitRunIdSchema } from '../../../../data/validators'
 import {
   apiError,
+  handleErasureTargetAuthError,
   hasScopeFeatures,
   isApiKeyAuth,
   loadAccessibleRun,
@@ -51,6 +52,9 @@ export async function POST(req: Request, route: RouteContext) {
       {
         actorUserId: ctx.auth.sub,
         isApiKey: false,
+        actorTenantId: ctx.auth.tenantId ?? null,
+        actorOrganizationId: ctx.auth.orgId ?? null,
+        allowedOrganizationIds: ctx.access.allowedOrganizationIds,
         tenantId: run.tenantId,
         organizationId: run.organizationId ?? null,
         via: 'api',
@@ -59,6 +63,8 @@ export async function POST(req: Request, route: RouteContext) {
     )
     return NextResponse.json(preview)
   } catch (error) {
+    const authErrorResponse = await handleErasureTargetAuthError(error)
+    if (authErrorResponse) return authErrorResponse
     if (error instanceof DataExitError) {
       if (error.code === 'api_key_approval_forbidden') {
         return apiError('api_key_approval_forbidden', 403, { errorCode: 'data_exit.erasure.api_key_approval_forbidden' })
