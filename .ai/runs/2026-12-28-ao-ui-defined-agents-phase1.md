@@ -57,7 +57,7 @@ Implement Phase 1 (Steps 1.1–1.6) of the UI-defined agents specification: add 
 ### Phase 3: Additive OSS Execution & Workflow Bridge Seams
 
 - [x] 3.1 Add per-call agentDefinition seam in @open-mercato/ai-assistant and wire NativeAgentRunner — d00f2afe2df
-- [ ] 3.2 Add scoped workflow bridge and per-request contract/grant-warning scoping in core/workflows and docs
+- [x] 3.2 Add scoped workflow bridge and per-request contract/grant-warning scoping in core/workflows and docs — 36724728841
 
 ### Phase 4: Verification & Review
 
