@@ -16,9 +16,18 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 const mockResolveOrganizationScope = jest.fn<(...args: unknown[]) => Promise<unknown>>()
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScope(...args),
-}))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => {
+  const actual = jest.requireActual<typeof import('@open-mercato/core/modules/directory/utils/organizationScope')>(
+    '@open-mercato/core/modules/directory/utils/organizationScope',
+  )
+  return {
+    ...actual,
+    resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScope(...args),
+  }
+})
+const { resolveOrganizationScopeForRequest: actualResolveOrganizationScope } = jest.requireActual<
+  typeof import('@open-mercato/core/modules/directory/utils/organizationScope')
+>('@open-mercato/core/modules/directory/utils/organizationScope')
 
 type LogDetailRouteModule = typeof import('../logs/[id]/route')
 
@@ -38,6 +47,9 @@ describe('Business Rules API - Individual Log Operations', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockResolveOrganizationScope.mockImplementation((...args: unknown[]) =>
+      actualResolveOrganizationScope(...(args as Parameters<typeof actualResolveOrganizationScope>)),
+    )
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
       email: 'user@example.com',
@@ -258,18 +270,17 @@ describe('Business Rules API - Individual Log Operations', () => {
         expect.objectContaining({
           id: validLogId,
           tenantId: validTenantId,
-          organizationId: { $in: [otherOrgId] },
+          organizationId: otherOrgId,
         }),
         expect.anything(),
       )
     })
 
-    test('keeps a caller with an organization on that organization without resolving the role scope', async () => {
+    test('keeps a caller with an organization on that organization', async () => {
       mockEm.findOne.mockResolvedValue(null)
 
       await detailGET(new Request(`http://localhost:3000/api/business_rules/logs/${validLogId}`), { params: { id: validLogId } })
 
-      expect(mockResolveOrganizationScope).not.toHaveBeenCalled()
       expect(mockEm.findOne).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ tenantId: validTenantId, organizationId: validOrgId }),

@@ -16,9 +16,18 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 const mockResolveOrganizationScope = jest.fn<(...args: unknown[]) => Promise<unknown>>()
-jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScope(...args),
-}))
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => {
+  const actual = jest.requireActual<typeof import('@open-mercato/core/modules/directory/utils/organizationScope')>(
+    '@open-mercato/core/modules/directory/utils/organizationScope',
+  )
+  return {
+    ...actual,
+    resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScope(...args),
+  }
+})
+const { resolveOrganizationScopeForRequest: actualResolveOrganizationScope } = jest.requireActual<
+  typeof import('@open-mercato/core/modules/directory/utils/organizationScope')
+>('@open-mercato/core/modules/directory/utils/organizationScope')
 
 type LogsRouteModule = typeof import('../logs/route')
 let GET: LogsRouteModule['GET']
@@ -38,6 +47,9 @@ describe('Business Rules API - /api/business_rules/logs', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockResolveOrganizationScope.mockImplementation((...args: unknown[]) =>
+      actualResolveOrganizationScope(...(args as Parameters<typeof actualResolveOrganizationScope>)),
+    )
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'user-1',
       email: 'user@example.com',
@@ -344,7 +356,7 @@ describe('Business Rules API - /api/business_rules/logs', () => {
       )
     })
 
-    test('returns no rows for an org-less API key whose role allows no organization', async () => {
+    test('denies an org-less API key whose role allows no organization', async () => {
       mockResolveOrganizationScope.mockResolvedValue({
         selectedId: null,
         filterIds: [],
@@ -352,13 +364,10 @@ describe('Business Rules API - /api/business_rules/logs', () => {
         tenantId: validTenantId,
       })
 
-      await GET(new Request('http://localhost:3000/api/business_rules/logs'))
+      const response = await GET(new Request('http://localhost:3000/api/business_rules/logs'))
 
-      expect(mockEm.findAndCount).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ organizationId: { $in: [] } }),
-        expect.anything(),
-      )
+      expect(response.status).toBe(403)
+      expect(mockEm.findAndCount).not.toHaveBeenCalled()
     })
 
     test('keeps tenant-wide rows for an org-less API key whose role covers all organizations', async () => {
@@ -385,7 +394,6 @@ describe('Business Rules API - /api/business_rules/logs', () => {
 
       await GET(new Request('http://localhost:3000/api/business_rules/logs'))
 
-      expect(mockResolveOrganizationScope).not.toHaveBeenCalled()
       expect(mockEm.findAndCount).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ tenantId: validTenantId, organizationId: validOrgId }),
