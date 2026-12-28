@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -61,10 +62,22 @@ async function runFieldPolicyCommand<TInput extends { entityId: string; field: s
   reparse: (value: unknown) => TInput,
 ): Promise<Response | { result: TResult }> {
   const container = await createRequestContainer()
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+  } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status, headers: error.headers })
+    throw error
+  }
   const guard = await runRouteMutationGuards({
     container,
     req,
-    auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId: auth.orgId ?? null },
+    auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId },
     input: {
       resourceKind: ACCESS_SCOPE_FIELD_POLICY_RESOURCE_KIND,
       resourceId: `${parsed.entityId}:${parsed.field}`,

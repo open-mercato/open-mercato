@@ -35,6 +35,7 @@ export type RowAccessRbac = {
 export type AccessScopeQueryHookDeps = {
   resolveRbac: () => RowAccessRbac | null | undefined
   resolveTable: (entityId: string) => string | null
+  tableHasColumn?: (table: string, column: string) => boolean
   resolveCache?: () => CacheStrategy | null | undefined
   resolvePolicy?: (tenantId: string, entityId: string) => Promise<VisibilityPolicyRules | null>
   resolveReportingReach?: (tenantId: string, userId: string) => Promise<RelationshipHierarchyReach>
@@ -167,8 +168,10 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
     const relationships = await resolveRelationships(entityId, subject, rbac, mode, resolution.subjectId)
     const decision = buildRowAccessDecision(entityId, {
       scope: resolution.scope,
+      tenantId: subject.tenantId,
       bindingsOf,
       tableOf: deps.resolveTable,
+      tableHasColumn: deps.tableHasColumn,
       relationshipOf: (candidate) => relationships.get(candidate) ?? null,
     })
     if (cache) {

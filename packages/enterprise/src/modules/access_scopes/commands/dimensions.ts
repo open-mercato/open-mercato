@@ -3,6 +3,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { withUniqueViolationAs } from '../lib/uniqueConflicts'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { Dictionary } from '@open-mercato/core/modules/dictionaries/data/entities'
@@ -90,13 +91,17 @@ async function assertDictionaryInTenant(em: EntityManager, tenantId: string, dic
   throw badRequest(translate('access_scopes.errors.dictionaryNotFound', 'The selected dictionary does not exist.'))
 }
 
-async function assertCodeAvailable(em: EntityManager, tenantId: string, code: string): Promise<void> {
-  if (!(await findCustomDimension(em, tenantId, { code }))) return
+async function dimensionCodeTakenError(): Promise<CrudHttpError> {
   const { translate } = await resolveTranslations()
-  throw new CrudHttpError(409, {
+  return new CrudHttpError(409, {
     error: translate('access_scopes.errors.dimensionCodeTaken', 'A dimension with this code already exists.'),
     code: 'ACCESS_SCOPE_DIMENSION_CODE_TAKEN',
   })
+}
+
+async function assertCodeAvailable(em: EntityManager, tenantId: string, code: string): Promise<void> {
+  if (!(await findCustomDimension(em, tenantId, { code }))) return
+  throw await dimensionCodeTakenError()
 }
 
 export async function countGrantsUsingDimension(em: EntityManager, tenantId: string, code: string): Promise<number> {
@@ -182,7 +187,7 @@ const createDimensionCommand: CommandHandler<AccessScopeDimensionCreateInput, { 
       multiValue: input.multiValue ?? true,
     })
     em.persist(dimension)
-    await em.flush()
+    await withUniqueViolationAs(() => em.flush(), dimensionCodeTakenError)
     await invalidateTenant(ctx, tenantId)
     return { id: dimension.id, updatedAt: dimension.updatedAt.toISOString() }
   },
@@ -292,7 +297,7 @@ const deleteDimensionCommand: CommandHandler<DimensionDeleteInput, { id: string 
     await assertCodeAvailable(em, tenantId, dimension.code)
     applySnapshot(dimension, before)
     dimension.deletedAt = null
-    await em.flush()
+    await withUniqueViolationAs(() => em.flush(), dimensionCodeTakenError)
     await invalidateTenant(ctx, tenantId)
   },
 }

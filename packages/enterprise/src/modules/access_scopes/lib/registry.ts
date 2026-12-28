@@ -187,6 +187,17 @@ export function assertAccessScopeDeclarationsAgainstMetadata(context: AccessScop
   if (issues.length === 0) return
   const failedEntityIds = new Set(issues.map((issue) => issue.entityId).filter((entityId): entityId is string => !!entityId))
   if (failedEntityIds.size > 0) {
+    let added = true
+    while (added) {
+      added = false
+      for (const [entityId, bindings] of state.registry.entities) {
+        if (failedEntityIds.has(entityId)) continue
+        if (bindings.parent && failedEntityIds.has(bindings.parent.parent.entityId)) {
+          failedEntityIds.add(entityId)
+          added = true
+        }
+      }
+    }
     writeState({ ...state, metadataChecked: true, registry: Object.freeze({ ...state.registry, failedEntityIds }) })
   }
   logger.error('Access scope declarations do not match entity metadata; affected bindings fail closed per entity', {

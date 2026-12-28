@@ -102,6 +102,8 @@ export function RecordShareDialog({ open, onOpenChange, entityId, recordId, reco
   const [granteeCheck, setGranteeCheck] = React.useState<GranteeAccessCheck | null>(null)
   const [existing, setExisting] = React.useState<{ shareId: string; access: ShareAccess } | null>(null)
   const [inlineError, setInlineError] = React.useState<string | null>(null)
+  const loadSeqRef = React.useRef(0)
+  const checkSeqRef = React.useRef(0)
   const granteeLabel = useGranteeLabels(shares)
 
   const kindLabel = React.useCallback((kind: ShareGranteeKind) => {
@@ -114,10 +116,13 @@ export function RecordShareDialog({ open, onOpenChange, entityId, recordId, reco
     : t('access_scopes.recordShares.level.read', 'Can view'), [t])
 
   const load = React.useCallback(async () => {
+    const seq = loadSeqRef.current + 1
+    loadSeqRef.current = seq
     setIsLoading(true)
     setLoadFailed(false)
     const params = new URLSearchParams({ entityId, recordId, pageSize: SHARES_PAGE_SIZE })
     const response = await apiCall<{ items?: AccessScopeRecordShareItem[] }>(`${RECORD_SHARES_API}?${params.toString()}`)
+    if (loadSeqRef.current !== seq) return []
     if (!response.ok) {
       setLoadFailed(true)
       setIsLoading(false)
@@ -130,7 +135,12 @@ export function RecordShareDialog({ open, onOpenChange, entityId, recordId, reco
   }, [entityId, recordId])
 
   React.useEffect(() => {
+    loadSeqRef.current += 1
+    checkSeqRef.current += 1
     if (!open) return
+    setGranteeKind('user')
+    setGranteeId('')
+    setAccess('read')
     setResult(null)
     setGranteeCheck(null)
     setExisting(null)
@@ -162,21 +172,28 @@ export function RecordShareDialog({ open, onOpenChange, entityId, recordId, reco
 
   const runGranteeCheck = React.useCallback(async (userId: string) => {
     if (!checker) return
+    const seq = checkSeqRef.current + 1
+    checkSeqRef.current = seq
     const params = new URLSearchParams({ userId, feature: checker.feature, entityId, recordId })
     if (checker.organizationId) params.set('organizationId', checker.organizationId)
     const response = await apiCall<AccessScopeEffectiveAccessResponse>(`${EFFECTIVE_ACCESS_API}?${params.toString()}`)
+    if (checkSeqRef.current !== seq) return
     if (response.ok && response.result) setGranteeCheck(describeGranteeAccess(response.result))
   }, [checker, entityId, recordId])
 
   const reportFailure = React.useCallback((error: unknown, fallback: string, attempted: ShareAccess) => {
     const shareError = readRecordShareError(error)
-    if (shareError?.kind === 'exists' && shareError.shareId) {
-      const current = shares.find((share) => share.id === shareError.shareId)
-      setExisting({ shareId: shareError.shareId, access: attempted })
-      setInlineError(t('access_scopes.recordShares.errors.exists', 'This record is already shared with {grantee} as "{level}".', {
-        grantee: current ? granteeLabel(current.granteeKind, current.granteeId) : kindLabel(granteeKind),
-        level: current ? levelLabel(current.access) : '',
-      }))
+    if (shareError?.kind === 'exists') {
+      const current = shareError.shareId ? shares.find((share) => share.id === shareError.shareId) : undefined
+      if (shareError.shareId) setExisting({ shareId: shareError.shareId, access: attempted })
+      if (current) {
+        setInlineError(t('access_scopes.recordShares.errors.exists', 'This record is already shared with {grantee} as "{level}".', {
+          grantee: granteeLabel(current.granteeKind, current.granteeId),
+          level: levelLabel(current.access),
+        }))
+      } else {
+        setInlineError(t('access_scopes.recordShares.errors.existsGeneric', 'This record is already shared with this grantee.'))
+      }
       return
     }
     if (shareError?.kind === 'escalation') {

@@ -27,9 +27,15 @@ export function DimensionValuePicker({ id, code, value, onChange, disabled }: Di
   const t = useT()
   const [labels, setLabels] = React.useState<Map<string, string>>(() => new Map())
   const [freeText, setFreeText] = React.useState(false)
+  const codeRef = React.useRef(code)
+  const requestSeqRef = React.useRef(0)
 
   const fetchOptions = React.useCallback(async (query?: string): Promise<TagsInputOption[]> => {
-    const response = await apiCall<AccessScopeDimensionValuesResponse>(dimensionValuesUrl(code, query))
+    const requestCode = code
+    const seq = requestSeqRef.current + 1
+    requestSeqRef.current = seq
+    const response = await apiCall<AccessScopeDimensionValuesResponse>(dimensionValuesUrl(requestCode, query))
+    if (codeRef.current !== requestCode || requestSeqRef.current !== seq) return []
     if (!response.ok || !response.result) return []
     const items = Array.isArray(response.result.items) ? response.result.items : []
     setFreeText(response.result.freeText === true)
@@ -44,8 +50,15 @@ export function DimensionValuePicker({ id, code, value, onChange, disabled }: Di
   }, [code])
 
   React.useEffect(() => {
+    codeRef.current = code
+    requestSeqRef.current += 1
+    setLabels(new Map())
+    setFreeText(false)
     void fetchOptions()
-  }, [fetchOptions])
+    return () => {
+      requestSeqRef.current += 1
+    }
+  }, [code, fetchOptions])
 
   const selectedOptions = React.useMemo(
     () => value.map((entry) => ({ value: entry, label: labels.get(entry) ?? entry })),

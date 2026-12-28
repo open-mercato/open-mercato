@@ -402,10 +402,22 @@ describe('declared command interceptor', () => {
     await expect(noGrants.before({ territoryCode: 'south' }, context('customers.deals.create'))).resolves.toBeUndefined()
   })
 
-  it('resolves the write scope only when the input carries a bound value', async () => {
-    const { before, deps } = setup({ entityBindings: { [DEAL]: dealBindings }, scope: { organizations: null, restrictions: { territory: ['north'] } } })
-    await expect(before({ title: 'Renewal' }, context('customers.deals.create'))).resolves.toBeUndefined()
-    expect(deps.resolveScope).not.toHaveBeenCalled()
+  it('enforces nullPolicy: deny on create when omitted and skips scope resolution on update or nullPolicy: allow', async () => {
+    const restricted = { organizations: null, restrictions: { territory: ['north'] } }
+    const denyCreate = setup({ entityBindings: { [DEAL]: dealBindings }, scope: restricted })
+    await expect(denyCreate.before({ title: 'Renewal' }, context('customers.deals.create')))
+      .rejects.toMatchObject({ status: 403, body: { code: ACCESS_SCOPE_ERROR_CODES.valueOutsideScope } })
+    const allowCreate = setup({ entityBindings: { [DEAL]: nullableDealBindings }, scope: restricted })
+    await expect(allowCreate.before({ title: 'Renewal' }, context('customers.deals.create'))).resolves.toBeUndefined()
+    expect(allowCreate.deps.resolveScope).not.toHaveBeenCalled()
+    const updateWithoutField = setup({
+      read: { readable: [DEAL_A] },
+      write: { readable: [DEAL_A] },
+      entityBindings: { [DEAL]: dealBindings },
+      scope: restricted,
+    })
+    await expect(updateWithoutField.before({ id: DEAL_A, title: 'Renewal' }, context('customers.deals.update'))).resolves.toBeUndefined()
+    expect(updateWithoutField.deps.resolveScope).not.toHaveBeenCalled()
   })
 
   it('answers 403 when a child is created under a parent outside the write scope', async () => {

@@ -395,7 +395,7 @@ function setup(options: EnvOptions = {}) {
     },
     hasRegistration: (name: string) => name in services,
   }
-  const granted = new Set(options.features ?? ['customers.deals.view', 'customers.deals.manage'])
+  const granted = new Set(options.features ?? ['customers.deals.view', 'customers.deals.manage', 'access_scopes.record_shares.share'])
   const existing = new Set(options.grantees ?? [ME, COLLEAGUE, OWNER, TEAM, ROLE])
   const env: RecordShareEnvironment = {
     resolveCallerUserId: jest.fn(async () => ME),
@@ -532,7 +532,10 @@ describe('record share commands', () => {
     expect(escalation.body).toMatchObject({ code: ACCESS_SCOPE_SHARE_ERROR_CODES.escalation })
     await expect(readOnly.share.execute({ entityId: DEAL, recordId: RECORD, granteeKind: 'user', granteeId: COLLEAGUE, access: 'read' }, readOnly.ctx))
       .resolves.toMatchObject({ changed: true })
-    const noWriteFeature = setup({ features: ['customers.deals.view'] })
+    const noShareFeature = setup({ features: ['customers.deals.view', 'customers.deals.manage'] })
+    expect((await rejection(noShareFeature.share.execute({ entityId: DEAL, recordId: RECORD, granteeKind: 'user', granteeId: COLLEAGUE, access: 'read' }, noShareFeature.ctx))).body)
+      .toMatchObject({ code: ACCESS_SCOPE_SHARE_ERROR_CODES.denied })
+    const noWriteFeature = setup({ features: ['customers.deals.view', 'access_scopes.record_shares.share'] })
     expect((await rejection(noWriteFeature.share.execute({ entityId: DEAL, recordId: RECORD, granteeKind: 'user', granteeId: COLLEAGUE, access: 'edit' }, noWriteFeature.ctx))).body)
       .toMatchObject({ code: ACCESS_SCOPE_SHARE_ERROR_CODES.escalation })
   })

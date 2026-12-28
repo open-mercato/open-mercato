@@ -402,13 +402,23 @@ async function assertBoundValuesInScope(
   writeGuard: RecordGuard,
   scopeOf: ScopeAccessor,
   readDerivedValue: DerivedValueReader,
+  action: 'create' | 'update' | 'delete',
 ): Promise<void> {
   if (!bindings) return
   for (const binding of bindings.restrictions) {
     if (!binding.column) continue
     const direct = readInputField(input, binding.column)
-    const field = direct.present ? direct : await readDerivedValue(binding, input)
-    if (!field.present) continue
+    const derived = direct.present && direct.value !== null ? { present: false, value: undefined } : await readDerivedValue(binding, input)
+    const field = derived.present ? derived : direct
+    if (!field.present) {
+      if (action === 'create' && binding.nullPolicy === 'deny') {
+        const scope = await scopeOf()
+        if (!isRestrictionValueAllowed(null, scope?.restrictions[binding.dimension], binding.nullPolicy)) {
+          throw await valueOutsideScope()
+        }
+      }
+      continue
+    }
     const scope = await scopeOf()
     if (!isRestrictionValueAllowed(field.value, scope?.restrictions[binding.dimension], binding.nullPolicy)) {
       throw await valueOutsideScope()
@@ -539,7 +549,7 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
         }
       }
       try {
-        await assertBoundValuesInScope(deps.bindingsOf(entityId), input, scopeGuard, scopeOf, readDerivedValue)
+        await assertBoundValuesInScope(deps.bindingsOf(entityId), input, scopeGuard, scopeOf, readDerivedValue, action)
       } catch (error) {
         if (error instanceof AccessSubjectRequiredError) throw await valueOutsideScope()
         throw error

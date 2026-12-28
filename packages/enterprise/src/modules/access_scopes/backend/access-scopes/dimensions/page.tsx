@@ -30,7 +30,7 @@ type DimensionMutationContext = { retryLastMutation: () => Promise<boolean> }
 
 type DimensionRow = AccessScopeDimensionItem & { displayLabel: string }
 
-type DialogState = { open: false } | { open: true; dimension: AccessScopeDimensionItem | null }
+type DialogState = { open: false } | { open: true; dimensionId: string | null }
 
 function readErrorCode(error: unknown): string | null {
   const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : null
@@ -51,6 +51,11 @@ export default function AccessScopeDimensionsPage() {
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [dialog, setDialog] = React.useState<DialogState>({ open: false })
   const [isSaving, setIsSaving] = React.useState(false)
+
+  const activeDimension = React.useMemo(
+    () => (dialog.open && dialog.dimensionId ? items.find((item) => item.id === dialog.dimensionId) ?? null : null),
+    [dialog, items],
+  )
 
   const rows = React.useMemo<DimensionRow[]>(
     () => items.map((item) => ({ ...item, displayLabel: dimensionLabel(item, t) })),
@@ -76,7 +81,7 @@ export default function AccessScopeDimensionsPage() {
 
   const handleSubmit = React.useCallback(async (values: DimensionFormValues) => {
     if (!dialog.open) return
-    const existing = dialog.dimension
+    const existing = activeDimension
     setIsSaving(true)
     try {
       if (existing?.id) {
@@ -108,7 +113,7 @@ export default function AccessScopeDimensionsPage() {
     } finally {
       setIsSaving(false)
     }
-  }, [dialog, load, mutate, reportFailure, t])
+  }, [activeDimension, dialog, load, mutate, reportFailure, t])
 
   const handleDelete = React.useCallback(async (row: DimensionRow) => {
     if (!row.id) return
@@ -160,7 +165,7 @@ export default function AccessScopeDimensionsPage() {
         title={t('access_scopes.dimensions.title', 'Dimensions')}
         description={t('access_scopes.dimensions.description', 'Data dimensions that grants can restrict by. Module dimensions are read-only.')}
         actions={canManage ? (
-          <Button type="button" onClick={() => setDialog({ open: true, dimension: null })}>
+          <Button type="button" onClick={() => setDialog({ open: true, dimensionId: null })}>
             <Plus className="size-4" />
             {t('access_scopes.dimensions.add', 'Add dimension')}
           </Button>
@@ -183,7 +188,7 @@ export default function AccessScopeDimensionsPage() {
             rowActions={(row) => (canManage && !row.readOnly ? (
               <RowActions
                 items={[
-                  { id: 'edit', label: t('access_scopes.dimensions.actions.edit', 'Edit'), onSelect: () => setDialog({ open: true, dimension: row }) },
+                  { id: 'edit', label: t('access_scopes.dimensions.actions.edit', 'Edit'), onSelect: () => setDialog({ open: true, dimensionId: row.id }) },
                   { id: 'delete', label: t('access_scopes.dimensions.actions.delete', 'Delete'), destructive: true, onSelect: () => void handleDelete(row) },
                 ]}
               />
@@ -192,7 +197,7 @@ export default function AccessScopeDimensionsPage() {
         )}
         <DimensionDialog
           open={dialog.open}
-          dimension={dialog.open ? dialog.dimension : null}
+          dimension={dialog.open ? activeDimension : null}
           isSaving={isSaving}
           onOpenChange={(open) => { if (!open) setDialog({ open: false }) }}
           onSubmit={(values) => void handleSubmit(values)}

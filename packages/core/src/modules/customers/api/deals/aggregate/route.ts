@@ -52,7 +52,11 @@ import {
   type PositionalSqlFragment,
   type RecordReadGuard,
 } from '@open-mercato/shared/lib/access/route'
-import { ACCESS_FIELD_QUERY_DENIED_CODE, isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
+import {
+  ACCESS_FIELD_QUERY_DENIED_CODE,
+  isAccessFieldQueryDeniedError,
+  resolveAccessFieldQueryDeniedCode,
+} from '@open-mercato/shared/lib/access/errors'
 import { fieldHookAppliesTo, type RowAccessTerm } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('customers')
@@ -521,21 +525,21 @@ export const openApi: OpenApiRouteDoc = {
   },
 }
 
-async function canAggregateDealFields(recordAccess: RecordReadGuard, query: AggregateQuery): Promise<boolean> {
+async function validateAggregateDealFields(recordAccess: RecordReadGuard, query: AggregateQuery): Promise<string | null> {
   const fieldHook = recordAccess.access.fieldHook
-  if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return true
-  if (!recordAccess.subject) return false
+  if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return null
+  if (!recordAccess.subject) return ACCESS_FIELD_QUERY_DENIED_CODE
   try {
     await fieldHook.validateQuery(E.customers.customer_deal, recordAccess.subject, {
       filter: query.closedAtFrom || query.closedAtTo ? ['closed_at'] : [],
       sort: [],
       group: ['pipeline_stage_id', 'value_currency'],
       aggregate: ['value_amount'],
-      search: [],
+      search: query.search?.trim() ? ['title', 'description'] : [],
     })
-    return true
+    return null
   } catch (err) {
-    if (isAccessFieldQueryDeniedError(err)) return false
+    if (isAccessFieldQueryDeniedError(err)) return resolveAccessFieldQueryDeniedCode(err)
     throw err
   }
 }
@@ -621,10 +625,11 @@ export async function GET(req: Request) {
   const { vocabulary } = await resolveDealStatusVocabulary(container, effectiveTenantId)
   const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
   const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
-  if (!(await canAggregateDealFields(recordAccess, parsed.data))) {
+  const fieldDeniedCode = await validateAggregateDealFields(recordAccess, parsed.data)
+  if (fieldDeniedCode) {
     const { translate } = await resolveTranslations()
     return NextResponse.json(
-      { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: ACCESS_FIELD_QUERY_DENIED_CODE },
+      { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: fieldDeniedCode },
       { status: 403 },
     )
   }

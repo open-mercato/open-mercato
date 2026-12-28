@@ -69,16 +69,30 @@ export function FieldRevealDialog({ open, onOpenChange, entityId, recordId, fiel
   const t = useT()
   const [selected, setSelected] = React.useState<string | null>(fields[0]?.key ?? null)
   const [states, setStates] = React.useState<Record<string, RevealState>>({})
+  const requestSeqRef = React.useRef(0)
   const { runMutation, retryLastMutation } = useGuardedMutation<RevealMutationContext>({
     contextId: `access_scopes.field-reveal:${recordId}`,
   })
+  const fieldsSignature = fields.map((field) => `${field.key}:${field.level}`).join('|')
 
   React.useEffect(() => {
-    if (!open) setStates({})
+    requestSeqRef.current += 1
+    setStates({})
+    setSelected((current) => (current && fields.some((field) => field.key === current) ? current : (fields[0]?.key ?? null)))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entityId, recordId, fieldsSignature])
+
+  React.useEffect(() => {
+    if (!open) {
+      requestSeqRef.current += 1
+      setStates({})
+    }
   }, [open])
 
   const reveal = React.useCallback(async (field: string | null) => {
-    if (!field) return
+    if (!field || !open) return
+    const requestSeq = requestSeqRef.current + 1
+    requestSeqRef.current = requestSeq
     setStates((current) => ({ ...current, [field]: { status: 'loading' } }))
     const fallback = t('access_scopes.fieldReveal.errors.reveal', 'Could not reveal the value.')
     let response: Awaited<ReturnType<typeof apiCall<AccessScopeFieldRevealResponse & { error?: string }>>>
@@ -93,12 +107,14 @@ export function FieldRevealDialog({ open, onOpenChange, entityId, recordId, fiel
         }),
       })
     } catch (error) {
+      if (requestSeqRef.current !== requestSeq) return
       const message = error instanceof Error && error.message.trim().length > 0 && !error.message.startsWith('[internal]')
         ? error.message
         : fallback
       setStates((current) => ({ ...current, [field]: { status: 'error', message } }))
       return
     }
+    if (requestSeqRef.current !== requestSeq) return
     if (response.ok && response.result) {
       setStates((current) => ({ ...current, [field]: { status: 'revealed', value: response.result?.value } }))
       return
@@ -107,7 +123,7 @@ export function FieldRevealDialog({ open, onOpenChange, entityId, recordId, fiel
       ? response.result.error
       : fallback
     setStates((current) => ({ ...current, [field]: { status: 'error', message } }))
-  }, [entityId, recordId, retryLastMutation, runMutation, t])
+  }, [entityId, open, recordId, retryLastMutation, runMutation, t])
 
   const labelOf = (key: string) => fieldLabel?.(key) ?? key
   const selectedState = selected ? states[selected] : undefined

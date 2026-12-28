@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { usePathname } from 'next/navigation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { usePageAccessContext } from '@open-mercato/ui/backend/access/PageAccessContext'
 import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '@open-mercato/core/modules/directory/constants'
@@ -91,11 +92,13 @@ function useOrganizationNames(enabled: boolean): Map<string, string> | null {
 function useAdjustedPageOrganization(): AdjustedPageOrganization | null {
   const t = useT()
   const pageAccess = usePageAccessContext()
+  const scopeVersion = useOrganizationScopeVersion()
   const effectiveOrganizationId = pageAccess?.adjusted === true ? pageAccess.effectiveOrganizationId : null
   const pageTitle = pageAccess?.pageTitle?.trim() || null
   const pageTitleKey = pageAccess?.pageTitleKey?.trim() || null
   const names = useOrganizationNames(effectiveOrganizationId !== null)
   return React.useMemo(() => {
+    void scopeVersion
     if (!effectiveOrganizationId) return null
     const preferredOrganizationId = readPreferredOrganizationCookie()
     const preferredOrganizationName = preferredOrganizationId === ALL_ORGANIZATIONS_COOKIE_VALUE
@@ -110,7 +113,7 @@ function useAdjustedPageOrganization(): AdjustedPageOrganization | null {
       preferredOrganizationId,
       preferredOrganizationName,
     }
-  }, [effectiveOrganizationId, names, pageTitle, pageTitleKey, t])
+  }, [effectiveOrganizationId, names, pageTitle, pageTitleKey, scopeVersion, t])
 }
 
 function buildAdjustmentKey(pathname: string, page: AdjustedPageOrganization): string {
@@ -187,13 +190,13 @@ export function createAccessScopedOrganizationSwitcher<TProps extends object>(
     return (
       <>
         <Original {...props} />
-        {adjustedPage ? (
+        {adjustedPage?.effectiveOrganizationName ? (
           <span
             className="hidden max-w-48 truncate text-xs text-muted-foreground md:inline"
             data-testid="access-scopes-effective-organization"
           >
             {t('access_scopes.switcher.indicator', 'On this page: {organization}', {
-              organization: adjustedPage.effectiveOrganizationName ?? adjustedPage.effectiveOrganizationId,
+              organization: adjustedPage.effectiveOrganizationName,
             })}
           </span>
         ) : null}

@@ -56,6 +56,7 @@ export function MaskedValueRevealAction({ target }: { target: RevealTarget }) {
       </IconButton>
       {open ? (
         <FieldRevealDialog
+          key={`${target.entityId}:${target.recordId}:${target.field.key}`}
           open={open}
           onOpenChange={setOpen}
           entityId={target.entityId}

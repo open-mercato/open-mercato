@@ -59,8 +59,9 @@ export async function POST(req: Request) {
     const limited = await checkRateLimit(
       rateLimiter,
       FIELD_REVEAL_RATE_LIMIT,
-      `${subject.tenantId}:${subject.apiKeyId ?? subject.userId}`,
+      `${subject.tenantId}:${subject.userId}`,
       translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+      { failClosed: true },
     )
     if (limited) return limited
   }

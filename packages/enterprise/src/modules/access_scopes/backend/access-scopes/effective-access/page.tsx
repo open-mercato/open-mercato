@@ -2,7 +2,9 @@
 
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { LookupSinglePicker } from '@open-mercato/ui/backend/inputs/LookupPickers'
@@ -40,6 +42,8 @@ function readErrorMessage(error: unknown): string | null {
 
 export default function EffectiveAccessPage() {
   const t = useT()
+  const { payload } = useBackendChrome()
+  const canViewVisibility = hasFeature(payload?.grantedFeatures, 'access_scopes.visibility.view')
   const [userId, setUserId] = React.useState('')
   const [feature, setFeature] = React.useState('')
   const [organizationId, setOrganizationId] = React.useState<string | null>(null)
@@ -50,6 +54,10 @@ export default function EffectiveAccessPage() {
   const entityLabel = useEntityLabel()
 
   React.useEffect(() => {
+    if (!canViewVisibility) {
+      setEntityOptions(null)
+      return
+    }
     let cancelled = false
     void apiCall<{ items?: AccessScopeVisibilityPolicyItem[] }>('/api/access_scopes/visibility-policies').then((response) => {
       if (cancelled) return
@@ -61,7 +69,7 @@ export default function EffectiveAccessPage() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [canViewVisibility])
   const requestRef = React.useRef(0)
 
   const canCheck = userId.trim().length > 0 && feature.trim().length > 0 && state.status !== 'loading'

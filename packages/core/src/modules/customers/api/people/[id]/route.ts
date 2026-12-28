@@ -1182,10 +1182,18 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     }
 
     payload.person = await recordAccess.projectRecord(E.customers.customer_entity, payload.person)
-    payload.profile = payload.profile
-      ? await recordAccess.projectRecord(E.customers.customer_person_profile, payload.profile)
-      : null
-    payload.deals = await recordAccess.projectRows(E.customers.customer_deal, payload.deals)
+    if (payload.profile) {
+      const { organizationId: _profileOrgId, ...projectedProfile } = await recordAccess.projectRecord(
+        E.customers.customer_person_profile,
+        { ...payload.profile, organizationId: profile?.organizationId ?? person.organizationId },
+      )
+      payload.profile = projectedProfile
+    }
+    const dealOrganizationById = new Map(deals.map((deal) => [deal.id, deal.organizationId]))
+    payload.deals = (await recordAccess.projectRows(
+      E.customers.customer_deal,
+      payload.deals.map((deal) => ({ ...deal, organizationId: dealOrganizationById.get(deal.id) ?? person.organizationId })),
+    )).map(({ organizationId: _dealOrgId, ...deal }) => deal)
     payload.interactions = await recordAccess.projectRows(E.customers.customer_interaction, payload.interactions)
 
     if (personDetailCache && personDetailCacheKey) {

@@ -13,7 +13,7 @@ Enterprise module (`access_scopes`): per-feature company scope, restriction dime
 | `lib/declarations.ts` | `data/access-scopes.ts` types and `define*` helpers (public to other modules) |
 | `generators.ts` | Required generator plugin `access_scopes.declarations` with source-text validation |
 | `lib/registry.ts`, `lib/validation.ts` | Runtime registry; structural checks at registration, metadata checks on first use |
-| `data/access-scopes.ts` | Reference bindings: deals (`sales_pipeline` restriction, relationship) and their comment/activity/interaction parents |
+| `data/access-scopes.ts` | Reference bindings: deals (`sales_pipeline` restriction, relationship) and their comment/activity/interaction/deal-line-item parents |
 | `lib/resolution.ts` | Pure per-feature company and restriction resolution; exports `compareCodeUnits` |
 | `services/enterpriseRbacService.ts` | `rbacService` override: gate, company lists, effective organization |
 | `services/accessScopeQueryHook.ts`, `lib/rowAccess.ts` | Row decisions (`RowAccessTerm` AST) for engines, CRUD and search |

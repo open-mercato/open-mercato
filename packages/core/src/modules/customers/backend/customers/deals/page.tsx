@@ -231,7 +231,7 @@ export default function CustomersDealsPage() {
   })
   const queryClient = useQueryClient()
 
-  const { widgets: filterWidgets } = useInjectionDataWidgets(DataTableInjectionSpots.filters(extensionPoints.hosts.dealsTable.tableId))
+  const { widgets: filterWidgets, isLoading: filterWidgetsLoading } = useInjectionDataWidgets(DataTableInjectionSpots.filters(extensionPoints.hosts.dealsTable.tableId))
   const injectedFilters = React.useMemo<FilterDef[]>(() => {
     const filters = new Map<string, FilterDef>()
     for (const widget of filterWidgets) {
@@ -432,6 +432,7 @@ export default function CustomersDealsPage() {
   }), [currentParams])
 
   React.useEffect(() => {
+    if (filterWidgetsLoading) return
     const controller = new AbortController()
     const { signal } = controller
     async function load() {
@@ -470,7 +471,7 @@ export default function CustomersDealsPage() {
     }
     load()
     return () => { controller.abort() }
-  }, [queryParams, reloadToken, scopeVersion, t])
+  }, [filterWidgetsLoading, queryParams, reloadToken, scopeVersion, t])
 
   React.useEffect(() => {
     // A capped totalPages is a floor — pages past it hold reachable rows, so
@@ -482,7 +483,7 @@ export default function CustomersDealsPage() {
 
   const queryRef = React.useRef(searchParams?.toString() ?? '')
   React.useEffect(() => {
-    if (!pathname) return
+    if (!pathname || filterWidgetsLoading) return
     const params = new URLSearchParams(injectedParams)
     if (search.trim().length) params.set('search', search.trim())
     if (selectedPersonIds.length) selectedPersonIds.forEach((id) => params.append('personId', id))
@@ -498,7 +499,7 @@ export default function CustomersDealsPage() {
     if (queryRef.current === next) return
     queryRef.current = next
     router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false })
-  }, [pathname, router, injectedParams, page, search, selectedPersonIds, selectedCompanyIds, needsAttentionOnly, hasExpectedCloseAt, advancedFilterState])
+  }, [filterWidgetsLoading, pathname, router, injectedParams, page, search, selectedPersonIds, selectedCompanyIds, needsAttentionOnly, hasExpectedCloseAt, advancedFilterState])
 
   const handleRefresh = React.useCallback(() => {
     void Promise.all([

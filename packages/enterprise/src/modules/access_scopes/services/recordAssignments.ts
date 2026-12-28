@@ -64,6 +64,7 @@ export function decideAssignment(
     target: { userId: string | null; teamId: string | null }
     relation: AccessScopeRecordAssignmentRelation
     live: readonly LiveAssignment[]
+    columnOwnerUserIds?: readonly string[]
   } & AssignmentPermissions,
 ): AssignmentDecision {
   const existing = input.live.find((row) => row.relation === input.relation
@@ -71,11 +72,13 @@ export function decideAssignment(
   if (existing) return { ok: true, existing, displaced: [] }
   const self = input.target.userId !== null && input.target.userId === input.callerUserId
   const displaced = input.relation === 'owner' ? input.live.filter((row) => row.relation === 'owner') : []
+  const hasOtherColumnOwner = (input.columnOwnerUserIds ?? []).some((userId) => userId !== input.callerUserId)
   const takesFromOthers = displaced.some((row) => row.userId !== input.callerUserId)
+    || (input.relation === 'owner' && hasOtherColumnOwner)
   if (!self && !input.hasManage) return { ok: false, code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.denied }
   if (takesFromOthers && !input.hasReassign) return { ok: false, code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.reassignDenied }
   if (!input.canWrite) {
-    const claimsUnassigned = self && input.hasWriteFeature && !input.live.some((row) => row.userId !== input.callerUserId)
+    const claimsUnassigned = self && input.hasWriteFeature && !hasOtherColumnOwner && !input.live.some((row) => row.userId !== input.callerUserId)
     if (!claimsUnassigned) return { ok: false, code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.writeDenied }
   }
   return { ok: true, existing: null, displaced }
@@ -101,7 +104,7 @@ export function assignmentBindingOf(
   return binding && bindingUsesAssignments(binding) ? binding : null
 }
 
-export type AssignmentRecord = { organizationId: string | null }
+export type AssignmentRecord = { organizationId: string | null; columnOwnerUserIds?: string[] }
 
 export type RecordAssignmentEnvironment = {
   resolveCallerUserId(): Promise<string | null>
@@ -156,14 +159,30 @@ export function createRecordAssignmentEnvironment(
       if (!table) return null
       const database = manager.getKysely() as unknown as Kysely<Record<string, Record<string, unknown>>>
       const withOrganization = tableHasColumn(manager, table, 'organization_id')
-      let builder = database.selectFrom(table).select(withOrganization ? ['id', 'organization_id'] : ['id'])
+      const binding = assignmentBindingOf(entityId)
+      const ownerColumns = Array.from(new Set([...(binding?.owner ?? []), ...(binding?.assignee ?? [])]))
+        .filter((column) => tableHasColumn(manager, table, column))
+      const selectColumns = [
+        'id',
+        ...(withOrganization ? ['organization_id'] : []),
+        ...ownerColumns,
+      ]
+      let builder = database.selectFrom(table).select(selectColumns)
         .where('id', '=', recordId)
         .where('tenant_id', '=', recordTenantId)
       if (tableHasColumn(manager, table, 'deleted_at')) builder = builder.where('deleted_at', 'is', null)
       const row = await builder.limit(1).executeTakeFirst()
       if (!row) return null
       const organizationId = withOrganization ? row.organization_id : null
-      return { organizationId: typeof organizationId === 'string' ? organizationId : null }
+      const columnOwnerUserIds = Array.from(new Set(
+        ownerColumns
+          .map((column) => row[column])
+          .filter((value): value is string => typeof value === 'string' && value.length > 0),
+      ))
+      return {
+        organizationId: typeof organizationId === 'string' ? organizationId : null,
+        columnOwnerUserIds,
+      }
     },
     async canRead(entityId, recordId, features) {
       const guard = createRecordReadGuard(container, principalSubject(auth, features))

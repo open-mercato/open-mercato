@@ -265,7 +265,13 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
       await withOwnerConflictAsHttp(() => withAtomicFlush(em, [
         async () => {
           const live = await findLiveRecordAssignments(em, tenantId, input.entityId, input.recordId)
-          const decision = decideAssignment({ target, relation: input.relation, live: live.map(toLiveAssignment), ...permissions })
+          const decision = decideAssignment({
+            target,
+            relation: input.relation,
+            live: live.map(toLiveAssignment),
+            columnOwnerUserIds: record.columnOwnerUserIds,
+            ...permissions,
+          })
           if (!decision.ok) throw await assignmentError(decision.code)
           if (decision.existing) {
             existing = live.find((row) => row.id === decision.existing?.id) ?? null
@@ -288,7 +294,7 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
             userId: target.userId,
             teamId: target.teamId,
             relation: input.relation,
-            assignedByUserId: ctx.auth?.sub ?? null,
+            assignedByUserId: callerUserId,
           })
           em.persist(created)
         },

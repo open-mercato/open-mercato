@@ -112,7 +112,7 @@ export function assembleResolvedGrants(input: GrantAssemblyInput): ResolvedGrant
       features: aclFeatures(input.userAcl, superAdmin),
       featurePatterns: null,
       organizationIds: normalizeOssOrganizations(input.userAcl.organizations),
-      includeDescendants: false,
+      includeDescendants: true,
       replacesGeneral: false,
       restrictions: {},
       isSuperAdmin: superAdmin,
@@ -141,6 +141,8 @@ export function assembleResolvedGrants(input: GrantAssemblyInput): ResolvedGrant
 
   const userRows = input.grantRows.filter((row) => row.subjectKind === 'user')
   const inherited = inheritedOrganizations(general)
+  const inheritedIncludesDescendants = general.length > 0
+    && general.every((grant) => grant.organizationIds === null || grant.includeDescendants)
   const userGrants = userRows.map((row): ResolvedGrant => ({
     origin: 'user',
     subjectId: row.subjectId,
@@ -148,7 +150,9 @@ export function assembleResolvedGrants(input: GrantAssemblyInput): ResolvedGrant
     features: [...(row.featurePatterns ?? [])],
     featurePatterns: null,
     organizationIds: row.organizationIds === null ? inherited : [...row.organizationIds],
-    includeDescendants: row.includeDescendants,
+    includeDescendants: row.organizationIds === null
+      ? (row.includeDescendants || inheritedIncludesDescendants)
+      : row.includeDescendants,
     replacesGeneral: row.replacesGeneral,
     restrictions: { ...row.restrictions },
     isSuperAdmin: false,

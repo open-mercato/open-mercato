@@ -25,7 +25,7 @@ export type FieldWriteTarget = {
 export type FieldWriteVerdict = 'keep' | 'unchanged' | 'deny'
 
 /** A payload key whose value is unchanged and must not reach the command: a top-level key, or an entry of a custom-field container. */
-export type FieldWriteRewrite = { key: string; field: string; container: string | null }
+export type FieldWriteRewrite = { key: string; field: string; container: string | null; index?: number }
 
 export type FieldWritePlan = {
   denied: string[]
@@ -92,19 +92,34 @@ export function planFieldWrites(
 ): FieldWritePlan {
   const denied: string[] = []
   const rewrites: FieldWriteRewrite[] = []
-  const check = (key: string, field: string, value: unknown, container: string | null) => {
+  const check = (key: string, field: string, value: unknown, container: string | null, index?: number) => {
     if (value === undefined) return
     const verdict = decideFieldWrite(access, field, value, target)
     if (verdict === 'deny') denied.push(key)
-    if (verdict === 'unchanged') rewrites.push({ key, field, container })
+    if (verdict === 'unchanged') rewrites.push(index === undefined ? { key, field, container } : { key, field, container, index })
   }
   for (const [key, value] of Object.entries(payload)) {
-    if (CUSTOM_FIELD_CONTAINERS.has(key) && isRecord(value)) {
-      for (const [customKey, customValue] of Object.entries(value)) {
-        const field = resolveGovernedField(`cf:${customKey}`, access.governed)
-        if (field) check(customKey, field, customValue, key)
+    if (CUSTOM_FIELD_CONTAINERS.has(key)) {
+      if (Array.isArray(value)) {
+        for (let index = 0; index < value.length; index += 1) {
+          const entry = value[index]
+          if (!isRecord(entry) || typeof entry.key !== 'string') continue
+          const trimmedKey = entry.key.trim()
+          if (!trimmedKey) continue
+          const field = resolveGovernedField(`cf:${trimmedKey}`, access.governed)
+          if (field) check(trimmedKey, field, entry.value, key, index)
+        }
+        continue
       }
-      continue
+      if (isRecord(value)) {
+        for (const [customKey, customValue] of Object.entries(value)) {
+          const trimmedKey = customKey.trim()
+          if (!trimmedKey) continue
+          const field = resolveGovernedField(`cf:${trimmedKey}`, access.governed)
+          if (field) check(customKey, field, customValue, key)
+        }
+        continue
+      }
     }
     const field = resolveGovernedField(key, access.governed)
     if (field) check(key, field, value, null)
@@ -116,16 +131,32 @@ export function planFieldWrites(
 export function applyFieldWritePlan(payload: Record<string, unknown>, rewrites: readonly FieldWriteRewrite[]): Record<string, unknown> {
   if (rewrites.length === 0) return payload
   const next: Record<string, unknown> = { ...payload }
+  const arrayRemovals = new Map<string, Set<number>>()
   for (const rewrite of rewrites) {
     if (rewrite.container === null) {
       delete next[rewrite.key]
       continue
     }
     const container = next[rewrite.container]
+    if (Array.isArray(container) && rewrite.index !== undefined) {
+      let indices = arrayRemovals.get(rewrite.container)
+      if (!indices) {
+        indices = new Set<number>()
+        arrayRemovals.set(rewrite.container, indices)
+      }
+      indices.add(rewrite.index)
+      continue
+    }
     if (!isRecord(container)) continue
     const copy = { ...container }
     delete copy[rewrite.key]
     next[rewrite.container] = copy
+  }
+  for (const [containerKey, indices] of arrayRemovals) {
+    const container = next[containerKey]
+    if (Array.isArray(container)) {
+      next[containerKey] = container.filter((_, index) => !indices.has(index))
+    }
   }
   return next
 }
@@ -145,7 +176,7 @@ export function fieldWriteInputChanges(
   const modifiedInput: Record<string, unknown> = {}
   for (const rewrite of rewrites) {
     if (rewrite.container === null) removeInputKeys.add(rewrite.key)
-    else if (isRecord(applied[rewrite.container])) modifiedInput[rewrite.container] = applied[rewrite.container]
+    else if (applied[rewrite.container] !== undefined) modifiedInput[rewrite.container] = applied[rewrite.container]
   }
   return { modifiedInput, removeInputKeys: [...removeInputKeys].sort(compareCodeUnits) }
 }
@@ -153,11 +184,22 @@ export function fieldWriteInputChanges(
 /** Whether a payload object carries a value for any governed field (top level or custom-field containers). */
 export function hasGovernedValues(payload: Record<string, unknown>, governed: ReadonlyMap<string, unknown>): boolean {
   for (const [key, value] of Object.entries(payload)) {
-    if (CUSTOM_FIELD_CONTAINERS.has(key) && isRecord(value)) {
-      for (const [customKey, customValue] of Object.entries(value)) {
-        if (customValue !== undefined && resolveGovernedField(`cf:${customKey}`, governed)) return true
+    if (CUSTOM_FIELD_CONTAINERS.has(key)) {
+      if (Array.isArray(value)) {
+        for (const entry of value) {
+          if (!isRecord(entry) || typeof entry.key !== 'string' || entry.value === undefined) continue
+          const trimmedKey = entry.key.trim()
+          if (trimmedKey && resolveGovernedField(`cf:${trimmedKey}`, governed)) return true
+        }
+        continue
       }
-      continue
+      if (isRecord(value)) {
+        for (const [customKey, customValue] of Object.entries(value)) {
+          const trimmedKey = customKey.trim()
+          if (customValue !== undefined && trimmedKey && resolveGovernedField(`cf:${trimmedKey}`, governed)) return true
+        }
+        continue
+      }
     }
     if (value !== undefined && resolveGovernedField(key, governed)) return true
   }

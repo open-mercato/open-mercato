@@ -30,6 +30,7 @@ export type GrantSubject = {
   userId: string | null
   roleIds: string[]
   roleFeatures: string[]
+  roleOrganizations?: string[] | null
 }
 
 export type GrantShape = {
@@ -61,8 +62,28 @@ async function subjectNotFound(): Promise<never> {
   throw notFound(translate('access_scopes.errors.subjectNotFound', 'The selected user or role was not found.'))
 }
 
-async function loadRoleFeatures(em: EntityManager, tenantId: string, roleIds: readonly string[]): Promise<string[]> {
-  if (!roleIds.length) return []
+function normalizeRoleOrganizations(acls: readonly RoleAcl[]): string[] | null {
+  if (!acls.length) return []
+  const ids = new Set<string>()
+  for (const acl of acls) {
+    const raw = acl.organizationsJson
+    if (raw === null || raw === undefined) return null
+    if (!Array.isArray(raw)) return null
+    for (const entry of raw) {
+      if (typeof entry !== 'string') continue
+      if (entry === '*' || entry === ACCESS_SCOPE_ALL) return null
+      ids.add(entry)
+    }
+  }
+  return Array.from(ids)
+}
+
+async function loadRoleSummary(
+  em: EntityManager,
+  tenantId: string,
+  roleIds: readonly string[],
+): Promise<{ roleFeatures: string[]; roleOrganizations: string[] | null }> {
+  if (!roleIds.length) return { roleFeatures: [], roleOrganizations: [] }
   const acls = await findWithDecryption(
     em,
     RoleAcl,
@@ -70,7 +91,10 @@ async function loadRoleFeatures(em: EntityManager, tenantId: string, roleIds: re
     {},
     { tenantId, organizationId: null },
   )
-  return Array.from(new Set(acls.flatMap((acl) => readStringList(acl.featuresJson))))
+  return {
+    roleFeatures: Array.from(new Set(acls.flatMap((acl) => readStringList(acl.featuresJson)))),
+    roleOrganizations: normalizeRoleOrganizations(acls),
+  }
 }
 
 export async function loadGrantSubject(
@@ -89,7 +113,7 @@ export async function loadGrantSubject(
       { tenantId, organizationId: null },
     )
     if (!user) return subjectNotFound()
-    return { kind, id: subjectId, tenantId, userId: subjectId, roleIds: [], roleFeatures: [] }
+    return { kind, id: subjectId, tenantId, userId: subjectId, roleIds: [], roleFeatures: [], roleOrganizations: null }
   }
   if (kind === 'role') {
     const role = await findOneWithDecryption(
@@ -100,7 +124,8 @@ export async function loadGrantSubject(
       { tenantId, organizationId: null },
     )
     if (!role) return subjectNotFound()
-    return { kind, id: subjectId, tenantId, userId: null, roleIds: [subjectId], roleFeatures: await loadRoleFeatures(em, tenantId, [subjectId]) }
+    const summary = await loadRoleSummary(em, tenantId, [subjectId])
+    return { kind, id: subjectId, tenantId, userId: null, roleIds: [subjectId], ...summary }
   }
   if (!roleId) return subjectNotFound()
   const link = await findOneWithDecryption(
@@ -111,7 +136,8 @@ export async function loadGrantSubject(
     { tenantId, organizationId: null },
   )
   if (!link) return subjectNotFound()
-  return { kind, id: subjectId, tenantId, userId: subjectId, roleIds: [roleId], roleFeatures: await loadRoleFeatures(em, tenantId, [roleId]) }
+  const summary = await loadRoleSummary(em, tenantId, [roleId])
+  return { kind, id: subjectId, tenantId, userId: subjectId, roleIds: [roleId], ...summary }
 }
 
 export async function assertSubjectNotProtected(input: {
@@ -209,6 +235,7 @@ export async function assertGrantWithinReach(input: {
   const proposals = input.shapes.map((shape) => ({
     subjectKind: input.subject.kind,
     subjectFeatures: input.subject.roleFeatures,
+    subjectOrganizations: input.subject.roleOrganizations ?? null,
     featurePatterns: shape.featurePatterns,
     organizationIds: shape.organizationIds,
     includeDescendants: shape.includeDescendants,

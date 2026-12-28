@@ -79,7 +79,11 @@ export function validateFieldPolicyDraft(draft: FieldPolicyDraft): FieldPolicyDr
       if (issue) return issue
     }
   }
-  const features = [...parseFeatureList(draft.revealFeatures), ...parseFeatureList(draft.editFeatures)]
+  if (draft.access === 'visible') return null
+  const features = [
+    ...(draft.access === 'read_only' ? [] : parseFeatureList(draft.revealFeatures)),
+    ...parseFeatureList(draft.editFeatures),
+  ]
   if (features.some((feature) => feature.length > 200 || !FEATURE_PATTERN.test(feature))) return 'feature_invalid'
   return null
 }
@@ -95,7 +99,7 @@ export function buildFieldPolicySubmission(item: AccessScopeFieldPolicyItem, dra
     payload: {
       defaultAccess: draft.access,
       maskRule: draft.access === 'masked' ? draftMaskRule(draft) : null,
-      revealFeatures: parseFeatureList(draft.revealFeatures),
+      revealFeatures: draft.access === 'read_only' ? [] : parseFeatureList(draft.revealFeatures),
       editFeatures: parseFeatureList(draft.editFeatures),
       revealRequiresAction: draft.access === 'read_only' ? false : draft.revealRequiresAction,
     },

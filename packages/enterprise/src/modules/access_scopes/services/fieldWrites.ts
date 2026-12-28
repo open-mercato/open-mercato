@@ -33,6 +33,7 @@ import {
 import { defaultCreateWriteGuard, inferCommandAction, readCommandTarget } from '../lib/recordInterceptors'
 import { getAccessScopeEntityBindings, getAccessScopeRegistry, type AccessScopeEntityBindings } from '../lib/registry'
 import { compareCodeUnits } from '../lib/resolution'
+import { tableHasColumn } from '../lib/tableColumns'
 import type { AccessScopeFieldAccessHook, FieldAccessResolver, WritableIdsResolver } from './accessScopeFieldHook'
 import { isAccessScopeRecordQueryHook } from './accessScopeQueryHook'
 
@@ -103,12 +104,15 @@ export const defaultLoadFieldWriteTargets: FieldWriteTargetLoader = async (conta
   if (!table) throw new Error(`[internal] access_scopes cannot resolve the table of ${query.entityId}`)
   const columns = query.fields.filter((field) => !isCustomField(field)).map((field) => assertAccessIdentifier(field))
   const database = em.getKysely() as unknown as Kysely<Record<string, Record<string, unknown>>>
-  const rows = await database
+  let selectQuery = database
     .selectFrom(table)
     .select(['id', 'organization_id', ...columns])
     .where('id', 'in', [...query.ids])
     .where('tenant_id', '=', query.tenantId)
-    .execute()
+  if (typeof em.getMetadata === 'function' && tableHasColumn(em, table, 'deleted_at')) {
+    selectQuery = selectQuery.where('deleted_at', 'is', null)
+  }
+  const rows = await selectQuery.execute()
   const decryptor = tryResolve<TenantDecryptor>(container, 'tenantEncryptionService')
   const customFields = query.fields.filter(isCustomField)
   const customValues = customFields.length > 0

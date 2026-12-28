@@ -324,24 +324,24 @@ export class EnterpriseRbacService extends RbacService {
   ): Promise<RelationshipBroadScope> {
     const tenantId = normalizeId(input.tenantId)
     const subjectId = await this.resolveGrantSubjectId(principalId)
-    if (!tenantId || !subjectId) return { subjectId, organizations: [] }
-    const broadFeature = normalizeId(feature)
     const principal = normalizeId(principalId)
-    if (principal?.startsWith(API_KEY_PREFIX) && (!broadFeature
-      || !await super.userHasAllFeatures(principal, [broadFeature], { tenantId, organizationId: null }))) {
-      return { subjectId, organizations: [] }
+    if (!tenantId || !subjectId || !principal) return { subjectId, organizations: [] }
+    const broadFeature = normalizeId(feature)
+    if (!broadFeature) {
+      if (principal.startsWith(API_KEY_PREFIX)) return { subjectId, organizations: [] }
+      const acl = await this.loadAcl(principal, { tenantId, organizationId: null })
+      return { subjectId, organizations: acl.isSuperAdmin && acl.organizations === null ? null : [] }
     }
-    const acl = await super.loadAcl(subjectId, { tenantId, organizationId: null })
-    if (acl.isSuperAdmin && acl.organizations === null) return { subjectId, organizations: null }
-    if (!broadFeature) return { subjectId, organizations: [] }
-    const context = await this.loadGrantContext(subjectId, tenantId)
-    if (context) {
-      return { subjectId, organizations: (await this.resolveCachedFeatureScope(context, [broadFeature])).intersection }
+    if (!principal.startsWith(API_KEY_PREFIX)) {
+      const context = await this.loadGrantContext(subjectId, tenantId)
+      if (context) {
+        return { subjectId, organizations: (await this.resolveCachedFeatureScope(context, [broadFeature])).intersection }
+      }
     }
-    if (!await super.userHasAllFeatures(subjectId, [broadFeature], { tenantId, organizationId: null })) {
-      return { subjectId, organizations: [] }
-    }
-    return { subjectId, organizations: acl.organizations === null ? null : [...acl.organizations] }
+    const access = await this.resolveFeatureOrganizationAccess(principal, [broadFeature], { tenantId })
+    if (access.unrestricted) return { subjectId, organizations: null }
+    const candidates = await this.loadTenantOrganizationCandidates(tenantId)
+    return { subjectId, organizations: access.filterOrganizationIds(candidates) }
   }
 
   /**
@@ -355,24 +355,23 @@ export class EnterpriseRbacService extends RbacService {
   ): Promise<RelationshipBroadScope> {
     const tenantId = normalizeId(input.tenantId)
     const subjectId = await this.resolveGrantSubjectId(principalId)
-    if (!tenantId || !subjectId) return { subjectId, organizations: [] }
-    const required = normalizeRequiredFeatures(features)
     const principal = normalizeId(principalId)
-    if (principal?.startsWith(API_KEY_PREFIX) && required.length > 0
-      && !await super.userHasAllFeatures(principal, required, { tenantId, organizationId: null })) {
-      return { subjectId, organizations: [] }
+    if (!tenantId || !subjectId || !principal) return { subjectId, organizations: [] }
+    const required = normalizeRequiredFeatures(features)
+    if (!required.length) {
+      const acl = await this.loadAcl(principal, { tenantId, organizationId: null })
+      return { subjectId, organizations: acl.organizations === null ? null : [...acl.organizations] }
     }
-    const acl = await super.loadAcl(subjectId, { tenantId, organizationId: null })
-    if (acl.isSuperAdmin && acl.organizations === null) return { subjectId, organizations: null }
-    const context = await this.loadGrantContext(subjectId, tenantId)
-    if (context) {
-      if (required.length === 0) return { subjectId, organizations: this.projectAcl(context, null).organizations }
-      return { subjectId, organizations: (await this.resolveCachedFeatureScope(context, required)).intersection }
+    if (!principal.startsWith(API_KEY_PREFIX)) {
+      const context = await this.loadGrantContext(subjectId, tenantId)
+      if (context) {
+        return { subjectId, organizations: (await this.resolveCachedFeatureScope(context, required)).intersection }
+      }
     }
-    if (required.length > 0 && !await super.userHasAllFeatures(subjectId, required, { tenantId, organizationId: null })) {
-      return { subjectId, organizations: [] }
-    }
-    return { subjectId, organizations: acl.organizations === null ? null : [...acl.organizations] }
+    const access = await this.resolveFeatureOrganizationAccess(principal, required, { tenantId })
+    if (access.unrestricted) return { subjectId, organizations: null }
+    const candidates = await this.loadTenantOrganizationCandidates(tenantId)
+    return { subjectId, organizations: access.filterOrganizationIds(candidates) }
   }
 
   async resolveEffectiveOrganization(input: ResolveEffectiveOrganizationInput): Promise<EffectiveOrganizationResolution | null> {
@@ -524,6 +523,22 @@ export class EnterpriseRbacService extends RbacService {
     const id = normalizeId(principalId)
     if (!id) return null
     return id.startsWith(API_KEY_PREFIX) ? this.resolveApiKeyOwnerId(id) : id
+  }
+
+  private async loadTenantOrganizationCandidates(
+    tenantId: string,
+  ): Promise<Array<{ id: string; ancestorIds: string[] }>> {
+    const organizations = await findWithDecryption(
+      this.accessScopeEm.fork(),
+      Organization,
+      { tenant: tenantId, deletedAt: null } as FilterQuery<Organization>,
+      { fields: ['id', 'ancestorIds'], orderBy: { id: 'asc' } },
+      { tenantId, organizationId: null },
+    )
+    return (Array.isArray(organizations) ? organizations : []).map((organization) => ({
+      id: String(organization.id),
+      ancestorIds: isStringList(organization.ancestorIds) ? organization.ancestorIds : [],
+    }))
   }
 
   /**

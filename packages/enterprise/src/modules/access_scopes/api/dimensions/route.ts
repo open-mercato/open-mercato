@@ -96,7 +96,7 @@ const createOpenApi = createCrudOpenApiFactory({ defaultTag: 'Access Scopes' })
 export const openApi = createOpenApi({
   resourceName: 'AccessScopeDimension',
   pluralName: 'AccessScopeDimensions',
-  description: 'Lists code-declared dimensions (read-only) and the admin-defined `custom.*` dimensions of the caller tenant. Admin-defined dimensions are assignable in grant restrictions but not enforced automatically; custom code reads them through the `accessScope.valuesOf(code)` DI helper.',
+  description: 'Lists code-declared dimensions (read-only) and the admin-defined `custom.*` dimensions of the caller tenant. Admin-defined dimensions are assignable in grant restrictions but not enforced automatically; custom code reads them through the `accessScope.valuesOf(code, subject, options?)` DI helper.',
   listResponseSchema: z.object({ items: z.array(accessScopeDimensionItemSchema) }),
   create: {
     schema: accessScopeDimensionCreateSchema,

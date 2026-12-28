@@ -34,7 +34,11 @@ import {
   resolveRouteRecordReadGuard,
   type RecordReadGuard,
 } from '@open-mercato/shared/lib/access/route'
-import { ACCESS_FIELD_QUERY_DENIED_CODE, isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
+import {
+  ACCESS_FIELD_QUERY_DENIED_CODE,
+  isAccessFieldQueryDeniedError,
+  resolveAccessFieldQueryDeniedCode,
+} from '@open-mercato/shared/lib/access/errors'
 import { fieldHookAppliesTo } from '@open-mercato/shared/lib/access/types'
 import { E } from '#generated/entities.ids.generated'
 import {
@@ -165,21 +169,21 @@ export const openApi: OpenApiRouteDoc = {
   },
 }
 
-async function canSummarizeDealFields(recordAccess: RecordReadGuard): Promise<boolean> {
+async function validateSummaryDealFields(recordAccess: RecordReadGuard): Promise<string | null> {
   const fieldHook = recordAccess.access.fieldHook
-  if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return true
-  if (!recordAccess.subject) return false
+  if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return null
+  if (!recordAccess.subject) return ACCESS_FIELD_QUERY_DENIED_CODE
   try {
     await fieldHook.validateQuery(E.customers.customer_deal, recordAccess.subject, {
-      filter: [],
+      filter: ['status', 'closure_outcome', 'closed_at', 'created_at', 'expected_close_at'],
       sort: [],
-      group: ['pipeline_stage', 'value_currency', 'owner_user_id'],
+      group: ['pipeline_stage', 'value_currency', 'owner_user_id', 'status', 'closure_outcome'],
       aggregate: ['value_amount'],
       search: [],
     })
-    return true
+    return null
   } catch (err) {
-    if (isAccessFieldQueryDeniedError(err)) return false
+    if (isAccessFieldQueryDeniedError(err)) return resolveAccessFieldQueryDeniedCode(err)
     throw err
   }
 }
@@ -263,10 +267,11 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
   const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
-  if (!(await canSummarizeDealFields(recordAccess))) {
+  const fieldDeniedCode = await validateSummaryDealFields(recordAccess)
+  if (fieldDeniedCode) {
     const { translate } = await resolveTranslations()
     return NextResponse.json(
-      { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: ACCESS_FIELD_QUERY_DENIED_CODE },
+      { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: fieldDeniedCode },
       { status: 403 },
     )
   }

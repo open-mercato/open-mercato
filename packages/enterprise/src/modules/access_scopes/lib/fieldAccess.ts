@@ -194,7 +194,7 @@ function projectCustomValue(cell: CustomCell, value: unknown): unknown {
 function projectCustomValues(values: Record<string, unknown>, cells: ReadonlyMap<string, CustomCell>): Record<string, unknown> {
   const projected: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(values)) {
-    const cell = cells.get(key)
+    const cell = cells.get(key.trim())
     if (cell?.level === 'hidden') continue
     projected[key] = cell ? projectCustomValue(cell, value) : value
   }
@@ -204,7 +204,7 @@ function projectCustomValues(values: Record<string, unknown>, cells: ReadonlyMap
 function projectCustomFieldEntries(entries: unknown[], cells: ReadonlyMap<string, CustomCell>): unknown[] {
   const projected: unknown[] = []
   for (const entry of entries) {
-    const cell = isPlainObject(entry) && typeof entry.key === 'string' ? cells.get(entry.key) : undefined
+    const cell = isPlainObject(entry) && typeof entry.key === 'string' ? cells.get(entry.key.trim()) : undefined
     if (!cell || !isPlainObject(entry)) {
       projected.push(entry)
       continue

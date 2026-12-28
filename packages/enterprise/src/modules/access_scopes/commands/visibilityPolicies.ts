@@ -202,7 +202,7 @@ const updateVisibilityPolicyCommand: CommandHandler<AccessScopeVisibilityPolicyU
     } else {
       policy.deletedAt = new Date()
     }
-    await em.flush()
+    await withUniqueViolationAs(() => em.flush(), concurrentCreateConflict)
     await emitPolicySideEffects(ctx, policy, true)
     await invalidateTenant(ctx, tenantId)
   },

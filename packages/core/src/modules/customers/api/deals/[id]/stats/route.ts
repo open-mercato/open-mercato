@@ -153,6 +153,7 @@ export async function GET(request: Request, context: { params?: Record<string, u
 
   const rawReadFields = {
     id: deal.id,
+    organization_id: deal.organizationId ?? null,
     value_amount: deal.valueAmount ?? null,
     value_currency: deal.valueCurrency ?? null,
     pipeline_id: deal.pipelineId ?? null,

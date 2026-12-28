@@ -31,6 +31,7 @@ import {
   type AccessScopeQueryHook,
 } from '@open-mercato/shared/lib/access'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
+import { tableHasColumn } from './lib/tableColumns'
 
 const logger = createLogger('access_scopes.di')
 
@@ -98,6 +99,10 @@ export function createAccessScopeQueryHookForScope(scope: AppContainer): AccessS
       resolveCache: () => resolveOptional<CacheStrategy>(scope, 'cache'),
     }),
     resolveTable: (entityId) => resolveRegisteredEntityTableName(tryResolve<EntityManager>(scope, 'em'), entityId),
+    tableHasColumn: (table, column) => {
+      const em = tryResolve<EntityManager>(scope, 'em')
+      return em ? tableHasColumn(em, table, column) : false
+    },
   })
 }
 

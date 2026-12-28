@@ -565,13 +565,20 @@ function omitRecordAccessMeta<TItem>(items: TItem[]): TItem[] {
   })
 }
 
-function normalizeFullRecordForExport(input: any): any {
+function normalizeFullRecordForExport(
+  input: any,
+  options?: { preserveAccessMeta?: boolean },
+): any {
   if (!input || typeof input !== 'object') return input
-  if (Array.isArray(input)) return input.map((item) => normalizeFullRecordForExport(item))
+  if (Array.isArray(input)) return input.map((item) => normalizeFullRecordForExport(item, options))
   const record: Record<string, unknown> = {}
 
   for (const [key, value] of Object.entries(input)) {
     if (key.startsWith('cf_') || key.startsWith('cf:')) continue
+    if (options?.preserveAccessMeta && key === RECORD_ACCESS_META_KEY) {
+      record[key] = value
+      continue
+    }
     // Strip enricher namespaced fields and metadata from exports
     if (key === '_meta') continue
     if (key.startsWith('_') && key.length > 1) continue
@@ -2776,6 +2783,45 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }
 
       if (cachedValue) {
+        const cachedFieldEntityId = resolveFieldAccessEntityId()
+        if (listFieldHook && listRowAccess?.subject && cachedFieldEntityId && fieldHookAppliesTo(listFieldHook, cachedFieldEntityId)) {
+          const cachedBaseFilters = opts.list.buildFilters
+            ? await opts.list.buildFilters(validated as any, ctx)
+            : ({} as Where<any>)
+          const cachedFilters = mergeIdFilter(
+            mergeAdvancedFilters(cachedBaseFilters as Record<string, unknown>, validated as Record<string, unknown>) as Where<any>,
+            parsedIds,
+            { idsParamProvided },
+          )
+          const cachedSortSelector = (field: string): Pick<Sort, 'field' | 'fallbackFields'> => {
+            const mapped = sortFieldMap && Object.hasOwn(sortFieldMap, field) ? sortFieldMap[field] : field
+            return typeof mapped === 'string' ? { field: normalizeSortFieldSelector(mapped) } : mapped
+          }
+          const cachedRequestedSort = resolveSortParams(queryParams as Record<string, unknown>, opts.list.defaultSort)
+          const cachedHasExplicitSort = [queryParams.sortField, queryParams.sort].some(
+            (value) => typeof value === 'string' && value.trim().length > 0,
+          )
+          const cachedNormReq = normalizeSortFieldSelector(cachedRequestedSort.sortField)
+          const cachedMapped = cachedSortSelector(cachedRequestedSort.sortField).field
+          const cachedMapsToCf = /^cf[:_]/i.test(cachedMapped)
+          const cachedIsMapped = sortFieldMap
+            ? Object.hasOwn(sortFieldMap, cachedRequestedSort.sortField) && (!cachedMapsToCf || isAllowedQueryField(cachedMapped))
+            : isAllowedQueryField(cachedNormReq)
+          const cachedIsCustom = readCustomFilterField(cachedNormReq) !== null && isAllowedQueryField(cachedNormReq)
+          const { sortField: cachedSortFieldRaw, sortDir: cachedSortDirRaw } =
+            cachedHasExplicitSort && !cachedIsMapped && !cachedIsCustom
+              ? resolveSortParams({}, opts.list.defaultSort)
+              : cachedRequestedSort
+          const cachedPrimarySort = !sortFieldMap && cachedHasExplicitSort && cachedIsMapped
+            ? { field: resolveAllowedQueryField(cachedNormReq) ?? cachedNormReq }
+            : cachedSortSelector(cachedSortFieldRaw)
+          const cachedSort: Sort[] = [{ ...cachedPrimarySort, dir: cachedSortDirRaw }]
+          await listFieldHook.validateQuery(
+            cachedFieldEntityId,
+            listRowAccess.subject,
+            collectQueryFieldUse({ filters: cachedFilters as Where<Record<string, unknown>>, sort: cachedSort }),
+          )
+        }
         const payload = safeClone(cachedValue.payload)
         const items = Array.isArray((payload as any)?.items) ? (payload as any).items : []
         if (cachedValue.enricherOrganizations) enricherRecordScope?.associate(items, cachedValue.enricherOrganizations)
@@ -3097,7 +3143,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         if (exportRequested && requestedExport) {
           const total = typeof res.total === 'number' ? res.total : rawItems.length
           const initialExportItems = exportFullRequested
-            ? (await projectItems(strippedFirstBatch)).map(normalizeFullRecordForExport)
+            ? (await projectItems(strippedFirstBatch)).map((item) => normalizeFullRecordForExport(item, { preserveAccessMeta: true }))
             : transformedItems
           const exportItems = [...initialExportItems]
           const exportPageSizeNumber = typeof page.pageSize === 'number' ? page.pageSize : exportPageSize
@@ -3127,7 +3173,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
                 applyTranslationOverlay: !exportFullRequested,
               })
               const nextExportItems = exportFullRequested
-                ? (await projectItems(nextStripped)).map(normalizeFullRecordForExport)
+                ? (await projectItems(nextStripped)).map((item) => normalizeFullRecordForExport(item, { preserveAccessMeta: true }))
                 : nextTransformed
               exportItems.push(...nextExportItems)
               if (nextItemsRaw.length < exportPageSizeNumber) break
@@ -3148,7 +3194,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           // strips (`_`-prefixed metadata, `cf_*`) or fail to flatten (#6019 review).
           // Idempotent on records already shaped by normalizeFullRecordForExport above.
           const finalExportItems = omitRecordAccessMeta(await projectItems(exportFullRequested
-            ? hookExportItems.map(normalizeFullRecordForExport)
+            ? hookExportItems.map((item: unknown) => normalizeFullRecordForExport(item, { preserveAccessMeta: true }))
             : hookExportItems))
           const prepared = exportFullRequested
             ? { columns: ensureColumns(finalExportItems), rows: finalExportItems }
@@ -3386,7 +3432,9 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       }))
       profiler.mark('access_logged', accessLogResult)
       if (exportRequested && requestedExport) {
-        const exportItems = exportFullRequested ? (await projectItems(list as Record<string, unknown>[])).map(normalizeFullRecordForExport) : list
+        const exportItems = exportFullRequested
+          ? (await projectItems(list as Record<string, unknown>[])).map((item) => normalizeFullRecordForExport(item, { preserveAccessMeta: true }))
+          : list
         const exportPayload = { items: exportItems, total: exportItems.length, page: 1, pageSize: exportItems.length, totalPages: 1 }
         // Same ordering contract as the query-engine export path above (#5969).
         await opts.hooks?.afterList?.(exportPayload, { ...ctx, query: validated as any, exportFormat: requestedExport })
@@ -3395,7 +3443,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         // Re-normalize after the hook: same full-export contract as the query-engine path
         // above (#6019 review).
         const finalExportItems = omitRecordAccessMeta(await projectItems<Record<string, unknown>>(exportFullRequested
-          ? hookExportItems.map(normalizeFullRecordForExport)
+          ? hookExportItems.map((item: unknown) => normalizeFullRecordForExport(item, { preserveAccessMeta: true }))
           : hookExportItems))
         const prepared = exportFullRequested
           ? { columns: ensureColumns(finalExportItems), rows: finalExportItems }

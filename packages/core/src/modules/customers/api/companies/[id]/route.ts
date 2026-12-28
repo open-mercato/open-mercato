@@ -998,8 +998,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       .filter((value) => value.length > 0),
   )
   const { vocabulary } = await resolveDealStatusVocabulary(container, company.tenantId)
-  const visibleDeals = await recordAccess.projectRows(E.customers.customer_deal, deals.map((deal) => ({
+  const visibleDeals = (await recordAccess.projectRows(E.customers.customer_deal, deals.map((deal) => ({
     id: deal.id,
+    organizationId: deal.organizationId,
     status: deal.status,
     closureOutcome: deal.closureOutcome ?? null,
     valueAmount: deal.valueAmount,
@@ -1017,7 +1018,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       createdAt: deal.createdAt.toISOString(),
       updatedAt: deal.updatedAt.toISOString(),
     } : {}),
-  })))
+  })))).map(({ organizationId: _organizationId, ...deal }) => deal)
   const earliestInteractionTime = kpiInteractionRows.reduce<number | null>((earliest, interaction) => {
     const candidate = interaction.occurredAt ?? interaction.scheduledAt ?? interaction.createdAt
     const time = candidate instanceof Date ? candidate.getTime() : new Date(candidate).getTime()
@@ -1254,9 +1255,13 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   }
 
   payload.company = await recordAccess.projectRecord(E.customers.customer_entity, payload.company)
-  payload.profile = payload.profile
-    ? await recordAccess.projectRecord(E.customers.customer_company_profile, payload.profile)
-    : null
+  if (payload.profile) {
+    const { organizationId: _profileOrgId, ...projectedProfile } = await recordAccess.projectRecord(
+      E.customers.customer_company_profile,
+      { ...payload.profile, organizationId: profile?.organizationId ?? company.organizationId },
+    )
+    payload.profile = projectedProfile
+  }
   payload.people = await recordAccess.projectRows(E.customers.customer_entity, payload.people)
   payload.interactions = await recordAccess.projectRows(E.customers.customer_interaction, payload.interactions)
 

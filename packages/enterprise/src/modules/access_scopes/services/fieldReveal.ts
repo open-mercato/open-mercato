@@ -122,9 +122,11 @@ export async function revealField(
   })
   const target = targets.get(input.recordId)
   if (!target) return { ok: false, status: 404, code: null }
+  const reach = await deps.readOrganizationsOf(container, readSubject)
   if (target.organizationId) {
-    const reach = await deps.readOrganizationsOf(container, readSubject)
     if (reach !== null && !reach.includes(target.organizationId)) return { ok: false, status: 404, code: null }
+  } else if (reach !== null) {
+    return { ok: false, status: 404, code: null }
   }
   if (!access.canReveal(field, target.organizationId)) return { ok: false, status: 403, code: DENIED }
   const combined = access.governed.get(field) ?? []

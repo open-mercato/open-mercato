@@ -69,8 +69,11 @@ export function ReportingLineEditor({ userId, canManage }: { userId: string; can
   const [loadFailed, setLoadFailed] = React.useState(false)
   const [managerDraft, setManagerDraft] = React.useState('')
   const [isSaving, setIsSaving] = React.useState(false)
+  const loadSeqRef = React.useRef(0)
 
   const load = React.useCallback(async () => {
+    const seq = loadSeqRef.current + 1
+    loadSeqRef.current = seq
     setIsLoading(true)
     setLoadFailed(false)
     const own = new URLSearchParams({ userId, pageSize: '1' })
@@ -79,6 +82,7 @@ export function ReportingLineEditor({ userId, canManage }: { userId: string; can
       apiCall<{ items?: AccessScopeReportingLineItem[] }>(`${REPORTING_LINES_API}?${own.toString()}`),
       apiCall<{ items?: AccessScopeReportingLineItem[]; total?: number }>(`${REPORTING_LINES_API}?${reports.toString()}`),
     ])
+    if (loadSeqRef.current !== seq) return
     if (!lineResponse.ok || !reportsResponse.ok) {
       setLoadFailed(true)
       setIsLoading(false)
@@ -95,6 +99,7 @@ export function ReportingLineEditor({ userId, canManage }: { userId: string; can
         options = []
       }
     }
+    if (loadSeqRef.current !== seq) return
     setState({
       line,
       reports: reportItems,
@@ -107,6 +112,9 @@ export function ReportingLineEditor({ userId, canManage }: { userId: string; can
 
   React.useEffect(() => {
     void load()
+    return () => {
+      loadSeqRef.current += 1
+    }
   }, [load])
 
   const reportFailure = React.useCallback((error: unknown, fallback: string) => {

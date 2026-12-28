@@ -8,6 +8,8 @@ import { badRequest, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { assertActorCanModifySuperAdminUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { AccessScopeReportingLine, type AccessScopeReportingLineSource } from '../data/entities'
@@ -117,7 +119,27 @@ type ChangeInput = {
 
 async function changeReportingLine(ctx: CommandRuntimeContext, input: ChangeInput): Promise<ReportingLineChangeResult> {
   const em = forkEm(ctx)
-  await assertUsersExist(em, input.tenantId, input.managerUserId ? [input.userId, input.managerUserId] : [input.userId])
+  if (input.managerUserId) {
+    await assertUsersExist(em, input.tenantId, [input.userId, input.managerUserId])
+    if (ctx.auth?.sub && input.source !== 'sso') {
+      const container = ctx.container as { hasRegistration?: (name: string) => boolean; resolve: typeof ctx.container.resolve }
+      const rbacService = typeof container.hasRegistration === 'function' && !container.hasRegistration('rbacService')
+        ? undefined
+        : tryResolve<RbacService>(container, 'rbacService')
+      if (rbacService) {
+        await assertActorCanModifySuperAdminUserTarget({
+          em,
+          rbacService,
+          actorUserId: ctx.auth.sub,
+          tenantId: input.tenantId,
+          targetUserId: input.userId,
+        })
+      }
+    }
+  } else {
+    const existing = await findReportingLine(em, input.tenantId, input.userId)
+    if (!existing) await assertUsersExist(em, input.tenantId, [input.userId])
+  }
   const caps = await readReportingCaps(tryResolve<ReportingCapsConfigService>(ctx.container, 'moduleConfigService'), input.tenantId)
   let line: AccessScopeReportingLine | null = null
   let skipped: ReportingLineChangeResult['skipped'] = null

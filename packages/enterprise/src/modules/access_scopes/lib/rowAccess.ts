@@ -34,8 +34,10 @@ export type RelationshipHierarchyReach = {
 
 export type RowAccessDecisionContext = {
   scope: RowAccessScope | null
+  tenantId?: string | null
   bindingsOf: (entityId: string) => AccessScopeEntityBindings | null
   tableOf: (entityId: string) => string | null
+  tableHasColumn?: (table: string, column: string) => boolean
   relationshipOf?: (entityId: string) => RelationshipAccess | null
 }
 
@@ -91,17 +93,24 @@ function restrictionTerm(
   const table = context.tableOf(binding.via.extensionEntityId)
   if (!table) return deny(ROW_ACCESS_DENY_REASONS.unresolvedTable)
   const joinColumn = assertAccessIdentifier(binding.via.joinOn)
+  const baseWhere: RowAccessTerm[] = []
+  if (context.tenantId && (!context.tableHasColumn || context.tableHasColumn(table, 'tenant_id'))) {
+    baseWhere.push({ op: 'eq', column: 'tenant_id', value: context.tenantId })
+  }
+  if (context.tableHasColumn?.(table, 'deleted_at')) {
+    baseWhere.push({ op: 'isNull', column: 'deleted_at' })
+  }
   const matching: RowAccessTerm = {
     op: 'exists',
     table,
     joinColumn,
     parentColumn: 'id',
-    where: [restrictionValueTerm(binding.via.field, values, binding.nullPolicy)],
+    where: [...baseWhere, restrictionValueTerm(binding.via.field, values, binding.nullPolicy)],
   }
   if (binding.nullPolicy !== 'allow') return matching
   return {
     op: 'or',
-    terms: [matching, { op: 'not', term: { op: 'exists', table, joinColumn, parentColumn: 'id', where: [] } }],
+    terms: [matching, { op: 'not', term: { op: 'exists', table, joinColumn, parentColumn: 'id', where: [...baseWhere] } }],
   }
 }
 

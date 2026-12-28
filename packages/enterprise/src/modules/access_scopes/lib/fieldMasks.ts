@@ -22,6 +22,7 @@ export const ACCESS_SCOPE_MASK_REGEX_INPUT_MAX = 256
 export const ACCESS_SCOPE_MASK_BOUNDED_REPEAT_MAX = 32
 export const ACCESS_SCOPE_MASK_VARIABLE_REPEAT_MAX = 1
 export const ACCESS_SCOPE_MASK_OPTIONAL_MAX = 4
+export const ACCESS_SCOPE_MASK_ALTERNATION_MAX = 4
 
 const QUANTIFIER_START = new Set(['*', '+', '?', '{'])
 const BACKREFERENCE_PATTERN = /\\(?:[1-9]|k<)/
@@ -51,6 +52,7 @@ export function isMaskPatternSafe(pattern: string): boolean {
   let inClass = false
   let variableRepeats = 0
   let optionals = 0
+  let alternations = 0
   for (let index = 0; index < pattern.length; index += 1) {
     const character = pattern[index]
     if (character === '\\') {
@@ -85,6 +87,8 @@ export function isMaskPatternSafe(pattern: string): boolean {
       continue
     }
     if (character === '|') {
+      alternations += 1
+      if (alternations > ACCESS_SCOPE_MASK_ALTERNATION_MAX) return false
       const frame = stack[stack.length - 1]
       if (frame) frame.hasAlternation = true
       lastClosedGroup = null
@@ -153,6 +157,7 @@ function stringifyMaskInput(value: unknown): string | null {
   if (typeof value === 'string') return value
   if (typeof value === 'number' || typeof value === 'bigint') return String(value)
   if (typeof value === 'boolean') return value ? 'true' : 'false'
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString()
   return null
 }
 

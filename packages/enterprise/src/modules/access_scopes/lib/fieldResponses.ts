@@ -29,14 +29,17 @@ function isFromToPair(value: unknown): value is Record<string, unknown> {
   return keys.length > 0 && keys.every((key) => key === 'from' || key === 'to')
 }
 
-function governedFieldOfKey(key: string, governed: ReadonlyMap<string, unknown>, inCustomContainer: boolean): string | null {
-  if (inCustomContainer) return resolveGovernedField(`cf:${key}`, governed)
-  const dotted = key.split('.')
+export function governedFieldOfKey(key: string, governed: ReadonlyMap<string, unknown>, inCustomContainer: boolean): string | null {
+  const trimmed = key.trim()
+  if (!trimmed) return null
+  if (inCustomContainer) return resolveGovernedField(`cf:${trimmed}`, governed)
+  const dotted = trimmed.split('.')
   if (dotted.length > 1 && (CUSTOM_FIELD_CONTAINERS.has(dotted[0]!) || dotted[0] === 'custom')) {
-    const customField = resolveGovernedField(`cf:${dotted[dotted.length - 1]}`, governed)
+    const leaf = dotted[dotted.length - 1]!.trim()
+    const customField = leaf ? resolveGovernedField(`cf:${leaf}`, governed) : null
     if (customField) return customField
   }
-  return resolveGovernedField(key, governed)
+  return resolveGovernedField(trimmed, governed)
 }
 
 function maskValue(decision: FieldCellDecision, value: unknown): unknown {
@@ -137,16 +140,43 @@ export function projectSiblingPayload(
 
   for (const containerKey of CUSTOM_FIELD_CONTAINERS) {
     const container = body[containerKey]
-    if (!governsCustomFields || !isRecord(container)) continue
-    const row: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(container)) row[`cf_${key}`] = value
-    const projected = projectFieldRow(row, access.governed, cellFor, { organizationId, derived: access.derived })
-    const projectedContainer: Record<string, unknown> = {}
-    for (const [key, value] of Object.entries(projected)) {
-      if (key.startsWith('cf_')) projectedContainer[key.slice(3)] = value
+    if (!governsCustomFields) continue
+    if (Array.isArray(container)) {
+      const projectedEntries: unknown[] = []
+      for (const entry of container) {
+        if (!isRecord(entry) || typeof entry.key !== 'string') {
+          projectedEntries.push(entry)
+          continue
+        }
+        const trimmedKey = entry.key.trim()
+        const field = trimmedKey ? resolveGovernedField(`cf:${trimmedKey}`, access.governed) : null
+        if (!field) {
+          projectedEntries.push(entry)
+          continue
+        }
+        const decision = access.cell(field, organizationId)
+        const cfKey = `cf_${trimmedKey}`
+        customLevels[cfKey] = customLevels[cfKey] ? stricterLevel(customLevels[cfKey]!, decision.level) : decision.level
+        if (decision.level === 'hidden') continue
+        projectedEntries.push(decision.level === 'masked' ? { ...entry, value: applyMaskRule(decision.mask, entry.value) } : entry)
+      }
+      changes[containerKey] = projectedEntries
+      continue
     }
-    for (const [key, level] of Object.entries(readAccessMeta(projected).fields ?? {})) {
-      if (key.startsWith('cf_')) customLevels[key] = customLevels[key] ? stricterLevel(customLevels[key]!, level) : level
+    if (!isRecord(container)) continue
+    const projectedContainer: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(container)) {
+      const trimmedKey = key.trim()
+      const field = trimmedKey ? resolveGovernedField(`cf:${trimmedKey}`, access.governed) : null
+      if (!field) {
+        projectedContainer[key] = value
+        continue
+      }
+      const decision = access.cell(field, organizationId)
+      const cfKey = `cf_${trimmedKey}`
+      customLevels[cfKey] = customLevels[cfKey] ? stricterLevel(customLevels[cfKey]!, decision.level) : decision.level
+      if (decision.level === 'hidden') continue
+      projectedContainer[key] = decision.level === 'masked' ? applyMaskRule(decision.mask, value) : value
     }
     changes[containerKey] = projectedContainer
   }

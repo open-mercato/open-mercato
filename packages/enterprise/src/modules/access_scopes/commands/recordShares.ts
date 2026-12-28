@@ -26,6 +26,7 @@ import {
   createRecordShareEnvironment,
   decideShare,
   decideShareRevocation,
+  RECORD_SHARES_SHARE_FEATURE,
   resolveSharePermissions,
   sharingBindingOf,
   type RecordShareEnvironment,
@@ -165,6 +166,9 @@ export async function loadShareableRecord(
   if (!(await env.canRead(input.entityId, input.recordId, readFeature ? [readFeature] : []))) throw await recordNotFound()
   const callerUserId = await env.resolveCallerUserId()
   if (!callerUserId) throw await shareError(ACCESS_SCOPE_SHARE_ERROR_CODES.denied)
+  if (!(await env.hasFeatures([RECORD_SHARES_SHARE_FEATURE], record.organizationId))) {
+    throw await shareError(ACCESS_SCOPE_SHARE_ERROR_CODES.denied)
+  }
   return { binding, record, callerUserId }
 }
 

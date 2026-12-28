@@ -15,7 +15,7 @@ import type {
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ACCESS_SCOPE_FIELD_QUERY_DENIED, fieldKeyVariants, resolveGovernedField } from '../lib/fieldAccess'
 import { compareCodeUnits } from '../lib/resolution'
-import { isFlatRecordPayload, projectSiblingPayload } from '../lib/fieldResponses'
+import { governedFieldOfKey, isFlatRecordPayload, projectSiblingPayload } from '../lib/fieldResponses'
 import { matchDeclaredRoute } from '../lib/recordInterceptors'
 import { getAccessScopeRegistry, type AccessScopeRegistry } from '../lib/registry'
 import type { FieldAccessResolver } from './accessScopeFieldHook'
@@ -113,7 +113,7 @@ export function createActionLogFilterFieldBefore(deps: FieldResponseDeps = defau
       const access = await deps.resolveFieldAccess(context.container, entityId, tenantId, subject)
       if (!access) continue
       const unreadable = names.some((name) => {
-        const field = resolveGovernedField(name, access.governed) ?? resolveGovernedField(`cf:${name}`, access.governed)
+        const field = governedFieldOfKey(name, access.governed, false) ?? resolveGovernedField(`cf:${name.trim()}`, access.governed)
         if (!field) return false
         const level = access.cell(field, null).level
         return level === 'masked' || level === 'hidden'

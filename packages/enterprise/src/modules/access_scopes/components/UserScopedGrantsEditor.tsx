@@ -64,24 +64,55 @@ function readErrorMessage(error: unknown): string | null {
   return null
 }
 
+function isDraftClean(draft: UserGrantDraft): boolean {
+  if (!draft.grant) return false
+  const baseline = toDraft(draft.grant)
+  return draft.featureText === baseline.featureText
+    && draft.replacesGeneral === baseline.replacesGeneral
+    && JSON.stringify(draft.organizationIds) === JSON.stringify(baseline.organizationIds)
+    && JSON.stringify(draft.restrictions) === JSON.stringify(baseline.restrictions)
+}
+
 export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; canManage: boolean }) {
   const t = useT()
   const { grants, isLoading, loadFailed, load, applyWrites } = useScopeGrants('user', userId, CONTEXT_ID)
   const [drafts, setDrafts] = React.useState<UserGrantDraft[]>([])
   const [savingKey, setSavingKey] = React.useState<string | null>(null)
+  const settledKeyRef = React.useRef<string | null>(null)
+  const loadedUserIdRef = React.useRef(userId)
 
   React.useEffect(() => {
-    setDrafts(grants.filter((grant) => grant.source === 'manual').map(toDraft))
-  }, [grants])
+    const serverDrafts = grants.filter((grant) => grant.source === 'manual').map(toDraft)
+    const settledKey = settledKeyRef.current
+    settledKeyRef.current = null
+    if (loadedUserIdRef.current !== userId) {
+      loadedUserIdRef.current = userId
+      setDrafts(serverDrafts)
+      return
+    }
+    setDrafts((current) => {
+      if (current.length === 0) return serverDrafts
+      const existingByKey = new Map(current.map((draft) => [draft.key, draft]))
+      const merged = serverDrafts.map((serverDraft) => {
+        const local = existingByKey.get(serverDraft.key)
+        if (!local || local.key === settledKey || isDraftClean(local)) return serverDraft
+        return { ...local, grant: serverDraft.grant }
+      })
+      const unsavedNew = current.filter((draft) => draft.grant === null && draft.key !== settledKey)
+      return [...merged, ...unsavedNew]
+    })
+  }, [grants, userId])
 
   const patch = React.useCallback((key: string, update: (draft: UserGrantDraft) => UserGrantDraft) => {
     setDrafts((current) => current.map((draft) => (draft.key === key ? update(draft) : draft)))
   }, [])
 
   const run = React.useCallback(async (key: string, writes: ScopeGrantWrite[]) => {
+    if (savingKey !== null) return
     setSavingKey(key)
     try {
       await applyWrites(writes)
+      settledKeyRef.current = key
       flash(t('access_scopes.limitScope.saved', 'Scope saved.'), 'success')
       await load()
     } catch (error) {
@@ -91,7 +122,7 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
     } finally {
       setSavingKey(null)
     }
-  }, [applyWrites, load, t])
+  }, [applyWrites, load, savingKey, t])
 
   const saveDraft = React.useCallback((draft: UserGrantDraft) => {
     const featurePatterns = parseFeaturePatterns(draft.featureText)
@@ -138,7 +169,7 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
             <p className="text-sm text-muted-foreground">{t('access_scopes.userGrants.empty', 'No user scoped grants.')}</p>
           ) : null}
           {drafts.map((draft) => {
-            const disabled = !canManage || savingKey === draft.key
+            const disabled = !canManage || savingKey !== null
             return (
               <div key={draft.key} className="space-y-3 rounded-md border border-border p-3" data-testid="access-scope-user-grant">
                 <div className="space-y-1">
@@ -237,6 +268,7 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
             <Button
               type="button"
               variant="outline"
+              disabled={savingKey !== null}
               onClick={() => setDrafts((current) => [
                 ...current,
                 { key: nextKey(), grant: null, featureText: '', organizationIds: [], replacesGeneral: false, restrictions: [] },

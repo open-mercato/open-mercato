@@ -365,6 +365,29 @@ describe('field write planning helpers', () => {
     }, { organizationId: NORTH, stored: {} })
     expect(plan).toEqual({ denied: [], rewrites: [] })
   })
+
+  test('blocks array-shaped customFields and whitespace-padded keys on protected custom fields', () => {
+    const access = {
+      governed: new Map([['cf:margin', true]]),
+      cell: () => ({ level: 'masked' as const, mask: null }),
+      canWrite: () => false,
+    }
+    const arrayDenied = planFieldWrites({
+      customFields: [{ key: 'margin', value: '0.99' }],
+    }, access, { organizationId: NORTH, stored: { 'cf:margin': '0.31' } })
+    expect(arrayDenied.denied).toEqual(['margin'])
+
+    const paddedDenied = planFieldWrites({
+      customFields: { ' margin ': '0.99' },
+    }, access, { organizationId: NORTH, stored: { 'cf:margin': '0.31' } })
+    expect(paddedDenied.denied).toEqual([' margin '])
+
+    const arrayUnchanged = planFieldWrites({
+      customFields: [{ key: ' margin ', value: ACCESS_SCOPE_DEFAULT_MASK }],
+    }, access, { organizationId: NORTH, stored: { 'cf:margin': '0.31' } })
+    expect(arrayUnchanged.denied).toEqual([])
+    expect(arrayUnchanged.rewrites).toEqual([{ key: 'margin', field: 'cf:margin', container: 'customFields', index: 0 }])
+  })
 })
 
 describe('_access edit levels', () => {

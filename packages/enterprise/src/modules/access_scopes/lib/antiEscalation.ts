@@ -6,6 +6,7 @@ import { compareCodeUnits, type OrganizationScope, type RestrictionScope } from 
 export type GrantProposal = {
   subjectKind: AccessScopeGrantSubjectKind
   subjectFeatures: readonly string[]
+  subjectOrganizations?: readonly string[] | null
   featurePatterns: readonly string[] | null
   organizationIds: readonly string[] | null
   includeDescendants: boolean
@@ -61,7 +62,16 @@ function findOrganizationEscalation(
 ): GrantEscalation | null {
   if (reach.organizations === null) return null
   if (proposal.organizationIds === null) {
-    return proposal.subjectKind === 'user' ? { reason: 'organization', feature, organizationId: null } : null
+    if (proposal.subjectKind === 'user') {
+      return { reason: 'organization', feature, organizationId: null }
+    }
+    const inherited = proposal.subjectOrganizations
+    if (inherited === undefined || inherited === null || inherited.includes(ACCESS_SCOPE_ALL)) {
+      return { reason: 'organization', feature, organizationId: null }
+    }
+    const allowed = new Set(reach.organizations)
+    const outside = options.expandDescendants([...inherited]).find((organizationId) => !allowed.has(organizationId))
+    return outside === undefined ? null : { reason: 'organization', feature, organizationId: outside }
   }
   if (proposal.organizationIds.includes(ACCESS_SCOPE_ALL)) {
     return { reason: 'organization', feature, organizationId: ACCESS_SCOPE_ALL }

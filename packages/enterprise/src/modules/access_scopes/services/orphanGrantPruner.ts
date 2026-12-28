@@ -1,7 +1,10 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { UserRole } from '@open-mercato/core/modules/auth/data/entities'
-import { AccessScopeGrant } from '../data/entities'
+import { AccessScopeGrant, AccessScopeReportingLine } from '../data/entities'
+import { DEFAULT_REPORTING_DEPTH_CAP, DEFAULT_REPORTING_REACH_CAP } from '../lib/reportingHierarchy'
 import { invalidateGrantCaches } from './grantAdministration'
+import { applyReportingClosureChange, lockTenantReportingHierarchy } from './reportingLines'
 
 export type OrphanGrantPruneInput = {
   tenantId: string | null
@@ -82,6 +85,48 @@ function readId(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
+export async function pruneOrphanReportingLines(
+  em: EntityManager,
+  input: { tenantId: string | null; userId: string },
+): Promise<{ pruned: number; affectedByTenant: Map<string, Set<string>> }> {
+  const affectedByTenant = new Map<string, Set<string>>()
+  const tenantFilter = input.tenantId ? { tenantId: input.tenantId } : {}
+  const lines = await em.find(
+    AccessScopeReportingLine,
+    { ...tenantFilter, deletedAt: null, $or: [{ userId: input.userId }, { managerUserId: input.userId }] } as FilterQuery<AccessScopeReportingLine>,
+  )
+  if (!lines.length) return { pruned: 0, affectedByTenant }
+  const byTenant = new Map<string, AccessScopeReportingLine[]>()
+  for (const line of lines) {
+    const bucket = byTenant.get(line.tenantId) ?? []
+    bucket.push(line)
+    byTenant.set(line.tenantId, bucket)
+  }
+  const caps = { depth: DEFAULT_REPORTING_DEPTH_CAP, reach: DEFAULT_REPORTING_REACH_CAP }
+  let pruned = 0
+  for (const [tenantId, tenantLines] of byTenant) {
+    const affected = affectedByTenant.get(tenantId) ?? new Set<string>()
+    affectedByTenant.set(tenantId, affected)
+    await withAtomicFlush(em, [
+      async () => {
+        await lockTenantReportingHierarchy(em, tenantId)
+        for (const line of tenantLines) {
+          const change = await applyReportingClosureChange(em, {
+            tenantId,
+            userId: line.userId,
+            managerUserId: null,
+            caps,
+          })
+          for (const ancestorId of change.affectedAncestorIds) affected.add(ancestorId)
+          line.deletedAt = new Date()
+          pruned += 1
+        }
+      },
+    ], { transaction: true, label: 'access_scopes.reporting_lines.prune_deleted_user' })
+  }
+  return { pruned, affectedByTenant }
+}
+
 export async function handleSubjectDeleted(
   kind: 'user' | 'role',
   payload: SubjectDeletedPayload | null | undefined,
@@ -98,6 +143,15 @@ export async function handleSubjectDeleted(
   })
   if (pruned > 0) {
     await invalidateGrantCaches(ctx, { tenantId, userId: kind === 'user' && !tenantId ? subjectId : null })
+  }
+  if (kind === 'user') {
+    const reporting = await pruneOrphanReportingLines(em, { tenantId, userId: subjectId })
+    for (const [reportingTenantId, ancestorIds] of reporting.affectedByTenant) {
+      for (const ancestorId of ancestorIds) {
+        await invalidateGrantCaches(ctx, { tenantId: reportingTenantId, userId: ancestorId })
+      }
+    }
+    return pruned + reporting.pruned
   }
   return pruned
 }

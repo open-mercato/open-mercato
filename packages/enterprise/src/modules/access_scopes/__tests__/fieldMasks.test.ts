@@ -30,8 +30,9 @@ describe('mask rules', () => {
     expect(applyMaskRule({ kind: 'keep_last', count: 4 }, null)).toBe(ACCESS_SCOPE_DEFAULT_MASK)
   })
 
-  test('keep_last masks numbers through their string form', () => {
+  test('keep_last masks numbers and Date instances through their string form', () => {
     expect(applyMaskRule({ kind: 'keep_last', count: 2 }, 1234567)).toBe(`${ACCESS_SCOPE_DEFAULT_MASK}67`)
+    expect(applyMaskRule({ kind: 'keep_last', count: 4 }, new Date('2026-12-28T12:34:56.789Z'))).toBe(`${ACCESS_SCOPE_DEFAULT_MASK}789Z`)
   })
 
   test('fixed always returns its text, whatever the value', () => {
@@ -98,6 +99,7 @@ describe('mask rule validation', () => {
     '.*.*x',
     '\\d+\\d+x',
     'a*a*a*b',
+    '(a|aa)(a|aa)(a|aa)(a|aa)(a|aa)b',
     '[a-z]+[a-z]+@',
     '\\d{0,30}\\d{0,30}x',
     'a?a?a?a?a?aaaaa',

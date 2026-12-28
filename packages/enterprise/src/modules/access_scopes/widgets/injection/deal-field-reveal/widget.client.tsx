@@ -36,6 +36,7 @@ export default function DealFieldRevealWidget({ context, data }: { context?: Dea
       </Button>
       {open ? (
         <FieldRevealDialog
+          key={`${DEAL_FIELD_REVEAL_ENTITY_ID}:${recordId}`}
           open={open}
           onOpenChange={setOpen}
           entityId={DEAL_FIELD_REVEAL_ENTITY_ID}

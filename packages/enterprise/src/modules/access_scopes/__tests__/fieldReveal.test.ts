@@ -135,8 +135,10 @@ describe('field reveal', () => {
     expect(outside.emitted).toEqual([])
     const inside = setup({ policies: [policy('value_amount')], grants: { [REVEAL_VALUE]: null }, readOrganizations: [NORTH] })
     await expect(revealField(container, subject, input(), inside.deps)).resolves.toMatchObject({ ok: true, value: '1250.00' })
-    const withoutCompany = setup({ policies: [policy('value_amount')], grants: { [REVEAL_VALUE]: null }, readOrganizations: [SOUTH], organizationId: null })
-    await expect(revealField(container, subject, input(), withoutCompany.deps)).resolves.toMatchObject({ ok: true })
+    const withoutCompanyRestricted = setup({ policies: [policy('value_amount')], grants: { [REVEAL_VALUE]: null }, readOrganizations: [SOUTH], organizationId: null })
+    await expect(revealField(container, subject, input(), withoutCompanyRestricted.deps)).resolves.toEqual({ ok: false, status: 404, code: null })
+    const withoutCompanyTenantWide = setup({ policies: [policy('value_amount')], grants: { [REVEAL_VALUE]: null }, readOrganizations: null, organizationId: null })
+    await expect(revealField(container, subject, input(), withoutCompanyTenantWide.deps)).resolves.toMatchObject({ ok: true })
   })
 
   test('answers 404 when the record type declares no read feature, before any value is loaded', async () => {

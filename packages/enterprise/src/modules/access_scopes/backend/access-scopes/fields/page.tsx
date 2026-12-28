@@ -99,8 +99,13 @@ export default function AccessScopeFieldPoliciesPage() {
   const [warnings, setWarnings] = React.useState<AccessScopeFieldPolicyWarningsResponse | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
   const [loadFailed, setLoadFailed] = React.useState(false)
-  const [editing, setEditing] = React.useState<AccessScopeFieldPolicyItem | null>(null)
+  const [editingKey, setEditingKey] = React.useState<{ entityId: string; field: string } | null>(null)
   const [isSaving, setIsSaving] = React.useState(false)
+
+  const editing = React.useMemo(
+    () => (editingKey ? items.find((item) => item.entityId === editingKey.entityId && item.field === editingKey.field) ?? null : null),
+    [editingKey, items],
+  )
 
   const load = React.useCallback(async () => {
     setIsLoading(true)
@@ -122,7 +127,7 @@ export default function AccessScopeFieldPoliciesPage() {
   const handleSave = React.useCallback(async (item: AccessScopeFieldPolicyItem, draft: FieldPolicyDraft) => {
     const submission = buildFieldPolicySubmission(item, draft)
     if (submission.kind === 'none') {
-      setEditing(null)
+      setEditingKey(null)
       return
     }
     setIsSaving(true)
@@ -142,7 +147,7 @@ export default function AccessScopeFieldPoliciesPage() {
         ),
       })
       flash(t('access_scopes.fieldPolicies.saved', 'Field policy saved.'), 'success')
-      setEditing(null)
+      setEditingKey(null)
       await load()
     } catch (error) {
       if (!surfaceRecordConflict(error, t, { onRefresh: () => void load() })) {
@@ -205,7 +210,7 @@ export default function AccessScopeFieldPoliciesPage() {
                           ) : null}
                         </div>
                         {canManage ? (
-                          <Button type="button" variant="outline" size="sm" onClick={() => setEditing(item)} data-testid={`field-policy-edit-${item.field}`}>
+                          <Button type="button" variant="outline" size="sm" onClick={() => setEditingKey({ entityId: item.entityId, field: item.field })} data-testid={`field-policy-edit-${item.field}`}>
                             {t('access_scopes.fieldPolicies.edit', 'Edit policy')}
                           </Button>
                         ) : null}
@@ -220,7 +225,7 @@ export default function AccessScopeFieldPoliciesPage() {
         {editing ? (
           <FieldPolicyDialog
             open={editing !== null}
-            onOpenChange={(open) => { if (!open) setEditing(null) }}
+            onOpenChange={(open) => { if (!open) setEditingKey(null) }}
             item={editing}
             isSaving={isSaving}
             onSubmit={(draft) => void handleSave(editing, draft)}

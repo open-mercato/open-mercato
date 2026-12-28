@@ -263,7 +263,7 @@ describe('accessScopeQueryHook', () => {
   it('restricts a principal with grants and clamps API keys to their owner', async () => {
     const { hook } = hookFor(restrictedDataset())
     const decision = await hook.decide(PRODUCT, principal('u-buyer', ['catalog.products.view']))
-    expect(render(decision).params).toEqual(['s-1', 's-2'])
+    expect(render(decision).params).toEqual([TENANT, 's-1', 's-2'])
     const viaKey = await hook.decide(PRODUCT, principal('api_key:key-buyer', ['catalog.products.view'], 'key-buyer'))
     expect(viaKey).toEqual(decision)
     await expect(hook.decide(VARIANT, principal('u-buyer', ['catalog.products.view'])))
@@ -301,7 +301,7 @@ describe('accessScopeQueryHook', () => {
   it('keeps restrictions of every grant when the route declares no features', async () => {
     const { hook } = hookFor(restrictedDataset())
     await expect(hook.decide(PRODUCT, principal('u-broad', []))).resolves.toEqual({ kind: 'unrestricted' })
-    expect(render(await hook.decide(PRODUCT, principal('u-buyer', []))).params).toEqual(['s-1', 's-2'])
+    expect(render(await hook.decide(PRODUCT, principal('u-buyer', []))).params).toEqual([TENANT, 's-1', 's-2'])
   })
 
   it('caches decisions per subject and feature set and drops them on grant invalidation', async () => {
@@ -326,7 +326,7 @@ describe('accessScopeQueryHook', () => {
     await service.invalidateAccessScopeCache({ userId: 'u-buyer' })
     const changed = await hook.decide(PRODUCT, subject)
     expect(calls).toHaveLength(3)
-    expect(render(changed).params).toEqual(['s-3'])
+    expect(render(changed).params).toEqual([TENANT, 's-3'])
     if (first.kind !== 'terms' || changed.kind !== 'terms') throw new Error('[internal] expected terms decisions')
     expect(changed.fingerprint).not.toBe(first.fingerprint)
   })

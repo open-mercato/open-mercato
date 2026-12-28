@@ -49,7 +49,14 @@ export async function GET(req: Request, routeCtx: RouteContext) {
   }
   const tenantId = auth.tenantId
   const params = await routeCtx?.params
-  const code = typeof params?.code === 'string' ? decodeURIComponent(params.code) : ''
+  let code = ''
+  if (typeof params?.code === 'string') {
+    try {
+      code = decodeURIComponent(params.code)
+    } catch {
+      return NextResponse.json({ error: translate('access_scopes.errors.invalidQuery', 'Invalid grant query.') }, { status: 400 })
+    }
+  }
   const url = new URL(req.url)
   const parsed = accessScopeDimensionValuesQuerySchema.safeParse({
     q: url.searchParams.get('q') ?? undefined,

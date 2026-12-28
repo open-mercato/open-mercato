@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { buildAccessSubject, createRecordReadGuard } from '@open-mercato/shared/lib/access'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -98,6 +99,11 @@ export async function GET(req: Request) {
       && (!readFeature || await env.hasFeatures([readFeature], record.organizationId))
       && await env.canRead(query.data.entityId, query.data.recordId, readFeature ? [readFeature] : [])
     if (!visible) return errorResponse(404, 'access_scopes.errors.recordNotFound', 'Record not found.')
+    if (!(await env.hasFeatures([RECORD_SHARES_VIEW_FEATURE], record.organizationId))) {
+      return errorResponse(403, 'access_scopes.errors.shareListDenied', 'You cannot view shares of other users, teams or roles.', {
+        code: ACCESS_SCOPE_SHARE_ERROR_CODES.denied,
+      })
+    }
     filter = { kind: 'record', entityId: query.data.entityId, recordId: query.data.recordId }
   } else {
     const callerUserId = await env.resolveCallerUserId()
@@ -144,10 +150,22 @@ async function runShareCommand(
   status: number,
 ): Promise<Response> {
   const container = await createRequestContainer()
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+  } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status, headers: error.headers })
+    throw error
+  }
   const guard = await runRouteMutationGuards({
     container,
     req,
-    auth: { userId: auth.sub, tenantId: auth.tenantId ?? '', organizationId: auth.orgId ?? null },
+    auth: { userId: auth.sub, tenantId: auth.tenantId ?? '', organizationId },
     input: {
       resourceKind: ACCESS_SCOPE_RECORD_SHARE_RESOURCE_KIND,
       resourceId,

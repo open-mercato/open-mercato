@@ -40,6 +40,7 @@ import {
 import { accessScopeVisibilityPolicyUpdateSchema } from '../data/validators'
 import {
   ORG_A,
+  ORG_A_CHILD,
   ORG_B,
   TENANT,
   assignment,
@@ -366,8 +367,8 @@ describe('accessScopeQueryHook relationship rules', () => {
   it('limits a broad grant to the companies where it is held', async () => {
     const { hook } = relationshipHook({ [DEAL]: ownPolicy })
     expect(render(await hook.decide(DEAL, principal('u-regional', view)))).toEqual({
-      sql: '("root"."owner_user_id" = $1 or "root"."organization_id" in ($2))',
-      params: ['u-regional', ORG_A],
+      sql: '("root"."owner_user_id" = $1 or "root"."organization_id" in ($2, $3))',
+      params: ['u-regional', ORG_A, ORG_A_CHILD],
     })
     expect(render(await hook.decide(DEAL, principal('u-scoped', view))).params).toEqual(['u-scoped', ORG_B])
   })
@@ -406,7 +407,7 @@ describe('accessScopeQueryHook relationship rules', () => {
     await expect(service.resolveRelationshipBroadScope('u-manager', 'customers.deals.view_all', { tenantId: TENANT }))
       .resolves.toEqual({ subjectId: 'u-manager', organizations: null })
     await expect(service.resolveRelationshipBroadScope('u-regional', 'customers.deals.view_all', { tenantId: TENANT }))
-      .resolves.toEqual({ subjectId: 'u-regional', organizations: [ORG_A] })
+      .resolves.toEqual({ subjectId: 'u-regional', organizations: [ORG_A, ORG_A_CHILD] })
     await expect(service.resolveRelationshipBroadScope('u-seller', null, { tenantId: TENANT }))
       .resolves.toEqual({ subjectId: 'u-seller', organizations: [] })
     await expect(service.resolveRelationshipBroadScope('u-super', null, { tenantId: TENANT }))

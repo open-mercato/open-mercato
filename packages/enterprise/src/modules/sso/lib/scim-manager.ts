@@ -5,6 +5,7 @@ export const SCIM_ENTERPRISE_MANAGER_PATH = `${SCIM_ENTERPRISE_USER_SCHEMA}:mana
 
 const ENTERPRISE_SCHEMA_KEY = SCIM_ENTERPRISE_USER_SCHEMA.toLowerCase()
 const MANAGER_PATH_KEY = SCIM_ENTERPRISE_MANAGER_PATH.toLowerCase()
+const MANAGER_VALUE_PATH_KEY = `${MANAGER_PATH_KEY}.value`
 const MAX_MANAGER_REF_LENGTH = 255
 
 export type ScimManagerChange =
@@ -15,7 +16,9 @@ export type ScimManagerChange =
 const ABSENT: ScimManagerChange = { present: false }
 
 export function isScimManagerPath(path: string | undefined): boolean {
-  return typeof path === 'string' && path.toLowerCase() === MANAGER_PATH_KEY
+  if (typeof path !== 'string') return false
+  const lower = path.toLowerCase()
+  return lower === MANAGER_PATH_KEY || lower === MANAGER_VALUE_PATH_KEY
 }
 
 const UNREADABLE = Symbol('unreadable-scim-manager')
@@ -66,6 +69,10 @@ export function readScimManagerFromPatch(operations: readonly ScimPatchOperation
       continue
     }
     if (operation.path && operation.path.toLowerCase() === ENTERPRISE_SCHEMA_KEY) {
+      if (op === 'remove' && (operation.value === undefined || operation.value === null)) {
+        change = { present: true, ref: null }
+        continue
+      }
       const nested = operation.value && typeof operation.value === 'object' && !Array.isArray(operation.value)
         ? readFromObject({ [SCIM_ENTERPRISE_USER_SCHEMA]: operation.value })
         : ABSENT

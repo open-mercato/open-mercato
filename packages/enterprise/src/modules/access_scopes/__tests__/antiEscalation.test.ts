@@ -94,8 +94,17 @@ describe('findGrantEscalation', () => {
     expect(findGrantEscalation(proposal({ organizationIds: ['__all__'] }), unrestricted, options)).toBeNull()
   })
 
-  it('lets role-derived grants inherit role organizations but not user grants', () => {
-    expect(findGrantEscalation(proposal({ organizationIds: null }), fullReach, options)).toBeNull()
+  it('validates inherited role organizations when organizationIds is null and rejects user grants', () => {
+    expect(findGrantEscalation(proposal({ organizationIds: null, subjectOrganizations: [ORG_A] }), fullReach, options)).toBeNull()
+    expect(findGrantEscalation(proposal({ organizationIds: null, subjectOrganizations: null }), fullReach, options)).toMatchObject({
+      reason: 'organization',
+      organizationId: null,
+    })
+    expect(findGrantEscalation(proposal({ organizationIds: null, subjectOrganizations: [ORG_B] }), fullReach, options)).toMatchObject({
+      reason: 'organization',
+      feature: 'transport.orders.edit',
+      organizationId: ORG_B,
+    })
     expect(findGrantEscalation(
       proposal({ subjectKind: 'user', subjectFeatures: [], featurePatterns: ['transport.orders.view'], organizationIds: null }),
       fullReach,

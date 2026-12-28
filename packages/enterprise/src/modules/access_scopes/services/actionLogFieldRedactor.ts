@@ -1,5 +1,6 @@
 import type { AwilixContainer } from 'awilix'
 import type { PrincipalAccessSubject } from '@open-mercato/shared/lib/access'
+import { deriveResourceFromCommandId } from '@open-mercato/shared/lib/crud/cache'
 import type { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import type { ActionLogRedactor, ActionLogRedactorContext } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import type { AccessScopeCommandDeclaration } from '../lib/declarations'
@@ -55,12 +56,18 @@ export function createActionLogFieldRedactor(deps: ActionLogFieldRedactorDeps = 
       const commands = deps.commands()
       const entityOfCommand = (commandId: unknown) => (typeof commandId === 'string' ? commands.get(commandId)?.entityId ?? null : null)
       const kindEntities = new Map<string, string>()
+      for (const [commandId, declaration] of commands) {
+        const derivedKind = deriveResourceFromCommandId(commandId)
+        if (derivedKind && !kindEntities.has(derivedKind)) kindEntities.set(derivedKind, declaration.entityId)
+      }
       for (const entry of entries) {
         const entityId = entityOfCommand(entry.commandId)
         const kind = nonEmpty(entry.resourceKind)
         if (entityId && kind && !kindEntities.has(kind)) kindEntities.set(kind, entityId)
       }
-      if (kindEntities.size === 0 && !entries.some((entry) => entityOfCommand(entry.commandId))) return entries
+      if (!entries.some((entry) => entityOfCommand(entry.commandId) || kindEntities.has(nonEmpty(entry.resourceKind) ?? ''))) {
+        return entries
+      }
       const subject = redactorSubject(ctx)
       const container = ctx.container as unknown as AwilixContainer
       const resolvers = new Map<string, Promise<FieldAccessResolver | null>>()
