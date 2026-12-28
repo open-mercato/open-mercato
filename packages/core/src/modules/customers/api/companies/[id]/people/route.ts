@@ -8,7 +8,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -163,9 +163,12 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const em = (container.resolve('em') as EntityManager).fork()
+    if (scope?.selectionRejected || isExplicitlyEmptyOrganizationScope(scope)) {
+      throw notFound(translate('customers.errors.company_not_found', 'Company not found'))
+    }
     const decryptionScope = {
       tenantId: auth.tenantId,
-      organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+      organizationId: scope?.selectedId ?? null,
     }
 
     const company = await findOneWithDecryption(

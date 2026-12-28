@@ -87,8 +87,6 @@ const cashOnDeliverySettings = z.object({
 
 const stripeSettings = z.object({
   publishableKey: z.string().trim().min(1).max(200).optional(),
-  secretKey: z.string().trim().min(1).max(200).optional(),
-  webhookSecret: z.string().trim().max(200).optional(),
   applicationFeePercent: z.coerce.number().min(0).max(100).default(0),
   applicationFeeFlat: z.preprocess(nullToZero, nonNegativeDecimalStringSchema).default('0'),
   captureMethod: z.enum(['automatic', 'manual']).default('automatic'),
@@ -136,9 +134,7 @@ const stripeProvider: PaymentProvider = {
   description: 'Card payments processed via Stripe with optional application fee.',
   settings: {
     fields: [
-      { key: 'publishableKey', label: 'Publishable key', type: 'secret', required: true },
-      { key: 'secretKey', label: 'Secret key', type: 'secret', required: true },
-      { key: 'webhookSecret', label: 'Webhook secret', type: 'secret' },
+      { key: 'publishableKey', label: 'Publishable key', type: 'text' },
       { key: 'applicationFeePercent', label: 'Application fee (%)', type: 'number' },
       { key: 'applicationFeeFlat', label: 'Application fee (flat)', type: 'number' },
       {
@@ -158,7 +154,7 @@ const stripeProvider: PaymentProvider = {
   calculate: ({ document, context, settings }) => {
     const parsed = stripeSettings.safeParse(settings ?? {})
     if (!parsed.success) return { adjustments: [] }
-    const { applicationFeeFlat, applicationFeePercent } = parsed.data
+    const { applicationFeeFlat, applicationFeePercent, captureMethod } = parsed.data
     const total = exactOr(document.totals.grandTotalGrossAmountExact, document.totals.grandTotalGrossAmount, toDecimal(0))
     const amount = toDecimal(applicationFeeFlat).plus(percentOf(applicationFeePercent, nonNegative(total)))
     return createSurchargeAdjustment({
@@ -167,7 +163,7 @@ const stripeProvider: PaymentProvider = {
       currencyCode: context.currencyCode,
       amount,
       decimalPlaces: context.amountDecimalPlaces,
-      metadata: parsed.data,
+      metadata: { applicationFeeFlat, applicationFeePercent, captureMethod },
     })
   },
 }

@@ -1397,7 +1397,7 @@ describe('GET /api/auth/users', () => {
 
   test('allows assigning a role whose wildcard ACL is covered by actor wildcard ACL', async () => {
     const employeeRoleId = '323e4567-e89b-12d3-a456-426614174776'
-    mockLoadAcl.mockResolvedValueOnce({
+    mockLoadAcl.mockResolvedValue({
       isSuperAdmin: false,
       features: ['auth.users.create', 'example.*'],
       organizations: null,

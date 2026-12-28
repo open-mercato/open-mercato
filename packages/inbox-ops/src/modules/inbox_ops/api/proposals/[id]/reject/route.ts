@@ -1,3 +1,4 @@
+import { guardInboxMutation } from '../../../mutation'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runWithCacheTenant } from '@open-mercato/cache'
@@ -21,10 +22,13 @@ export async function POST(req: Request) {
     const proposal = await resolveProposal(new URL(req.url), ctx)
     if (isErrorResponse(proposal)) return proposal
 
+    const guard = await guardInboxMutation(req, ctx, 'inbox_proposal', proposal.id)
+    if (!guard.ok) return guard.response
     if (!await tryRejectProposal(proposal.id, toExecutionContext(ctx))) {
       return NextResponse.json({ error: 'Proposal is inactive or an action is processing' }, { status: 409 })
     }
 
+    await guard.runAfterSuccess()
     const cache = resolveCache(ctx.container)
     await runWithCacheTenant(ctx.tenantId, () => invalidateCountsCache(cache, ctx.tenantId))
 

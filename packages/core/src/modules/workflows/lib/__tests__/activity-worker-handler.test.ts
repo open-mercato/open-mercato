@@ -27,7 +27,7 @@ import type { AwilixContainer } from 'awilix'
 import type { JobContext, QueuedJob } from '@open-mercato/queue'
 import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
 import '../../events'
-import { WorkflowInstance } from '../../data/entities'
+import { WorkflowEvent, WorkflowInstance } from '../../data/entities'
 import { createActivityWorkerHandler } from '../activity-worker-handler'
 import { registerActivityType } from '../activity-registry'
 import { logWorkflowEvent } from '../event-logger'
@@ -107,14 +107,14 @@ describe('Activity Worker Handler (registry dispatch)', () => {
       workflowId: 'test-workflow',
       version: 1,
       currentStepId: 'step-1',
-      status: 'RUNNING',
-      context: {},
+      status: 'WAITING_FOR_ACTIVITIES',
+      context: { _pendingAsyncActivities: [{ jobId: 'job-1' }] },
       tenantId: 'tenant-1',
       organizationId: 'org-1',
     } as WorkflowInstance
 
     mockEm = {
-      findOne: jest.fn(async () => mockInstance),
+      findOne: jest.fn(async (entity: unknown) => entity === WorkflowEvent ? null : mockInstance),
     } as unknown as jest.Mocked<EntityManager>
 
     mockContainer = {

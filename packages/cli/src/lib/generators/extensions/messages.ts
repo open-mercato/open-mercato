@@ -87,7 +87,9 @@ export function createMessagesExtension(): GeneratorExtension {
           ]),
       })
 
-      const coreImportBase = `@open-mercato/core/modules/${ctx.moduleId}`
+      // Only first-party packages publish these private browser entries.
+      // Third-party packages retain their documented message-objects export.
+      const firstPartyPackage = ctx.imps.pkgBase.startsWith('@open-mercato/')
       const hasClientFile = (base: string) => {
         const clientFile = join(base, 'message-objects.client')
         return existsSync(`${clientFile}.ts`) || existsSync(`${clientFile}.js`)
@@ -96,16 +98,14 @@ export function createMessagesExtension(): GeneratorExtension {
       if (serverFile) {
         const clientBase = serverFile.fromApp
           ? { root: ctx.roots.appBase, importBase: ctx.imps.appBase }
-          : ctx.imps.pkgBase === coreImportBase
-            ? { root: ctx.roots.pkgBase, importBase: coreImportBase }
-            : null
-        if (clientBase && hasClientFile(clientBase.root)) {
+          : { root: ctx.roots.pkgBase, importBase: ctx.imps.pkgBase }
+        if ((serverFile.fromApp || firstPartyPackage) && hasClientFile(clientBase.root)) {
           clientMessageObjectPaths.set(
             ctx.sanitizeGeneratedModuleSpecifier(`${clientBase.importBase}/message-objects`),
             ctx.sanitizeGeneratedModuleSpecifier(`${clientBase.importBase}/message-objects.client`),
           )
         }
-      } else if (hasClientFile(ctx.roots.appBase) || ctx.imps.pkgBase === coreImportBase) {
+      } else if (hasClientFile(ctx.roots.appBase) || (firstPartyPackage && hasClientFile(ctx.roots.pkgBase))) {
         ctx.processStandaloneConfig({
           roots: ctx.roots,
           imps: ctx.imps,

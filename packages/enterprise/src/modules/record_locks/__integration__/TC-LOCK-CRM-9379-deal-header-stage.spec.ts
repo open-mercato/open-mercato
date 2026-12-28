@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext, type Locator, type Page, type Request } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page, type Request, type Route } from '@playwright/test';
 import { getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
 import {
@@ -269,6 +269,7 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
         strategy: 'optimistic',
         enabledResources: ['customers.deal'],
         allowIncomingOverride: true,
+        heartbeatSeconds: 5,
       });
 
       await createDealWithTwoStages(request, adminToken, fixture, {
@@ -281,10 +282,35 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
 
       const { stageList } = await openDealWithDetailsPanel(page, dealId, firstStageLabel, originalTitle);
 
-      const incomingUpdate = await updateDeal(request, superadminToken, dealId, incomingTitle, undefined, superadminScopeHeaders);
-      expect(incomingUpdate.status, 'another user saves the deal while the page is open').toBe(200);
+      // The first acquire can belong to the header. Wait for the active widget
+      // to apply this deal's lock and baseline before starting validation.
+      const heartbeat = await page.waitForResponse((response) => {
+        if (new URL(response.url()).pathname !== '/api/record_locks/heartbeat') return false;
+        const sent = response.request();
+        if (sent.method() !== 'POST') return false;
+        const resource = sent.postDataJSON();
+        return resource?.resourceKind === 'customers.deal' && resource.resourceId === dealId;
+      });
+      expect(heartbeat.ok()).toBe(true);
+      expect(await heartbeat.json()).toMatchObject({ ok: true, expiresAt: expect.any(String) });
 
+      const validatingStage = Promise.withResolvers<Route>();
+      await page.route('**/api/record_locks/validate', (route) => validatingStage.resolve(route), { times: 1 });
       await stageList.getByRole('button', { name: secondStageLabel, exact: true }).click();
+      const validation = await validatingStage.promise;
+      try {
+        expect(validation.request().postDataJSON()).toMatchObject({
+          resourceKind: 'customers.deal',
+          resourceId: dealId,
+          baseLogId: expect.any(String),
+          mutationPayload: { pipelineStageId: fixture.secondStageId },
+        });
+        const incomingUpdate = await updateDeal(request, superadminToken, dealId, incomingTitle, undefined, superadminScopeHeaders);
+        expect(incomingUpdate.status, 'another user saves after the stage action captures its baseline').toBe(200);
+      } finally {
+        await validation.continue();
+      }
+
       const conflictDialog = page.getByTestId(CONFLICT_DIALOG_TESTID);
       await expect(conflictDialog).toBeVisible({ timeout: 30_000 });
 
@@ -307,6 +333,7 @@ test.describe('TC-LOCK-CRM-9379: deal header stage change then details save', ()
         dealWrites.filter((body) => 'title' in body),
         'the details form sharing the lock id is not submitted',
       ).toHaveLength(0);
+      await expect(stageList.locator('[aria-current="step"]')).toHaveText(secondStageLabel);
       await expect
         .poll(async () => getDealTitle(request, adminToken, dealId), { timeout: 15_000 })
         .toBe(incomingTitle);

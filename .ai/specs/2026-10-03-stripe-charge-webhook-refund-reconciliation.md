@@ -101,12 +101,14 @@ Worked example (authorized 1000, captured 600):
 
 - Unverified premise: Stripe's changelog says what changes from Basil on, but not whether the remainder Refund depends on the API version of the capture request or the version the webhook is rendered with. The bundled adapters capture with pre-Basil versions. If an endpoint on Basil or later still receives a `charge.refunded` for an Open Mercato partial capture's remainder, and that remainder is no larger than the captured amount, the tie-break reads it as a refund (`partially_refunded`, not terminal). Amounts that are only possible with the remainder counted are always read correctly, so a wrong terminal `refunded` cannot come from this. A Stripe test-mode fixture for that combination would settle it; none could be captured without a Stripe account.
 
-- A dashboard partial capture whose capture webhook is late is bridged through `captured` with `capturedAmount` = authorized amount. That is the same value `payment_intent.succeeded` already records for dashboard captures; the final refund status is still computed against the Charge's captured amount.
+- Stripe payment and Charge notifications with an exact received or captured amount use that amount after currency and ceiling checks. A short settlement cannot complete Checkout. When a refund implies a prior capture, keep the historical events and recheck the scoped transaction at fulfillment. Replaying a failed status dispatch retains the delivery ID. Consumers must tolerate retries after an ambiguous acknowledgement.
+- A status change records pending delivery in the payment transaction and schedules a scoped wakeup on the existing status poller. After 60 seconds the poller can recover an expired claim, including a terminal status, without contacting the payment provider. The events queue owns persistent subscriber retries once publication succeeds. A failed manual capture with no remaining reservation must check finality again before reserving funds.
 - Disputes and refund updates remain status-neutral, as before this change (they were never delivered).
 
 ## Changelog
 
 | Date | Change |
 |------|--------|
+| 2026-12-26 | #14395 reconciles exact amounts, checks final settlement before Checkout completion and retries failed dispatch. |
 | 2026-12-11 | Use the verified capture recovery rule when a full or partial refund arrives before capture for a terminal uncaptured payment. |
 | 2026-10-03 | Initial spec, written with the review fixes for PR #6854: API-version-aware partial-capture refunds, refund-implies-capture reconciliation, `mapStatus(…, event?)`, `WebhookEvent.apiVersion`, integration coverage. |

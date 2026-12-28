@@ -52,22 +52,28 @@ test('TC-PHONE-HUB-007: list search finds an ingested call after token presence 
       direction: 'inbound',
       status: 'completed',
       participants: [],
+      recording: { url: `https://recordings.example.test/${stamp}` },
       rawPayload: { source: 'TC-PHONE-HUB-007' },
     })
     ingestedId = ingested.phoneCallId
     expect(ingested.created).toBe(true)
 
-    await expect.poll(() => withClient(async (client) => {
-      const result = await client.query<{ field: string }>(
-        `select distinct f.name as field
-           from search_tokens st
-           join search_token_entity_types et on et.id = st.entity_type
-           join search_token_fields f on f.id = st.field
-          where et.name = $1 and st.entity_id = $2::uuid and st.tenant_id = $3 and st.organization_id = $4`,
-        [phoneCallEntityType, ingestedId, scope.tenantId, scope.organizationId],
-      )
-      return result.rows.map(({ field }) => field)
-    })).toContain('raw_snapshot')
+    let indexedFields: string[] = []
+    await expect.poll(async () => {
+      indexedFields = await withClient(async (client) => {
+        const result = await client.query<{ field: string }>(
+          `select distinct f.name as field
+             from search_tokens st
+             join search_token_entity_types et on et.id = st.entity_type
+             join search_token_fields f on f.id = st.field
+            where et.name = $1 and st.entity_id = $2::uuid and st.tenant_id = $3 and st.organization_id = $4`,
+          [phoneCallEntityType, ingestedId, scope.tenantId, scope.organizationId],
+        )
+        return result.rows.map(({ field }) => field)
+      })
+      return indexedFields
+    }).toContain('recording_url')
+    expect(indexedFields).not.toContain('raw_snapshot')
 
     await setTimeout(Math.max(0, expiresAt - Date.now()))
 

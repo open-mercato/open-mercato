@@ -81,3 +81,47 @@ test('base-qualified negative filters retain their original OR metadata', () => 
     { field: 'id', op: 'eq', value: 'record-1', orGroup: 'or_1' },
   ])
 })
+
+describe('$accentSearch filter validation (#13726)', () => {
+  test('normalizes top-level, $and, and $or $accentSearch predicates into baseFilters', () => {
+    expect(normalizeFilters({ $accentSearch: { columns: ['title', 'sku'], term: 'hustawka' } })).toEqual([
+      { field: '$accentSearch', op: 'accent_search', value: { columns: ['title', 'sku'], term: 'hustawka' } },
+    ])
+
+    const composed = normalizeFilters({
+      $and: [
+        { $accentSearch: { columns: ['title', 'sku'], term: 'dress' } },
+        { is_active: true },
+      ],
+    })
+    expect(composed).toEqual([
+      { field: '$accentSearch', op: 'accent_search', value: { columns: ['title', 'sku'], term: 'dress' } },
+      { field: 'is_active', op: 'eq', value: true },
+    ])
+
+    const orComposed = normalizeFilters({
+      $or: [
+        { $accentSearch: { columns: ['title'], term: 'alpha' } },
+        { sku: { $eq: 'EXACT-1' } },
+      ],
+    })
+    expect(orComposed).toEqual([
+      { field: '$accentSearch', op: 'accent_search', value: { columns: ['title'], term: 'alpha' }, orGroup: 'or_0' },
+      { field: 'sku', op: 'eq', value: 'EXACT-1', orGroup: 'or_1' },
+    ])
+    expect(partitionFilters('catalog_products', orComposed, new Map()).baseFilters).toHaveLength(2)
+  })
+
+  test.each([
+    { $accentSearch: null },
+    { $accentSearch: [] },
+    { $accentSearch: 'hustawka' },
+    { $accentSearch: { columns: [], term: 'a' } },
+    { $accentSearch: { columns: ['title'], term: 42 } },
+    { $accentSearch: { columns: ['title; drop table catalog_products --'], term: 'a' } },
+    { $accentSearch: { columns: ['b.title'], term: 'a' } },
+    { title: { $accent_search: { columns: ['title'], term: 'a' } } },
+  ])('rejects malformed or unsafe $accentSearch payload: %j', (filters) => {
+    expect(() => normalizeFilters(filters as unknown as QueryOptions['filters'])).toThrow(TypeError)
+  })
+})
