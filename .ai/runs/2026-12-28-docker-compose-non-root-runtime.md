@@ -55,4 +55,4 @@ Stop production Docker Compose stacks from overriding the `open-mercato/app` run
 
 ### Phase 3: Regression tests and verification
 
-- [ ] 3.1 Add unit/static tests and verify Docker non-root startup smoke checks
+- [x] 3.1 Add unit/static tests and verify Docker non-root startup smoke checks — 28b4397a2a6
