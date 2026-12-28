@@ -814,11 +814,12 @@ export function createLocalQueue<T = unknown>(
     // Patches rather than whole records: the record is re-read below, and a producer may have parked
     // a `coalesceNext` on it while the handler ran. Rewriting it from the pre-run snapshot
     // would silently discard that enqueue.
-    const retryPatches = new Map<string, Pick<StoredJob<T>, 'attemptCount' | 'availableAt' | 'payloadOpenDeferred'>>()
+    const retryPatches = new Map<string, Pick<StoredJob<T>, 'attemptCount' | 'availableAt' | 'payloadOpenDeferred' | 'metadata'>>()
     let leaseHeld = jobsToProcess.length > 0
 
     try {
       for (const job of jobsToProcess) {
+        let retryState: Record<string, unknown> | undefined
         const attemptNumber = (job.attemptCount ?? 0) + 1
         const availableAtMs = parseTimestampMs(job.availableAt ?? job.createdAt)
         const startedAtMs = Date.now()
@@ -831,6 +832,7 @@ export function createLocalQueue<T = unknown>(
                   jobId: job.id,
                   attemptNumber,
                   queueName: name,
+                  saveRetryState: async (state) => { retryState = state },
                 })
               )
             )
@@ -888,6 +890,7 @@ export function createLocalQueue<T = unknown>(
             const backoffMs = RETRY_BACKOFF_BASE_MS * Math.pow(2, attemptNumber - 1)
             retryPatches.set(job.id, {
               attemptCount: attemptNumber,
+              ...(retryState ? { metadata: { ...job.metadata, retryState } } : {}),
               availableAt: new Date(Date.now() + backoffMs).toISOString(),
             })
           }

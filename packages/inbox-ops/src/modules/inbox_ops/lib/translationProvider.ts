@@ -1,3 +1,4 @@
+import { neutralizePromptDelimiters } from './extractionPrompt'
 import { generateText } from 'ai'
 import { z } from 'zod'
 import { resolveConfiguredStructuredModel, withTimeout } from './llmProvider'
@@ -20,8 +21,8 @@ export async function translateProposalContent(input: {
     modelOverride: process.env.INBOX_OPS_LLM_MODEL,
   })
 
-  const sourceLang = LANGUAGE_NAMES[input.sourceLanguage] || input.sourceLanguage
-  const targetLang = LANGUAGE_NAMES[input.targetLocale] || input.targetLocale
+  const sourceLang = LANGUAGE_NAMES[input.sourceLanguage] || 'the detected source language'
+  const targetLang = LANGUAGE_NAMES[input.targetLocale] || 'English'
 
   const timeoutMs = parseInt(process.env.INBOX_OPS_TRANSLATION_TIMEOUT_MS || '30000', 10)
 
@@ -42,10 +43,10 @@ export async function translateProposalContent(input: {
 {"summary": "translated summary", "actions": {"action-id-1": "translated description", ...}}
 
 <content>
-${JSON.stringify({ summary: input.summary, actions: input.actionDescriptions })}
+${neutralizePromptDelimiters(JSON.stringify({ summary: input.summary, actions: input.actionDescriptions }))}
 </content>
 
-Action IDs to preserve exactly (do not add or remove keys): ${JSON.stringify(actionIds)}`,
+Action IDs to preserve exactly (do not add or remove keys): ${neutralizePromptDelimiters(JSON.stringify(actionIds))}`,
       temperature: 0,
     }),
     timeoutMs,

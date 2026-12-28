@@ -1,22 +1,24 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { RuleExecutionLog } from '../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { executionResultSchema } from '../../data/validators'
 import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { extractLogEventType, serializeLogRule } from '../../lib/execution-log'
+import {
+  resolveBusinessRulesListScope,
+  resolveRequestAuth,
+  type BusinessRulesRouteContext,
+} from '../scope'
 
 const querySchema = z.looseObject({
   id: z.coerce.bigint().optional(),
   page: z.coerce.number().min(1).default(1),
   pageSize: z.coerce.number().min(1).max(100).default(50),
   ruleId: z.string().uuid().optional(),
-  entityId: z.string().uuid().optional(),
+  entityId: z.string().min(1).max(255).optional(),
   entityType: z.string().optional(),
   executionResult: executionResultSchema.optional(),
   executedBy: z.string().optional(),
@@ -40,7 +42,7 @@ const logListItemSchema = z.object({
   ruleName: z.string(),
   ruleType: z.string(),
   rule: logRuleSummarySchema.nullable().optional(),
-  entityId: z.string().uuid(),
+  entityId: z.string().min(1).max(255),
   entityType: z.string(),
   eventType: z.string().nullable().optional(),
   executionResult: executionResultSchema,
@@ -70,8 +72,8 @@ const routeMetadata = {
 
 export const metadata = routeMetadata
 
-export async function GET(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, ctx?: BusinessRulesRouteContext) {
+  const auth = await resolveRequestAuth(req, ctx)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -97,19 +99,19 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveBusinessRulesListScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
+
   const em = container.resolve('em') as EntityManager
 
   const { id, page, pageSize, ruleId, entityId, entityType, executionResult, executedBy, executedAtFrom, executedAtTo, sortField, sortDir } = parsed.data
 
   const filters: Record<string, any> = {
-    tenantId: auth.tenantId,
+    tenantId: resolvedScope.tenantId,
   }
 
-  if (auth.orgId) {
-    filters.organizationId = auth.orgId
-  } else {
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    Object.assign(filters, resolveOrganizationScopeFilter(scope, auth).where)
+  if (resolvedScope.organizationFilter !== undefined) {
+    filters.organizationId = resolvedScope.organizationFilter
   }
 
   if (id) filters.id = id.toString()
@@ -148,7 +150,7 @@ export async function GET(req: Request) {
       orderBy,
       populate: ['rule'],
     },
-    { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+    { tenantId: resolvedScope.tenantId, organizationId: resolvedScope.decryptOrganizationId },
   )
 
   const items = rows.map((log) => {
