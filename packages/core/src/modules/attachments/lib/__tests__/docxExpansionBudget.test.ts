@@ -287,6 +287,21 @@ describe('fitsDocxExpansionBudget', () => {
     await expect(fitsDocxExpansionBudget(archive, TEN_MB, { maxXmlNamespaceBytes: -1 })).resolves.toBe(false)
     await expect(fitsDocxExpansionBudget(archive, TEN_MB, { maxXmlUniqueTagNames: Number.NaN })).resolves.toBe(false)
   })
+
+  it('scans repeated unclosed comments, PIs, CDATA sections, and malformed rels tags in linear time', async () => {
+    const adversarial = await buildZip(
+      [
+        { name: '_rels/.rels', content: '<Relationship a="'.repeat(20_000) },
+        { name: 'word/comments-unclosed.xml', content: '<!--'.repeat(30_000) },
+        { name: 'word/pi-unclosed.xml', content: '<?'.repeat(30_000) },
+        { name: 'word/cdata-unclosed.xml', content: '<![CDATA['.repeat(20_000) },
+      ],
+      'STORE',
+    )
+    const start = Date.now()
+    await fitsDocxExpansionBudget(adversarial, TEN_MB)
+    expect(Date.now() - start).toBeLessThan(1_000)
+  })
 })
 
 describe('createDocxStructureEngine expansion budget enforcement', () => {

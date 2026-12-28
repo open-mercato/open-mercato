@@ -204,7 +204,12 @@ function resolveMammothModuleReference(): Pick<
 > {
   // Keep static resolution for bundler dependency tracing while falling back to
   // runtime module resolution inside the worker when a bundler rewrites paths.
-  const tracedPath: unknown = requireFromHere.resolve('mammoth')
+  let tracedPath: unknown = null
+  try {
+    tracedPath = requireFromHere.resolve('mammoth')
+  } catch {
+    tracedPath = null
+  }
   return {
     modulePath: typeof tracedPath === 'string' && isAbsolute(tracedPath) ? tracedPath : null,
     moduleSpecifier: 'mammoth',

@@ -16,7 +16,6 @@ export const DEFAULT_DOCX_MAX_XML_NAMESPACE_BYTES = 2_048
 
 const KNOWN_BINARY_MEDIA_PATH =
   /^(?:word\/media\/.+\.(?:png|jpe?g|gif|bmp|webp|tiff?|ico|emf|wmf|mp3|mp4|wav|avif|heic|heif)|word\/fonts\/.+\.(?:ttf|otf|odttf|woff2?))$/i
-const RELATIONSHIP_TAG_PATTERN = /<(?:[A-Za-z_][A-Za-z0-9_.-]*:)?Relationship\b((?:[^>"']|"[^"]*"|'[^']*')*)\/?>/g
 const RELATIONSHIP_ATTR_PATTERN = /\b(Type|Target)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g
 const XML_ENTITY_PATTERN = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos));/g
 const XML_NAMED_ENTITIES: Record<string, string> = {
@@ -123,11 +122,52 @@ function collectNonImageRelationshipTargets(
 ): boolean {
   const baseDir = resolveRelationshipBaseDir(relsPath)
   const text = decodeXmlBufferText(content)
+  const length = text.length
   let ambiguous = false
-  RELATIONSHIP_TAG_PATTERN.lastIndex = 0
-  let tagMatch: RegExpExecArray | null
-  while ((tagMatch = RELATIONSHIP_TAG_PATTERN.exec(text)) !== null) {
-    const attrs = tagMatch[1] ?? ''
+  let i = 0
+
+  while (i < length) {
+    const lt = text.indexOf('<', i)
+    if (lt < 0) break
+    let nameStart = lt + 1
+    if (nameStart >= length) break
+    const firstCode = text.charCodeAt(nameStart)
+    if (firstCode === 0x2f || firstCode === 0x3f || firstCode === 0x21) {
+      i = nameStart + 1
+      continue
+    }
+    let nameEnd = nameStart
+    while (nameEnd < length && isXmlNameCode(text.charCodeAt(nameEnd), true)) {
+      nameEnd += 1
+    }
+    const tagName = text.slice(nameStart, nameEnd)
+    const colonIndex = tagName.lastIndexOf(':')
+    const localName = colonIndex >= 0 ? tagName.slice(colonIndex + 1) : tagName
+    if (localName !== 'Relationship') {
+      i = Math.max(lt + 1, nameEnd)
+      continue
+    }
+
+    // Linear scan to the tag's closing '>', skipping quoted attribute values.
+    let pos = nameEnd
+    let quote = 0
+    while (pos < length) {
+      const code = text.charCodeAt(pos)
+      if (quote !== 0) {
+        if (code === quote) quote = 0
+      } else if (code === 0x22 || code === 0x27) {
+        quote = code
+      } else if (code === 0x3e) {
+        break
+      }
+      pos += 1
+    }
+    if (pos >= length) {
+      ambiguous = true
+      break
+    }
+
+    const attrs = text.slice(nameEnd, pos)
     let typeValue: string | null = null
     let targetValue: string | null = null
     RELATIONSHIP_ATTR_PATTERN.lastIndex = 0
@@ -140,19 +180,23 @@ function collectNonImageRelationshipTargets(
     }
     if (!targetValue) {
       ambiguous = true
+      i = pos + 1
       continue
     }
-    if (typeValue && /\/relationships\/image$/i.test(typeValue.trim())) continue
-    const trimmedTarget = targetValue.trim().replace(/\\/g, '/')
-    if (!trimmedTarget || /^[a-z][a-z0-9+.-]*:/i.test(trimmedTarget)) continue
-    const resolved = trimmedTarget.startsWith('/')
-      ? normalizeArchivePath(trimmedTarget)
-      : normalizeArchivePath(baseDir ? `${baseDir}/${trimmedTarget}` : trimmedTarget)
-    if (resolved && !resolved.startsWith('..')) {
-      targets.add(resolved)
-    } else {
-      ambiguous = true
+    if (!typeValue || !/\/relationships\/image$/i.test(typeValue.trim())) {
+      const trimmedTarget = targetValue.trim().replace(/\\/g, '/')
+      if (trimmedTarget && !/^[a-z][a-z0-9+.-]*:/i.test(trimmedTarget)) {
+        const resolved = trimmedTarget.startsWith('/')
+          ? normalizeArchivePath(trimmedTarget)
+          : normalizeArchivePath(baseDir ? `${baseDir}/${trimmedTarget}` : trimmedTarget)
+        if (resolved && !resolved.startsWith('..')) {
+          targets.add(resolved)
+        } else {
+          ambiguous = true
+        }
+      }
     }
+    i = pos + 1
   }
   return ambiguous
 }
@@ -267,6 +311,9 @@ function scanXmlBufferBudget(buffer: Buffer, state: XmlBudgetScanState): boolean
   let rewindBudget = Math.max(64 * 1024, length)
   let noDoubleQuote = false
   let noSingleQuote = false
+  let noPiClose = false
+  let noCommentClose = false
+  let noCdataClose = false
 
   let i = 0
   while (i < length) {
@@ -282,17 +329,44 @@ function scanXmlBufferBudget(buffer: Buffer, state: XmlBudgetScanState): boolean
       continue
     }
     if (next === 0x3f) { // '<?'
-      const piEnd = findPair(i + 2, 0x3f, 0x3e)
-      i = piEnd >= 0 ? piEnd + 2 : i + 2
+      if (noPiClose) {
+        i += 2
+      } else {
+        const piEnd = findPair(i + 2, 0x3f, 0x3e)
+        if (piEnd >= 0) {
+          i = piEnd + 2
+        } else {
+          noPiClose = true
+          i += 2
+        }
+      }
       continue
     }
     if (next === 0x21) { // '<!'
       if (matchLiteral(i + 2, '--')) {
-        const commentEnd = findTriple(i + 4, 0x2d, 0x2d, 0x3e)
-        i = commentEnd >= 0 ? commentEnd + 3 : i + 2
+        if (noCommentClose) {
+          i += 2
+        } else {
+          const commentEnd = findTriple(i + 4, 0x2d, 0x2d, 0x3e)
+          if (commentEnd >= 0) {
+            i = commentEnd + 3
+          } else {
+            noCommentClose = true
+            i += 2
+          }
+        }
       } else if (matchLiteral(i + 2, '[CDATA[')) {
-        const cdataEnd = findTriple(i + 9, 0x5d, 0x5d, 0x3e)
-        i = cdataEnd >= 0 ? cdataEnd + 3 : i + 2
+        if (noCdataClose) {
+          i += 2
+        } else {
+          const cdataEnd = findTriple(i + 9, 0x5d, 0x5d, 0x3e)
+          if (cdataEnd >= 0) {
+            i = cdataEnd + 3
+          } else {
+            noCdataClose = true
+            i += 2
+          }
+        }
       } else {
         i += 2
       }

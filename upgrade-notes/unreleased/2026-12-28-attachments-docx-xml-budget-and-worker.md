@@ -1,4 +1,8 @@
-## Stricter DOCX XML expansion limits and isolated worker extraction (#14649)
+---
+pr: 14696
+---
+
+## Stricter DOCX XML expansion limits and isolated worker extraction (#14696)
 
 No database migration.
 
