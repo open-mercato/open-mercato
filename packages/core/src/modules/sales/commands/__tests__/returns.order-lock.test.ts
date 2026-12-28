@@ -52,6 +52,7 @@ type MockState = {
   trace: string[]
   locks: LockRecord[]
   returnReads: ReturnReadRecord[]
+  orderLineReads: ReturnReadRecord[]
   lockedOrderExists: boolean
   returnExists: boolean
   returnExistsAfterLock: boolean | null
@@ -76,6 +77,7 @@ const mockState: MockState = {
   trace: [],
   locks: [],
   returnReads: [],
+  orderLineReads: [],
   lockedOrderExists: true,
   returnExists: true,
   returnExistsAfterLock: null,
@@ -112,9 +114,12 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
     }
     return null
   }),
-  findWithDecryption: jest.fn(async (_em: unknown, entity: EntityConstructor, _where: unknown, options?: QueryOptions) => {
+  findWithDecryption: jest.fn(async (_em: unknown, entity: EntityConstructor, where: unknown, options?: QueryOptions, scope?: unknown) => {
     mockState.trace.push(`${entity.name}:${options?.lockMode === LockMode.PESSIMISTIC_WRITE ? 'for-update' : 'read'}`)
-    if (entity.name === 'SalesOrderLine') return [mockState.orderLine]
+    if (entity.name === 'SalesOrderLine') {
+      mockState.orderLineReads.push({ where, options, scope })
+      return [mockState.orderLine]
+    }
     if (entity.name === 'SalesReturnLine') {
       return [{
         id: RETURN_LINE_ID,
@@ -138,6 +143,7 @@ function resetState() {
   mockState.trace = []
   mockState.locks = []
   mockState.returnReads = []
+  mockState.orderLineReads = []
   mockState.lockedOrderExists = true
   mockState.returnExists = true
   mockState.returnExistsAfterLock = null
@@ -333,6 +339,16 @@ describe('sales return commands take the parent order lock before the order line
     expect(mockState.returnReads).toEqual([{
       where: {
         id: RETURN_ID,
+        order: ORDER_ID,
+        deletedAt: null,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      },
+      options: { refresh: true },
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+    }])
+    expect(mockState.orderLineReads).toEqual([{
+      where: {
         order: ORDER_ID,
         deletedAt: null,
         tenantId: TENANT_ID,

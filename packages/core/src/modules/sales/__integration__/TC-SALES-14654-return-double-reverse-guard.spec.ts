@@ -55,8 +55,10 @@ async function createShippedOrder(
   quantity: number,
   unitPrice: number,
   label: string,
+  onOrderCreated: (orderId: string) => void,
 ): Promise<{ orderId: string; orderLineId: string }> {
   const orderId = await createSalesOrderFixture(request, token, 'USD')
+  onOrderCreated(orderId)
   const orderLineId = await createOrderLineFixture(request, token, orderId, {
     quantity,
     name: `${label} ${Date.now()}`,
@@ -65,6 +67,36 @@ async function createShippedOrder(
   })
   await createShipmentFixture(request, token, orderId, [{ orderLineId, quantity }])
   return { orderId, orderLineId }
+}
+
+async function deleteOrderWithReturnsIfExists(
+  request: APIRequestContext,
+  token: string,
+  orderId: string | null,
+): Promise<void> {
+  if (!orderId) return
+  try {
+    const returnsResponse = await apiRequest(
+      request,
+      'GET',
+      `/api/sales/returns?orderId=${encodeURIComponent(orderId)}&page=1&pageSize=100`,
+      { token },
+    )
+    if (returnsResponse.ok()) {
+      const body = await readJsonSafe<{ items?: Array<{ id?: string }> }>(returnsResponse)
+      const items = Array.isArray(body?.items) ? body.items : []
+      for (const item of items) {
+        if (typeof item.id !== 'string' || !item.id) continue
+        await apiRequest(request, 'DELETE', '/api/sales/returns', {
+          token,
+          data: { id: item.id, orderId },
+        }).catch(() => undefined)
+      }
+    }
+  } catch {
+    // Best-effort cleanup of child returns before deleting the parent order
+  }
+  await deleteSalesEntityIfExists(request, token, '/api/sales/orders', orderId)
 }
 
 async function createReturn(
@@ -175,27 +207,37 @@ test.describe('TC-SALES-14654: sales return cannot be reversed twice', () => {
       const tokenB = await getAuthToken(request, emailB, password)
 
       // 1. Order with 1 line of 5 units @ 500 (total 2500), all 5 shipped
-      const fixture = await createShippedOrder(request, tokenA, 5, 500, `TC-SALES-14654-seq-${suffix}`)
-      orderId = fixture.orderId
+      const fixture = await createShippedOrder(
+        request,
+        tokenA,
+        5,
+        500,
+        `TC-SALES-14654-seq-${suffix}`,
+        (createdOrderId) => {
+          orderId = createdOrderId
+        },
+      )
+      const createdOrderId = fixture.orderId
+      orderId = createdOrderId
       const { orderLineId } = fixture
 
       // 2. Employee A creates return R1 (2 units) and keeps its undo token
-      const r1 = await createReturn(request, tokenA, orderId, orderLineId, 2, `R1-${suffix}`)
+      const r1 = await createReturn(request, tokenA, createdOrderId, orderLineId, 2, `R1-${suffix}`)
       const r1CreateOp = expectOperation(r1.response, 'sales.returns.create R1')
 
       // 3. Employee A creates return R2 (3 units) -> line shows 5 returned
-      const r2 = await createReturn(request, tokenA, orderId, orderLineId, 3, `R2-${suffix}`)
-      const stateAfterBoth = await readOrderReturnState(orderId, orderLineId)
+      const r2 = await createReturn(request, tokenA, createdOrderId, orderLineId, 3, `R2-${suffix}`)
+      const stateAfterBoth = await readOrderReturnState(createdOrderId, orderLineId)
       expect(stateAfterBoth.returnedQuantity).toBe(5)
       expect(stateAfterBoth.returnIds).toEqual([r1.returnId, r2.returnId])
 
       // 4. Employee B deletes R1 -> 200; line shows 3 returned, grand total 1000
       const deleteR1 = await apiRequest(request, 'DELETE', '/api/sales/returns', {
         token: tokenB,
-        data: { id: r1.returnId, orderId },
+        data: { id: r1.returnId, orderId: createdOrderId },
       })
       expect(deleteR1.status(), 'Employee B DELETE R1 should return 200').toBe(200)
-      const stateAfterDelete = await readOrderReturnState(orderId, orderLineId)
+      const stateAfterDelete = await readOrderReturnState(createdOrderId, orderLineId)
       expect(stateAfterDelete.returnedQuantity).toBe(3)
       expect(stateAfterDelete.returnIds).toEqual([r2.returnId])
       expect(stateAfterDelete.returnLineCount).toBe(1)
@@ -207,22 +249,22 @@ test.describe('TC-SALES-14654: sales return cannot be reversed twice', () => {
       expect(undoR1.status(), 'Undoing already-deleted return R1 must return 404').toBe(404)
 
       // State must remain unchanged after the refused undo
-      const stateAfterRefusedUndo = await readOrderReturnState(orderId, orderLineId)
+      const stateAfterRefusedUndo = await readOrderReturnState(createdOrderId, orderLineId)
       expect(stateAfterRefusedUndo).toEqual(stateAfterDelete)
 
       // 6. Trying to return 4 more units must be refused with 400 (only 2 remain)
       const overReturn = await apiRequest(request, 'POST', '/api/sales/returns', {
         token: tokenA,
-        data: { orderId, reason: `over-return-${suffix}`, lines: [{ orderLineId, quantity: 4 }] },
+        data: { orderId: createdOrderId, reason: `over-return-${suffix}`, lines: [{ orderLineId, quantity: 4 }] },
       })
       expect(overReturn.status(), 'Over-return of 4 units when 3 are returned out of 5 must return 400').toBe(400)
 
       // Positive control: returning the remaining 2 units succeeds
-      await createReturn(request, tokenA, orderId, orderLineId, 2, `R3-${suffix}`)
-      const finalState = await readOrderReturnState(orderId, orderLineId)
+      await createReturn(request, tokenA, createdOrderId, orderLineId, 2, `R3-${suffix}`)
+      const finalState = await readOrderReturnState(createdOrderId, orderLineId)
       expect(finalState.returnedQuantity).toBe(5)
     } finally {
-      await deleteSalesEntityIfExists(request, adminToken, '/api/sales/orders', orderId)
+      await deleteOrderWithReturnsIfExists(request, adminToken, orderId)
       await deleteUserIfExists(request, superadminToken, employeeAId)
       await deleteUserIfExists(request, superadminToken, employeeBId)
       await deleteRoleIfExists(request, superadminToken, roleId)
@@ -240,14 +282,24 @@ test.describe('TC-SALES-14654: sales return cannot be reversed twice', () => {
     let orderId: string | null = null
 
     try {
-      const fixture = await createShippedOrder(request, adminToken, 5, 500, `TC-SALES-14654-par-${suffix}`)
-      orderId = fixture.orderId
+      const fixture = await createShippedOrder(
+        request,
+        adminToken,
+        5,
+        500,
+        `TC-SALES-14654-par-${suffix}`,
+        (createdOrderId) => {
+          orderId = createdOrderId
+        },
+      )
+      const createdOrderId = fixture.orderId
+      orderId = createdOrderId
       const { orderLineId } = fixture
 
-      const r1 = await createReturn(request, adminToken, orderId, orderLineId, 2, `R1-par-${suffix}`)
-      const r2 = await createReturn(request, adminToken, orderId, orderLineId, 3, `R2-par-${suffix}`)
+      const r1 = await createReturn(request, adminToken, createdOrderId, orderLineId, 2, `R1-par-${suffix}`)
+      const r2 = await createReturn(request, adminToken, createdOrderId, orderLineId, 3, `R2-par-${suffix}`)
 
-      const beforeDelete = await readOrderReturnState(orderId, orderLineId)
+      const beforeDelete = await readOrderReturnState(createdOrderId, orderLineId)
       expect(beforeDelete.returnedQuantity).toBe(5)
 
       // Fire 4 concurrent DELETE requests for R1
@@ -255,7 +307,7 @@ test.describe('TC-SALES-14654: sales return cannot be reversed twice', () => {
         Array.from({ length: 4 }, () =>
           apiRequest(request, 'DELETE', '/api/sales/returns', {
             token: adminToken,
-            data: { id: r1.returnId, orderId },
+            data: { id: r1.returnId, orderId: createdOrderId },
             retryTransport: false,
           }),
         ),
@@ -266,7 +318,7 @@ test.describe('TC-SALES-14654: sales return cannot be reversed twice', () => {
         200, 404, 404, 404,
       ])
 
-      const afterDelete = await readOrderReturnState(orderId, orderLineId)
+      const afterDelete = await readOrderReturnState(createdOrderId, orderLineId)
       expect(afterDelete.returnedQuantity).toBe(3)
       expect(afterDelete.returnIds).toEqual([r2.returnId])
       expect(afterDelete.returnLineCount).toBe(1)
@@ -276,16 +328,16 @@ test.describe('TC-SALES-14654: sales return cannot be reversed twice', () => {
       // Over-return of 4 units must be refused with 400
       const overReturn = await apiRequest(request, 'POST', '/api/sales/returns', {
         token: adminToken,
-        data: { orderId, reason: `over-return-par-${suffix}`, lines: [{ orderLineId, quantity: 4 }] },
+        data: { orderId: createdOrderId, reason: `over-return-par-${suffix}`, lines: [{ orderLineId, quantity: 4 }] },
       })
       expect(overReturn.status(), 'Over-return after parallel delete must return 400').toBe(400)
 
       // Positive control: returning the remaining 2 units succeeds
-      await createReturn(request, adminToken, orderId, orderLineId, 2, `R3-par-${suffix}`)
-      const finalState = await readOrderReturnState(orderId, orderLineId)
+      await createReturn(request, adminToken, createdOrderId, orderLineId, 2, `R3-par-${suffix}`)
+      const finalState = await readOrderReturnState(createdOrderId, orderLineId)
       expect(finalState.returnedQuantity).toBe(5)
     } finally {
-      await deleteSalesEntityIfExists(request, adminToken, '/api/sales/orders', orderId)
+      await deleteOrderWithReturnsIfExists(request, adminToken, orderId)
     }
   })
 
@@ -299,27 +351,37 @@ test.describe('TC-SALES-14654: sales return cannot be reversed twice', () => {
     let orderId: string | null = null
 
     try {
-      const fixture = await createShippedOrder(request, adminToken, 5, 500, `TC-SALES-14654-ctl-${suffix}`)
-      orderId = fixture.orderId
+      const fixture = await createShippedOrder(
+        request,
+        adminToken,
+        5,
+        500,
+        `TC-SALES-14654-ctl-${suffix}`,
+        (createdOrderId) => {
+          orderId = createdOrderId
+        },
+      )
+      const createdOrderId = fixture.orderId
+      orderId = createdOrderId
       const { orderLineId } = fixture
 
-      const r1 = await createReturn(request, adminToken, orderId, orderLineId, 2, `R1-ctl-${suffix}`)
-      const r2 = await createReturn(request, adminToken, orderId, orderLineId, 3, `R2-ctl-${suffix}`)
+      const r1 = await createReturn(request, adminToken, createdOrderId, orderLineId, 2, `R1-ctl-${suffix}`)
+      const r2 = await createReturn(request, adminToken, createdOrderId, orderLineId, 3, `R2-ctl-${suffix}`)
       const r2CreateOp = expectOperation(r2.response, 'sales.returns.create R2')
 
       const firstUndo = await undoByToken(request, adminToken, r2CreateOp.undoToken)
       expect(firstUndo.status(), 'First undo of existing return R2 should return 200').toBe(200)
 
-      const stateAfterUndo = await readOrderReturnState(orderId, orderLineId)
+      const stateAfterUndo = await readOrderReturnState(createdOrderId, orderLineId)
       expect(stateAfterUndo.returnedQuantity).toBe(2)
       expect(stateAfterUndo.returnIds).toEqual([r1.returnId])
       expect(stateAfterUndo.grandTotalGross).toBe(1500)
 
       const secondUndo = await undoByToken(request, adminToken, r2CreateOp.undoToken)
       expect(secondUndo.status(), 'Second undo with the same token should return 400').toBe(400)
-      expect((await readOrderReturnState(orderId, orderLineId)).returnedQuantity).toBe(2)
+      expect((await readOrderReturnState(createdOrderId, orderLineId)).returnedQuantity).toBe(2)
     } finally {
-      await deleteSalesEntityIfExists(request, adminToken, '/api/sales/orders', orderId)
+      await deleteOrderWithReturnsIfExists(request, adminToken, orderId)
     }
   })
 })
