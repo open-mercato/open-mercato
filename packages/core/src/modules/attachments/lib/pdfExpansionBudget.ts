@@ -20,6 +20,8 @@ const MAX_DO_LEXER_TOKEN_BYTES = 64 * 1024
 const MAX_DO_NAME_STACK = 4_096
 const MAX_SMALL_STREAM_CAPTURE_BYTES = 32_768
 const MAX_COMBINED_CONTENTS_SCAN_BYTES = 64 * 1024
+const MAX_MULTI_STREAM_RESCAN_BYTES = 2 * 1024 * 1024
+const MAX_CONTENTS_TRANSITION_MEMO_ENTRIES = 8_192
 const MAX_BOUNDARY_SLICE_BYTES = 256
 const MAX_END_ARGS_CAPTURE = 64
 const MAX_TOTAL_CAPTURED_STREAM_BYTES = 2 * 1024 * 1024
@@ -439,7 +441,11 @@ function skipBalancedValueIterative(
         cursor += 1
       } else {
         const tokenEnd = readTokenEnd(buf, cursor, end)
-        cursor = tokenEnd > cursor ? tokenEnd : cursor + 1
+        if (tokenEnd === cursor + 2 && buf[cursor] === 0x42 && buf[cursor + 1] === 0x49) {
+          cursor = Math.min(end, skipPdfJsInlineImageInBuffer(buf, tokenEnd))
+        } else {
+          cursor = tokenEnd > cursor ? tokenEnd : cursor + 1
+        }
       }
       continue
     }
@@ -466,7 +472,11 @@ function skipBalancedValueIterative(
       cursor += 1
     } else {
       const tokenEnd = readTokenEnd(buf, cursor, end)
-      cursor = tokenEnd > cursor ? tokenEnd : cursor + 1
+      if (tokenEnd === cursor + 2 && buf[cursor] === 0x42 && buf[cursor + 1] === 0x49) {
+        cursor = Math.min(end, skipPdfJsInlineImageInBuffer(buf, tokenEnd))
+      } else {
+        cursor = tokenEnd > cursor ? tokenEnd : cursor + 1
+      }
     }
   }
   return { ok: stack.length === 0, next: cursor, consumed: Math.max(1, cursor - start) }
@@ -644,6 +654,15 @@ function parsePdfValueWithStatus(
   if (tokenEnd === pos) return { status: 'invalid', consumed: Math.max(1, pos + 1 - start) }
   const text = buf.toString('latin1', pos, tokenEnd)
   if (text === 'null') return { status: 'ok', value: { kind: 'null' }, next: tokenEnd }
+  if (text === 'BI' && depth > 0) {
+    // Match pdfjs-dist `Parser.getObj()`: `BI` in dict-value or array position invokes
+    // `makeInlineImage()`, so skip past its `EI` (failing closed if `/F` is an indirect ref).
+    const inlineSkip = skipPdfJsInlineImageInBufferDetailed(buf, tokenEnd)
+    if (inlineSkip.hasIndirectFilter) {
+      return { status: 'structural_depth_exceeded', consumed: Math.max(1, inlineSkip.nextPos - start) }
+    }
+    return { status: 'ok', value: { kind: 'other' }, next: Math.min(end, inlineSkip.nextPos) }
+  }
 
   return { status: 'ok', value: { kind: 'other' }, next: tokenEnd }
 }
@@ -1020,23 +1039,56 @@ function buildIndirectObjectIndex(buf: Buffer, signal?: AbortSignal): IndirectOb
 
     // Match pdfjs-dist `XRef.fetchUncompressed`: allow comments between N, G, and obj
     // without paren suppression, accept signed/decimal integer forms (`5.0 0.0 obj`,
-    // `+5 0 obj`), and never exclude `numStart` based on preceding bytes.
+    // `+5 0 obj`), AND glued numeric pairs (`3+0 obj`, `3.0.0 obj`) split by `Lexer.getNumber()`.
     let cursor = lineScanner.findPrecedingDigitEndRaw(objIdx - 1, rawLineMemo)
     if (cursor < 0) continue
-    const genEnd = cursor + 1
+    const runEnd = cursor + 1
     while (cursor >= 0 && isPdfNumChar(buf[cursor])) cursor -= 1
-    const genStart = cursor + 1
-    if (genStart === genEnd || cursor < 0 || !isPdfWhitespace(buf[cursor])) continue
+    const runStart = cursor + 1
+    if (runStart === runEnd) continue
 
-    cursor = lineScanner.findPrecedingDigitEndRaw(cursor, rawLineMemo)
-    if (cursor < 0) continue
-    const numEnd = cursor + 1
-    while (cursor >= 0 && isPdfNumChar(buf[cursor])) cursor -= 1
-    const numStart = cursor + 1
-    if (numStart === numEnd) continue
+    const splitNumericRun = (startPos: number, endPos: number): Array<{ value: number; start: number }> => {
+      const tokens: Array<{ value: number; start: number }> = []
+      let scan = startPos
+      while (scan < endPos) {
+        const nextEnd = readPdfNumberTokenEnd(buf, scan, endPos)
+        if (nextEnd <= scan) break
+        const val = parsePdfNumericLiteral(buf.toString('latin1', scan, nextEnd))
+        if (val === null) break
+        tokens.push({ value: val, start: scan })
+        scan = nextEnd
+        if (tokens.length > 64) break
+      }
+      return scan === endPos ? tokens : []
+    }
 
-    const objNum = parsePdfNumericLiteral(buf.toString('latin1', numStart, numEnd))
-    const genNum = parsePdfNumericLiteral(buf.toString('latin1', genStart, genEnd))
+    const trailingTokens = splitNumericRun(runStart, runEnd)
+    if (trailingTokens.length === 0) continue
+
+    let objNum: number | null = null
+    let genNum: number | null = null
+    let numStart = runStart
+    if (trailingTokens.length >= 2) {
+      const prevTok = trailingTokens[trailingTokens.length - 2]
+      const lastTok = trailingTokens[trailingTokens.length - 1]
+      objNum = prevTok.value
+      genNum = lastTok.value
+      numStart = prevTok.start
+    } else {
+      genNum = trailingTokens[0].value
+      if (cursor < 0 || !isPdfWhitespace(buf[cursor])) continue
+      cursor = lineScanner.findPrecedingDigitEndRaw(cursor, rawLineMemo)
+      if (cursor < 0) continue
+      const numRunEnd = cursor + 1
+      while (cursor >= 0 && isPdfNumChar(buf[cursor])) cursor -= 1
+      const numRunStart = cursor + 1
+      if (numRunStart === numRunEnd) continue
+      const numTokens = splitNumericRun(numRunStart, numRunEnd)
+      if (numTokens.length === 0) continue
+      const lastNumTok = numTokens[numTokens.length - 1]
+      objNum = lastNumTok.value
+      numStart = lastNumTok.start
+    }
     if (
       objNum === null
       || genNum === null
@@ -1634,6 +1686,10 @@ function createSlabBufferWriter(maxOutputBytes: number, keepOutput: boolean): Sl
   }
 }
 
+type DoScannerContainerFrame =
+  | { kind: 'array' }
+  | { kind: 'dict'; expectingValue: boolean }
+
 type DoScannerSnapshot = {
   counts: Map<string, number>
   unattributedDoCount: number
@@ -1643,6 +1699,7 @@ type DoScannerSnapshot = {
   unattributedPatternCount: number
   args: PdfContentOperand[]
   nonProcessedArgs: PdfContentOperand[]
+  containerStack: DoScannerContainerFrame[]
 }
 
 type DoScanResult = {
@@ -1731,7 +1788,8 @@ function inlineStreamSkipEI(buf: Buffer, start: number): number {
     const ch = buf[cursor]
     if (state === 0) state = ch === 0x45 ? 1 : 0
     else if (state === 1) state = ch === 0x49 ? 2 : 0
-    else return isPdfWhitespace(ch) ? cursor + 1 : cursor
+    // Match pdfjs-dist `Parser.inlineStreamSkipEI` verbatim: consume 1 byte after `EI`.
+    else return cursor + 1
   }
   return buf.length
 }
@@ -1938,11 +1996,11 @@ function findPdfJsAsciiHexInlineEnd(buf: Buffer, dataStart: number): number {
   return inlineStreamSkipEI(buf, eodIdx + 1)
 }
 
-function skipPdfJsInlineImageInBuffer(
+function skipPdfJsInlineImageInBufferDetailed(
   buf: Buffer,
   afterBiPos: number,
   filterResolver?: InlineFilterResolver,
-): number {
+): { nextPos: number; hasIndirectFilter: boolean } {
   const entries = new Map<string, PdfValue>()
   let cursor = afterBiPos
   let idEnd = -1
@@ -1982,27 +2040,44 @@ function skipPdfJsInlineImageInBuffer(
   }
 
   if (idEnd < 0) {
-    return findPdfJsDefaultInlineEnd(buf, afterBiPos)
+    return { nextPos: findPdfJsDefaultInlineEnd(buf, afterBiPos), hasIndirectFilter: false }
   }
 
   const dataStart = Math.min(buf.length, idEnd + 1)
   let firstFilter = ''
+  let hasIndirectFilter = false
   if (filterResolver) {
     const resolved = filterResolver(entries)
     if (resolved && resolved.length > 0) firstFilter = normalizeFilterName(resolved[0])
   } else {
     const rawFilter = entries.get('Filter') ?? entries.get('F')
-    if (rawFilter?.kind === 'name') {
+    if (rawFilter?.kind === 'ref') {
+      hasIndirectFilter = true
+    } else if (rawFilter?.kind === 'name') {
       firstFilter = normalizeFilterName(rawFilter.value)
-    } else if (rawFilter?.kind === 'array' && rawFilter.items[0]?.kind === 'name') {
-      firstFilter = normalizeFilterName(rawFilter.items[0].value)
+    } else if (rawFilter?.kind === 'array') {
+      if (rawFilter.items.some((item) => item.kind === 'ref')) {
+        hasIndirectFilter = true
+      } else if (rawFilter.items[0]?.kind === 'name') {
+        firstFilter = normalizeFilterName(rawFilter.items[0].value)
+      }
     }
   }
 
-  if (firstFilter === 'DCTDecode') return findPdfJsDctInlineEnd(buf, dataStart)
-  if (firstFilter === 'ASCII85Decode') return findPdfJsAscii85InlineEnd(buf, dataStart)
-  if (firstFilter === 'ASCIIHexDecode') return findPdfJsAsciiHexInlineEnd(buf, dataStart)
-  return findPdfJsDefaultInlineEnd(buf, dataStart)
+  let nextPos: number
+  if (firstFilter === 'DCTDecode') nextPos = findPdfJsDctInlineEnd(buf, dataStart)
+  else if (firstFilter === 'ASCII85Decode') nextPos = findPdfJsAscii85InlineEnd(buf, dataStart)
+  else if (firstFilter === 'ASCIIHexDecode') nextPos = findPdfJsAsciiHexInlineEnd(buf, dataStart)
+  else nextPos = findPdfJsDefaultInlineEnd(buf, dataStart)
+  return { nextPos, hasIndirectFilter }
+}
+
+function skipPdfJsInlineImageInBuffer(
+  buf: Buffer,
+  afterBiPos: number,
+  filterResolver?: InlineFilterResolver,
+): number {
+  return skipPdfJsInlineImageInBufferDetailed(buf, afterBiPos, filterResolver).nextPos
 }
 
 class DoOperatorScanner {
@@ -2022,7 +2097,7 @@ class DoOperatorScanner {
   private numState: 'after_minus' | 'after_sign' | 'after_sign_crlf' | 'after_dot' | 'digits' = 'digits'
   private numSawDot = false
   private parenDepth = 0
-  private containerStack: Array<'dict' | 'array'> = []
+  private containerStack: DoScannerContainerFrame[] = []
   private args: PdfContentOperand[] = []
   private nonProcessedArgs: PdfContentOperand[] = []
   private tokenBuf: number[] = []
@@ -2057,6 +2132,9 @@ class DoOperatorScanner {
       this.unattributedPatternCount = initialSnapshot.unattributedPatternCount
       this.args = [...initialSnapshot.args]
       this.nonProcessedArgs = [...initialSnapshot.nonProcessedArgs]
+      this.containerStack = initialSnapshot.containerStack.map((frame) =>
+        frame.kind === 'dict' ? { kind: 'dict', expectingValue: frame.expectingValue } : { kind: 'array' },
+      )
     }
   }
 
@@ -2088,8 +2166,19 @@ class DoOperatorScanner {
     }
   }
 
+  private consumeDictValueIfExpected(): void {
+    const top = this.containerStack[this.containerStack.length - 1]
+    if (top && top.kind === 'dict' && top.expectingValue) {
+      top.expectingValue = false
+    }
+  }
+
   private pushArg(operand: PdfContentOperand): void {
-    if (this.inlineState !== 'none' || this.containerStack.length > 0) return
+    if (this.inlineState !== 'none') return
+    if (this.containerStack.length > 0) {
+      this.consumeDictValueIfExpected()
+      return
+    }
     if (this.args.length >= MAX_DO_NAME_STACK) {
       this.pushNonProcessed(this.args.shift()!)
     }
@@ -2104,8 +2193,13 @@ class DoOperatorScanner {
   }
 
   private finishName(): void {
-    if (this.inlineState === 'none' && this.containerStack.length === 0) {
-      if (this.tokenTruncated) {
+    if (this.inlineState === 'none') {
+      if (this.containerStack.length > 0) {
+        const top = this.containerStack[this.containerStack.length - 1]
+        if (top.kind === 'dict') {
+          top.expectingValue = !top.expectingValue
+        }
+      } else if (this.tokenTruncated) {
         this.pushArg({ kind: 'truncated_name' })
       } else {
         const raw = Buffer.from(this.tokenBuf)
@@ -2118,13 +2212,17 @@ class DoOperatorScanner {
   }
 
   private finishNumber(): void {
-    if (this.inlineState === 'none' && this.containerStack.length === 0) {
-      const text = Buffer.from(this.tokenBuf).toString('latin1')
-      const num = parsePdfNumericLiteral(text)
-      if (num !== null && Number.isSafeInteger(num)) {
-        this.pushArg({ kind: 'int' })
+    if (this.inlineState === 'none') {
+      if (this.containerStack.length > 0) {
+        this.consumeDictValueIfExpected()
       } else {
-        this.pushArg({ kind: 'other' })
+        const text = Buffer.from(this.tokenBuf).toString('latin1')
+        const num = parsePdfNumericLiteral(text)
+        if (num !== null && Number.isSafeInteger(num)) {
+          this.pushArg({ kind: 'int' })
+        } else {
+          this.pushArg({ kind: 'other' })
+        }
       }
     }
     this.tokenBuf.length = 0
@@ -2133,6 +2231,10 @@ class DoOperatorScanner {
   }
 
   private applyEiOperator(): void {
+    if (this.containerStack.length > 0) {
+      this.consumeDictValueIfExpected()
+      return
+    }
     // Match pdfjs-dist `Parser.makeInlineImage`: pushes imageStream operand then executes `EI` (arity 1).
     this.pushArg({ kind: 'other' })
     while (this.args.length > 1) {
@@ -2156,7 +2258,42 @@ class DoOperatorScanner {
       }
       return 'none'
     }
-    if (this.containerStack.length > 0 || token === null) return 'none'
+    if (token === null) {
+      if (this.containerStack.length > 0) this.consumeDictValueIfExpected()
+      return 'none'
+    }
+
+    // Match pdfjs-dist `Parser.getObj()`: `BI` invokes `makeInlineImage()` at top level,
+    // inside arrays, and in dict value position (ignored in dict key position).
+    if (token === 'BI') {
+      const top = this.containerStack[this.containerStack.length - 1]
+      const canEnterInline = !top || top.kind === 'array' || (top.kind === 'dict' && top.expectingValue)
+      if (!canEnterInline) return 'none'
+      if (!this.sawInlineImage) {
+        this.sawInlineImage = true
+        this.firstBiByteOffset = this.tokenStartByteOffset
+        this.preBiSnapshot = {
+          counts: new Map(this.counts),
+          unattributedDoCount: this.unattributedDoCount,
+          gsCounts: new Map(this.gsCounts),
+          unattributedGsCount: this.unattributedGsCount,
+          patternCounts: new Map(this.patternCounts),
+          unattributedPatternCount: this.unattributedPatternCount,
+          args: [...this.args],
+          nonProcessedArgs: [...this.nonProcessedArgs],
+          containerStack: this.containerStack.map((frame) =>
+            frame.kind === 'dict' ? { kind: 'dict', expectingValue: frame.expectingValue } : { kind: 'array' },
+          ),
+        }
+      }
+      this.inlineState = 'dict'
+      return 'bi'
+    }
+
+    if (this.containerStack.length > 0) {
+      this.consumeDictValueIfExpected()
+      return 'none'
+    }
 
     if (token === 'null') {
       // Match pdfjs-dist `EvaluatorPreprocessor.read`: `if (obj !== null)` ignores `null`.
@@ -2182,25 +2319,6 @@ class DoOperatorScanner {
     if (!opSpec) {
       // Unknown command (or null prefix like `BM`/`BD`): pdfjs-dist ignores it and leaves `args` untouched.
       return 'none'
-    }
-
-    if (token === 'BI') {
-      if (!this.sawInlineImage) {
-        this.sawInlineImage = true
-        this.firstBiByteOffset = this.tokenStartByteOffset
-        this.preBiSnapshot = {
-          counts: new Map(this.counts),
-          unattributedDoCount: this.unattributedDoCount,
-          gsCounts: new Map(this.gsCounts),
-          unattributedGsCount: this.unattributedGsCount,
-          patternCounts: new Map(this.patternCounts),
-          unattributedPatternCount: this.unattributedPatternCount,
-          args: [...this.args],
-          nonProcessedArgs: [...this.nonProcessedArgs],
-        }
-      }
-      this.inlineState = 'dict'
-      return 'bi'
     }
 
     if (!opSpec.variableArgs) {
@@ -2368,7 +2486,14 @@ class DoOperatorScanner {
 
       if (this.mode === 'lt_pending') {
         if (byte === 0x3c) {
-          this.containerStack.push('dict')
+          // Match pdfjs-dist `Parser.getObj()`: discard `<<` in dict key position; enter nested dict otherwise.
+          const top = this.containerStack[this.containerStack.length - 1]
+          if (!top || top.kind === 'array') {
+            this.containerStack.push({ kind: 'dict', expectingValue: false })
+          } else if (top.expectingValue) {
+            top.expectingValue = false
+            this.containerStack.push({ kind: 'dict', expectingValue: false })
+          }
           this.mode = 'normal'
           continue
         }
@@ -2384,12 +2509,20 @@ class DoOperatorScanner {
       if (this.mode === 'gt_pending') {
         this.mode = 'normal'
         if (byte === 0x3e) {
-          if (this.containerStack[this.containerStack.length - 1] === 'dict') {
-            this.containerStack.pop()
-            if (this.containerStack.length === 0) this.pushArg({ kind: 'other' })
+          const top = this.containerStack[this.containerStack.length - 1]
+          if (top && top.kind === 'dict') {
+            if (!top.expectingValue) {
+              this.containerStack.pop()
+              if (this.containerStack.length === 0) this.pushArg({ kind: 'other' })
+            } else {
+              // Stray `>>` in dict value position satisfies the value without popping the dict.
+              top.expectingValue = false
+            }
           }
           continue
         }
+        // Single `>` inside dict value position satisfies the value.
+        this.consumeDictValueIfExpected()
       }
 
       if (this.mode === 'number') {
@@ -2561,13 +2694,23 @@ class DoOperatorScanner {
         continue
       }
       if (byte === 0x5b) {
-        this.containerStack.push('array')
+        // Match pdfjs-dist `Parser.getObj()`: discard `[` in dict key position; enter nested array otherwise.
+        const top = this.containerStack[this.containerStack.length - 1]
+        if (!top || top.kind === 'array') {
+          this.containerStack.push({ kind: 'array' })
+        } else if (top.expectingValue) {
+          top.expectingValue = false
+          this.containerStack.push({ kind: 'array' })
+        }
         continue
       }
       if (byte === 0x5d) {
-        if (this.containerStack[this.containerStack.length - 1] === 'array') {
+        const top = this.containerStack[this.containerStack.length - 1]
+        if (top && top.kind === 'array') {
           this.containerStack.pop()
           if (this.containerStack.length === 0) this.pushArg({ kind: 'other' })
+        } else if (top && top.kind === 'dict' && top.expectingValue) {
+          top.expectingValue = false
         }
         continue
       }
@@ -2580,6 +2723,7 @@ class DoOperatorScanner {
         continue
       }
       if (isPdfDelimiter(byte)) {
+        if (this.containerStack.length > 0) this.consumeDictValueIfExpected()
         continue
       }
       if (isPdfNumChar(byte)) {
@@ -4675,6 +4819,8 @@ function checkPdfFormInvocationBudget(
     || buf.includes('/AP')
     || buf.includes('/AcroForm')
     || buf.includes('/Type3')
+    || buf.includes('/SMask')
+    || buf.includes('/ExtGState')
     || buf.includes('#')
   for (const stream of evaluatedStreams) {
     if (hasAnyPotentiallyExecutable) break
@@ -5271,7 +5417,10 @@ function checkPdfFormInvocationBudget(
         const nestedFontType3 = fontOwnRes.resolved.scope ? fontOwnRes.resolved.scope.type3CharProcs : []
         const type3Key = `${glyphEntry.stream.id}@${glyphScope.id}:${fontOwnRes.resolved.scope?.id ?? 0}`
         if (visitingType3.has(type3Key)) {
-          return { ok: false, reason: 'too_many_form_invocations' }
+          // Match pdfjs-dist `seenRefs` cycle-breaker: a Type 3 font sharing the Page's
+          // `/Resources` dict (common in TeX/LaTeX/Ghostscript) or referencing itself is
+          // compiled once, not infinitely, so skip already-visiting entries without false-positiving.
+          continue
         }
         const cachedType3 = type3CostMemo.get(type3Key)
         if (cachedType3 !== undefined) {
@@ -5448,9 +5597,22 @@ function checkPdfFormInvocationBudget(
     trailingPartialToken: Buffer | null,
     trailingInComment: boolean,
     hadUnclosed: boolean,
+    scope?: ResourceScope,
   ): ContentsCarriedState => {
-    const trimmedArgs =
+    const rawTrimmed =
       endArgs.length > MAX_END_ARGS_CAPTURE ? endArgs.slice(endArgs.length - MAX_END_ARGS_CAPTURE) : endArgs
+    // Collapse irrelevant non-resource names to `other` so benign PDFs with varied
+    // font/color/marking names never thrash `contentsTransitionMemo`.
+    const trimmedArgs = scope
+      ? rawTrimmed.map((arg) =>
+          arg.kind === 'name'
+          && !scope.xobjects.has(arg.value)
+          && !scope.smasks.has(arg.value)
+          && !scope.patterns.has(arg.value)
+            ? ({ kind: 'other' } as const)
+            : arg,
+        )
+      : rawTrimmed
     const argsKey = trimmedArgs.map((a) => (a.kind === 'name' ? `n:${a.value}` : a.kind)).join(',')
     const tokKey = trailingPartialToken ? trailingPartialToken.toString('latin1') : ''
     const fingerprint = `${hadUnclosed ? 1 : 0}:${trailingInComment ? 1 : 0}:${tokKey}:${argsKey}`
@@ -5465,6 +5627,19 @@ function checkPdfFormInvocationBudget(
   }
 
   const contentsTransitionMemo = new Map<string, BoundaryTransitionResult>()
+  let multiStreamRescanBytesUsed = 0
+  const consumeMultiStreamRescanBytes = (bytes: number): PdfExpansionBudgetFailureReason | null => {
+    multiStreamRescanBytesUsed += bytes
+    if (multiStreamRescanBytesUsed > MAX_MULTI_STREAM_RESCAN_BYTES) {
+      return 'too_many_indirect_references'
+    }
+    return null
+  }
+  const cacheContentsTransition = (key: string, value: BoundaryTransitionResult): void => {
+    if (contentsTransitionMemo.size < MAX_CONTENTS_TRANSITION_MEMO_ENTRIES) {
+      contentsTransitionMemo.set(key, value)
+    }
+  }
 
   const collectContentsStreamGroups = (
     contentsVal: PdfValue | undefined,
@@ -5782,7 +5957,10 @@ function checkPdfFormInvocationBudget(
             }
 
             for (const prevState of carriedStates) {
-              if (prevState.hadUnclosed && hasExecResources && contentStream.smallBuf === null) {
+              if (prevState.hadUnclosed && hasExecResources) {
+                return { ok: false, reason: 'too_many_form_invocations' }
+              }
+              if (prevState.trailingInComment && hasExecResources && contentStream.smallBuf === null) {
                 return { ok: false, reason: 'too_many_form_invocations' }
               }
 
@@ -5827,8 +6005,14 @@ function checkPdfFormInvocationBudget(
                   nextArgs = wsRes.endArgs
                   nextInComment = wsRes.trailingInComment
                 }
-                const nextState = buildCarriedState(nextArgs, null, nextInComment, prevState.hadUnclosed)
-                contentsTransitionMemo.set(transKey, { cost, nextState })
+                const nextState = buildCarriedState(
+                  nextArgs,
+                  null,
+                  nextInComment,
+                  prevState.hadUnclosed,
+                  effectiveScope,
+                )
+                cacheContentsTransition(transKey, { cost, nextState })
                 if (cost > maxGroupCost) maxGroupCost = cost
                 if (pageTotal + maxGroupCost > maxAllowed) {
                   return { ok: false, reason: 'too_many_form_invocations' }
@@ -5841,6 +6025,8 @@ function checkPdfFormInvocationBudget(
               let candidateCost = 0
               let nextState: ContentsCarriedState
               if (contentStream.smallBuf !== null) {
+                const rescanFailure = consumeMultiStreamRescanBytes(contentStream.smallBuf.length)
+                if (rescanFailure) return { ok: false, reason: rescanFailure }
                 const fullScanner = new DoOperatorScanner(false)
                 fullScanner.loadCarriedState(prevState.endArgs, prevState.trailingInComment)
                 if (prevState.trailingPartialToken) {
@@ -5870,6 +6056,7 @@ function checkPdfFormInvocationBudget(
                   fullRes.trailingPartialToken,
                   fullRes.trailingInComment,
                   fullRes.endedUnclosed,
+                  effectiveScope,
                 )
               } else {
                 const internalRes = getSingleStreamCost(contentStream, effectiveScope, maxAllowed - pageTotal)
@@ -5881,6 +6068,8 @@ function checkPdfFormInvocationBudget(
                   && headChunk.length > 0
                   && (prevState.endArgs.length > 0 || prevState.trailingPartialToken !== null || prevState.trailingInComment)
                 ) {
+                  const rescanFailure = consumeMultiStreamRescanBytes(headChunk.length)
+                  if (rescanFailure) return { ok: false, reason: rescanFailure }
                   const junctionScanner = new DoOperatorScanner(false)
                   junctionScanner.loadCarriedState(prevState.endArgs, prevState.trailingInComment)
                   if (prevState.trailingPartialToken) junctionScanner.feed(prevState.trailingPartialToken)
@@ -5910,10 +6099,11 @@ function checkPdfFormInvocationBudget(
                   contentStream.trailingPartialToken,
                   contentStream.trailingInComment,
                   contentStream.endedUnclosed,
+                  effectiveScope,
                 )
               }
 
-              contentsTransitionMemo.set(transKey, { cost: candidateCost, nextState })
+              cacheContentsTransition(transKey, { cost: candidateCost, nextState })
               if (candidateCost > maxGroupCost) maxGroupCost = candidateCost
               if (pageTotal + maxGroupCost > maxAllowed) {
                 return { ok: false, reason: 'too_many_form_invocations' }
