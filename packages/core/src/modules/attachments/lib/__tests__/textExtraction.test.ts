@@ -605,6 +605,47 @@ describe('extractAttachmentContent', () => {
     expect(reportError).toHaveBeenCalledTimes(1)
   })
 
+  it('reports reader.cancel failures to telemetry while preserving truncated text and cleanup', async () => {
+    const reportError = jest.fn()
+    registerTelemetryRuntime(createMockTelemetryRuntime(reportError))
+    process.env.OM_ATTACHMENT_TEXT_EXTRACTION_MAX_CHARS = '8'
+    const cancelError = new Error('stream cancel failed')
+    const cancel = jest.fn().mockRejectedValue(cancelError)
+    const releaseLock = jest.fn()
+    const cleanup = jest.fn()
+    const destroy = jest.fn().mockResolvedValue(undefined)
+    const read = jest.fn().mockResolvedValueOnce({
+      done: false,
+      value: { items: [{ str: 'Hello world from truncated PDF' }] },
+    })
+    getPdfMock().getDocument.mockReturnValue({
+      promise: Promise.resolve({
+        numPages: 1,
+        getPage: jest.fn().mockResolvedValue({
+          streamTextContent: () => ({
+            getReader: () => ({ read, cancel, releaseLock }),
+          }),
+          cleanup,
+        }),
+      }),
+      destroy,
+    })
+
+    const filePath = await writeTempFile('cancel-fail.pdf', '%PDF-1.4\n%%EOF')
+    const { extractAttachmentContent } = await import('../textExtraction')
+    const result = await extractAttachmentContent({ filePath, mimeType: 'application/pdf' })
+    expect(result).toBe('Hello wo')
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(releaseLock).toHaveBeenCalledTimes(1)
+    expect(cleanup).toHaveBeenCalledTimes(1)
+    expect(destroy).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledWith(cancelError, {
+      module: 'attachments',
+      code: 'attachments.pdf_text_extraction_failed',
+    })
+  })
+
   it('cancels the real pdfjs-dist stream cleanly on early character-budget truncation without deadlocking destroy()', async () => {
     const doc = await PDFDocument.create()
     const font = await doc.embedFont(StandardFonts.Helvetica)

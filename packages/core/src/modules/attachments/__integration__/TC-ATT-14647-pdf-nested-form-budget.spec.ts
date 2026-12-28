@@ -1,34 +1,36 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   deleteAttachmentIfExists,
+  deleteAttachmentPartitionIfExists,
   uploadAttachmentFixture,
 } from '@open-mercato/core/helpers/integration/attachmentsFixtures'
 
 const PDF_MIME_TYPE = 'application/pdf'
 
-type ExtractionPartition = { code: string; createdId: string | null }
+type ExtractionPartition = { code: string; id: string }
 
-async function prepareExtractionPartition(
+async function createExtractionPartitionFixture(
   request: APIRequestContext,
   token: string,
-): Promise<ExtractionPartition | null> {
+): Promise<ExtractionPartition> {
   const code = `qa_pdf_form_budget_${Date.now()}`
   const createResponse = await apiRequest(request, 'POST', '/api/attachments/partitions', {
     token,
-    data: { code, title: 'QA PDF nested form budget', isPublic: false, requiresOcr: true },
+    data: {
+      code,
+      title: 'QA PDF nested form budget',
+      isPublic: false,
+      requiresOcr: true,
+      storageDriver: 'local',
+    },
   })
-  if (createResponse.status() === 201) {
-    const createBody = await readJsonSafe<{ item?: { id?: string } }>(createResponse)
-    return { code, createdId: createBody?.item?.id ?? null }
-  }
-  expect(createResponse.status(), 'partition creation is either allowed or managed by the environment').toBe(403)
-  const listResponse = await apiRequest(request, 'GET', '/api/attachments/partitions', { token })
-  const listBody = await readJsonSafe<{ items?: Array<{ code: string; requiresOcr?: boolean }> }>(listResponse)
-  const fallback = listBody?.items?.find((item) => item.code === 'privateAttachments')
-  return fallback?.requiresOcr ? { code: fallback.code, createdId: null } : null
+  expect(createResponse.status(), 'POST /api/attachments/partitions should return 201').toBe(201)
+  const createBody = await readJsonSafe<{ item?: { id?: string } }>(createResponse)
+  const id = expectId(createBody?.item?.id, 'Extraction partition fixture should include item.id')
+  return { code, id }
 }
 
 async function readAttachmentContent(
@@ -128,11 +130,7 @@ test.describe('TC-ATT-14647: PDF upload text extraction enforces nested Form XOb
     let partition: ExtractionPartition | null = null
 
     try {
-      partition = await prepareExtractionPartition(request, token)
-      if (!partition) {
-        test.skip(true, 'No partition with text extraction (requiresOcr) is available in this environment')
-        return
-      }
+      partition = await createExtractionPartitionFixture(request, token)
       const partitionCode = partition.code
 
       const normalMarker = `Normal PDF extraction verified ${Date.now()}`
@@ -170,11 +168,7 @@ test.describe('TC-ATT-14647: PDF upload text extraction enforces nested Form XOb
       for (const attachmentId of attachmentIds) {
         await deleteAttachmentIfExists(request, token, attachmentId)
       }
-      if (partition?.createdId) {
-        await apiRequest(request, 'DELETE', `/api/attachments/partitions?id=${encodeURIComponent(partition.createdId)}`, {
-          token,
-        })
-      }
+      await deleteAttachmentPartitionIfExists(request, token, partition?.id ?? null)
     }
   })
 })

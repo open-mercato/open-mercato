@@ -3781,5 +3781,109 @@ describe('pdfExpansionBudget', () => {
         expect(Date.now() - t0).toBeLessThan(1_000)
       }
     })
+
+    it('fails closed when inherited /DR, /DA, /Parent, or /AcroForm /Fields traversal exceeds the depth cap while allowing bounded inheritance', async () => {
+      // 1. Bounded widget /Parent chain (depth 32) passes when no further ancestor remains
+      {
+        const objs: Array<{ objNum: number; body: Buffer }> = [
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+          { objNum: 3, body: Buffer.from('<< /Type /Page /Parent 2 0 R /Annots [10 0 R] >>', 'latin1') },
+        ]
+        // Widget 10 -> Parent 11 -> ... -> Parent 42 (32 parent hops, root 42 has benign /DR and /DA)
+        for (let hop = 0; hop < 32; hop += 1) {
+          const objNum = 10 + hop
+          const nextNum = objNum + 1
+          const extra = hop === 0 ? '/Type /Annot /Subtype /Widget /FT /Tx /Rect [0 0 10 10] ' : ''
+          objs.push({ objNum, body: Buffer.from(`<< ${extra}/Parent ${nextNum} 0 R >>`, 'latin1') })
+        }
+        objs.push({
+          objNum: 42,
+          body: Buffer.from('<< /DR << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /DA (/Helv 12 Tf) >>', 'latin1'),
+        })
+        const res = await checkPdfExpansionBudget(buildRawPdf(objs), TEN_MB)
+        expect(res.ok).toBe(true)
+      }
+
+      // 2. Unfinished widget /DR inheritance past depth 32 fails closed with too_many_indirect_references
+      {
+        const objs: Array<{ objNum: number; body: Buffer }> = [
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+          { objNum: 3, body: Buffer.from('<< /Type /Page /Parent 2 0 R /Annots [10 0 R] >>', 'latin1') },
+        ]
+        // 33 parent hops (10 -> 11 -> ... -> 43): hits depth cap with ancestor 43 still remaining
+        for (let hop = 0; hop < 33; hop += 1) {
+          const objNum = 10 + hop
+          const nextNum = objNum + 1
+          const extra = hop === 0 ? '/Type /Annot /Subtype /Widget /FT /Tx /Rect [0 0 10 10] ' : ''
+          objs.push({ objNum, body: Buffer.from(`<< ${extra}/Parent ${nextNum} 0 R >>`, 'latin1') })
+        }
+        objs.push({
+          objNum: 43,
+          body: Buffer.from('<< /DR << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>', 'latin1'),
+        })
+        const res = await checkPdfExpansionBudget(buildRawPdf(objs), TEN_MB)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('too_many_indirect_references')
+      }
+
+      // 3. Unfinished widget /DA inheritance past depth 32 fails closed (even when widget has its own /DR)
+      {
+        const objs: Array<{ objNum: number; body: Buffer }> = [
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+          { objNum: 3, body: Buffer.from('<< /Type /Page /Parent 2 0 R /Annots [10 0 R] >>', 'latin1') },
+        ]
+        for (let hop = 0; hop < 33; hop += 1) {
+          const objNum = 10 + hop
+          const nextNum = objNum + 1
+          const extra = hop === 0
+            ? '/Type /Annot /Subtype /Widget /FT /Tx /Rect [0 0 10 10] /DR << >> '
+            : ''
+          objs.push({ objNum, body: Buffer.from(`<< ${extra}/Parent ${nextNum} 0 R >>`, 'latin1') })
+        }
+        objs.push({ objNum: 43, body: Buffer.from('<< /DA (/Helv 12 Tf) >>', 'latin1') })
+        const res = await checkPdfExpansionBudget(buildRawPdf(objs), TEN_MB)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('too_many_indirect_references')
+      }
+
+      // 4. Unfinished /AcroForm /Fields /Kids traversal past depth 32 fails closed
+      {
+        const objs: Array<{ objNum: number; body: Buffer }> = [
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [10 0 R] >> >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+          { objNum: 3, body: Buffer.from('<< /Type /Page /Parent 2 0 R >>', 'latin1') },
+        ]
+        // Depth 0..33 = 34 levels of /Kids (node 43 at depth 33 exceeds MAX_PARENT_RESOURCES_DEPTH=32)
+        for (let depth = 0; depth < 33; depth += 1) {
+          const objNum = 10 + depth
+          objs.push({ objNum, body: Buffer.from(`<< /FT /Tx /Kids [${objNum + 1} 0 R] >>`, 'latin1') })
+        }
+        objs.push({ objNum: 43, body: Buffer.from('<< /FT /Tx /DA (/Helv 12 Tf) >>', 'latin1') })
+        const res = await checkPdfExpansionBudget(buildRawPdf(objs), TEN_MB)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('too_many_indirect_references')
+      }
+
+      // 5. Unfinished orphan page /Parent resource inheritance past depth 32 fails closed
+      {
+        const objs: Array<{ objNum: number; body: Buffer }> = [
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [] /Count 0 >>', 'latin1') },
+          { objNum: 3, body: Buffer.from('<< /Type /Page /Parent 10 0 R /Contents 4 0 R >>', 'latin1') },
+          { objNum: 4, body: makeStreamBody('', Buffer.from('q /F1 Do Q', 'latin1')) },
+        ]
+        for (let hop = 0; hop < 33; hop += 1) {
+          const objNum = 10 + hop
+          objs.push({ objNum, body: Buffer.from(`<< /Type /Pages /Parent ${objNum + 1} 0 R >>`, 'latin1') })
+        }
+        objs.push({ objNum: 43, body: Buffer.from('<< /Type /Pages /Resources << >> >>', 'latin1') })
+        const res = await checkPdfExpansionBudget(buildRawPdf(objs), TEN_MB)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('too_many_indirect_references')
+      }
+    })
   })
 })

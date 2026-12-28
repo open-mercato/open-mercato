@@ -5472,6 +5472,7 @@ function checkPdfFormInvocationBudget(
     || buf.includes('/SMask')
     || buf.includes('/ExtGState')
     || buf.includes('/DA')
+    || buf.includes('/DR')
     || buf.includes('#')
   for (const stream of evaluatedStreams) {
     if (hasAnyPotentiallyExecutable) break
@@ -5900,14 +5901,18 @@ function checkPdfFormInvocationBudget(
   ): { ok: true; scope: ResourceScope | null } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
     // Match pdfjs-dist `Page.#getInheritableProperty("Resources")` (`stopWhenFound: false`):
     // walk all ancestor `/Pages` nodes and merge every `/Resources` dict with `mergeSubDicts`.
+    // Fail closed if ancestry remains beyond `MAX_PARENT_RESOURCES_DEPTH`.
     let currentParent = dict.get('Parent')
     const visitedParents = new Set<string>()
     let accumulated: ResourceScope | null = null
-    for (let depth = 0; depth < MAX_PARENT_RESOURCES_DEPTH && currentParent; depth += 1) {
+    for (let depth = 0; currentParent && currentParent.kind !== 'null'; depth += 1) {
       if (currentParent.kind === 'ref') {
         const key = `${currentParent.objNum}:${currentParent.genNum}`
         if (visitedParents.has(key)) break
         visitedParents.add(key)
+      }
+      if (depth >= MAX_PARENT_RESOURCES_DEPTH) {
+        return { ok: false, reason: 'too_many_indirect_references' }
       }
       const resolved = resolveValues(currentParent)
       if (!resolved.ok) return resolved
@@ -6404,11 +6409,14 @@ function checkPdfFormInvocationBudget(
     }
     let currentParent = dict.get('Parent')
     const visitedParents = new Set<string>()
-    for (let depth = 0; depth < MAX_PARENT_RESOURCES_DEPTH && currentParent; depth += 1) {
+    for (let depth = 0; currentParent && currentParent.kind !== 'null'; depth += 1) {
       if (currentParent.kind === 'ref') {
         const key = `${currentParent.objNum}:${currentParent.genNum}`
         if (visitedParents.has(key)) break
         visitedParents.add(key)
+      }
+      if (depth >= MAX_PARENT_RESOURCES_DEPTH) {
+        return { ok: false, reason: 'too_many_indirect_references' }
       }
       const resolved = resolveValues(currentParent)
       if (!resolved.ok) return resolved
@@ -6557,11 +6565,14 @@ function checkPdfFormInvocationBudget(
     }
     let currentParent = dict.get('Parent')
     const visitedParents = new Set<string>()
-    for (let depth = 0; depth < MAX_PARENT_RESOURCES_DEPTH && currentParent; depth += 1) {
+    for (let depth = 0; currentParent && currentParent.kind !== 'null'; depth += 1) {
       if (currentParent.kind === 'ref') {
         const key = `${currentParent.objNum}:${currentParent.genNum}`
         if (visitedParents.has(key)) break
         visitedParents.add(key)
+      }
+      if (depth >= MAX_PARENT_RESOURCES_DEPTH) {
+        return { ok: false, reason: 'too_many_indirect_references' }
       }
       const resolved = resolveValues(currentParent)
       if (!resolved.ok) return resolved
@@ -7152,12 +7163,16 @@ function checkPdfFormInvocationBudget(
           fieldRef: PdfValue,
           depth: number,
         ): { ok: true; cost: number } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
-          if (depth > MAX_PARENT_RESOURCES_DEPTH) return { ok: true, cost: 0 }
           const workFailure = consumeFormWork()
           if (workFailure) return { ok: false, reason: workFailure }
           const refKey = fieldRef.kind === 'ref' ? `${fieldRef.objNum}:${fieldRef.genNum}` : null
           if (refKey) {
             if (visitedFieldKeys.has(refKey)) return { ok: true, cost: 0 }
+          }
+          if (depth > MAX_PARENT_RESOURCES_DEPTH) {
+            return { ok: false, reason: 'too_many_indirect_references' }
+          }
+          if (refKey) {
             visitedFieldKeys.add(refKey)
           }
           const fieldResolved = resolveValues(fieldRef)

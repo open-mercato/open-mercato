@@ -188,7 +188,13 @@ async function extractPdfText(filePath: string): Promise<string | null> {
           } finally {
             if (!streamDone) {
               // pdfjs-dist requires an Error reason and keeps sink.ready pending until cancelled.
-              await reader.cancel(new Error('PDF text extraction budget reached')).catch(() => undefined)
+              await reader.cancel(new Error('PDF text extraction budget reached')).catch((cancelError) => {
+                logger.warn('Failed to cancel PDF text stream reader after reaching budget', {
+                  filePath,
+                  err: cancelError,
+                })
+                reportPdfExtractionError(cancelError)
+              })
             }
             reader.releaseLock()
           }
