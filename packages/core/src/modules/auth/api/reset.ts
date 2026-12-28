@@ -12,8 +12,9 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { User } from '@open-mercato/core/modules/auth/data/entities'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import {
+  MAX_UNHINTED_STAFF_RESET_TARGETS,
+  filterAndSortStaffResetCandidates,
   isEligibleStaffResetTarget,
-  selectUnhintedStaffResetTargets,
 } from '@open-mercato/core/modules/auth/lib/multiTenantEmail'
 import { sendStaffCredentialEmail } from '@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail'
 import ResetPasswordEmail from '@open-mercato/core/modules/auth/emails/ResetPasswordEmail'
@@ -44,25 +45,25 @@ const resetIpRateLimitConfig = readEndpointRateLimitConfig('RESET_IP', {
 })
 // validation via requestPasswordResetSchema
 
-async function findStaffResetTargets(
+async function findStaffResetCandidates(
   authService: AuthService,
   email: string,
   tenantId?: string,
-): Promise<{ targets: User[]; useDirectTenantLookup: boolean }> {
+): Promise<{ candidates: User[]; useDirectTenantLookup: boolean }> {
   if (tenantId) {
     const user = await authService.findUserByEmailAndTenant(email, tenantId)
     if (!user || !isEligibleStaffResetTarget(user)) {
-      return { targets: [], useDirectTenantLookup: true }
+      return { candidates: [], useDirectTenantLookup: true }
     }
-    return { targets: [user], useDirectTenantLookup: true }
+    return { candidates: [user], useDirectTenantLookup: true }
   }
   const users = await authService.findUsersByEmail(email)
-  const targets = selectUnhintedStaffResetTargets(users)
+  const candidates = filterAndSortStaffResetCandidates(users)
   // Keep single-row unhinted calls identical (`tenantId = undefined`) so
   // single-tenant callers retain exact compatibility; when multiple rows share
   // the address (including filtered deactivated rows), pass each target's
   // tenantId so `requestPasswordReset` resolves each account unambiguously.
-  return { targets, useDirectTenantLookup: users.length > 1 }
+  return { candidates, useDirectTenantLookup: users.length > 1 }
 }
 
 export async function POST(req: Request) {
@@ -111,35 +112,67 @@ export async function POST(req: Request) {
           const container = await createRequestContainer()
           const authService = container.resolve<AuthService>('authService')
           const em = container.resolve<EntityManager | null>('em')
-          const { targets, useDirectTenantLookup } = await findStaffResetTargets(
+          const { candidates, useDirectTenantLookup } = await findStaffResetCandidates(
             authService,
             requestedEmail,
             requestedTenantId,
           )
-          if (targets.length === 0) return []
+          if (candidates.length === 0) return []
+          // Filter inactive/soft-deleted tenants BEFORE capping at
+          // MAX_UNHINTED_STAFF_RESET_TARGETS so stale inactive tenants can never
+          // evict an active tenant from receiving password reset links.
+          const tenantActiveCache = new Map<string, boolean>()
           const activeTargets: User[] = []
-          for (const target of targets) {
-            if (em && !(await isStaffTenantActive(em, target.tenantId))) continue
-            activeTargets.push(target)
+          for (const candidate of candidates) {
+            if (em) {
+              const tenantKey = candidate.tenantId == null ? null : String(candidate.tenantId)
+              let active = tenantKey !== null ? tenantActiveCache.get(tenantKey) : undefined
+              if (active === undefined) {
+                try {
+                  active = await isStaffTenantActive(em, candidate.tenantId)
+                  if (tenantKey !== null) tenantActiveCache.set(tenantKey, active)
+                } catch (error) {
+                  reportResetFailure(
+                    'Password reset background work failed',
+                    isEncryptionUnavailableError(error) ? 'auth.encryption_unavailable' : 'auth.reset_failed',
+                  )
+                  continue
+                }
+              }
+              if (!active) continue
+            }
+            activeTargets.push(candidate)
+            if (activeTargets.length >= MAX_UNHINTED_STAFF_RESET_TARGETS) break
           }
           if (activeTargets.length === 0) return []
-          if (!bypassEmailBudget) {
-            const allowed = await consumeStaffResetEmailBudget(container, { email: requestedEmail })
-            if (!allowed) {
-              logger.warn('Staff password reset email budget exhausted', {
-                code: 'auth.reset_email_budget_exhausted',
-              })
-              return []
-            }
-          }
           const resets: IssuedReset[] = []
           for (const target of activeTargets) {
+            // Enforce the per-recipient outbound email budget per target
+            // (oldest-first) so colliding tenants cannot amplify outbound mail
+            // past RESET_EMAIL_RECIPIENT.points.
+            if (!bypassEmailBudget) {
+              const allowed = await consumeStaffResetEmailBudget(container, { email: requestedEmail })
+              if (!allowed) {
+                logger.warn('Staff password reset email budget exhausted', {
+                  code: 'auth.reset_email_budget_exhausted',
+                })
+                break
+              }
+            }
             try {
               let issued: IssuedReset | null = null
               if (requestedTenantId) {
                 issued = await authService.requestPasswordReset(requestedEmail, requestedTenantId)
               } else if (!useDirectTenantLookup) {
                 issued = await authService.requestPasswordReset(requestedEmail, undefined)
+                // Handle concurrent colliding insert between lookup and issuance.
+                if (!issued) {
+                  if (target.tenantId) {
+                    issued = await authService.requestPasswordReset(requestedEmail, String(target.tenantId))
+                  } else if (typeof authService.requestPasswordResetForUser === 'function') {
+                    issued = await authService.requestPasswordResetForUser(target)
+                  }
+                }
               } else if (target.tenantId) {
                 issued = await authService.requestPasswordReset(requestedEmail, String(target.tenantId))
               } else if (typeof authService.requestPasswordResetForUser === 'function') {

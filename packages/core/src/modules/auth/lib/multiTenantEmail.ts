@@ -32,6 +32,11 @@ export type StaffLoginResolution<TUser extends StaffLoginCandidateUser> =
   | { ok: true; user: TUser; proof: PasswordSessionProof }
   | { ok: false; auditUser: TUser | null; reason: StaffLoginFailureReason }
 
+function normalizePositiveCap(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.max(1, Math.floor(value))
+}
+
 export function isInteractiveStaffUser(user: Pick<User, 'kind'>): boolean {
   return user.kind !== 'agent' && user.kind !== 'service'
 }
@@ -93,8 +98,9 @@ export function sortStaffUsersOldestFirst<T extends Pick<User, 'id' | 'createdAt
       if (a.createdAtMs !== null && b.createdAtMs === null) return -1
       if (a.createdAtMs === null && b.createdAtMs !== null) return 1
       if (a.createdAtMs !== null && b.createdAtMs !== null) {
-        const idCmp = String(a.user.id).localeCompare(String(b.user.id))
-        if (idCmp !== 0) return idCmp
+        const idA = String(a.user.id)
+        const idB = String(b.user.id)
+        if (idA !== idB) return idA < idB ? -1 : 1
       }
       return a.index - b.index
     })
@@ -115,7 +121,17 @@ function deduplicateUsersById<T extends Pick<User, 'id'>>(users: readonly T[]): 
 
 /**
  * Resolves an unhinted staff password sign-in across potentially multiple
- * tenants while keeping the password verification work constant.
+ * tenants while keeping password verification work constant (when
+ * `padToMaxChecks` is true, the default).
+ *
+ * When more than `maxChecks` active password accounts share an email, active
+ * tenants are prioritized ahead of inactive tenants (oldest-first within each
+ * group) so deactivated/soft-deleted tenants cannot evict an active account
+ * from the bounded verification window. Note: if > `maxChecks` active-tenant
+ * accounts share an email and both an in-window oldest account and a truncated
+ * later account share the exact same password, the oldest in-window account
+ * still resolves rather than letting an attacker who creates `maxChecks` rows
+ * re-open the cross-tenant sign-in DoS (#14643).
  */
 export async function resolveUnhintedStaffLoginCandidate<TUser extends StaffLoginCandidateUser>(params: {
   users: readonly TUser[]
@@ -123,14 +139,46 @@ export async function resolveUnhintedStaffLoginCandidate<TUser extends StaffLogi
   verifyPassword: (user: TUser | null, password: string) => Promise<boolean>
   isTenantActive: (tenantId: string | null | undefined) => Promise<boolean>
   maxChecks?: number
+  padToMaxChecks?: boolean
 }): Promise<StaffLoginResolution<TUser>> {
-  const maxChecks = Math.max(1, params.maxChecks ?? MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+  const maxChecks = normalizePositiveCap(params.maxChecks, MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+  const padToMaxChecks = params.padToMaxChecks !== false
   const ordered = deduplicateUsersById(sortStaffUsersOldestFirst(params.users))
   const eligible = ordered.filter(isEligibleStaffPasswordLoginCandidate)
-  const candidatesToCheck = eligible.slice(0, maxChecks)
+
+  const tenantActiveCache = new Map<string, boolean>()
+  const checkTenantActive = async (tenantId: string | null | undefined): Promise<boolean> => {
+    if (tenantId == null) return params.isTenantActive(tenantId)
+    const key = String(tenantId)
+    const cached = tenantActiveCache.get(key)
+    if (cached !== undefined) return cached
+    const active = await params.isTenantActive(tenantId)
+    tenantActiveCache.set(key, active)
+    return active
+  }
+
+  let prioritizedEligible = eligible
+  if (eligible.length > maxChecks) {
+    const activeTenantCandidates: TUser[] = []
+    const inactiveTenantCandidates: TUser[] = []
+    for (const candidate of eligible) {
+      if (await checkTenantActive(candidate.tenantId)) {
+        activeTenantCandidates.push(candidate)
+      } else {
+        inactiveTenantCandidates.push(candidate)
+      }
+      if (activeTenantCandidates.length >= maxChecks) break
+    }
+    prioritizedEligible = activeTenantCandidates.length >= maxChecks
+      ? activeTenantCandidates
+      : [...activeTenantCandidates, ...inactiveTenantCandidates]
+  }
+
+  const candidatesToCheck = prioritizedEligible.slice(0, maxChecks)
+  const totalChecks = padToMaxChecks ? maxChecks : candidatesToCheck.length
 
   const passwordMatches: Array<{ user: TUser; proof: PasswordSessionProof }> = []
-  for (let i = 0; i < maxChecks; i += 1) {
+  for (let i = 0; i < totalChecks; i += 1) {
     const candidate = candidatesToCheck[i] ?? null
     if (candidate) {
       const proof = capturePasswordSessionProof(candidate)
@@ -145,7 +193,7 @@ export async function resolveUnhintedStaffLoginCandidate<TUser extends StaffLogi
 
   const activeMatches: Array<{ user: TUser; proof: PasswordSessionProof }> = []
   for (const match of passwordMatches) {
-    if (await params.isTenantActive(match.user.tenantId)) {
+    if (await checkTenantActive(match.user.tenantId)) {
       activeMatches.push(match)
     }
   }
@@ -160,16 +208,31 @@ export async function resolveUnhintedStaffLoginCandidate<TUser extends StaffLogi
 
   // Only attribute a failure to a specific account/tenant when unambiguous so
   // cross-tenant failures never leak into another tenant's audit stream.
-  if (eligible.length === 0 && ordered.length === 1 && ordered[0].isConfirmed === false) {
+  if (
+    eligible.length === 0
+    && ordered.length === 1
+    && isInteractiveStaffUser(ordered[0])
+    && ordered[0].isConfirmed === false
+  ) {
     return { ok: false, auditUser: ordered[0], reason: 'account_deactivated' }
   }
   if (passwordMatches.length === 1 && activeMatches.length === 0) {
     return { ok: false, auditUser: passwordMatches[0].user, reason: 'tenant_unavailable' }
   }
-  if (eligible.length === 1 && passwordMatches.length === 0) {
+  if (ordered.length === 1 && eligible.length === 1 && passwordMatches.length === 0) {
     return { ok: false, auditUser: eligible[0], reason: 'invalid_password' }
   }
   return { ok: false, auditUser: null, reason: 'invalid_credentials' }
+}
+
+/**
+ * Returns all eligible active interactive staff accounts for password reset,
+ * deduplicated and ordered oldest-first (before tenant-active filtering and capping).
+ */
+export function filterAndSortStaffResetCandidates<
+  TUser extends Pick<User, 'id' | 'isConfirmed' | 'kind' | 'createdAt'>,
+>(users: readonly TUser[]): TUser[] {
+  return deduplicateUsersById(sortStaffUsersOldestFirst(users)).filter(isEligibleStaffResetTarget)
 }
 
 /**
@@ -182,8 +245,6 @@ export function selectUnhintedStaffResetTargets<
   users: readonly TUser[],
   maxTargets: number = MAX_UNHINTED_STAFF_RESET_TARGETS,
 ): TUser[] {
-  const limit = Math.max(1, maxTargets)
-  return deduplicateUsersById(sortStaffUsersOldestFirst(users))
-    .filter(isEligibleStaffResetTarget)
-    .slice(0, limit)
+  const limit = normalizePositiveCap(maxTargets, MAX_UNHINTED_STAFF_RESET_TARGETS)
+  return filterAndSortStaffResetCandidates(users).slice(0, limit)
 }

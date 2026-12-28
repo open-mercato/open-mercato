@@ -12,8 +12,10 @@ import { sendSystemEmail } from '@open-mercato/core/modules/communication_channe
 import { registerSystemEmailProviderConfigResolver } from '@open-mercato/core/modules/communication_channels/lib/system-email-provider-config'
 
 const mockRequestPasswordReset = jest.fn()
+const mockRequestPasswordResetForUser = jest.fn()
 const mockFindUsersByEmail = jest.fn()
 const mockFindUserByEmailAndTenant = jest.fn()
+let mockEm: Record<string, unknown> | null = null
 const mockSendEmail = jest.fn()
 const mockCheckAuthRateLimit = jest.fn()
 const mockIsUserEffectivelySuperAdmin = jest.fn()
@@ -30,10 +32,12 @@ const mockContainer = {
     if (name === 'authService') {
       return {
         requestPasswordReset: mockRequestPasswordReset,
+        requestPasswordResetForUser: mockRequestPasswordResetForUser,
         findUsersByEmail: mockFindUsersByEmail,
         findUserByEmailAndTenant: mockFindUserByEmailAndTenant,
       }
     }
+    if (name === 'em') return mockEm
     return null
   }),
 }
@@ -157,6 +161,8 @@ describe('POST /api/auth/reset', () => {
     mockIsUserEffectivelySuperAdmin.mockResolvedValue(false)
     mockFindUsersByEmail.mockReset()
     mockFindUserByEmailAndTenant.mockReset()
+    mockRequestPasswordResetForUser.mockReset()
+    mockEm = null
     mockFindUsersByEmail.mockResolvedValue([tenantUser])
     mockFindUserByEmailAndTenant.mockResolvedValue(tenantUser)
     mockRequestPasswordReset.mockResolvedValue({
@@ -592,7 +598,7 @@ describe('POST /api/auth/reset', () => {
 
       expect(res.status).toBe(200)
       expect(await res.json()).toEqual({ ok: true })
-      expect(mockConsumeStaffResetEmailBudget).toHaveBeenCalledTimes(1)
+      expect(mockConsumeStaffResetEmailBudget).toHaveBeenCalledTimes(2)
       expect(mockRequestPasswordReset).toHaveBeenCalledTimes(2)
       expect(mockRequestPasswordReset).toHaveBeenNthCalledWith(1, 'staff@example.com', 'tenant-a')
       expect(mockRequestPasswordReset).toHaveBeenNthCalledWith(2, 'staff@example.com', 'tenant-b')
@@ -668,6 +674,72 @@ describe('POST /api/auth/reset', () => {
       expect(mockRequestPasswordReset).toHaveBeenNthCalledWith(1, 'staff@example.com', 'tenant-oldest')
       // tenant-0 failed, remaining MAX - 1 tenants still succeeded
       expect(mockSendEmail).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_RESET_TARGETS - 1)
+    })
+
+    test('stops issuing multi-tenant resets as soon as per-recipient email budget exhausts (#14643)', async () => {
+      const userA = { id: 'user-a', email: 'staff@example.com', tenantId: 'tenant-a', organizationId: 'org-a', isConfirmed: true, createdAt: new Date('2025-01-01T00:00:00.000Z') }
+      const userB = { id: 'user-b', email: 'staff@example.com', tenantId: 'tenant-b', organizationId: 'org-b', isConfirmed: true, createdAt: new Date('2026-01-01T00:00:00.000Z') }
+      mockFindUsersByEmail.mockResolvedValueOnce([userB, userA])
+      mockConsumeStaffResetEmailBudget.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+      mockRequestPasswordReset.mockResolvedValueOnce({ user: userA, token: 'token-a' })
+
+      const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
+
+      expect(res.status).toBe(200)
+      expect(mockConsumeStaffResetEmailBudget).toHaveBeenCalledTimes(2)
+      expect(mockRequestPasswordReset).toHaveBeenCalledTimes(1)
+      expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com', 'tenant-a')
+      expect(mockSendEmail).toHaveBeenCalledTimes(1)
+    })
+
+    test('skips inactive tenants before applying the unhinted reset cap so stale tenants cannot evict an active tenant (#14643)', async () => {
+      mockEm = {}
+      const inactiveUsers = Array.from({ length: MAX_UNHINTED_STAFF_RESET_TARGETS }, (_, idx) => ({
+        id: `user-inactive-${idx}`,
+        email: 'staff@example.com',
+        tenantId: `tenant-inactive-${idx}`,
+        organizationId: `org-inactive-${idx}`,
+        isConfirmed: true,
+        createdAt: new Date(Date.UTC(2024, 0, idx + 1)),
+      }))
+      const activeUser = {
+        id: 'user-active',
+        email: 'staff@example.com',
+        tenantId: 'tenant-active',
+        organizationId: 'org-active',
+        isConfirmed: true,
+        createdAt: new Date('2026-06-01T00:00:00.000Z'),
+      }
+      mockFindUsersByEmail.mockResolvedValueOnce([...inactiveUsers, activeUser])
+      mockFindOneWithDecryption.mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: string }) => (
+        where?.id === 'tenant-active' ? { id: 'tenant-active' } : null
+      ))
+      mockRequestPasswordReset.mockResolvedValueOnce({ user: activeUser, token: 'token-active' })
+
+      const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
+
+      expect(res.status).toBe(200)
+      expect(mockRequestPasswordReset).toHaveBeenCalledTimes(1)
+      expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com', 'tenant-active')
+      expect(mockSendEmail).toHaveBeenCalledTimes(1)
+      expect(mockResetPasswordEmail).toHaveBeenCalledWith(expect.objectContaining({
+        resetUrl: 'https://app.example.com/reset/token-active?tenant=tenant-active',
+      }))
+    })
+
+    test('uses requestPasswordResetForUser for a tenantless user colliding with a tenant-bound account (#14643)', async () => {
+      const tenantlessUser = { id: 'user-null', email: 'staff@example.com', tenantId: null, organizationId: null, isConfirmed: true }
+      const tenantBoundUser = { id: 'user-t1', email: 'staff@example.com', tenantId: 'tenant-1', organizationId: 'org-1', isConfirmed: true }
+      mockFindUsersByEmail.mockResolvedValueOnce([tenantlessUser, tenantBoundUser])
+      mockRequestPasswordResetForUser.mockResolvedValueOnce({ user: tenantlessUser, token: 'tok-null' })
+      mockRequestPasswordReset.mockResolvedValueOnce({ user: tenantBoundUser, token: 'tok-t1' })
+
+      const res = await runReset(makeResetRequest('https://app.example.com/api/auth/reset'))
+
+      expect(res.status).toBe(200)
+      expect(mockRequestPasswordResetForUser).toHaveBeenCalledWith(tenantlessUser)
+      expect(mockRequestPasswordReset).toHaveBeenCalledWith('staff@example.com', 'tenant-1')
+      expect(mockSendEmail).toHaveBeenCalledTimes(2)
     })
   })
 })

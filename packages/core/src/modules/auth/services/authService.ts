@@ -258,6 +258,7 @@ export class AuthService {
         || currentUser.isConfirmed === false
         || currentUser.kind === 'agent'
         || currentUser.kind === 'service'
+        || !(await isStaffTenantActive(txEm, currentUser.tenantId))
       ) return null
       const rawToken = generateAuthToken()
       const tokenHash = hashAuthToken(rawToken)

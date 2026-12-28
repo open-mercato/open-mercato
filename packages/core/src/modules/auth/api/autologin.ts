@@ -15,6 +15,7 @@ import {
   isInteractiveStaffUser,
   resolveUnhintedStaffLoginCandidate,
 } from '@open-mercato/core/modules/auth/lib/multiTenantEmail'
+import { isPasswordHasherBusyError } from '@open-mercato/shared/lib/auth/passwordHasher'
 import type { User } from '@open-mercato/core/modules/auth/data/entities'
 
 export const metadata = { requireAuth: false }
@@ -48,34 +49,45 @@ export async function GET(req: Request) {
 
   let user: User | null = null
   let proof: PasswordSessionProof | null = null
-  if (credentials.tenantId) {
-    const hintedUser = await auth.findUserByEmailAndTenant(credentials.email, credentials.tenantId)
-    const hintedProof = hintedUser ? capturePasswordSessionProof(hintedUser) : null
-    const ok = await auth.verifyPassword(hintedUser, credentials.password)
-    const tenantActive = hintedUser ? await isStaffTenantActive(container.resolve('em'), hintedUser.tenantId) : false
-    if (
-      hintedUser
-      && hintedProof
-      && ok
-      && isInteractiveStaffUser(hintedUser)
-      && hintedUser.isConfirmed !== false
-      && tenantActive
-    ) {
-      user = hintedUser
-      proof = hintedProof
+  try {
+    if (credentials.tenantId) {
+      const hintedUser = await auth.findUserByEmailAndTenant(credentials.email, credentials.tenantId)
+      const hintedProof = hintedUser ? capturePasswordSessionProof(hintedUser) : null
+      const ok = await auth.verifyPassword(hintedUser, credentials.password)
+      const tenantActive = hintedUser ? await isStaffTenantActive(container.resolve('em'), hintedUser.tenantId) : false
+      if (
+        hintedUser
+        && hintedProof
+        && ok
+        && isInteractiveStaffUser(hintedUser)
+        && hintedUser.isConfirmed !== false
+        && tenantActive
+      ) {
+        user = hintedUser
+        proof = hintedProof
+      }
+    } else {
+      const users = await auth.findUsersByEmail(credentials.email)
+      const resolution = await resolveUnhintedStaffLoginCandidate({
+        users,
+        password: credentials.password,
+        verifyPassword: (candidate, pwd) => auth.verifyPassword(candidate, pwd),
+        isTenantActive: (candidateTenantId) => isStaffTenantActive(container.resolve('em'), candidateTenantId),
+        // Autologin reads server-side env credentials, not caller input, so
+        // dummy timing-equalizer padding is unnecessary and avoids extra load.
+        padToMaxChecks: false,
+      })
+      if (resolution.ok) {
+        user = resolution.user
+        proof = resolution.proof
+      }
     }
-  } else {
-    const users = await auth.findUsersByEmail(credentials.email)
-    const resolution = await resolveUnhintedStaffLoginCandidate({
-      users,
-      password: credentials.password,
-      verifyPassword: (candidate, pwd) => auth.verifyPassword(candidate, pwd),
-      isTenantActive: (candidateTenantId) => isStaffTenantActive(container.resolve('em'), candidateTenantId),
-    })
-    if (resolution.ok) {
-      user = resolution.user
-      proof = resolution.proof
+  } catch (error) {
+    if (isPasswordHasherBusyError(error)) {
+      logger.warn('OM_AUTOLOGIN password verification capacity exhausted; falling back to login')
+      return buildSafeRedirectResponse(req, '/login')
     }
+    throw error
   }
 
   if (!user || !proof) {

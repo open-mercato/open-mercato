@@ -1199,6 +1199,29 @@ describe('account enumeration hardening (issue #2242)', () => {
       authServiceMock.verifyPassword.mockImplementation(async () => true)
     }
   })
+
+  test('does not attribute failed unhinted login events to tenant A when a deactivated or invited colliding row exists in tenant B', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, OM_AUTH_SIGN_IN_DURABLE_EVENTS: 'true' })
+    const userA = { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: true }
+    const deactivatedB = { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: randomUUID(), isConfirmed: false }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([userA, deactivatedB])
+    authServiceMock.verifyPassword.mockResolvedValueOnce(false)
+
+    const res = await POST(loginRequest())
+
+    expect(res.status).toBe(401)
+    expect(emitAuthEvent).toHaveBeenCalledWith(
+      'auth.login.failed',
+      expect.objectContaining({
+        email: 'user@example.com',
+        userId: null,
+        tenantId: null,
+        organizationId: null,
+        reason: 'invalid_credentials',
+      }),
+      expect.objectContaining({ tenantId: null, organizationId: null, persistent: true }),
+    )
+  })
 })
 
 describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/auth/login — password work profile across rejections (%s)', (scheduleMode) => {

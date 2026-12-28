@@ -173,6 +173,91 @@ describe('multiTenantEmail helpers', () => {
       expect(result).toMatchObject({ ok: true, user: victim })
       expect(verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
     })
+
+    it('prioritizes active tenants ahead of inactive tenants when eligible rows exceed the cap', async () => {
+      const inactiveRows = Array.from({ length: MAX_UNHINTED_STAFF_PASSWORD_CHECKS }, (_, i) =>
+        makeUser({
+          id: `inactive-${i}`,
+          tenantId: `tenant-inactive-${i}`,
+          createdAt: new Date(Date.UTC(2024, 0, i + 1)),
+        }),
+      )
+      const activeVictim = makeUser({
+        id: 'active-victim',
+        tenantId: 'tenant-active',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      })
+      const verifyPassword = jest.fn(async (u: StaffLoginCandidateUser | null) => u?.id === 'active-victim')
+
+      const result = await resolveUnhintedStaffLoginCandidate({
+        users: [...inactiveRows, activeVictim],
+        password: 'victim-password',
+        verifyPassword,
+        isTenantActive: async (tid) => tid === 'tenant-active',
+      })
+
+      expect(result).toMatchObject({ ok: true, user: activeVictim })
+      expect(verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    })
+
+    it('does not leak cross-tenant audit attribution on wrong password when a second deactivated or invited row exists', async () => {
+      const activeA = makeUser({ id: 'a', tenantId: 'tenant-a' })
+      const deactivatedB = makeUser({ id: 'b', tenantId: 'tenant-b', isConfirmed: false })
+      const invitedB = makeUser({ id: 'c', tenantId: 'tenant-c', passwordHash: null })
+
+      const withDeactivated = await resolveUnhintedStaffLoginCandidate({
+        users: [activeA, deactivatedB],
+        password: 'wrong',
+        verifyPassword: async () => false,
+        isTenantActive: async () => true,
+      })
+      const withInvited = await resolveUnhintedStaffLoginCandidate({
+        users: [activeA, invitedB],
+        password: 'wrong',
+        verifyPassword: async () => false,
+        isTenantActive: async () => true,
+      })
+
+      expect(withDeactivated).toEqual({ ok: false, auditUser: null, reason: 'invalid_credentials' })
+      expect(withInvited).toEqual({ ok: false, auditUser: null, reason: 'invalid_credentials' })
+    })
+
+    it('does not attribute account_deactivated to a non-human agent principal', async () => {
+      const agent = makeUser({ id: 'agent-1', kind: 'agent', isConfirmed: false, passwordHash: null })
+
+      const result = await resolveUnhintedStaffLoginCandidate({
+        users: [agent],
+        password: 'any',
+        verifyPassword: async () => false,
+        isTenantActive: async () => true,
+      })
+
+      expect(result).toEqual({ ok: false, auditUser: null, reason: 'invalid_credentials' })
+    })
+
+    it('supports unpadded checks when padToMaxChecks is false and falls back cleanly on NaN maxChecks', async () => {
+      const user = makeUser({ id: 'u-1' })
+      const verifyUnpadded = jest.fn(async (u: StaffLoginCandidateUser | null) => u?.id === 'u-1')
+      const unpadded = await resolveUnhintedStaffLoginCandidate({
+        users: [user],
+        password: 'secret',
+        verifyPassword: verifyUnpadded,
+        isTenantActive: async () => true,
+        padToMaxChecks: false,
+      })
+      expect(unpadded).toMatchObject({ ok: true, user })
+      expect(verifyUnpadded).toHaveBeenCalledTimes(1)
+
+      const verifyFallback = jest.fn(async () => false)
+      await resolveUnhintedStaffLoginCandidate({
+        users: [],
+        password: 'secret',
+        verifyPassword: verifyFallback,
+        isTenantActive: async () => true,
+        maxChecks: Number.NaN,
+      })
+      expect(verifyFallback).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    })
   })
 
   describe('selectUnhintedStaffResetTargets', () => {

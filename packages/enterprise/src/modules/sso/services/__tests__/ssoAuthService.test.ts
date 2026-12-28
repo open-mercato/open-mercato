@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { POST } from '@open-mercato/core/modules/auth/api/login'
+import { MAX_UNHINTED_STAFF_PASSWORD_CHECKS } from '@open-mercato/core/modules/auth/lib/multiTenantEmail'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { compare } from 'bcryptjs'
 import { asValue, createContainer, InjectionMode } from 'awilix'
@@ -253,8 +254,8 @@ describe('SSO-scoped password verification', () => {
         await expect(response.json()).resolves.toEqual({ ok: false, error: 'Invalid email or password' })
         expect(response.headers.get('set-cookie')).toBeNull()
         expect(createSession).not.toHaveBeenCalled()
-        expect(compare).toHaveBeenCalledTimes(1)
-        expect(findOneWithDecryption).toHaveBeenCalledTimes(reads)
+        expect(compare).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+        expect(findOneWithDecryption).toHaveBeenCalledTimes(reads * MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
       } finally {
         lookup.mockRestore()
         createSession.mockRestore()

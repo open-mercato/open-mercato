@@ -278,9 +278,9 @@ async function handleLoginRequest(req: Request) {
       proof = hintedProof
     } else {
       failureAuditUser = hintedUser
-      if (hintedUser && hintedUser.isConfirmed === false) failureReason = 'account_deactivated'
+      if (hintedUser && isInteractiveStaffUser(hintedUser) && hintedUser.isConfirmed === false) failureReason = 'account_deactivated'
       else if (hintedUser && !tenantActive) failureReason = 'tenant_unavailable'
-      else if (hintedUser?.passwordHash) failureReason = 'invalid_password'
+      else if (hintedUser && isInteractiveStaffUser(hintedUser) && hintedUser.passwordHash) failureReason = 'invalid_password'
       else failureReason = 'invalid_credentials'
     }
   } else {
