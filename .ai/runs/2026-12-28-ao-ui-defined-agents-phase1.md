@@ -43,6 +43,8 @@ Implement Phase 1 (Steps 1.1–1.6) of the UI-defined agents specification: add 
 
 ## Progress
 
+PR: #14716
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Data Model, Draft Isolation, Privacy & Migration
@@ -61,4 +63,4 @@ Implement Phase 1 (Steps 1.1–1.6) of the UI-defined agents specification: add 
 
 ### Phase 4: Verification & Review
 
-- [ ] 4.1 Add Phase 1 unit tests across agent_orchestrator, ai-assistant, and workflows and pass full validation gate
+- [x] 4.1 Add Phase 1 unit tests across agent_orchestrator, ai-assistant, and workflows and pass full validation gate — e2d1c3050ef, 16aaa3a65c, ba5c7dbe63
