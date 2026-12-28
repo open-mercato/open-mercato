@@ -34,6 +34,8 @@ Pass target `tenantId` when invalidating per-user RBAC cache entries so cross-te
 
 ## Progress
 
+PR: #14715
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Add optional tenant hint to RBAC cache invalidation and wire callers
@@ -43,5 +45,5 @@ Pass target `tenantId` when invalidating per-user RBAC cache entries so cross-te
 
 ### Phase 2: Regression tests and validation
 
-- [ ] 2.1 Add cross-tenant RBAC cache invalidation unit tests
-- [ ] 2.2 Run validation gate
+- [x] 2.1 Add cross-tenant RBAC cache invalidation unit tests — 2b9cef63c47
+- [x] 2.2 Run validation gate — local scoped gate passed (build:packages, generate, core/enterprise build + typecheck, 93 suites / 1196 tests, eslint)
