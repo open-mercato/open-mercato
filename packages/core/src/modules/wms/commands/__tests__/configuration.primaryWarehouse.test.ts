@@ -146,7 +146,6 @@ function createCtx(
     auth: options?.auth ?? { sub: '99999999-9999-4999-8999-999999999999', tenantId: TENANT, orgId: ORG },
     selectedOrganizationId: options?.selectedOrganizationId === undefined ? ORG : options.selectedOrganizationId,
     organizationScope: options?.organizationScope === undefined ? null : options.organizationScope,
-    organizationHierarchyService,
     container: {
       resolve: (name: string) => {
         if (name === 'em') {
@@ -517,6 +516,123 @@ describe('WMS warehouse primary enforcement', () => {
       expect(store.em.persist).not.toHaveBeenCalled()
     },
   )
+
+  it.each([
+    [
+      'wms.zones.create',
+      {
+        tenantId: TENANT,
+        organizationId: '77777777-7777-4777-8777-777777777777',
+        warehouseId: PRIMARY_ID,
+        code: 'Z-SIBLING',
+        name: 'Sibling Zone',
+      },
+    ],
+    [
+      'wms.locations.create',
+      {
+        tenantId: TENANT,
+        organizationId: '77777777-7777-4777-8777-777777777777',
+        warehouseId: PRIMARY_ID,
+        code: 'L-SIBLING',
+        type: 'bin',
+      },
+    ],
+  ] as const)(
+    'rejects %s with 404 when parent warehouse belongs to a sibling organization',
+    async (commandId, input) => {
+      const store = createWarehouseStore([
+        {
+          id: PRIMARY_ID,
+          organizationId: ORG,
+          tenantId: TENANT,
+          name: 'Org A Warehouse',
+          code: 'ORG-A',
+          isActive: true,
+          isPrimary: true,
+          deletedAt: null,
+          addressLine1: null,
+          city: null,
+          postalCode: null,
+          country: null,
+          timezone: null,
+          metadata: null,
+          createdAt: new Date('2026-04-15T00:00:00.000Z'),
+          updatedAt: new Date('2026-04-15T00:00:00.000Z'),
+        },
+      ])
+      const ctx = createCtx(store.em, {
+        selectedOrganizationId: null,
+        organizationScope: {
+          tenantId: TENANT,
+          selectedId: null,
+          allowedIds: null,
+          filterIds: null,
+        },
+      })
+      const handler = commandRegistry.get(commandId)!
+
+      await expect(handler.execute!(input, ctx as never)).rejects.toMatchObject({ status: 404 })
+      expect(store.em.create).not.toHaveBeenCalled()
+      expect(store.em.persist).not.toHaveBeenCalled()
+    },
+  )
+
+  it('rejects wms.zones.update with 404 when moving a zone to a warehouse in a sibling organization', async () => {
+    const SIBLING_ORG = '77777777-7777-4777-8777-777777777777'
+    const ZONE_ID = '88888888-8888-4888-8888-888888888888'
+    const store = createWarehouseStore([
+      {
+        id: PRIMARY_ID,
+        organizationId: ORG,
+        tenantId: TENANT,
+        name: 'Org A Warehouse',
+        code: 'ORG-A',
+        isActive: true,
+        isPrimary: true,
+        deletedAt: null,
+        addressLine1: null,
+        city: null,
+        postalCode: null,
+        country: null,
+        timezone: null,
+        metadata: null,
+        createdAt: new Date('2026-04-15T00:00:00.000Z'),
+        updatedAt: new Date('2026-04-15T00:00:00.000Z'),
+      },
+    ])
+    const realFindOne = store.em.findOne.getMockImplementation()!
+    store.em.findOne.mockImplementation(async (entity: unknown, filters: Record<string, unknown>) => {
+      if (filters.id === ZONE_ID) {
+        return {
+          id: ZONE_ID,
+          organizationId: SIBLING_ORG,
+          tenantId: TENANT,
+          warehouse: SECONDARY_ID,
+          code: 'Z-SIB',
+          name: 'Sibling Zone',
+          priority: 1,
+          deletedAt: null,
+        }
+      }
+      return realFindOne(entity, filters)
+    })
+    const ctx = createCtx(store.em, {
+      selectedOrganizationId: null,
+      organizationScope: {
+        tenantId: TENANT,
+        selectedId: null,
+        allowedIds: null,
+        filterIds: null,
+      },
+    })
+    const handler = commandRegistry.get('wms.zones.update')!
+
+    await expect(
+      handler.execute!({ id: ZONE_ID, warehouseId: PRIMARY_ID }, ctx as never),
+    ).rejects.toMatchObject({ status: 404 })
+    expect(store.em.flush).not.toHaveBeenCalled()
+  })
 
   it('translates a residual primary-conflict race into a 409 instead of a raw 500', async () => {
     // Simulates a concurrent request winning the demotion race: the demotion

@@ -128,11 +128,15 @@ async function ensureOrganizationBelongsToTenant(
   scope: { tenantId: string; organizationId: string },
 ): Promise<void> {
   const organizationHierarchy = ctx.container.resolve<OrganizationHierarchyService>('organizationHierarchyService')
+  if (typeof organizationHierarchy?.resolveAncestorIds !== 'function') {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
+  }
   const ancestorIds = await organizationHierarchy.resolveAncestorIds({
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
   })
-  if (ancestorIds === null) {
+  if (!Array.isArray(ancestorIds)) {
     const { translate } = await resolveTranslations()
     throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
   }
@@ -181,14 +185,23 @@ async function loadWarehouse(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   id: string,
-  options?: { lock?: boolean; requiredFeatures?: CommandFeatureRequirement },
+  options?: {
+    lock?: boolean
+    requiredFeatures?: CommandFeatureRequirement
+    scope?: { tenantId: string; organizationId: string }
+  },
 ) {
+  const filters: Record<string, unknown> = { id, deletedAt: null }
+  if (options?.scope) {
+    filters.tenantId = options.scope.tenantId
+    filters.organizationId = options.scope.organizationId
+  }
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { id, deletedAt: null },
+    filters,
     options?.lock ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
-    resolveScope(ctx),
+    resolveScope(ctx, options?.scope),
   )
   const notFoundMsg = await translateWarehouseNotFound()
   if (!warehouse) throw new CrudHttpError(404, { error: notFoundMsg })
@@ -1649,7 +1662,10 @@ const createWarehouseZoneCommand: CommandHandler<WarehouseZoneCreateInput, { zon
     ensureOrganizationScope(ctx, parsed.organizationId)
     await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
-    const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId, { requiredFeatures: ZONE_FEATURES })
+    const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId, {
+      requiredFeatures: ZONE_FEATURES,
+      scope: { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+    })
     await ensureZoneCodeUnique(em, warehouse.id, warehouse.tenantId, warehouse.organizationId, parsed.code)
     const zone = em.create(WarehouseZone, {
       organizationId: parsed.organizationId,
@@ -1717,7 +1733,10 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
     const zone = await loadZone(em, ctx, parsed.id)
     const currentWarehouseId = typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id
     const warehouse = parsed.warehouseId !== undefined
-      ? await loadWarehouse(em, ctx, parsed.warehouseId, { requiredFeatures: ZONE_FEATURES })
+      ? await loadWarehouse(em, ctx, parsed.warehouseId, {
+          requiredFeatures: ZONE_FEATURES,
+          scope: { tenantId: zone.tenantId, organizationId: zone.organizationId },
+        })
       : null
     const warehouseId = warehouse ? warehouse.id : currentWarehouseId
     const warehouseChanged = warehouseId !== currentWarehouseId
@@ -1900,6 +1919,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
           const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId, {
             lock: true,
             requiredFeatures: LOCATION_FEATURES,
+            scope: { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
           })
           await ensureLocationCodeUnique(em, warehouse.id, warehouse.tenantId, warehouse.organizationId, parsed.code)
           const parent = await resolveParentLocation(em, ctx, warehouse.id, parsed.parentId ?? null, { lock: true })

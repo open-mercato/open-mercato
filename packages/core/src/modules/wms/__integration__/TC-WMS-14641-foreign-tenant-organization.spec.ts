@@ -156,6 +156,8 @@ test.describe('TC-WMS-14641: foreign-tenant organization write isolation on WMS 
         },
       })
       expect(foreignLotAttempt.status(), 'T2 must be denied creating a lot in T1 org').toBe(403)
+      expect(await readJsonSafe<{ error?: string }>(foreignLotAttempt)).toMatchObject({ error: 'Forbidden' })
+      expect(foreignLotAttempt.headers()['x-om-operation']).toBeUndefined()
 
       // Verify DB state: zero warehouses/lots/completed audit entries for T2, and T1 primary is untouched
       await withClient(async (client) => {
