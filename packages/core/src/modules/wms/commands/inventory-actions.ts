@@ -89,6 +89,15 @@ import {
   inventoryReservationCrudEvents,
   inventoryReservationCrudIndexer,
   requireId,
+<<<<<<< HEAD
+=======
+  requireWarehouse,
+  resolveScope,
+  translateWarehouseLocationNotFound,
+  runInTransaction,
+  setNumeric,
+  toNumber,
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   toNumericString,
   WMS_INVENTORY_BALANCE_RESOURCE,
   WMS_INVENTORY_MOVEMENT_RESOURCE,
@@ -401,8 +410,9 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
     undefined,
     resolvedScope,
   )
-  if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
-  ensureTenantScope(ctx, location.tenantId)
+  const locationNotFoundMsg = await translateWarehouseLocationNotFound()
+  if (!location) throw new CrudHttpError(404, { error: locationNotFoundMsg })
+  ensureTenantScope(ctx, location.tenantId, locationNotFoundMsg)
   ensureOrganizationScope(ctx, location.organizationId)
   return location
 }
@@ -416,10 +426,20 @@ async function requireReservation(em: EntityManager, ctx: CommandRuntimeContext,
     lock ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
     resolvedScope,
   )
+<<<<<<< HEAD
   if (!reservation) throw new CrudHttpError(404, { error: 'Inventory reservation not found.' })
   ensureTenantScope(ctx, reservation.tenantId)
   ensureOrganizationScope(ctx, reservation.organizationId)
   return reservation
+=======
+  if (!lot) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(404, { error: translate('wms.backend.lot.errors.notFound') })
+  }
+  ensureTenantScope(ctx, lot.tenantId, 'wms.backend.lot.errors.notFound')
+  ensureOrganizationScope(ctx, lot.organizationId)
+  return lot
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
 }
 
 async function loadProfileForVariant(

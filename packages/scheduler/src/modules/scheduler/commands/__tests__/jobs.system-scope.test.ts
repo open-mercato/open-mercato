@@ -119,4 +119,25 @@ describe('scheduler.jobs system-scope authorization (issue #2267)', () => {
     expect(result).toEqual({ ok: true })
     expect(em.flush).toHaveBeenCalled()
   })
+<<<<<<< HEAD
+=======
+
+  it('requires a tenant context before creating a tenant-scoped job', async () => {
+    const { create } = loadCommands()
+    const em = makeEm(null)
+    const ctx = makeCtx({ sub: 'staff-1', isSuperAdmin: false, tenantId: null }, em)
+
+    await expect(create.execute({ scopeType: 'tenant', tenantId: 'tenant-a' }, ctx)).rejects.toMatchObject({ status: 404 })
+    expect(em.fork).not.toHaveBeenCalled()
+  })
+
+  it.each(['update', 'del'] as const)('requires a tenant context before a tenant-scoped %s', async (operation) => {
+    const commands = loadCommands()
+    const em = makeEm({ id: 'job-1', scopeType: 'tenant', tenantId: 'tenant-a', organizationId: null })
+    const ctx = makeCtx({ sub: 'staff-1', isSuperAdmin: false, tenantId: null }, em)
+
+    await expect(commands[operation].execute({ id: 'job-1' }, ctx)).rejects.toMatchObject({ status: 404 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
 })

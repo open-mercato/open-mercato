@@ -308,6 +308,11 @@ const createCategoryCommand: CommandHandler<CategoryCreateInput, { categoryId: s
   }),
 }
 
+async function translateCategoryNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('catalog.errors.categoryNotFound', 'Catalog category not found')
+}
+
 const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: string }> = {
   id: 'catalog.categories.update',
   async prepare(input, ctx) {
@@ -315,7 +320,7 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadCategorySnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translateCategoryNotFound())
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -324,9 +329,9 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
     const { parsed, custom } = parseWithCustomFields(categoryUpdateSchema, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const target = await findOneWithDecryption(em, CatalogProductCategory, { id: parsed.id, deletedAt: null })
-    if (!target) throw new CrudHttpError(404, { error: 'Catalog category not found' })
+    if (!target) throw new CrudHttpError(404, { error: await translateCategoryNotFound() })
     const { organizationId, tenantId } = target
-    ensureTenantScope(ctx, tenantId)
+    ensureTenantScope(ctx, tenantId, await translateCategoryNotFound())
     ensureOrganizationScope(ctx, organizationId)
 
     let record!: CatalogProductCategory
@@ -342,7 +347,7 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
             { id: parsed.id, organizationId, tenantId, deletedAt: null },
             { refresh: true },
           )
-          if (!current) throw new CrudHttpError(404, { error: 'Catalog category not found' })
+          if (!current) throw new CrudHttpError(404, { error: await translateCategoryNotFound() })
           record = current
 
           const slug = parsed.slug === undefined ? record.slug : normalizeSlug(parsed.slug)
@@ -499,7 +504,7 @@ const deleteCategoryCommand: CommandHandler<{ id?: string }, { categoryId: strin
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadCategorySnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translateCategoryNotFound())
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -508,9 +513,9 @@ const deleteCategoryCommand: CommandHandler<{ id?: string }, { categoryId: strin
     const id = requireId(input, 'Category id is required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const target = await findOneWithDecryption(em, CatalogProductCategory, { id, deletedAt: null })
-    if (!target) throw new CrudHttpError(404, { error: 'Catalog category not found' })
+    if (!target) throw new CrudHttpError(404, { error: await translateCategoryNotFound() })
     const { organizationId, tenantId } = target
-    ensureTenantScope(ctx, tenantId)
+    ensureTenantScope(ctx, tenantId, await translateCategoryNotFound())
     ensureOrganizationScope(ctx, organizationId)
     let record!: CatalogProductCategory
     const deletion = { snapshot: null as CategorySnapshot | null }
@@ -526,7 +531,7 @@ const deleteCategoryCommand: CommandHandler<{ id?: string }, { categoryId: strin
             { id, organizationId, tenantId, deletedAt: null },
             { refresh: true },
           )
-          if (!current) throw new CrudHttpError(404, { error: 'Catalog category not found' })
+          if (!current) throw new CrudHttpError(404, { error: await translateCategoryNotFound() })
           record = current
           deletion.snapshot = await loadCategorySnapshot(em, id)
           record.deletedAt = new Date()

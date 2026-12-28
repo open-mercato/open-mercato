@@ -226,6 +226,30 @@ describe('auth user target-ownership guards', () => {
     expect(res.status).toBe(404)
   })
 
+  test('tenant A admin gets 404 when PUTting an unknown user ACL (#13964)', async () => {
+    setActor()
+    mockUserTargets()
+    const res = await usersAclPut(jsonRequest('http://localhost/api/auth/users/acl', 'PUT', { userId: unknownUserId, features: [] }))
+    expect(res.status).toBe(404)
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
+
+  test('tenant A admin can PUT a same-tenant user ACL (200)', async () => {
+    setActor()
+    mockUserTargets()
+    const res = await usersAclPut(jsonRequest('http://localhost/api/auth/users/acl', 'PUT', { userId: sameTenantUserId, features: [] }))
+    expect(res.status).toBe(200)
+    expect(mockCommandExecute).toHaveBeenCalledTimes(1)
+  })
+
+  test('superadmin gets 404 when PUTting an unknown user ACL (#13964)', async () => {
+    setActor({ isSuperAdmin: true, tenantId: tenantA })
+    mockUserTargets()
+    const res = await usersAclPut(jsonRequest('http://localhost/api/auth/users/acl', 'PUT', { userId: unknownUserId, features: [] }))
+    expect(res.status).toBe(404)
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
+
   test('tenant A admin cannot read a tenant B user consents (404)', async () => {
     setActor()
     mockUserTargets()

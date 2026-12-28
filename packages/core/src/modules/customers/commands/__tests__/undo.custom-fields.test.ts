@@ -629,7 +629,45 @@ describe('customers commands undo custom fields', () => {
       },
     }
 
+<<<<<<< HEAD
     await handler.undo!({ input: undefined, logEntry, ctx })
+=======
+    const undo = () => handler.undo!({ input: undefined, logEntry, ctx })
+    if (denied || missingAfterLock) {
+      const unchangedDeal = { ...existingDeal }
+      await expect(undo()).rejects.toMatchObject(missingAfterLock
+        ? { status: 404, body: { error: '[translated] Missing deal' } }
+        : foreignTenant
+          ? { status: 404 }
+          : { status: 403 })
+      expect(existingDeal).toEqual(unchangedDeal)
+      expect(em.create).not.toHaveBeenCalled()
+      expect(em.persist).not.toHaveBeenCalled()
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(em.nativeDelete).not.toHaveBeenCalled()
+      expect(em.commit).not.toHaveBeenCalled()
+      expect(setCustomFields).not.toHaveBeenCalled()
+      expect(dataEngine.emitOrmEntityEvent).not.toHaveBeenCalled()
+      expect(emitEvent).not.toHaveBeenCalled()
+      if (foreignTenant || foreignOrganization || missingAfterLock) {
+        expect(userHasAllFeaturesWithEntityManager).not.toHaveBeenCalled()
+      } else {
+        expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
+          em, ctx.auth.sub, ['customers.deals.manage', 'sales.reopen'], { tenantId, organizationId },
+        )
+        expect(em.rollback).toHaveBeenCalled()
+      }
+      return
+    }
+    await undo()
+    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
+      em, ctx.auth.sub, ['customers.deals.manage', 'sales.reopen'], { tenantId, organizationId },
+    )
+    expect(em.findOne).toHaveBeenCalledWith(
+      CustomerDeal, { id: existingDeal.id, tenantId, organizationId },
+      expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }),
+    )
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
 
     expect(setCustomFields).toHaveBeenCalledWith(
       expect.objectContaining({

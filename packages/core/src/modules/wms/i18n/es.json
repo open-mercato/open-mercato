@@ -999,13 +999,33 @@
   "wms.errors.forbidden.manageZones": "No tienes permiso para gestionar zonas del almacén.",
   "wms.errors.forbidden.receiveInventory": "No tienes permiso para recibir inventario entrante.",
   "wms.errors.internalServerError": "Error interno del servidor",
+<<<<<<< HEAD
+=======
+  "wms.errors.invalidPutawayState": "Esta tarea de almacenamiento no se puede actualizar en su estado actual.",
+  "wms.errors.invalidQcTransition": "La transición de estado QC no está permitida para esta línea de recepción.",
+  "wms.errors.invalidReceiptState": "Este ASN no se puede recibir o completar en su estado actual.",
+  "wms.errors.inventoryProfileNotFound": "Perfil de inventario no encontrado.",
+  "wms.errors.locationNotFound": "Ubicación de almacén no encontrada.",
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   "wms.errors.mapping.ambiguous_header": "Asignación de columna ambigua para «{field}» (columnas {positions}). Seleccione una posición de columna específica antes de importar.",
   "wms.errors.mapping.blank_column": "La asignación de una columna vacía requiere una posición de columna explícita antes de importar.",
   "wms.errors.mapping.duplicate_column_index": "La columna {positions} («{field}») está asignada varias veces. Mantenga una sola asignación por columna de origen.",
   "wms.errors.mapping.duplicate_target_field": "Varias columnas CSV están asignadas a «{target}» (columnas {positions}). Asigne solo una columna a cada campo de destino antes de importar.",
   "wms.errors.mapping.header_mismatch": "El encabezado de la columna {positions} ya no coincide con «{field}». Seleccione de nuevo la posición de columna antes de importar.",
   "wms.errors.mapping.invalid_column_index": "Posición de columna {positions} no válida para «{field}». Seleccione una posición válida antes de importar.",
+<<<<<<< HEAD
   "wms.errors.unauthorized": "No autorizado",
+=======
+  "wms.errors.putawayTaskNotFound": "Tarea de ubicación no encontrada.",
+  "wms.errors.receivingLineNotFound": "Línea de recepción no encontrada.",
+  "wms.errors.salesOrder.notFound": "No se encontró el pedido de venta.",
+  "wms.errors.salesOrder.reRunReservationCancelled": "Un pedido cancelado no puede tener una reserva de stock.",
+  "wms.errors.trackingRequired": "Se requieren datos de lote o serie para este producto.",
+  "wms.errors.unauthorized": "No autorizado",
+  "wms.errors.validationFailed": "La validación falló",
+  "wms.errors.warehouseNotFound": "Almacén no encontrado.",
+  "wms.errors.zoneNotFound": "Zona de almacén no encontrada.",
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   "wms.nav.group": "WMS",
   "wms.notifications.lowStock.body": "Alerta de stock bajo — disponible: {availableQuantity}, punto de reorden: {reorderPoint}, stock de seguridad: {safetyStock}",
   "wms.notifications.lowStock.renderer.available": "Disponible",

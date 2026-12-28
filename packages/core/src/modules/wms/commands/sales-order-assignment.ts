@@ -11,7 +11,12 @@ import type { SalesOrderWarehouseAssignInput, SalesOrderWarehouseUnassignInput }
 import { z } from 'zod'
 import { reserveInventoryForConfirmedOrder } from '../lib/salesOrderInventoryAutomation'
 import { invalidateWmsInventoryEnricherCache } from '../lib/invalidateInventoryEnricherCache'
+<<<<<<< HEAD
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
+=======
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { ensureOrganizationScope, ensureTenantScope, translateWarehouseNotFound } from './shared'
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
 
 type AssignmentSnapshot = {
   id: string
@@ -124,8 +129,9 @@ const assignWarehouseHandler: CommandHandler<
       undefined,
       scope as { organizationId: string; tenantId: string },
     )
-    if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-    ensureTenantScope(ctx, warehouse.tenantId)
+    const warehouseNotFoundMsg = await translateWarehouseNotFound()
+    if (!warehouse) throw new CrudHttpError(404, { error: warehouseNotFoundMsg })
+    ensureTenantScope(ctx, warehouse.tenantId, warehouseNotFoundMsg)
     ensureOrganizationScope(ctx, warehouse.organizationId)
     if (!warehouse.isActive) throw new CrudHttpError(422, { error: 'Warehouse is inactive.' })
 

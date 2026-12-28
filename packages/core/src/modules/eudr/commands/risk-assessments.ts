@@ -503,7 +503,7 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadRiskAssessmentSnapshot(entityManager, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.riskAssessmentNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -514,7 +514,7 @@ const updateRiskAssessmentCommand: CommandHandler<ScopedRiskAssessmentUpdateInpu
     const { result, lifecycleEvent } = await entityManager.transactional(async (entityManager) => {
       const unlockedRecord = await findRiskAssessment(entityManager, parsed.id, false)
       if (!unlockedRecord) throw new CrudHttpError(404, { error: 'eudr.errors.riskAssessmentNotFound' })
-      ensureTenantScope(ctx, unlockedRecord.tenantId)
+      ensureTenantScope(ctx, unlockedRecord.tenantId, 'eudr.errors.riskAssessmentNotFound')
       ensureOrganizationScope(ctx, unlockedRecord.organizationId)
       const record = await lockForUndo(entityManager, EudrRiskAssessment, unlockedRecord)
       if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'eudr.errors.riskAssessmentNotFound' })
@@ -662,7 +662,7 @@ const deleteRiskAssessmentCommand: CommandHandler<{ body?: Record<string, unknow
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadRiskAssessmentSnapshot(entityManager, entityId)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.riskAssessmentNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -672,7 +672,7 @@ const deleteRiskAssessmentCommand: CommandHandler<{ body?: Record<string, unknow
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findRiskAssessment(entityManager, entityId, false)
     if (!record) throw new CrudHttpError(404, { error: 'eudr.errors.riskAssessmentNotFound' })
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, 'eudr.errors.riskAssessmentNotFound')
     ensureOrganizationScope(ctx, record.organizationId)
 
     const snapshot = await loadRiskAssessmentSnapshot(entityManager, entityId)

@@ -999,13 +999,33 @@
   "wms.errors.forbidden.manageZones": "Nie masz uprawnień do zarządzania strefami magazynowymi.",
   "wms.errors.forbidden.receiveInventory": "Nie masz uprawnień do przyjmowania towaru przychodzącego.",
   "wms.errors.internalServerError": "Błąd wewnętrzny serwera",
+<<<<<<< HEAD
+=======
+  "wms.errors.invalidPutawayState": "Tego zadania rozlokowania nie można zaktualizować w bieżącym stanie.",
+  "wms.errors.invalidQcTransition": "Ta zmiana statusu QC nie jest dozwolona dla tej linii przyjęcia.",
+  "wms.errors.invalidReceiptState": "Tego ASN nie można przyjąć ani zamknąć w obecnym stanie.",
+  "wms.errors.inventoryProfileNotFound": "Nie znaleziono profilu magazynowego.",
+  "wms.errors.locationNotFound": "Nie znaleziono lokalizacji magazynu.",
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   "wms.errors.mapping.ambiguous_header": "Niejednoznaczne mapowanie kolumny „{field}” (kolumny {positions}). Przed importem wybierz konkretną pozycję kolumny.",
   "wms.errors.mapping.blank_column": "Mapowanie pustej kolumny wymaga jawnego wskazania pozycji kolumny przed importem.",
   "wms.errors.mapping.duplicate_column_index": "Kolumna {positions} („{field}”) jest mapowana wielokrotnie. Zachowaj jedno mapowanie na kolumnę źródłową.",
   "wms.errors.mapping.duplicate_target_field": "Wiele kolumn CSV jest mapowanych na „{target}” (kolumny {positions}). Przed importem przypisz tylko jedną kolumnę do każdego pola docelowego.",
   "wms.errors.mapping.header_mismatch": "Nagłówek kolumny {positions} nie odpowiada już „{field}”. Przed importem ponownie wybierz pozycję kolumny.",
   "wms.errors.mapping.invalid_column_index": "Nieprawidłowa pozycja kolumny {positions} dla „{field}”. Przed importem wybierz prawidłową pozycję kolumny.",
+<<<<<<< HEAD
   "wms.errors.unauthorized": "Brak autoryzacji",
+=======
+  "wms.errors.putawayTaskNotFound": "Nie znaleziono zadania rozlokowania.",
+  "wms.errors.receivingLineNotFound": "Nie znaleziono pozycji przyjęcia.",
+  "wms.errors.salesOrder.notFound": "Nie znaleziono zamówienia sprzedaży.",
+  "wms.errors.salesOrder.reRunReservationCancelled": "Anulowane zamówienie nie może mieć rezerwacji zapasu.",
+  "wms.errors.trackingRequired": "Dla tego produktu wymagane są dane partii lub numeru seryjnego.",
+  "wms.errors.unauthorized": "Brak autoryzacji",
+  "wms.errors.validationFailed": "Walidacja nie powiodła się",
+  "wms.errors.warehouseNotFound": "Nie znaleziono magazynu.",
+  "wms.errors.zoneNotFound": "Nie znaleziono strefy magazynu.",
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   "wms.nav.group": "WMS",
   "wms.notifications.lowStock.body": "Alert niskiego zapasu — dostępne: {availableQuantity}, punkt zamówienia: {reorderPoint}, zapas bezpieczeństwa: {safetyStock}",
   "wms.notifications.lowStock.renderer.available": "Dostępne",

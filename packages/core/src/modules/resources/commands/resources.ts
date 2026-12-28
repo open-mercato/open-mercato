@@ -512,8 +512,10 @@ const updateResourceCommand: CommandHandler<ResourcesResourceUpdateInput, { reso
       undefined,
       { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
     )
-    if (!record) throw new CrudHttpError(404, { error: 'Resources resource not found.' })
-    ensureTenantScope(ctx, record.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.resources.form.errors.notFound', 'Resource not found.')
+    if (!record) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, record.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, record.organizationId)
     const resourceTypeChanged = parsed.resourceTypeId !== undefined && parsed.resourceTypeId !== record.resourceTypeId
 
@@ -724,8 +726,10 @@ const deleteResourceCommand: CommandHandler<{ id?: string }, { resourceId: strin
       undefined,
       { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
     )
-    if (!record) throw new CrudHttpError(404, { error: 'Resources resource not found.' })
-    ensureTenantScope(ctx, record.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.resources.form.errors.notFound', 'Resource not found.')
+    if (!record) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, record.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, record.organizationId)
     record.deletedAt = new Date()
     record.updatedAt = new Date()

@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { PUT } from '../route'
 
 const ACTOR_TENANT_ID = '123e4567-e89b-12d3-a456-426614174001'
@@ -8,6 +9,7 @@ const TARGET_USER_ID = '123e4567-e89b-12d3-a456-426614174003'
 const ACME_ORGANIZATION_ID = '123e4567-e89b-12d3-a456-426614174010'
 
 const mockGetAuthFromRequest = jest.fn()
+const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockDeleteByTags = jest.fn()
 
@@ -54,7 +56,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn(),
+  findOneWithDecryption: jest.fn((...args: unknown[]) => mockFindOneWithDecryption(...args)),
   findWithDecryption: jest.fn((...args: unknown[]) => mockFindWithDecryption(...args)),
 }))
 
@@ -105,6 +107,10 @@ describe('user ACL partial updates', () => {
       sub: ACTOR_USER_ID,
       tenantId: ACTOR_TENANT_ID,
       orgId: 'org-1',
+    })
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === User) return { id: TARGET_USER_ID, tenantId: ACTOR_TENANT_ID, organizationId: 'org-1' }
+      return null
     })
     mockFindWithDecryption.mockResolvedValue([])
     mockRbacService.loadAcl.mockResolvedValue({

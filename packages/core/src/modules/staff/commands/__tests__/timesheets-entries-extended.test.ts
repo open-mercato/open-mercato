@@ -496,7 +496,7 @@ describe('staff timesheets extended time-entry write path (T4.1)', () => {
       const { ctx } = makeCtx(em)
 
       await expect(create.execute(createInput({ tenantId: OTHER_TENANT_ID }), ctx)).rejects.toMatchObject({
-        status: 403,
+        status: 404,
       })
       expect(world.created).toHaveLength(0)
     })

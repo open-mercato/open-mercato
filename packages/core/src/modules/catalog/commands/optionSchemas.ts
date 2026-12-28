@@ -160,7 +160,8 @@ const updateOptionSchemaCommand: CommandHandler<
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadOptionSchemaSnapshot(em, input.id as string)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      const { translate } = await resolveTranslations()
+      ensureTenantScope(ctx, snapshot.tenantId, translate('catalog.errors.optionSchemaNotFound', 'Option schema not found'))
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -172,10 +173,12 @@ const updateOptionSchemaCommand: CommandHandler<
       id: parsed.id,
       deletedAt: null,
     })
-    if (!record) throw new CrudHttpError(404, { error: 'Option schema not found' })
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('catalog.errors.optionSchemaNotFound', 'Option schema not found')
+    if (!record) throw new CrudHttpError(404, { error: notFoundMsg })
     const organizationId = parsed.organizationId ?? record.organizationId
     const tenantId = parsed.tenantId ?? record.tenantId
-    ensureTenantScope(ctx, tenantId)
+    ensureTenantScope(ctx, tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, organizationId)
     ensureSameScope(record, organizationId, tenantId)
     record.organizationId = organizationId
@@ -255,7 +258,8 @@ const deleteOptionSchemaCommand: CommandHandler<{ id: string }, { schemaId: stri
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadOptionSchemaSnapshot(em, input.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      const { translate } = await resolveTranslations()
+      ensureTenantScope(ctx, snapshot.tenantId, translate('catalog.errors.optionSchemaNotFound', 'Option schema not found'))
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -263,8 +267,10 @@ const deleteOptionSchemaCommand: CommandHandler<{ id: string }, { schemaId: stri
   async execute(input, ctx) {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(CatalogOptionSchemaTemplate, { id: input.id, deletedAt: null })
-    if (!record) throw new CrudHttpError(404, { error: 'Option schema not found' })
-    ensureTenantScope(ctx, record.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('catalog.errors.optionSchemaNotFound', 'Option schema not found')
+    if (!record) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, record.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, record.organizationId)
     const assigned = await em.count(CatalogProduct, { optionSchemaTemplate: record, deletedAt: null })
     if (assigned > 0) {
