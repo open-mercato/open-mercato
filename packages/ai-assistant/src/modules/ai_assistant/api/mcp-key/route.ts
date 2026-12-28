@@ -4,7 +4,9 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAiKeyOwnerAuth, getAiRequestContainer } from '../request-scope'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { getAiRequestContainer, resolveAuthorizedMcpKeyOrganizationId } from '../request-scope'
 import { createApiKey } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getUserRoleIds } from '../../lib/user-role-ids'
@@ -30,7 +32,7 @@ const bodySchema = z.object({
  * user's effective ACL.
  */
 export async function POST(req: NextRequest) {
-  const auth = await getAiKeyOwnerAuth(req)
+  const auth = await getAuthFromRequest(req)
   if (!auth?.sub) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -49,6 +51,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
     }
     const container = await getAiRequestContainer(req)
+    const organizationId = await resolveAuthorizedMcpKeyOrganizationId({
+      container,
+      auth,
+      request: req,
+    })
     const em = container.resolve<EntityManager>('em')
 
     const roleIds = await getUserRoleIds(em, auth.sub, auth.tenantId)
@@ -56,8 +63,8 @@ export async function POST(req: NextRequest) {
     const { record, secret } = await createApiKey(em, {
       name: body.name ?? `MCP Config - ${new Date().toISOString().slice(0, 10)}`,
       description: body.description ?? 'Generated from AI Assistant settings for MCP client',
-      tenantId: auth.tenantId ?? null,
-      organizationId: auth.orgId ?? null,
+      tenantId: auth.tenantId,
+      organizationId,
       roles: roleIds,
       createdBy: auth.sub,
       sessionUserId: auth.sub,
@@ -73,6 +80,12 @@ export async function POST(req: NextRequest) {
       roles: roleIds,
     }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(error.body, {
+        status: error.status,
+        headers: error.headers,
+      })
+    }
     reportAiAssistantError(error, 'ai_assistant.mcp_key_post_failed')
     logger.error('MCP Key — Error', { err: error })
     return NextResponse.json(
@@ -92,7 +105,7 @@ const responseSchema = z.object({
   roles: z.array(z.string()).describe('Role ids inherited from the calling user.'),
 })
 
-const errorSchema = z.object({ error: z.string() })
+const errorSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 export const openApi: OpenApiRouteDoc = {
   tag: 'AI Assistant',
@@ -103,12 +116,15 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Generate MCP API key',
       description:
-        'Generates a persistent `omk_` API key scoped to the calling user\'s tenant/organization and carrying the caller\'s own roles, so the key has the same ACL as the user.',
+        'Generates a persistent `omk_` API key scoped to the caller\'s authorized tenant and organization and carrying the caller\'s own roles, so the key has the same ACL as the user.',
       responses: [
         { status: 200, description: 'API key created', schema: responseSchema },
       ],
       errors: [
+        { status: 400, description: 'Invalid key request payload', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden (API key caller, missing tenant, or empty organization scope)', schema: errorSchema },
+        { status: 422, description: 'Selected organization is unavailable or outside authorized scope', schema: errorSchema },
         { status: 500, description: 'Failed to create MCP API key', schema: errorSchema },
       ],
     },
