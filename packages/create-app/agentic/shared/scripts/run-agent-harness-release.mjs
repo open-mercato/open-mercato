@@ -51,8 +51,11 @@ const GENERATED_YARN_COOLDOWN = [
   "# third-party package keeps the cooldown. A per-scope `npmRegistryServer` entry",
   "# shadows a top-level `npmMinimalAgeGate: 0`, so the opt-out has to be",
   "# expressed as a preapproval.",
+  "# node-forge is temporary: 1.5.0 patches GHSA-9qhm-wq3j-j774 and is younger",
+  "# than 5 days until 2027-01-01 18:29 UTC. Remove that preapproval afterwards.",
   "npmMinimalAgeGate: 5d",
   "npmPreapprovedPackages:",
+  "  - \"node-forge\"",
   "  - \"@open-mercato/*\"",
 ]
 // The deterministic step invokes no model, so its ceiling must not ride --case-timeout. Timed on
