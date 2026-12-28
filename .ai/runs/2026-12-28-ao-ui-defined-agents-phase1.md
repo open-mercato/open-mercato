@@ -52,7 +52,7 @@ Implement Phase 1 (Steps 1.1–1.6) of the UI-defined agents specification: add 
 ### Phase 2: Pure Compiler, Live Enforcement & Registry Integration
 
 - [x] 2.1 Add agentFactSchema, compileAgentDefinition, NativeAgentRunner UI-only allowedActions enforcement, and trace source/hash updates — 0fef9ab088f
-- [ ] 2.2 Connect agentRegistry to merge static and org-scoped DB definitions with non-sensitive caching and stale isolation
+- [x] 2.2 Connect agentRegistry to merge static and org-scoped DB definitions with non-sensitive caching and stale isolation — 38ccfb5a3a5
 
 ### Phase 3: Additive OSS Execution & Workflow Bridge Seams
 
