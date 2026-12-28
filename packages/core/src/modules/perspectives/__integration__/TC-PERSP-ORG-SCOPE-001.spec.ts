@@ -13,6 +13,7 @@ import {
   setUserAclVisibility,
 } from '@open-mercato/core/helpers/integration/authFixtures';
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures';
+import { ORGANIZATION_OUTSIDE_SCOPE_CODE } from '@open-mercato/shared/lib/access/effectiveOrganization';
 
 export const integrationMeta = {
   dependsOnModules: ['perspectives'],
@@ -115,14 +116,17 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
         parentId: parentOrganizationId,
       });
 
-      targetRoleId = await createRoleFixture(request, adminToken, {
+      targetRoleId = await createRoleFixture(request, superadminToken, {
         name: `TC-PERSP-ORG-SCOPE-001 Target ${stamp}`,
+        tenantId,
       });
-      useBothOrgsRoleId = await createRoleFixture(request, adminToken, {
+      useBothOrgsRoleId = await createRoleFixture(request, superadminToken, {
         name: `TC-PERSP-ORG-SCOPE-001 UseBoth ${stamp}`,
+        tenantId,
       });
-      orgBDefaultsRoleId = await createRoleFixture(request, adminToken, {
+      orgBDefaultsRoleId = await createRoleFixture(request, superadminToken, {
         name: `TC-PERSP-ORG-SCOPE-001 DefaultsOrgB ${stamp}`,
+        tenantId,
       });
 
       await setRoleAclFeatures(request, superadminToken, {
@@ -140,19 +144,19 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
       const orgAMemberEmail = `qa-persp-org-scope-a-${stamp}@example.com`;
       const orgBMemberEmail = `qa-persp-org-scope-b-${stamp}@example.com`;
 
-      scopedUserId = await createUserFixture(request, adminToken, {
+      scopedUserId = await createUserFixture(request, superadminToken, {
         email: scopedEmail,
         password,
         organizationId: orgAId,
         roles: [useBothOrgsRoleId, orgBDefaultsRoleId],
       });
-      orgAMemberId = await createUserFixture(request, adminToken, {
+      orgAMemberId = await createUserFixture(request, superadminToken, {
         email: orgAMemberEmail,
         password,
         organizationId: orgAId,
         roles: [targetRoleId],
       });
-      orgBMemberId = await createUserFixture(request, adminToken, {
+      orgBMemberId = await createUserFixture(request, superadminToken, {
         email: orgBMemberEmail,
         password,
         organizationId: orgBId,
@@ -388,6 +392,7 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
       expect(personalOrgAIds, 'Org A personal perspective survives delete under Org B selection').toContain(scopedPersonalOrgAId);
 
       // Selecting an organization outside the caller's allowed set fails closed with 403/422.
+      const allowedRejectionCodes = ['organization_selection_invalid', ORGANIZATION_OUTSIDE_SCOPE_CODE];
       const outsideGet = await apiRequestWithSelectedOrg(
         request,
         'GET',
@@ -396,7 +401,7 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
       );
       expect([403, 422], 'GET with outside-scope org fails closed').toContain(outsideGet.status());
       const outsideGetBody = await readJsonSafe<{ code?: string }>(outsideGet);
-      expect(['organization_selection_invalid', 'organization_outside_scope']).toContain(outsideGetBody?.code);
+      expect(allowedRejectionCodes).toContain(outsideGetBody?.code);
       if (outsideGet.status() === 422) {
         expect(outsideGet.headers()['set-cookie'] ?? '').toContain('om_selected_org=;');
       }
@@ -412,6 +417,8 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
         },
       );
       expect([403, 422], 'POST with outside-scope org fails closed').toContain(outsidePost.status());
+      const outsidePostBody = await readJsonSafe<{ code?: string }>(outsidePost);
+      expect(allowedRejectionCodes).toContain(outsidePostBody?.code);
       expect(outsidePost.headers()['set-cookie'] ?? '').not.toContain('om_selected_org=;');
 
       const outsideDeletePersonal = await apiRequestWithSelectedOrg(
@@ -421,6 +428,8 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
         { token: scopedUserToken, selectedOrgId: orgOutsideId },
       );
       expect([403, 422], 'DELETE personal perspective with outside-scope org fails closed').toContain(outsideDeletePersonal.status());
+      const outsideDeletePersonalBody = await readJsonSafe<{ code?: string }>(outsideDeletePersonal);
+      expect(allowedRejectionCodes).toContain(outsideDeletePersonalBody?.code);
       expect(outsideDeletePersonal.headers()['set-cookie'] ?? '').not.toContain('om_selected_org=;');
 
       const outsideDeleteRole = await apiRequestWithSelectedOrg(

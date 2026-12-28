@@ -14,7 +14,11 @@ import {
   clearRolePerspectives,
   type PerspectiveScope,
 } from '@open-mercato/core/modules/perspectives/services/perspectiveService'
-import { resolveAuthorizedPerspectiveOrganizationId } from '@open-mercato/core/modules/perspectives/lib/authorizedScope'
+import {
+  canManageRolePerspectivesInScope,
+  resolveAuthorizedPerspectiveOrganizationId,
+  type PerspectivesRbacService,
+} from '@open-mercato/core/modules/perspectives/lib/authorizedScope'
 import { Role } from '@open-mercato/core/modules/auth/data/entities'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
@@ -79,13 +83,7 @@ export async function GET(_req: Request, ctx: { params: { tableId: string } }) {
       return null
     }
   })()
-  const rbac = container.resolve('rbacService') as {
-    userHasAllFeatures?: (
-      userId: string,
-      features: string[],
-      scope: { tenantId: string | null; organizationId: string | null },
-    ) => Promise<boolean>
-  }
+  const rbac = container.resolve('rbacService') as PerspectivesRbacService
 
   const assignedRoleNames = Array.isArray(auth.roles)
     ? Array.from(new Set(auth.roles.filter((role): role is string => typeof role === 'string' && role.trim().length > 0)))
@@ -99,11 +97,11 @@ export async function GET(_req: Request, ctx: { params: { tableId: string } }) {
     : []
   const assignedRoleIds = assignedRoles.map((role) => role.id)
 
-  const canApplyToRoles = await rbac.userHasAllFeatures?.(
-    auth.sub,
-    ['perspectives.role_defaults'],
-    { tenantId: auth.tenantId ?? null, organizationId },
-  ) ?? false
+  const canApplyToRoles = await canManageRolePerspectivesInScope({
+    rbac,
+    auth,
+    organizationId,
+  })
 
   const roleScope = auth.tenantId
     ? { $or: [{ tenantId: auth.tenantId }, { tenantId: null }] }
@@ -199,13 +197,7 @@ export async function POST(req: Request, ctx: { params: { tableId: string } }) {
       return null
     }
   })()
-  const rbac = container.resolve('rbacService') as {
-    userHasAllFeatures?: (
-      userId: string,
-      features: string[],
-      scope: { tenantId: string | null; organizationId: string | null },
-    ) => Promise<boolean>
-  }
+  const rbac = container.resolve('rbacService') as PerspectivesRbacService
 
   const scope = buildScope(auth, organizationId)
 
@@ -215,11 +207,11 @@ export async function POST(req: Request, ctx: { params: { tableId: string } }) {
   const targetRoleIds = Array.from(new Set([...applyToRoles, ...clearRoleIds]))
 
   if (hasRoleOps) {
-    const canApplyToRoles = await rbac.userHasAllFeatures?.(
-      auth.sub,
-      ['perspectives.role_defaults'],
-      { tenantId: auth.tenantId ?? null, organizationId },
-    ) ?? false
+    const canApplyToRoles = await canManageRolePerspectivesInScope({
+      rbac,
+      auth,
+      organizationId,
+    })
 
     if (!canApplyToRoles) {
       return NextResponse.json({ error: 'Forbidden', requiredFeatures: ['perspectives.role_defaults'] }, { status: 403 })

@@ -5,7 +5,11 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { clearRolePerspectives } from '@open-mercato/core/modules/perspectives/services/perspectiveService'
-import { resolveAuthorizedPerspectiveOrganizationId } from '@open-mercato/core/modules/perspectives/lib/authorizedScope'
+import {
+  canManageRolePerspectivesInScope,
+  resolveAuthorizedPerspectiveOrganizationId,
+  type PerspectivesRbacService,
+} from '@open-mercato/core/modules/perspectives/lib/authorizedScope'
 import { Role } from '@open-mercato/core/modules/auth/data/entities'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { perspectivesTag, perspectivesErrorSchema, perspectivesSuccessSchema } from '../../../openapi'
@@ -63,6 +67,24 @@ export async function DELETE(req: Request, ctx: { params: { tableId: string; rol
   })
   if (!scopeResolution.ok) return scopeResolution.response
   const organizationId = scopeResolution.organizationId
+
+  if (organizationId === null) {
+    const rbac = ((): PerspectivesRbacService | null => {
+      try {
+        return container.resolve('rbacService') as PerspectivesRbacService
+      } catch {
+        return null
+      }
+    })()
+    const canClearTenantWide = await canManageRolePerspectivesInScope({
+      rbac,
+      auth,
+      organizationId: null,
+    })
+    if (!canClearTenantWide) {
+      return NextResponse.json({ error: 'Forbidden', requiredFeatures: ['perspectives.role_defaults'] }, { status: 403 })
+    }
+  }
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
   const cache = ((): import('@open-mercato/cache').CacheStrategy | null => {

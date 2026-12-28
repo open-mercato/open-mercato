@@ -76,15 +76,20 @@ type RoleGrant = {
   role: { id: string; name: string; tenantId: string; deletedAt: null }
   features: string[]
   organizations: string[] | null
+  isSuperAdmin?: boolean
 }
 
-function createRbacContainer(grants: RoleGrant[]) {
-  const user = { id: USER_ID, tenantId: TENANT_ID, organizationId: ORG_A_ID }
+function createRbacContainer(grants: RoleGrant[], options?: { userOrganizationId?: string | null }) {
+  const user = {
+    id: USER_ID,
+    tenantId: TENANT_ID,
+    organizationId: options && 'userOrganizationId' in options ? options.userOrganizationId : ORG_A_ID,
+  }
   const targetRole = { id: TARGET_ROLE_ID, name: 'Sales', tenantId: TENANT_ID, deletedAt: null }
   const allRoles = [targetRole, ...grants.map((grant) => grant.role)]
   const roleAcls = grants.map((grant) => ({
     role: grant.role,
-    isSuperAdmin: false,
+    isSuperAdmin: grant.isSuperAdmin === true,
     featuresJson: grant.features,
     organizationsJson: grant.organizations,
   }))
@@ -548,7 +553,139 @@ describe('perspectives API routes authorized organization scoping', () => {
     expect(clearRolePerspectivesMock).not.toHaveBeenCalled()
   })
 
+  it('blocks tenant-wide (organizationId: null) role_defaults operations for non-superadmin with org-restricted role_defaults', async () => {
+    const nullHomeOrgGrants: RoleGrant[] = [
+      {
+        role: { id: USE_ROLE_ID, name: 'TenantWideUse', tenantId: TENANT_ID, deletedAt: null },
+        features: ['perspectives.use'],
+        organizations: null,
+      },
+      {
+        role: { id: ORG_B_DEFAULTS_ROLE_ID, name: 'OrgBDefaultsOnly', tenantId: TENANT_ID, deletedAt: null },
+        features: ['perspectives.role_defaults', 'auth.roles.list'],
+        organizations: [ORG_B_ID],
+      },
+    ]
+    currentAuth = {
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: null,
+      roles: ['TenantWideUse', 'OrgBDefaultsOnly'],
+      isSuperAdmin: false,
+    }
+    currentContainer = createRbacContainer(nullHomeOrgGrants, { userOrganizationId: null }).container
+
+    for (const selectedOrgId of [null, '__all__']) {
+      const getRes = await GET(
+        makeRequest(`/api/perspectives/${encodeURIComponent(TABLE_ID)}`, { selectedOrgId }),
+        { params: { tableId: TABLE_ID } },
+      )
+      expect(getRes.status).toBe(200)
+      await expect(getRes.json()).resolves.toMatchObject({ canApplyToRoles: false })
+
+      const postApplyRes = await POST(
+        makeRequest(`/api/perspectives/${encodeURIComponent(TABLE_ID)}`, {
+          method: 'POST',
+          selectedOrgId,
+          body: { name: 'Tenant Wide Escalation', settings: {}, applyToRoles: [TARGET_ROLE_ID] },
+        }),
+        { params: { tableId: TABLE_ID } },
+      )
+      expect(postApplyRes.status).toBe(403)
+      await expect(postApplyRes.json()).resolves.toEqual({
+        error: 'Forbidden',
+        requiredFeatures: ['perspectives.role_defaults'],
+      })
+
+      const postClearRes = await POST(
+        makeRequest(`/api/perspectives/${encodeURIComponent(TABLE_ID)}`, {
+          method: 'POST',
+          selectedOrgId,
+          body: { name: 'Tenant Wide Clear Escalation', settings: {}, clearRoleIds: [TARGET_ROLE_ID] },
+        }),
+        { params: { tableId: TABLE_ID } },
+      )
+      expect(postClearRes.status).toBe(403)
+
+      const delRoleRes = await DELETE_ROLE(
+        makeRequest(`/api/perspectives/${encodeURIComponent(TABLE_ID)}/roles/${TARGET_ROLE_ID}`, {
+          method: 'DELETE',
+          selectedOrgId,
+        }),
+        { params: { tableId: TABLE_ID, roleId: TARGET_ROLE_ID } },
+      )
+      expect(delRoleRes.status).toBe(403)
+    }
+
+    expect(saveUserPerspectiveMock).not.toHaveBeenCalled()
+    expect(saveRolePerspectivesMock).not.toHaveBeenCalled()
+    expect(clearRolePerspectivesMock).not.toHaveBeenCalled()
+
+    // Selecting Org B explicitly is still authorized and strictly scoped to Org B.
+    const postOrgBRes = await POST(
+      makeRequest(`/api/perspectives/${encodeURIComponent(TABLE_ID)}`, {
+        method: 'POST',
+        selectedOrgId: ORG_B_ID,
+        body: { name: 'Allowed Org B', settings: {}, applyToRoles: [TARGET_ROLE_ID] },
+      }),
+      { params: { tableId: TABLE_ID } },
+    )
+    expect(postOrgBRes.status).toBe(200)
+    expect(saveRolePerspectivesMock).toHaveBeenCalledWith(
+      expect.anything(),
+      null,
+      expect.objectContaining({ organizationId: ORG_B_ID }),
+    )
+  })
+
+  it('allows tenant-wide (organizationId: null) role_defaults operations for non-superadmin with unrestricted role_defaults', async () => {
+    const tenantWideGrants: RoleGrant[] = [
+      {
+        role: { id: USE_ROLE_ID, name: 'TenantAdmin', tenantId: TENANT_ID, deletedAt: null },
+        features: ['perspectives.use', 'perspectives.role_defaults', 'auth.roles.list'],
+        organizations: null,
+      },
+    ]
+    currentAuth = {
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: null,
+      roles: ['TenantAdmin'],
+      isSuperAdmin: false,
+    }
+    currentContainer = createRbacContainer(tenantWideGrants, { userOrganizationId: null }).container
+
+    const getRes = await GET(makeRequest(`/api/perspectives/${encodeURIComponent(TABLE_ID)}`), {
+      params: { tableId: TABLE_ID },
+    })
+    expect(getRes.status).toBe(200)
+    await expect(getRes.json()).resolves.toMatchObject({ canApplyToRoles: true })
+
+    const postRes = await POST(
+      makeRequest(`/api/perspectives/${encodeURIComponent(TABLE_ID)}`, {
+        method: 'POST',
+        body: { name: 'Tenant Wide Default', settings: {}, applyToRoles: [TARGET_ROLE_ID] },
+      }),
+      { params: { tableId: TABLE_ID } },
+    )
+    expect(postRes.status).toBe(200)
+    expect(saveRolePerspectivesMock).toHaveBeenCalledWith(
+      expect.anything(),
+      null,
+      expect.objectContaining({ organizationId: null }),
+    )
+  })
+
   it('preserves superadmin all-organizations (null) and selected-organization behavior', async () => {
+    const superadminGrants: RoleGrant[] = [
+      {
+        role: { id: USE_ROLE_ID, name: 'superadmin', tenantId: TENANT_ID, deletedAt: null },
+        features: ['*'],
+        organizations: null,
+        isSuperAdmin: true,
+      },
+    ]
+    currentContainer = createRbacContainer(superadminGrants).container
     currentAuth = {
       sub: USER_ID,
       tenantId: TENANT_ID,
