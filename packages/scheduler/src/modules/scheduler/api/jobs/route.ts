@@ -14,6 +14,7 @@ import {
   scheduleListQuerySchema,
 } from '../../data/validators.js'
 import { buildSchedulerJobsFilters } from './buildFilters.js'
+import { resolveScopedSchedulerOrganizationId } from '../../lib/scheduleAccess.js'
 import {
   createSchedulerCrudOpenApi,
   createPagedListResponseSchema,
@@ -126,8 +127,8 @@ const crud = makeCrudRoute({
           organizationId = null
           tenantId = null
         } else if (scopeType === 'organization') {
-          // Organization scope: use resolved selected organization (never raw home orgId)
-          organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+          // Organization scope: use resolved authorized organization (never an excluded home orgId)
+          organizationId = resolveScopedSchedulerOrganizationId(ctx)
           tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
           if (!organizationId) {
             const { translate } = await resolveTranslations()

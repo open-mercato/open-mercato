@@ -2,7 +2,7 @@ import { isOfflineModelReplay, ModelReplayError } from '../eval/modelReplay'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
-import { getAgentEntry, ensureAgentsLoaded } from '../sdk/defineAgent'
+import { resolveAgentRegistry } from '../sdk/agentRegistry'
 import { type AgentResult } from '../../data/validators'
 import { OpenCodeAgentRunner } from './openCodeAgentRunner'
 import { NativeAgentRunner } from './nativeAgentRunner'
@@ -68,8 +68,12 @@ export class AgentRuntimeService {
   }
 
   async run(agentId: string, input: unknown, ctx: AgentRunCtx): Promise<AgentResult> {
-    await ensureAgentsLoaded()
-    const entry = getAgentEntry(agentId)
+    const agentRegistry = resolveAgentRegistry(this.container)
+    const entry = await agentRegistry.get(
+      agentId,
+      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+      { includeSensitive: true },
+    )
     if (!entry) throw new AgentNotFoundError(agentId)
     await enforceAgentInvocable(this.container, entry, ctx)
     if (entry.runtime === 'opencode' && isOfflineModelReplay()) throw new ModelReplayError('model_replay_unsupported_runtime')

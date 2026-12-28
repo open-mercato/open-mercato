@@ -162,14 +162,31 @@ export class ScimTokenService {
   }
 
   async revokeToken(tokenId: string, scope: SsoAdminScope): Promise<void> {
+    const authorization = this.ssoAuthorizationService
+    if (!authorization) {
+      const { translate } = await resolveTranslations()
+      throw forbidden(translate('sso.errors.authorizationDenied'))
+    }
+
     const where: Record<string, unknown> = { id: tokenId }
-    if (!scope.isSuperAdmin) where.organizationId = scope.organizationId
+    if (!scope.isSuperAdmin) {
+      if (!scope.organizationId) {
+        throw new ScimTokenError('Organization context is required', 403, { key: 'sso.errors.organizationRequired' })
+      }
+      where.organizationId = scope.organizationId
+    }
 
-    const token = await this.em.findOne(ScimToken, where)
-    if (!token) throw new ScimTokenError('SCIM token not found', 404, { key: 'sso.errors.scimTokenNotFound' })
+    const token = await this.em.transactional(async (txEm) => {
+      const em = txEm as EntityManager
+      const existing = await em.findOne(ScimToken, where)
+      if (!existing) throw new ScimTokenError('SCIM token not found', 404, { key: 'sso.errors.scimTokenNotFound' })
 
-    token.isActive = false
-    await this.em.flush()
+      await authorization.assertFeature(em, existing, scope.actorUserId ?? null, 'sso.scim.manage')
+
+      existing.isActive = false
+      await em.flush()
+      return existing
+    })
     const cache = this.cache
     if (cache) {
       try {
@@ -184,7 +201,12 @@ export class ScimTokenService {
 
   async listTokens(ssoConfigId: string, scope: SsoAdminScope): Promise<ScimTokenPublic[]> {
     const where: Record<string, unknown> = { ssoConfigId }
-    if (!scope.isSuperAdmin) where.organizationId = scope.organizationId
+    if (!scope.isSuperAdmin) {
+      if (!scope.organizationId) {
+        throw new ScimTokenError('Organization context is required', 403, { key: 'sso.errors.organizationRequired' })
+      }
+      where.organizationId = scope.organizationId
+    }
 
     const tokens = await this.em.find(ScimToken, where, {
       orderBy: { createdAt: 'desc' },

@@ -17,6 +17,7 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthorizedFormsScope } from '../../../authorized-scope'
 import { FormAccessAudit, FormSubmission } from '../../../../data/entities'
 
 export const metadata = {
@@ -33,19 +34,21 @@ export async function GET(
   if (!auth) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
   }
-  if (!auth.tenantId || !auth.orgId) {
+  if (!auth.tenantId) {
     return NextResponse.json({ error: 'Tenant scope required' }, { status: 403 })
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.submissionId)
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
   const em = container.resolve('em') as EntityManager
 
   const submission = await em.findOne(FormSubmission, {
     id: submissionId,
-    organizationId: auth.orgId,
-    tenantId: auth.tenantId,
+    organizationId: resolvedScope.organizationId,
+    tenantId: resolvedScope.tenantId,
     deletedAt: null,
   })
   if (!submission) {
@@ -54,7 +57,7 @@ export async function GET(
 
   const rows = await em.find(
     FormAccessAudit,
-    { submissionId, organizationId: auth.orgId },
+    { submissionId, organizationId: resolvedScope.organizationId },
     { orderBy: { accessedAt: 'DESC' }, limit: MAX_AUDIT_ROWS },
   )
 
