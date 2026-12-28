@@ -49,6 +49,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async ({ auth }: { auth?: { orgId?: string | null } }) => auth?.orgId ?? null),
+}))
+
 jest.mock('@open-mercato/shared/lib/commands/flush', () => ({
   withAtomicFlush: (...args: unknown[]) => withAtomicFlushMock(...args),
 }))
