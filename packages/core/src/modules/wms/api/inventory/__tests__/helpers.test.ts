@@ -159,6 +159,24 @@ describe('WMS custom POST routes', () => {
     )
   })
 
+  it('normalizes legacy moves before guard and command execution and supports distinct-bin validation', async () => {
+    const body = {
+      ...inventory, fromLocationId: targetLocationId, toLocationId: targetLocationId.toUpperCase(),
+      quantity: '0.00005', reason: 'Stock transfer', performedBy: userId,
+    }
+    const result = await inventoryMove(postRequest(body, 'inventory/move'))
+    expect(result.status).toBe(200)
+    expect(runRouteMutationGuardsMock).toHaveBeenCalledWith(expect.objectContaining({
+      input: expect.objectContaining({ mutationPayload: expect.objectContaining({ quantity: 0.0001 }) }),
+    }))
+    expect(commandBusExecuteMock).toHaveBeenCalledWith('wms.inventory.move', expect.objectContaining({
+      input: expect.objectContaining({ quantity: 0.0001 }),
+    }))
+    const strict = await inventoryMove(postRequest({ ...body, requireDistinctLocations: true }, 'inventory/move'))
+    expect(strict.status).toBe(400)
+    expect(commandBusExecuteMock).toHaveBeenCalledTimes(1)
+  })
+
   it('defaults organizationId to the session selected org when the body omits it', async () => {
     const response = await runRoute({ warehouseId, tenantId })
 

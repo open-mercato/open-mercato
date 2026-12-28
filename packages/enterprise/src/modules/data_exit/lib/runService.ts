@@ -50,6 +50,8 @@ import { runProfile } from './gdprReturn'
 import { DataExitError } from './tableJsonExporter'
 import { recordSubjectErasureDsrAction } from './subjectAudit'
 import { buildErasurePlanItems, executeSubjectErasure } from './subjectErasureExecutor'
+import { verifyWorkerAuthUserErasureTargets } from './subjectErasureUserGuard'
+import { requiredFeaturesForRun } from './erasureFeatures'
 import { buildSubjectPlanItems, executeSubjectExport } from './subjectExecutor'
 import { buildSubjectPrivacyRegistry, resolvePrivacyHandler } from './subjectRegistry'
 
@@ -337,6 +339,21 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
           container,
           now: ctx.now,
           config,
+          verifyPreflightTargets: () =>
+            verifyWorkerAuthUserErasureTargets({
+              container,
+              em,
+              tenantId: run.tenantId,
+              organizationId: run.organizationId ?? null,
+              requestedByUserId: run.requestedByUserId ?? null,
+              submittedByActorId: subjectRequest?.submittedByActorId ?? null,
+              submittedByIsApiKey: subjectRequest?.submittedByIsApiKey,
+              approvedByUserId: run.approvedByUserId ?? null,
+              subjects: subjectRequest?.subjects,
+              subjectKeys: Array.isArray(run.subjectKeys) ? run.subjectKeys : undefined,
+              identifiers: subjectRequest?.identifiers,
+              requiredFeatures: requiredFeaturesForRun(run),
+            }),
           beginEffects: async (checkpoint) => {
             const started = await beginErasureEffects(em, run.id, checkpoint, ctx.leaseId)
             if (started) checkpoint.effectsStarted = true
@@ -400,6 +417,7 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
               runId: run.id,
               tenantId: run.tenantId,
               organizationId: run.organizationId ?? null,
+              status: execution.status,
               mode,
               policy,
               subjects: execution.report.subjects,
@@ -420,7 +438,12 @@ export function createDbRunPorts(container: AwilixContainer, config: DataExitRun
               runId: run.id,
               tenantId: run.tenantId,
               organizationId: run.organizationId ?? null,
+              status: execution.status,
               mode,
+              deleted: execution.totals.deleted,
+              anonymized: execution.totals.anonymized,
+              retained: execution.totals.retained,
+              incompleteCount: incompleteClasses.length,
               incompleteClasses,
             },
             { persistent: true, tenantId: run.tenantId, organizationId: run.organizationId ?? null },

@@ -85,8 +85,14 @@ export function resolveSingleOrganizationIdOrDeny(
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden()
   }
-  if (scope?.selectedId) return scope.selectedId
-  return auth?.orgId ?? null
+  const organizationId = scope?.selectedId || auth?.orgId || null
+  if (organizationId && (
+    (scope?.allowedIds && !scope.allowedIds.includes(organizationId))
+    || (scope?.filterIds && !scope.filterIds.includes(organizationId))
+  )) {
+    throw forbidden()
+  }
+  return organizationId
 }
 
 /**

@@ -136,6 +136,36 @@ describe('ledger.reverseJournalEntry', () => {
     jest.resetModules()
   })
 
+  it('does not reverse into March when the requested February date does not exist', async () => {
+    const command = loadReverseJournalEntry()
+    const em = buildFakeEm()
+    seedOriginalEntry(em)
+    seedOpenPeriod(em, 'period-march-open', '2026-03-01', '2026-03-31')
+    const { ctx } = buildFakeCtx(em, { organizationId: ORG, tenantId: TENANT })
+
+    await expect(command.execute({
+      organizationId: ORG, tenantId: TENANT, journalEntryId: ORIGINAL_ENTRY_ID, operationDate: '2026-02-31',
+    }, ctx)).rejects.toMatchObject({ issues: [expect.objectContaining({ path: ['operationDate'] })] })
+    expect(em.tables.get('JournalEntry')).toHaveLength(1)
+  })
+
+  it('mirrors a previously accepted rounded base amount without changing its stored value', async () => {
+    const command = loadReverseJournalEntry()
+    const em = buildFakeEm()
+    seedOriginalEntry(em)
+    em.tables.get('JournalEntryLine')![0].amountCurrency = '100.0049'
+    seedOpenPeriod(em, 'period-may-open', '2026-05-01', '2026-05-31')
+    const { ctx } = buildFakeCtx(em, { organizationId: ORG, tenantId: TENANT })
+
+    const result = await command.execute(
+      { organizationId: ORG, tenantId: TENANT, journalEntryId: ORIGINAL_ENTRY_ID, operationDate: '2026-05-15' },
+      ctx,
+    )
+    expect(em.tables.get('JournalEntryLine')).toContainEqual(expect.objectContaining({
+      journalEntryId: result.journalEntryId, accountId: CASH_ACCOUNT, credit: '100.00', amountCurrency: '100.0049',
+    }))
+  })
+
   it('reverses a posted entry into a still-open period, with inverted lines and correct reference linkage', async () => {
     const command = loadReverseJournalEntry()
     const em = buildFakeEm()

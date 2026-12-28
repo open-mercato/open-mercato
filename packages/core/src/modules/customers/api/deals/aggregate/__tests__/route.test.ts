@@ -58,6 +58,19 @@ describe('customers deals aggregate route', () => {
     findMatchingEntityIdsBySearchTokensAcrossSourcesMock.mockResolvedValue([dealId])
   })
 
+  it('filters closed timestamps inclusively before grouping and rejects malformed timestamps', async () => {
+    const date = '2026-03-31T23:59:59Z'
+    const base = 'http://localhost/api/customers/deals/aggregate'
+    expect((await GET(new Request(`${base}?closedAtFrom=invalid`))).status).toBe(400)
+    expect(executeMock).not.toHaveBeenCalled()
+    const response = await GET(new Request(`${base}?closedAtFrom=${date}&closedAtTo=${date}`))
+    expect(response.status).toBe(200)
+    const [sql, values] = executeMock.mock.calls[0]
+    expect(sql).toContain('closed_at >= ?')
+    expect(sql).toContain('closed_at <= ?')
+    expect(values).toEqual([tenantId, organizationId, date, date])
+  })
+
   it('applies search-token matches to aggregate counts and does not coerce false booleans to true', async () => {
     const response = await GET(
       new Request(

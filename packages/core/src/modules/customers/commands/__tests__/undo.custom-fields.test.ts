@@ -20,6 +20,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 import '@open-mercato/core/modules/customers/commands'
 import { commandRegistry, registerCommand } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import * as customFieldSnapshots from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
@@ -491,7 +492,16 @@ describe('customers commands undo custom fields', () => {
       },
     }
 
-    await handler.undo!({ input: undefined, logEntry, ctx })
+    const currentFields = jest.spyOn(customFieldSnapshots, 'loadCustomFieldSnapshot')
+      .mockResolvedValueOnce({ tier: 'silver', account_manager: 'user-9' })
+    try {
+      await handler.undo!({ input: undefined, logEntry, ctx })
+      expect(currentFields).toHaveBeenCalledWith(em, expect.objectContaining({
+        recordId: 'company-profile-1', tenantId, organizationId,
+      }))
+    } finally {
+      currentFields.mockRestore()
+    }
 
     expect(setCustomFields).toHaveBeenCalledWith(
       expect.objectContaining({

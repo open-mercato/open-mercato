@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { type AuthContext, getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { checkLiveInstallationSuperAdmin } from '@open-mercato/shared/lib/auth/installationSuperAdmin'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { assertOptimisticLock, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
@@ -12,16 +12,18 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { occurrenceIncidentListSchema, occurrenceIncidentResolutionSchema } from '../../data/validators.js'
-import { findVisibleOccurrence, listOccurrenceIncidents, resolveOccurrenceIncident } from '../../lib/occurrenceIncidents.js'
+import type { CommandBus } from '@open-mercato/shared/lib/commands'
+import { resolveScheduleRequestScope } from '../../lib/scheduleAccess.js'
+import { findVisibleOccurrence, listOccurrenceIncidents } from '../../lib/occurrenceIncidents.js'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['scheduler.jobs.view'] },
   PUT: { requireAuth: true, requireFeatures: ['scheduler.jobs.manage'] },
 }
 
-async function authorize(req: NextRequest) {
+async function authorize(req: NextRequest, context?: { auth?: AuthContext }) {
   const { translate } = await resolveTranslations()
-  const auth = await getAuthFromRequest(req)
+  const auth = context?.auth === undefined ? await getAuthFromRequest(req) : context.auth
   if (!auth?.sub) {
     return { response: NextResponse.json({ error: translate('scheduler.error.unauthorized') }, { status: 401 }) }
   }
@@ -29,12 +31,22 @@ async function authorize(req: NextRequest) {
   if (!auth.tenantId || !await checkLiveInstallationSuperAdmin(container, auth)) {
     return { response: NextResponse.json({ error: translate('scheduler.error.access_denied') }, { status: 403 }) }
   }
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId ?? null }
-  return { auth, container, scope, translate, em: container.resolve<EntityManager>('em') }
+  try {
+    const resolved = await resolveScheduleRequestScope({ container, auth, request: req })
+    const tenantId = resolved.auth.tenantId
+    if (!tenantId) {
+      return { response: NextResponse.json({ error: translate('scheduler.error.access_denied') }, { status: 403 }) }
+    }
+    const scope = { tenantId, organizationId: resolved.selectedOrganizationId, organizationIds: resolved.organizationIds }
+    return { ...resolved, container, scope, translate, em: container.resolve<EntityManager>('em') }
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'scheduler', code: 'scheduler.incident_scope_resolution_failed' })
+    return { response: NextResponse.json({ error: translate('scheduler.incidents.load_failed') }, { status: 500 }) }
+  }
 }
 
-export async function GET(req: NextRequest) {
-  const access = await authorize(req)
+export async function GET(req: NextRequest, context?: { auth?: AuthContext }) {
+  const access = await authorize(req, context)
   if (access.response) return access.response
   const query = occurrenceIncidentListSchema.safeParse(Object.fromEntries(req.nextUrl.searchParams))
   if (!query.success) return NextResponse.json({ error: access.translate('scheduler.incidents.invalid_request') }, { status: 400 })
@@ -47,8 +59,8 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function PUT(req: NextRequest) {
-  const access = await authorize(req)
+export async function PUT(req: NextRequest, context?: { auth?: AuthContext }) {
+  const access = await authorize(req, context)
   if (access.response) return access.response
   const { auth, container, em, scope, translate } = access
   const notFound = () => NextResponse.json({ error: translate('scheduler.incidents.not_found') }, { status: 404 })
@@ -82,9 +94,15 @@ export async function PUT(req: NextRequest) {
     if (!guard.ok) return guard.response
     const validated = occurrenceIncidentResolutionSchema.safeParse({ ...input.data, ...guard.modifiedPayload, id: occurrence.id })
     if (!validated.success) return badRequest()
-    const changed = await resolveOccurrenceIncident(em, scope, {
-      id: occurrence.id, actorId: auth.sub, outcome: validated.data.outcome,
-    })
+    const { result: changed } = await container.resolve<CommandBus>('commandBus').execute<typeof validated.data, boolean>(
+      'scheduler.incidents.resolve', {
+        input: validated.data,
+        ctx: {
+          container, auth, request: req, organizationScope: access.organizationScope,
+          selectedOrganizationId: access.selectedOrganizationId, organizationIds: access.organizationIds,
+        },
+      },
+    )
     if (changed) await guard.runAfterSuccess(occurrence.id)
     return NextResponse.json({ ok: true, changed })
   } catch (error) {

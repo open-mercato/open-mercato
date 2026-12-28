@@ -1,5 +1,6 @@
 "use client"
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import * as React from 'react'
 import Link from 'next/link'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -40,6 +41,11 @@ type EventsResponse = {
 }
 
 export default function WorkflowEventsPage() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedWorkflowEventsPage key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function ScopedWorkflowEventsPage({ scopeVersion }: { scopeVersion: number }) {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(50)
   const [total, setTotal] = React.useState(0)
@@ -50,7 +56,7 @@ export default function WorkflowEventsPage() {
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['workflows', 'events', filterValues, page],
+    queryKey: ['workflows', 'events', filterValues, page, scopeVersion],
     queryFn: async () => {
       const params = new URLSearchParams()
       params.set('page', page.toString())
@@ -241,7 +247,7 @@ export default function WorkflowEventsPage() {
       header: t('workflows.events.fields.eventData'),
       cell: ({ row }) => (
         <div className="text-xs text-muted-foreground max-w-xs truncate">
-          {JSON.stringify(row.original.eventData).substring(0, 50)}...
+          {(JSON.stringify(row.original.eventData) ?? '').substring(0, 50)}...
         </div>
       ),
     },
