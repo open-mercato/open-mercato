@@ -286,7 +286,7 @@ test.describe('TC-NOTIF-016: Notification type catalogue + channel preferences',
       tenantId = expectId((await readJsonSafe<{ id?: string }>(tenantResponse))?.id, 'Tenant creation should return an id')
       organizationId = await createOrganizationFixture(request, superadminToken, { name: `QA notification groups ${stamp}`, tenantId })
       roleId = await createRoleFixture(request, superadminToken, { name: `qa-notif-groups-${stamp}`, tenantId })
-      await setRoleAclFeatures(request, superadminToken, { roleId, features: ['notifications.view', 'notifications.manage'], organizations: [organizationId] })
+      await setRoleAclFeatures(request, superadminToken, { roleId, features: ['notifications.view', 'notifications.manage'], organizations: null })
       userId = await createUserFixture(request, superadminToken, { email, password, organizationId, roles: [roleId] })
 
       await page.context().clearCookies()
