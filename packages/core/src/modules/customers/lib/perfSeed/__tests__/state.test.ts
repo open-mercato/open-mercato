@@ -94,7 +94,7 @@ describe('perf seed checkpoint and resume', () => {
     expect(await readSeedState(outDir)).toBeNull()
   })
 
-  it('rejects pre-migration legacy checkpoints with an explicit upgrade message', async () => {
+  it('rejects pre-migration legacy checkpoints (including those with inputsChecksum) with an explicit upgrade message', async () => {
     const legacyCheckpoint = {
       version: 1,
       identity: {
@@ -110,6 +110,7 @@ describe('perf seed checkpoint and resume', () => {
       nextEntityIndex: 750,
       counts: emptyManifestCounts(),
       baseline: emptyManifestCounts(),
+      inputsChecksum: TEST_INPUTS_CHECKSUM,
       startedAt: '2026-11-26T10:00:00Z',
       updatedAt: '2026-11-26T10:01:00Z',
       insertFinishedAt: null,

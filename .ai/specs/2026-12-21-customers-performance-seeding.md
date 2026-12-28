@@ -19,7 +19,13 @@ Example data is too small for CRM performance tests. Teams need repeatable volum
 
 ## Contracts and compatibility
 
-The CLI command is additive. It writes existing CRM tables and provides no new HTTP or UI surface. The output directory holds `seed-state.json` (shared `SeedStateFile` layout with `identity.suite: 'customers'` and `progress.nextEntityIndex`), `manifest.json` (`PerfManifestBase` with `suite: 'customers'` and `scale`), and `catalog.json` (with `suite: 'customers'` and `scale`). Pre-migration checkpoints (flat `nextEntityIndex` without `identity.suite`) are explicitly rejected with an upgrade message so interrupted pre-migration datasets are recreated in a fresh test scope; the fresh `--allow-non-empty` collision guard checks both current UUIDv5 and legacy SHA-1 entity-0 IDs to prevent silent duplicate seeding across the upgrade.
+The CLI command is additive. It writes existing CRM tables and provides no new HTTP or UI surface. The output directory holds `seed-state.json` (shared `SeedStateFile` layout, `version: 1`, with `identity.suite: 'customers'` and `progress.nextEntityIndex`), `manifest.json` (`PerfManifestBase` with `suite: 'customers'` and `scale`), and `catalog.json` (with `suite: 'customers'` and `scale`).
+
+**Recorded compatibility decision (2026-12-28, PR #14393):** `mercato customers seed-perf` is an internal performance-testing CLI for disposable test organizations. To stay aligned with the shared `@open-mercato/shared/lib/perfSeed` contract (`SeedStateFile` `version: 1`) and the `perf-v1` / `perf-v2` profile names used across peer seeders and k6 scripts, we intentionally retire pre-migration checkpoints rather than retaining a duplicate `fnv1a32` + `sha1` generator or bumping profile/state version names:
+
+- `perf-v1` and `perf-v2` remain frozen going forward under the unified `sha256` + `mulberry32` + UUIDv5 shared kit; moving off the pre-kit `fnv1a32` + `sha1` PRNG is a one-time baseline reset.
+- Pre-migration checkpoints (flat `nextEntityIndex` without `identity.suite`, with or without `inputsChecksum`) are explicitly detected and rejected before opening the database with exit code `2` and operator instructions.
+- **Operator migration:** remove the pre-migration `--out-dir` and re-seed into a fresh test organization (or use a fresh `--seed` when `--allow-non-empty` is required). The fresh `--allow-non-empty` collision guard checks both current UUIDv5 and legacy SHA-1 entity-0 IDs so an existing pre-migration dataset cannot be silently double-seeded in place.
 
 ## Risks and verification
 
@@ -36,5 +42,6 @@ No schema, dependency, access-control, or existing CLI changes. The implementati
 
 ## Changelog
 
+- 2026-12-28. Recorded explicit compatibility decision retiring pre-migration checkpoints in place (keeping `perf-v1` / `perf-v2` and shared `SeedStateFile` `version: 1`) with base-version `inputsChecksum` checkpoint + partial-dataset regression coverage.
 - 2026-12-26. Migrated `packages/core/src/modules/customers/lib/perfSeed/` onto `@open-mercato/shared/lib/perfSeed` (PR #14210), unifying on the shared `sha256` + `mulberry32` PRNG, shared option/state/insert/encryption wrappers, and `PerfManifestBase` / `suite: 'customers'` artifacts.
 - 2026-12-21. Added the performance seeder and documented its scoped writes, replay and verification.
