@@ -90,13 +90,9 @@ jest.mock('../../../../../../lib/deliveryStrategies', () => ({
 }))
 
 jest.mock('../../../../../../lib/routeHelpers', () => {
-  const { isCrudHttpError } = jest.requireActual('@open-mercato/shared/lib/crud/errors')
+  const actual = jest.requireActual('../../../../../../lib/routeHelpers')
   return {
-    NOTIFICATION_SETTINGS_RESOURCE_KIND: 'notifications.settings',
-    notificationCrudErrorResponse: (error: unknown) =>
-      isCrudHttpError(error)
-        ? Response.json((error as { body: unknown }).body ?? {}, { status: (error as { status: number }).status })
-        : null,
+    ...actual,
     runGuardedNotificationWrite: (...args: never[]) => runGuardedNotificationWriteMock(...args),
   }
 })

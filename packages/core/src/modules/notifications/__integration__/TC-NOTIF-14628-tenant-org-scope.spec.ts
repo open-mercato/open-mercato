@@ -12,7 +12,7 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
-import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
+import { ALL_ORGANIZATIONS_COOKIE_VALUE, SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 
 const TYPES_PATH = '/api/notifications/types'
 const PREFERENCES_PATH = '/api/notifications/preferences'
@@ -25,6 +25,8 @@ type NotificationTypeItem = {
   storedNonOptOut: boolean | null
 }
 type TypesResponse = { items: NotificationTypeItem[] }
+type ToggleResponse = { ok?: boolean; item?: NotificationTypeItem; error?: string; requiredFeatures?: unknown }
+type ErrorBody = { error?: string; requiredFeatures?: unknown }
 type PreferencesResponse = {
   items: Array<{ notificationTypeId: string; channel: string; enabled: boolean }>
 }
@@ -70,7 +72,7 @@ test.describe('TC-NOTIF-14628: tenant-wide write access for type overrides & sel
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId, organizationId: adminHomeOrgId } = getTokenContext(adminToken)
 
-    // Pick a built-in type with concrete channels including email so both PUT push and DELETE email are valid operations.
+    // Pick a built-in type with core channels in_app and email so toggling email needs no optional push module.
     const allTypesRes = await apiRequest(request, 'GET', TYPES_PATH, { token: adminToken })
     expect(allTypesRes.status()).toBe(200)
     const candidates = (await readJsonSafe<TypesResponse>(allTypesRes))?.items ?? []
@@ -100,22 +102,32 @@ test.describe('TC-NOTIF-14628: tenant-wide write access for type overrides & sel
       })
       const orgBHeaders = { Cookie: `${SELECTED_ORGANIZATION_COOKIE}=${restrictedOrgId}` }
 
-      // Selecting Org B passes route-level requireFeatures, but tenant-wide write guard must reject with 403.
+      // Prove the org-restricted admin is authenticated and authorized for notifications.manage in Org B.
+      const catalogueOk = await apiRequest(request, 'GET', TYPES_PATH, {
+        token: restricted.token,
+        headers: orgBHeaders,
+      })
+      expect(catalogueOk.status(), 'org-restricted admin GET /api/notifications/types in Org B must return 200').toBe(200)
+
+      const featureCheck = await apiRequest(request, 'POST', '/api/auth/feature-check', {
+        token: restricted.token,
+        headers: orgBHeaders,
+        data: { features: ['notifications.manage'] },
+      })
+      expect(featureCheck.status()).toBe(200)
+      expect((await readJsonSafe<{ ok?: boolean }>(featureCheck))?.ok).toBe(true)
+
+      // Selecting Org B clears route-level requireFeatures, but requireTenantWideWriteAccess must reject with 403.
       const patchDenied = await apiRequest(request, 'PATCH', TYPES_PATH, {
         token: restricted.token,
         headers: orgBHeaders,
         data: { id: typeId, nonOptOut: !baseline.nonOptOut },
       })
       expect(patchDenied.status(), 'org-restricted admin PATCH /api/notifications/types must return 403').toBe(403)
-
-      const putDenied = await apiRequest(request, 'PUT', channelPath(typeId, 'push'), {
-        token: restricted.token,
-        headers: orgBHeaders,
-      })
       expect(
-        putDenied.status(),
-        'org-restricted admin PUT /api/notifications/types/[id]/channels/[channel] must return 403',
-      ).toBe(403)
+        (await readJsonSafe<ErrorBody>(patchDenied))?.requiredFeatures,
+        '403 must come from requireTenantWideWriteAccess, not the route feature dispatcher',
+      ).toBeUndefined()
 
       const deleteDenied = await apiRequest(request, 'DELETE', channelPath(typeId, 'email'), {
         token: restricted.token,
@@ -125,6 +137,17 @@ test.describe('TC-NOTIF-14628: tenant-wide write access for type overrides & sel
         deleteDenied.status(),
         'org-restricted admin DELETE /api/notifications/types/[id]/channels/[channel] must return 403',
       ).toBe(403)
+      expect((await readJsonSafe<ErrorBody>(deleteDenied))?.requiredFeatures).toBeUndefined()
+
+      const putDenied = await apiRequest(request, 'PUT', channelPath(typeId, 'email'), {
+        token: restricted.token,
+        headers: orgBHeaders,
+      })
+      expect(
+        putDenied.status(),
+        'org-restricted admin PUT /api/notifications/types/[id]/channels/[channel] must return 403',
+      ).toBe(403)
+      expect((await readJsonSafe<ErrorBody>(putDenied))?.requiredFeatures).toBeUndefined()
 
       // Confirm no tenant-wide override changed.
       const afterDenied = await getType(request, adminToken, typeId)
@@ -160,30 +183,35 @@ test.describe('TC-NOTIF-14628: tenant-wide write access for type overrides & sel
       })
       expect(patchAllowed.status(), 'tenant-wide admin PATCH /api/notifications/types must return 200').toBe(200)
 
-      const putAllowed = await apiRequest(request, 'PUT', channelPath(typeId, 'push'), {
-        token: tenantWideToken,
-      })
-      expect(
-        putAllowed.status(),
-        'tenant-wide admin PUT /api/notifications/types/[id]/channels/[channel] must return 200',
-      ).toBe(200)
-
-      const deleteAllowed = await apiRequest(request, 'DELETE', channelPath(typeId, 'push'), {
+      const deleteAllowed = await apiRequest(request, 'DELETE', channelPath(typeId, 'email'), {
         token: tenantWideToken,
       })
       expect(
         deleteAllowed.status(),
         'tenant-wide admin DELETE /api/notifications/types/[id]/channels/[channel] must return 200',
       ).toBe(200)
+      expect((await readJsonSafe<ToggleResponse>(deleteAllowed))?.item?.channels).not.toContain('email')
+
+      const putAllowed = await apiRequest(request, 'PUT', channelPath(typeId, 'email'), {
+        token: tenantWideToken,
+      })
+      expect(
+        putAllowed.status(),
+        'tenant-wide admin PUT /api/notifications/types/[id]/channels/[channel] must return 200',
+      ).toBe(200)
+      expect((await readJsonSafe<ToggleResponse>(putAllowed))?.item?.channels).toContain('email')
     } finally {
-      await restoreOverride(request, adminToken, baseline)
-      await deleteUserIfExists(request, superadminToken, tenantWideUserId)
-      await deleteRoleIfExists(request, superadminToken, tenantWideRoleId)
-      await restricted.cleanup()
+      try {
+        await restoreOverride(request, superadminToken, baseline)
+      } finally {
+        await deleteUserIfExists(request, superadminToken, tenantWideUserId)
+        await deleteRoleIfExists(request, superadminToken, tenantWideRoleId)
+        await restricted.cleanup()
+      }
     }
   })
 
-  test('GET and PUT /api/notifications/preferences honor authorized selected org and fail closed on unauthorized selection', async ({
+  test('GET and PUT /api/notifications/preferences honor authorized selected org, allow superadmin all-orgs, and fail closed on unauthorized selection', async ({
     request,
   }) => {
     const superadminToken = await getAuthToken(request, 'superadmin')
@@ -193,6 +221,7 @@ test.describe('TC-NOTIF-14628: tenant-wide write access for type overrides & sel
     })
     let forbiddenOrgId: string | null = null
     const uniqueTypeId = `qa.notif.pref-scope.${Date.now()}.${randomBytes(3).toString('hex')}`
+    const superadminTypeId = `qa.notif.pref-sa.${Date.now()}.${randomBytes(3).toString('hex')}`
 
     try {
       const authorizedSelectedOrgId = actor.otherOrgId!
@@ -209,8 +238,10 @@ test.describe('TC-NOTIF-14628: tenant-wide write access for type overrides & sel
       })
 
       const authorizedHeaders = { Cookie: `${SELECTED_ORGANIZATION_COOKIE}=${authorizedSelectedOrgId}` }
+      const homeOrgHeaders = { Cookie: `${SELECTED_ORGANIZATION_COOKIE}=${actor.homeOrgId}` }
       const forbiddenOrgHeaders = { Cookie: `${SELECTED_ORGANIZATION_COOKIE}=${forbiddenOrgId}` }
       const nonexistentOrgHeaders = { Cookie: `${SELECTED_ORGANIZATION_COOKIE}=${randomUUID()}` }
+      const allOrgsHeaders = { Cookie: `${SELECTED_ORGANIZATION_COOKIE}=${ALL_ORGANIZATIONS_COOKIE_VALUE}` }
 
       // Authorized selected org (Org B, differing from home Org A) succeeds for PUT and GET.
       const putOk = await apiRequest(request, 'PUT', PREFERENCES_PATH, {
@@ -231,6 +262,24 @@ test.describe('TC-NOTIF-14628: tenant-wide write access for type overrides & sel
         channel: 'email',
         enabled: false,
       })
+
+      // Selecting home Org A (where the role does NOT grant notifications.manage_preferences) must fail closed.
+      const getHomeDenied = await apiRequest(request, 'GET', PREFERENCES_PATH, {
+        token: actor.token,
+        headers: homeOrgHeaders,
+      })
+      expect([403, 422], 'GET /preferences selecting unauthorized home org must fail closed').toContain(
+        getHomeDenied.status(),
+      )
+
+      const putHomeDenied = await apiRequest(request, 'PUT', PREFERENCES_PATH, {
+        token: actor.token,
+        headers: homeOrgHeaders,
+        data: { preferences: [{ notificationTypeId: uniqueTypeId, channel: 'email', enabled: true }] },
+      })
+      expect([403, 422], 'PUT /preferences selecting unauthorized home org must fail closed').toContain(
+        putHomeDenied.status(),
+      )
 
       // Unauthorized sibling org must fail closed on both GET and PUT without altering stored state.
       const getForbidden = await apiRequest(request, 'GET', PREFERENCES_PATH, {
@@ -280,6 +329,20 @@ test.describe('TC-NOTIF-14628: tenant-wide write access for type overrides & sel
         channel: 'email',
         enabled: false,
       })
+
+      // Superadmin with All Organizations selected (`allowAllOrganizations: true`) continues to succeed on GET & PUT.
+      const saGet = await apiRequest(request, 'GET', PREFERENCES_PATH, {
+        token: superadminToken,
+        headers: allOrgsHeaders,
+      })
+      expect(saGet.status(), 'superadmin GET /preferences under __all__ must return 200').toBe(200)
+
+      const saPut = await apiRequest(request, 'PUT', PREFERENCES_PATH, {
+        token: superadminToken,
+        headers: allOrgsHeaders,
+        data: { preferences: [{ notificationTypeId: superadminTypeId, channel: 'email', enabled: true }] },
+      })
+      expect(saPut.status(), 'superadmin PUT /preferences under __all__ must return 200').toBe(200)
     } finally {
       await deleteOrganizationIfExists(request, superadminToken, forbiddenOrgId)
       await actor.cleanup()
