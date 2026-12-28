@@ -285,7 +285,7 @@
     "rate-limiter-flexible": "^11.2.0",
     "re2js": "2.8.7",
     "reflect-metadata": "^0.2.2",
-    "sanitize-html": "2.18.1",
+    "sanitize-html": "2.18.2",
     "tailwind-merge": "^3.6.0",
     "undici": "^8.12.2",
     "zod": "^4.6.6"
