@@ -111,6 +111,9 @@ services:
         - "host.docker.internal:host-gateway"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # Runs as image default omuser (1001); group 54817 grants read-only access to the shared MCP transport key.
+    group_add:
+      - "54817"
     command:
       - /bin/sh
       - -lc
