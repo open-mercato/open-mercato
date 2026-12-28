@@ -248,23 +248,28 @@ export type PerformAuthorProposalParams = {
   merge?: AssistedSellingMergeTarget
 }
 
-type AuthorWriteOutcome =
-  | { kind: 'winner'; winner: AssistedSellingProposal }
-  | {
-      kind: 'written'
-      thread: AssistedSellingThread
-      snapshot: AssistedSellingProposalSnapshot
-      participantId: string
-      joined: boolean
-    }
+type AuthorWrittenOutcome = {
+  kind: 'written'
+  thread: AssistedSellingThread
+  snapshot: AssistedSellingProposalSnapshot
+  participantId: string
+  joined: boolean
+}
+
+type AuthorWriteOutcome = { kind: 'winner'; winner: AssistedSellingProposal } | AuthorWrittenOutcome
+
+/** What the latest write attempt staged, kept past a thrown commit so a landed write can be reconciled. */
+type AuthorWriteAttempt = { staged: AuthorWrittenOutcome | null }
 
 async function writeAuthoredProposal(
   em: EntityManager,
   params: PerformAuthorProposalParams,
   targetCartId: string,
   created: CartProposalCreateCommandResult,
+  attempt: AuthorWriteAttempt,
 ): Promise<AuthorWriteOutcome> {
   const { thread, authorActorId, idempotencyKey, requestDigest, merge } = params
+  attempt.staged = null
   let outcome: AuthorWriteOutcome | null = null
   let counted: { thread: AssistedSellingThread; now: Date } | null = null
   await withAtomicFlush(
@@ -341,7 +346,9 @@ async function writeAuthoredProposal(
         em.persist(message)
         em.persist(locked)
         counted = { thread: locked, now }
-        outcome = { kind: 'written', thread: locked, snapshot, participantId, joined }
+        const written: AuthorWrittenOutcome = { kind: 'written', thread: locked, snapshot, participantId, joined }
+        outcome = written
+        attempt.staged = written
       },
       async () => {
         const pending = counted as { thread: AssistedSellingThread; now: Date } | null
@@ -360,14 +367,15 @@ async function writeWithParticipantRetry(
   params: PerformAuthorProposalParams,
   targetCartId: string,
   created: CartProposalCreateCommandResult,
+  attempt: AuthorWriteAttempt,
 ): Promise<AuthorWriteOutcome> {
   try {
     // A fresh unit of work per attempt: the rolled-back attempt must not leave managed rows behind.
-    return await writeAuthoredProposal(forkEm(params.ctx), params, targetCartId, created)
+    return await writeAuthoredProposal(forkEm(params.ctx), params, targetCartId, created, attempt)
   } catch (error) {
     if (!isUniqueViolation(error, PARTICIPANT_UNIQUE_INDEX)) throw error
     // Retry outside the identity map of the rolled-back participant insertion.
-    return writeAuthoredProposal(forkEm(params.ctx), params, targetCartId, created)
+    return writeAuthoredProposal(forkEm(params.ctx), params, targetCartId, created, attempt)
   }
 }
 
@@ -414,11 +422,12 @@ export async function performAuthorProposal(params: PerformAuthorProposalParams)
     { targetCartId, lines, ttlSeconds: settings.proposalTtlSeconds, buyerContext },
   )
 
+  const attempt: AuthorWriteAttempt = { staged: null }
   let outcome: AuthorWriteOutcome
   try {
-    outcome = await writeWithParticipantRetry(params, targetCartId, created)
+    outcome = await writeWithParticipantRetry(params, targetCartId, created, attempt)
   } catch (error) {
-    return reconcileFailedAuthoring(params, created, error)
+    return reconcileFailedAuthoring(params, created, attempt, error)
   }
 
   if (outcome.kind === 'winner') {
@@ -426,6 +435,10 @@ export async function performAuthorProposal(params: PerformAuthorProposalParams)
     return replayOrMismatch(outcome.winner, requestDigest)
   }
 
+  return publishAuthoredOutcome(outcome)
+}
+
+async function publishAuthoredOutcome(outcome: AuthorWrittenOutcome): Promise<AssistedSellingProposalAuthorResult> {
   if (outcome.joined) await emitParticipantJoined(outcome.thread, outcome.participantId)
   await emitProposalAuthored(outcome.thread, outcome.snapshot)
   return { ...outcome.snapshot, replayed: false }
@@ -451,11 +464,13 @@ async function emitProposalAuthored(
 /**
  * A thrown write does not prove a rollback: the commit may have landed with its acknowledgement
  * lost. The durable row under the key decides — our own cart there means this write committed and
- * its cart stays; only a cart proven unreferenced is rejected; an unreadable outcome leaves it be.
+ * its cart stays, and the staged outcome of that write (its implicit join included) is published;
+ * only a cart proven unreferenced is rejected; an unreadable outcome leaves it be.
  */
 async function reconcileFailedAuthoring(
   params: PerformAuthorProposalParams,
   created: CartProposalCreateCommandResult,
+  attempt: AuthorWriteAttempt,
   error: unknown,
 ): Promise<AssistedSellingProposalAuthorResult> {
   const { ctx, thread, idempotencyKey, requestDigest } = params
@@ -471,6 +486,8 @@ async function reconcileFailedAuthoring(
     throw error
   }
   if (durable && durable.proposalCartId === created.proposalCartId) {
+    const staged = attempt.staged
+    if (staged && staged.snapshot.proposalId === durable.id) return publishAuthoredOutcome(staged)
     const snapshot = snapshotOf(durable)
     await emitProposalAuthored(thread, snapshot)
     return { ...snapshot, replayed: false }

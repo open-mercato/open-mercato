@@ -399,7 +399,7 @@ describe('assisted_selling.proposal.author', () => {
     expect(mockReportError).toHaveBeenCalledWith(expect.anything(), { module: 'assisted_selling', code: 'assisted_selling.proposal_cart_compensation_failed' })
   })
 
-  it('keeps the cart of a write whose commit landed but lost its acknowledgement, and replays it on retry', async () => {
+  it('keeps the cart of a write whose commit landed but lost its acknowledgement, emits its implicit join once, and replays it on retry', async () => {
     const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
     const deps = makeServices()
     store.failNextCommitAcknowledgement(new Error('connection lost during commit'))
@@ -412,8 +412,17 @@ describe('assisted_selling.proposal.author', () => {
     expect(store.rows(AssistedSellingProposal)).toEqual([
       expect.objectContaining({ id: result.proposalId, proposalCartId: NEW_CART_ID, status: 'published' }),
     ])
-    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(1)
-    expect(mockEmit.mock.calls.map((call) => call[0])).toEqual(['assisted_selling.proposal.published', 'assisted_selling.message.posted'])
+    const [joinedRep] = store.rows(AssistedSellingParticipant)
+    expect(joinedRep).toMatchObject({ actorType: 'rep', actorId: REP_ID })
+    expect(store.rows(AssistedSellingThread)[0]).toMatchObject({ liveProposalCount: 1, assignedActorId: REP_ID })
+    expect(mockEmit.mock.calls.map((call) => call[0])).toEqual([
+      'assisted_selling.participant.joined',
+      'assisted_selling.proposal.published',
+      'assisted_selling.message.posted',
+    ])
+    expect(mockEmit.mock.calls[0][1]).toEqual({ threadId: THREAD_ID, participantId: joinedRep.id, tenantId: TENANT_A, organizationId: ORG_A })
+    expect(mockEmit.mock.calls[1][1]).toMatchObject({ proposalId: result.proposalId })
+    expect(mockEmit.mock.calls[2][1]).toMatchObject({ messageId: result.messageId })
 
     const retried = await authorProposalCommand.execute(input, ctx)
 
@@ -421,6 +430,30 @@ describe('assisted_selling.proposal.author', () => {
     expect(deps.creates()).toHaveLength(1)
     expect(deps.rejects()).toEqual([])
     expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(1)
+    expect(mockEmit).toHaveBeenCalledTimes(3)
+  })
+
+  it('emits no join when an already-joined rep loses the acknowledgement of a landed write, nor on retry', async () => {
+    const presentRepId = '66666666-6666-4666-8666-666666666666'
+    const store = createActionStore({
+      threads: [thread(THREAD_ID, { assignedActorId: REP_ID })],
+      participants: [participant(presentRepId, THREAD_ID, { actorType: 'rep', actorId: REP_ID })],
+      users: [repUser],
+    })
+    const deps = makeServices()
+    store.failNextCommitAcknowledgement(new Error('connection lost during commit'))
+    const ctx = makeActionCtx({ em: store.em, services: deps.services })
+
+    const result = await authorProposalCommand.execute(input, ctx)
+
+    expect(result).toMatchObject({ proposalCartId: NEW_CART_ID, replayed: false })
+    expect(store.rows(AssistedSellingMessage)).toEqual([expect.objectContaining({ id: result.messageId, participantId: presentRepId })])
+    expect(mockEmit.mock.calls.map((call) => call[0])).toEqual(['assisted_selling.proposal.published', 'assisted_selling.message.posted'])
+
+    const retried = await authorProposalCommand.execute(input, ctx)
+
+    expect(retried).toEqual({ ...result, replayed: true })
+    expect(mockEmit).toHaveBeenCalledTimes(2)
   })
 
   it('leaves the cart and rethrows when the outcome of a failed write cannot be read', async () => {
