@@ -1,10 +1,10 @@
+import { reportAiAssistantError } from '../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../request-scope'
 import { getToolRegistry } from '../../lib/tool-registry'
 import { toolInputJsonSchema } from '../../lib/tool-input-schema'
 import { loadAllModuleTools } from '../../lib/tool-loader'
@@ -155,7 +155,7 @@ async function buildMcpExposureView(
 }
 
 export async function GET(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
 
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -168,7 +168,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
 
     const resolvedScope =
@@ -216,6 +216,7 @@ export async function GET(req: NextRequest) {
     if (error instanceof CrudHttpError) {
       return NextResponse.json(error.body, { status: error.status, headers: error.headers })
     }
+    reportAiAssistantError(error, 'ai_assistant.tools_get_failed')
     logger.error('AI Tools — Error listing tools', { err: error })
     return NextResponse.json({ error: 'Failed to list tools' }, { status: 500 })
   }

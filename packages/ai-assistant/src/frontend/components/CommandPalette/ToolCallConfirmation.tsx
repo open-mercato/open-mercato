@@ -1,5 +1,7 @@
 'use client'
 
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+
 import * as React from 'react'
 import { Wrench, AlertTriangle, Loader2, Check, X } from 'lucide-react'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -23,6 +25,7 @@ export function ToolCallConfirmation({
   onApprove,
   onReject,
 }: ToolCallConfirmationProps) {
+  const t = useT()
   const destructive = isDestructive(toolCall.toolName)
 
   // Show different UI based on status
@@ -31,7 +34,7 @@ export function ToolCallConfirmation({
       <div className="bg-muted/50 rounded-lg p-3 border animate-pulse">
         <div className="flex items-center gap-2">
           <Loader2 className="h-4 w-4 animate-spin text-primary" />
-          <span className="text-sm">Executing {toolCall.toolName}...</span>
+          <span className="text-sm">{t('ai_assistant.palette.running')} {toolCall.toolName}</span>
         </div>
       </div>
     )
@@ -43,7 +46,7 @@ export function ToolCallConfirmation({
         <div className="flex items-center gap-2">
           <Check className="h-4 w-4 text-status-success-icon" />
           <span className="text-sm text-status-success-text">
-            {toolCall.toolName} completed successfully
+            {toolCall.toolName} · {t('ai_assistant.palette.success')}
           </span>
         </div>
       </div>
@@ -56,7 +59,7 @@ export function ToolCallConfirmation({
         <div className="flex items-center gap-2">
           <X className="h-4 w-4 text-destructive" />
           <span className="text-sm text-destructive">
-            {toolCall.toolName} failed: {toolCall.error || 'Unknown error'}
+            {toolCall.toolName} · {t('ai_assistant.palette.error')} · {toolCall.error || t('ai_assistant.palette.unknownError')}
           </span>
         </div>
       </div>
@@ -69,7 +72,7 @@ export function ToolCallConfirmation({
         <div className="flex items-center gap-2">
           <X className="h-4 w-4 text-muted-foreground" />
           <span className="text-sm text-muted-foreground line-through">
-            {toolCall.toolName} cancelled
+            {toolCall.toolName} · {t('ai_assistant.palette.cancelled')}
           </span>
         </div>
       </div>
@@ -93,7 +96,7 @@ export function ToolCallConfirmation({
           <Wrench className="h-4 w-4 text-primary" />
         )}
         <span className="font-medium text-sm">
-          {destructive ? 'Destructive action requested' : 'AI wants to execute:'}
+          {destructive ? t('ai_assistant.palette.destructive') : t('ai_assistant.palette.executePrompt')}
         </span>
       </div>
 
@@ -109,12 +112,12 @@ export function ToolCallConfirmation({
       </div>
 
       {destructive && (
-        <p className="text-xs text-destructive mb-3">This action may not be reversible.</p>
+        <p className="text-xs text-destructive mb-3">{t('ai_assistant.palette.irreversible')}</p>
       )}
 
       <div className="flex gap-2">
         <Button size="sm" variant="outline" onClick={onReject} className="flex-1">
-          Cancel
+          {t('ai_assistant.palette.cancel')}
         </Button>
         <Button
           size="sm"
@@ -122,7 +125,7 @@ export function ToolCallConfirmation({
           onClick={onApprove}
           className="flex-1"
         >
-          {destructive ? 'Delete' : 'Execute'}
+          {destructive ? t('ai_assistant.palette.delete') : t('ai_assistant.palette.execute')}
         </Button>
       </div>
     </div>

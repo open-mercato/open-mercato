@@ -110,6 +110,7 @@ function warnCacheOnce(message: string, err: unknown): void {
   if (cacheWarningLogged) return
   cacheWarningLogged = true
   logger.warn(message, { err })
+  reportTelemetryError(err, { module: 'ai_assistant', code: 'ai_assistant.mcp_tool_policy_cache_failed' })
 }
 
 export function resetMcpToolPolicyCacheWarningForTests(): void {
@@ -194,11 +195,11 @@ export async function loadTenantMcpPolicySet(
   try {
     const baseEm = resolveEmStrict(container)
     if (!baseEm) {
-      return { ok: true, orgOverrides: {}, tenantOverrides: {}, updatedAt: null }
+      throw new Error('[internal] MCP tool policy enforcement requires an EntityManager')
     }
     const cleanEm = forkCleanEm(baseEm)
     if (typeof (cleanEm as { find?: unknown }).find !== 'function') {
-      return { ok: true, orgOverrides: {}, tenantOverrides: {}, updatedAt: null }
+      throw new Error('[internal] MCP tool policy EntityManager cannot query persisted policies')
     }
     const repo = new AiMcpToolPolicyRepository(cleanEm)
     const snapshot = includeWatermark
@@ -297,11 +298,11 @@ export async function loadToolPolicyLive(
         : (containerOrEm as EntityManager | null | undefined) ?? null
 
     if (!baseEm) {
-      return { ok: true, orgOverrides: {}, tenantOverrides: {} }
+      throw new Error('[internal] MCP tool policy enforcement requires an EntityManager')
     }
     const cleanEm = forkCleanEm(baseEm)
     if (typeof (cleanEm as { find?: unknown }).find !== 'function') {
-      return { ok: true, orgOverrides: {}, tenantOverrides: {} }
+      throw new Error('[internal] MCP tool policy EntityManager cannot query persisted policies')
     }
     const repo = new AiMcpToolPolicyRepository(cleanEm)
     const rows = await repo.loadSingleToolScopeRows(

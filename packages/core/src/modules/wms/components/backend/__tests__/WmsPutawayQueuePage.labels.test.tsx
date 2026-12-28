@@ -69,39 +69,58 @@ jest.mock('../CompletePutawayTaskDialog', () => ({ CompletePutawayTaskDialog: ()
 jest.mock('../MoveInventoryDialog', () => ({ MoveInventoryDialog: () => null }))
 
 const VARIANT_ID = '5acafbd2-0000-4000-8000-000000000001'
+const VARIANT_ID_2 = '5acafbd2-0000-4000-8000-000000000004'
 const SOURCE_ID = '885fd76f-0000-4000-8000-000000000002'
 const TARGET_ID = '39f8199b-0000-4000-8000-000000000003'
+const TARGET_ID_2 = '39f8199b-0000-4000-8000-000000000005'
 
 const LOCATION_CODES: Record<string, string> = {
   [SOURCE_ID]: 'DOCK-01',
   [TARGET_ID]: 'A1',
+  [TARGET_ID_2]: 'B2',
 }
 
 function pagedResult<T>(items: T[]) {
   return { ok: true, status: 200, result: { items, total: items.length, totalPages: 1 } }
 }
 
-function mockApi(resolveVariant: (id: string | null) => Array<{ id: string; sku: string }>) {
+function readRequestedIds(params: URLSearchParams): string[] {
+  const ids = params.get('ids')
+  if (ids) return ids.split(',').filter(Boolean)
+  const id = params.get('id')
+  return id ? [id] : []
+}
+
+function mockApi(
+  resolveVariants: (ids: string[]) => Array<{ id: string; sku: string }>,
+  tasks: Array<Record<string, unknown>> = [
+    {
+      id: 'task-1',
+      status: 'open',
+      catalog_variant_id: VARIANT_ID,
+      source_location_id: SOURCE_ID,
+      target_location_id: TARGET_ID,
+      quantity: 1,
+    },
+  ],
+) {
   let taskVersion = 0
   apiCallMock.mockImplementation(async (url: string) => {
     const params = new URLSearchParams(url.split('?')[1])
     if (url.startsWith('/api/wms/putaway-tasks')) {
       taskVersion += 1
-      return pagedResult([
-        {
-          id: 'task-1',
-          status: 'open',
+      return pagedResult(
+        tasks.map((task) => ({
+          ...task,
           updated_at: `2026-11-29T10:00:0${taskVersion}.000Z`,
-          catalog_variant_id: VARIANT_ID,
-          source_location_id: SOURCE_ID,
-          target_location_id: TARGET_ID,
-          quantity: 1,
-        },
-      ])
+        })),
+      )
     }
-    if (url.startsWith('/api/wms/catalog-variant-labels')) return pagedResult(resolveVariant(params.get('id')))
+    if (url.startsWith('/api/wms/catalog-variant-labels')) {
+      return pagedResult(resolveVariants(readRequestedIds(params)))
+    }
     if (url.startsWith('/api/wms/locations')) {
-      const ids = (params.get('ids') ?? '').split(',').filter((id) => LOCATION_CODES[id])
+      const ids = readRequestedIds(params).filter((id) => LOCATION_CODES[id])
       return pagedResult(ids.map((id) => ({ id, code: LOCATION_CODES[id] })))
     }
     return pagedResult([])
@@ -182,27 +201,75 @@ describe('WMS putaway queue labels', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     renderWithProviders(<WmsPutawayQueuePage />, { queryClient })
 
-    await waitFor(() => expect(cell('task-1', 'target').textContent).toBe('A1'))
+    await waitFor(() => expect(cell('task-1', 'variant').textContent).toBe('LO-SENS-IND-5M'))
+    await waitFor(() => expect(locationCallCount).toBe(1))
     expect(cell('task-1', 'source').textContent).toBe(SOURCE_ID.slice(0, 8))
+    expect(cell('task-1', 'target').textContent).toBe(TARGET_ID.slice(0, 8))
 
     await act(async () => {
       await queryClient.invalidateQueries({ queryKey: ['wms-putaway-queue'] })
     })
     await waitFor(() => expect(cell('task-1', 'source').textContent).toBe('DOCK-01'))
+    expect(cell('task-1', 'target').textContent).toBe('A1')
     expect(locationUrlCountFor(SOURCE_ID)).toBeGreaterThan(1)
   })
 
-  it('sends variants and locations to their respective WMS endpoints', async () => {
-    mockApi((id) => (id === VARIANT_ID ? [{ id: VARIANT_ID, sku: 'LO-SENS-IND-5M' }] : []))
-    renderWithProviders(<WmsPutawayQueuePage />)
+  it('sends variants and locations to their respective WMS endpoints in a single batched call each', async () => {
+    const variantSkus: Record<string, string> = {
+      [VARIANT_ID]: 'LO-SENS-IND-5M',
+      [VARIANT_ID_2]: 'LO-VALVE-24V',
+    }
+    mockApi(
+      (ids) => ids.filter((id) => variantSkus[id]).map((id) => ({ id, sku: variantSkus[id] })),
+      [
+        {
+          id: 'task-1',
+          status: 'open',
+          catalog_variant_id: VARIANT_ID,
+          source_location_id: SOURCE_ID,
+          target_location_id: TARGET_ID,
+          quantity: 1,
+        },
+        {
+          id: 'task-2',
+          status: 'in_progress',
+          catalog_variant_id: VARIANT_ID_2,
+          source_location_id: SOURCE_ID,
+          target_location_id: TARGET_ID_2,
+          quantity: 2,
+        },
+      ],
+    )
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderWithProviders(<WmsPutawayQueuePage />, { queryClient })
 
     await waitFor(() => expect(cell('task-1', 'variant').textContent).toBe('LO-SENS-IND-5M'))
+    await waitFor(() => expect(cell('task-2', 'variant').textContent).toBe('LO-VALVE-24V'))
     await waitFor(() => expect(cell('task-1', 'target').textContent).toBe('A1'))
+    await waitFor(() => expect(cell('task-2', 'target').textContent).toBe('B2'))
+    expect(cell('task-1', 'source').textContent).toBe('DOCK-01')
+    expect(cell('task-2', 'source').textContent).toBe('DOCK-01')
+
     const catalogUrls = calledUrls('/api/wms/catalog-variant-labels')
     const locationUrls = calledUrls('/api/wms/locations')
-    expect(catalogUrls.length).toBeGreaterThan(0)
-    expect(catalogUrls.every((url) => url.includes(VARIANT_ID))).toBe(true)
-    expect(locationUrls.length).toBeGreaterThan(0)
+    expect(catalogUrls).toHaveLength(1)
+    expect(readRequestedIds(new URLSearchParams(catalogUrls[0].split('?')[1]))).toEqual([
+      VARIANT_ID,
+      VARIANT_ID_2,
+    ])
+    expect(locationUrls).toHaveLength(1)
+    expect(readRequestedIds(new URLSearchParams(locationUrls[0].split('?')[1]))).toEqual([
+      SOURCE_ID,
+      TARGET_ID,
+      TARGET_ID_2,
+    ])
     expect(locationUrls.some((url) => url.includes(VARIANT_ID))).toBe(false)
+
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['wms-putaway-queue'] })
+    })
+    await waitFor(() => expect(calledUrls('/api/wms/putaway-tasks').length).toBeGreaterThan(1))
+    expect(calledUrls('/api/wms/catalog-variant-labels')).toHaveLength(1)
+    expect(calledUrls('/api/wms/locations')).toHaveLength(1)
   })
 })

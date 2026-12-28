@@ -93,6 +93,9 @@ services:
         if (!lookupSecret || unsafe(lookupSecret)) fail('supply a unique effective lookup secret of at least 32 bytes; Vault-only deployments require LOOKUP_HASH_PEPPER; migrate existing hashes before changing it')
 
   opencode:
+    # Read-only access to the transport key written by mcp-entrypoint.sh.
+    group_add:
+      - "54817"
     build:
       context: ./docker/opencode
       args:
@@ -419,8 +422,6 @@ services:
       DEMO_MODE: ${DEMO_MODE:-false}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       EMAIL_FROM: ${EMAIL_FROM:-}
-      NEW_RELIC_APP_NAME: ${NEW_RELIC_APP_NAME:-}
-      NEW_RELIC_LICENSE_KEY: ${NEW_RELIC_LICENSE_KEY:-}
       OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING: ${OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING:-true}
       OM_QUERY_INDEX_ENTITY_BLOCKLIST: ${OM_QUERY_INDEX_ENTITY_BLOCKLIST:-}
       OPTIMIZE_INDEX_COVERAGE_STATS: ${OPTIMIZE_INDEX_COVERAGE_STATS:-}
@@ -442,8 +443,8 @@ services:
       DOMAIN_CHECK_SECRET: ${DOMAIN_CHECK_SECRET:-}
       DOMAIN_RESOLVE_SECRET: ${DOMAIN_RESOLVE_SECRET:-}
       INTERNAL_APP_ORIGIN: ${INTERNAL_APP_ORIGIN:-http://app:${CONTAINER_PORT:-3000}}
-      PLATFORM_DOMAINS: ${PLATFORM_DOMAINS:-localhost,${PLATFORM_PRIMARY_HOST:-openmercato.com}}
-      PLATFORM_PORTAL_BASE_URL: ${PLATFORM_PORTAL_BASE_URL:-https://${PLATFORM_PRIMARY_HOST:-openmercato.com}}
+      PLATFORM_DOMAINS: ${PLATFORM_DOMAINS:-localhost${PLATFORM_PRIMARY_HOST:+,${PLATFORM_PRIMARY_HOST}}}
+      PLATFORM_PORTAL_BASE_URL: ${PLATFORM_PORTAL_BASE_URL:?Set PLATFORM_PORTAL_BASE_URL to your deployment public portal base URL (e.g. https://portal.example.com)}
       CUSTOMER_DOMAIN_ORIGIN_HEADER: ${CUSTOMER_DOMAIN_ORIGIN_HEADER:-X-Open-Mercato-Origin}
       # MCP wiring (OPENCODE_URL is declared above with the AI provider block;
       # NEXT_PUBLIC_APP_URL stays a browser-resolvable URL, never service DNS).

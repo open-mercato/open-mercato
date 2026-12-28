@@ -357,7 +357,7 @@ type McpPoliciesRouteContext = {
   auth?: AuthContext | null
 }
 
-function handleError(error: unknown, method: keyof typeof MCP_POLICY_ERROR_CODES): NextResponse {
+async function handleError(error: unknown, method: keyof typeof MCP_POLICY_ERROR_CODES): Promise<NextResponse> {
   if (isCrudHttpError(error)) {
     return NextResponse.json(error.body, {
       status: error.status,
@@ -373,13 +373,15 @@ function handleError(error: unknown, method: keyof typeof MCP_POLICY_ERROR_CODES
     module: 'ai_assistant',
     code: MCP_POLICY_ERROR_CODES[method],
   })
-  return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  const { translate } = await resolveTranslations()
+  return NextResponse.json({ error: translate('ai_assistant.mcpPolicies.errors.internal', 'Internal server error') }, { status: 500 })
 }
 
 export async function GET(req: NextRequest, context?: McpPoliciesRouteContext) {
   const auth = context?.auth === undefined ? await getAuthFromRequest(req) : context.auth
   if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('ai_assistant.mcpPolicies.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
   try {
@@ -406,7 +408,8 @@ export async function GET(req: NextRequest, context?: McpPoliciesRouteContext) {
 export async function PUT(req: NextRequest, context?: McpPoliciesRouteContext) {
   const auth = context?.auth === undefined ? await getAuthFromRequest(req) : context.auth
   if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('ai_assistant.mcpPolicies.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
   try {
@@ -588,7 +591,8 @@ export async function PUT(req: NextRequest, context?: McpPoliciesRouteContext) {
 export async function DELETE(req: NextRequest, context?: McpPoliciesRouteContext) {
   const auth = context?.auth === undefined ? await getAuthFromRequest(req) : context.auth
   if (!auth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('ai_assistant.mcpPolicies.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
   try {

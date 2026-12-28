@@ -517,6 +517,23 @@ describe('mcp-tool-policies loader, cache scoping, and live revocation', () => {
     })
   })
 
+  it.each([
+    { hasRegistration: () => false, resolve: () => null },
+    { hasRegistration: () => true, resolve: () => ({}) },
+  ])('fails closed when a tenant-bound policy lookup has no usable EntityManager', async (container) => {
+    const typedContainer = container as unknown as AwilixContainer
+    const result = await loadEffectiveMcpPolicyContext(typedContainer, {
+      tenantId: 'tenant-A',
+      organizationId: null,
+      envConfig: resolveMcpExposureConfig({ OM_MCP_MUTATION_MODE: 'direct' }, {}),
+      bypassCache: true,
+    })
+    expect(result.ok).toBe(false)
+    expect(result.policy.envConfig.maxMutationMode).toBe('deny')
+    const liveResult = await loadToolPolicyLive(typedContainer, { tenantId: 'tenant-A', toolName: 'catalog.update_product' })
+    expect(liveResult.ok).toBe(false)
+  })
+
   it('fails closed when DI container throws while resolving em', async () => {
     const throwingContainer = {
       hasRegistration: (name: string) => name === 'em',

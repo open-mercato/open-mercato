@@ -100,6 +100,20 @@ describe('ledger.createLedgerAccount — lock protocol (N1)', () => {
     ).rejects.toMatchObject({ status: 409, body: { error: 'An account with this number already exists for this organization.' } })
   })
 
+  it('checks optional account references under the row lock before deleting', async () => {
+    const em = buildFakeEm()
+    const account = em.seed(LedgerAccount, { id: GROUP_ID, organizationId: ORG, tenantId: TENANT, deletedAt: null })
+    const { ctx } = buildFakeCtx(em, { organizationId: ORG, tenantId: TENANT })
+    const guard = jest.fn().mockRejectedValue({ status: 409 })
+    const container = { resolve: (name: string) => name === 'ledgerAccountDeletionGuard' ? guard : ctx.container.resolve(name) }
+    const handler = loadAccountCommand('ledger.deleteLedgerAccount')
+    await expect(handler.execute({ id: GROUP_ID }, { ...ctx, container })).rejects.toMatchObject({ status: 409 })
+    expect(guard).toHaveBeenCalledWith(em, { tenantId: TENANT, organizationId: ORG }, [GROUP_ID])
+    expect(em.findOne.mock.invocationCallOrder[0]).toBeLessThan(guard.mock.invocationCallOrder[0])
+    expect(account.deletedAt).toBeNull()
+    await expect(handler.execute({ id: GROUP_ID }, ctx)).resolves.toEqual({ ledgerAccountId: GROUP_ID })
+  })
+
   it.each([
     { code: '23505', constraint: 'ledger_accounts_pkey' },
     { code: '23503', constraint: 'ledger_accounts_account_type_id_foreign' },

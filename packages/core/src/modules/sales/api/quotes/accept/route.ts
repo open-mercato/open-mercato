@@ -9,6 +9,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { normalizeIsoToken } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
@@ -130,7 +131,7 @@ export async function POST(req: Request) {
       if (rateLimitResponse) return rateLimitResponse
     }
 
-    const { token } = quoteAcceptSchema.parse(await readPublicRequestJson(req).catch((error: unknown) => {
+    const { token, expectedUpdatedAt } = quoteAcceptSchema.parse(await readPublicRequestJson(req).catch((error: unknown) => {
       if (error instanceof PublicRequestBodyTooLargeError) throw error
       return {}
     }))
@@ -196,6 +197,24 @@ export async function POST(req: Request) {
         throw new CrudHttpError(400, {
           error: translate('sales.quotes.accept.invalidStatus', 'This quote cannot be accepted in its current status.'),
         })
+      }
+
+      if (expectedUpdatedAt !== undefined) {
+        const expectedIso = normalizeIsoToken(expectedUpdatedAt)
+        const currentIso = quote.updatedAt instanceof Date
+          ? quote.updatedAt.toISOString()
+          : typeof quote.updatedAt === 'string'
+            ? normalizeIsoToken(quote.updatedAt)
+            : null
+        if (!expectedIso || !currentIso || currentIso !== expectedIso) {
+          throw new CrudHttpError(409, {
+            error: translate(
+              'sales.quotes.accept.changed',
+              'This quote has been updated since you opened it. Please reload the page to review the latest terms before accepting.',
+            ),
+            code: 'quote_changed',
+          })
+        }
       }
 
       const rawRequirement = quote.approvalRequirement ?? null
@@ -322,8 +341,8 @@ export const openApi: OpenApiRouteDoc = {
         { status: 404, description: 'Quote not found', schema: z.object({ error: z.string() }) },
         {
           status: 409,
-          description: 'The quote requires an approval that no longer covers it',
-          schema: z.object({ error: z.string(), code: z.literal('quote_requires_approval') }),
+          description: 'The quote changed since it was viewed or requires an approval that no longer covers it',
+          schema: z.object({ error: z.string(), code: z.enum(['quote_requires_approval', 'quote_changed']) }),
         },
         {
           status: 422,

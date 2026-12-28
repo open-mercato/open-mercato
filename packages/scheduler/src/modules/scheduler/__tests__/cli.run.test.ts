@@ -11,6 +11,7 @@ jest.mock('@open-mercato/shared/lib/redis/connection', () => ({
   getRedisUrlOrThrow: jest.fn(() => 'redis://localhost:6379'),
 }))
 
+const mockDispose = jest.fn()
 const findOne = jest.fn()
 const count = jest.fn()
 const resolve = jest.fn((name: string) => {
@@ -19,7 +20,7 @@ const resolve = jest.fn((name: string) => {
 })
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: jest.fn(async () => ({ resolve })),
+  createRequestContainer: jest.fn(async () => ({ resolve, dispose: mockDispose })),
 }))
 
 jest.mock('../data/entities.js', () => ({ ScheduledJob: class ScheduledJob {} }))
@@ -82,6 +83,7 @@ describe('mercato scheduler run', () => {
 
     await loadRunCommand().run([SCHEDULE_ID])
 
+    expect(mockDispose).toHaveBeenCalledTimes(1)
     expect(resolve).not.toHaveBeenCalledWith('queueService')
     expect(createQueue).toHaveBeenCalledWith('scheduler-execution', 'async', {
       connection: { url: 'redis://localhost:6379' },
@@ -95,6 +97,13 @@ describe('mercato scheduler run', () => {
       triggeredByUserId: null,
     })
     expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it('requires an authenticated trigger for commands before enqueuing', async () => {
+    findOne.mockResolvedValue({ ...makeSchedule(), targetType: 'command', targetCommand: 'scheduler.test.echo' })
+    await expect(loadRunCommand().run([SCHEDULE_ID])).rejects.toThrow('require an authenticated user')
+    expect(mockDispose).toHaveBeenCalledTimes(1)
+    expect(createQueue).not.toHaveBeenCalled()
   })
 
   it('refuses without touching a queue when the strategy is not async', async () => {

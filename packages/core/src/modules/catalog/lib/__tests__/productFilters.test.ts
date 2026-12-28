@@ -6,6 +6,8 @@ import {
   scoreProductSearchRelevance,
   type CatalogProductFilterQuery,
 } from '../productFilters'
+import { PRODUCT_SEARCH_COLUMNS } from '../productSearch'
+import { readPreferredSearchOrder } from '@open-mercato/shared/lib/query/types'
 import * as productsRoute from '../../api/products/route'
 import {
   CatalogOffer,
@@ -160,15 +162,23 @@ describe('catalog lib productFilters', () => {
       is_active: true,
       is_configurable: false,
       product_type: { $eq: 'simple' },
+      $accentSearch: {
+        columns: [...PRODUCT_SEARCH_COLUMNS],
+        term: 'widget',
+      },
       'product_tag.tag_id': { $in: [TAG_ID] },
       'product_category.category_id': { $in: [CATEGORY_ROOT] },
       'product_offer.channel_id': { $in: [CHANNEL_ID] },
       'product_offer.deleted_at': { $eq: null },
-      id: { $in: ['prod-child', 'prod-root'] },
+    })
+    expect(readPreferredSearchOrder(filtersOmitted)).toEqual({
+      columns: ['title', 'sku'],
+      term: 'widget',
+      tiebreakColumn: 'title',
     })
     expect(filtersDisabled).toEqual(filtersOmitted)
     expect(disabled.calls.map((call) => call.entity)).toEqual(omitted.calls.map((call) => call.entity))
-    expect(omitted.calls.map((call) => call.entity)).toEqual([CatalogProduct])
+    expect(omitted.calls.some((call) => call.entity === CatalogProduct)).toBe(false)
     expect(omitted.calls.some((call) => call.entity === CatalogProductCategory)).toBe(false)
     expect(omitted.calls.some((call) => call.entity === CatalogProductCategoryAssignment)).toBe(false)
     expect(omitted.calls.some((call) => call.entity === CatalogProductTagAssignment)).toBe(false)
