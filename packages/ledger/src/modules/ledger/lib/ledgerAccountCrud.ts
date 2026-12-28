@@ -1,4 +1,6 @@
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { E } from '#generated/entities.ids.generated'
 import type { LedgerAccount, LedgerAccountType } from '../data/entities'
 
@@ -6,6 +8,22 @@ import type { LedgerAccount, LedgerAccountType } from '../data/entities'
 // convention (`'<module>:<table_name>'`).
 export const LEDGER_ACCOUNT_ENTITY_ID = 'ledger:ledger_account'
 export const LEDGER_ACCOUNT_TYPE_ENTITY_ID = 'ledger:ledger_account_type'
+
+type AccountDeletionGuard = (
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+  ids: string[],
+) => Promise<void>
+
+export async function checkAccountDeletion(
+  container: SoftResolver,
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+  ids: string[],
+): Promise<void> {
+  const guard = tryResolve<AccountDeletionGuard>(container, 'ledgerAccountDeletionGuard')
+  if (guard && ids.length) await guard(em, scope, ids)
+}
 
 // Event and indexer configuration shared by every command that creates,
 // updates or deletes a `LedgerAccount` / `LedgerAccountType` row: the

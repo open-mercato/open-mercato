@@ -44,8 +44,10 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({ sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID })),
 }))
 
+const mockResolveScope = jest.fn(async () => ({ tenantId: TENANT_ID, selectedId: ORG_ID }))
+
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: jest.fn(async () => ({ tenantId: TENANT_ID, selectedId: ORG_ID })),
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveScope(...(args as [])),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -153,6 +155,51 @@ describe('GET /api/staff/timesheets/support-routing-rules/preview', () => {
         updatedAt: '2026-05-02T11:30:00.000Z',
         project: expect.objectContaining({ id: BILLING_PROJECT }),
       }),
+    ]))
+  })
+
+  it('denies home org A with 403 when role is limited to org B and nothing is selected', async () => {
+    const allowedOrgId = '99999999-9999-4999-8999-999999999999'
+    mockResolveScope.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: [allowedOrgId],
+      allowedIds: [allowedOrgId],
+    } as never)
+
+    const response = await GET(new Request('http://localhost/api/staff/timesheets/support-routing-rules/preview'))
+
+    expect(response.status).toBe(403)
+    expect(em.find).not.toHaveBeenCalled()
+  })
+
+  it('uses selected org B when selected and keeps home org A for unrestricted users', async () => {
+    const allowedOrgId = '99999999-9999-4999-8999-999999999999'
+    mockResolveScope.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: allowedOrgId,
+      filterIds: [allowedOrgId],
+      allowedIds: [allowedOrgId],
+    } as never)
+
+    const selectedRes = await GET(new Request('http://localhost/api/staff/timesheets/support-routing-rules/preview'))
+    expect(selectedRes.status).toBe(200)
+    expect(kyselyWheres).toEqual(expect.arrayContaining([
+      ['staff_support_tickets.organization_id', '=', allowedOrgId],
+    ]))
+
+    kyselyWheres.length = 0
+    mockResolveScope.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    } as never)
+
+    const unrestrictedRes = await GET(new Request('http://localhost/api/staff/timesheets/support-routing-rules/preview'))
+    expect(unrestrictedRes.status).toBe(200)
+    expect(kyselyWheres).toEqual(expect.arrayContaining([
+      ['staff_support_tickets.organization_id', '=', ORG_ID],
     ]))
   })
 })

@@ -331,6 +331,7 @@
   "customer_groups.groups.personTab.explainTerms.listLabel": "Aufgelöste Handelskonditionen",
   "customer_groups.groups.personTab.explainTerms.loading": "Aufgelöste Konditionen werden geladen…",
   "customer_groups.groups.personTab.explainTerms.notSet": "Nicht festgelegt",
+  "customer_groups.groups.personTab.explainTerms.scope": "Diese Konditionen gelten nur für diesen Datensatz. Bei Personen berücksichtigt der Vertrieb auch die Gruppen ihres Hauptunternehmens.",
   "customer_groups.groups.personTab.explainTerms.tenantDefault": "Mandanten-Standard",
   "customer_groups.groups.personTab.explainTerms.title": "Konditionen erklären",
   "customer_groups.groups.personTab.explainTerms.value.approvalPolicy.both": "Käufer und Händler",

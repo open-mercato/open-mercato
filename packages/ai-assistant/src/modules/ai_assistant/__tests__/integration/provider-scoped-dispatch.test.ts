@@ -1,3 +1,8 @@
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
+}))
+
 import { randomUUID } from 'node:crypto'
 import type { LlmProvider } from '@open-mercato/shared/lib/ai/llm-provider'
 import { llmProviderRegistry } from '@open-mercato/shared/lib/ai/llm-provider-registry'
@@ -72,7 +77,7 @@ describe('HTTP dispatcher → real agent runtime → real model factory → synt
     llmProviderRegistry.register(secondary)
     process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'fixture-primary=https://model-proxy.example.invalid'
     for (const name of Object.keys(process.env)) {
-      if (/^(OM_AI_|OPENCODE_)/.test(name)) delete process.env[name]
+      if (/^OM_AI_/.test(name)) delete process.env[name]
     }
     seedAgentRegistryForTests([{ id: 'fixture.assistant', moduleId: 'fixture', label: 'Fixture', description: 'Fixture', systemPrompt: 'Synthetic fixture', allowedTools: [] }])
     runtimeOverrideMock.mockResolvedValue({ providerId: primary.id, modelId: 'fixture-model' })

@@ -61,6 +61,9 @@ export const privacy: PrivacyModuleDeclaration = {
     ai_agent_runtime_overrides: {
       reason: 'Per-tenant model/provider/loop runtime configuration; updated_by_user_id is a staff audit reference.',
     },
+    ai_mcp_tool_policies: {
+      reason: 'Tenant/organization MCP tool write-mode configuration; updated_by_user_id is a staff audit reference.',
+    },
     ai_tenant_model_allowlists: {
       reason: 'Tenant-level provider/model allowlist configuration; no personal data.',
     },

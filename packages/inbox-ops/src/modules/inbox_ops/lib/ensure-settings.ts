@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { UniqueConstraintViolationException } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -45,33 +46,24 @@ export async function ensureInboxSettings(
   const existing = await findExisting(em, scope)
   if (existing) return { em, settings: existing }
 
-  const domain = process.env.INBOX_OPS_DOMAIN || 'inbox.mercato.local'
-  const slug = scope.organizationId.slice(0, 8)
-  const inboxAddress = `ops-${slug}@${domain}`
-  const settings = em.create(InboxSettings, {
-    tenantId: scope.tenantId,
-    organizationId: scope.organizationId,
-    inboxAddress,
-    isActive: true,
-  })
-  em.persist(settings)
-
-  try {
-    await em.flush()
-  } catch (error) {
-    // Two concurrent bootstraps (e.g. two tabs) race to insert the same
-    // deterministic inboxAddress; the loser refetches the winner's row
-    // instead of surfacing a raw unique-constraint error to the caller.
-    // Recover on a clean fork: `em`'s unit of work still owns the
-    // half-persisted `settings` entity scheduled for the failed insert, so
-    // flushing `em` again later (e.g. after a caller-side PATCH mutation)
-    // would retry that same rejected insert.
-    if (!isUniqueViolation(error)) throw error
-    const recoveryEm = em.fork()
-    const winner = await findExisting(recoveryEm, scope)
-    if (!winner) throw error
-    return { em: recoveryEm, settings: winner }
+  const domain = (process.env.INBOX_OPS_DOMAIN?.trim() || 'inbox.mercato.local').toLowerCase()
+  const slug = scope.organizationId.slice(0, 8).toLowerCase()
+  let manager = em
+  for (let attempt = 0; ; attempt++) {
+    const suffix = attempt === 0 ? '' : '-' + randomUUID()
+    const settings = manager.create(InboxSettings, {
+      ...scope, inboxAddress: `ops-${slug}${suffix}@${domain}`, isActive: true,
+    })
+    manager.persist(settings)
+    try {
+      await manager.flush()
+      return { em: manager, settings }
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error
+      manager = manager.fork()
+      const winner = await findExisting(manager, scope)
+      if (winner) return { em: manager, settings: winner }
+      if (attempt >= 2) throw error
+    }
   }
-
-  return { em, settings }
 }

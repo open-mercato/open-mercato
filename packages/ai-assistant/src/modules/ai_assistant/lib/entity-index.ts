@@ -1,3 +1,4 @@
+import { reportAiAssistantError } from './report-ai-assistant-error'
 /**
  * Entity Schema Index
  *
@@ -83,6 +84,7 @@ export async function indexEntitiesForSearch(
     entityToIndexableRecord(entity)
   )
 
+  let deadline: ReturnType<typeof setTimeout> | undefined
   try {
     logger.info('Starting bulk index of entities', { count: records.length })
 
@@ -90,9 +92,9 @@ export async function indexEntitiesForSearch(
     // Use Promise.race with timeout to prevent hanging
     const timeoutMs = 60000 // 60 second timeout
     const indexPromise = searchService.bulkIndex(records)
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error(`Bulk index timed out after ${timeoutMs}ms`)), timeoutMs)
-    )
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      deadline = setTimeout(() => reject(new Error(`Bulk index timed out after ${timeoutMs}ms`)), timeoutMs)
+    })
 
     await Promise.race([indexPromise, timeoutPromise])
     lastIndexChecksum = checksum
@@ -100,9 +102,10 @@ export async function indexEntitiesForSearch(
     return { count: records.length }
   } catch (error) {
     logger.error('Entity Index — Failed to index entities', { err: error })
-    // Still update checksum - some strategies may have succeeded
-    lastIndexChecksum = checksum
-    return { count: records.length }
+    reportAiAssistantError(error, 'ai_assistant.entity_index_failed')
+    throw error
+  } finally {
+    clearTimeout(deadline)
   }
 }
 

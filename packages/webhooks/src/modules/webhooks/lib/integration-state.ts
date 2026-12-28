@@ -15,6 +15,16 @@ function isIntegrationsModuleEnabled(): boolean {
   return Boolean(getEntityIds(false).integrations?.integration_state)
 }
 
+export async function isIntegrationIdEnabled(
+  em: EntityManager,
+  integrationId: string,
+  scope: IntegrationScope,
+): Promise<boolean> {
+  if (!isIntegrationsModuleEnabled()) return true
+  const stateService = createIntegrationStateService(em)
+  return stateService.isEnabled(integrationId, scope)
+}
+
 export async function isWebhookIntegrationEnabled(
   em: EntityManager,
   scope: IntegrationScope,

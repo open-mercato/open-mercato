@@ -295,4 +295,23 @@ describe('EventBus external events queue routing (Phase 2)', () => {
     await runDeferredShutdownHooks()
     expect(fixture.close).toHaveBeenCalledTimes(1)
   })
+
+  it('EVT-02: routes scoped factory persistent emits and retries externally when queueStrategy is omitted (bootstrap pattern)', async () => {
+    process.env.QUEUE_STRATEGY = `npm:${PACKAGE_NAME}`
+    process.env.QUEUE_ROUTES = JSON.stringify({
+      baseline: 'local',
+      queues: { events: { source: 'om.events.work', dlq: 'om.events.dlt' } },
+    })
+    const { queueRuntime, eventsMod } = await loadModules()
+    const fixture = createGuaranteedDriverFixture()
+    await queueRuntime.initializeQueueProviders([fixture.registration])
+
+    const createScopedBus = eventsMod.createScopedEventBusFactory({})
+    const bus = createScopedBus(((name: string) => name) as never)
+    await bus.emit('sales.order.created', { id: 'o-1' }, { persistent: true, tenantId: 't-1' })
+    await bus.enqueueQueuedRetry!('sales.order.created', { id: 'o-1' }, { tenantId: 't-1' }, ['sub-a'])
+
+    expect(fixture.published).toHaveLength(2)
+    expect(JSON.parse(fixture.published[1]!.payload).payload.targetSubscriberIds).toEqual(['sub-a'])
+  })
 })

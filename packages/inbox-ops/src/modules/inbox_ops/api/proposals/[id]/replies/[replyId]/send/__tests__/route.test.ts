@@ -66,21 +66,21 @@ jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/messagesIntegration', (
 const originalEnv = process.env
 
 function makeRequest() {
-  return new Request('http://localhost/api/inbox_ops/proposals/proposal-1/replies/reply-1/send', {
+  return new Request('http://localhost/api/inbox_ops/proposals/11111111-1111-4111-8111-111111111111/replies/33333333-3333-4333-8333-333333333333/send', {
     method: 'POST',
   })
 }
 
 function setupHappyPath() {
   const proposal = {
-    id: 'proposal-1',
+    id: '11111111-1111-4111-8111-111111111111',
     inboxEmailId: 'email-1',
     isActive: true,
   } as unknown as InboxProposal
 
   const action = {
-    id: 'reply-1',
-    proposalId: 'proposal-1',
+    id: '33333333-3333-4333-8333-333333333333',
+    proposalId: '11111111-1111-4111-8111-111111111111',
     actionType: 'draft_reply',
     status: 'executed',
     payload: {
@@ -242,7 +242,7 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
 
   it('returns 404 when reply action not found', async () => {
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       inboxEmailId: 'email-1',
       isActive: true,
     } as unknown as InboxProposal
@@ -260,14 +260,14 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
 
   it('returns 409 when action not yet accepted', async () => {
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       inboxEmailId: 'email-1',
       isActive: true,
     } as unknown as InboxProposal
 
     const action = {
-      id: 'reply-1',
-      proposalId: 'proposal-1',
+      id: '33333333-3333-4333-8333-333333333333',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'draft_reply',
       status: 'pending',
       payload: { to: 'test@test.com', subject: 'Test', body: 'Body' },
@@ -286,14 +286,14 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
 
   it('returns 409 when the reply was already sent (replySentAt set)', async () => {
     const proposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       inboxEmailId: 'email-1',
       isActive: true,
     } as unknown as InboxProposal
 
     const action = {
-      id: 'reply-1',
-      proposalId: 'proposal-1',
+      id: '33333333-3333-4333-8333-333333333333',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'draft_reply',
       status: 'executed',
       payload: { to: 'customer@example.com', subject: 'Re: Order inquiry', body: 'Thank you.' },
@@ -323,7 +323,7 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
 
     mockResendSend.mockClear()
     mockFindOneWithDecryption
-      .mockResolvedValueOnce({ id: 'proposal-1', inboxEmailId: 'email-1', isActive: true } as unknown as InboxProposal)
+      .mockResolvedValueOnce({ id: '11111111-1111-4111-8111-111111111111', inboxEmailId: 'email-1', isActive: true } as unknown as InboxProposal)
       .mockResolvedValueOnce(action)
 
     const second = await POST(makeRequest())
@@ -506,8 +506,8 @@ describe('POST /api/inbox_ops/proposals/[id]/replies/[replyId]/send', () => {
       expect(mockEmitInboxOpsEvent).toHaveBeenCalledWith(
         'inbox_ops.reply.sent',
         expect.objectContaining({
-          proposalId: 'proposal-1',
-          actionId: 'reply-1',
+          proposalId: '11111111-1111-4111-8111-111111111111',
+          actionId: '33333333-3333-4333-8333-333333333333',
           toAddress: 'customer@example.com',
           sentMessageId: 'sent-msg-1',
           messageRecordId: 'msg-record-456',
