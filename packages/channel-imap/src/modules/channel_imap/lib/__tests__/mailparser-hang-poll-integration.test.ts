@@ -129,6 +129,7 @@ describe('mailparser hang multi-tenant poll integration (#14650)', () => {
               { uid: 11, rawBody: tenantANormalMime },
             ]
           : [{ uid: 1, rawBody: tenantBNormalMime }],
+      searchUidsByFromAndSince: async () => [],
       appendSent: async () => undefined,
     })
 

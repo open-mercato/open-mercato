@@ -1796,10 +1796,17 @@ function buildPoisonGmailMime(partCount = 1100): Buffer {
 describe('GmailChannelAdapter permanent MIME parse failure recovery (#14650)', () => {
   afterEach(() => {
     delete process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS
+    resetTelemetryRuntime()
   })
 
-  it('skips a hanging 1,100 image/png email in fetchHistory, returns subsequent normal mail, and advances historyId', async () => {
+  it('skips a hanging 1,100 image/png email in fetchHistory, reports sanitized telemetry, returns subsequent normal mail, and advances historyId', async () => {
     process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const reported: Array<{ error: unknown; context: Record<string, unknown> }> = []
+    registerTelemetryRuntime({
+      reportError: (error, context) => {
+        reported.push({ error, context: context as Record<string, unknown> })
+      },
+    } as TelemetryRuntime)
     const poisonRaw = encodeBase64Url(buildPoisonGmailMime())
     const normalRaw = encodeBase64Url(buildRawMime('normal-gmail@example.com', 'Normal Gmail body'))
     setGmailApiClient({
@@ -1822,6 +1829,8 @@ describe('GmailChannelAdapter permanent MIME parse failure recovery (#14650)', (
       sendRawMessage: async () => ({ id: 'x', threadId: 'x' }),
       getProfile: async () => ({ emailAddress: 'alice@gmail.com', historyId: '250' }),
       trashMessage: async () => undefined,
+      watchInbox: async () => ({ historyId: '250', expiration: '0' }),
+      stopWatch: async () => undefined,
     })
 
     const page = await getGmailChannelAdapter().fetchHistory!({
@@ -1841,6 +1850,53 @@ describe('GmailChannelAdapter permanent MIME parse failure recovery (#14650)', (
     expect(page.hasMore).toBe(false)
     const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as { historyId: string }
     expect(nextState.historyId).toBe('250')
+    expect(reported).toHaveLength(1)
+    expect(reported[0].context).toMatchObject({
+      module: 'channel_gmail',
+      code: 'channel_gmail.inbound_parse_failed',
+      attributes: expect.objectContaining({ gmailMessageId: 'gm-poison' }),
+    })
+    expect((reported[0].error as Error).message).not.toContain('attacker@example.com')
+  })
+
+  it('skips a poison email on the 404 expired-history fallback page and advances to the snapshot historyId', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const poisonRaw = encodeBase64Url(buildPoisonGmailMime())
+    const normalRaw = encodeBase64Url(buildRawMime('fallback-good@example.com', 'Fallback body'))
+    setGmailApiClient({
+      listHistory: async () => {
+        throw new GmailApiError('not found', 404, 'history expired')
+      },
+      listMessages: async () => ({
+        messages: [
+          { id: 'gm-poison', threadId: 't-poison' },
+          { id: 'gm-good', threadId: 't-good' },
+        ],
+      }),
+      getMessageRaw: async (_auth, id) =>
+        id === 'gm-poison'
+          ? { id: 'gm-poison', threadId: 't-poison', labelIds: ['INBOX'], raw: poisonRaw }
+          : { id: 'gm-good', threadId: 't-good', labelIds: ['INBOX'], raw: normalRaw },
+      sendRawMessage: async () => ({ id: 'x', threadId: 'x' }),
+      getProfile: async () => ({ emailAddress: 'alice@gmail.com', historyId: '999' }),
+      trashMessage: async () => undefined,
+      watchInbox: async () => ({ historyId: '999', expiration: '0' }),
+      stopWatch: async () => undefined,
+    })
+
+    const page = await getGmailChannelAdapter().fetchHistory!({
+      conversationId: 'INBOX',
+      credentials: userCredentials,
+      channelState: { historyId: '100' },
+      scope: { tenantId: 't', organizationId: 'o' },
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['fallback-good@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0].externalUid).toBe('gm-poison')
+    expect(page.hasMore).toBe(false)
+    const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as { historyId: string }
+    expect(nextState.historyId).toBe('999')
   })
 
   it('skips a hanging email during importHistory and returns normal mail plus failedMessages', async () => {
@@ -1862,6 +1918,8 @@ describe('GmailChannelAdapter permanent MIME parse failure recovery (#14650)', (
       sendRawMessage: async () => ({ id: 'x', threadId: 'x' }),
       getProfile: async () => ({ emailAddress: 'alice@gmail.com', historyId: '250' }),
       trashMessage: async () => undefined,
+      watchInbox: async () => ({ historyId: '250', expiration: '0' }),
+      stopWatch: async () => undefined,
     })
 
     const page = await getGmailChannelAdapter().importHistory!({

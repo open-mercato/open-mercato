@@ -801,7 +801,7 @@ describe('poll-channel worker behaviour', () => {
 
   it('dead-letters adapter failedMessages, ingests subsequent normal messages, and advances cursor (#14650)', async () => {
     const beforePoll = new Date(Date.now() - 60 * 1000)
-    const channel: any = {
+    const channel: Record<string, unknown> = {
       id: 'c',
       isActive: true,
       status: 'connected',
@@ -849,12 +849,12 @@ describe('poll-channel worker behaviour', () => {
     expect(channel.status).toBe('connected')
     expect(channel.lastError).toBeNull()
     expect(channel.channelState).toEqual({ uidValidity: 1, uidNext: 12 })
-    expect(channel.lastPolledAt?.getTime() ?? 0).toBeGreaterThan(beforePoll.getTime())
+    expect((channel.lastPolledAt as Date | null)?.getTime() ?? 0).toBeGreaterThan(beforePoll.getTime())
   })
 
   it('dead-letters failedMessages and advances cursor even when the page has zero normal messages (#14650)', async () => {
     const beforePoll = new Date(Date.now() - 60 * 1000)
-    const channel: any = {
+    const channel: Record<string, unknown> = {
       id: 'c',
       isActive: true,
       status: 'connected',
@@ -900,7 +900,7 @@ describe('poll-channel worker behaviour', () => {
 
   it('aborts page without advancing cursor when inbound sources guard fails before failedMessages dead-letter (#14650)', async () => {
     const beforePoll = new Date(Date.now() - 60 * 1000)
-    const channel: any = {
+    const channel: Record<string, unknown> = {
       id: 'c',
       isActive: true,
       status: 'connected',
@@ -935,6 +935,44 @@ describe('poll-channel worker behaviour', () => {
     expect(em.create).not.toHaveBeenCalledWith(ChannelIngestDeadLetter, expect.anything())
     expect(channel.channelState).toEqual({ uidValidity: 1, uidNext: 10 })
     expect(channel.lastError).toBe('transient_ingest_failure')
+  })
+
+  it('discards the page with no dead-letter and no error when inbound sources change before failedMessages dead-letter (#14650)', async () => {
+    const beforePoll = new Date(Date.now() - 60 * 1000)
+    const channel: Record<string, unknown> = {
+      id: 'c',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      lastError: null,
+      lastPolledAt: beforePoll,
+      channelState: { uidValidity: 1, uidNext: 10 },
+    }
+    ;(assertInboundSourcesVersion as jest.Mock).mockRejectedValueOnce(new InboundSourcesChangedError('changed'))
+    const { ctx, em } = makeCtx(
+      channel,
+      { providerKey: 'imap' },
+      async () => ({
+        messages: [],
+        failedMessages: [
+          {
+            externalMessageId: 'imap:10@alice@example.com',
+            externalUid: '10',
+            errorClass: 'MimeParseError',
+            errorMessage: 'MIME parser exceeded the 30000ms limit',
+            rawBody: 'sensitive raw',
+          },
+        ],
+        nextCursor: encodeCursor({ uidValidity: 1, uidNext: 11 }),
+        hasMore: false,
+      }),
+    )
+    await handler(makeJob(), ctx)
+    expect(em.create).not.toHaveBeenCalledWith(ChannelIngestDeadLetter, expect.anything())
+    expect(channel.channelState).toEqual({ uidValidity: 1, uidNext: 10 })
+    expect(channel.lastError).toBeNull()
   })
 
   it('aborts WITHOUT advancing the cursor on a TRANSIENT ingest failure (no dead-letter)', async () => {

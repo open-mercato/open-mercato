@@ -28,7 +28,11 @@ import type {
 import { emailResolveContact } from '@open-mercato/core/modules/communication_channels/lib/email-contact'
 import { decodeCursor, encodeCursor, ensureBrackets, htmlToText } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
 import { classifyOutboundError } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
-import { buildFailedInboundMessage } from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
+import {
+  buildFailedInboundMessage,
+  createPageParseBudget,
+  createSanitizedParseTelemetryError,
+} from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
 import { getImportHistoryMaxSinceDays } from '@open-mercato/core/modules/communication_channels/lib/import-history-limits'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -686,7 +690,18 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     const now = new Date().toISOString()
 
     if (hardFailed) {
-      const pinned: Ms365ChannelState = { ...state, lastSyncedAt: now }
+      const consumedSet = new Set(consumedIds)
+      const consumedMax = maxReceivedDateTime(candidates.filter((item) => consumedSet.has(item.id)))
+      const pinned: Ms365ChannelState = {
+        ...state,
+        ...(consumedIds.length > 0
+          ? {
+              pendingWatermark: laterIso(state.pendingWatermark, consumedMax),
+              pageConsumedIds: [...alreadyConsumed, ...consumedIds],
+            }
+          : {}),
+        lastSyncedAt: now,
+      }
       return { messages, nextCursor: encodeCursor(pinned), hasMore: false, ...withFailed() }
     }
 
@@ -758,10 +773,11 @@ class Ms365ChannelAdapter implements ChannelAdapter {
     const failedMessages: FailedInboundMessage[] = []
     const consumedIds: string[] = []
     const maxPageBytes = resolveGraphMaxPageBytes()
+    const parseBudget = createPageParseBudget()
     let heldBytes = 0
     for (const stub of stubs) {
       if (out.length >= maxMessages) break
-      if (heldBytes >= maxPageBytes) {
+      if (heldBytes >= maxPageBytes || (consumedIds.length > 0 && parseBudget.exceeded())) {
         return { messages: out, failedMessages, hardFailed: false, truncated: true, consumedIds }
       }
       let rawMessage: Buffer
@@ -807,15 +823,16 @@ class Ms365ChannelAdapter implements ChannelAdapter {
         out.push(normalized)
       } catch (error) {
         if (classifyOutboundError(error).transient) throw error
+        const telemetry = createSanitizedParseTelemetryError(error)
         logger.warn('permanent Microsoft 365 inbound parse failure; skipping message for dead-letter', {
           graphMessageId: stub.id,
-          errorName: error instanceof Error ? error.name : 'Error',
+          reason: telemetry.reason,
         })
         try {
-          getTelemetryRuntime()?.reportError(error, {
+          getTelemetryRuntime()?.reportError(telemetry.error, {
             module: 'channel_ms365',
             code: 'channel_ms365.inbound_parse_failed',
-            attributes: { graphMessageId: stub.id },
+            attributes: { graphMessageId: stub.id, reason: telemetry.reason },
           })
         } catch (telemetryError) {
           logger.warn('could not report a Microsoft 365 inbound parse failure to telemetry', { err: telemetryError })

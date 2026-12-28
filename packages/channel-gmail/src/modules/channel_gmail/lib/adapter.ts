@@ -76,7 +76,12 @@ import {
 import { emailResolveContact } from '@open-mercato/core/modules/communication_channels/lib/email-contact'
 import { decodeCursor, encodeCursor, stripBrackets } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
 import { classifyOutboundError } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
-import { buildFailedInboundMessage, isMimeParseError } from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
+import {
+  buildFailedInboundMessage,
+  createPageParseBudget,
+  createSanitizedParseTelemetryError,
+  type PageParseBudget,
+} from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
 import {
   IMPORT_HISTORY_DEFAULT_SINCE_DAYS,
   IMPORT_HISTORY_DEFAULT_MAX_MESSAGES,
@@ -656,6 +661,7 @@ class GmailChannelAdapter implements ChannelAdapter {
     sources: string[] | null,
   ): Promise<HistoryPage> {
     const batch: GmailInboundBatch = { messages: [], failedMessages: [], bytes: 0 }
+    const parseBudget = createPageParseBudget()
     const seen = new Set(channelState.pendingPageProgress?.consumedIds)
     const nextState: GmailChannelState = { historyId: startHistoryId, lastSyncedAt: new Date().toISOString() }
     let pageToken = channelState.pendingHistoryPageToken
@@ -674,7 +680,7 @@ class GmailChannelAdapter implements ChannelAdapter {
       const refs = sources ? collectSourceMessageRefs(history.history ?? [], sources) : collectMessageRefs(history.history ?? [])
       const consumed = new Set(refs.filter((ref) => seen.has(ref.id)).map((ref) => ref.id))
       const pending = refs.filter((ref) => !consumed.has(ref.id))
-      const { hardFailed, consumedCount } = await this.fetchAndNormalize(api, auth, pending, accountIdentifier, sources, batch)
+      const { hardFailed, consumedCount } = await this.fetchAndNormalize(api, auth, pending, accountIdentifier, sources, batch, parseBudget)
       const withFailed = () => (batch.failedMessages.length > 0 ? { failedMessages: batch.failedMessages } : {})
       if (consumedCount < pending.length) {
         for (const ref of pending.slice(0, consumedCount)) consumed.add(ref.id)
@@ -691,7 +697,12 @@ class GmailChannelAdapter implements ChannelAdapter {
       for (const ref of pending) seen.add(ref.id)
       refsRead += pending.length
       pagesRead += 1
-      if (refsRead >= limit || pagesRead >= GMAIL_HISTORY_PAGES_PER_TICK || batch.bytes >= GMAIL_INBOUND_PAGE_BYTES) {
+      if (
+        refsRead >= limit ||
+        pagesRead >= GMAIL_HISTORY_PAGES_PER_TICK ||
+        batch.bytes >= GMAIL_INBOUND_PAGE_BYTES ||
+        ((refsRead > 0 || batch.failedMessages.length > 0) && parseBudget.exceeded())
+      ) {
         nextState.pendingHistoryPageToken = pageToken
         return { messages: batch.messages, nextCursor: encodeCursor(nextState), hasMore: true, ...withFailed() }
       }
@@ -735,7 +746,8 @@ class GmailChannelAdapter implements ChannelAdapter {
     const refs = (list.messages ?? []).map(({ id }) => ({ id, labelIds: [label] }))
     const pending = refs.filter((ref) => !seen.has(ref.id))
     const batch: GmailInboundBatch = { messages: [], failedMessages: [], bytes: 0 }
-    const { hardFailed, consumedCount } = await this.fetchAndNormalize(api, auth, pending, accountIdentifier, sources, batch)
+    const parseBudget = createPageParseBudget()
+    const { hardFailed, consumedCount } = await this.fetchAndNormalize(api, auth, pending, accountIdentifier, sources, batch, parseBudget)
     const withFailed = () => (batch.failedMessages.length > 0 ? { failedMessages: batch.failedMessages } : {})
     if (consumedCount < pending.length) {
       nextState.pendingMessagesPageToken = pageToken
@@ -944,10 +956,11 @@ class GmailChannelAdapter implements ChannelAdapter {
             return { kind: 'skipped' as const }
           }
           if (!classifyOutboundError(error).transient) {
-            reportSkippedMessage(ref, error, 'skipping unparseable Gmail message during history import')
+            reportParseFailure(ref, error, 'skipping unparseable Gmail message during history import')
             return {
               kind: 'failed' as const,
               failed: buildGmailFailedMessage(raw, accountIdentifier, error),
+              bytes: estimateDecodedRawBytes(raw.raw),
             }
           }
           throw error
@@ -964,6 +977,7 @@ class GmailChannelAdapter implements ChannelAdapter {
         }
         if (result.value.kind === 'failed') {
           batch.failedMessages.push(result.value.failed)
+          batch.bytes += result.value.bytes
         } else if (result.value.kind === 'message') {
           if (!appendInbound(batch, result.value.payload)) return count
         }
@@ -993,10 +1007,12 @@ class GmailChannelAdapter implements ChannelAdapter {
     accountIdentifier: string,
     sources: string[] | null,
     batch: GmailInboundBatch,
+    parseBudget: PageParseBudget,
   ): Promise<{ consumedCount: number; hardFailed: boolean }> {
     let consumedCount = 0
     for (const ref of refs) {
       if (batch.bytes >= GMAIL_INBOUND_PAGE_BYTES) break
+      if ((consumedCount > 0 || batch.messages.length > 0 || batch.failedMessages.length > 0) && parseBudget.exceeded()) break
       let raw: GmailGetMessageRawResponse
       try {
         raw = await api.getMessageRaw(auth, ref.id)
@@ -1020,8 +1036,9 @@ class GmailChannelAdapter implements ChannelAdapter {
         if (error instanceof GmailInboundSizeError) {
           reportSkippedMessage(ref, error, 'skipping oversized Gmail inbound message')
         } else if (!classifyOutboundError(error).transient) {
-          reportSkippedMessage(ref, error, 'skipping unparseable Gmail inbound message')
+          reportParseFailure(ref, error, 'skipping unparseable Gmail inbound message')
           batch.failedMessages.push(buildGmailFailedMessage(raw, accountIdentifier, error))
+          batch.bytes += estimateDecodedRawBytes(raw.raw)
         } else {
           throw error
         }
@@ -1066,22 +1083,38 @@ function appendInbound(batch: GmailInboundBatch, result: GmailNormalizedPayload 
   return true
 }
 
+const DEAD_LETTER_PREVIEW_FALLBACK_BYTES = 32_768
+
+function estimateDecodedRawBytes(rawBase64Url: string | undefined): number {
+  if (typeof rawBase64Url !== 'string' || rawBase64Url.length === 0) return 0
+  return Math.floor((rawBase64Url.length * 3) / 4)
+}
+
+function decodeBoundedRawPreview(rawBase64Url: string | undefined): Buffer | undefined {
+  if (typeof rawBase64Url !== 'string' || rawBase64Url.length === 0) return undefined
+  const envCap = Number.parseInt(process.env.OM_CHANNEL_DEAD_LETTER_RAW_BODY_MAX_BYTES ?? '', 10)
+  const capBytes = Number.isFinite(envCap) && envCap > 0 ? envCap : DEAD_LETTER_PREVIEW_FALLBACK_BYTES
+  // Decode only enough base64url characters to cover the dead-letter cap + 1 byte
+  // (triggers truncation suffix without allocating up to 36 MB for large messages).
+  const maxEncodedChars = Math.ceil((capBytes + 4) / 3) * 4
+  const slice = rawBase64Url.length > maxEncodedChars ? rawBase64Url.slice(0, maxEncodedChars) : rawBase64Url
+  try {
+    return decodeInboundRaw(slice)
+  } catch {
+    return undefined
+  }
+}
+
 function buildGmailFailedMessage(
   raw: GmailGetMessageRawResponse,
   accountIdentifier: string,
   error: unknown,
 ): FailedInboundMessage {
-  let rawPreview: Buffer | undefined
-  try {
-    rawPreview = decodeInboundRaw(raw.raw)
-  } catch {
-    rawPreview = undefined
-  }
   return buildFailedInboundMessage({
     externalMessageId: `gmail:${raw.id}@${accountIdentifier}`,
     externalUid: raw.id,
     error,
-    rawMessage: rawPreview,
+    rawMessage: decodeBoundedRawPreview(raw.raw),
     channelMetadata: {
       uid: raw.id,
       gmailMessageId: raw.id,
@@ -1090,25 +1123,32 @@ function buildGmailFailedMessage(
   })
 }
 
-function reportSkippedMessage(ref: GmailInboundRef, error: unknown, message: string): void {
-  const reason = error instanceof GmailInboundSizeError
-    ? 'size_limit'
-    : isMimeParseError(error)
-      ? error.code
-      : 'fetch_or_parse_failed'
-  const code = error instanceof GmailInboundSizeError
-    ? 'channel_gmail.inbound_size_limit'
-    : isMimeParseError(error)
-      ? 'channel_gmail.inbound_parse_failed'
-      : 'channel_gmail.import_message_failed'
+function reportParseFailure(ref: GmailInboundRef, error: unknown, message: string): void {
+  const telemetry = createSanitizedParseTelemetryError(error)
   logger.warn(message, {
     gmailMessageId: ref.id,
-    reason,
+    reason: telemetry.reason,
+  })
+  try {
+    getTelemetryRuntime()?.reportError(telemetry.error, {
+      module: 'channel_gmail',
+      code: 'channel_gmail.inbound_parse_failed',
+      attributes: { gmailMessageId: ref.id, reason: telemetry.reason },
+    })
+  } catch (telemetryError) {
+    logger.warn('could not report a Gmail inbound parse failure to telemetry', { err: telemetryError })
+  }
+}
+
+function reportSkippedMessage(ref: GmailInboundRef, error: unknown, message: string): void {
+  logger.warn(message, {
+    gmailMessageId: ref.id,
+    reason: error instanceof GmailInboundSizeError ? 'size_limit' : 'fetch_or_parse_failed',
   })
   try {
     getTelemetryRuntime()?.reportError(error, {
       module: 'channel_gmail',
-      code,
+      code: error instanceof GmailInboundSizeError ? 'channel_gmail.inbound_size_limit' : 'channel_gmail.import_message_failed',
       attributes: { gmailMessageId: ref.id },
     })
   } catch (telemetryError) {

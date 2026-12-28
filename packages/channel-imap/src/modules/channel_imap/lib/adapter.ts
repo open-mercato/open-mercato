@@ -57,7 +57,11 @@ import { buildImapFallbackMessageId, normalizeInboundImapMessage } from './norma
 import { validateImapCredentials } from './validate-credentials'
 import { emailResolveContact } from '@open-mercato/core/modules/communication_channels/lib/email-contact'
 import { classifyOutboundError, smtpRecipientFailure } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
-import { buildFailedInboundMessage } from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
+import {
+  buildFailedInboundMessage,
+  createPageParseBudget,
+  createSanitizedParseTelemetryError,
+} from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
 import {
   decodeCursor,
   encodeCursor,
@@ -354,7 +358,14 @@ class ImapChannelAdapter implements ChannelAdapter {
 
     const messages: NormalizedInboundMessage[] = []
     const failedMessages: FailedInboundMessage[] = []
+    const parseBudget = createPageParseBudget()
+    let processedCount = 0
+    let highestProcessedUid = 0
     for (const item of fetched) {
+      if (processedCount > 0 && parseBudget.exceeded()) {
+        hasMore = true
+        break
+      }
       try {
         const normalized = await normalizeInboundImapMessage({
           rawMessage: item.rawBody,
@@ -368,11 +379,15 @@ class ImapChannelAdapter implements ChannelAdapter {
         messages.push(normalized)
       } catch (error) {
         if (classifyOutboundError(error).transient) throw error
+        const telemetry = createSanitizedParseTelemetryError(error)
         logger.warn('permanent IMAP inbound parse failure; skipping message for dead-letter', {
           uid: item.uid,
-          errorName: error instanceof Error ? error.name : 'Error',
+          reason: telemetry.reason,
         })
-        reportMailboxFailure(error, 'channel_imap.inbound_parse_failed', { uid: item.uid })
+        reportMailboxFailure(telemetry.error, 'channel_imap.inbound_parse_failed', {
+          uid: item.uid,
+          reason: telemetry.reason,
+        })
         failedMessages.push(buildFailedInboundMessage({
           externalMessageId: buildImapFallbackMessageId({
             uid: item.uid,
@@ -385,31 +400,33 @@ class ImapChannelAdapter implements ChannelAdapter {
           channelMetadata: { uid: item.uid },
         }))
       }
+      processedCount += 1
+      if (item.uid > highestProcessedUid) highestProcessedUid = item.uid
     }
 
     // Cursor advancement contract:
     //   - Bootstrap: persist the server's current UIDNEXT so the next poll
     //     becomes incremental from this point onward (intentionally skips the
     //     pre-existing backlog; use `/import-history` to pull it).
-    //   - Incremental: persist `highestFetchedUid + 1` — NEVER the server's
-    //     UIDNEXT. When `fetched` is empty we retain `previousUidNext` so the
-    //     next poll resumes from the same point.
+    //   - Incremental: persist `highestProcessedUid + 1` — NEVER the server's
+    //     UIDNEXT. When nothing was processed we retain `previousUidNext` so
+    //     the next poll resumes from the same point.
     const advancedUidNext = (() => {
       if (needsBootstrap) return serverUidNext
-      if (fetched.length === 0) return previousUidNext
-      const highest = fetched.reduce((max, item) => (item.uid > max ? item.uid : max), 0)
-      // Anchor the cursor to the highest UID we ACTUALLY fetched — never to the
-      // server's UIDNEXT. Providers like Gmail report a UIDNEXT that runs ahead
-      // of the highest message currently in the folder (UID gaps from
+      if (processedCount === 0) return previousUidNext
+      // Anchor the cursor to the highest UID we ACTUALLY processed — never to
+      // the server's UIDNEXT. Providers like Gmail report a UIDNEXT that runs
+      // ahead of the highest message currently in the folder (UID gaps from
       // labels/threads, or a message materialising into INBOX at a UID below
       // UIDNEXT). Jumping the cursor to `serverUidNext` then steps over any
       // INBOX message that sits below it: that message lands permanently below
       // the cursor and is never fetched again — the bug that silently dropped
       // inbound replies (UID 61979 skipped while cursor jumped to 61981).
-      // `highest + 1` guarantees we never step over an unfetched message; if the
-      // server's UIDNEXT is higher, the next poll just re-scans `highest+1:*`
-      // (idempotent — the hub dedups on (channel_id, external_message_id)).
-      return highest + 1
+      // `highestProcessedUid + 1` guarantees we never step over an unfetched
+      // or budget-deferred message; if the server's UIDNEXT is higher, the
+      // next poll just re-scans `highest+1:*` (idempotent — the hub dedups on
+      // (channel_id, external_message_id)).
+      return highestProcessedUid + 1
     })()
     const nextChannelState: ImapChannelState = {
       uidValidity,
@@ -449,6 +466,8 @@ class ImapChannelAdapter implements ChannelAdapter {
     const messages: NormalizedInboundMessage[] = []
     const failedMessages: FailedInboundMessage[] = []
     const seenMessageIds = new Set<string>()
+    const parseBudget = createPageParseBudget()
+    let totalProcessed = 0
     let remaining = hardCap
     let hasMore = false
 
@@ -481,7 +500,7 @@ class ImapChannelAdapter implements ChannelAdapter {
         nextCursors.set(path, { uidValidity, uidNext: fromUid })
         continue
       }
-      if (remaining <= 0) {
+      if (remaining <= 0 || (totalProcessed > 0 && parseBudget.exceeded())) {
         nextCursors.set(path, { uidValidity, uidNext: fromUid })
         hasMore = true
         continue
@@ -503,8 +522,13 @@ class ImapChannelAdapter implements ChannelAdapter {
       const fresh = fetched.filter((item) => item.uid >= fromUid)
       const taken = fresh.length > remaining ? fresh.slice(0, remaining) : fresh
       if (fresh.length > remaining) hasMore = true
-      remaining -= taken.length
+      let folderProcessed = 0
+      let highestFolderUid = 0
       for (const item of taken) {
+        if (totalProcessed > 0 && parseBudget.exceeded()) {
+          hasMore = true
+          break
+        }
         try {
           const normalized = await normalizeInboundImapMessage({
             rawMessage: item.rawBody,
@@ -514,17 +538,22 @@ class ImapChannelAdapter implements ChannelAdapter {
             mailbox: path,
             uidValidity,
           })
-          if (seenMessageIds.has(normalized.externalMessageId)) continue
-          seenMessageIds.add(normalized.externalMessageId)
-          messages.push(normalized)
+          if (!seenMessageIds.has(normalized.externalMessageId)) {
+            seenMessageIds.add(normalized.externalMessageId)
+            messages.push(normalized)
+          }
         } catch (error) {
           if (classifyOutboundError(error).transient) throw error
+          const telemetry = createSanitizedParseTelemetryError(error)
           logger.warn('permanent IMAP inbound parse failure in selected mailbox; skipping message for dead-letter', {
             uid: item.uid,
             mailbox: path,
-            errorName: error instanceof Error ? error.name : 'Error',
+            reason: telemetry.reason,
           })
-          reportMailboxFailure(error, 'channel_imap.inbound_parse_failed', { uid: item.uid })
+          reportMailboxFailure(telemetry.error, 'channel_imap.inbound_parse_failed', {
+            uid: item.uid,
+            reason: telemetry.reason,
+          })
           failedMessages.push(buildFailedInboundMessage({
             externalMessageId: buildImapFallbackMessageId({
               uid: item.uid,
@@ -538,9 +567,12 @@ class ImapChannelAdapter implements ChannelAdapter {
             channelMetadata: { uid: item.uid, mailbox: path },
           }))
         }
+        folderProcessed += 1
+        totalProcessed += 1
+        remaining -= 1
+        if (item.uid > highestFolderUid) highestFolderUid = item.uid
       }
-      const highest = taken.reduce((max, item) => (item.uid > max ? item.uid : max), 0)
-      nextCursors.set(path, { uidValidity, uidNext: taken.length > 0 ? highest + 1 : fromUid })
+      nextCursors.set(path, { uidValidity, uidNext: folderProcessed > 0 ? highestFolderUid + 1 : fromUid })
     }
 
     const nextChannelState: ImapChannelState = {}
@@ -656,11 +688,15 @@ class ImapChannelAdapter implements ChannelAdapter {
         messages.push(normalized)
       } catch (error) {
         if (classifyOutboundError(error).transient) throw error
+        const telemetry = createSanitizedParseTelemetryError(error)
         logger.warn('permanent IMAP inbound parse failure during history import; skipping message', {
           uid: item.uid,
-          errorName: error instanceof Error ? error.name : 'Error',
+          reason: telemetry.reason,
         })
-        reportMailboxFailure(error, 'channel_imap.inbound_parse_failed', { uid: item.uid })
+        reportMailboxFailure(telemetry.error, 'channel_imap.inbound_parse_failed', {
+          uid: item.uid,
+          reason: telemetry.reason,
+        })
         failedMessages.push(buildFailedInboundMessage({
           externalMessageId: buildImapFallbackMessageId({
             uid: item.uid,
@@ -830,12 +866,16 @@ class ImapChannelAdapter implements ChannelAdapter {
           )
         } catch (error) {
           if (classifyOutboundError(error).transient) throw error
+          const telemetry = createSanitizedParseTelemetryError(error)
           logger.warn('permanent IMAP inbound parse failure during selected-mailbox history import; skipping message', {
             uid: item.uid,
             mailbox: folder.path,
-            errorName: error instanceof Error ? error.name : 'Error',
+            reason: telemetry.reason,
           })
-          reportMailboxFailure(error, 'channel_imap.inbound_parse_failed', { uid: item.uid })
+          reportMailboxFailure(telemetry.error, 'channel_imap.inbound_parse_failed', {
+            uid: item.uid,
+            reason: telemetry.reason,
+          })
           failedMessages.push(buildFailedInboundMessage({
             externalMessageId: buildImapFallbackMessageId({
               uid: item.uid,

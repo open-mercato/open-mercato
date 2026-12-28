@@ -27,11 +27,16 @@ function resolveRawBodyCapBytes(): number {
   return Number.isFinite(envCap) && envCap > 0 ? envCap : DEAD_LETTER_RAW_BODY_MAX_BYTES_DEFAULT
 }
 
+function stripNulBytes(value: string): string {
+  return value.includes('\u0000') ? value.replace(/\u0000/g, '') : value
+}
+
 /**
  * First N *bytes* of raw text or bytes, for dead-letter forensics. Counts bytes
  * (not UTF-16 code units) so a multi-byte body cannot blow past the intended cap.
- * Idempotent on already-truncated strings so pre-truncated adapter previews do
- * not get a duplicate suffix.
+ * Strips NUL bytes so PostgreSQL `TEXT` inserts never fail with SQLSTATE 22021,
+ * and is idempotent on already-truncated strings so pre-truncated adapter
+ * previews do not get a duplicate suffix.
  */
 export function truncateRawText(input: string | Uint8Array | null | undefined): string | null {
   if (!input) return null
@@ -39,12 +44,17 @@ export function truncateRawText(input: string | Uint8Array | null | undefined): 
   if (typeof input !== 'string') {
     if (input.byteLength === 0) return null
     const buf = Buffer.isBuffer(input) ? input : Buffer.from(input.buffer, input.byteOffset, input.byteLength)
-    if (buf.byteLength <= cap) return buf.toString('utf-8')
-    return `${buf.subarray(0, cap).toString('utf-8')}${DEAD_LETTER_TRUNCATED_SUFFIX}`
+    if (buf.byteLength <= cap) {
+      const sanitized = stripNulBytes(buf.toString('utf-8'))
+      return sanitized.length > 0 ? sanitized : null
+    }
+    return `${stripNulBytes(buf.subarray(0, cap).toString('utf-8'))}${DEAD_LETTER_TRUNCATED_SUFFIX}`
   }
   if (input.length === 0) return null
-  const alreadyTruncated = input.endsWith(DEAD_LETTER_TRUNCATED_SUFFIX)
-  const content = alreadyTruncated ? input.slice(0, -DEAD_LETTER_TRUNCATED_SUFFIX.length) : input
+  const sanitized = stripNulBytes(input)
+  if (sanitized.length === 0) return null
+  const alreadyTruncated = sanitized.endsWith(DEAD_LETTER_TRUNCATED_SUFFIX)
+  const content = alreadyTruncated ? sanitized.slice(0, -DEAD_LETTER_TRUNCATED_SUFFIX.length) : sanitized
   const buf = Buffer.from(content, 'utf-8')
   if (buf.byteLength <= cap) {
     return alreadyTruncated ? `${content}${DEAD_LETTER_TRUNCATED_SUFFIX}` : content

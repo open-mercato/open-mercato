@@ -636,4 +636,72 @@ describe('channel-import-history worker', () => {
     expect(stored.errorMessage).not.toContain('Offers')
     expect(stored.errorStack).toBeUndefined()
   })
+
+  it('counts adapter failedMessages toward processedCount and does not falsely abort across failed-only pages (#14650)', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue(buildChannel())
+    let pageIndex = 0
+    const importHistory = jest.fn(async () => {
+      pageIndex += 1
+      if (pageIndex <= 11) {
+        return {
+          messages: [],
+          failedMessages: [
+            {
+              externalMessageId: `imap:${pageIndex}@alice@example.com`,
+              externalUid: String(pageIndex),
+              errorClass: 'MimeParseError',
+              errorMessage: 'MIME parser failed',
+            },
+          ],
+          nextCursor: `p-${pageIndex}`,
+          hasMore: true,
+          totalCandidates: 12,
+        }
+      }
+      return {
+        messages: [{ externalMessageId: 'good-12@example.com' }],
+        hasMore: false,
+        totalCandidates: 12,
+      }
+    })
+    const { ctx, progressService, commandBus } = buildCtx({ importHistory })
+    await handler(buildJob({ maxMessages: 20 }), ctx as never)
+    expect(commandBus.execute).toHaveBeenCalledTimes(1)
+    expect(progressService.failJob).not.toHaveBeenCalled()
+    expect(progressService.completeJob).toHaveBeenCalledWith(
+      'progress-1',
+      { resultSummary: { importedCount: 1, processedCount: 12, channelId: CHANNEL } },
+      expect.any(Object),
+    )
+  })
+
+  it('stops cleanly when inbound sources change during a failedMessages-only page (#14650)', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValue({ ...buildChannel(), inboundSources: ['Offers'] })
+    const importHistory = jest.fn().mockResolvedValueOnce({
+      messages: [],
+      failedMessages: [
+        {
+          externalMessageId: 'imap:1@alice@example.com',
+          errorClass: 'MimeParseError',
+          errorMessage: 'MIME parser failed',
+        },
+      ],
+      hasMore: false,
+    })
+    const { withInboundSourcesFence } = jest.requireMock('../../lib/inbound-sources-fence') as {
+      withInboundSourcesFence: jest.Mock
+    }
+    withInboundSourcesFence.mockResolvedValueOnce({ current: false, reason: 'changed' })
+    const { ctx, progressService } = buildCtx({ importHistory })
+    await handler(buildJob(), ctx as never)
+    expect(progressService.completeJob).not.toHaveBeenCalled()
+    expect(progressService.failJob).toHaveBeenCalledWith(
+      'progress-1',
+      {
+        errorMessage:
+          'History import stopped because the channel inbound sources changed. Messages imported before the stop: 0. Start it again to import from the new sources.',
+      },
+      expect.any(Object),
+    )
+  })
 })

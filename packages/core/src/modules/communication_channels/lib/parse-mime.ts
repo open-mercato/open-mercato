@@ -1,24 +1,55 @@
 import type { FailedInboundMessage } from './adapter'
-import type { ParsedMail } from './email-mime'
+import type { ParsedAttachment, ParsedMail } from './email-mime'
 import { truncateRawText } from './dead-letter'
 
 /**
  * Default upper bound for parsing a single raw RFC 5322 email with `mailparser`.
  *
  * `mailparser` 3.9.x drops `mailsplit`'s `maxChildNodes` error once the input
- * buffer has been handed over, leaving its returned Promise unsettled forever
- * (issue #14650). Bounding every parse with a timer turns a permanent stall
- * into a deterministic non-transient error so the adapter can skip and
- * dead-letter the poison email without blocking mailbox polling.
+ * buffer has been handed over, leaving `simpleParser` unsettled forever
+ * (issue #14650). Using `MailParser` directly with a `splitter` error listener
+ * rejects `maxChildNodes` immediately, while this wall-clock deadline and
+ * `parser.destroy()` guard against any other parser stall.
  */
 export const DEFAULT_MIME_PARSE_TIMEOUT_MS = 30_000
 const MIN_MIME_PARSE_TIMEOUT_MS = 10
 const MAX_MIME_PARSE_TIMEOUT_MS = 300_000
+
+/**
+ * Default per-page wall-clock budget for MIME parsing across an adapter page.
+ * Strictly below `DEFAULT_POLL_LEASE_TTL_MS` (60s) so a batch of slow or
+ * unparseable messages yields with `hasMore: true` before the poll lease
+ * expires and never starves other tenants.
+ */
+export const DEFAULT_PAGE_PARSE_BUDGET_MS = 20_000
+const MIN_PAGE_PARSE_BUDGET_MS = 10
+const MAX_PAGE_PARSE_BUDGET_MS = 55_000
+
 const MAX_FAILED_MESSAGE_ERROR_LENGTH = 2_000
 
 export type RawMimeParser = (raw: Buffer | string) => Promise<ParsedMail>
 
 export type MimeParseErrorCode = 'mime_parse_timeout' | 'mime_parse_failed'
+
+export type SanitizedParseFailureReason = MimeParseErrorCode | 'normalize_failed'
+
+interface MailParserStreamLike {
+  splitter?: {
+    once: (event: 'error', listener: (error: unknown) => void) => void
+  }
+  headers?: Map<string, unknown>
+  headerLines?: unknown
+  on: (event: string, listener: (...args: unknown[]) => void) => void
+  read: () => unknown
+  end: (chunk?: Buffer) => void
+  destroy: (error?: Error) => void
+  updateImageLinks?: (
+    replaceCallback: (attachment: { contentType?: string; content: Buffer }, done: (err: unknown, url?: string) => void) => void,
+    done: (err: unknown, html?: string | false) => void,
+  ) => void
+}
+
+export type MailParserConstructor = new (options?: Record<string, unknown>) => MailParserStreamLike
 
 /**
  * Permanent MIME parse error. Sets `transient = false` explicitly so
@@ -42,7 +73,13 @@ export class MimeParseError extends Error {
 }
 
 export function isMimeParseError(error: unknown): error is MimeParseError {
-  return error instanceof MimeParseError
+  if (error instanceof MimeParseError) return true
+  if (!(error instanceof Error) || error.name !== 'MimeParseError') return false
+  const candidate = error as Error & { transient?: unknown; code?: unknown }
+  return (
+    candidate.transient === false &&
+    (candidate.code === 'mime_parse_timeout' || candidate.code === 'mime_parse_failed')
+  )
 }
 
 export function resolveMimeParseTimeoutMs(explicitMs?: number): number {
@@ -59,12 +96,254 @@ export function resolveMimeParseTimeoutMs(explicitMs?: number): number {
   return DEFAULT_MIME_PARSE_TIMEOUT_MS
 }
 
+export function resolvePageParseBudgetMs(explicitMs?: number): number {
+  if (explicitMs !== undefined) {
+    if (!Number.isFinite(explicitMs) || explicitMs <= 0) {
+      return DEFAULT_PAGE_PARSE_BUDGET_MS
+    }
+    return Math.min(MAX_PAGE_PARSE_BUDGET_MS, Math.max(MIN_PAGE_PARSE_BUDGET_MS, Math.trunc(explicitMs)))
+  }
+  const envRaw = Number.parseInt(process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS ?? '', 10)
+  if (Number.isFinite(envRaw) && envRaw > 0) {
+    return Math.min(MAX_PAGE_PARSE_BUDGET_MS, Math.max(MIN_PAGE_PARSE_BUDGET_MS, envRaw))
+  }
+  return DEFAULT_PAGE_PARSE_BUDGET_MS
+}
+
+export interface PageParseBudget {
+  readonly budgetMs: number
+  elapsedMs: () => number
+  exceeded: () => boolean
+}
+
+export function createPageParseBudget(explicitMs?: number): PageParseBudget {
+  const budgetMs = resolvePageParseBudgetMs(explicitMs)
+  const startedAt = Date.now()
+  return {
+    budgetMs,
+    elapsedMs: () => Date.now() - startedAt,
+    exceeded: () => Date.now() - startedAt >= budgetMs,
+  }
+}
+
 export interface ParseMimeWithTimeoutOptions {
   timeoutMs?: number
 }
 
+const SIMPLE_PARSER_PROMOTED_HEADERS = [
+  'subject',
+  'references',
+  'date',
+  'to',
+  'from',
+  'cc',
+  'bcc',
+  'message-id',
+  'in-reply-to',
+  'reply-to',
+] as const
+
+interface RawAttachmentNode {
+  type?: string
+  content?: {
+    on: (event: string, listener: (...args: unknown[]) => void) => void
+    read: () => Buffer | null
+  }
+  release?: () => void
+  contentType?: string
+  filename?: string
+  size?: number
+  contentDisposition?: string
+  cid?: string
+  [key: string]: unknown
+}
+
 /**
- * Run a MIME `simpleParser` implementation under a hard wall-clock budget.
+ * Parse a raw RFC 5322 email using `mailparser`'s `MailParser` stream directly,
+ * replicating `simpleParser` output while:
+ *   1. Subscribing to `parser.splitter` errors so `mailsplit`'s `maxChildNodes`
+ *      rejection surfaces immediately instead of being dropped by `_flush`.
+ *   2. Enforcing a hard wall-clock deadline and calling `parser.destroy()` on
+ *      timeout or failure so abandoned streams stop consuming CPU/memory.
+ */
+export function parseMailStreamWithTimeout(
+  rawMessage: Buffer | string,
+  MailParserCtor: MailParserConstructor,
+  options?: ParseMimeWithTimeoutOptions,
+): Promise<ParsedMail> {
+  const timeoutMs = resolveMimeParseTimeoutMs(options?.timeoutMs)
+  const inputBuffer = Buffer.isBuffer(rawMessage) ? rawMessage : Buffer.from(rawMessage, 'utf-8')
+
+  return new Promise<ParsedMail>((resolve, reject) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let parser: MailParserStreamLike
+
+    const cleanup = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+    }
+
+    const destroyQuietly = () => {
+      try {
+        parser?.destroy()
+      } catch {
+        // Best-effort teardown of the abandoned stream.
+      }
+    }
+
+    const fail = (error: unknown, code: MimeParseErrorCode = 'mime_parse_failed') => {
+      if (settled) return
+      settled = true
+      cleanup()
+      destroyQuietly()
+      if (isMimeParseError(error)) {
+        reject(error)
+        return
+      }
+      const detail = error instanceof Error ? error.message : String(error)
+      reject(
+        new MimeParseError(`MIME parser failed: ${detail}`, {
+          code,
+          cause: error,
+        }),
+      )
+    }
+
+    const succeed = (mail: ParsedMail) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(mail)
+    }
+
+    try {
+      parser = new MailParserCtor()
+    } catch (error) {
+      fail(error, 'mime_parse_failed')
+      return
+    }
+
+    const mail: ParsedMail & Record<string, unknown> = {
+      attachments: [] as ParsedAttachment[],
+    }
+
+    timer = setTimeout(() => {
+      fail(
+        new MimeParseError(`MIME parser exceeded the ${timeoutMs}ms limit`, {
+          code: 'mime_parse_timeout',
+          timeoutMs,
+        }),
+        'mime_parse_timeout',
+      )
+    }, timeoutMs)
+
+    parser.splitter?.once('error', (err) => fail(err, 'mime_parse_failed'))
+    parser.on('error', (err) => fail(err, 'mime_parse_failed'))
+    parser.on('headers', (headers) => {
+      mail.headers = headers as ParsedMail['headers']
+    })
+
+    let reading = false
+    const reader = () => {
+      if (settled) return
+      reading = true
+      const data = parser.read() as RawAttachmentNode | null
+      if (data === null) {
+        reading = false
+        return
+      }
+      if (data.type === 'text') {
+        const record = mail as Record<string, unknown>
+        for (const key of ['text', 'html', 'textAsHtml'] as const) {
+          if (key in data) record[key] = data[key]
+        }
+        reader()
+        return
+      }
+      if (data.type === 'attachment' && data.content) {
+        const attachment = data as unknown as ParsedAttachment & {
+          content: RawAttachmentNode['content'] | Buffer
+          release?: () => void
+        }
+        mail.attachments!.push(attachment as unknown as ParsedAttachment)
+        const chunks: Buffer[] = []
+        let chunkLen = 0
+        const contentStream = data.content
+        contentStream.on('error', (err) => fail(err, 'mime_parse_failed'))
+        contentStream.on('readable', () => {
+          if (settled) return
+          let chunk: Buffer | null
+          while ((chunk = contentStream.read()) !== null) {
+            chunks.push(chunk)
+            chunkLen += chunk.length
+          }
+        })
+        contentStream.on('end', () => {
+          if (settled) return
+          attachment.content = Buffer.concat(chunks, chunkLen)
+          data.release?.()
+          reader()
+        })
+        return
+      }
+      reader()
+    }
+
+    parser.on('readable', () => {
+      if (!reading && !settled) reader()
+    })
+
+    parser.on('end', () => {
+      if (settled) return
+      const headers = mail.headers
+      if (headers instanceof Map) {
+        for (const key of SIMPLE_PARSER_PROMOTED_HEADERS) {
+          if (headers.has(key)) {
+            const camelKey = key.replace(/-([a-z])/g, (_match, char: string) => char.toUpperCase())
+            mail[camelKey] = headers.get(key)
+          }
+        }
+      }
+      if (typeof parser.updateImageLinks === 'function') {
+        parser.updateImageLinks(
+          (attachment, done) => {
+            try {
+              const content = Buffer.isBuffer(attachment.content)
+                ? attachment.content
+                : Buffer.from(attachment.content)
+              done(false, `data:${attachment.contentType ?? 'application/octet-stream'};base64,${content.toString('base64')}`)
+            } catch (err) {
+              done(err)
+            }
+          },
+          (err, html) => {
+            if (err) {
+              fail(err, 'mime_parse_failed')
+              return
+            }
+            mail.html = html
+            succeed(mail)
+          },
+        )
+        return
+      }
+      succeed(mail)
+    })
+
+    try {
+      parser.end(inputBuffer)
+    } catch (error) {
+      fail(error, 'mime_parse_failed')
+    }
+  })
+}
+
+/**
+ * Run a callback-based MIME `simpleParser` implementation under a hard
+ * wall-clock budget.
  *
  * - Resolves normally when `parser` settles before the limit.
  * - Rejects with `MimeParseError` (`transient: false`, `code: 'mime_parse_timeout'`)
@@ -135,6 +414,21 @@ export async function parseMimeWithTimeout(
   }
 }
 
+/**
+ * Produce a PII-free synthetic Error and enumerated failure reason for
+ * telemetry (`reportError`), so untrusted MIME headers, email addresses, or
+ * parser excerpts never leave the database dead-letter table.
+ */
+export function createSanitizedParseTelemetryError(error: unknown): {
+  error: Error
+  reason: SanitizedParseFailureReason
+} {
+  const reason: SanitizedParseFailureReason = isMimeParseError(error) ? error.code : 'normalize_failed'
+  const sanitized = new Error(`[internal] inbound email parse failed (${reason})`)
+  sanitized.name = error instanceof Error && error.name ? error.name : 'MimeParseError'
+  return { error: sanitized, reason }
+}
+
 export interface BuildFailedInboundMessageInput {
   externalMessageId: string
   externalUid?: string
@@ -151,7 +445,7 @@ export interface BuildFailedInboundMessageInput {
 export function buildFailedInboundMessage(input: BuildFailedInboundMessageInput): FailedInboundMessage {
   const errorClass = input.error instanceof Error ? input.error.name : 'Error'
   const rawErrorMessage = input.error instanceof Error ? input.error.message : String(input.error)
-  const errorMessage = rawErrorMessage.slice(0, MAX_FAILED_MESSAGE_ERROR_LENGTH)
+  const errorMessage = rawErrorMessage.replace(/\u0000/g, '').slice(0, MAX_FAILED_MESSAGE_ERROR_LENGTH)
 
   return {
     externalMessageId: input.externalMessageId,

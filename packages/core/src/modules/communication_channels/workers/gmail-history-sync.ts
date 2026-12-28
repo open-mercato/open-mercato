@@ -166,18 +166,18 @@ export default async function handle(
     }
     const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesUpdatedAt, async () => {
       for (const failed of failedMessages) {
-        logger.warn('permanent inbound parse failure for channel', {
-          channelId: channel.id,
-          externalMessageId: failed.externalMessageId,
-          errorClass: failed.errorClass,
-          reason: failed.errorMessage,
-        })
         await writeFailedInboundDeadLetter({
           em,
           scope,
           channel,
           failed,
           guard: (transaction) => assertInboundSourcesVersion(transaction, channel, startingInboundSourcesUpdatedAt),
+        })
+        logger.warn('permanent inbound parse failure for channel', {
+          channelId: channel.id,
+          externalMessageId: failed.externalMessageId,
+          errorClass: failed.errorClass,
+          reason: failed.errorMessage,
         })
       }
       for (const message of messages) {

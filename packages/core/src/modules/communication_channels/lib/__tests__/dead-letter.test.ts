@@ -177,4 +177,25 @@ describe('writeFailedInboundDeadLetter', () => {
       delete process.env.OM_CHANNEL_DEAD_LETTER_RAW_BODY_MAX_BYTES
     }
   })
+
+  it('strips NUL bytes from rawBody before persisting to PostgreSQL TEXT', async () => {
+    const em = makeEm()
+    await writeFailedInboundDeadLetter({
+      em,
+      scope: base.scope,
+      channel: base.channel,
+      failed: {
+        externalMessageId: 'imap:11@alice@example.com',
+        errorClass: 'MimeParseError',
+        errorMessage: 'parse failed',
+        rawBody: 'From:\u0000 attacker@example.com\u0000',
+      },
+    })
+    expect(em.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rawBody: 'From: attacker@example.com',
+      }),
+    )
+  })
 })

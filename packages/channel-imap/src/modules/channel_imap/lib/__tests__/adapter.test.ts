@@ -689,6 +689,7 @@ function buildPoisonImagePartsMime(partCount = 1100): Buffer {
 describe('ImapChannelAdapter permanent MIME parse failure recovery (#14650)', () => {
   afterEach(() => {
     delete process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS
+    delete process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS
   })
 
   it('skips a hanging 1,100 image/png email at UID 10, returns UID 11, reports failedMessages, and advances uidNext to 12', async () => {
@@ -702,6 +703,7 @@ describe('ImapChannelAdapter permanent MIME parse failure recovery (#14650)', ()
         { uid: 10, rawBody: poison },
         { uid: 11, rawBody: normal },
       ],
+      searchUidsByFromAndSince: async () => [],
       appendSent: async () => undefined,
     })
 
@@ -733,6 +735,7 @@ describe('ImapChannelAdapter permanent MIME parse failure recovery (#14650)', ()
       connectAndValidate: async () => ({ capabilities: [] }),
       selectInbox: async () => ({ uidValidity: 42, uidNext: 11 }),
       fetchUidRange: async () => [{ uid: 10, rawBody: buildPoisonImagePartsMime() }],
+      searchUidsByFromAndSince: async () => [],
       appendSent: async () => undefined,
     })
 
@@ -748,6 +751,43 @@ describe('ImapChannelAdapter permanent MIME parse failure recovery (#14650)', ()
     expect(page.failedMessages![0].externalUid).toBe('10')
     const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as { uidNext: number }
     expect(nextState.uidNext).toBe(11)
+  })
+
+  it('skips a poison email in selected inboundSources mailboxes and advances that folder cursor', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const poison = buildPoisonImagePartsMime()
+    const normal = buildSimpleMime('offers-11@example.com', 'Offers body')
+    setImapClient({
+      connectAndValidate: async () => ({ capabilities: [] }),
+      selectInbox: async () => ({ uidValidity: 42, uidNext: 12 }),
+      statusMailboxes: async () => [{ path: 'Offers', state: { uidValidity: 7, uidNext: 12 } }],
+      fetchUidRange: async () => [
+        { uid: 10, rawBody: poison },
+        { uid: 11, rawBody: normal },
+      ],
+      searchUidsByFromAndSince: async () => [],
+      appendSent: async () => undefined,
+    })
+
+    const page = await getImapChannelAdapter().fetchHistory!({
+      conversationId: 'alice@example.com',
+      credentials,
+      channelState: { folders: { Offers: { uidValidity: 7, uidNext: 10 } } },
+      inboundSources: ['Offers'],
+      scope: { tenantId: 't', organizationId: 'o' },
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['offers-11@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0]).toMatchObject({
+      externalUid: '10',
+      errorClass: 'MimeParseError',
+      channelMetadata: { uid: 10, mailbox: 'Offers' },
+    })
+    const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as {
+      folders?: Record<string, { uidNext: number }>
+    }
+    expect(nextState.folders?.Offers?.uidNext).toBe(12)
   })
 
   it('skips a hanging email during importHistory and still imports the normal message', async () => {
@@ -773,5 +813,34 @@ describe('ImapChannelAdapter permanent MIME parse failure recovery (#14650)', ()
     expect(page.failedMessages).toHaveLength(1)
     expect(page.failedMessages![0].externalUid).toBe('10')
     expect(page.hasMore).toBe(false)
+  })
+
+  it('skips a poison email during selected-mailbox importHistory and returns the normal message', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    setImapClient({
+      connectAndValidate: async () => ({ capabilities: [] }),
+      selectInbox: async () => ({ uidValidity: 42, uidNext: 12 }),
+      statusMailboxes: async () => [{ path: 'Offers', state: { uidValidity: 7, uidNext: 12 } }],
+      searchUidsByFromAndSince: async () => [10, 11],
+      fetchUidRange: async () => [
+        { uid: 11, rawBody: buildSimpleMime('offers-import@example.com', 'Offers import') },
+        { uid: 10, rawBody: buildPoisonImagePartsMime() },
+      ],
+      appendSent: async () => undefined,
+    })
+
+    const page = await getImapChannelAdapter().importHistory!({
+      credentials,
+      scope: { tenantId: 't', organizationId: 'o' },
+      sinceDays: 30,
+      inboundSources: ['Offers'],
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['offers-import@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0]).toMatchObject({
+      externalUid: '10',
+      channelMetadata: { uid: 10, mailbox: 'Offers' },
+    })
   })
 })

@@ -206,7 +206,7 @@ describe('normalizeInboundGmailMessage', () => {
     expect(isMimeParseError(caught)).toBe(true)
     const mimeError = caught as MimeParseError
     expect(mimeError.transient).toBe(false)
-    expect(mimeError.code).toBe('mime_parse_timeout')
+    expect(['mime_parse_failed', 'mime_parse_timeout']).toContain(mimeError.code)
     expect(classifyOutboundError(mimeError).transient).toBe(false)
   })
 })
