@@ -328,6 +328,24 @@ describe('content legal-document routes', () => {
     )
     expect(forbiddenRes.status).toBe(403)
 
+    // Revoked superadmin (stale token flag true, live RBAC false) -> 403
+    const originalResolve = mockContainerState.container.resolve
+    mockContainerState.container.resolve = jest.fn((name: string) => {
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: false }) }
+      return originalResolve(name)
+    })
+    authState.auth = { sub: 'revoked-super', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: true }
+    const revokedRes = await putPublicAccess(
+      new Request('http://localhost/api/content/legal-documents/public-access', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ defaultTenantId: TENANT_A }),
+      }),
+      authState,
+    )
+    expect(revokedRes.status).toBe(403)
+    mockContainerState.container.resolve = originalResolve
+
     // Superadmin -> 200 and invalidates both caches; read-after-write sees updated tenant
     authState.auth = { sub: 'super-1', tenantId: null, orgId: ORG_A, isSuperAdmin: true }
     const okRes = await putPublicAccess(

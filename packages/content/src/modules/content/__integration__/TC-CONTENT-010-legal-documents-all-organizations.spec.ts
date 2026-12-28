@@ -14,10 +14,6 @@ import {
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   expectOperation,
-  redoByLogId,
-  redoOk,
-  undoByToken,
-  undoOk,
   undoTestsDisabled,
 } from '@open-mercato/core/helpers/integration/undoHarness'
 import {
@@ -136,13 +132,13 @@ test.describe('TC-CONTENT-010: Tenant-wide write authorization for legal documen
       const limitedToken = await createScopedContentAdmin(request, superadminToken, cleanup, {
         label: 'limited',
         organizations: [orgB],
-        homeOrganizationId: orgB,
+        homeOrganizationId: orgA,
         tenantId,
       })
       const unrestrictedToken = await createScopedContentAdmin(request, superadminToken, cleanup, {
         label: 'unrestricted',
         organizations: null,
-        homeOrganizationId: orgB,
+        homeOrganizationId: orgA,
         tenantId,
       })
 
@@ -288,13 +284,41 @@ test.describe('TC-CONTENT-010: Tenant-wide write authorization for legal documen
 
       // Undo and redo of tenant legal document change -> 403 for org-restricted admin
       if (adminUpdateOp) {
-        const limitedUndo = await undoByToken(request, limitedToken, adminUpdateOp.undoToken)
+        const limitedUndo = await apiRequestWithSelectedOrg(
+          request,
+          'POST',
+          '/api/audit_logs/audit-logs/actions/undo',
+          { token: limitedToken, selectedOrgId: orgB, data: { undoToken: adminUpdateOp.undoToken } },
+        )
         expect(limitedUndo.status(), 'org-restricted admin undo of legal document change must return 403').toBe(403)
 
-        const undoneLogId = await undoOk(request, unrestrictedToken, adminUpdateOp.undoToken, 'tenant-wide admin undo draft update')
-        const limitedRedo = await redoByLogId(request, limitedToken, undoneLogId)
+        const unrestrictedUndo = await apiRequestWithSelectedOrg(
+          request,
+          'POST',
+          '/api/audit_logs/audit-logs/actions/undo',
+          { token: unrestrictedToken, selectedOrgId: orgB, data: { undoToken: adminUpdateOp.undoToken } },
+        )
+        expect(unrestrictedUndo.status(), 'tenant-wide admin undo draft update must return 200').toBe(200)
+        const undoneLogId = expectId(
+          (await readJsonSafe<{ logId?: string }>(unrestrictedUndo))?.logId,
+          'undone log id',
+        )
+
+        const limitedRedo = await apiRequestWithSelectedOrg(
+          request,
+          'POST',
+          '/api/audit_logs/audit-logs/actions/redo',
+          { token: limitedToken, selectedOrgId: orgB, data: { logId: undoneLogId } },
+        )
         expect(limitedRedo.status(), 'org-restricted admin redo of legal document change must return 403').toBe(403)
-        await redoOk(request, unrestrictedToken, undoneLogId, 'tenant-wide admin redo draft update')
+
+        const unrestrictedRedo = await apiRequestWithSelectedOrg(
+          request,
+          'POST',
+          '/api/audit_logs/audit-logs/actions/redo',
+          { token: unrestrictedToken, selectedOrgId: orgB, data: { logId: undoneLogId } },
+        )
+        expect(unrestrictedRedo.status(), 'tenant-wide admin redo draft update must return 200').toBe(200)
       }
 
       // Verify draft v2 and current published version for Org A remained completely intact.
