@@ -418,13 +418,7 @@ export async function performAuthorProposal(params: PerformAuthorProposalParams)
   try {
     outcome = await writeWithParticipantRetry(params, targetCartId, created)
   } catch (error) {
-    await rejectProposalCartBestEffort(ctx, threadScope, created.proposalCartId)
-    if (isUniqueViolation(error, PROPOSAL_IDEMPOTENCY_UNIQUE_INDEX)) {
-      // Read the committed winner outside the identity map of the rolled-back transaction.
-      const winner = await findProposalByIdempotencyKey(forkEm(ctx), thread, idempotencyKey)
-      if (winner) return replayOrMismatch(winner, requestDigest)
-    }
-    throw error
+    return reconcileFailedAuthoring(params, created, error)
   }
 
   if (outcome.kind === 'winner') {
@@ -432,20 +426,58 @@ export async function performAuthorProposal(params: PerformAuthorProposalParams)
     return replayOrMismatch(outcome.winner, requestDigest)
   }
 
-  const written = outcome.thread
-  const emitScope = scopeOf(written)
-  if (outcome.joined) await emitParticipantJoined(written, outcome.participantId)
+  if (outcome.joined) await emitParticipantJoined(outcome.thread, outcome.participantId)
+  await emitProposalAuthored(outcome.thread, outcome.snapshot)
+  return { ...outcome.snapshot, replayed: false }
+}
+
+async function emitProposalAuthored(
+  thread: RecordScope & { id: string },
+  snapshot: Pick<AssistedSellingProposalSnapshot, 'proposalId' | 'messageId'>,
+): Promise<void> {
+  const emitScope = scopeOf(thread)
   await emitAssistedSellingEvent(
     'assisted_selling.proposal.published',
-    { threadId: written.id, proposalId: outcome.snapshot.proposalId, ...emitScope },
+    { threadId: thread.id, proposalId: snapshot.proposalId, ...emitScope },
     emitScope,
   )
   await emitAssistedSellingEvent(
     'assisted_selling.message.posted',
-    { threadId: written.id, messageId: outcome.snapshot.messageId, ...emitScope },
+    { threadId: thread.id, messageId: snapshot.messageId, ...emitScope },
     emitScope,
   )
-  return { ...outcome.snapshot, replayed: false }
+}
+
+/**
+ * A thrown write does not prove a rollback: the commit may have landed with its acknowledgement
+ * lost. The durable row under the key decides — our own cart there means this write committed and
+ * its cart stays; only a cart proven unreferenced is rejected; an unreadable outcome leaves it be.
+ */
+async function reconcileFailedAuthoring(
+  params: PerformAuthorProposalParams,
+  created: CartProposalCreateCommandResult,
+  error: unknown,
+): Promise<AssistedSellingProposalAuthorResult> {
+  const { ctx, thread, idempotencyKey, requestDigest } = params
+  let durable: AssistedSellingProposal | null
+  try {
+    durable = await findProposalByIdempotencyKey(forkEm(ctx), thread, idempotencyKey)
+  } catch (lookupError) {
+    logger.error('could not establish the outcome of a failed proposal write; leaving its cart', {
+      proposalCartId: created.proposalCartId,
+      err: lookupError,
+    })
+    getTelemetryRuntime()?.reportError(lookupError, { module: 'assisted_selling', code: 'assisted_selling.proposal_write_outcome_unknown' })
+    throw error
+  }
+  if (durable && durable.proposalCartId === created.proposalCartId) {
+    const snapshot = snapshotOf(durable)
+    await emitProposalAuthored(thread, snapshot)
+    return { ...snapshot, replayed: false }
+  }
+  await rejectProposalCartBestEffort(ctx, scopeOf(thread), created.proposalCartId)
+  if (durable) return replayOrMismatch(durable, requestDigest)
+  throw error
 }
 
 export function normalizeProposalNote(note: string | null | undefined): string | null {

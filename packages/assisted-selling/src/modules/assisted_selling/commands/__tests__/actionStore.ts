@@ -47,6 +47,7 @@ export function createActionStore(seed: ActionStoreSeed = {}) {
   const entityOf = new WeakMap<Row, unknown>()
   const pending: Row[] = []
   const flushErrors: unknown[] = []
+  const commitErrors: unknown[] = []
   const nativeUpdateErrors: unknown[] = []
   const beforeNativeUpdate: Array<() => void> = []
   const beforeLock: Array<() => void> = []
@@ -89,6 +90,8 @@ export function createActionStore(seed: ActionStoreSeed = {}) {
     commit: jest.fn(async () => {
       inTransaction = false
       snapshot = null
+      const error = commitErrors.shift()
+      if (error) throw error
     }),
     rollback: jest.fn(async () => {
       inTransaction = false
@@ -130,10 +133,13 @@ export function createActionStore(seed: ActionStoreSeed = {}) {
     em,
     rows: (entity: unknown) => table(entity),
     failNextFlush: (error: unknown) => flushErrors.push(error),
+    /** The transaction commits, then its acknowledgement is lost and `commit` throws. */
+    failNextCommitAcknowledgement: (error: unknown) => commitErrors.push(error),
     failNextNativeUpdate: (error: unknown) => nativeUpdateErrors.push(error),
     beforeNextNativeUpdate: (hook: () => void) => beforeNativeUpdate.push(hook),
     beforeNextLock: (hook: () => void) => beforeLock.push(hook),
     afterNextRollback: (hook: () => void) => afterRollback.push(hook),
+    failNextFindOne: (error: unknown) => em.findOne.mockRejectedValueOnce(error),
     lockCalls: () =>
       em.findOne.mock.calls.filter((call) => (call[2] as FindOptions | undefined)?.lockMode === LockMode.PESSIMISTIC_WRITE),
   }

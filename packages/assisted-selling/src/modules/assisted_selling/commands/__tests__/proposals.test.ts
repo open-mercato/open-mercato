@@ -399,6 +399,44 @@ describe('assisted_selling.proposal.author', () => {
     expect(mockReportError).toHaveBeenCalledWith(expect.anything(), { module: 'assisted_selling', code: 'assisted_selling.proposal_cart_compensation_failed' })
   })
 
+  it('keeps the cart of a write whose commit landed but lost its acknowledgement, and replays it on retry', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices()
+    store.failNextCommitAcknowledgement(new Error('connection lost during commit'))
+    const ctx = makeActionCtx({ em: store.em, services: deps.services })
+
+    const result = await authorProposalCommand.execute(input, ctx)
+
+    expect(result).toMatchObject({ proposalCartId: NEW_CART_ID, replayed: false })
+    expect(deps.rejects()).toEqual([])
+    expect(store.rows(AssistedSellingProposal)).toEqual([
+      expect.objectContaining({ id: result.proposalId, proposalCartId: NEW_CART_ID, status: 'published' }),
+    ])
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(1)
+    expect(mockEmit.mock.calls.map((call) => call[0])).toEqual(['assisted_selling.proposal.published', 'assisted_selling.message.posted'])
+
+    const retried = await authorProposalCommand.execute(input, ctx)
+
+    expect(retried).toEqual({ ...result, replayed: true })
+    expect(deps.creates()).toHaveLength(1)
+    expect(deps.rejects()).toEqual([])
+    expect(store.rows(AssistedSellingThread)[0].liveProposalCount).toBe(1)
+  })
+
+  it('leaves the cart and rethrows when the outcome of a failed write cannot be read', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+    const deps = makeServices()
+    const failure = new Error('connection lost')
+    store.failNextFlush(failure)
+    store.afterNextRollback(() => store.failNextFindOne(new Error('database unreachable')))
+
+    const error = await authorProposalCommand.execute(input, makeActionCtx({ em: store.em, services: deps.services })).catch((err: unknown) => err)
+
+    expect(error).toBe(failure)
+    expect(deps.rejects()).toEqual([])
+    expect(mockReportError).toHaveBeenCalledWith(expect.anything(), { module: 'assisted_selling', code: 'assisted_selling.proposal_write_outcome_unknown' })
+  })
+
   it.each([
     ['closed', { status: 'closed' }, 409, 'thread_closed'],
     ['erased', { deletedAt: new Date('2026-12-02T00:00:00.000Z') }, 404, 'thread_not_found'],
