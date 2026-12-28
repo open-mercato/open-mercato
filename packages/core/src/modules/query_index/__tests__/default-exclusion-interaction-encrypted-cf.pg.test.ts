@@ -9,8 +9,8 @@
  *    and falls back to `BasicQueryEngine` even when pre-upgrade `entity_indexes` and
  *    `search_tokens` rows exist. Pre-upgrade encrypted `cf:*` `$ilike` queries continue to
  *    return matching records via `BasicQueryEngine`'s `search_tokens` lookup (until historical
- *    tokens are explicitly purged), raw ciphertext substrings never match, and new writes do
- *    not create `entity_indexes` or `search_tokens` rows.
+ *    tokens are removed by ordinary maintenance or an explicit purge), raw ciphertext substrings
+ *    never match, and new writes do not create `entity_indexes` or `search_tokens` rows.
  * 2. Setting `OM_QUERY_INDEX_ENTITY_BLOCKLIST=-customers:customer_interaction` opts the entity
  *    back into indexing: `upsertIndexRow` writes `entity_indexes` + encrypted `search_tokens`,
  *    and `HybridQueryEngine` serves encrypted `cf:*` `$ilike` queries directly without falling
@@ -479,7 +479,7 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
     const { em, encryption, hybrid, basicQuerySpy } = createEngines()
 
     // 1. Pre-upgrade encrypted cf:policy_ref remains queryable through BasicQueryEngine's
-    // search_tokens lookup as long as historical tokens were not explicitly purged.
+    // search_tokens lookup until ordinary maintenance or an explicit purge removes them.
     const legacyResult = await hybrid.query<{ id: string; cf_policy_ref?: string }>(INTERACTION_ENTITY, {
       tenantId: tenantA,
       organizationId: orgA,
@@ -533,6 +533,63 @@ describeWithPostgres('default exclusion on customers:customer_interaction with e
       skipAutoReindex: true,
     })
     expect(plaintextCf.items.map((row) => row.id).sort()).toEqual([legacyMatchId, postUpgradeId].sort())
+
+    // 4. Ordinary per-record maintenance of a legacy interaction under default exclusion
+    // deletes its old projection and search_tokens; opting back in restores both.
+    let legacyRestored = false
+    try {
+      const maintainedLegacy = await upsertIndexRow(em, {
+        entityType: INTERACTION_ENTITY,
+        recordId: legacyMatchId,
+        tenantId: tenantA,
+        organizationId: orgA,
+      })
+      expect(maintainedLegacy.doc).toBeNull()
+      expect(await countIndexRows(legacyMatchId)).toBe(0)
+      expect(await countSearchTokenRows(legacyMatchId)).toBe(0)
+
+      const afterMaintenance = await hybrid.query<{ id: string }>(INTERACTION_ENTITY, {
+        tenantId: tenantA,
+        organizationId: orgA,
+        fields: ['id'],
+        filters: [{ field: 'cf:policy_ref', op: 'ilike', value: '%LEGACY-77%' }],
+        skipAutoReindex: true,
+      })
+      expect(afterMaintenance.items).toEqual([])
+
+      process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = `-${INTERACTION_ENTITY}`
+      const restoredLegacy = await upsertIndexRow(em, {
+        entityType: INTERACTION_ENTITY,
+        recordId: legacyMatchId,
+        tenantId: tenantA,
+        organizationId: orgA,
+      })
+      expect(restoredLegacy.doc).not.toBeNull()
+      expect(await countIndexRows(legacyMatchId)).toBe(1)
+      expect(await countSearchTokenRows(legacyMatchId)).toBeGreaterThan(0)
+      legacyRestored = true
+
+      const afterRestore = await hybrid.query<{ id: string; cf_policy_ref?: string }>(INTERACTION_ENTITY, {
+        tenantId: tenantA,
+        organizationId: orgA,
+        fields: ['id', 'cf:policy_ref'],
+        filters: [{ field: 'cf:policy_ref', op: 'ilike', value: '%LEGACY-77%' }],
+        skipAutoReindex: true,
+      })
+      expect(afterRestore.items.map((row) => row.id)).toEqual([legacyMatchId])
+      expect(afterRestore.items[0].cf_policy_ref).toBe('POL-2026-LEGACY-77')
+    } finally {
+      if (!legacyRestored) {
+        process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = `-${INTERACTION_ENTITY}`
+        await upsertIndexRow(em, {
+          entityType: INTERACTION_ENTITY,
+          recordId: legacyMatchId,
+          tenantId: tenantA,
+          organizationId: orgA,
+        })
+      }
+      delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+    }
   })
 
   it('re-enables HybridQueryEngine indexing and encrypted cf:* queries when opted back in via -customers:customer_interaction', async () => {

@@ -7,7 +7,7 @@ jest.mock('@open-mercato/cache', () => ({
 }), { virtual: true })
 
 import { makeCrudRoute, resolveCrudRouteModuleId } from '@open-mercato/shared/lib/crud/factory'
-import { isReadReplicaEligible, noteRoutedRead, registerReadReplicaRouter } from '@open-mercato/shared/lib/db/read-routing'
+import { isReadReplicaEligible, markPrimarySticky, noteRoutedRead, registerReadReplicaRouter } from '@open-mercato/shared/lib/db/read-routing'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type AccessScopeQueryHook } from '@open-mercato/shared/lib/access/types'
 import { z } from 'zod'
@@ -48,16 +48,21 @@ const cache = {
 }
 
 let activeAccessQueryHook: AccessScopeQueryHook | undefined
+let onCreateContainer: (() => void) | undefined
+let onAccessLog: (() => void) | undefined
 
-const buildContainer = () => ({
-  resolve: (name: string) => ({
-    em: {},
-    queryEngine,
-    cache,
-    accessLogService: { log: jest.fn(async () => {}) },
-    ...(activeAccessQueryHook ? { [ACCESS_SCOPE_QUERY_HOOK_DI_KEY]: activeAccessQueryHook } : {}),
-  } as Record<string, unknown>)[name],
-})
+const buildContainer = () => {
+  onCreateContainer?.()
+  return {
+    resolve: (name: string) => ({
+      em: {},
+      queryEngine,
+      cache,
+      accessLogService: { log: jest.fn(async () => { onAccessLog?.() }) },
+      ...(activeAccessQueryHook ? { [ACCESS_SCOPE_QUERY_HOOK_DI_KEY]: activeAccessQueryHook } : {}),
+    } as Record<string, unknown>)[name],
+  }
+}
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => buildContainer(),
@@ -136,6 +141,8 @@ describe('CRUD Factory — read-replica routing', () => {
     observedEligibility.length = 0
     authEligibility.length = 0
     activeAccessQueryHook = undefined
+    onCreateContainer = undefined
+    onAccessLog = undefined
     registerApiInterceptors([])
   })
 
@@ -247,6 +254,36 @@ describe('CRUD Factory — read-replica routing', () => {
     expect(beforeListEligibility).toEqual([false])
     expect(rowAccessEligibility).toEqual([false])
     expect(observedEligibility).toEqual([true])
+  })
+
+  it('keeps list reads and post-log reads replica-eligible even if container setup or access logging touches a write connection', async () => {
+    const afterListEligibility: boolean[] = []
+    registerReadReplicaRouter({ allowsSource: (source) => source === 'api', replicaAvailability: () => 'available' })
+    onCreateContainer = () => { markPrimarySticky() }
+    onAccessLog = () => { markPrimarySticky() }
+
+    const auditedRoute = makeCrudRoute({
+      metadata: { GET: { requireAuth: true } },
+      orm: { entity: TenantGroup, idField: 'id', orgField: null, tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+      events: { module: 'example', entity: 'tenant_group' },
+      indexer: { entityType: 'example:tenant_group' },
+      hooks: {
+        afterList: async () => {
+          afterListEligibility.push(isReadReplicaEligible())
+        },
+      },
+      list: {
+        schema: querySchema,
+        entityId: 'example:tenant_group',
+        fields: ['id', 'name'],
+        transformItem: (item: { id: string; name: string }) => ({ id: item.id, name: item.name }),
+      },
+    })
+
+    const response = await auditedRoute.GET(new Request(url))
+    expect(response.status).toBe(200)
+    expect(observedEligibility).toEqual([true])
+    expect(afterListEligibility).toEqual([true])
   })
 })
 

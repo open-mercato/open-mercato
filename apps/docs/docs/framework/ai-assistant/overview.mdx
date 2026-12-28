@@ -5,15 +5,13 @@ description: Unified AI agent runtime, tool packs, and mutation approval gate sh
 
 # AI Framework Overview
 
-The **AI Framework** is a typed, module-owned runtime for building focused AI agents that can read and — with explicit user approval — mutate tenant data. It ships as part of `@open-mercato/ai-assistant` alongside the existing OpenCode Code Mode chat surface.
+The **AI Framework** is a typed, module-owned runtime for building focused AI agents that can read and — with explicit user approval — mutate tenant data. It ships as part of `@open-mercato/ai-assistant`.
 
 ![Cmd/Ctrl+L opens the global AI assistant picker listing every agent the operator can launch](/screenshots/open-mercato-ai-assistant-available-assistants.png)
 
-:::tip Two complementary surfaces
-This framework **does not replace** the OpenCode-backed Command Palette (`Cmd+K`). Both stacks run side-by-side:
-
-- **OpenCode Code Mode** keeps powering the general-purpose Cmd+K chat with its two meta-tools (`search` + `execute`) against the OpenAPI spec.
-- **The AI framework** powers focused, typed agents embedded in admin pages via `<AiChat>`, structured-output callers via `runAiAgentObject`, and the D18 merchandising demo on `/backend/catalog/catalog/products`.
+:::tip Unified AI runtime + External MCP
+- **The AI framework** powers all in-app AI surfaces: the global launcher (`Cmd/Ctrl+L`), focused agents embedded in admin pages via `<AiChat>`, structured-output callers via `runAiAgentObject`, and the D18 merchandising demo on `/backend/catalog/catalog/products`.
+- **Standalone MCP servers** (`mcp:serve-http`, `mcp:dev`, `mcp:serve`) and MCP Code Mode (`search` + `execute`) remain available for external MCP clients (Claude Code, Cursor, custom integrations).
 :::
 
 ## What you get
@@ -81,14 +79,14 @@ See [AI Agents](./agents) for the full declaration guide and the end-to-end exam
 | `AI_PENDING_ACTION_TTL_SECONDS` | `900` (15 min) | Expiry window for pending mutation approvals. The cleanup worker flips stale rows to `expired`. |
 | `OM_AI_<MODULE>_MODEL` | unset | Per-module model override. Uppercased from the `moduleId`. Examples: `OM_AI_INBOX_OPS_MODEL=claude-haiku-4-5`, `OM_AI_CATALOG_MODEL=gpt-4o-mini`. The legacy `<MODULE>_AI_MODEL` form (`INBOX_OPS_AI_MODEL`, `CATALOG_AI_MODEL`) is read as a backward-compatibility fallback. |
 | `OM_AI_<MODULE>_PROVIDER` | unset | Per-module provider override (Phase 1). Uppercased from the `moduleId`. Examples: `OM_AI_CATALOG_PROVIDER=openai`, `OM_AI_INBOX_OPS_PROVIDER=anthropic`. The legacy `<MODULE>_AI_PROVIDER` form is read as a backward-compatibility fallback. A provider-only preference can fall through when unconfigured; a paired provider/model override fails instead of sending that model to another provider. |
-| `OM_AI_PROVIDER` | `openai` (when an `OPENAI_API_KEY` is set) | Process-wide default provider id. Built-in ids: `openai`, `anthropic`, `google`, `deepinfra`, `atlas-cloud`, `groq`, `together`, `fireworks`, `azure`, `litellm`, `ollama`, `openrouter`, `requesty`, `lm-studio`, `cheaperinference`. A provider-only preference can fall through when unconfigured; when paired with `OM_AI_MODEL`, the provider must be configured. Legacy `OPENCODE_PROVIDER` is read as a backward-compatibility fallback. |
-| `OM_AI_MODEL` | `gpt-5-mini` (under the default `openai` provider) | Process-wide default model id. Plain ids resolve under the chosen provider; slash-qualified ids (`openai/gpt-5-mini`) consume the provider axis at the same step. DeepInfra-style ids that already contain slashes (`meta-llama/Llama-3.3-70B-Instruct-Turbo`) stay intact via the registry-membership guard. Legacy `OPENCODE_MODEL` is read as a backward-compatibility fallback. |
+| `OM_AI_PROVIDER` | `openai` (when an `OPENAI_API_KEY` is set) | Process-wide default provider id. Built-in ids: `openai`, `anthropic`, `google`, `deepinfra`, `atlas-cloud`, `groq`, `together`, `fireworks`, `azure`, `litellm`, `ollama`, `openrouter`, `requesty`, `lm-studio`, `cheaperinference`. A provider-only preference can fall through when unconfigured; when paired with `OM_AI_MODEL`, the provider must be configured. |
+| `OM_AI_MODEL` | `gpt-5-mini` (under the default `openai` provider) | Process-wide default model id. Plain ids resolve under the chosen provider; slash-qualified ids (`openai/gpt-5-mini`) consume the provider axis at the same step. DeepInfra-style ids that already contain slashes (`meta-llama/Llama-3.3-70B-Instruct-Turbo`) stay intact via the registry-membership guard. |
 | `OM_AI_AVAILABLE_PROVIDERS` | unset | Operator-defined ALLOWLIST of provider ids that the runtime accepts (comma-separated, whitespace-tolerant, case-insensitive). Unset / empty → no restriction. When set, the settings UI is clipped to this subset, the chat-UI `<ModelPicker>` only offers these values, the dispatcher rejects out-of-allowlist `?provider=` query params with `provider_not_allowlisted` 400, and the model-factory swaps to a safe pair (with `console.warn` + an `allowlistFallback` field on the resolution) whenever a higher-priority source resolves to a blocked provider. |
 | `OM_AI_AVAILABLE_MODELS_<PROVIDER>` | unset | Per-provider ALLOWLIST of model ids (comma-separated, case-sensitive). `<PROVIDER>` is uppercased from the registry id (e.g. `OM_AI_AVAILABLE_MODELS_OPENAI=gpt-5-mini,gpt-5`). Unset / empty → no model restriction for that provider. Honored at the same gates as `OM_AI_AVAILABLE_PROVIDERS`; the dispatcher 400 code is `model_not_allowlisted`. |
 | `OM_AI_AGENT_<AGENT_ID>_AVAILABLE_PROVIDERS` | unset | Per-agent chat override ALLOWLIST. `<AGENT_ID>` is the full agent id uppercased with non-alphanumerics replaced by `_` (for example `catalog.catalog_assistant` → `OM_AI_AGENT_CATALOG_CATALOG_ASSISTANT_AVAILABLE_PROVIDERS`). This only limits what users can pick in the chat footer and what `?provider=&model=` request overrides may use; it does not change the agent's default model. |
 | `OM_AI_AGENT_<AGENT_ID>_AVAILABLE_MODELS_<PROVIDER>` | unset | Per-agent, per-provider chat override model ALLOWLIST. Example: `OM_AI_AGENT_CATALOG_CATALOG_ASSISTANT_AVAILABLE_MODELS_OPENAI=gpt-5-mini,gpt-4o`. The value is intersected with `OM_AI_AVAILABLE_*`, the tenant allowlist, and the per-agent settings-page picker allowlist. |
 
-`OM_AI_PROVIDER` / `OM_AI_MODEL` are the canonical names; the legacy `OPENCODE_PROVIDER` / `OPENCODE_MODEL` envs stay bound to the OpenCode Code Mode stack and are also honored as backward-compatibility fallbacks for the unified AI runtime.
+`OM_AI_PROVIDER` / `OM_AI_MODEL` are the canonical process-wide provider/model environment variables.
 
 `OM_AI_AVAILABLE_PROVIDERS` / `OM_AI_AVAILABLE_MODELS_<PROVIDER>` are the OUTER runtime constraint — they sit on top of every default or override source. The runtime then intersects them with the per-tenant allowlist persisted in `ai_tenant_model_allowlists` (edited from `/backend/config/ai-assistant/allowlist`) so admins can narrow further without touching env. Chat-footer user overrides are narrowed one step more by `OM_AI_AGENT_<AGENT_ID>_AVAILABLE_*` and the selected agent's **Chat override choices** panel on `/backend/config/ai-assistant/agents`.
 
@@ -109,7 +107,7 @@ The shared `createModelFactory(container)` picks one model per agent run. Highes
 | 3 | **Per-agent tenant settings override** — `(provider, model)` row in `ai_agent_runtime_overrides` scoped to a specific `agentId` | Admin saves at `/backend/config/ai-assistant/agents` → Provider and model |
 | 4 | **`OM_AI_<MODULE>_MODEL` env var** (legacy `<MODULE>_AI_MODEL` fallback) | `OM_AI_CATALOG_MODEL=gpt-4o` in `.env`; uppercased from `moduleId` |
 | 5 | **`AiAgentDefinition.defaultModel`** | Optional agent-level pin in `ai-agents.ts`; omit for generic shipped agents so env controls the model |
-| 6 | **`OM_AI_MODEL` env var** (legacy `OPENCODE_MODEL` fallback) | Process-wide fallback, plain or slash-qualified (`openai/gpt-5-mini`) |
+| 6 | **`OM_AI_MODEL` env var** | Process-wide fallback, plain or slash-qualified (`openai/gpt-5-mini`) |
 | 7 | **Provider default** | Hard-coded per provider (e.g. `claude-haiku-4-5-20251001` for Anthropic) |
 
 Steps 1–3 are only active when `allowRuntimeModelOverride` is `true` for the agent (default: `true`). The runtime skips tenant/runtime overrides when the field is `false`, so agents that need strict model pinning can opt out.
@@ -123,8 +121,8 @@ The provider axis is resolved through `llmProviderRegistry.resolveFirstConfigure
 5. `OM_AI_<MODULE>_PROVIDER` env (legacy `<MODULE>_AI_PROVIDER` BC fallback).
 6. Slash-prefix from `agentDefaultModel`.
 7. `agentDefaultProvider` — `AiAgentDefinition.defaultProvider`.
-8. Slash-prefix from `OM_AI_MODEL` (legacy `OPENCODE_MODEL` BC fallback).
-9. `OM_AI_PROVIDER` env (legacy `OPENCODE_PROVIDER` BC fallback).
+8. Slash-prefix from `OM_AI_MODEL`.
+9. `OM_AI_PROVIDER` env.
 
 Provider-only preferences can fall through when the named provider is registered but unconfigured. Provider/model pairs are atomic: if the selected model source is slash-qualified (`anthropic/claude-sonnet-4-20250514`) or paired with the same-source provider field/env var (`OM_AI_PROVIDER=anthropic` + `OM_AI_MODEL=claude-sonnet-4-20250514`), that provider must be configured. The factory fails closed instead of sending the model id to another provider.
 
@@ -158,7 +156,7 @@ The release is **additive** — no existing event ids, API routes, widget spot i
   yarn mercato configs cache structural --all-tenants
   ```
 
-- OpenCode's `/api/chat`, `/api/tools`, and `/api/tools/execute` routes are untouched. The new dispatcher lives at `/api/ai_assistant/ai/chat` and the pending-action routes under `/api/ai/actions/:id/*`.
+- The unified dispatcher lives at `/api/ai_assistant/ai/chat` and the pending-action routes under `/api/ai/actions/:id/*`; `/api/ai_assistant/tools` and `/api/ai_assistant/tools/execute` remain available for MCP/tool callers.
 
 ## Where to go next
 

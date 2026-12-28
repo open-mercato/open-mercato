@@ -276,10 +276,9 @@ function resolveOutboundFromAddress(
   return typeof configured === 'string' && configured.trim().length > 0 ? configured : payload.from
 }
 
-function readRejectedAddresses(metadata: Record<string, unknown> | undefined): string[] {
-  const rejected = metadata?.rejected
-  if (!Array.isArray(rejected)) return []
-  return rejected.filter((entry): entry is string => typeof entry === 'string')
+function rejectedAddressKeys(value: unknown): Set<string> {
+  if (!Array.isArray(value)) return new Set()
+  return new Set(value.filter((entry): entry is string => typeof entry === 'string').map((address) => address.toLowerCase()))
 }
 
 /**
@@ -290,7 +289,7 @@ export async function deliverSystemEmail(
   container: AppContainer,
   payload: ResolvedEmailPayload,
   preparedBody?: SystemEmailBody,
-): Promise<{ providerKey: string; result: EmailSendResult }> {
+): Promise<{ providerKey: string; externalMessageId?: string; result: EmailSendResult }> {
   const em = (container.resolve('em') as EntityManager).fork()
   const { channel, hasTenantChannel } = await resolveSystemEmailChannel(em, payload)
   const registry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
@@ -342,37 +341,64 @@ export async function deliverSystemEmail(
   }
 
   const providerKey = channel.providerKey
+  const externalMessageId = sendResult.externalMessageId?.trim() || undefined
+  const deliveryMeta = {
+    status: 'sent' as const,
+    providerKey,
+    ...(externalMessageId ? { externalMessageId } : {}),
+  }
   const recipients = payload.recipients ?? [payload.to]
-  if (sendResult.status !== 'failed') return { providerKey, result: { accepted: recipients, rejected: [] } }
+  if (sendResult.status !== 'failed') {
+    return {
+      providerKey,
+      ...(externalMessageId ? { externalMessageId } : {}),
+      result: { accepted: recipients, rejected: [], ...deliveryMeta },
+    }
+  }
 
   const error = sendResult.error ?? `SYSTEM_EMAIL_SEND_FAILED: ${providerKey}`
-  const rejectedKeys = new Set(readRejectedAddresses(sendResult.metadata).map((address) => address.toLowerCase()))
+  const rejectedKeys = rejectedAddressKeys(sendResult.metadata?.rejected)
+  const temporary = rejectedAddressKeys(sendResult.metadata?.rejectedTransient)
   const accepted = recipients.filter((address) => !rejectedKeys.has(address.toLowerCase()))
-  if (rejectedKeys.size === 0 || accepted.length === 0) {
+  const rejected = recipients
+    .filter((address) => rejectedKeys.has(address.toLowerCase()))
+    .map((address) => ({
+      address,
+      error,
+      ...(temporary.has(address.toLowerCase()) ? { transient: true, retryAt: sendResult.retryAt } : {}),
+    }))
+  if (rejected.length === 0 || accepted.length === 0) {
     throw new EmailSendError(error, {
       transient: sendResult.transient ?? classifyOutboundError(new Error(error)).transient,
       retryAt: sendResult.retryAt,
+      ...(rejected.length ? { rejected } : {}),
     })
   }
   return {
     providerKey,
+    ...(externalMessageId ? { externalMessageId } : {}),
     result: {
       accepted,
-      rejected: recipients
-        .filter((address) => rejectedKeys.has(address.toLowerCase()))
-        .map((address) => ({ address, error })),
+      rejected,
+      ...(sendResult.retryAt ? { retryAt: sendResult.retryAt } : {}),
+      ...deliveryMeta,
     },
   }
 }
 
+/**
+ * Send (or queue) one system email and report what happened, so the caller can link later
+ * delivery-status events (`communication_channels.message.delivery_status`) to it: a synchronous send
+ * returns the provider's message id, a queued one returns the `SystemEmailDelivery` row id.
+ */
 export async function sendSystemEmail(
   container: AppContainer,
   payload: ResolvedEmailPayload,
 ): Promise<EmailSendResult> {
   if (resolveSystemEmailDeliveryMode(payload) === 'queued') {
     const body = await prepareSystemEmailBody(payload)
-    await enqueueSystemEmailDelivery(container, payload, body)
-    return { accepted: [payload.to], rejected: [] }
+    const deliveryId = await enqueueSystemEmailDelivery(container, payload, body)
+    return { accepted: [payload.to], rejected: [], status: 'queued', deliveryId }
   }
   const { result } = await deliverSystemEmail(container, payload)
   return result

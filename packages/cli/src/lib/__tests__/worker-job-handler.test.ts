@@ -4,6 +4,7 @@ import {
   resetModuleResourceUsage,
 } from '@open-mercato/shared/lib/modules/resource-usage'
 import { bindRequestScopeContainer, getRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
 import { createPerJobWorkerHandler, type WorkerJobContainer } from '../worker-job-handler'
 
 type FakeContainer = WorkerJobContainer & {
@@ -240,5 +241,86 @@ describe('createPerJobWorkerHandler', () => {
     expect(report.modules[0].moduleId).toBe('customers')
     expect(report.modules[0].surfaces[0].surface).toBe('worker')
     expect(report.modules[0].topOperations[0].operation).toBe('customers:workers:bulk-update')
+  })
+
+  it('binds normalized lowercase cache tenant across container creation, execution, and disposal when DB runtime is disabled', async () => {
+    const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const observed: Array<string | null> = []
+    const factory = jest.fn(async (): Promise<WorkerJobContainer> => {
+      observed.push(getCurrentCacheTenant())
+      return {
+        resolve: <T = unknown>(name: string): T => (name === 'em' ? { clear: () => observed.push(getCurrentCacheTenant()) } : undefined) as T,
+        dispose: async () => { observed.push(getCurrentCacheTenant()) },
+      }
+    })
+    const handler = createPerJobWorkerHandler(
+      [makeWorker('w', async () => { observed.push(getCurrentCacheTenant()) })],
+      factory,
+    )
+
+    await handler(
+      { id: 'job-tenant', payload: { tenantId: `  ${tenantId.toUpperCase()}  ` } },
+      baseCtx,
+    )
+
+    expect(observed).toEqual([tenantId, tenantId, tenantId, tenantId])
+    expect(getCurrentCacheTenant()).toBeNull()
+  })
+
+  it('clears ambient outer cache tenant for global jobs, ignores metadata._tenant, and fails closed on conflicts', async () => {
+    const tenantA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const tenantB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const { factory } = makeContainerFactory()
+    const observed: Array<string | null> = []
+    const handler = createPerJobWorkerHandler(
+      [makeWorker('w', () => { observed.push(getCurrentCacheTenant()) })],
+      factory,
+    )
+
+    await runWithCacheTenant(tenantA, async () => {
+      // Global job with no tenant
+      await handler({ id: 'global', payload: {} }, baseCtx)
+      // Observability-only metadata._tenant must be ignored
+      await handler({ id: 'obs', payload: {}, metadata: { _tenant: tenantB } }, baseCtx)
+      // Conflicting metadata.tenantId vs payload.tenantId must fail closed to null
+      await handler({ id: 'conflict', payload: { tenantId: tenantB }, metadata: { tenantId: tenantA } }, baseCtx)
+      // Trusted event envelope options.tenantId resolves cleanly
+      await handler({ id: 'event', payload: { event: 'sales.order.created', payload: {}, options: { tenantId: tenantB.toUpperCase() } } }, baseCtx)
+      // Trusted payload.scope.tenantId resolves cleanly
+      await handler({ id: 'scope', payload: { scope: { tenantId: tenantB } } }, baseCtx)
+      expect(getCurrentCacheTenant()).toBe(tenantA)
+    })
+
+    expect(observed).toEqual([null, null, null, tenantB, tenantB])
+  })
+
+  it('isolates cache tenant context across concurrent jobs for different tenants', async () => {
+    const tenantA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const tenantB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const { factory } = makeContainerFactory()
+    let releaseFirst: (() => void) | null = null
+    const gate = new Promise<void>((resolve) => { releaseFirst = resolve })
+    const observed: Record<string, Array<string | null>> = {}
+
+    const handler = createPerJobWorkerHandler(
+      [makeWorker('w', async (queued) => {
+        const jobId = (queued as { id: string }).id
+        observed[jobId] = [getCurrentCacheTenant()]
+        if (jobId === 'first') await gate
+        else await Promise.resolve()
+        observed[jobId].push(getCurrentCacheTenant())
+      })],
+      factory,
+    )
+
+    const first = handler({ id: 'first', payload: { tenantId: tenantA } }, { ...baseCtx, jobId: 'first' })
+    const second = handler({ id: 'second', payload: { tenantId: tenantB } }, { ...baseCtx, jobId: 'second' })
+    await second
+    releaseFirst?.()
+    await first
+
+    expect(observed.first).toEqual([tenantA, tenantA])
+    expect(observed.second).toEqual([tenantB, tenantB])
+    expect(getCurrentCacheTenant()).toBeNull()
   })
 })

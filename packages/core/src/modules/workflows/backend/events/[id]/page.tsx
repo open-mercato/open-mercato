@@ -1,5 +1,6 @@
 "use client"
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import * as React from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -38,13 +39,18 @@ type WorkflowEvent = {
 }
 
 export default function WorkflowEventDetailPage({ params }: { params?: { id?: string } }) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedWorkflowEventDetailPage key={scopeVersion} scopeVersion={scopeVersion} params={params} />
+}
+
+function ScopedWorkflowEventDetailPage({ scopeVersion, params }: { scopeVersion: number } & { params?: { id?: string } }) {
   const router = useRouter()
   const t = useT()
   const locale = useLocale()
   const eventId = params?.id
 
   const { data: event, isLoading, error } = useQuery({
-    queryKey: ['workflows', 'events', eventId],
+    queryKey: ['workflows', 'events', eventId, scopeVersion],
     queryFn: async () => {
       const response = await apiFetch(`/api/workflows/events/${eventId}`)
 
@@ -110,22 +116,22 @@ export default function WorkflowEventDetailPage({ params }: { params?: { id?: st
   }
 
   const getEventTypeBadgeClass = (eventType: string) => {
-    if (eventType.includes('STARTED')) return 'bg-blue-100 text-blue-800'
-    if (eventType.includes('COMPLETED')) return 'bg-green-100 text-green-800'
-    if (eventType.includes('FAILED') || eventType.includes('REJECTED')) return 'bg-red-100 text-red-800'
+    if (eventType.includes('STARTED')) return 'bg-status-info-bg text-status-info-text'
+    if (eventType.includes('COMPLETED')) return 'bg-status-success-bg text-status-success-text'
+    if (eventType.includes('FAILED') || eventType.includes('REJECTED')) return 'bg-status-error-bg text-status-error-text'
     if (eventType.includes('CANCELLED')) return 'bg-muted text-foreground'
-    if (eventType.includes('ENTERED') || eventType.includes('EXITED')) return 'bg-purple-100 text-purple-800'
+    if (eventType.includes('ENTERED') || eventType.includes('EXITED')) return 'bg-status-info-bg text-status-info-text'
     return 'bg-muted text-foreground'
   }
 
   const getStatusBadgeClass = (status: string) => {
     switch (status) {
       case 'COMPLETED':
-        return 'bg-green-100 text-green-800'
+        return 'bg-status-success-bg text-status-success-text'
       case 'RUNNING':
-        return 'bg-blue-100 text-blue-800'
+        return 'bg-status-info-bg text-status-info-text'
       case 'FAILED':
-        return 'bg-red-100 text-red-800'
+        return 'bg-status-error-bg text-status-error-text'
       case 'CANCELLED':
         return 'bg-muted text-foreground'
       default:

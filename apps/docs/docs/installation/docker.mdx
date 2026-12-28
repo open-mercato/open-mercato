@@ -16,7 +16,7 @@ This setup works on any OS. On **Windows**, it is slower than the [native monore
 - **Docker Desktop** — [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/) · [Linux](https://docs.docker.com/desktop/setup/install/linux/)
 - Docker Compose v2+ (bundled with Docker Desktop)
 - **Git** — [Windows](https://git-scm.com/download/win) · macOS: `xcode-select --install` · Linux: `sudo apt install git`
-- At least **4 GB RAM** allocated to Docker for the infra-only compose (`starters/docker/compose.infra.yml`: databases + search, app on the host). Running the **full containerized stack** (`starters/docker/compose.fullapp.dev.yml`: app + MCP + OpenCode + Keycloak + infra) needs **12 GB machine RAM minimum, 16 GB recommended** — on Windows the one-command launcher sizes the WSL2 VM for you (see the [Windows setup](./monorepo#windows-one-command))
+- At least **4 GB RAM** allocated to Docker for the infra-only compose (`starters/docker/compose.infra.yml`: databases + search, app on the host). Running the **full containerized stack** (`starters/docker/compose.fullapp.dev.yml`: app + MCP + Keycloak + infra) needs **12 GB machine RAM minimum, 16 GB recommended** — on Windows the one-command launcher sizes the WSL2 VM for you (see the [Windows setup](./monorepo#windows-one-command))
 
 :::info Windows-specific
 - Enable the **WSL 2 backend** in Docker Desktop (Settings → General → "Use the WSL 2 based engine").
@@ -37,6 +37,10 @@ cd open-mercato
 # Optional: customise environment before first run
 cp apps/mercato/.env.example apps/mercato/.env
 
+# Required Compose variables for the dev stack (or put them in the root .env file)
+export OPENCODE_PASSWORD="$(openssl rand -hex 32)"
+export PLATFORM_PORTAL_BASE_URL="http://localhost:3000"
+
 # Build and start the full dev stack
 docker compose --project-directory . -f starters/docker/compose.fullapp.dev.yml up --build
 ```
@@ -54,7 +58,7 @@ Sign in with the default credentials printed during initialisation (typically `a
 
 ## How it works
 
-The `starters/docker/compose.fullapp.dev.yml` stack runs five services:
+The `starters/docker/compose.fullapp.dev.yml` stack runs four core services:
 
 | Service | Image | Purpose |
 |---------|-------|---------|
@@ -62,7 +66,6 @@ The `starters/docker/compose.fullapp.dev.yml` stack runs five services:
 | **postgres** | `pgvector/pgvector:pg17-trixie` | PostgreSQL 17 with pgvector |
 | **redis** | `redis:7-alpine` | Caching and event persistence |
 | **meilisearch** | `getmeili/meilisearch:v1.11` | Full-text search |
-| **opencode** | Custom | Claude Code integration (optional) |
 
 The `app` container:
 - Mounts your source code from the host into `/app`
@@ -145,6 +148,8 @@ Most variables are pre-configured with sensible defaults in the compose file. Ov
 | `OM_DEV_AUTO_OPEN` | `1` | Set to `0` to disable browser auto-open |
 | `POSTGRES_PASSWORD` | `postgres` | Database password |
 | `JWT_SECRET` | `JWT` in this dev stack; **required** in `compose.fullapp.yml` | Auth token secret. The dev stack (`compose.fullapp.dev.yml`) falls back to the insecure placeholder `JWT` so it starts out of the box; the production-style `compose.fullapp.yml` refuses to start without it. Generate one with `openssl rand -hex 32`. In production the app also rejects placeholder values and secrets shorter than 32 characters |
+| `PLATFORM_PORTAL_BASE_URL` | **required** in `compose.fullapp.yml` and `compose.fullapp.dev.yml` | Public base URL used for customer-portal email links (for example `http://localhost:3000` in local dev or `https://portal.example.com` in production). Compose fails fast when unset so self-hosted portal links never point to a foreign host |
+| `PLATFORM_PRIMARY_HOST` | **required** when `compose.fullapp.traefik.yml` is enabled | Primary platform hostname routed directly by Traefik without the custom-domain `domain-check` gate (for example `app.example.com`). When set, it is also appended to the default `PLATFORM_DOMAINS` list |
 | `OPENAI_API_KEY` | — | Enables OpenAI-backed AI features; combine it with `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING=false` to turn vector auto-indexing on |
 | `OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING` | `true` in the shipped example env | Set to `false` or remove it to enable automatic vector indexing |
 | `DEMO_MODE` | `true` | Demo-deployment behaviour: shows the backend contact/feedback widget, locks attachment partition settings, and keeps the demo superadmin during `mercato init`. The demo notice bar is dropped only by the literal value `false`. To hide just the contact widget while leaving the rest on, use the [`ff_om_hide_contact` browser flag](../architecture/configuration-decision-guide.mdx#ff-om-hide-contact) |

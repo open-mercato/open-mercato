@@ -1,7 +1,4 @@
 {
-  "packages/ai-assistant/src/frontend/constants.ts": [
-    "@deprecated Cmd+K is now reserved for Global Search. Use AI_CHAT_SHORTCUT (Cmd+J) to open the AI Assistant. Kept for backwards compatibility with external consumers."
-  ],
   "packages/ai-assistant/src/modules/ai_assistant/api/ai/chat/route.ts": [
     "@deprecated Use `sessionId` instead."
   ],
@@ -13,17 +10,8 @@
     "@deprecated Use `loop.maxSteps` instead. Honored as alias when `loop` is omitted. When both `maxSteps` and `loop.maxSteps` are specified, `loop.maxSteps` wins. This field will be removed in a future minor release. Phase 0 of spec `2026-04-28-ai-agents-agentic-loop-controls`.",
     "@deprecated Use `appendSuggestions` for new code. Preserved as the original append-only field for backward compatibility."
   ],
-  "packages/ai-assistant/src/modules/ai_assistant/lib/log-redaction.ts": [
-    "@deprecated Blocks the event loop for a PBKDF2 run on every call. Use {@link apiKeySessionId} with the API key's record id instead."
-  ],
-  "packages/ai-assistant/src/modules/ai_assistant/lib/mcp-exposure.ts": [
-    "@deprecated An invalid `OM_MCP_MUTATION_MODE` is now a startup error; use `findMcpExposureConfigError` / `assertValidMcpExposureConfig`."
-  ],
   "packages/ai-assistant/src/modules/ai_assistant/lib/model-factory.ts": [
     "@deprecated Use `allowRuntimeOverride` instead. Phase 4a of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`."
-  ],
-  "packages/ai-assistant/src/modules/ai_assistant/lib/opencode-handlers.ts": [
-    "@deprecated since 0.6.0 — the original unscoped overload returned ALL pending questions across every OpenCode session and leaked cross-user / cross-tenant information (see security fix `.ai/specs/2026-05-24-fix-opencode-session-ownership.md`). The overload is kept as an importable symbol for source-compatibility (BC §3) but now throws on call. Migrate callers to {@link getOwnedPendingQuestions} with an authenticated principal. Throws an error rather than silently returning `[]` so stale callers surface during integration rather than producing \"no questions ever\" symptoms that would mask a regression."
   ],
   "packages/cli/src/lib/generators/module-extension-facts.ts": [
     "@deprecated Use {@link getFrameworkOverrideHostOperations}. This helper drops any host whose declared operation is not one of the three recognized modes, which collapses \"the catalog does not describe this host\" into \"the catalog describes it with a mode this generator has fallen behind on\" — the distinction the `unknown-framework-domain` / `unknown-framework-mode` diagnostics exist to keep apart. Every in-tree consumer has moved; the export is retained because `BACKWARD_COMPATIBILITY.md` classifies exported generator helpers as removable only through the deprecation protocol, and it stays behaviour-identical for as long as it exists."
@@ -74,21 +62,6 @@
   ],
   "packages/core/src/modules/communication_channels/lib/thread-matcher.ts": [
     "@deprecated Ignored by the matcher; retained for backward compatibility."
-  ],
-  "packages/core/src/modules/configs/api/upgrade-actions/route.ts": [
-    "@deprecated Use /api/upgrade_actions/actions when upgrade_actions is enabled.",
-    "@deprecated Use /api/upgrade_actions/actions when upgrade_actions is enabled."
-  ],
-  "packages/core/src/modules/configs/lib/upgrade-actions.ts": [
-    "@deprecated Declare actions in the owning module's upgrades.ts.",
-    "@deprecated Use the upgrade-actions package catalog.",
-    "@deprecated Use the upgrade-actions package catalog."
-  ],
-  "packages/core/src/modules/configs/services/upgradeActionsService.ts": [
-    "@deprecated Use the upgrade-actions package service.",
-    "@deprecated Use the upgrade-actions package service.",
-    "@deprecated Use the upgrade-actions package service.",
-    "@deprecated Use the upgrade-actions package service."
   ],
   "packages/core/src/modules/customers/api/activities/route.ts": [
     "@deprecated Use /api/customers/interactions instead. This route is maintained as a compatibility bridge per SPEC-046b and delegates writes to canonical interaction commands."
@@ -282,9 +255,6 @@
   ],
   "packages/core/src/modules/workflows/lib/workflow-executor.ts": [
     "@deprecated Never read, and never was. Dry-run state lives on `WorkflowInstance.isDryRun` (spec section 8.2) because a per-execution flag cannot survive the instance parking on a signal and resuming inside a worker — which is exactly when a leak would happen. Kept as an inert field for one minor per `BACKWARD_COMPATIBILITY.md`; pass `isDryRun` to `startWorkflow` instead."
-  ],
-  "packages/core/src/modules/workflows/workers/workflow-activities.worker.ts": [
-    "@deprecated Drain bridge for the `workflow-invoke-agent` queue cutover. `executeInvokeAgent` now enqueues to the dedicated 'workflow-invoke-agent' queue; this branch only drains invoke_agent jobs enqueued before the cutover deploy. Retained for >=1 minor version per BACKWARD_COMPATIBILITY.md; removal is tracked in RELEASE_NOTES.md."
   ],
   "packages/documents/server/documents-collab-server.ts": [
     "@deprecated Use isRoomInvalidated. Kept for extension compatibility."

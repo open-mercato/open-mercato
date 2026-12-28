@@ -10,7 +10,11 @@ import type {
   NativeModelCallContent,
   NativeModelCallContentOutcome,
 } from '../runtime/nativeModelCallRecorder'
-import { computeCostMicros } from '../runtime/modelPricing'
+import { computeCost } from '../pricing/costCalculator'
+import { normalizeAiSdkUsage } from '../pricing/usageNormalizer'
+import { resolveStaticPriceSchedule } from '../pricing/priceResolver'
+import type { PriceSchedule } from '../pricing/types'
+import { resolveCostCurrency } from '../runtime/modelPricing'
 import {
   GEN_AI_ATTRIBUTES,
   GEN_AI_OPERATIONS,
@@ -90,7 +94,10 @@ export function hasIngestLlmBody(llm: TraceLlmIngest): boolean {
  * The `gen_ai.*` / `om.*` metadata keys of one ingested llm span. Bodies are
  * never copied onto the span; only their hash and size as sent are kept.
  */
-export function buildIngestLlmMetadataAttributes(llm: TraceLlmIngest): SpanAttributes {
+export function buildIngestLlmMetadataAttributes(
+  llm: TraceLlmIngest,
+  priceSchedule: PriceSchedule | null = null,
+): SpanAttributes {
   const attributes: SpanAttributes = {
     [GEN_AI_ATTRIBUTES.operationName]: GEN_AI_OPERATIONS.chat,
     [OM_LLM_ATTRIBUTES.captureFidelity]: 'reported',
@@ -105,11 +112,23 @@ export function buildIngestLlmMetadataAttributes(llm: TraceLlmIngest): SpanAttri
     assign(attributes, GEN_AI_ATTRIBUTES.usageOutputTokens, usage.outputTokens)
     assign(attributes, GEN_AI_ATTRIBUTES.usageCacheReadInputTokens, usage.cachedInputTokens)
     assign(attributes, GEN_AI_ATTRIBUTES.usageReasoningOutputTokens, usage.reasoningTokens)
-    const cost = computeCostMicros(llm.responseModel ?? llm.requestModel, usage)
+    const schedule =
+      priceSchedule ??
+      resolveStaticPriceSchedule({ model: llm.responseModel ?? llm.requestModel, provider: llm.provider })
+    const callUsage = normalizeAiSdkUsage({
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      cachedInputTokens: usage.cachedInputTokens,
+      reasoningTokens: usage.reasoningTokens,
+    })
+    const cost = schedule && callUsage ? computeCost(callUsage, schedule) : null
     if (cost) {
-      attributes[OM_LLM_ATTRIBUTES.costMicros] = cost.micros
-      attributes[OM_LLM_ATTRIBUTES.costCurrency] = cost.currency
-      attributes[OM_LLM_ATTRIBUTES.costPricingSource] = cost.pricingSource
+      attributes[OM_LLM_ATTRIBUTES.costMicros] = cost.totalMicros
+      // Static schedules (env + builtin) always report USD; preserve the
+      // deployment currency label (`OM_AGENT_COST_CURRENCY`, no FX conversion)
+      // unless the caller supplied an explicit schedule with its own currency.
+      attributes[OM_LLM_ATTRIBUTES.costCurrency] = priceSchedule ? cost.currency : resolveCostCurrency()
+      attributes[OM_LLM_ATTRIBUTES.costPricingSource] = cost.source
     } else {
       attributes[OM_LLM_ATTRIBUTES.costPricingSource] = 'unknown'
     }

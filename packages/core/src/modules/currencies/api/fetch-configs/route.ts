@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { requireFetchScope, resolveFetchScope } from '../../lib/fetchScope'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -21,170 +24,127 @@ export const metadata = {
   DELETE: { requireAuth: true, requireFeatures: ['currencies.fetch.manage'] },
 }
 
+function fetchConfigError(error: unknown) {
+  if (isCrudHttpError(error)) {
+    return NextResponse.json(error.body, { status: error.status, headers: error.headers })
+  }
+  if (!(error instanceof Error)) throw error
+  return NextResponse.json({ error: error.message }, { status: 400 })
+}
+
 export async function GET(req: NextRequest) {
   const container = await createRequestContainer()
-
   try {
-    const auth = await getAuthFromRequest(req)
-    if (!auth || !auth.tenantId || (!auth.orgId && !auth.isSuperAdmin)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
+    const { tenantId, organizationId, organizationScope } = await resolveFetchScope(container, req, await getAuthFromRequest(req))
     const em = container.resolve<EntityManager>('em')
-
-    const findFilter: Record<string, unknown> = {
-      tenantId: auth.tenantId,
-    }
-    if (auth.orgId) {
-      findFilter.organizationId = auth.orgId
-    }
-
-    const configs = await em.find(
-      CurrencyFetchConfig,
-      findFilter,
-      {
-        orderBy: { provider: 'ASC' },
-      }
-    )
-
-    return NextResponse.json({ configs })
+    const visibleIds = organizationScope.filterIds ?? organizationScope.allowedIds
+    const configs = await findWithDecryption(em, CurrencyFetchConfig, {
+      tenantId,
+      ...(organizationId ? { organizationId } : visibleIds ? { organizationId: { $in: visibleIds } } : {}),
+    }, { orderBy: { provider: 'ASC' } }, { tenantId, organizationId })
+    return NextResponse.json(organizationId ? { configs } : { configs, requiresOrganization: true })
+  } catch (error) {
+    if (!isCrudHttpError(error)) throw error
+    return fetchConfigError(error)
   } finally {
-    await (container as any).dispose?.()
+    await container.dispose()
   }
 }
 
 export async function POST(req: NextRequest) {
   const container = await createRequestContainer()
-
   try {
-    const auth = await getAuthFromRequest(req)
-    if (!auth || !auth.tenantId || !auth.orgId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
+    const scope = await requireFetchScope(container, req, await getAuthFromRequest(req))
     const em = container.resolve<EntityManager>('em')
-
     let body
     try {
       body = await req.json()
     } catch {
       return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
     }
-
-    const config = await createFetchConfig(em, body, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-      userId: auth.sub,
+    const input = currencyFetchConfigCreateSchema.parse(body)
+    const guard = await runRouteMutationGuards({
+      container, req, auth: scope,
+      input: { resourceKind: 'currencies.fetch_config', operation: 'create', mutationPayload: input },
     })
-
+    if (!guard.ok) return guard.response
+    const config = await createFetchConfig(em, { ...input, ...guard.modifiedPayload }, scope)
+    await guard.runAfterSuccess(config.id)
     return NextResponse.json({ config }, { status: 201 })
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 400 })
+  } catch (error) {
+    return fetchConfigError(error)
   } finally {
-    await (container as any).dispose?.()
+    await container.dispose()
+  }
+}
+
+async function checkConfigVersion(em: EntityManager, req: NextRequest, id: string, scope: { tenantId: string; organizationId: string }) {
+  const { tenantId, organizationId } = scope
+  const existing = await findOneWithDecryption(em, CurrencyFetchConfig, { id, tenantId, organizationId }, undefined, scope)
+  if (existing) {
+    enforceCommandOptimisticLock({
+      resourceKind: 'currencies.currency_fetch_config',
+      resourceId: existing.id,
+      current: existing.updatedAt ?? null,
+      request: req,
+    })
   }
 }
 
 export async function PUT(req: NextRequest) {
   const container = await createRequestContainer()
-
   try {
-    const auth = await getAuthFromRequest(req)
-    if (!auth || !auth.tenantId || !auth.orgId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
+    const scope = await requireFetchScope(container, req, await getAuthFromRequest(req))
     const em = container.resolve<EntityManager>('em')
-
     let body
     try {
       body = await req.json()
     } catch {
       return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
     }
-
     const { id, ...data } = body
-
     if (!id) {
       return NextResponse.json({ error: 'ID required' }, { status: 400 })
     }
-
-    const existing = await em.findOne(CurrencyFetchConfig, {
-      id,
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+    await checkConfigVersion(em, req, id, scope)
+    const input = currencyFetchConfigUpdateSchema.parse(data)
+    const guard = await runRouteMutationGuards({
+      container, req, auth: scope,
+      input: { resourceKind: 'currencies.fetch_config', resourceId: id, operation: 'update', mutationPayload: input },
     })
-    if (existing) {
-      enforceCommandOptimisticLock({
-        resourceKind: 'currencies.currency_fetch_config',
-        resourceId: existing.id,
-        current: existing.updatedAt ?? null,
-        request: req,
-      })
-    }
-
-    const config = await updateFetchConfig(em, id, data, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-      userId: auth.sub,
-    })
-
+    if (!guard.ok) return guard.response
+    const config = await updateFetchConfig(em, id, { ...input, ...guard.modifiedPayload }, scope)
+    await guard.runAfterSuccess(id)
     return NextResponse.json({ config })
-  } catch (err: any) {
-    if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
-    }
-    return NextResponse.json({ error: err.message }, { status: 400 })
+  } catch (error) {
+    return fetchConfigError(error)
   } finally {
-    await (container as any).dispose?.()
+    await container.dispose()
   }
 }
 
 export async function DELETE(req: NextRequest) {
   const container = await createRequestContainer()
-
   try {
-    const auth = await getAuthFromRequest(req)
-    if (!auth || !auth.tenantId || !auth.orgId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
+    const scope = await requireFetchScope(container, req, await getAuthFromRequest(req))
     const em = container.resolve<EntityManager>('em')
-    const { searchParams } = new URL(req.url)
-    const id = searchParams.get('id')
-
+    const id = new URL(req.url).searchParams.get('id')
     if (!id) {
       return NextResponse.json({ error: 'ID required' }, { status: 400 })
     }
-
-    const existing = await em.findOne(CurrencyFetchConfig, {
-      id,
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+    await checkConfigVersion(em, req, id, scope)
+    const guard = await runRouteMutationGuards({
+      container, req, auth: scope,
+      input: { resourceKind: 'currencies.fetch_config', resourceId: id, operation: 'delete', mutationPayload: { id } },
     })
-    if (existing) {
-      enforceCommandOptimisticLock({
-        resourceKind: 'currencies.currency_fetch_config',
-        resourceId: existing.id,
-        current: existing.updatedAt ?? null,
-        request: req,
-      })
-    }
-
-    await deleteFetchConfig(em, id, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
-      userId: auth.sub,
-    })
-
+    if (!guard.ok) return guard.response
+    await deleteFetchConfig(em, id, scope)
+    await guard.runAfterSuccess(id)
     return NextResponse.json({ success: true })
-  } catch (err: any) {
-    if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
-    }
-    return NextResponse.json({ error: err.message }, { status: 400 })
+  } catch (error) {
+    return fetchConfigError(error)
   } finally {
-    await (container as any).dispose?.()
+    await container.dispose()
   }
 }
 
@@ -213,13 +173,14 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       operationId: 'listCurrencyFetchConfigs',
       summary: 'List currency fetch configurations',
-      description: 'Returns all currency fetch configurations scoped to the authenticated organization.',
+      description: 'Returns configurations for the selected organization. All organizations is read-only.',
       responses: [
         {
           status: 200,
           description: 'A list of currency fetch configurations',
           schema: z.object({
             configs: z.array(fetchConfigItemSchema),
+            requiresOrganization: z.boolean().optional(),
           }),
         },
       ],

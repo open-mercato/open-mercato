@@ -32,17 +32,16 @@ import {
   getRecipientUserIdsForFeature,
   getRecipientUserIdsForRole,
   getScopedNotificationRecipientUserIds,
+  resolveNotificationRecipientScope,
 } from './notificationRecipients'
 import { assertSafeNotificationHref, sanitizeNotificationActions } from './safeHref'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getNotificationType } from './notification-type-registry'
 import { getNotificationTypeOverrides, type NotificationTypeOverrides } from './typeOverrides'
+import { confirmDispatch, markDispatchPending, needsDispatch } from './deliveryState'
 import { getNotificationDeliveryStrategies } from './deliveryStrategies'
-import { resolveEffectiveChannels } from './shouldDeliver'
-import {
-  createNotificationPreferenceService,
-  type NotificationPreferenceService,
-} from './notificationPreferenceService'
+import { resolveEffectiveChannels, type ChannelPreferenceReader } from './shouldDeliver'
+import { createNotificationPreferenceService } from './notificationPreferenceService'
 import { inAppVisibleFilter, inAppVisibleSql, isInAppVisible } from './notificationVisibility'
 
 const logger = createLogger('notifications').child({ component: 'service' })
@@ -88,21 +87,27 @@ async function invalidateNotificationCache(
   )
 }
 
+/**
+ * Throws 404 when any explicit recipient is missing, deleted, or outside the caller's scope, and
+ * returns the recipients whose account is active. Deactivated accounts never receive notifications
+ * (no in-app row, e-mail, or push) — see issue #13980.
+ */
 async function assertNotificationRecipientsInScope(
   em: EntityManager,
   recipientUserIds: string[],
   ctx: NotificationServiceContext,
-): Promise<void> {
-  const scopedRecipientUserIds = await getScopedNotificationRecipientUserIds(
+): Promise<Set<string>> {
+  const { scopedUserIds, activeUserIds } = await resolveNotificationRecipientScope(
     getDb(em),
     ctx.tenantId,
     normalizeOrgScope(ctx.organizationId),
     recipientUserIds,
   )
 
-  if (scopedRecipientUserIds.length !== recipientUserIds.length) {
+  if (scopedUserIds.length !== recipientUserIds.length) {
     throw new CrudHttpError(404, { error: 'Notification recipient not found' })
   }
+  return new Set(activeUserIds)
 }
 
 function actionAlreadyExecuted(): CrudHttpError {
@@ -164,6 +169,8 @@ function applyNotificationContent(
   notification.sourceEntityId = input.sourceEntityId
   notification.linkHref = linkHref
   notification.groupKey = input.groupKey
+  notification.data = input.data ?? null
+  notification.pushOptions = input.pushOptions ?? null
   notification.channels = channels
   notification.expiresAt = input.expiresAt ? new Date(input.expiresAt) : null
   notification.tenantId = ctx.tenantId
@@ -271,7 +278,7 @@ async function createOrRefreshNotification(
 
     if (existing) {
       applyNotificationContent(existing, input, recipientUserId, ctx, channels)
-      return { notification: existing, refreshed: true }
+      return { notification: existing, refreshed: !needsDispatch(existing) }
     }
   }
 
@@ -396,7 +403,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
     content: NotificationContentInput,
     recipientUserId: string,
     scopeCtx: NotificationServiceContext,
-    preferences: NotificationPreferenceService = createNotificationPreferenceService({ em: rootEm.fork() }),
+    preferences: ChannelPreferenceReader = createNotificationPreferenceService({ em: rootEm.fork() }),
     typeOverrides?: NotificationTypeOverrides | null,
   ): Promise<string[] | null> => {
     const registeredChannels = getNotificationDeliveryStrategies().map((strategy) => strategy.id)
@@ -422,37 +429,89 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
 
   /**
    * Broadcast counterpart of {@link resolveChannelsFor}: resolves the channel set for every recipient
-   * up front, BEFORE the write transaction opens, reusing a single forked EM / preference service
-   * across the whole set. This keeps the preference reads out of the write transaction (matching
-   * `create`, which resolves before its transaction) and avoids one EM fork per recipient on large
-   * role/feature broadcasts.
+   * up front, BEFORE the write transaction opens, preloading per-user channel preferences in a single
+   * batched query (chunked for very large recipient lists) instead of `N × K` sequential lookups.
    */
   const resolveChannelsForRecipients = async (
     content: NotificationContentInput,
     recipientUserIds: string[],
     scopeCtx: NotificationServiceContext,
   ): Promise<Array<{ recipientUserId: string; channels: string[] | null }>> => {
-    const preferences = createNotificationPreferenceService({ em: rootEm.fork() })
+    if (recipientUserIds.length === 0) return []
+    const registeredChannels = getNotificationDeliveryStrategies().map((strategy) => strategy.id)
+    if (registeredChannels.length === 0) {
+      return recipientUserIds.map((recipientUserId) => ({ recipientUserId, channels: null }))
+    }
     // Stored overrides are per-type (not per-recipient) — read once for the whole broadcast.
     const typeOverrides =
       (await getNotificationTypeOverrides(rootEm.fork(), scopeCtx.tenantId, [content.type])).get(content.type) ?? null
+    const effectiveNonOptOut = (typeOverrides?.nonOptOut ?? getNotificationType(content.type)?.nonOptOut) === true
+    const prefRows = effectiveNonOptOut
+      ? []
+      : await createNotificationPreferenceService({ em: rootEm.fork() })
+          .listForUsersAndType(scopeCtx.tenantId, recipientUserIds, content.type)
+    const enabledByUser = new Map<string, Map<string, boolean>>()
+    for (const row of prefRows) {
+      let byChannel = enabledByUser.get(row.userId)
+      if (!byChannel) {
+        byChannel = new Map<string, boolean>()
+        enabledByUser.set(row.userId, byChannel)
+      }
+      byChannel.set(row.channel, row.enabled)
+    }
+    const batchedPreferences: ChannelPreferenceReader = {
+      async isChannelEnabled(scope, _typeId, channel) {
+        return enabledByUser.get(scope.userId)?.get(channel) ?? true
+      },
+    }
     const resolved: Array<{ recipientUserId: string; channels: string[] | null }> = []
     for (const recipientUserId of recipientUserIds) {
       resolved.push({
         recipientUserId,
-        channels: await resolveChannelsFor(content, recipientUserId, scopeCtx, preferences, typeOverrides),
+        channels: await resolveChannelsFor(content, recipientUserId, scopeCtx, batchedPreferences, typeOverrides),
       })
     }
     return resolved
   }
 
-  const publishBatch = async (writes: NotificationWrite[], ctx: NotificationServiceContext): Promise<Notification[]> => {
+  const emitRead = async (notification: Notification, ctx: NotificationServiceContext) => {
+    await eventBus.emit(NOTIFICATION_EVENTS.READ, {
+      notificationId: notification.id,
+      userId: ctx.userId,
+      tenantId: ctx.tenantId,
+    }, organizationEventScope(notification))
+
+    if (!isInAppVisible(notification.channels, notification.expiresAt)) return
+    await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
+      tenantId: notification.tenantId,
+      organizationId: notification.organizationId ?? null,
+      recipientUserId: notification.recipientUserId,
+      notification: toNotificationDto(notification),
+    }, notificationSseScope(notification))
+  }
+
+  const publishBatch = async (
+    writes: NotificationWrite[],
+    ctx: NotificationServiceContext,
+    batch = true,
+  ): Promise<Notification[]> => {
     const notifications = writes.map(({ notification }) => notification)
-    await invalidateNotificationCache(container, ctx, 'created')
-    for (const { notification, refreshed } of writes) {
-      await emitNotificationCreated(eventBus, notification, ctx, refreshed)
+    let published = 0
+    try {
+      await invalidateNotificationCache(container, ctx, 'created')
+      for (const { notification, refreshed } of writes) {
+        await emitNotificationCreated(eventBus, notification, ctx, refreshed)
+        published += 1
+        if (needsDispatch(notification)) await confirmDispatch(rootEm, notification)
+      }
+    } catch (error) {
+      for (const { notification, refreshed } of writes.slice(published)) {
+        if (notification.groupKey && !refreshed) await markDispatchPending(rootEm, notification)
+      }
+      if (batch && published > 0) await emitNotificationSseEvents(eventBus, notifications.slice(0, published), ctx)
+      throw error
     }
-    await emitNotificationSseEvents(eventBus, notifications, ctx)
+    if (batch) await emitNotificationSseEvents(eventBus, notifications, ctx)
     return notifications
   }
 
@@ -462,14 +521,16 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const channels = await resolveChannelsFor(content, recipientUserId, ctx)
       const writeEm = rootEm.fork()
       const { notification, refreshed } = await writeEm.transactional(async (tx) => {
-        await assertNotificationRecipientsInScope(tx, [recipientUserId], ctx)
+        const activeRecipientUserIds = await assertNotificationRecipientsInScope(tx, [recipientUserId], ctx)
+        if (!activeRecipientUserIds.has(recipientUserId)) {
+          throw new CrudHttpError(404, { error: 'Notification recipient not found' })
+        }
         const write = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
         await tx.flush()
         return write
       })
 
-      await invalidateNotificationCache(container, ctx, 'created')
-      await emitNotificationCreated(eventBus, notification, ctx, refreshed)
+      await publishBatch([{ notification, refreshed }], ctx, false)
       if (isInAppVisible(notification.channels, notification.expiresAt)) {
         await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
           tenantId: notification.tenantId,
@@ -487,6 +548,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         throw new Error('[internal] Notification group key is required for deduplicated batch delivery')
       }
       const recipientUserIds = Array.from(new Set(input.recipientUserIds))
+      const retries: NotificationWrite[] = []
       if (options?.skipExistingGroup) recipientUserIds.sort((left, right) => left.localeCompare(right))
       const { recipientUserIds: _recipientUserIds, ...content } = input
       const writes: NotificationWrite[] = []
@@ -494,8 +556,9 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const writeEm = rootEm.fork()
 
       await writeEm.transactional(async (tx) => {
-        await assertNotificationRecipientsInScope(tx, recipientUserIds, ctx)
+        const activeRecipientUserIds = await assertNotificationRecipientsInScope(tx, recipientUserIds, ctx)
         for (const { recipientUserId, channels } of resolved) {
+          if (!activeRecipientUserIds.has(recipientUserId)) continue
           if (options?.skipExistingGroup) {
             const organizationId = normalizeOrgScope(ctx.organizationId)
             const lockKey = `notifications:${ctx.tenantId}:${organizationId ?? 'global'}:${recipientUserId}:${content.type}:${content.groupKey}`
@@ -507,15 +570,19 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
               type: content.type,
               groupKey: content.groupKey,
             })
-            if (existing) continue
+            if (existing) {
+              if (needsDispatch(existing)) retries.push({ notification: existing, refreshed: false })
+              continue
+            }
           }
           writes.push(await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels))
         }
         await tx.flush()
       })
 
-      if (options?.skipExistingGroup && writes.length === 0) return []
-      return publishBatch(writes, ctx)
+      if (!options?.skipExistingGroup) return publishBatch(writes, ctx)
+      if (writes.length || retries.length) await publishBatch([...writes, ...retries], ctx)
+      return writes.map(({ notification }) => notification)
     },
 
     async createForRole(input, ctx) {
@@ -659,11 +726,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         await em.flush()
 
         await invalidateNotificationCache(container, ctx, 'updated', notification.id)
-        await eventBus.emit(NOTIFICATION_EVENTS.READ, {
-          notificationId: notification.id,
-          userId: ctx.userId,
-          tenantId: ctx.tenantId,
-        }, organizationEventScope(notification))
+        await emitRead(notification, ctx)
       }
 
       return notification
@@ -702,18 +765,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       })
 
       for (const notification of notifications) {
-        await eventBus.emit(NOTIFICATION_EVENTS.READ, {
-          notificationId: notification.id,
-          userId: ctx.userId,
-          tenantId: ctx.tenantId,
-        }, organizationEventScope(notification))
-
-        await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
-          tenantId: notification.tenantId,
-          organizationId: notification.organizationId ?? null,
-          recipientUserId: notification.recipientUserId,
-          notification: toNotificationDto(notification),
-        }, notificationSseScope(notification))
+        await emitRead(notification, ctx)
       }
 
       return updatedRows.length

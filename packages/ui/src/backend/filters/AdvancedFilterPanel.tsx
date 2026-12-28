@@ -25,7 +25,7 @@ import {
 } from '@open-mercato/shared/lib/query/advanced-filter-tree'
 import type { FilterFieldDef } from '@open-mercato/shared/lib/query/advanced-filter'
 import { getDefaultOperator } from '@open-mercato/shared/lib/query/advanced-filter'
-import type { ValidationError } from './filterValidation'
+import { validateTreeForApply, type ValidationError } from './filterValidation'
 import { AdvancedFilterBuilder } from './AdvancedFilterBuilder'
 import { FilterEmptyState } from './FilterEmptyState'
 import { QuickFilters, type FilterPreset } from './QuickFilters'
@@ -72,6 +72,10 @@ type SavedFiltersEnvelopeV1 = {
 
 const MAX_SAVED_FILTERS = 20
 const CURRENT_SAVED_FILTERS_VERSION = 1 as const
+const INCOMPLETE_ERROR_KEYS = new Set([
+  'ui.advancedFilter.error.missingValue',
+  'ui.advancedFilter.error.betweenIncomplete',
+])
 
 function isSavedAdvancedFilter(value: unknown): value is SavedAdvancedFilter {
   if (!value || typeof value !== 'object') return false
@@ -152,6 +156,19 @@ function SaveFilterDialog({
     }
   }, [onSave, onOpenChange, saving, t, trimmed])
 
+  React.useEffect(() => {
+    if (!open) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        void submit()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => window.removeEventListener('keydown', handleKeyDown, true)
+  }, [open, submit])
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* `elevated` lifts this dialog above the popover (z-popover=45) — at default
@@ -197,6 +214,7 @@ function SaveFilterDialog({
 function SavedFiltersSection({
   filters,
   canSaveCurrent,
+  saveDisabled = false,
   onSaveClick,
   onApply,
   onDelete,
@@ -204,6 +222,7 @@ function SavedFiltersSection({
 }: {
   filters: SavedAdvancedFilter[]
   canSaveCurrent: boolean
+  saveDisabled?: boolean
   onSaveClick: () => void
   onApply: (filter: SavedAdvancedFilter) => void
   onDelete: (filterId: string) => void
@@ -223,6 +242,7 @@ function SavedFiltersSection({
             variant="outline"
             size="sm"
             className="h-8 rounded-full gap-1.5"
+            disabled={saveDisabled}
             onClick={onSaveClick}
           >
             <Save className="size-3.5 text-muted-foreground" />
@@ -291,6 +311,10 @@ function FilterPanelContent({ storageKey: savedFilterStorageKey, ...props }: Adv
 
   const handlePresetApply = (tree: AdvancedFilterTree) => {
     props.onChange(tree)
+    if (!validateTreeForApply(tree, props.fields).ok) {
+      props.onFlush?.()
+      return
+    }
     props.onOpenChange(false)
   }
 
@@ -335,6 +359,7 @@ function FilterPanelContent({ storageKey: savedFilterStorageKey, ...props }: Adv
 
   const handleSaveFilter = React.useCallback(async (name: string) => {
     if (!savedFilterStorageKey) return
+    if (!validateTreeForApply(props.value, props.fields).ok) return
     const now = new Date().toISOString()
     const normalizedName = name.trim()
     const existing = savedFilters.find((item) => item.name.trim().toLowerCase() === normalizedName.toLowerCase())
@@ -351,24 +376,38 @@ function FilterPanelContent({ storageKey: savedFilterStorageKey, ...props }: Adv
     ].slice(0, MAX_SAVED_FILTERS)
     persistSavedFilters(next)
     flash(t('ui.advancedFilter.saveFilter.success', 'Filter saved'), 'success')
-  }, [persistSavedFilters, props.value, savedFilterStorageKey, savedFilters, t])
+  }, [persistSavedFilters, props.fields, props.value, savedFilterStorageKey, savedFilters, t])
 
   const handleApplySavedFilter = React.useCallback((filter: SavedAdvancedFilter) => {
     const tree = deserializeTreeFromPersist(filter.tree)
     if (!tree) return
     props.onChange(tree)
+    if (!validateTreeForApply(tree, props.fields).ok) {
+      props.onFlush?.()
+      return
+    }
     props.onOpenChange(false)
-  }, [props.onChange, props.onOpenChange])
+  }, [props.fields, props.onChange, props.onFlush, props.onOpenChange])
 
   const handleDeleteSavedFilter = React.useCallback((filterId: string) => {
     persistSavedFilters(savedFilters.filter((item) => item.id !== filterId))
   }, [persistSavedFilters, savedFilters])
+
+  const hasValidationErrors = React.useMemo(
+    () => props.pendingErrors.length > 0 || (!empty && !validateTreeForApply(props.value, props.fields).ok),
+    [empty, props.fields, props.pendingErrors.length, props.value],
+  )
+  const hasOnlyIncompleteErrors = React.useMemo(
+    () => props.pendingErrors.every((error) => INCOMPLETE_ERROR_KEYS.has(error.messageKey)),
+    [props.pendingErrors],
+  )
 
   const shouldShowSavedFilters = Boolean(savedFilterStorageKey && (!empty || savedFilters.length > 0))
   const savedFiltersSection = shouldShowSavedFilters ? (
     <SavedFiltersSection
       filters={savedFilters}
       canSaveCurrent={!empty}
+      saveDisabled={hasValidationErrors}
       onSaveClick={() => setSaveDialogOpen(true)}
       onApply={handleApplySavedFilter}
       onDelete={handleDeleteSavedFilter}
@@ -441,9 +480,13 @@ function FilterPanelContent({ storageKey: savedFilterStorageKey, ...props }: Adv
             <div className="p-3 border-t border-border" data-testid="filter-validation-banner">
               <Alert status="error">
                 <AlertDescription>
-                  {props.pendingErrors.length === 1
-                    ? t('ui.advancedFilter.banner.incomplete', '{count} filter is incomplete — filters won\'t apply until all values are picked.', { count: 1 })
-                    : t('ui.advancedFilter.banner.incompletePlural', '{count} filters are incomplete — filters won\'t apply until all values are picked.', { count: props.pendingErrors.length })}
+                  {hasOnlyIncompleteErrors
+                    ? (props.pendingErrors.length === 1
+                      ? t('ui.advancedFilter.banner.incomplete', '{count} filter is incomplete — filters won\'t apply until all values are picked.', { count: 1 })
+                      : t('ui.advancedFilter.banner.incompletePlural', '{count} filters are incomplete — filters won\'t apply until all values are picked.', { count: props.pendingErrors.length }))
+                    : (props.pendingErrors.length === 1
+                      ? t('ui.advancedFilter.banner.invalid', '{count} filter is invalid — filters won\'t apply until the highlighted error is fixed.', { count: 1 })
+                      : t('ui.advancedFilter.banner.invalidPlural', '{count} filters need attention — filters won\'t apply until the highlighted errors are fixed.', { count: props.pendingErrors.length }))}
                 </AlertDescription>
               </Alert>
             </div>

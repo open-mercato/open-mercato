@@ -539,9 +539,6 @@ jobs:
         # Filtering here would produce an incomplete artifact, breaking downstream
         # jobs that need every package's dist/ output.
         run: yarn build:packages
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-          TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
 
       - name: Prepare generated modules
         # Always run fully — generator discovers all modules regardless of what
@@ -550,9 +547,6 @@ jobs:
 
       - name: Rebuild packages with generated files
         run: yarn build:packages
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-          TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
 
       - name: Build app
         # Build the Next.js app once here so all 15 integration shards can reuse
@@ -1170,8 +1164,6 @@ jobs:
           fi
         env:
           TURBO_CACHE_DIR: ${{ runner.temp }}/turbo-typecheck
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-          TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
 
       - name: Prune stale Turbo typecheck cache entries
         if: github.event_name == 'push' && steps.checking-types.outcome == 'success' && steps.typecheck-cache.outputs.cache-hit != 'true'
@@ -1308,9 +1300,6 @@ jobs:
             git status --porcelain
             exit 1
           fi
-        env:
-          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-          TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
 
       - name: Run repo-wide audit guards (always, unfiltered)
         # Same class as the create-app parity step above, generalized (#4534). A handful of
@@ -1551,6 +1540,14 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/promotions,')) }}
         run: yarn workspace @open-mercato/promotions test:pg-integration
 
+      - name: Run ai-assistant module suites against real Postgres
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/ai-assistant,')) }}
+        run: yarn workspace @open-mercato/ai-assistant test:pg-integration
+
+      - name: Run enterprise module suites against real Postgres
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/enterprise,')) }}
+        run: yarn workspace @open-mercato/enterprise test:pg-integration
+
       - name: Install Redis durability test client
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.audit-gate.outcome != 'failure' && env.IN_SCOPE == 'true' && (env.SCOPE_PACKAGES == ',,' || contains(env.SCOPE_PACKAGES, ',all,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/webhooks,') || contains(env.SCOPE_PACKAGES, ',@open-mercato/queue,')) }}
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y redis-tools
@@ -1772,6 +1769,7 @@ jobs:
       - name: Generate test encryption key
         run: |
           encryption_key=$(openssl rand -hex 32)
+          echo "::add-mask::$encryption_key"
           printf 'FORMS_ENCRYPTION_MASTER_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
 
       - name: Compute shard metadata
@@ -2050,7 +2048,7 @@ jobs:
       - name: Setup Blacksmith Builder
         uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
         with:
-          # One builder serves all three Dockerfile builds in this job, so they share one
+          # One builder serves both Dockerfile builds in this job, so they share one
           # layer cache — same as v1, where the key defaulted to the repository name.
           cache-key: ci-docker-build
 
@@ -2068,9 +2066,3 @@ jobs:
           file: Dockerfile
           push: false
           build-args: OM_BUILD_NODE_OPTIONS=${{ env.OM_BUILD_NODE_OPTIONS }}
-
-      - name: Build opencode container
-        uses: useblacksmith/build-push-action@9b0579bbec7a6cad2f171596c57e7ac1e7658850 # v2.3.0
-        with:
-          context: ./docker/opencode
-          push: false
