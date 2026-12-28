@@ -12,7 +12,7 @@ import {
   type LegalDocumentUpdateInput,
 } from '../data/validators'
 import { invalidateLegalDocumentCache, type ContentCacheServiceLike } from '../lib/cache'
-import { resolveContentActorScope } from '../lib/scope'
+import { requireTenantWideLegalDocumentWriteAccess, resolveContentActorScope } from '../lib/scope'
 import { tryResolve } from '../lib/tryResolve'
 
 type LegalDocumentSnapshot = {
@@ -86,6 +86,9 @@ async function resolveScopeForCommand(
     return { tenantId: null }
   }
   const resolved = await resolveContentActorScope(ctx.container, ctx.auth, { requestedScope })
+  await requireTenantWideLegalDocumentWriteAccess(ctx.container, ctx.auth, resolved, {
+    systemActor: ctx.systemActor === true,
+  })
   return { tenantId: resolved.tenantId }
 }
 
@@ -158,6 +161,12 @@ async function authorizeLegalDocumentReplay(
     } else if (actorScope.tenantId !== null && actorScope.tenantId !== targetTenantId) {
       throw forbidden('content.legalDocuments.errors.instanceScopeForbidden')
     }
+    await requireTenantWideLegalDocumentWriteAccess(
+      ctx.container,
+      ctx.auth,
+      { ...actorScope, tenantId: targetTenantId, isInstanceScope: false },
+      { systemActor: ctx.systemActor === true },
+    )
   }
 }
 

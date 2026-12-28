@@ -165,7 +165,7 @@ export async function PUT(req: Request, { auth }: { auth: AuthContext }) {
     auth: {
       userId: auth.sub,
       tenantId: '__instance__',
-      organizationId: auth.orgId ?? null,
+      organizationId: null,
     },
     input: {
       resourceKind: 'content.legal_documents.public_access',
