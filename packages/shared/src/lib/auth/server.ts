@@ -5,6 +5,7 @@ import type { AppContainer } from '../di/container'
 import { isMfaPendingJwtPayload, verifyJwt } from './jwt'
 import { isMfaPendingAccessAllowed } from './mfaPendingAccess'
 import { getSharedApiKeyAuthCache } from './apiKeyAuthCache'
+import { isSessionOwnerEligibleByCheckers } from './sessionOwnerEligibility'
 import { ApiKeyVerificationRateLimitError } from './apiKeyVerificationRateLimit'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
@@ -275,7 +276,19 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
     }
 
     const isSessionBoundKey = isSessionBoundApiKey(record) || Boolean(record.sessionToken)
-    const roleIds = await resolveApiKeyRoleIds(em, record)
+    const hasActingUser = record.actingUserId !== null && record.actingUserId !== undefined
+    const actingUserId = typeof record.actingUserId === 'string' ? record.actingUserId.trim() : ''
+    if (hasActingUser && (!actingUserId || !record.tenantId)) {
+      cache.setMiss(secret)
+      return null
+    }
+    if (isSessionBoundKey && hasActingUser && (record.sessionUserId?.trim() || '') !== actingUserId) {
+      cache.setMiss(secret)
+      return null
+    }
+    // Owner eligibility (including SSO deactivation checkers) is enforced once unconditionally
+    // below for every session-bound key regardless of whether rolesJson is empty.
+    const roleIds = await resolveApiKeyRoleIds(em, record, record.tenantId ?? null, { skipOwnerEligibilityCheck: true })
     const roles = roleIds.length
       ? await em.find(Role, { id: { $in: roleIds }, deletedAt: null })
       : []
@@ -295,7 +308,7 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
     const keyTenantId = typeof record.tenantId === 'string' && record.tenantId.trim().length > 0
       ? record.tenantId.trim()
       : null
-    if (keyTenantId && liveRoleIds.length && !keyOrganizationId && !record.sessionUserId) {
+    if (keyTenantId && liveRoleIds.length && !keyOrganizationId && !record.sessionUserId && !hasActingUser) {
       const superAcls = await em.find(
         RoleAcl,
         {
@@ -312,19 +325,6 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
         // An empty list means "inherit the key's own binding"; with no binding that is tenant-wide.
         return !organizations || organizations.length === 0 || organizations.includes('__all__')
       })
-    }
-
-    if (cache.shouldWriteLastUsed(record.id)) {
-      try {
-        await em.nativeUpdate(ApiKey, {
-          id: record.id,
-          tenantId: record.tenantId ?? null,
-          organizationId: record.organizationId ?? null,
-          deletedAt: null,
-        }, { lastUsedAt: new Date() })
-      } catch {
-        // best-effort update; ignore write failures
-      }
     }
 
     // Ephemeral session keys are always user-bound. Regular keys retain their
@@ -364,6 +364,17 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
         cache.setMiss(secret)
         return null
       }
+      if (
+        isSessionBoundKey
+        && !(await isSessionOwnerEligibleByCheckers(em, {
+          userId: actualUserId,
+          tenantId: user.tenantId ?? null,
+          organizationId: user.organizationId ?? null,
+        }))
+      ) {
+        cache.setMiss(secret)
+        return null
+      }
     } else {
       if (record.organizationId) {
         const organization = await em.findOne(Organization, { id: record.organizationId, deletedAt: null, isActive: true })
@@ -378,6 +389,31 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
       }
     }
 
+    if (hasActingUser && !isSessionBoundKey) {
+      const actingUser = await findOneWithDecryption(em, User, {
+        id: actingUserId,
+        tenantId: record.tenantId,
+        deletedAt: null,
+      }, { refresh: true }, { tenantId: record.tenantId ?? null, organizationId: record.organizationId ?? null })
+      if (!actingUser || (actingUser.tenantId ?? null) !== (record.tenantId ?? null)) {
+        cache.setMiss(secret)
+        return null
+      }
+    }
+
+    if (cache.shouldWriteLastUsed(record.id)) {
+      try {
+        await em.nativeUpdate(ApiKey, {
+          id: record.id,
+          tenantId: record.tenantId ?? null,
+          organizationId: record.organizationId ?? null,
+          deletedAt: null,
+        }, { lastUsedAt: new Date() })
+      } catch {
+        // best-effort update; ignore write failures
+      }
+    }
+
     const auth: Exclude<AuthContext, null> = {
       sub: `api_key:${record.id}`,
       tenantId: record.tenantId ?? null,
@@ -389,10 +425,10 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
       keyName: record.name,
       ...(actualUserId ? { userId: actualUserId } : {}),
     }
-    if (!isSessionBoundKey) {
+    if (!isSessionBoundKey && !hasActingUser) {
       regularApiKeyAuthContexts.add(auth)
       cache.setSuccess(secret, auth, record.expiresAt ? record.expiresAt.getTime() : null)
-    } else if (!verifiedSessionKeyId) {
+    } else if (isSessionBoundKey && !verifiedSessionKeyId) {
       cache.setSuccess(secret, { keyId: record.id, sessionBound: true }, record.expiresAt ? record.expiresAt.getTime() : null)
     }
     return auth

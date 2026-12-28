@@ -1189,6 +1189,73 @@ describe('MfaEnforcementService', () => {
       await expect(service.resolveEffectivePolicy('tenant-1', null, EnforcementAudience.PORTAL)).resolves.toBeNull()
     })
 
+    test('a disabled portal tenant policy cannot cancel platform enforcement', async () => {
+      const { service, policies } = createContext()
+      policies.push(
+        policyRow({ id: 'portal-platform', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.PLATFORM, isEnforced: true }),
+        policyRow({
+          id: 'portal-tenant',
+          audience: EnforcementAudience.PORTAL,
+          scope: EnforcementScope.TENANT,
+          tenantId: 'tenant-1',
+          isEnforced: false,
+        }),
+      )
+
+      await expect(service.resolveEffectivePolicy('tenant-1', 'org-1', EnforcementAudience.PORTAL))
+        .resolves.toMatchObject({ id: 'portal-platform', isEnforced: true })
+      await expect(service.isEnforced('tenant-1', 'org-1', EnforcementAudience.PORTAL))
+        .resolves.toMatchObject({ enforced: true, policy: { id: 'portal-platform' } })
+    })
+
+    test('a disabled portal organisation policy cannot cancel tenant enforcement', async () => {
+      const { service, policies } = createContext()
+      policies.push(
+        policyRow({
+          id: 'portal-tenant',
+          audience: EnforcementAudience.PORTAL,
+          scope: EnforcementScope.TENANT,
+          tenantId: 'tenant-1',
+          isEnforced: true,
+        }),
+        policyRow({
+          id: 'portal-org',
+          audience: EnforcementAudience.PORTAL,
+          scope: EnforcementScope.ORGANISATION,
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          isEnforced: false,
+        }),
+      )
+
+      await expect(service.resolveEffectivePolicy('tenant-1', 'org-1', EnforcementAudience.PORTAL))
+        .resolves.toMatchObject({ id: 'portal-tenant', isEnforced: true })
+    })
+
+    test('portal resolution still reports the most specific policy when nothing is enforced', async () => {
+      const { service, policies } = createContext()
+      policies.push(
+        policyRow({
+          id: 'portal-tenant',
+          audience: EnforcementAudience.PORTAL,
+          scope: EnforcementScope.TENANT,
+          tenantId: 'tenant-1',
+          isEnforced: false,
+        }),
+        policyRow({
+          id: 'portal-org',
+          audience: EnforcementAudience.PORTAL,
+          scope: EnforcementScope.ORGANISATION,
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          isEnforced: false,
+        }),
+      )
+
+      await expect(service.resolveEffectivePolicy('tenant-1', 'org-1', EnforcementAudience.PORTAL))
+        .resolves.toMatchObject({ id: 'portal-org', isEnforced: false })
+    })
+
     test('getEffectivePolicyForUser never sees a portal policy', async () => {
       const { service, policies } = createContext()
       policies.push(policyRow({ id: 'portal-tenant', audience: EnforcementAudience.PORTAL, scope: EnforcementScope.TENANT, tenantId: 'tenant-1' }))

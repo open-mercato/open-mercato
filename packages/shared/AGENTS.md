@@ -59,6 +59,7 @@ yarn workspace @open-mercato/shared build
 | `modules/` | Register/list modules; `onModulesRegistered(listener)` notifies only when the registered set changes (fail-soft, HMR-safe; contract: [`.ai/specs/2026-08-12-module-registry-registration-listeners.md`](../../.ai/specs/2026-08-12-module-registry-registration-listeners.md)); `surfaceFingerprint` hashes enabled modules, ACL features, and backend routes — mix into caches derived from those (still pass a `ttl`) | `@open-mercato/shared/lib/modules/registry`, `@open-mercato/shared/lib/modules/surfaceFingerprint` |
 | `number.ts` | Parse env/query numbers (`parseNumberWithDefault`) or user-typed locale numbers (`parseLocaleNumber` → `null` on invalid, never on API/DB values). Redisplay stored numbers via `formatLocaleNumberInput` / `formatLocaleDecimalInput` (`parseLocaleDecimal` back), never `String(value)` | `@open-mercato/shared/lib/number` |
 | `openapi/` | When generating CRUD OpenAPI specs | `@open-mercato/shared/lib/openapi/crud` |
+| `perfSeed/` | Deterministic perf-seeding kit (PRNG/UUIDv5, CLI options, checkpoints, chunked insert/locks, fail-closed encryption, `--link-existing`) | `@open-mercato/shared/lib/perfSeed` |
 | `profiler/` | When profiling with `OM_PROFILE` env flag | `@open-mercato/shared/lib/profiler` |
 | `ratelimit/telemetryContext` | Server-only `getRequestScopeSlot` bridge (`{set,get}RateLimitRequestTelemetryContext`, `markRateLimitRequestObserved`) populated by `dispatcher.ts` and `/api/auth/login` | `@open-mercato/shared/lib/ratelimit/telemetryContext` |
 | `search/` | Compact keyed `search_tokens` lookups/HKDF/dicts/policy (MUST use instead of raw Kysely; QueryEngine rewrites automatically) | `@open-mercato/shared/lib/search/{tokenLookup,tokenKey,dictionary,storageMode,fieldPolicy}` |
@@ -153,16 +154,7 @@ import { parseBooleanToken, parseBooleanWithDefault } from '@open-mercato/shared
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 ```
 
-`parseCommaSeparatedList(value)` splits on commas, trims each entry, and drops blanks. Non-string
-inputs (`null`/`undefined`) yield `[]`. MUST use it instead of hand-rolling
-`value.split(',').map((s) => s.trim()).filter(Boolean)` when reading CLI flags or query params.
-
-Keep the surrounding guard when a call site distinguishes "not supplied" (`undefined`) from
-"supplied but empty" (`[]`) — the helper always returns an array:
-
-```typescript
-const roleNames = rolesCsv ? parseCommaSeparatedList(rolesCsv) : undefined
-```
+`parseCommaSeparatedList(value)` splits on commas, trims entries, and drops blanks (`null`/`undefined` → `[]`). MUST use instead of ad-hoc `.split(',').map(...).filter(Boolean)`. Guard callers distinguishing omitted (`undefined`) vs empty (`[]`), e.g. `rolesCsv ? parseCommaSeparatedList(rolesCsv) : undefined`.
 
 ### Browser Storage — use the shared helpers instead of raw `localStorage`
 

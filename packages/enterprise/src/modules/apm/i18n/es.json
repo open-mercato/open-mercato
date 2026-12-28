@@ -102,6 +102,7 @@
   "apm.rateLimits.clientKind.user": "Usuario",
   "apm.rateLimits.empty.description": "El tráfico permaneció dentro de los límites configurados en la ventana seleccionada.",
   "apm.rateLimits.empty.title": "No se registraron excesos de límite de tasa",
+  "apm.rateLimits.errors.invalidQuery": "Parámetros de consulta no válidos",
   "apm.rateLimits.errors.loadFailed": "No se pudieron cargar los excesos de límite de tasa.",
   "apm.rateLimits.errors.unavailable": "El almacenamiento de telemetría de límites no está disponible temporalmente.",
   "apm.rateLimits.filter.policy": "Política: {{value}}",

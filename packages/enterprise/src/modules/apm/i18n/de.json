@@ -102,6 +102,7 @@
   "apm.rateLimits.clientKind.user": "Benutzer",
   "apm.rateLimits.empty.description": "Der Datenverkehr blieb im gewählten Zeitfenster innerhalb der konfigurierten Rate-Limits.",
   "apm.rateLimits.empty.title": "Keine Rate-Limit-Überschreitungen erfasst",
+  "apm.rateLimits.errors.invalidQuery": "Ungültige Abfrageparameter",
   "apm.rateLimits.errors.loadFailed": "Rate-Limit-Überschreitungen konnten nicht geladen werden.",
   "apm.rateLimits.errors.unavailable": "Der Rate-Limit-Telemetriespeicher ist vorübergehend nicht erreichbar.",
   "apm.rateLimits.filter.policy": "Richtlinie: {{value}}",

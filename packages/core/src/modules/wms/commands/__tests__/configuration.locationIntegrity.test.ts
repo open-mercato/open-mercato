@@ -98,29 +98,63 @@ function makeLocation(overrides: Partial<StoredLocation> & { id: string; warehou
   }
 }
 
-class KeyedLockManager {
-  private readonly owners = new Map<string, string>()
-  private readonly waiters = new Map<string, Array<() => void>>()
-  public readonly history: Array<{ tx: string; key: string }> = []
+type SimulatedLockMode = 'read' | 'write'
 
-  async acquire(tx: string, key: string): Promise<void> {
-    while (this.owners.has(key) && this.owners.get(key) !== tx) {
+class KeyedLockManager {
+  private readonly writeOwners = new Map<string, string>()
+  private readonly readOwners = new Map<string, Set<string>>()
+  private readonly waiters = new Map<string, Array<() => void>>()
+  public readonly history: Array<{ tx: string; key: string; mode: SimulatedLockMode }> = []
+
+  private isBlocked(tx: string, key: string, mode: SimulatedLockMode): boolean {
+    const writer = this.writeOwners.get(key)
+    if (writer && writer !== tx) return true
+    if (mode === 'write') {
+      const readers = this.readOwners.get(key)
+      if (readers) {
+        for (const reader of readers) {
+          if (reader !== tx) return true
+        }
+      }
+    }
+    return false
+  }
+
+  async acquire(tx: string, key: string, mode: SimulatedLockMode = 'write'): Promise<void> {
+    while (this.isBlocked(tx, key, mode)) {
       await new Promise<void>((resolve) => {
         const queue = this.waiters.get(key) ?? []
         queue.push(resolve)
         this.waiters.set(key, queue)
       })
     }
-    this.owners.set(key, tx)
-    this.history.push({ tx, key })
+    if (mode === 'write') {
+      this.writeOwners.set(key, tx)
+    } else {
+      const readers = this.readOwners.get(key) ?? new Set<string>()
+      readers.add(tx)
+      this.readOwners.set(key, readers)
+    }
+    this.history.push({ tx, key, mode })
   }
 
   releaseAll(tx: string): void {
-    for (const [key, owner] of Array.from(this.owners.entries())) {
+    const touchedKeys = new Set<string>()
+    for (const [key, owner] of Array.from(this.writeOwners.entries())) {
       if (owner !== tx) continue
-      this.owners.delete(key)
-      const next = this.waiters.get(key)?.shift()
-      if (next) next()
+      this.writeOwners.delete(key)
+      touchedKeys.add(key)
+    }
+    for (const [key, readers] of Array.from(this.readOwners.entries())) {
+      if (!readers.delete(tx)) continue
+      if (readers.size === 0) this.readOwners.delete(key)
+      touchedKeys.add(key)
+    }
+    for (const key of touchedKeys) {
+      const queue = this.waiters.get(key)
+      if (!queue || queue.length === 0) continue
+      this.waiters.delete(key)
+      for (const wake of queue) wake()
     }
   }
 }
@@ -201,14 +235,19 @@ function createTransactionalWorld(initial: {
       }),
       find: jest.fn(async () => []),
       findOne: jest.fn(async (entity: unknown, filters: Record<string, unknown>, options?: { lockMode?: LockMode }) => {
-        const wantsLock = options?.lockMode === LockMode.PESSIMISTIC_WRITE
+        const lockMode: SimulatedLockMode | null =
+          options?.lockMode === LockMode.PESSIMISTIC_WRITE
+            ? 'write'
+            : options?.lockMode === LockMode.PESSIMISTIC_READ
+              ? 'read'
+              : null
 
         if (entity === Warehouse) {
           const id = filters.id as string
-          if (wantsLock) {
+          if (lockMode) {
             const key = `warehouse:${id}`
             await hooks?.onBeforeLock?.(key, tx)
-            await locks.acquire(tx, key)
+            await locks.acquire(tx, key, lockMode)
             await hooks?.onAfterLock?.(key, tx)
           }
           const wh = warehouses.get(id) ?? null
@@ -220,10 +259,10 @@ function createTransactionalWorld(initial: {
         if (entity === WarehouseLocation) {
           if (typeof filters.id === 'string') {
             const id = filters.id
-            if (wantsLock) {
+            if (lockMode) {
               const key = `location:${id}`
               await hooks?.onBeforeLock?.(key, tx)
-              await locks.acquire(tx, key)
+              await locks.acquire(tx, key, lockMode)
               await hooks?.onAfterLock?.(key, tx)
             }
             const loc = locations.get(id) ?? null

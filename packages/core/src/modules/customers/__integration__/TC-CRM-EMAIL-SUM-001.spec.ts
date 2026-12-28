@@ -4,6 +4,7 @@ import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { isChannelSeedingAvailable } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { uniqueSuffix } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
 import { createMinimalRoleUser } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import {
   MAILBOX_OWNER_FEATURES,
   SEEDING_SKIP_REASON,
@@ -41,6 +42,7 @@ export const integrationMeta = { dependsOnModules: ['communication_channels', 'm
  * Spec: .ai/specs/2026-12-18-crm-email-thread-summary.md (Phase 3)
  */
 test.describe('TC-CRM-EMAIL-SUM-001: email thread summary generation and cache hit', () => {
+  useRaisedExternalEmailBudget()
   bootstrapSummaryRuntimeBeforeAll()
 
   test('the first POST generates one summary and the second answers from the stored row', async ({ request }) => {

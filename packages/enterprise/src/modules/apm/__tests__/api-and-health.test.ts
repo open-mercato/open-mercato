@@ -3,6 +3,7 @@ import path from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import * as apmAuthorization from '../lib/authorization'
+import * as rateLimitService from '../lib/rateLimitService'
 import { authorizeApmPrincipal, buildApmAuthErrorResponse } from '../lib/authorization'
 import {
   GET as getRateLimitsRoute,
@@ -27,6 +28,10 @@ import {
 } from '../lib/rateLimitHealth'
 import { getApmRateLimits } from '../lib/rateLimitService'
 import type { ApmOverviewRawData, ApmRateLimitsRawData, ApmStorage } from '../lib/storage/types'
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({ translate: (key: string) => `localized:${key}` })),
+}))
 
 jest.mock('@open-mercato/core/modules/auth/lib/installationSuperAdmin', () => ({
   isLiveInstallationSuperAdmin: jest.fn(),
@@ -1004,7 +1009,9 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
       expect((await getRateLimitsRoute(new Request('http://localhost/api/apm/rate-limits'))).status).toBe(403)
 
       authSpy.mockResolvedValue({ ok: true, container: mockContainer, auth: { sub: 'u1' } as never })
-      expect((await getRateLimitsRoute(new Request('http://localhost/api/apm/rate-limits?range=99d'))).status).toBe(400)
+      const invalidResponse = await getRateLimitsRoute(new Request('http://localhost/api/apm/rate-limits?range=99d'))
+      expect(invalidResponse.status).toBe(400)
+      expect((await invalidResponse.json()).error).toBe('localized:apm.rateLimits.errors.invalidQuery')
       expect((await getRateLimitsRoute(new Request('http://localhost/api/apm/rate-limits?tenantId=not-a-uuid'))).status).toBe(400)
       expect((await getRateLimitsRoute(new Request('http://localhost/api/apm/rate-limits?source=unknown'))).status).toBe(400)
       expect(rateLimitsQuerySchema.parse({}).range).toBe('24h')
@@ -1021,6 +1028,24 @@ describe('Enterprise APM Phase 3: authorization, health, cache, and API contract
         expect(body.status.level).toBe('unconfigured')
       } finally {
         if (prevUrl !== undefined) process.env.OM_APM_DATABASE_URL = prevUrl
+      }
+    })
+
+    it('localizes a sanitized rate-limit storage failure', async () => {
+      jest.spyOn(apmAuthorization, 'authorizeApmRequest').mockResolvedValue({
+        ok: true,
+        container: {} as AppContainer,
+        auth: { sub: 'u1' } as never,
+        ownerTenantId: 'tenant-1',
+      })
+      const serviceSpy = jest.spyOn(rateLimitService, 'getApmRateLimits').mockRejectedValueOnce(new Error('storage offline'))
+      try {
+        const response = await getRateLimitsRoute(new Request('http://localhost/api/apm/rate-limits'))
+        expect(response.status).toBe(503)
+        expect(response.headers.get('cache-control')).toBe('private, no-store')
+        expect((await response.json()).error).toBe('localized:apm.rateLimits.errors.unavailable')
+      } finally {
+        serviceSpy.mockRestore()
       }
     })
 

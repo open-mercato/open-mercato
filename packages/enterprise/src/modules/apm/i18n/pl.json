@@ -102,6 +102,7 @@
   "apm.rateLimits.clientKind.user": "Użytkownik",
   "apm.rateLimits.empty.description": "Ruch mieścił się w skonfigurowanych limitach zapytań w wybranym oknie.",
   "apm.rateLimits.empty.title": "Brak zarejestrowanych przekroczeń limitów",
+  "apm.rateLimits.errors.invalidQuery": "Nieprawidłowe parametry zapytania",
   "apm.rateLimits.errors.loadFailed": "Nie udało się załadować przekroczeń limitów zapytań.",
   "apm.rateLimits.errors.unavailable": "Magazyn telemetrii limitów jest chwilowo niedostępny.",
   "apm.rateLimits.filter.policy": "Polityka: {{value}}",

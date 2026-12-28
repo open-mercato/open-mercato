@@ -1,15 +1,24 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import type { EventBus } from '@open-mercato/events'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { BusinessRule, RuleExecutionLog, type RuleType } from '../data/entities'
 import * as ruleEvaluator from './rule-evaluator'
 import * as actionExecutor from './action-executor'
 import type { RuleEvaluationContext } from './rule-evaluator'
-import type { ActionContext, ActionExecutionOutcome } from './action-executor'
+import type { ActionContext, ActionExecutionDeps, ActionExecutionOutcome } from './action-executor'
 import type { RbacService } from '../../auth/services/rbacService'
 import { ruleEngineContextSchema, ruleDiscoveryOptionsSchema, directRuleExecutionContextSchema, ruleIdExecutionContextSchema } from '../data/validators'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  getCurrentRuleTriggerChain,
+  runWithRuleTriggerChain,
+  type RuleTriggerChainState,
+  validateRuleTriggerGuard,
+} from './trigger-guard'
 
 const logger = createLogger('business_rules').child({ component: 'rule-engine' })
 
@@ -58,10 +67,8 @@ export interface RuleEngineContext {
   dryRun?: boolean
   /**
    * Evaluate the conditions but do NOT run the rule's success/failure actions.
-   *
-   * `dryRun` is deliberately not that flag: it only suppresses the execution
-   * LOG, so a caller that must produce no side effects (the workflows dry-run
-   * path, spec section 8.2) needs this one.
+   * When `dryRun` is true, actions are also skipped to prevent live side effects
+   * while execution logs and failure notifications are suppressed.
    */
   skipActions?: boolean
   [key: string]: any
@@ -159,6 +166,15 @@ export function resolveBusinessRuleRbacService(resolve: (token: string) => unkno
   }
 }
 
+export function resolveBusinessRuleEventBus(resolve: (token: string) => unknown): Pick<EventBus, 'emitEvent'> | null {
+  try {
+    const bus = resolve('eventBus') as Partial<EventBus> | null | undefined
+    return bus && typeof bus.emitEvent === 'function' ? (bus as Pick<EventBus, 'emitEvent'>) : null
+  } catch {
+    return null
+  }
+}
+
 function getRuleDiscoveryCacheTags(options: Pick<RuleDiscoveryOptions, 'organizationId'>): string[] {
   return [
     'business_rules:discovery',
@@ -243,10 +259,13 @@ export type RuleEngineExecutionOptions = {
   eventBus?: Pick<EventBus, 'emitEvent'> | null
   cache?: RuleDiscoveryCache | null
   rbacService?: RbacService
+  signal?: AbortSignal
+  triggerChain?: RuleTriggerChainState
 }
 
 type RuleExecutionFailedPayload = {
   ruleId: string
+  ruleRecordId?: string
   ruleName: string
   entityType?: string | null
   errorMessage?: string | null
@@ -318,26 +337,71 @@ export interface RuleIdExecutionContext {
 }
 
 /**
- * Execute a function with a timeout
+ * Execute an async function with an AbortController-backed timeout so timed-out
+ * loops and in-flight HTTP calls stop deterministically instead of continuing
+ * detached against a shared EntityManager.
  */
-async function withTimeout<T>(
-  promise: Promise<T>,
+async function withAbortableTimeout<T>(
+  fn: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
-  errorMessage: string
+  errorMessage: string,
+  parentSignal?: AbortSignal,
 ): Promise<T> {
-  let timeoutId: NodeJS.Timeout
+  const controller = new AbortController()
+  let timeoutId: ReturnType<typeof setTimeout> | undefined
 
+  const onParentAbort = () => {
+    controller.abort(
+      parentSignal?.reason instanceof Error
+        ? parentSignal.reason
+        : new Error(`${errorMessage} (aborted)`),
+    )
+  }
+
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      onParentAbort()
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true })
+    }
+  }
+
+  const timeoutError = new Error(`${errorMessage} (timeout: ${timeoutMs}ms)`)
   const timeoutPromise = new Promise<never>((_, reject) => {
     timeoutId = setTimeout(() => {
-      reject(new Error(`${errorMessage} (timeout: ${timeoutMs}ms)`))
+      controller.abort(timeoutError)
+      reject(timeoutError)
     }, timeoutMs)
   })
 
+  const innerPromise = fn(controller.signal)
+  // Prevent unhandled rejection if innerPromise settles after timeoutPromise rejects.
+  innerPromise.catch(() => undefined)
+
   try {
-    return await Promise.race([promise, timeoutPromise])
+    return await Promise.race([innerPromise, timeoutPromise])
   } finally {
-    clearTimeout(timeoutId!)
+    if (timeoutId !== undefined) clearTimeout(timeoutId)
+    if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort)
   }
+}
+
+function summarizeActionErrors(actionsExecuted: ActionExecutionOutcome): string | null {
+  const failedActions = actionsExecuted.results.filter((r) => !r.success)
+  const hasActionFailure =
+    failedActions.length > 0 || (actionsExecuted.errors != null && actionsExecuted.errors.length > 0)
+  if (!hasActionFailure) return null
+
+  if (actionsExecuted.errors && actionsExecuted.errors.length > 0) {
+    return actionsExecuted.errors.join('; ')
+  }
+  return failedActions
+    .map((r) =>
+      r.error
+        ? `Action ${r.action.type}: ${r.error}`
+        : `Action ${r.action.type} failed`,
+    )
+    .join('; ')
 }
 
 /**
@@ -388,55 +452,72 @@ export async function executeRules(
     }
 
     // Rules already sorted by database query (priority DESC, ruleId ASC)
-    // Execute each rule with total timeout
-    const executionPromise = (async () => {
-      for (const rule of rules) {
-      try {
-        const ruleResult = await executeSingleRule(em, rule, context, options)
-        executedRules.push(ruleResult)
+    // Execute each rule with an abortable total timeout
+    await withAbortableTimeout(
+      async (totalSignal) => {
+        for (const rule of rules) {
+          if (totalSignal.aborted) break
 
-        if (ruleResult.logId) {
-          logIds.push(ruleResult.logId)
+          try {
+            const ruleResult = await executeSingleRule(em, rule, context, {
+              ...options,
+              signal: totalSignal,
+            })
+            if (totalSignal.aborted) break
+            executedRules.push(ruleResult)
+
+            if (ruleResult.logId) {
+              logIds.push(ruleResult.logId)
+            }
+
+            if (ruleResult.error) {
+              errors.push(
+                `Rule execution failed [ruleId=${rule.ruleId}, type=${rule.ruleType}, entityType=${context.entityType}]: ${ruleResult.error}`
+              )
+            }
+          } catch (error) {
+            if (totalSignal.aborted) break
+            const errorMessage = error instanceof Error ? error.message : String(error)
+            logger.error('Unexpected error in rule execution', {
+              ruleId: rule.ruleId,
+              ruleType: rule.ruleType,
+              entityType: context.entityType,
+              err: error,
+            })
+            getTelemetryRuntime()?.reportError(error, {
+              module: 'business_rules',
+              code: 'business_rules.rule_execution_unexpected_error',
+              attributes: { ruleId: rule.ruleId, entityType: context.entityType },
+            })
+            errors.push(
+              `Unexpected error in rule execution [ruleId=${rule.ruleId}, type=${rule.ruleType}]: ${errorMessage}`
+            )
+
+            if (!context.dryRun) {
+              await emitRuleExecutionFailed(options.eventBus, {
+                ruleId: rule.ruleId,
+                ruleRecordId: rule.id,
+                ruleName: rule.ruleName,
+                entityType: context.entityType ?? null,
+                errorMessage,
+                tenantId: context.tenantId,
+                organizationId: context.organizationId ?? null,
+              }, context)
+            }
+
+            executedRules.push({
+              rule,
+              conditionResult: false,
+              actionsExecuted: null,
+              executionTime: 0,
+              error: errorMessage,
+            })
+          }
         }
-
-        if (ruleResult.error) {
-          errors.push(
-            `Rule execution failed [ruleId=${rule.ruleId}, type=${rule.ruleType}, entityType=${context.entityType}]: ${ruleResult.error}`
-          )
-        }
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error)
-        errors.push(
-          `Unexpected error in rule execution [ruleId=${rule.ruleId}, type=${rule.ruleType}]: ${errorMessage}`
-        )
-
-        if (!context.dryRun) {
-          await emitRuleExecutionFailed(options.eventBus, {
-            ruleId: rule.ruleId,
-            ruleName: rule.ruleName,
-            entityType: context.entityType ?? null,
-            errorMessage,
-            tenantId: context.tenantId,
-            organizationId: context.organizationId ?? null,
-          }, context)
-        }
-
-        executedRules.push({
-          rule,
-          conditionResult: false,
-          actionsExecuted: null,
-          executionTime: 0,
-          error: errorMessage,
-        })
-      }
-      }
-    })()
-
-    // Execute with timeout
-    await withTimeout(
-      executionPromise,
+      },
       MAX_TOTAL_EXECUTION_TIMEOUT_MS,
-      `Total rule execution timeout [entityType=${context.entityType}]`
+      `Total rule execution timeout [entityType=${context.entityType}]`,
+      options.signal,
     )
 
     // Determine overall allowed status
@@ -455,9 +536,18 @@ export async function executeRules(
     }
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error)
-    const stack = error instanceof Error ? error.stack : undefined
+    logger.error('Critical rule engine error', {
+      entityType: context.entityType,
+      entityId: context.entityId || DEFAULT_ENTITY_ID,
+      err: error,
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'business_rules',
+      code: 'business_rules.rule_engine_critical_error',
+      attributes: { entityType: context.entityType },
+    })
     errors.push(
-      `Critical rule engine error [entityType=${context.entityType}, entityId=${context.entityId || 'unknown'}]: ${errorMessage}${stack ? `\nStack: ${stack}` : ''}`
+      `Critical rule engine error [entityType=${context.entityType}, entityId=${context.entityId || DEFAULT_ENTITY_ID}]: ${errorMessage}`
     )
 
     const totalExecutionTime = Date.now() - startTime
@@ -481,123 +571,207 @@ export async function executeSingleRule(
   options: RuleEngineExecutionOptions = {}
 ): Promise<RuleExecutionResult> {
   const startTime = Date.now()
+  const triggerChain = options.triggerChain ?? getCurrentRuleTriggerChain()
+
+  const triggerGuard = validateRuleTriggerGuard(triggerChain, rule.ruleId)
+  if (!triggerGuard.allowed) {
+    const executionTime = Date.now() - startTime
+    const guardError = new Error(triggerGuard.message)
+    logger.error('Rule execution blocked by trigger guard', {
+      ruleId: rule.ruleId,
+      reason: triggerGuard.reason,
+      depth: triggerChain.depth,
+      chain: triggerChain.chain,
+    })
+    getTelemetryRuntime()?.reportError(guardError, {
+      module: 'business_rules',
+      code: triggerGuard.reason === 'cycle_detected'
+        ? 'business_rules.trigger_cycle_detected'
+        : 'business_rules.trigger_depth_exceeded',
+      attributes: { ruleId: rule.ruleId, depth: triggerChain.depth },
+    })
+    return {
+      rule,
+      conditionResult: false,
+      actionsExecuted: null,
+      executionTime,
+      error: triggerGuard.message,
+    }
+  }
 
   try {
-    // Wrap execution in timeout
-    const executeWithTimeout = async () => {
-      // Build evaluation context
-      const evalContext: RuleEvaluationContext = {
-        entityType: context.entityType,
-        entityId: context.entityId,
-        eventType: context.eventType,
-        user: context.user,
-        tenant: context.tenant,
-        organization: context.organization,
-      }
+    // Wrap execution in an abortable single-rule timeout
+    return await withAbortableTimeout(
+      async (ruleSignal) => runWithRuleTriggerChain(triggerChain, async () => {
+        if (ruleSignal.aborted) {
+          throw ruleSignal.reason instanceof Error ? ruleSignal.reason : new Error('Rule execution aborted')
+        }
 
-      // Evaluate rule conditions
-      const result = await ruleEvaluator.evaluateSingleRule(rule, context.data, evalContext)
+        // Build evaluation context
+        const evalContext: RuleEvaluationContext = {
+          entityType: context.entityType,
+          entityId: context.entityId,
+          eventType: context.eventType,
+          user: context.user,
+          tenant: context.tenant,
+          organization: context.organization,
+        }
 
-      // Check if evaluation completed (not just if conditions passed)
-      if (!result.evaluationCompleted) {
-        const executionTime = Date.now() - startTime
+        // Evaluate rule conditions
+        const result = await ruleEvaluator.evaluateSingleRule(rule, context.data, evalContext)
 
-        let logId: string | undefined
+        if (ruleSignal.aborted) {
+          throw ruleSignal.reason instanceof Error ? ruleSignal.reason : new Error('Rule execution aborted')
+        }
 
-        // Log failure if not dry run
-        if (!context.dryRun) {
-          logId = await logRuleExecution(em, {
+        // Check if evaluation completed (not just if conditions passed)
+        if (!result.evaluationCompleted) {
+          const executionTime = Date.now() - startTime
+          const evalError = result.error ?? 'Rule evaluation did not complete'
+          getTelemetryRuntime()?.reportError(new Error(evalError), {
+            module: 'business_rules',
+            code: 'business_rules.rule_evaluation_failed',
+            attributes: { ruleId: rule.ruleId, entityType: context.entityType },
+          })
+
+          let logId: string | undefined
+
+          // Log failure if not dry run
+          if (!context.dryRun && !ruleSignal.aborted) {
+            logId = await logRuleExecution(em, {
+              rule,
+              context,
+              conditionResult: false,
+              actionsExecuted: null,
+              executionTime,
+              error: result.error,
+            })
+
+            await emitRuleExecutionFailed(options.eventBus, {
+              ruleId: rule.ruleId,
+              ruleRecordId: rule.id,
+              ruleName: rule.ruleName,
+              entityType: context.entityType ?? null,
+              errorMessage: result.error ?? null,
+              tenantId: context.tenantId,
+              organizationId: context.organizationId ?? null,
+            }, context)
+          }
+
+          return {
             rule,
-            context,
             conditionResult: false,
             actionsExecuted: null,
             executionTime,
             error: result.error,
-          })
+            logId,
+          }
+        }
 
-          await emitRuleExecutionFailed(options.eventBus, {
+        // Evaluation completed successfully - determine which actions to execute
+        const actions = result.conditionsPassed ? rule.successActions : rule.failureActions
+
+        let actionsExecuted: ActionExecutionOutcome | null = null
+
+        // Never execute side-effecting actions during dryRun or when skipActions is set
+        if (actions && Array.isArray(actions) && actions.length > 0 && !context.skipActions && !context.dryRun) {
+          // Build plain-data action context strictly free of DI/ORM services
+          const actionContext: ActionContext = {
+            ...evalContext,
+            data: context.data,
             ruleId: rule.ruleId,
             ruleName: rule.ruleName,
-            entityType: context.entityType ?? null,
-            errorMessage: result.error ?? null,
             tenantId: context.tenantId,
-            organizationId: context.organizationId ?? null,
-          }, context)
+            organizationId: context.organizationId,
+            executedBy: context.executedBy ?? context.user?.id ?? null,
+          }
+
+          const actionDeps: ActionExecutionDeps = {
+            em: em as unknown as PostgreSqlEntityManager,
+            ruleAuthorId: rule.updatedBy ?? rule.createdBy ?? null,
+            rbacService: options.rbacService,
+            signal: ruleSignal,
+            triggerChain,
+            cache: options.cache ?? null,
+          }
+
+          // Execute actions
+          actionsExecuted = await actionExecutor.executeActions(actions, actionContext, actionDeps)
+        }
+
+        if (ruleSignal.aborted) {
+          throw ruleSignal.reason instanceof Error ? ruleSignal.reason : new Error('Rule execution aborted')
+        }
+
+        const executionTime = Date.now() - startTime
+        const actionError = actionsExecuted ? summarizeActionErrors(actionsExecuted) : null
+
+        if (actionError) {
+          getTelemetryRuntime()?.reportError(new Error(actionError), {
+            module: 'business_rules',
+            code: 'business_rules.action_execution_failed',
+            attributes: { ruleId: rule.ruleId, entityType: context.entityType },
+          })
+        }
+
+        let logId: string | undefined
+
+        // Log execution if not dry run
+        if (!context.dryRun && !ruleSignal.aborted) {
+          logId = await logRuleExecution(em, {
+            rule,
+            context,
+            conditionResult: result.conditionsPassed,
+            actionsExecuted,
+            executionTime,
+          })
+
+          if (actionError) {
+            await emitRuleExecutionFailed(options.eventBus, {
+              ruleId: rule.ruleId,
+              ruleRecordId: rule.id,
+              ruleName: rule.ruleName,
+              entityType: context.entityType ?? null,
+              errorMessage: actionError,
+              tenantId: context.tenantId,
+              organizationId: context.organizationId ?? null,
+            }, context)
+          }
         }
 
         return {
           rule,
-          conditionResult: false,
-          actionsExecuted: null,
-          executionTime,
-          error: result.error,
-          logId,
-        }
-      }
-
-      // Evaluation completed successfully - determine which actions to execute
-      const actions = result.conditionsPassed ? rule.successActions : rule.failureActions
-
-      let actionsExecuted: ActionExecutionOutcome | null = null
-
-      if (actions && Array.isArray(actions) && actions.length > 0 && !context.skipActions) {
-        // Build action context
-        const actionContext: ActionContext = {
-          ...evalContext,
-          data: context.data,
-          ruleId: rule.ruleId,
-          ruleName: rule.ruleName,
-          tenantId: context.tenantId,
-          organizationId: context.organizationId,
-          executedBy: context.executedBy ?? context.user?.id ?? null,
-          em: em as any,
-          ruleAuthorId: rule.updatedBy ?? rule.createdBy ?? null,
-          rbacService: options.rbacService,
-        }
-
-        // Execute actions
-        actionsExecuted = await actionExecutor.executeActions(actions, actionContext)
-      }
-
-      const executionTime = Date.now() - startTime
-
-      let logId: string | undefined
-
-      // Log execution if not dry run
-      if (!context.dryRun) {
-        logId = await logRuleExecution(em, {
-          rule,
-          context,
           conditionResult: result.conditionsPassed,
           actionsExecuted,
           executionTime,
-        })
-      }
-
-      return {
-        rule,
-        conditionResult: result.conditionsPassed,
-        actionsExecuted,
-        executionTime,
-        logId,
-      }
-    }
-
-    // Execute with single rule timeout
-    return await withTimeout(
-      executeWithTimeout(),
+          ...(actionError ? { error: actionError } : {}),
+          logId,
+        }
+      }),
       MAX_SINGLE_RULE_TIMEOUT_MS,
-      `Single rule execution timeout [ruleId=${rule.ruleId}]`
+      `Single rule execution timeout [ruleId=${rule.ruleId}]`,
+      options.signal,
     )
   } catch (error) {
     const executionTime = Date.now() - startTime
     const errorMessage = error instanceof Error ? error.message : String(error)
     const enhancedError = `Failed to execute rule [ruleId=${rule.ruleId}, entityType=${context.entityType}]: ${errorMessage}`
 
+    logger.error('Failed to execute business rule', {
+      ruleId: rule.ruleId,
+      entityType: context.entityType,
+      err: error,
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'business_rules',
+      code: 'business_rules.single_rule_execution_failed',
+      attributes: { ruleId: rule.ruleId, entityType: context.entityType },
+    })
+
     let logId: string | undefined
 
-    // Log error if not dry run
-    if (!context.dryRun) {
+    // Log error if not dry run and parent execution was not aborted
+    if (!context.dryRun && !options.signal?.aborted) {
       logId = await logRuleExecution(em, {
         rule,
         context,
@@ -609,6 +783,7 @@ export async function executeSingleRule(
 
       await emitRuleExecutionFailed(options.eventBus, {
         ruleId: rule.ruleId,
+        ruleRecordId: rule.id,
         ruleName: rule.ruleName,
         entityType: context.entityType ?? null,
         errorMessage: enhancedError,
@@ -640,22 +815,18 @@ export async function findApplicableRules(
   ruleDiscoveryOptionsSchema.parse(options)
 
   const { entityType, eventType, tenantId, organizationId, ruleType } = options
-  const baseWhere: Record<string, unknown> = {
+  const baseWhere = {
     entityType,
     tenantId,
     organizationId,
     enabled: true,
     deletedAt: null,
+    ...(eventType ? { $or: [{ eventType }, { eventType: null }] } : {}),
+    ...(ruleType ? { ruleType } : {}),
   }
 
-  if (eventType) {
-    baseWhere.eventType = eventType
-  }
-
-  if (ruleType) {
-    baseWhere.ruleType = ruleType
-  }
-
+  const decryptScope = { tenantId, organizationId }
+  const pgEm = em as unknown as PostgreSqlEntityManager
   const cached = await getCachedRuleDiscovery(cacheOptions.cache, options)
   let rules: BusinessRule[]
 
@@ -663,21 +834,35 @@ export async function findApplicableRules(
     if (cached.ruleIds.length === 0) {
       rules = []
     } else {
-      const cachedRules = await em.find(BusinessRule, {
-        ...baseWhere,
-        id: { $in: cached.ruleIds },
-      }, {
-        orderBy: { priority: 'DESC', ruleId: 'ASC' },
-      } as any)
+      const cachedRules = await findWithDecryption<BusinessRule>(
+        pgEm,
+        BusinessRule,
+        {
+          ...baseWhere,
+          id: { $in: cached.ruleIds },
+        },
+        {
+          orderBy: { priority: 'DESC', ruleId: 'ASC' },
+          limit: MAX_RULES_PER_EXECUTION + 1,
+        },
+        decryptScope,
+      )
       const byId = new Map(cachedRules.map((rule) => [rule.id, rule]))
       rules = cached.ruleIds
         .map((id) => byId.get(id))
         .filter((rule): rule is BusinessRule => Boolean(rule))
     }
   } else {
-    rules = await em.find(BusinessRule, baseWhere as Partial<BusinessRule>, {
-      orderBy: { priority: 'DESC', ruleId: 'ASC' },
-    })
+    rules = await findWithDecryption<BusinessRule>(
+      pgEm,
+      BusinessRule,
+      baseWhere,
+      {
+        orderBy: { priority: 'DESC', ruleId: 'ASC' },
+        limit: MAX_RULES_PER_EXECUTION + 1,
+      },
+      decryptScope,
+    )
 
     await cacheRuleDiscovery(cacheOptions.cache, options, rules)
   }
@@ -721,13 +906,19 @@ export async function executeRuleById(
     }
   }
 
-  // Fetch rule by ID with tenant/org validation
-  const rule = await em.findOne(BusinessRule, {
-    id: context.ruleId,
-    tenantId: context.tenantId,
-    organizationId: context.organizationId,
-    deletedAt: null,
-  })
+  // Fetch rule by ID with tenant/org validation and decryption
+  const rule = await findOneWithDecryption(
+    em as unknown as PostgreSqlEntityManager,
+    BusinessRule,
+    {
+      id: context.ruleId,
+      tenantId: context.tenantId,
+      organizationId: context.organizationId,
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: context.tenantId, organizationId: context.organizationId },
+  )
 
   if (!rule) {
     return {
@@ -834,13 +1025,19 @@ export async function executeRuleByRuleId(
     }
   }
 
-  // Fetch rule by rule_id (string identifier) + tenant/org
-  const rule = await em.findOne(BusinessRule, {
-    ruleId: context.ruleId,  // String identifier column
-    tenantId: context.tenantId,
-    organizationId: context.organizationId,
-    deletedAt: null,
-  })
+  // Fetch rule by rule_id (string identifier) + tenant/org with decryption
+  const rule = await findOneWithDecryption(
+    em as unknown as PostgreSqlEntityManager,
+    BusinessRule,
+    {
+      ruleId: context.ruleId,  // String identifier column
+      tenantId: context.tenantId,
+      organizationId: context.organizationId,
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: context.tenantId, organizationId: context.organizationId },
+  )
 
   if (!rule) {
     return {
@@ -921,7 +1118,7 @@ export async function executeRuleByRuleId(
 }
 
 /**
- * Sensitive field patterns to exclude from logs
+ * Sensitive field patterns to redact from execution logs (secrets & PII)
  */
 const SENSITIVE_FIELD_PATTERNS = [
   /password/i,
@@ -930,15 +1127,41 @@ const SENSITIVE_FIELD_PATTERNS = [
   /secret/i,
   /token/i,
   /api[_-]?key/i,
+  /private[_-]?key/i,
+  /encryption[_-]?key/i,
   /auth/i,
+  /bearer/i,
+  /cookie/i,
+  /session/i,
+  /client[_-]?url/i,
+  /connection[_-]?string/i,
+  /database[_-]?url/i,
   /credit[_-]?card/i,
   /card[_-]?number/i,
   /cvv/i,
+  /iban/i,
+  /bank/i,
+  /routing[_-]?number/i,
   /ssn/i,
   /social[_-]?security/i,
   /tax[_-]?id/i,
   /driver[_-]?license/i,
   /passport/i,
+  /e[_-]?mail/i,
+  /phone/i,
+  /mobile/i,
+  /telephone/i,
+  /address/i,
+  /street/i,
+  /postal[_-]?code/i,
+  /zip[_-]?code/i,
+  /first[_-]?name/i,
+  /last[_-]?name/i,
+  /full[_-]?name/i,
+  /date[_-]?of[_-]?birth/i,
+  /birth[_-]?date/i,
+  /^dob$/i,
+  /ip[_-]?address/i,
 ]
 
 /**
@@ -1084,5 +1307,17 @@ async function emitRuleExecutionFailed(
 ): Promise<void> {
   if (!eventBus?.emitEvent) return
 
-  await eventBus.emitEvent('business_rules.rule.execution_failed', payload, organizationEventScope(scope)).catch(() => undefined)
+  try {
+    await eventBus.emitEvent('business_rules.rule.execution_failed', payload, organizationEventScope(scope))
+  } catch (error) {
+    logger.error('Failed to emit business_rules.rule.execution_failed event', {
+      ruleId: payload.ruleId,
+      err: error,
+    })
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'business_rules',
+      code: 'business_rules.emit_execution_failed_error',
+      attributes: { ruleId: payload.ruleId },
+    })
+  }
 }

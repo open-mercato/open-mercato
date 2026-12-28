@@ -19,6 +19,7 @@ jest.mock('../AddressEditor', () => ({
   }) => (
     <>
       <input aria-label="Label" value={value.name} onChange={(event) => onChange({ ...value, name: event.target.value })} />
+      <input aria-label="Postcode" value={value.postalCode} onChange={(event) => onChange({ ...value, postalCode: event.target.value })} />
       <input aria-label="Street" value={value.addressLine1} onChange={(event) => onChange({ ...value, addressLine1: event.target.value })} />
       <input aria-label="Recipient name" value={value.recipientName ?? ''} onChange={(event) => onChange({ ...value, recipientName: event.target.value })} />
       <input aria-label="Phone" value={value.phone ?? ''} onChange={(event) => onChange({ ...value, phone: event.target.value })} />
@@ -43,6 +44,25 @@ function renderTiles() {
 }
 
 describe('AddressTiles keyboard actions', () => {
+  it('distinguishes cleared optional values from fields that have always been empty', async () => {
+    const onUpdate = jest.fn()
+    renderWithProviders(
+      <AddressTiles
+        addresses={[{ id: 'a1', addressLine1: '1 Main Street', name: 'HQ', postalCode: '30120' }]}
+        onCreate={jest.fn()}
+        onUpdate={onUpdate}
+        t={(_key, fallback) => fallback ?? _key}
+        emptyLabel="Empty"
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Edit address' }))
+    fireEvent.change(screen.getByLabelText('Label'), { target: { value: '' } })
+    fireEvent.change(screen.getByLabelText('Postcode'), { target: { value: '  ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Update address' }))
+    await waitFor(() => expect(onUpdate).toHaveBeenCalledWith('a1', expect.objectContaining({ name: null, postalCode: null })))
+    expect(onUpdate.mock.calls[0][1].addressLine2).toBeUndefined()
+  })
+
   it('cancels and discards an unsaved draft with Escape', () => {
     const onCreate = renderTiles()
     fireEvent.change(screen.getByRole('textbox', { name: 'Label' }), { target: { value: 'Unsaved' } })

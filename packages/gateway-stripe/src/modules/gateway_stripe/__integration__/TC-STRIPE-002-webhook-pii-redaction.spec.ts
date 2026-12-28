@@ -191,6 +191,7 @@ test.describe('TC-STRIPE-002: Stripe webhook PII and secret redaction', () => {
         currency: 'usd',
         amount: 1000,
         amount_received: 1000,
+        amountReceived: '10',
         amount_captured: 1000,
         amount_refunded: 400,
         captured: true,

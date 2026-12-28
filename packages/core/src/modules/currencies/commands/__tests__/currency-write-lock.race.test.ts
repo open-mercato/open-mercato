@@ -501,7 +501,7 @@ describe('currency write lock — exchange-rate creation vs. currency rename, tw
     })
     expect(emptyScopeContender.em.execute).not.toHaveBeenCalled()
 
-    // Foreign-scope create.redo rejects with 403 before locking or inserting.
+    // Foreign-tenant create.redo rejects with 404 before locking or inserting.
     const foreignContender = db.contender()
     foreignContender.ctx.auth = { sub: 'user-2', tenantId: '99999999-9999-4999-8999-999999999999', orgId: HOME_ORG }
     foreignContender.ctx.selectedOrganizationId = HOME_ORG
@@ -511,8 +511,8 @@ describe('currency write lock — exchange-rate creation vs. currency rename, tw
         ctx: foreignContender.ctx,
         logEntry: { id: '99999999-9999-4999-8999-999999999998', resourceId: rateId, snapshotAfter: snapshot } as never,
       }),
-      403,
-      'Forbidden',
+      404,
+      'Not found',
     )
     expect(foreignContender.em.execute).not.toHaveBeenCalled()
   })

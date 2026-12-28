@@ -102,6 +102,7 @@
   "apm.rateLimits.clientKind.user": "User",
   "apm.rateLimits.empty.description": "Traffic remained within configured rate limits for the selected window.",
   "apm.rateLimits.empty.title": "No rate-limit overruns recorded",
+  "apm.rateLimits.errors.invalidQuery": "Invalid query parameters",
   "apm.rateLimits.errors.loadFailed": "Failed to load rate-limit overruns.",
   "apm.rateLimits.errors.unavailable": "Rate-limit telemetry storage is temporarily unreachable.",
   "apm.rateLimits.filter.policy": "Policy: {{value}}",

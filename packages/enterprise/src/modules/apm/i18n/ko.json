@@ -102,6 +102,7 @@
   "apm.rateLimits.clientKind.user": "사용자",
   "apm.rateLimits.empty.description": "선택한 기간 동안 트래픽이 구성된 속도 제한 내에 유지되었습니다.",
   "apm.rateLimits.empty.title": "기록된 속도 제한 초과 없음",
+  "apm.rateLimits.errors.invalidQuery": "쿼리 매개변수가 올바르지 않습니다.",
   "apm.rateLimits.errors.loadFailed": "속도 제한 초과 데이터를 불러오지 못했습니다.",
   "apm.rateLimits.errors.unavailable": "속도 제한 텔레메트리 저장소에 일시적으로 연결할 수 없습니다.",
   "apm.rateLimits.filter.policy": "정책: {{value}}",

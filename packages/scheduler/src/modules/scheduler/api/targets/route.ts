@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { type AuthContext, getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { listSchedulerSafeCommands } from '../../lib/scheduler-safe-commands'
@@ -17,8 +17,8 @@ export const metadata = {
  * Only queues whose workers opted into scheduling (`schedulerSafe: true`) are
  * advertised; internal and system-only workers stay undiscoverable (#5213).
  */
-export async function GET(req: NextRequest) {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: NextRequest, context?: { auth?: AuthContext }) {
+  const auth = context?.auth === undefined ? await getAuthFromRequest(req) : context.auth
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
     .filter((command) => commandRegistry.has(command.commandId))
     .map((command) => ({ value: command.commandId, label: command.commandId }))
 
-  return NextResponse.json({ queues, commands })
+  return NextResponse.json({ queues, commands, canManageSystem: auth.isSuperAdmin === true })
 }
 
 // Response schemas
@@ -42,6 +42,7 @@ const targetOptionSchema = z.object({
 const targetsResponseSchema = z.object({
   queues: z.array(targetOptionSchema),
   commands: z.array(targetOptionSchema),
+  canManageSystem: z.boolean(),
 })
 
 const errorResponseSchema = z.object({

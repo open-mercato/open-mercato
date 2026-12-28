@@ -38,6 +38,10 @@ const mockClientGetPendingQuestions = jest.fn()
 const mockClientAnswerQuestion = jest.fn()
 const mockFindWithDecryption = jest.fn()
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string | null } }) => auth.orgId ?? null,
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   __esModule: true,
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),

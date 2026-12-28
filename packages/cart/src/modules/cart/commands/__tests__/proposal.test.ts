@@ -973,15 +973,15 @@ describe('cart.proposal.reject', () => {
     expect(emitCartEventMock).toHaveBeenCalledWith('cart.proposal.rejected', expect.objectContaining({ rejectedBy: 'author' }), expect.any(Object))
   })
 
-  it('author side: refuses a principal without the feature, another tenant’s principal and a context with neither auth nor systemActor (403)', async () => {
-    const contexts = [
-      makeCtx({ em: makeEm(), rbacService: makeRbacService(false) }),
-      makeCtx({ em: makeEm(), auth: { sub: AUTHOR_USER_ID, tenantId: '00000000-0000-4000-8000-000000000999', orgId: ORG_ID } }),
-      makeCtx({ em: makeEm(), auth: null }),
-      makeCtx({ em: makeEm(), auth: null, systemActor: false }),
+  it('author side: refuses a principal without the feature (403), another tenant’s principal (404) and a context with neither auth nor systemActor (403)', async () => {
+    const cases: Array<[CommandRuntimeContext, number]> = [
+      [makeCtx({ em: makeEm(), rbacService: makeRbacService(false) }), 403],
+      [makeCtx({ em: makeEm(), auth: { sub: AUTHOR_USER_ID, tenantId: '00000000-0000-4000-8000-000000000999', orgId: ORG_ID } }), 404],
+      [makeCtx({ em: makeEm(), auth: null }), 403],
+      [makeCtx({ em: makeEm(), auth: null, systemActor: false }), 403],
     ]
-    for (const ctx of contexts) {
-      expectCrudHttpError(await captureError(() => rejectHandler().execute(rejectInput('author'), ctx)), 403)
+    for (const [ctx, expectedStatus] of cases) {
+      expectCrudHttpError(await captureError(() => rejectHandler().execute(rejectInput('author'), ctx)), expectedStatus)
     }
     expect(seededCarts.find((cart) => cart.id === PROPOSAL_ID)!.status).toBe('active')
     expect(emitCartEventMock).not.toHaveBeenCalled()
@@ -991,7 +991,7 @@ describe('cart.proposal.reject', () => {
     const otherTenant = buildTrustedCommandContext({ tenantId: '00000000-0000-4000-8000-000000000999', organizationId: ORG_ID, actorType: 'system', reason: 'test' })
     expectCrudHttpError(
       await captureError(() => rejectHandler().execute(rejectInput('author'), { ...otherTenant.ctx, container: makeContainer({ em: makeEm() }) as any })),
-      403,
+      404,
     )
     const trusted = buildTrustedCommandContext({ tenantId: TENANT_ID, organizationId: ORG_ID, actorType: 'system', reason: 'assisted_selling.withdraw' })
     const rbacService = makeRbacService(false)
@@ -1033,17 +1033,17 @@ describe('cart.proposal.reject', () => {
     }
   })
 
-  it('refuses either side from a context scoped to another tenant or organization (403), before any read', async () => {
+  it('refuses either side from a context scoped to another tenant (404) or organization (403), before any read', async () => {
     const otherOrg = '00000000-0000-4000-8000-000000000777'
     const otherTenant = '00000000-0000-4000-8000-000000000999'
-    const cases: Array<[CartProposalRejectInput, CommandRuntimeContext]> = [
-      [{ ...rejectInput('buyer'), organizationId: otherOrg }, makeCtx({ em: makeEm(), auth: null })],
-      [rejectInput('buyer'), makeCtx({ em: makeEm(), auth: { sub: AUTHOR_USER_ID, tenantId: otherTenant, orgId: ORG_ID } })],
+    const cases: Array<[CartProposalRejectInput, CommandRuntimeContext, number]> = [
+      [{ ...rejectInput('buyer'), organizationId: otherOrg }, makeCtx({ em: makeEm(), auth: null }), 403],
+      [rejectInput('buyer'), makeCtx({ em: makeEm(), auth: { sub: AUTHOR_USER_ID, tenantId: otherTenant, orgId: ORG_ID } }), 404],
     ]
     const trusted = buildTrustedCommandContext({ tenantId: TENANT_ID, organizationId: otherOrg, actorType: 'system', reason: 'test' })
-    cases.push([rejectInput('author'), { ...trusted.ctx, container: makeContainer({ em: makeEm() }) as any }])
-    for (const [input, ctx] of cases) {
-      expectCrudHttpError(await captureError(() => rejectHandler().execute(input, ctx)), 403)
+    cases.push([rejectInput('author'), { ...trusted.ctx, container: makeContainer({ em: makeEm() }) as any }, 403])
+    for (const [input, ctx, expectedStatus] of cases) {
+      expectCrudHttpError(await captureError(() => rejectHandler().execute(input, ctx)), expectedStatus)
     }
     expect(seededCarts.find((cart) => cart.id === PROPOSAL_ID)!.status).toBe('active')
     expect(emitCartEventMock).not.toHaveBeenCalled()

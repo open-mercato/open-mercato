@@ -40,6 +40,7 @@ export type InventoryBalanceListResponse = {
     warehouse_id?: string | null
     location_id?: string | null
     catalog_variant_id?: string | null
+    serial_number?: string | null
     quantity_on_hand?: string | number | null
     quantity_reserved?: string | number | null
     quantity_allocated?: string | number | null
@@ -247,6 +248,33 @@ export async function fetchBalance(
         item.catalog_variant_id === catalogVariantId,
     ) ?? null
   )
+}
+
+export async function clearInventoryFixtureStock(
+  request: APIRequestContext,
+  token: string,
+  fixture: { variantId: string | null; warehouseId: string | null; locationId: string | null },
+) {
+  const { variantId, warehouseId, locationId } = fixture
+  if (!warehouseId || !locationId || !variantId) return
+  const scope = getTokenScope(token)
+  for (const balance of await fetchBalancesAtLocation(request, token, locationId)) {
+    if (balance.warehouse_id !== warehouseId || balance.catalog_variant_id !== variantId) continue
+    const onHand = toNumber(balance.quantity_on_hand)
+    if (onHand <= 0) continue
+    await postAction(request, token, '/api/wms/inventory/adjust', {
+      ...scope,
+      warehouseId,
+      locationId,
+      catalogVariantId: variantId,
+      ...(balance.serial_number ? { serialNumber: balance.serial_number } : {}),
+      delta: -onHand,
+      reason: 'Clean up inventory fixture',
+      referenceType: 'manual',
+      referenceId: randomUUID(),
+      performedBy: scope.userId,
+    })
+  }
 }
 
 export async function deleteInventoryImportFixtures(

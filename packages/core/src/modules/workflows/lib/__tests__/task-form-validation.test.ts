@@ -36,6 +36,7 @@ function makeEm(formSchema: unknown) {
   return {
     task,
     em: {
+      transactional<T>(run: (tx: unknown) => Promise<T>) { return run(this) },
       // Only the task lookup succeeds; the instance lookup that follows returns
       // null, so a run that passes validation stops with INSTANCE_NOT_FOUND —
       // which is exactly the signal that validation let it through.

@@ -1,3 +1,4 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -32,6 +33,7 @@ export async function GET(req: Request, ctx?: { auth?: AuthContext | null }) {
     return buildApmAuthErrorResponse(authResult)
   }
 
+  const { translate } = await resolveTranslations()
   const url = new URL(req.url)
   const parsed = rateLimitsQuerySchema.safeParse({
     range: url.searchParams.get('range') ?? undefined,
@@ -42,7 +44,7 @@ export async function GET(req: Request, ctx?: { auth?: AuthContext | null }) {
   })
   if (!parsed.success) {
     return buildApmJsonResponse(
-      { error: 'Invalid query parameters', details: parsed.error.flatten().fieldErrors },
+      { error: translate('apm.rateLimits.errors.invalidQuery', 'Invalid query parameters'), details: parsed.error.flatten().fieldErrors },
       { status: 400 },
     )
   }
@@ -70,8 +72,8 @@ export async function GET(req: Request, ctx?: { auth?: AuthContext | null }) {
     }
     return buildApmJsonResponse(
       {
-        error: 'APM rate-limit telemetry is currently unavailable.',
-        detail: getSanitizedApmErrorDetail(error, 'APM storage unavailable'),
+        error: translate('apm.rateLimits.errors.unavailable', 'Rate-limit telemetry storage is temporarily unreachable.'),
+        detail: getSanitizedApmErrorDetail(error, translate('apm.rateLimits.errors.unavailable', 'Rate-limit telemetry storage is temporarily unreachable.')),
       },
       { status: 503 },
     )

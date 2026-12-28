@@ -7,6 +7,7 @@
  * while ordinary product lines keep shipping.
  */
 
+import { LockMode } from '@mikro-orm/core'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -253,7 +254,7 @@ describe('shipment commands reject catalog service lines', () => {
         tx,
         expect.anything(),
         expect.objectContaining({ id: { $in: [LINE_ID] }, tenantId: TENANT_ID, organizationId: ORG_ID }),
-        {},
+        expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE }),
         { tenantId: TENANT_ID, organizationId: ORG_ID },
       )
       expect(tx.create).not.toHaveBeenCalled()
