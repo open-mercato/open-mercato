@@ -67,6 +67,14 @@ describe('ProductMediaManager', () => {
 
   it('renders the empty state when no items are provided', () => {
     render(<ProductMediaManager {...defaultProps} />)
+    expect(screen.getByText('Media')).toBeInTheDocument()
+    expect(screen.getByText('No media uploaded yet.')).toBeInTheDocument()
+  })
+
+  it('hides the Media label when showLabel is false while keeping upload controls visible', () => {
+    render(<ProductMediaManager {...defaultProps} showLabel={false} />)
+    expect(screen.queryByText('Media')).not.toBeInTheDocument()
+    expect(screen.getByText('Choose files')).toBeInTheDocument()
     expect(screen.getByText('No media uploaded yet.')).toBeInTheDocument()
   })
 

@@ -49,7 +49,7 @@ import { MetadataEditor } from '../products/MetadataEditor'
 import { ProductCategorizeSection } from '../products/ProductCategorizeSection'
 import { ProductMediaManager } from '../products/ProductMediaManager'
 import ProductsDataTable from '../products/ProductsDataTable'
-import { VariantBuilder } from '../products/VariantBuilder'
+import { VariantBuilder, VariantMediaSection } from '../products/VariantBuilder'
 import { ServiceForm, buildServicePayload, createServiceInitialValues, normalizeServiceDefaultPriceAmount, normalizeServiceMediaItem } from '../services/ServiceForm'
 import { ServiceWorkRequirements } from '../services/ServiceWorkRequirements'
 import ServicesDataTable, { formatServiceDefaultPrice } from '../services/ServicesDataTable'
@@ -950,6 +950,28 @@ describe('catalog module components', () => {
     expect(screen.getByText(/Name/)).toBeInTheDocument()
     expect(screen.getByText(/Option values/)).toBeInTheDocument()
     expect(screen.getByText(/Dimensions/)).toBeInTheDocument()
-    expect(screen.getAllByText(/Media/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/^Media$/)).toHaveLength(1)
+  })
+
+  it('omits inner Media labels when VariantMediaSection is embedded with showLabel={false}', () => {
+    const values: VariantFormValues = {
+      name: 'Variant A',
+      sku: 'SKU-A',
+      barcode: '',
+      isDefault: false,
+      isActive: true,
+      optionValues: {},
+      metadata: {},
+      mediaDraftId: 'draft-variant',
+      mediaItems: [],
+      defaultMediaId: null,
+      defaultMediaUrl: '',
+      prices: {},
+      taxRateId: null,
+      customFieldsetCode: null,
+    }
+    render(<VariantMediaSection values={values} setValue={jest.fn()} showLabel={false} />)
+    expect(screen.queryByText(/^Media$/)).not.toBeInTheDocument()
+    expect(screen.getByText('Choose files')).toBeInTheDocument()
   })
 })
