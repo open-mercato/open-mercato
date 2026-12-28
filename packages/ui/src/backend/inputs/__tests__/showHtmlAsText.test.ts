@@ -473,6 +473,15 @@ describe('showHtmlAsText', () => {
           ],
           children: [],
         },
+        {
+          type: 'mdxJsxFlowElement',
+          name: 'img',
+          attributes: [
+            { type: 'mdxJsxAttribute', name: 'src', value: 'data:image/png;x=&quot;&#32;onerror=&quot;alert(1)' },
+            { type: 'mdxJsxAttribute', name: 'width', value: '100' },
+          ],
+          children: [],
+        },
       ],
     })
 
@@ -507,6 +516,72 @@ describe('showHtmlAsText', () => {
         {
           type: 'paragraph',
           children: [{ type: 'text', value: '<img src="data:image/svg+xml,<svg onload=alert(1)>" />' }],
+        },
+        {
+          type: 'paragraph',
+          children: [{ type: 'text', value: '<img src="data:image/png;x=&quot;&#32;onerror=&quot;alert(1)" width="100" />' }],
+        },
+      ],
+    })
+  })
+
+  it('neutralizes nested HTML and unsafe images inside links as well as unsafe links wrapping safe images', () => {
+    const result = runTransform({
+      type: 'root',
+      children: [
+        {
+          type: 'paragraph',
+          children: [
+            {
+              type: 'link',
+              url: 'https://example.com',
+              children: [
+                {
+                  type: 'mdxJsxTextElement',
+                  name: 'iframe',
+                  attributes: [{ type: 'mdxJsxAttribute', name: 'srcdoc', value: 'x' }],
+                  children: [],
+                },
+              ],
+            },
+            { type: 'text', value: ' ' },
+            {
+              type: 'link',
+              url: 'https://example.com',
+              children: [{ type: 'image', alt: 'BadImg', url: 'javascript:alert(1)' }],
+            },
+            { type: 'text', value: ' ' },
+            {
+              type: 'link',
+              url: 'javascript:alert(1)',
+              children: [{ type: 'image', alt: 'OkImg', url: 'https://example.com/a.png' }],
+            },
+          ],
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      type: 'root',
+      children: [
+        {
+          type: 'paragraph',
+          children: [
+            {
+              type: 'link',
+              url: 'https://example.com',
+              children: [{ type: 'text', value: '<iframe srcdoc="x"></iframe>' }],
+            },
+            { type: 'text', value: ' ' },
+            {
+              type: 'link',
+              url: 'https://example.com',
+              children: [{ type: 'text', value: '![BadImg](javascript:alert(1))' }],
+            },
+            { type: 'text', value: ' [' },
+            { type: 'image', alt: 'OkImg', url: 'https://example.com/a.png' },
+            { type: 'text', value: '](javascript:alert(1))' },
+          ],
         },
       ],
     })

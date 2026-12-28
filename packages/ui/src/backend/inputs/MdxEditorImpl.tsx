@@ -98,7 +98,7 @@ const ALLOWED_IMAGE_ATTRIBUTES = new Set(['src', 'alt', 'title', 'width', 'heigh
 const MAX_IMAGE_DIMENSION_PX = 10_000
 const DIMENSION_ATTRIBUTE_PATTERN = /^(\d+)(?:px)?$/i
 const UNSAFE_IMAGE_SRC_CHARS_PATTERN = /[\u0000-\u001f\u007f\s"'<>`\\]/
-const SAFE_DATA_IMAGE_PATTERN = /^data:image\/(png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)[;,]/i
+const SAFE_DATA_IMAGE_PATTERN = /^data:image\/(png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon);base64,[a-z0-9+/]+={0,2}$/i
 const ALLOWED_LINK_SCHEMES = new Set(['http', 'https', 'mailto', 'tel'])
 const VOID_HTML_TAGS = new Set([
   'area',
