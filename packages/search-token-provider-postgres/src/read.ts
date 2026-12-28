@@ -9,10 +9,12 @@ import type {
   LogicalTokenLookupInput,
   PrepareSearchTokenReadInput,
   SearchTokenDbExecutor,
+  SearchTokenDynamicExpressionBuilder,
   SearchTokenExclusionInput,
   SearchTokenHostCallbacks,
   SearchTokenKeyDeps,
   SearchTokenLookupResult,
+  SearchTokenMultiFieldSubqueryInput,
   SearchTokenOrganizationScope,
   SearchTokenPredicateInput,
   SearchTokenProbeExecutor,
@@ -411,15 +413,15 @@ export function createPostgresReadService(
     }
   }
 
-  const buildPositiveSubquery = (
-    eb: ExpressionBuilder<any, any>,
-    input: SearchTokenSubqueryInput,
+  const buildPositiveSubqueryForFields = (
+    dynamicEb: SearchTokenDynamicExpressionBuilder,
+    input: Omit<SearchTokenSubqueryInput, 'field'>,
+    rawFields: readonly string[],
   ): BuildSearchTokensSubqueryResult => {
-    const { alias, entity, field, fields, tenantId, organizationScope, applyOrganizationScope, readContext } = input
-    const dynamicEb = eb as unknown as ExpressionBuilder<Record<string, Record<string, unknown>>, string>
-    const requestedFields = fields && fields.length > 0
-      ? Array.from(new Set(fields.filter((candidate) => typeof candidate === 'string' && candidate.length > 0)))
-      : [field]
+    const { alias, entity, tenantId, organizationScope, applyOrganizationScope, readContext } = input
+    const requestedFields = Array.from(
+      new Set(rawFields.filter((candidate) => typeof candidate === 'string' && candidate.length > 0)),
+    )
     if (!requestedFields.length) return { kind: 'never' }
     const isAggregateField = requestedFields.includes(AGGREGATE_SEARCH_FIELD)
 
@@ -505,6 +507,22 @@ export function createPostgresReadService(
     }
     return { kind: 'subquery', subquery: sub, recordIdIsUuid: false }
   }
+
+  const buildPositiveSubquery = (
+    eb: ExpressionBuilder<any, any>,
+    input: SearchTokenSubqueryInput,
+  ): BuildSearchTokensSubqueryResult =>
+    buildPositiveSubqueryForFields(
+      eb as unknown as SearchTokenDynamicExpressionBuilder,
+      input,
+      [input.field],
+    )
+
+  const buildMultiFieldPositiveSubquery = (
+    eb: SearchTokenDynamicExpressionBuilder,
+    input: SearchTokenMultiFieldSubqueryInput,
+  ): BuildSearchTokensSubqueryResult =>
+    buildPositiveSubqueryForFields(eb, input, input.fields)
 
   const buildPositivePredicate = (
     eb: ExpressionBuilder<any, any>,
@@ -1133,6 +1151,7 @@ export function createPostgresReadService(
   return {
     prepareReadContext,
     buildPositiveSubquery,
+    buildMultiFieldPositiveSubquery,
     buildPositivePredicate,
     buildExclusionPredicate,
     findEntityIds,

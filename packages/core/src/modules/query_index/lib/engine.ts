@@ -66,8 +66,10 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { buildArrayBoundListPredicate, normalizeMembership } from '@open-mercato/shared/lib/query/array-bound-list'
 import {
+  buildMultiFieldSearchTokensSubquery,
   buildSearchTokensSubquery,
   prepareCompactSearchTokenReadContext,
+  supportsMultiFieldSearchTokenSubquery,
   type CompactSearchTokenReadContext,
 } from '@open-mercato/shared/lib/search/tokenLookup'
 import {
@@ -2654,7 +2656,6 @@ export class HybridQueryEngine implements QueryEngine {
     opts: {
       entity: string
       field: string
-      fields?: readonly string[]
       hashes: string[]
       tokens?: readonly string[]
       recordIdColumn: string
@@ -2673,13 +2674,48 @@ export class HybridQueryEngine implements QueryEngine {
       : sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${sub}`
   }
 
+  /** Build a hoisted multi-field search-token `IN (SELECT entity_id ...)` predicate when supported by the active provider. */
+  private buildMultiFieldSearchTokensPredicate(
+    eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>,
+    opts: {
+      entity: string
+      fields: readonly string[]
+      hashes: string[]
+      tokens?: readonly string[]
+      recordIdColumn: string
+      recordIdIsUuid?: boolean
+      tenantId?: string | null
+      organizationScope?: { ids: string[]; includeNull: boolean } | null
+      mintAlias: () => string
+      compactContext?: CompactSearchTokenReadContext | null
+    },
+  ): RawBuilder<boolean> | null {
+    const built = buildMultiFieldSearchTokensSubquery({
+      eb,
+      alias: opts.mintAlias(),
+      entity: opts.entity,
+      fields: opts.fields,
+      legacyHashes: opts.hashes,
+      tokens: opts.tokens,
+      recordIdIsUuid: opts.recordIdIsUuid,
+      tenantId: opts.tenantId,
+      organizationScope: opts.organizationScope,
+      compactContext: opts.compactContext,
+      applyOrganizationScope: (sub, column, scope) => this.applyOrganizationScope(sub, column, scope),
+    })
+    if (built === null) return null
+    if (built.kind === 'never') return sql<boolean>`false`
+    return built.recordIdIsUuid
+      ? sql<boolean>`${sql.ref(opts.recordIdColumn)} in ${built.subquery}`
+      : sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${built.subquery}`
+  }
+
   /** Construct an uncorrelated search-token `SELECT entity_id` subquery using the given ExpressionBuilder. */
   private buildSearchTokensSub(
     eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>,
     opts: {
       entity: string
       field: string
-      fields?: readonly string[]
       hashes: string[]
       tokens?: readonly string[]
       recordIdColumn?: string
@@ -2695,7 +2731,6 @@ export class HybridQueryEngine implements QueryEngine {
       alias: opts.mintAlias(),
       entity: opts.entity,
       field: opts.field,
-      fields: opts.fields,
       legacyHashes: opts.hashes,
       tokens: opts.tokens,
       recordIdIsUuid: opts.recordIdIsUuid,
@@ -2911,7 +2946,7 @@ export class HybridQueryEngine implements QueryEngine {
    */
   private tryApplyHoistedOrSearchTokens(
     q: AnyBuilder,
-    applicableGroups: ReadonlyArray<{ predicate?: any; base: BaseFilter[]; cf: BaseFilter[] }>,
+    applicableGroups: ReadonlyArray<{ predicate?: RawBuilder<boolean>; base: BaseFilter[]; cf: BaseFilter[] }>,
     resolveBaseColumn: (field: string) => string | null,
     qualify: (col: string) => string,
     entity: EntityId,
@@ -2919,6 +2954,7 @@ export class HybridQueryEngine implements QueryEngine {
   ): AnyBuilder | null {
     if (applicableGroups.length < 2) return null
     if (!searchRuntime?.enabled) return null
+    if (!supportsMultiFieldSearchTokenSubquery()) return null
 
     const sources: SearchTokenSource[] = (searchRuntime.searchSources && searchRuntime.searchSources.length
       ? searchRuntime.searchSources
@@ -2968,14 +3004,14 @@ export class HybridQueryEngine implements QueryEngine {
 
     if (!sharedTokens || !branches.length) return null
     const allFieldNames = Array.from(new Set(branches.map((branch) => branch.fieldName)))
-    const primaryField = allFieldNames[0]
-    if (!primaryField) return null
+    if (!allFieldNames.length) return null
 
-    let next = q.where((eb: any) => {
-      const predicates = sources.map((src) =>
-        this.buildSearchTokensPredicate(eb, {
+    let providerUnsupported = false
+    let next = q.where((eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => {
+      const predicates: RawBuilder<boolean>[] = []
+      for (const src of sources) {
+        const predicate = this.buildMultiFieldSearchTokensPredicate(eb, {
           entity: src.entity,
-          field: primaryField,
           fields: allFieldNames,
           hashes: sharedTokens.hashes,
           tokens: sharedTokens.tokens,
@@ -2985,14 +3021,20 @@ export class HybridQueryEngine implements QueryEngine {
           organizationScope: searchRuntime.organizationScope ?? null,
           mintAlias: searchRuntime.mintAlias,
           compactContext: searchRuntime.compactContext,
-        }),
-      )
+        })
+        if (predicate === null) {
+          providerUnsupported = true
+          return sql<boolean>`true`
+        }
+        predicates.push(predicate)
+      }
       return predicates.length === 1 ? predicates[0] : eb.or(predicates)
     })
+    if (providerUnsupported) return null
 
     if (sharedNarrowing && sharedNarrowing.length > 0) {
       const uniqueBaseFields = Array.from(new Set(branches.map((branch) => branch.baseField)))
-      next = next.where((eb: any) => {
+      next = next.where((eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => {
         const predicates = uniqueBaseFields.map((baseField) =>
           buildTokenContainmentPredicate(qualify(baseField), sharedNarrowing!),
         )

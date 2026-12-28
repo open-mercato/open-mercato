@@ -20,6 +20,11 @@ import { Pool } from 'pg'
 import type { StartedTestContainer } from 'testcontainers'
 import { clearSearchTokenPresenceCache } from '@open-mercato/shared/lib/search/availability'
 import { invalidateAllSearchTokenSchemaCaches } from '@open-mercato/shared/lib/search/storageMode'
+import {
+  getActiveSearchTokenProvider,
+  registerDefaultSearchTokenProviderFactory,
+  resetSearchTokenProviderRegistryForTests,
+} from '@open-mercato/shared/lib/search/tokenProvider'
 import { CustomFieldDef, CustomFieldValue, EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
 import * as queryIndexEntities from '../data/entities'
 import { replaceSearchTokensForRecord } from '../lib/search-tokens'
@@ -473,6 +478,54 @@ describeWithPostgres('HybridQueryEngine hoisted $or search-token semi-join on Po
         (n) => n['Join Type'] === 'Semi' || (n['Join Type'] === 'Inner' && (n['Node Type'] === 'Nested Loop' || n['Node Type'] === 'Hash Join' || n['Node Type'] === 'Merge Join')),
       )
       expect(joinNodes.length).toBeGreaterThanOrEqual(1)
+    }
+  })
+
+  test('legacy single-field SearchTokenProvider without buildMultiFieldPositiveSubquery preserves matches in later $or branches', async () => {
+    const stockProvider = getActiveSearchTokenProvider()
+    const legacyProvider = {
+      ...stockProvider,
+      buildMultiFieldPositiveSubquery: undefined,
+    }
+    registerDefaultSearchTokenProviderFactory(() => legacyProvider)
+
+    try {
+      const { engine } = makeEngine([])
+      const res = await engine.query<{ id: string }>(VARIANT_ENTITY, {
+        tenantId: tenantPlain,
+        organizationIds: [orgId],
+        fields: ['id', 'name', 'sku', 'barcode'],
+        filters: {
+          $or: [
+            { name: { $ilike: '%alpha beta%' } },
+            { sku: { $ilike: '%alpha beta%' } },
+            { barcode: { $ilike: '%alpha beta%' } },
+          ],
+        },
+        page: { page: 1, pageSize: 20 },
+      })
+      // Must return both the first-branch (`name`) match and the second-branch (`sku`) match,
+      // while still rejecting the cross-field split row.
+      expect(res.items.map((row) => row.id).sort()).toEqual([idNameMatchPlain, idSkuMatchPlain].sort())
+      expect(res.total).toBe(2)
+
+      // Match exclusively in the second ($or) branch (`sku`)
+      const skuOnly = await engine.query<{ id: string }>(VARIANT_ENTITY, {
+        tenantId: tenantPlain,
+        organizationIds: [orgId],
+        fields: ['id', 'name', 'sku'],
+        filters: {
+          $or: [
+            { name: { $ilike: '%beta-001%' } },
+            { sku: { $ilike: '%beta-001%' } },
+          ],
+        },
+        page: { page: 1, pageSize: 20 },
+      })
+      expect(skuOnly.items.map((row) => row.id)).toEqual([idSplitPlain])
+      expect(skuOnly.total).toBe(1)
+    } finally {
+      resetSearchTokenProviderRegistryForTests()
     }
   })
 })

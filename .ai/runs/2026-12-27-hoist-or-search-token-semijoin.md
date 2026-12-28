@@ -11,11 +11,12 @@ Hoist a single top-level `b.id IN (...)` multi-field search-token semi-join pref
 
 ## Scope
 
-- `packages/shared/src/lib/search/tokenProvider.ts` — add optional `fields?: readonly string[]` to `SearchTokenSubqueryInput` (additive, backward-compatible).
-- `packages/shared/src/lib/search/tokenLookup.ts` — forward optional `fields?: readonly string[]` in `buildSearchTokensSubquery` and `buildSearchTokensInPredicate`.
-- `packages/search-token-provider-postgres/src/types.ts` — mirror optional `fields?: readonly string[]` on `SearchTokenSubqueryInput`.
-- `packages/search-token-provider-postgres/src/read.ts` — support multi-field `fields` in `buildPositiveSubquery` (compact_v2 single-word `distinct`, compact_v2 multi-word `GROUP BY entity_id, field HAVING ...`, partial dictionary resolution, and legacy `field IN (...) GROUP BY entity_id, field HAVING ...`).
-- `packages/core/src/modules/query_index/lib/engine.ts` — forward `fields` in `buildSearchTokensPredicate`/`buildSearchTokensSub`; detect homogeneous `$or` search-token groups in `applyOrGroupedBaseFilters` (both Case A all-plaintext-narrowed and Case B all-encrypted/un-narrowed) while keeping `COUNT(*)` and deferred `LEFT JOIN entity_indexes` (`orGroupsRowsetDependent === false`) consistent.
+- `packages/shared/src/lib/search/tokenProvider.ts` — keep `SearchTokenSubqueryInput` unchanged; add optional `SearchTokenProvider.buildMultiFieldPositiveSubquery?` and `SearchTokenMultiFieldSubqueryInput` (additive, backward-compatible).
+- `packages/shared/src/lib/search/tokenLookup.ts` — add `supportsMultiFieldSearchTokenSubquery()` and `buildMultiFieldSearchTokensSubquery()` returning `null` when omitted by legacy v1 providers.
+- `packages/search-token-provider-postgres/src/types.ts` — mirror `SearchTokenMultiFieldSubqueryInput` and optional `buildMultiFieldPositiveSubquery?` on `SearchTokenProvider`.
+- `packages/search-token-provider-postgres/src/read.ts` & `src/index.ts` — implement `buildMultiFieldPositiveSubquery` via a shared internal helper (compact_v2 single-word `distinct`, compact_v2 multi-word `GROUP BY entity_id, field HAVING ...`, partial dictionary resolution, and legacy `field IN (...) GROUP BY entity_id, field HAVING ...`).
+- `packages/core/src/modules/query_index/lib/engine.ts` — gate homogeneous `$or` hoisting on `supportsMultiFieldSearchTokenSubquery()`, calling `buildMultiFieldSearchTokensSubquery` for Case A (all plaintext-narrowed) and Case B (all encrypted/un-narrowed), falling back cleanly to per-branch single-field compilation for legacy providers or ineligible `$or` groups while keeping `COUNT(*)` and deferred `LEFT JOIN entity_indexes` (`orGroupsRowsetDependent === false`) consistent.
+- `.ai/specs/2026-12-07-search-token-providers.md` & `BACKWARD_COMPATIBILITY.md` — document the optional `buildMultiFieldPositiveSubquery?` contract and legacy single-field fallback.
 - Unit tests in `packages/search-token-provider-postgres/src/__tests__/read.test.ts` and `packages/core/src/modules/query_index/__tests__/search-tokens-uncorrelated.test.ts`.
 - Real-Postgres integration tests in `packages/core/src/modules/query_index/__tests__/hybrid-engine-or-token-semijoin.pg.test.ts`.
 

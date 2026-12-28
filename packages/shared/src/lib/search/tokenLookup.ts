@@ -18,9 +18,11 @@ import {
   type BuildSearchTokensSubqueryResult,
   type LogicalCrossSourceSpec,
   type SearchTokenDbExecutor,
+  type SearchTokenDynamicExpressionBuilder,
   type SearchTokenLookupResult,
   type SearchTokenLookupSkipReason,
   type SearchTokenOrganizationScope,
+  type SearchTokenOrganizationScopeQueryBuilder,
   type SearchTokenReadContext,
   type SearchTokenScope,
   type SearchTokenSubqueryExpression,
@@ -215,7 +217,6 @@ export function buildSearchTokensSubquery<
   alias: string
   entity: string
   field: string
-  fields?: readonly string[]
   tokens?: readonly string[]
   legacyHashes: readonly string[]
   recordIdIsUuid?: boolean
@@ -228,7 +229,6 @@ export function buildSearchTokensSubquery<
     alias: params.alias,
     entity: params.entity,
     field: params.field,
-    fields: params.fields,
     tokens: params.tokens,
     legacyHashes: params.legacyHashes,
     recordIdIsUuid: params.recordIdIsUuid,
@@ -243,6 +243,52 @@ export function buildSearchTokensSubquery<
   })
 }
 
+export function supportsMultiFieldSearchTokenSubquery(): boolean {
+  return typeof getActiveSearchTokenProvider().buildMultiFieldPositiveSubquery === 'function'
+}
+
+export function buildMultiFieldSearchTokensSubquery<
+  DB = Record<string, Record<string, unknown>>,
+  TB extends keyof DB = keyof DB,
+  Q = SearchTokenOrganizationScopeQueryBuilder,
+>(params: {
+  eb: ExpressionBuilder<DB, TB>
+  alias: string
+  entity: string
+  fields: readonly string[]
+  tokens?: readonly string[]
+  legacyHashes: readonly string[]
+  recordIdIsUuid?: boolean
+  tenantId?: string | null
+  organizationScope?: SearchTokensOrganizationScope | null
+  applyOrganizationScope: SearchTokensOrganizationScopeApplier<Q>
+  compactContext?: CompactSearchTokenReadContext | null
+}): BuildSearchTokensSubqueryResult | null {
+  const provider = getActiveSearchTokenProvider()
+  if (typeof provider.buildMultiFieldPositiveSubquery !== 'function') {
+    return null
+  }
+  return provider.buildMultiFieldPositiveSubquery(
+    params.eb as unknown as SearchTokenDynamicExpressionBuilder,
+    {
+      alias: params.alias,
+      entity: params.entity,
+      fields: params.fields,
+      tokens: params.tokens,
+      legacyHashes: params.legacyHashes,
+      recordIdIsUuid: params.recordIdIsUuid,
+      tenantId: params.tenantId,
+      organizationScope: params.organizationScope,
+      applyOrganizationScope: params.applyOrganizationScope as unknown as (
+        query: SearchTokenOrganizationScopeQueryBuilder,
+        column: string,
+        scope: SearchTokensOrganizationScope,
+      ) => SearchTokenOrganizationScopeQueryBuilder,
+      readContext: params.compactContext,
+    },
+  )
+}
+
 export function buildSearchTokensInPredicate<
   DB = Record<string, Record<string, unknown>>,
   TB extends keyof DB = keyof DB,
@@ -252,7 +298,6 @@ export function buildSearchTokensInPredicate<
   alias: string
   entity: string
   field: string
-  fields?: readonly string[]
   tokens?: readonly string[]
   legacyHashes: readonly string[]
   recordIdColumn: string
@@ -266,7 +311,6 @@ export function buildSearchTokensInPredicate<
     alias: params.alias,
     entity: params.entity,
     field: params.field,
-    fields: params.fields,
     tokens: params.tokens,
     legacyHashes: params.legacyHashes,
     recordIdColumn: params.recordIdColumn,

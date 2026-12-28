@@ -1,9 +1,16 @@
-import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, sql } from 'kysely'
 import {
+  buildMultiFieldSearchTokensSubquery,
   findEntityIdsBySearchTokens,
   findEntityIdsBySearchTokensAcrossSources,
   findEntityIdsBySearchTokensCompat,
+  supportsMultiFieldSearchTokenSubquery,
 } from '../tokenLookup'
+import {
+  getActiveSearchTokenProvider,
+  registerDefaultSearchTokenProviderFactory,
+  resetSearchTokenProviderRegistryForTests,
+} from '../tokenProvider'
 import { resolveSearchConfig } from '../config'
 import { hashToken, tokenizeQuery } from '../tokenize'
 import { clearSearchTokenDictionaryCache } from '../dictionary'
@@ -905,5 +912,52 @@ describe('compact_v2 tokenLookup (keyed int8 HMAC, compact dict IDs, uuid joins,
     expect(unnestQuery).toBeDefined()
     // Deterministic tenant ordering with 2 dual-domain candidate hashes per tenant
     expect(unnestQuery!.parameters[0]).toEqual(tenantIds.flatMap((id) => [id, id]))
+  })
+
+  it('reports multi-field subquery support from the active provider and returns null for legacy single-field providers', () => {
+    const compileDb = new Kysely<Record<string, Record<string, unknown>>>({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (db) => new PostgresIntrospector(db),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    })
+
+    try {
+      expect(supportsMultiFieldSearchTokenSubquery()).toBe(true)
+
+      const stockProvider = getActiveSearchTokenProvider()
+      const legacyProvider = {
+        ...stockProvider,
+        buildMultiFieldPositiveSubquery: undefined,
+      }
+      registerDefaultSearchTokenProviderFactory(() => legacyProvider)
+
+      expect(supportsMultiFieldSearchTokenSubquery()).toBe(false)
+
+      let builtResult: unknown = 'unset'
+      compileDb
+        .selectFrom('catalog_product_variants as b')
+        .select('b.id')
+        .where((eb) => {
+          builtResult = buildMultiFieldSearchTokensSubquery({
+            eb,
+            alias: 'st_legacy_check',
+            entity: 'catalog:catalog_product_variant',
+            fields: ['name', 'sku'],
+            tokens: ['alpha'],
+            legacyHashes: ['legacy_alpha'],
+            applyOrganizationScope: (q) => q,
+            compactContext: null,
+          })
+          return sql<boolean>`true`
+        })
+        .compile()
+
+      expect(builtResult).toBeNull()
+    } finally {
+      resetSearchTokenProviderRegistryForTests()
+    }
   })
 })
