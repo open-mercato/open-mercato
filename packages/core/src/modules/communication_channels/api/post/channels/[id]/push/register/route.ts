@@ -14,8 +14,10 @@ import {
 } from '../../../../../../lib/access-control'
 import {
   channelNotFoundResponse,
+  hasTenantWideChannelWriteAccess,
   isOutOfScopeOrglessPersonalChannel,
   noOrganizationScopeResponse,
+  organizationAccessDeniedResponse,
   resolveChannelRequestOrgScope,
   withScopedAuthOrg,
 } from '../../../../../../lib/request-org-scope'
@@ -121,6 +123,18 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       return channelNotFoundResponse()
     }
     throw err
+  }
+  if (
+    (channel as { userId?: string | null }).userId == null &&
+    channelOrgId === null &&
+    !(await hasTenantWideChannelWriteAccess({
+      container,
+      auth,
+      orgScope,
+      requiredFeatures: ['communication_channels.channel.push.manage'],
+    }))
+  ) {
+    return organizationAccessDeniedResponse()
   }
   if (!targetOrganizationId) {
     return noOrganizationScopeResponse()

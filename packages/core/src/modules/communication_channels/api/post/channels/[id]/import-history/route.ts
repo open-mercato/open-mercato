@@ -16,8 +16,10 @@ import {
 } from '../../../../../lib/access-control'
 import {
   channelNotFoundResponse,
+  hasTenantWideChannelWriteAccess,
   isOutOfScopeOrglessPersonalChannel,
   noOrganizationScopeResponse,
+  organizationAccessDeniedResponse,
   resolveChannelRequestOrgScope,
   withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
@@ -154,6 +156,18 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     }
     throw err
   }
+  if (
+    (channel as { userId?: string | null }).userId == null &&
+    channelOrgId === null &&
+    !(await hasTenantWideChannelWriteAccess({
+      container,
+      auth,
+      orgScope,
+      requiredFeatures: ['communication_channels.channel.import_history'],
+    }))
+  ) {
+    return organizationAccessDeniedResponse()
+  }
   if (!targetOrganizationId) {
     return noOrganizationScopeResponse()
   }
@@ -236,6 +250,7 @@ export const openApi = {
         { status: 202, description: 'Import job queued; returns { progressJobId }' },
         { status: 400, description: 'Invalid channel id, organization scope, or unsupported provider' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Organization access is denied for a tenant-wide channel' },
         { status: 404, description: 'Channel not found / not accessible' },
         { status: 409, description: 'Channel is not connected (requires reauth / error)' },
         {

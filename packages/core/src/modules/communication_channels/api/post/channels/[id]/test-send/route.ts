@@ -26,7 +26,9 @@ import {
 } from '../../../../../lib/access-control'
 import {
   channelNotFoundResponse,
+  hasTenantWideChannelWriteAccess,
   isOutOfScopeOrglessPersonalChannel,
+  organizationAccessDeniedResponse,
   resolveChannelRequestOrgScope,
   withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
@@ -222,6 +224,18 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       { error: err instanceof Error ? err.message : 'Access denied' },
       { status },
     )
+  }
+  if (
+    channel.userId == null &&
+    channelOrgId === null &&
+    !(await hasTenantWideChannelWriteAccess({
+      container,
+      auth,
+      orgScope,
+      requiredFeatures: ['communication_channels.manage'],
+    }))
+  ) {
+    return organizationAccessDeniedResponse()
   }
   if (!channel.isActive || channel.status !== 'connected') {
     const { t } = await resolveTranslations()
