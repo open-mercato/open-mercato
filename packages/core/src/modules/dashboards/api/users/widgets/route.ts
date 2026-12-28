@@ -303,6 +303,7 @@ const userWidgetsGetDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Insufficient permissions to manage user widgets, the target user\'s organization is outside your organization visibility, or you lack the widget-assignment feature in that organization', schema: dashboardsErrorSchema },
     { status: 404, description: 'User not found', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
   ],
 }
 
@@ -323,6 +324,7 @@ const userWidgetsPutDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Insufficient permissions to manage user widgets, the target user\'s organization is outside your organization visibility, or you lack the widget-assignment feature in that organization', schema: dashboardsErrorSchema },
     { status: 404, description: 'User not found', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
   ],
 }
 

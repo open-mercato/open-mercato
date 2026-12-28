@@ -1,6 +1,7 @@
 /**
  * @jest-environment node
  */
+import * as moduleOverrides from '@open-mercato/shared/modules/overrides'
 import {
   roleWidgetSettingsSchema,
   userWidgetSettingsSchema,
@@ -162,6 +163,30 @@ describe('canAssignWidgetsInScope — org-scoped and tenant-wide write guard', (
       isSuperAdmin: true,
     })).resolves.toBe(true)
     expect(rbac.resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
+  })
+
+  test('denies even a superadmin when the feature is removed via ACL overrides', async () => {
+    const spy = jest.spyOn(moduleOverrides, 'composeAclFeatureOverrides').mockReturnValue({
+      [feature]: null,
+    })
+    try {
+      await expect(canAssignWidgetsInScope({
+        rbac: {},
+        userId: 'user-1',
+        feature,
+        scope: { tenantId, organizationId: null },
+        isSuperAdmin: true,
+      })).resolves.toBe(false)
+
+      await expect(canAssignWidgetsInScope({
+        rbac: { loadAcl: jest.fn(async () => ({ isSuperAdmin: true, features: ['*'], organizations: null })) },
+        userId: 'user-1',
+        feature,
+        scope: { tenantId, organizationId: orgB },
+      })).resolves.toBe(false)
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   test('denies org-restricted non-superadmin on tenant-wide (organizationId: null) scope', async () => {

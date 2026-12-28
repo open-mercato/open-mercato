@@ -276,6 +276,8 @@ const roleWidgetsGetDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Missing role identifier', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Insufficient permissions to manage role widgets', schema: dashboardsErrorSchema },
+    { status: 404, description: 'Role or organization not found', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
   ],
 }
 
@@ -295,6 +297,8 @@ const roleWidgetsPutDoc: OpenApiMethodDoc = {
     { status: 400, description: 'Invalid payload or unknown widgets', schema: dashboardsErrorSchema },
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Insufficient permissions to manage role widgets', schema: dashboardsErrorSchema },
+    { status: 404, description: 'Role or organization not found', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
   ],
 }
 

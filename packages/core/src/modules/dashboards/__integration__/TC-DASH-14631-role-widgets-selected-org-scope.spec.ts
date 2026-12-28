@@ -189,42 +189,21 @@ test.describe('TC-DASH-14631: Dashboard role and user widget assignment selected
       cleanups.push(() => deleteUserIfExists(request, superadminToken, targetUserOrgBId))
 
       await withCredentialIsolatedRequest(async (iso) => {
-        // Seed tenant-wide default (organizationId: null) and Org A role widget row as superadmin.
-        const seedTenantWide = await apiRequest(iso, 'PUT', API.roleWidgets, {
-          token: superadminToken,
-          headers: { cookie: 'om_selected_org=__all__' },
-          data: { roleId: targetRoleId, widgetIds: [widgetTenant] },
-        })
-        expect(seedTenantWide.status(), 'seeding tenant-wide role widgets should return 200').toBe(200)
-
-        const seedOrgA = await apiRequest(iso, 'PUT', API.roleWidgets, {
-          token: superadminToken,
-          headers: { cookie: `om_selected_org=${orgA}` },
-          data: { roleId: targetRoleId, widgetIds: [widgetOrgA] },
-        })
-        expect(seedOrgA.status(), 'seeding Org A role widgets should return 200').toBe(200)
-
-        cleanups.push(async () => {
-          await apiRequest(iso, 'PUT', API.roleWidgets, {
+        try {
+          // Seed tenant-wide default (organizationId: null) and Org A role widget row as superadmin.
+          const seedTenantWide = await apiRequest(iso, 'PUT', API.roleWidgets, {
             token: superadminToken,
             headers: { cookie: 'om_selected_org=__all__' },
-            data: { roleId: targetRoleId, widgetIds: [] },
-          }).catch(() => undefined)
-          await apiRequest(iso, 'PUT', API.roleWidgets, {
+            data: { roleId: targetRoleId, widgetIds: [widgetTenant] },
+          })
+          expect(seedTenantWide.status(), 'seeding tenant-wide role widgets should return 200').toBe(200)
+
+          const seedOrgA = await apiRequest(iso, 'PUT', API.roleWidgets, {
             token: superadminToken,
             headers: { cookie: `om_selected_org=${orgA}` },
-            data: { roleId: targetRoleId, widgetIds: [] },
-          }).catch(() => undefined)
-          await apiRequest(iso, 'PUT', API.roleWidgets, {
-            token: superadminToken,
-            headers: { cookie: `om_selected_org=${orgB}` },
-            data: { roleId: targetRoleId, widgetIds: [] },
-          }).catch(() => undefined)
-          await apiRequest(iso, 'PUT', API.userWidgets, {
-            token: superadminToken,
-            data: { userId: targetUserOrgBId, mode: 'inherit', widgetIds: [] },
-          }).catch(() => undefined)
-        })
+            data: { roleId: targetRoleId, widgetIds: [widgetOrgA] },
+          })
+          expect(seedOrgA.status(), 'seeding Org A role widgets should return 200').toBe(200)
 
         // 1. Actor (home Org A, assign-widgets ONLY in Org B) selects Org B.
         const orgBHeaders = { cookie: `om_selected_org=${orgB}` }
@@ -375,11 +354,23 @@ test.describe('TC-DASH-14631: Dashboard role and user widget assignment selected
         expect(allOrgsHomeAPut.status(), 'org-restricted home-A actor under __all__ must be denied').toBe(403)
 
         // Home-B restricted admin under __all__ stays bound to Org B, never tenant-wide (organizationId: null).
-        await apiRequest(iso, 'PUT', API.roleWidgets, {
+        const allOrgsHomeBGet = await apiRequest(iso, 'GET', `${API.roleWidgets}?roleId=${targetRoleId}`, {
           token: actorHomeBToken,
           headers: allOrgsHeaders,
-          data: { roleId: targetRoleId, widgetIds: [widgetOrgB] },
         })
+        expect(allOrgsHomeBGet.status(), 'org-restricted home-B actor GET under __all__ stays bound to Org B').toBe(200)
+        expect(await readJsonSafe<RoleWidgetsResponse>(allOrgsHomeBGet)).toMatchObject({
+          widgetIds: [widgetOrgB],
+          scope: { tenantId: resolvedTenantId, organizationId: orgB },
+        })
+
+        const allOrgsHomeBPut = await apiRequest(iso, 'PUT', API.roleWidgets, {
+          token: actorHomeBToken,
+          headers: allOrgsHeaders,
+          data: { roleId: targetRoleId, widgetIds: [widgetOrgB, widgetOrgA] },
+        })
+        expect(allOrgsHomeBPut.status(), 'org-restricted home-B actor PUT under __all__ writes only to Org B').toBe(200)
+
         expect(
           await readRoleWidgetsAsSuperadmin(iso, superadminToken, {
             roleId: targetRoleId,
@@ -387,6 +378,35 @@ test.describe('TC-DASH-14631: Dashboard role and user widget assignment selected
             organizationId: null,
           }),
         ).toMatchObject({ widgetIds: [widgetTenant], scope: { tenantId: resolvedTenantId, organizationId: null } })
+
+        expect(
+          await readRoleWidgetsAsSuperadmin(iso, superadminToken, {
+            roleId: targetRoleId,
+            tenantId: resolvedTenantId,
+            organizationId: orgA,
+          }),
+        ).toMatchObject({ widgetIds: [widgetOrgA], scope: { tenantId: resolvedTenantId, organizationId: orgA } })
+
+        expect(
+          await readRoleWidgetsAsSuperadmin(iso, superadminToken, {
+            roleId: targetRoleId,
+            tenantId: resolvedTenantId,
+            organizationId: orgB,
+          }),
+        ).toMatchObject({ widgetIds: [widgetOrgB, widgetOrgA], scope: { tenantId: resolvedTenantId, organizationId: orgB } })
+        } finally {
+          for (const orgCookie of ['__all__', orgA, orgB]) {
+            await apiRequest(iso, 'PUT', API.roleWidgets, {
+              token: superadminToken,
+              headers: { cookie: `om_selected_org=${orgCookie}` },
+              data: { roleId: targetRoleId, widgetIds: [] },
+            }).catch(() => undefined)
+          }
+          await apiRequest(iso, 'PUT', API.userWidgets, {
+            token: superadminToken,
+            data: { userId: targetUserOrgBId, mode: 'inherit', widgetIds: [] },
+          }).catch(() => undefined)
+        }
       })
     } finally {
       for (const cleanup of cleanups.reverse()) {

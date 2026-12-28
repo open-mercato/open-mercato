@@ -98,7 +98,10 @@ export async function canAssignWidgetsInScope(params: {
 }): Promise<boolean> {
   const { rbac, userId, feature, scope } = params
   if (params.isSuperAdmin === true || params.acl?.isSuperAdmin === true) {
-    return true
+    return authorizeFeatures([feature], {
+      grantedFeatures: ['*'],
+      unrestricted: true,
+    })
   }
 
   // Tenant-wide rows (organizationId === null) affect every organization in the tenant.
@@ -121,14 +124,15 @@ export async function canAssignWidgetsInScope(params: {
 
   const acl = params.acl ?? (typeof rbac.loadAcl === 'function' ? await rbac.loadAcl(userId, scope) : null)
   if (!acl) return false
-  if (acl.isSuperAdmin === true) return true
+  const isAclSuperAdmin = acl.isSuperAdmin === true
   const organizations = acl.organizations
-  const scopeAllowed = organizations == null
+  const scopeAllowed = isAclSuperAdmin
+    || organizations == null
     || organizations.includes('__all__')
     || organizations.includes(scope.organizationId)
   return authorizeFeatures([feature], {
-    grantedFeatures: acl.features ?? [],
-    unrestricted: false,
+    grantedFeatures: isAclSuperAdmin ? ['*'] : (acl.features ?? []),
+    unrestricted: isAclSuperAdmin,
     scopeAllowed,
   })
 }

@@ -27,7 +27,8 @@ export async function GET(req: Request) {
 
   const rbac = container.resolve('rbacService') as WidgetAssignmentRbacService
   const requestScope = { tenantId: auth.tenantId ?? null, organizationId: authorizedOrganizationId }
-  const acl = typeof rbac.loadAcl === 'function'
+  const acl = (authorizedOrganizationId === null || typeof rbac.userHasAllFeatures !== 'function')
+    && typeof rbac.loadAcl === 'function'
     ? await rbac.loadAcl(auth.sub, requestScope)
     : null
   const canAssignWidgets = await canAssignWidgetsInScope({
@@ -72,6 +73,7 @@ const widgetCatalogGetDoc: OpenApiMethodDoc = {
   errors: [
     { status: 401, description: 'Authentication required', schema: dashboardsErrorSchema },
     { status: 403, description: 'Insufficient permissions to view widget catalog', schema: dashboardsErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: dashboardsErrorSchema },
   ],
 }
 

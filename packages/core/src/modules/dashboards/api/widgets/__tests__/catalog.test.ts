@@ -75,11 +75,13 @@ it('evaluates assign-widgets permission in the authorized selected organization 
   const allowed = await GET(new Request('http://localhost/api/dashboards/widgets/catalog'))
   expect(allowed.status).toBe(200)
   expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['dashboards.admin.assign-widgets'], { tenantId, organizationId: orgB })
+  expect(loadAcl).not.toHaveBeenCalled()
 
   jest.mocked(resolveDashboardOrganization).mockResolvedValueOnce(orgA)
   const denied = await GET(new Request('http://localhost/api/dashboards/widgets/catalog'))
   expect(denied.status).toBe(403)
   expect(userHasAllFeatures).toHaveBeenCalledWith('user-1', ['dashboards.admin.assign-widgets'], { tenantId, organizationId: orgA })
+  expect(loadAcl).not.toHaveBeenCalled()
 })
 
 it('propagates 403/422 from resolveDashboardOrganization without loading widgets', async () => {
@@ -115,4 +117,39 @@ it('denies an org-restricted non-superadmin when authorized organization resolve
   expect(res.status).toBe(403)
   expect(resolveFeatureOrganizationAccess).toHaveBeenCalledWith('user-1', ['dashboards.admin.assign-widgets'], { tenantId })
   expect(loadAllWidgets).not.toHaveBeenCalled()
+})
+
+it('allows a superadmin when authorized organization and tenant resolve to null', async () => {
+  const loadAcl = jest.fn().mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+  jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: 'super-1', tenantId: null, orgId: null, isSuperAdmin: true } as NonNullable<
+    Awaited<ReturnType<typeof getAuthFromRequest>>
+  >)
+  jest.mocked(resolveDashboardOrganization).mockResolvedValueOnce(null)
+  jest.mocked(createRequestContainer).mockResolvedValue({
+    resolve: () => ({ loadAcl, userHasAllFeatures: jest.fn() }),
+  } as unknown as Awaited<ReturnType<typeof createRequestContainer>>)
+  jest.mocked(loadAllWidgets).mockResolvedValue([])
+
+  const res = await GET(new Request('http://localhost/api/dashboards/widgets/catalog'))
+  expect(res.status).toBe(200)
+  expect(loadAcl).toHaveBeenCalledWith('super-1', { tenantId: null, organizationId: null })
+})
+
+it('allows an unrestricted tenant-wide non-superadmin when authorized organization resolves to null', async () => {
+  const resolveFeatureOrganizationAccess = jest.fn(async () => ({ unrestricted: true }))
+  jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: 'admin-1', tenantId, orgId: null } as NonNullable<
+    Awaited<ReturnType<typeof getAuthFromRequest>>
+  >)
+  jest.mocked(resolveDashboardOrganization).mockResolvedValueOnce(null)
+  jest.mocked(createRequestContainer).mockResolvedValue({
+    resolve: () => ({
+      loadAcl: jest.fn().mockResolvedValue({ isSuperAdmin: false, features: ['dashboards.admin.assign-widgets'], organizations: null }),
+      resolveFeatureOrganizationAccess,
+    }),
+  } as unknown as Awaited<ReturnType<typeof createRequestContainer>>)
+  jest.mocked(loadAllWidgets).mockResolvedValue([])
+
+  const res = await GET(new Request('http://localhost/api/dashboards/widgets/catalog'))
+  expect(res.status).toBe(200)
+  expect(resolveFeatureOrganizationAccess).toHaveBeenCalledWith('admin-1', ['dashboards.admin.assign-widgets'], { tenantId })
 })
