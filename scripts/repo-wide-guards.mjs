@@ -176,6 +176,17 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/__tests__/search-token-sql-boundary.test.ts',
         scans: 'every packages/*/src and apps/mercato/src — operational search_tokens SQL stays in @open-mercato/search-token-provider-postgres, config.ts stays browser-safe, and provider package has zero Mercato runtime back-edges',
       },
+<<<<<<< HEAD
+=======
+      {
+        path: 'src/__tests__/gdpr-enterprise-inert.test.ts',
+        scans: 'OSS and Enterprise modules across packages/* and apps/* — Enterprise GDPR features stay inert when Enterprise modules are disabled (#11961)',
+      },
+      {
+        path: 'src/__tests__/route-auth-org-id-coverage.test.ts',
+        scans: 'every packages/*/src/modules/*/api tree and hardened scope helpers — direct auth.orgId, resolveActiveOrganizationId(auth), and resolveOrganizationScopeFilter(scope, auth) bypasses (#13899)',
+      },
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
     ],
   },
   {

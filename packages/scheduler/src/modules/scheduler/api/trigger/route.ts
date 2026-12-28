@@ -48,11 +48,50 @@ export async function POST(req: NextRequest) {
     // the validation message and the command never sees unvalidated input.
     const input = scheduleTriggerSchema.parse(body)
 
+<<<<<<< HEAD
     // Null organization scope is the supported non-CRUD shape (see
     // `ensureOrganizationScope`), and the scheduler's own worker and
     // `localSchedulerService` build their contexts the same way. The trigger
     // command performs its isolation through `resolveScheduleAccess` on the loaded
     // row, so the only consumer of these fields is the action-log row's scope.
+=======
+    let resolvedScope: Awaited<ReturnType<typeof resolveScheduleRequestScope>>
+    try {
+      resolvedScope = await resolveScheduleRequestScope({
+        container,
+        auth,
+        request: req,
+      })
+    } catch (scopeError) {
+      logger.error('Failed to resolve organization scope for manual trigger', { err: scopeError })
+      try {
+        getTelemetryRuntime()?.reportError(scopeError, {
+          module: 'scheduler',
+          code: 'scheduler.trigger_scope_resolution_failed',
+        })
+      } catch (telemetryError) {
+        logger.warn('Failed to report trigger scope error to telemetry', { err: telemetryError })
+      }
+      return NextResponse.json(
+        { error: translate('scheduler.error.trigger_failed', 'Failed to trigger schedule') },
+        { status: 500 },
+      )
+    }
+
+    if (resolvedScope.organizationScope?.selectionRejected) {
+      return NextResponse.json(
+        {
+          error: translate(
+            'directory.errors.organizationSelectionInvalid',
+            'Your selected organization is no longer available. Please re-select an organization and try again.',
+          ),
+          code: 'organization_selection_invalid',
+        },
+        { status: 422 },
+      )
+    }
+
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
     const ctx: CommandRuntimeContext = {
       container,
       auth,

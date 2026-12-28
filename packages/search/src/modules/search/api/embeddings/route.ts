@@ -6,6 +6,7 @@ import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib
 import { envDisablesAutoIndexing, resolveAutoIndexingEnabled } from '../../lib/auto-indexing'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { saveEmbeddingSettings } from '../../lib/embedding-settings'
 import {
   resolveEmbeddingConfig,
@@ -135,6 +136,15 @@ export async function GET(req: Request) {
 
   const container = await createRequestContainer()
   try {
+    const organizationId = auth.tenantId
+      ? await resolveAuthorizedOrganizationIdForRequest({
+          container,
+          auth,
+          request: req,
+          allowAllOrganizations: true,
+        })
+      : null
+
     const lockedByEnv = envDisablesAutoIndexing()
     let autoIndexingEnabled = !lockedByEnv
     if (!lockedByEnv) {
@@ -164,7 +174,7 @@ export async function GET(req: Request) {
 
     // Get document count for vector index
     const documentCount = auth.tenantId
-      ? await getVectorDocumentCount(container, auth.tenantId, auth.orgId)
+      ? await getVectorDocumentCount(container, auth.tenantId, organizationId)
       : null
 
     return toJson({
@@ -182,6 +192,14 @@ export async function GET(req: Request) {
         documentCount,
       },
     })
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(
+        error.body,
+        { status: error.status, ...(error.headers ? { headers: error.headers } : {}) },
+      )
+    }
+    throw error
   } finally {
     const disposable = container as unknown as { dispose?: () => Promise<void> }
     if (typeof disposable.dispose === 'function') {
@@ -213,6 +231,12 @@ export async function POST(req: Request) {
       userId: auth.sub,
       tenantId: auth.tenantId,
       features: ['search.embeddings.manage'],
+    })
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
     })
     let service: ModuleConfigService
     try {
@@ -358,7 +382,7 @@ export async function POST(req: Request) {
 
     // Get updated document count
     const updatedDocumentCount = auth.tenantId
-      ? await getVectorDocumentCount(container, auth.tenantId, auth.orgId)
+      ? await getVectorDocumentCount(container, auth.tenantId, organizationId)
       : null
 
     const { source: embeddingConfigSource } = await resolveEmbeddingConfigResult(container, {
@@ -381,7 +405,12 @@ export async function POST(req: Request) {
       },
     })
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(
+        error.body,
+        { status: error.status, ...(error.headers ? { headers: error.headers } : {}) },
+      )
+    }
     reportSearchError('search.embeddings.update', error, 'search.embedding_settings_update_failed')
     searchError('search.embeddings.update', 'failed', {
       error: error instanceof Error ? error.message : error,

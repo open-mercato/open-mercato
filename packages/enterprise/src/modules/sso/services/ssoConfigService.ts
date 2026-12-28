@@ -172,6 +172,9 @@ export class SsoConfigService {
   }
 
   async create(scope: SsoAdminScope, input: SsoConfigAdminCreateInput): Promise<SsoConfigPublic> {
+    if (!scope.isSuperAdmin && !scope.organizationId) {
+      throw new SsoConfigError('Organization context is required', 403, { key: 'sso.errors.organizationRequired' })
+    }
     const result = await this.em.transactional(async (tx) => {
       const orgId = scope.isSuperAdmin ? input.organizationId : scope.organizationId!
       const tenId = scope.isSuperAdmin ? (input.tenantId ?? null) : scope.tenantId
@@ -281,6 +284,7 @@ export class SsoConfigService {
       const tx = txEm as EntityManager
       await this.lockActiveDomainMutation(tx, id)
       const target = await this.resolveConfig(scope, id, tx, true)
+      await this.authorizeFeature(tx, target, scope, 'sso.config.manage')
       await enforceConfigVersion(target, context)
 
       if (target.isActive) {
@@ -308,6 +312,7 @@ export class SsoConfigService {
       const config = await this.resolveConfig(scope, id, tx, true)
 
       if (active) await this.authorizeConfiguration(tx, config, scope)
+      else await this.authorizeFeature(tx, config, scope, 'sso.config.manage')
       await enforceConfigVersion(config, context)
 
       if (active) {
@@ -717,6 +722,19 @@ export class SsoConfigService {
       throw forbidden(translate('sso.errors.authorizationDenied', 'SSO authorization is unavailable.'))
     }
     await this.ssoAuthorizationService.assertConfiguration(em, config, scope.actorUserId ?? null)
+  }
+
+  private async authorizeFeature(
+    em: EntityManager,
+    config: SsoConfig,
+    scope: SsoAdminScope,
+    feature: 'sso.config.manage' | 'sso.scim.manage',
+  ): Promise<void> {
+    if (!this.ssoAuthorizationService) {
+      const { translate } = await resolveTranslations()
+      throw forbidden(translate('sso.errors.authorizationDenied', 'SSO authorization is unavailable.'))
+    }
+    await this.ssoAuthorizationService.assertFeature(em, config, scope.actorUserId ?? null, feature)
   }
 
   private async testConnectionInternal(config: SsoConfig): Promise<{ ok: boolean; error?: string }> {

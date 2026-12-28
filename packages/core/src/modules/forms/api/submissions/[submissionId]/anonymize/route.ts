@@ -17,6 +17,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthorizedFormsScope } from '../../../authorized-scope'
 import { AnonymizeService, AnonymizeServiceError, isAnonymizeServiceError } from '../../../../services/anonymize-service'
 import {
   resolveAccessAuditActorId,
@@ -52,7 +53,7 @@ export async function POST(
   if (!auth) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
   }
-  if (!auth.tenantId || !auth.orgId) {
+  if (!auth.tenantId) {
     return NextResponse.json({ error: 'Tenant scope required' }, { status: 403 })
   }
   const params = await Promise.resolve(context.params)
@@ -76,17 +77,19 @@ export async function POST(
   }
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
   const service = container.resolve('formsAnonymizeService') as AnonymizeService
   const auditor = container.resolve('formsAccessAuditLogger') as AccessAuditLogger
   const em = container.resolve('em') as Parameters<AccessAuditLogger['log']>[0]
 
   try {
     const result = await service.anonymize(submissionId, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      tenantId: resolvedScope.tenantId,
+      organizationId: resolvedScope.organizationId,
     })
     await auditor.log(em, {
-      organizationId: auth.orgId,
+      organizationId: resolvedScope.organizationId,
       submissionId,
       accessedBy: resolveAccessAuditActorId(auth),
       accessPurpose: 'anonymize',

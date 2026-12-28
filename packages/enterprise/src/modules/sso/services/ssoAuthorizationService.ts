@@ -35,18 +35,61 @@ export class SsoAuthorizationService {
     private readonly rbacService: RbacService,
   ) {}
 
-  async resolveTenant(em: EntityManager, config: SsoConfig): Promise<string> {
+  async resolveTenant(em: EntityManager, target: Pick<SsoConfig, 'organizationId' | 'tenantId'>): Promise<string> {
     const organization = await findOneWithDecryption(
       em ?? this.em,
       Organization,
-      { id: config.organizationId, deletedAt: null },
+      { id: target.organizationId, deletedAt: null },
       { refresh: true },
-      { tenantId: null, organizationId: config.organizationId },
+      { tenantId: null, organizationId: target.organizationId },
     )
     const tenantId = relationId(organization?.tenant)
-    if (!tenantId || (config.tenantId != null && config.tenantId !== tenantId)) {
+    if (!tenantId || (target.tenantId != null && target.tenantId !== tenantId)) {
       return denyAuthorization()
     }
+    return tenantId
+  }
+
+  async assertFeature(
+    em: EntityManager,
+    target: Pick<SsoConfig, 'organizationId' | 'tenantId'>,
+    actorUserId: string | null | undefined,
+    feature: 'sso.config.manage' | 'sso.scim.manage' = 'sso.config.manage',
+  ): Promise<string> {
+    if (
+      !em.isInTransaction()
+      || typeof this.rbacService?.loadAclWithEntityManager !== 'function'
+      || typeof this.rbacService?.userHasAllFeaturesWithEntityManager !== 'function'
+    ) {
+      return denyAuthorization()
+    }
+
+    const normalizedActorId = normalizeId(actorUserId)
+    if (!normalizedActorId) return denyAuthorization()
+
+    const tenantId = await this.resolveTenant(em, target)
+    const scope = { tenantId, organizationId: target.organizationId }
+
+    const actor = await findOneWithDecryption(
+      em,
+      User,
+      { id: normalizedActorId, deletedAt: null, kind: 'human', isConfirmed: true },
+      { refresh: true },
+      { tenantId: null, organizationId: null },
+    )
+    if (!actor) return denyAuthorization()
+    if (await isSsoUserDeactivated(em, {
+      userId: actor.id,
+      tenantId: actor.tenantId ?? null,
+      organizationId: actor.organizationId ?? null,
+    })) return denyAuthorization()
+
+    const actorAcl = await this.rbacService.loadAclWithEntityManager(em, actor.id, scope)
+    if (!actorAcl.isSuperAdmin && actor.tenantId !== tenantId) return denyAuthorization()
+    if (!await this.rbacService.userHasAllFeaturesWithEntityManager(em, actor.id, [feature], scope)) {
+      return denyAuthorization()
+    }
+
     return tenantId
   }
 

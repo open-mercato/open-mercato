@@ -7,7 +7,16 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
+<<<<<<< HEAD
     resolve: () => ({ exportSubject: async () => ({ document: {}, submissionIds: [] }) }),
+=======
+    resolve: (name: string) => {
+      if (name === 'formsExportService') return { exportSubject: mockExportSubject }
+      if (name === 'formsAccessAuditLogger') return { log: jest.fn() }
+      if (name === 'em') return {}
+      throw new Error(`Unexpected dependency: ${name}`)
+    },
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
   })),
 }))
 
