@@ -54,8 +54,8 @@ Worked example for the reference load: 12,000 runs/day × 60 s ≈ 720,000 busy-
 
 | Env var | Default | Queue | Meaning |
 |---|---|---|---|
-| `WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY` | `5` | `workflow-invoke-agent` | Per-process concurrency of the dedicated agent-job worker. This is the primary throughput knob for agent runs. |
-| `WORKERS_WORKFLOW_ACTIVITIES_CONCURRENCY` | `1` | `workflow-activities` | Per-process concurrency of the general workflow-activities worker (timers, emails, API calls, sub-workflow resume). |
+| `WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY` | `5` | `workflow-invoke-agent` | Per-process concurrency of the dedicated agent-job worker (positive integer `1`–`20`). This is the primary throughput knob for agent runs. |
+| `WORKERS_WORKFLOW_ACTIVITIES_CONCURRENCY` | `5` | `workflow-activities` | Per-process concurrency of the general workflow-activities worker (timers, emails, API calls, task SLA, sub-workflow resume, error handlers; positive integer `1`–`20`, falls back to legacy `WORKFLOW_WORKER_CONCURRENCY` when unset). |
 
 `INVOKE_AGENT` jobs run on the dedicated `workflow-invoke-agent` queue so minute-long LLM runs cannot starve the fast housekeeping activities on `workflow-activities`. Tune the two independently; there is rarely a reason to raise the activities concurrency for agent load.
 

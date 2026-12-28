@@ -151,6 +151,8 @@ export interface WorkflowActivityJobErrorHandler extends WorkflowActivityJobBase
   // 1-based nesting level of the handler being started; capped by
   // WORKFLOW_MAX_ERROR_HANDLER_DEPTH so a failing handler never recurses.
   depth: number
+  // Parent instance retryCount when this failure was scheduled (idempotency epoch).
+  retryCount?: number
 }
 
 export type WorkflowActivityJob =
