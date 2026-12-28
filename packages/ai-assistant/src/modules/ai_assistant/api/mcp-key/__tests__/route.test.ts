@@ -215,6 +215,34 @@ describe('POST /api/ai_assistant/mcp-key', () => {
     expect(reportErrorMock).not.toHaveBeenCalled()
   })
 
+  it('fails closed with 403 when resolved organization falls outside allowedIds for a non-superadmin', async () => {
+    authMock.mockResolvedValueOnce({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-a' })
+    resolveAuthorizedOrgMock.mockResolvedValueOnce('org-a')
+    resolveOrgScopeMock.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      allowedIds: ['org-b'],
+      filterIds: ['org-b'],
+    })
+
+    const mismatchResp = await POST(buildRequest({ name: 'Out Of Scope Org A' }))
+    expect(mismatchResp.status).toBe(403)
+
+    authMock.mockResolvedValueOnce({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-a' })
+    resolveAuthorizedOrgMock.mockResolvedValueOnce(null)
+    resolveOrgScopeMock.mockResolvedValueOnce({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      allowedIds: ['org-b'],
+      filterIds: ['org-b'],
+    })
+
+    const nullOrgResp = await POST(buildRequest({ name: 'Null Org For Restricted User' }))
+    expect(nullOrgResp.status).toBe(403)
+    expect(createApiKeyMock).not.toHaveBeenCalled()
+    expect(reportErrorMock).not.toHaveBeenCalled()
+  })
+
   it('fails closed with 422 (not 401) for a superadmin with a stale/invalid selected organization cookie', async () => {
     authMock.mockResolvedValueOnce({
       sub: 'superadmin-1',

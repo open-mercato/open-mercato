@@ -1,5 +1,7 @@
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -45,6 +47,13 @@ async function resolveMcpKeyScopeContext(context: {
   const actorOrgId = 'actorOrgId' in context.auth ? context.auth.actorOrgId : undefined
   const preserveFloatingOwner = context.auth.orgId === null && !actorOrgId && !scope.selectedId
   const organizationId = preserveFloatingOwner ? null : authorizedOrgId
+  if (!preserveFloatingOwner && !isOrganizationAccessAllowed({
+    isSuperAdmin: isSuperAdminAuth(context.auth),
+    allowedOrganizationIds: scope.allowedIds ?? null,
+    targetOrganizationId: organizationId,
+  })) {
+    throw forbidden()
+  }
   return { organizationId, scope }
 }
 
