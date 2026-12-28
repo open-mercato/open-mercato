@@ -53,9 +53,11 @@ jest.mock('@open-mercato/shared/lib/commands/flush', () => ({
   }),
 }))
 
+const translateMock = jest.fn((key: string, fallback?: string) => fallback ?? key)
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
-    translate: (key: string, fallback?: string) => fallback ?? key,
+    translate: (key: string, fallback?: string) => translateMock(key, fallback),
   })),
 }))
 
@@ -321,6 +323,7 @@ describe('perspectives API routes authorized organization scoping', () => {
       error: 'Forbidden',
       requiredFeatures: ['perspectives.role_defaults'],
     })
+    expect(translateMock).toHaveBeenCalledWith('api.errors.forbidden', 'Forbidden')
     expect(saveUserPerspectiveMock).not.toHaveBeenCalled()
     expect(saveRolePerspectivesMock).not.toHaveBeenCalled()
     expect(clearRolePerspectivesMock).not.toHaveBeenCalled()
@@ -615,6 +618,11 @@ describe('perspectives API routes authorized organization scoping', () => {
         { params: { tableId: TABLE_ID, roleId: TARGET_ROLE_ID } },
       )
       expect(delRoleRes.status).toBe(403)
+      await expect(delRoleRes.json()).resolves.toEqual({
+        error: 'Forbidden',
+        requiredFeatures: ['perspectives.role_defaults'],
+      })
+      expect(translateMock).toHaveBeenCalledWith('api.errors.forbidden', 'Forbidden')
     }
 
     expect(saveUserPerspectiveMock).not.toHaveBeenCalled()

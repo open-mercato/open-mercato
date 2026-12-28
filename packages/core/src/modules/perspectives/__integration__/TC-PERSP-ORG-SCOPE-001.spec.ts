@@ -98,6 +98,7 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
     let scopedPersonalOrgAId: string | null = null;
     let scopedPersonalOrgBId: string | null = null;
     let scopedUserToken: string | null = null;
+    let primaryError: unknown = null;
 
     try {
       orgAId = await createOrganizationFixture(request, superadminToken, {
@@ -216,11 +217,11 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
       adminPersonalOrgBId = (await readJsonSafe<SavePerspectiveResponse>(seedOrgB))?.perspective?.id ?? null;
 
       expect(
-        (await fetchRolePerspectivesForRole(request, orgAMemberToken, orgAId, tableId, targetRoleId)).map((r) => r.name),
+        (await fetchRolePerspectivesForRole(request, orgAMemberToken, orgAId, tableId, targetRoleId)).map((entry) => entry.name),
         'Org A member sees seeded Org A role perspective',
       ).toContain(`Org A Default ${stamp}`);
       expect(
-        (await fetchRolePerspectivesForRole(request, orgBMemberToken, orgBId, tableId, targetRoleId)).map((r) => r.name),
+        (await fetchRolePerspectivesForRole(request, orgBMemberToken, orgBId, tableId, targetRoleId)).map((entry) => entry.name),
         'Org B member sees seeded Org B role perspective',
       ).toContain(`Org B Default ${stamp}`);
 
@@ -299,7 +300,7 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
         'Org B role perspective was cleared',
       ).toHaveLength(0);
       expect(
-        (await fetchRolePerspectivesForRole(request, orgAMemberToken, orgAId, tableId, targetRoleId)).map((r) => r.name),
+        (await fetchRolePerspectivesForRole(request, orgAMemberToken, orgAId, tableId, targetRoleId)).map((entry) => entry.name),
         'Org A role perspective must remain untouched when Org B is selected',
       ).toEqual([`Org A Default ${stamp}`]);
 
@@ -323,11 +324,11 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
       scopedPersonalOrgBId = (await readJsonSafe<SavePerspectiveResponse>(saveRoleInOrgB))?.perspective?.id ?? null;
 
       expect(
-        (await fetchRolePerspectivesForRole(request, orgBMemberToken, orgBId, tableId, targetRoleId)).map((r) => r.name),
+        (await fetchRolePerspectivesForRole(request, orgBMemberToken, orgBId, tableId, targetRoleId)).map((entry) => entry.name),
         'Org B receives the newly applied role perspective',
       ).toEqual([`Scoped Org B Role View ${stamp}`]);
       expect(
-        (await fetchRolePerspectivesForRole(request, orgAMemberToken, orgAId, tableId, targetRoleId)).map((r) => r.name),
+        (await fetchRolePerspectivesForRole(request, orgAMemberToken, orgAId, tableId, targetRoleId)).map((entry) => entry.name),
         'Org A still has only its original role perspective',
       ).toEqual([`Org A Default ${stamp}`]);
 
@@ -352,7 +353,7 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
         'Org B role perspective was cleared via clearRoleIds',
       ).toHaveLength(0);
       expect(
-        (await fetchRolePerspectivesForRole(request, orgAMemberToken, orgAId, tableId, targetRoleId)).map((r) => r.name),
+        (await fetchRolePerspectivesForRole(request, orgAMemberToken, orgAId, tableId, targetRoleId)).map((entry) => entry.name),
         'Org A role perspective still untouched after Org B clearRoleIds',
       ).toEqual([`Org A Default ${stamp}`]);
 
@@ -440,64 +441,110 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
       );
       expect([403, 422], 'DELETE role perspective with outside-scope org fails closed').toContain(outsideDeleteRole.status());
       expect(outsideDeleteRole.headers()['set-cookie'] ?? '').not.toContain('om_selected_org=;');
+    } catch (error) {
+      primaryError = error;
+      throw error;
     } finally {
+      const cleanupErrors: string[] = [];
+      const deletePerspectiveFixture = async (
+        label: string,
+        path: string,
+        token: string,
+        selectedOrgId: string,
+      ) => {
+        try {
+          const response = await apiRequestWithSelectedOrg(request, 'DELETE', path, {
+            token,
+            selectedOrgId,
+          });
+          if (response.status() !== 200 && response.status() !== 404) {
+            let details = '';
+            try {
+              details = (await response.text()).slice(0, 300);
+            } catch (readError) {
+              details = `[unreadable body: ${readError instanceof Error ? readError.message : String(readError)}]`;
+            }
+            cleanupErrors.push(`${label} returned HTTP ${response.status()}${details ? ` (${details})` : ''}`);
+          }
+        } catch (error) {
+          cleanupErrors.push(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      };
+
+      const runFixtureTeardown = async (label: string, teardown: () => Promise<void>) => {
+        try {
+          await teardown();
+        } catch (error) {
+          cleanupErrors.push(`${label} failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      };
+
       if (scopedUserToken && scopedPersonalOrgAId && orgAId) {
-        await apiRequestWithSelectedOrg(
-          request,
-          'DELETE',
+        await deletePerspectiveFixture(
+          'delete scoped personal perspective (Org A)',
           `/api/perspectives/${encodeURIComponent(tableId)}/${encodeURIComponent(scopedPersonalOrgAId)}`,
-          { token: scopedUserToken, selectedOrgId: orgAId },
-        ).catch(() => {});
+          scopedUserToken,
+          orgAId,
+        );
       }
       if (scopedUserToken && scopedPersonalOrgBId && orgBId) {
-        await apiRequestWithSelectedOrg(
-          request,
-          'DELETE',
+        await deletePerspectiveFixture(
+          'delete scoped personal perspective (Org B)',
           `/api/perspectives/${encodeURIComponent(tableId)}/${encodeURIComponent(scopedPersonalOrgBId)}`,
-          { token: scopedUserToken, selectedOrgId: orgBId },
-        ).catch(() => {});
+          scopedUserToken,
+          orgBId,
+        );
       }
       if (adminPersonalOrgAId && orgAId) {
-        await apiRequestWithSelectedOrg(
-          request,
-          'DELETE',
+        await deletePerspectiveFixture(
+          'delete admin personal perspective (Org A)',
           `/api/perspectives/${encodeURIComponent(tableId)}/${encodeURIComponent(adminPersonalOrgAId)}`,
-          { token: adminToken, selectedOrgId: orgAId },
-        ).catch(() => {});
+          adminToken,
+          orgAId,
+        );
       }
       if (adminPersonalOrgBId && orgBId) {
-        await apiRequestWithSelectedOrg(
-          request,
-          'DELETE',
+        await deletePerspectiveFixture(
+          'delete admin personal perspective (Org B)',
           `/api/perspectives/${encodeURIComponent(tableId)}/${encodeURIComponent(adminPersonalOrgBId)}`,
-          { token: adminToken, selectedOrgId: orgBId },
-        ).catch(() => {});
+          adminToken,
+          orgBId,
+        );
       }
       if (targetRoleId && orgAId) {
-        await apiRequestWithSelectedOrg(
-          request,
-          'DELETE',
+        await deletePerspectiveFixture(
+          'clear target role perspectives (Org A)',
           `/api/perspectives/${encodeURIComponent(tableId)}/roles/${encodeURIComponent(targetRoleId)}`,
-          { token: adminToken, selectedOrgId: orgAId },
-        ).catch(() => {});
+          adminToken,
+          orgAId,
+        );
       }
       if (targetRoleId && orgBId) {
-        await apiRequestWithSelectedOrg(
-          request,
-          'DELETE',
+        await deletePerspectiveFixture(
+          'clear target role perspectives (Org B)',
           `/api/perspectives/${encodeURIComponent(tableId)}/roles/${encodeURIComponent(targetRoleId)}`,
-          { token: adminToken, selectedOrgId: orgBId },
-        ).catch(() => {});
+          adminToken,
+          orgBId,
+        );
       }
-      await deleteUserIfExists(request, superadminToken, scopedUserId);
-      await deleteUserIfExists(request, superadminToken, orgAMemberId);
-      await deleteUserIfExists(request, superadminToken, orgBMemberId);
-      await deleteRoleIfExists(request, superadminToken, targetRoleId);
-      await deleteRoleIfExists(request, superadminToken, useBothOrgsRoleId);
-      await deleteRoleIfExists(request, superadminToken, orgBDefaultsRoleId);
-      await deleteOrganizationIfExists(request, superadminToken, orgAId);
-      await deleteOrganizationIfExists(request, superadminToken, orgBId);
-      await deleteOrganizationIfExists(request, superadminToken, orgOutsideId);
+      await runFixtureTeardown('delete scoped user', () => deleteUserIfExists(request, superadminToken, scopedUserId));
+      await runFixtureTeardown('delete Org A member', () => deleteUserIfExists(request, superadminToken, orgAMemberId));
+      await runFixtureTeardown('delete Org B member', () => deleteUserIfExists(request, superadminToken, orgBMemberId));
+      await runFixtureTeardown('delete target role', () => deleteRoleIfExists(request, superadminToken, targetRoleId));
+      await runFixtureTeardown('delete use-both-orgs role', () => deleteRoleIfExists(request, superadminToken, useBothOrgsRoleId));
+      await runFixtureTeardown('delete Org B defaults role', () => deleteRoleIfExists(request, superadminToken, orgBDefaultsRoleId));
+      await runFixtureTeardown('delete Org A', () => deleteOrganizationIfExists(request, superadminToken, orgAId));
+      await runFixtureTeardown('delete Org B', () => deleteOrganizationIfExists(request, superadminToken, orgBId));
+      await runFixtureTeardown('delete outside Org C', () => deleteOrganizationIfExists(request, superadminToken, orgOutsideId));
+
+      if (cleanupErrors.length > 0) {
+        const message = `Fixture cleanup failures:\n- ${cleanupErrors.join('\n- ')}`;
+        if (primaryError) {
+          const primaryMessage = primaryError instanceof Error ? primaryError.message : String(primaryError);
+          throw new Error(`${primaryMessage}\n\n${message}`, { cause: primaryError });
+        }
+        expect(cleanupErrors, message).toEqual([]);
+      }
     }
   });
 });

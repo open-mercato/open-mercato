@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { clearRolePerspectives } from '@open-mercato/core/modules/perspectives/services/perspectiveService'
 import {
@@ -82,7 +83,11 @@ export async function DELETE(req: Request, ctx: { params: { tableId: string; rol
       organizationId: null,
     })
     if (!canClearTenantWide) {
-      return NextResponse.json({ error: 'Forbidden', requiredFeatures: ['perspectives.role_defaults'] }, { status: 403 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { error: translate('api.errors.forbidden', 'Forbidden'), requiredFeatures: ['perspectives.role_defaults'] },
+        { status: 403 },
+      )
     }
   }
 

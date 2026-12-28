@@ -214,7 +214,11 @@ export async function POST(req: Request, ctx: { params: { tableId: string } }) {
     })
 
     if (!canApplyToRoles) {
-      return NextResponse.json({ error: 'Forbidden', requiredFeatures: ['perspectives.role_defaults'] }, { status: 403 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { error: translate('api.errors.forbidden', 'Forbidden'), requiredFeatures: ['perspectives.role_defaults'] },
+        { status: 403 },
+      )
     }
 
     const roleScope = auth.tenantId
