@@ -149,6 +149,7 @@ const getMethodDoc: OpenApiMethodDoc = {
     schema: z.object({ ok: z.literal(true), items: z.array(demoAccountSchema) }),
   }],
   errors: [
+    { status: 400, description: 'Organization scope required', schema: errorSchema },
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },

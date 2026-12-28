@@ -119,6 +119,17 @@ test('TC-CACC-14620: admin users-invite and demo-accounts scope to the authorize
     const otherInvitationId = expectId(otherInviteBody?.invitation?.id, 'other invitation id')
     createdInvitations.push({ id: otherInvitationId, organizationId: otherOrgId })
 
+    // Superadmin selecting otherOrgId sees otherOrgId's invitation and NOT homeOrgId's invitation.
+    const superadminOtherList = await apiRequest(request, 'GET', '/api/customer_accounts/admin/users-invite?pageSize=50', {
+      token: superadminToken,
+      headers: select(otherOrgId),
+    })
+    expect(superadminOtherList.status()).toBe(200)
+    const superadminOtherBody = await readJsonSafe<{ items?: Array<{ email?: string }> }>(superadminOtherList)
+    const superadminOtherEmails = (superadminOtherBody?.items ?? []).map((item) => item.email)
+    expect(superadminOtherEmails).toContain(otherInviteEmail)
+    expect(superadminOtherEmails).not.toContain(homeInviteEmail)
+
     // Selecting otherOrgId lists ONLY otherOrgId invitations (never homeOrgId invitations).
     const listOtherRes = await apiRequest(request, 'GET', '/api/customer_accounts/admin/users-invite?pageSize=50', {
       token: otherOrgOnlyToken,

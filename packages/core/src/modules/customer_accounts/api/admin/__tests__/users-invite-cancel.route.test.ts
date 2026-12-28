@@ -215,4 +215,23 @@ describe('admin invitation cancellation', () => {
     expect(metadata.DELETE).toEqual({ requireAuth: true, requireFeatures: ['customer_accounts.invite'] })
     expect(openApi.methods?.DELETE?.responses).toEqual(expect.arrayContaining([expect.objectContaining({ status: 200 })]))
   })
+
+  it('honors ctx.selectedOrganizationId in cancelInvitationCommand even when auth.orgId is the home organization', async () => {
+    const selectedId = '77777777-7777-4777-8777-777777777777'
+    const nativeUpdate = jest.fn(async () => 1)
+    mockRealInvitationService = new CustomerInvitationService({ nativeUpdate } as unknown as EntityManager)
+    const result = await cancelInvitationCommand.execute(
+      { id: invitationId },
+      {
+        container: mockContainer as unknown as CommandRuntimeContext['container'],
+        auth: { sub: staffUserId, tenantId, orgId: organizationId },
+        organizationScope: { tenantId, selectedId, filterIds: [selectedId], allowedIds: [selectedId] },
+        selectedOrganizationId: selectedId,
+        organizationIds: [selectedId],
+      },
+    )
+    expect(result).toEqual({ cancelled: true, tenantId, organizationId: selectedId })
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith(staffUserId, ['customer_accounts.invite'], { tenantId, organizationId: selectedId })
+    expect(nativeUpdate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: invitationId, tenantId, organizationId: selectedId }), { cancelledAt: expect.any(Date) })
+  })
 })
