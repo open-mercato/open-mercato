@@ -40,8 +40,8 @@ beforeEach(() => {
   enqueueMock.mockReset().mockResolvedValue('job-1')
 })
 
-describe('executeInvokeAgent __files context filtering (characterization)', () => {
-  it('currently strips both __files and other __* keys on the inline parallel-branch path', async () => {
+describe('executeInvokeAgent __files context filtering', () => {
+  it('preserves __files while stripping other __* keys on the inline parallel-branch path', async () => {
     const invokeAgentForWorkflow = jest.fn().mockResolvedValue({ kind: 'research', data: { ok: true } })
     const em = {} as EntityManager
     const container = {
@@ -61,12 +61,15 @@ describe('executeInvokeAgent __files context filtering (characterization)', () =
 
     expect(invokeAgentForWorkflow).toHaveBeenCalledWith(
       expect.objectContaining({
-        input: { dealId: 'deal-1' },
+        input: {
+          dealId: 'deal-1',
+          __files: { attachments: [{ attachmentId: ATTACHMENT_ID }] },
+        },
       }),
     )
   })
 
-  it('currently strips both __files and other __* keys on the queued path', async () => {
+  it('preserves __files while stripping other __* keys on the queued path', async () => {
     const em = {} as EntityManager
     const container = {
       resolve: jest.fn((name: string) => (name === 'agentWorkflowBridge' ? { invokeAgentForWorkflow: jest.fn() } : em)),
@@ -85,6 +88,9 @@ describe('executeInvokeAgent __files context filtering (characterization)', () =
 
     expect(enqueueMock).toHaveBeenCalledTimes(1)
     const [job] = enqueueMock.mock.calls[0] as [WorkflowActivityJobInvokeAgent]
-    expect(job.input).toEqual({ dealId: 'deal-1' })
+    expect(job.input).toEqual({
+      dealId: 'deal-1',
+      __files: { attachments: [{ attachmentId: ATTACHMENT_ID }] },
+    })
   })
 })
