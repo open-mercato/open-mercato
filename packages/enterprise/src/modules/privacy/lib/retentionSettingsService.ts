@@ -67,7 +67,7 @@ export type RegisteredRetentionClass = {
   /** Documentation-recommended starting period in days, or `null` when controller-defined. */
   recommendedDays: number | null
   /** Declarative installation-wide default window descriptor, or `null` when none applies. */
-  installationDefault: PrivacyRetentionInstallationDefault | null
+  installationDefault?: PrivacyRetentionInstallationDefault | null
   labelKey: string | null
 }
 
@@ -82,7 +82,7 @@ export type PrivacyRetentionSettingItem = {
   minDays: number
   recommendedDays: number | null
   /** Active installation-wide default window in days from `.env`, or `null` when unset/disabled. */
-  installationDefaultDays: number | null
+  installationDefaultDays?: number | null
   labelKey: string | null
 }
 
@@ -224,7 +224,7 @@ function parseStoredRetentionDays(raw: unknown): number | null {
 }
 
 function resolveInstallationDefaultDays(
-  descriptor: PrivacyRetentionInstallationDefault | null,
+  descriptor: PrivacyRetentionInstallationDefault | null | undefined,
   env?: RetentionEnv,
 ): number | null {
   if (!descriptor) return null
