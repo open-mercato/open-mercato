@@ -272,3 +272,147 @@ describe('extractUndoPayload', () => {
     })
   })
 })
+
+describe('disconnectChannelCommand authorizeReplay', () => {
+  const OWNER_ID = '22222222-2222-4222-8222-222222222222'
+  const ADMIN_ID = '99999999-9999-4999-8999-999999999999'
+  const TENANT_ID = '33333333-3333-4333-8333-333333333333'
+  const OTHER_TENANT_ID = '44444444-4444-4444-8444-444444444444'
+  const CHANNEL_ID = '11111111-1111-4111-8111-111111111111'
+
+  function makeReplayCtx(options: {
+    sub?: string | null
+    tenantId?: string | null
+    isApiKey?: boolean
+    channel?: Record<string, unknown> | null
+  }) {
+    const em = {
+      findOne: jest.fn(async () => options.channel ?? null),
+      find: jest.fn(async () => (options.channel ? [options.channel] : [])),
+    }
+    return {
+      container: {
+        resolve: ((name: string) => (name === 'em' ? { fork: () => em } : null)) as <T>(name: string) => T,
+      },
+      auth: options.sub === null
+        ? null
+        : {
+            sub: options.sub ?? OWNER_ID,
+            tenantId: options.tenantId === undefined ? TENANT_ID : options.tenantId,
+            orgId: null,
+            roles: ['admin'],
+            ...(options.isApiKey ? { isApiKey: true } : {}),
+          },
+      organizationScope: null,
+      selectedOrganizationId: null,
+      organizationIds: null,
+    } as never
+  }
+
+  const baseLogEntry = {
+    tenantId: TENANT_ID,
+    organizationId: null,
+    actorUserId: OWNER_ID,
+    resourceId: CHANNEL_ID,
+    commandPayload: {
+      undo: {
+        channelId: CHANNEL_ID,
+        tenantId: TENANT_ID,
+        previousStatus: 'connected',
+        previousIsActive: true,
+        previousIsPrimary: false,
+        previousCredentialsRef: 'cred-1',
+        previousLastError: null,
+      },
+    },
+  } as never
+
+  it('allows the personal channel owner on undo and redo', async () => {
+    const channel = { id: CHANNEL_ID, tenantId: TENANT_ID, userId: OWNER_ID }
+    await expect(
+      disconnectChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: OWNER_ID, channel }),
+        logEntry: baseLogEntry,
+      }),
+    ).resolves.toBeUndefined()
+
+    await expect(
+      disconnectChannelCommand.authorizeReplay!({
+        operation: 'redo',
+        input: { channelId: CHANNEL_ID, userId: OWNER_ID, scope: { tenantId: TENANT_ID, organizationId: null } },
+        ctx: makeReplayCtx({ sub: OWNER_ID, channel }),
+        logEntry: baseLogEntry,
+      }),
+    ).resolves.toBeUndefined()
+  })
+
+  it('rejects an admin or other user with 403 on undo and redo', async () => {
+    const channel = { id: CHANNEL_ID, tenantId: TENANT_ID, userId: OWNER_ID }
+    await expect(
+      disconnectChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: ADMIN_ID, channel }),
+        logEntry: baseLogEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      disconnectChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: ADMIN_ID, channel }),
+        logEntry: { ...(baseLogEntry as Record<string, unknown>), actorUserId: null } as never,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      disconnectChannelCommand.authorizeReplay!({
+        operation: 'redo',
+        input: { channelId: CHANNEL_ID, userId: OWNER_ID, scope: { tenantId: TENANT_ID, organizationId: null } },
+        ctx: makeReplayCtx({ sub: ADMIN_ID, channel }),
+        logEntry: baseLogEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+  })
+
+  it('fails closed with 403 for shared channel, API key, missing auth, or cross-tenant replay', async () => {
+    await expect(
+      disconnectChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: OWNER_ID, channel: { id: CHANNEL_ID, tenantId: TENANT_ID, userId: null } }),
+        logEntry: baseLogEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      disconnectChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: OWNER_ID, isApiKey: true, channel: { id: CHANNEL_ID, tenantId: TENANT_ID, userId: OWNER_ID } }),
+        logEntry: baseLogEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      disconnectChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: null, channel: { id: CHANNEL_ID, tenantId: TENANT_ID, userId: OWNER_ID } }),
+        logEntry: baseLogEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      disconnectChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: OWNER_ID, tenantId: OTHER_TENANT_ID, channel: { id: CHANNEL_ID, tenantId: TENANT_ID, userId: OWNER_ID } }),
+        logEntry: baseLogEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+  })
+})
