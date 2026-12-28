@@ -1,36 +1,43 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
-import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   deleteAttachmentIfExists,
-  deleteAttachmentPartitionIfExists,
   uploadAttachmentFixture,
 } from '@open-mercato/core/helpers/integration/attachmentsFixtures'
 
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+
 const PDF_MIME_TYPE = 'application/pdf'
 
-type ExtractionPartition = { code: string; id: string }
+type ExtractionPartition = { code: string; id: string; tenantId: string; organizationId: string }
 
-async function createExtractionPartitionFixture(
-  request: APIRequestContext,
-  token: string,
-): Promise<ExtractionPartition> {
-  const code = `qa_pdf_form_budget_${Date.now()}`
-  const createResponse = await apiRequest(request, 'POST', '/api/attachments/partitions', {
-    token,
-    data: {
-      code,
-      title: 'QA PDF nested form budget',
-      isPublic: false,
-      requiresOcr: true,
-      storageDriver: 'local',
-    },
-  })
-  expect(createResponse.status(), 'POST /api/attachments/partitions should return 201').toBe(201)
-  const createBody = await readJsonSafe<{ item?: { id?: string } }>(createResponse)
-  const id = expectId(createBody?.item?.id, 'Extraction partition fixture should include item.id')
-  return { code, id }
+async function createExtractionPartitionFixture(token: string): Promise<ExtractionPartition> {
+  expect(process.env.OM_INTEGRATION_TEST, 'Requires the owned ephemeral integration runner').toBe('true')
+  expect(process.env.DATABASE_URL?.trim(), 'Native integration runner must provide its database').toBeTruthy()
+  const scope = getTokenContext(token)
+  expect(scope.tenantId).toBeTruthy()
+  expect(scope.organizationId).toBeTruthy()
+  const id = randomUUID()
+  const code = `qa_pdf_form_budget_${id}`
+  await withClient((client) => client.query(
+    `insert into attachment_partitions
+      (id, code, title, storage_driver, config_json, is_public, requires_ocr,
+       tenant_id, organization_id, created_at, updated_at)
+     values ($1, $2, $3, 'local', '{}'::jsonb, false, true, $4, $5, now(), now())`,
+    [id, code, 'QA PDF nested form budget', scope.tenantId, scope.organizationId],
+  ))
+  return { code, id, ...scope }
+}
+
+async function deleteExtractionPartitionFixture(partition: ExtractionPartition | null): Promise<void> {
+  if (!partition) return
+  await withClient((client) => client.query(
+    'delete from attachment_partitions where id = $1 and code = $2 and tenant_id = $3 and organization_id = $4',
+    [partition.id, partition.code, partition.tenantId, partition.organizationId],
+  ))
 }
 
 async function readAttachmentContent(
@@ -130,7 +137,7 @@ test.describe('TC-ATT-14647: PDF upload text extraction enforces nested Form XOb
     let partition: ExtractionPartition | null = null
 
     try {
-      partition = await createExtractionPartitionFixture(request, token)
+      partition = await createExtractionPartitionFixture(token)
       const partitionCode = partition.code
 
       const normalMarker = `Normal PDF extraction verified ${Date.now()}`
@@ -168,7 +175,7 @@ test.describe('TC-ATT-14647: PDF upload text extraction enforces nested Form XOb
       for (const attachmentId of attachmentIds) {
         await deleteAttachmentIfExists(request, token, attachmentId)
       }
-      await deleteAttachmentPartitionIfExists(request, token, partition?.id ?? null)
+      await deleteExtractionPartitionFixture(partition)
     }
   })
 })
