@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { ModuleWorker } from '@open-mercato/shared/modules/registry'
 import { registerDatabaseRuntimeAdapter, type DatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { registerDatabaseModuleDeclarations } from '@open-mercato/shared/lib/db/declarations'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
 import { createPerJobWorkerHandler } from '../worker-job-handler'
 
 const storage = new AsyncLocalStorage<DatabaseExecutionContext>()
@@ -73,4 +74,62 @@ test('awaits container disposal inside the live invocation after a failed job', 
   const handler = createPerJobWorkerHandler([{ id: 'extension:work', queue: 'extension', handler: async () => { throw new Error('retry') } }], async () => ({ resolve: <Result,>() => ({ clear: () => undefined }) as Result, dispose }))
   await expect(handler(job(tenantId), context)).rejects.toThrow('retry')
   expect(dispose).toHaveBeenCalledTimes(1)
+})
+
+test('binds cache tenant from validated database execution context and clears ambient tenant for maintenance jobs', async () => {
+  const seenTenants: Record<string, Array<string | null>> = {}
+  const factory = jest.fn(async () => {
+    const owner = storage.getStore()
+    const key = owner?.kind === 'tenant' ? owner.tenantId : owner?.kind ?? 'none'
+    seenTenants[key] = [getCurrentCacheTenant()]
+    return {
+      resolve: <Result,>() => ({ clear: () => seenTenants[key].push(getCurrentCacheTenant()) }) as Result,
+      dispose: async () => { seenTenants[key].push(getCurrentCacheTenant()) },
+    }
+  })
+  const worker: ModuleWorker = {
+    id: 'extension:work',
+    queue: 'extension',
+    concurrency: 2,
+    handler: async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      const owner = storage.getStore()
+      const key = owner?.kind === 'tenant' ? owner.tenantId : owner?.kind ?? 'none'
+      seenTenants[key].push(getCurrentCacheTenant())
+    },
+  }
+
+  const handler = createPerJobWorkerHandler([worker], factory)
+  await Promise.all([
+    handler(job(tenantId.toUpperCase()), context),
+    handler(job(otherTenantId.toUpperCase()), context),
+  ])
+
+  expect(seenTenants[tenantId]).toEqual([tenantId, tenantId, tenantId, tenantId])
+  expect(seenTenants[otherTenantId]).toEqual([otherTenantId, otherTenantId, otherTenantId, otherTenantId])
+
+  registerDatabaseModuleDeclarations([{
+    moduleId: 'maintenance-fixture',
+    declarations: {
+      jobProviders: [{
+        matches: (input) => input.queue === 'maintenance-queue',
+        resolve: async () => ({ kind: 'maintenance', tenantId: null, source: 'maintenance', operation: 'maintenance-queue' }),
+      }],
+    },
+  }])
+  const maintenanceHandler = createPerJobWorkerHandler(
+    [{ id: 'maintenance:work', queue: 'maintenance-queue', handler: async () => { seenTenants.maintenance.push(getCurrentCacheTenant()) } }],
+    factory,
+  )
+
+  await runWithCacheTenant(tenantId, async () => {
+    await maintenanceHandler(
+      { id: 'maint-1', createdAt: new Date().toISOString(), payload: { tenantId: otherTenantId } },
+      { ...context, queueName: 'maintenance-queue' },
+    )
+    expect(getCurrentCacheTenant()).toBe(tenantId)
+  })
+
+  expect(seenTenants.maintenance).toEqual([null, null, null, null])
+  expect(getCurrentCacheTenant()).toBeNull()
 })

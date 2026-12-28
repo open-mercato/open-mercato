@@ -5,25 +5,33 @@ import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
-import type { ConnectionStatus, EditorMode, EditorWordCount, PresenceUser } from './editorTypes'
+import type { ConnectionStatus, EditorMode, EditorWordCount, FallbackReason, PresenceUser } from './editorTypes'
 import type { FallbackSaveStatus } from './useFallbackContentPersistence'
 import { firstSafeDocumentsDisplayLabel } from '../../../lib/displayLabels'
 
-const STATUS_STYLES: Record<ConnectionStatus, { pill: string; dot: string }> = {
+const WARNING = { pill: 'border-status-warning-border bg-status-warning-bg text-status-warning-text', dot: 'bg-status-warning-icon' }
+const ERROR = { pill: 'border-status-error-border bg-status-error-bg text-status-error-text', dot: 'bg-status-error-icon' }
+const STATUS_STYLES: Record<ConnectionStatus | FallbackReason, { pill: string; dot: string }> = {
   connected: { pill: 'border-status-success-border bg-status-success-bg text-status-success-text', dot: 'bg-status-success-icon' },
-  connecting: { pill: 'border-status-warning-border bg-status-warning-bg text-status-warning-text', dot: 'bg-status-warning-icon' },
-  reconnecting: { pill: 'border-status-warning-border bg-status-warning-bg text-status-warning-text', dot: 'bg-status-warning-icon' },
-  offline: { pill: 'border-status-error-border bg-status-error-bg text-status-error-text', dot: 'bg-status-error-icon' },
+  connecting: WARNING,
+  reconnecting: WARNING,
+  offline: ERROR,
+  disabled: { pill: 'border-status-neutral-border bg-status-neutral-bg text-status-neutral-text', dot: 'bg-status-neutral-icon' },
+  misconfigured: ERROR,
+  denied: ERROR,
+  unreachable: ERROR,
+  unsynchronized: WARNING,
 }
 
-export function EditorStatusPresence({ status, users, counts, mode, canEdit, onModeChange, fallbackSave }: {
-  status: ConnectionStatus
+export function EditorStatusPresence({ status, users, counts, mode, canEdit, onModeChange, fallbackSave, retry }: {
+  status: ConnectionStatus | FallbackReason
   users: PresenceUser[]
   counts: EditorWordCount
   mode: EditorMode
   canEdit: boolean
   onModeChange: (mode: EditorMode) => void
   fallbackSave?: { status: FallbackSaveStatus; onSave: () => void }
+  retry?: { pending: boolean; onRetry: () => void }
 }) {
   const t = useT()
   const style = STATUS_STYLES[status]
@@ -73,6 +81,11 @@ export function EditorStatusPresence({ status, users, counts, mode, canEdit, onM
         <span className={cn('size-2 rounded-full', style.dot)} aria-hidden="true" />
         {t(`documents.editor.realtime.${status}`)}
       </span>
+      {retry ? (
+        <Button type="button" size="sm" variant="outline" disabled={retry.pending} onClick={retry.onRetry}>
+          {t('documents.editor.realtime.retry')}
+        </Button>
+      ) : null}
     </div>
   )
 }

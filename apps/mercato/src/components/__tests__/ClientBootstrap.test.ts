@@ -10,6 +10,7 @@ describe('client bootstrap route profiles', () => {
     ['/start', 'public'],
     ['/example', 'public'],
     ['/backend', 'backend-dashboard'],
+    ['/backend/dashboard/legacy', 'backend-dashboard'],
     ['/backend/customers', 'backend'],
     ['/backend/messages/compose', 'backend-messages'],
     ['/backend/checkout/templates/template-1/preview', 'backend-checkout'],
@@ -24,6 +25,11 @@ describe('client bootstrap route profiles', () => {
   it('normalizes query strings and trailing slashes', () => {
     expect(resolveClientBootstrapProfile('/backend/messages/?folder=sent')).toBe('backend-messages')
     expect(resolveClientBootstrapProfile('/acme/portal/?next=dashboard')).toBe('portal')
+  })
+
+  it('registers widgets on a cold legacy dashboard visit without loading them for unrelated routes', () => {
+    expect(groupsForProfile(resolveClientBootstrapProfile('/backend/dashboard/legacy/?reload=1'))).toContain('dashboard')
+    expect(groupsForProfile(resolveClientBootstrapProfile('/backend/customers'))).not.toContain('dashboard')
   })
 
   it('limits component overrides to extensible application surfaces', () => {

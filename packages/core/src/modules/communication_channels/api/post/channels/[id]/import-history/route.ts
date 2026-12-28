@@ -9,7 +9,18 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { CommunicationChannel } from '../../../../../data/entities'
-import { ChannelAccessDeniedError, assertCanManageChannel } from '../../../../../lib/access-control'
+import {
+  ChannelAccessDeniedError,
+  assertCanManageChannel,
+  channelOrgScopeWhereFromFilter,
+} from '../../../../../lib/access-control'
+import {
+  channelNotFoundResponse,
+  isOutOfScopeOrglessPersonalChannel,
+  noOrganizationScopeResponse,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../../../lib/request-org-scope'
 import {
   getQueueImportHistorySchema,
   queueImportHistory,
@@ -89,11 +100,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   }
 
   const container = await createRequestContainer()
-  const em = (container.resolve('em') as EntityManager).fork()
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
-  if (!organizationId) {
-    return NextResponse.json({ error: 'No organization scope' }, { status: 400 })
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    return channelNotFoundResponse()
   }
+  const { orgFilter, organizationId } = orgScope
+  const em = container.resolve('em') as EntityManager
   const dscope = { tenantId: auth.tenantId as string, organizationId }
 
   // Per-user access guard — load the channel just to check ownership; the
@@ -105,22 +118,24 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     {
       id,
       tenantId: auth.tenantId as string,
-      organizationId,
+      ...channelOrgScopeWhereFromFilter(orgFilter),
       deletedAt: null,
     },
     undefined,
     dscope,
   )
-  if (!channel) {
-    return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
+    return channelNotFoundResponse()
   }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
+  const targetOrganizationId = channelOrgId ?? organizationId
 
   let userFeatures: string[] = []
   try {
     const rbac = container.resolve('rbacService') as RbacServiceLike
     const acl = await rbac.loadAcl(auth.sub as string, {
       tenantId: auth.tenantId as string,
-      organizationId,
+      organizationId: targetOrganizationId,
     })
     userFeatures = acl?.isSuperAdmin ? ['*'] : Array.isArray(acl?.features) ? acl.features : []
   } catch {
@@ -135,15 +150,18 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     )
   } catch (err) {
     if (err instanceof ChannelAccessDeniedError) {
-      return NextResponse.json({ error: 'Channel not found' }, { status: 404 })
+      return channelNotFoundResponse()
     }
     throw err
+  }
+  if (!targetOrganizationId) {
+    return noOrganizationScopeResponse()
   }
 
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: withScopedAuthOrg(auth, targetOrganizationId),
     input: {
       resourceKind: 'communication_channels.channel',
       resourceId: id,
@@ -158,7 +176,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       container,
       scope: {
         tenantId: auth.tenantId as string,
-        organizationId,
+        organizationId: targetOrganizationId,
         userId: auth.sub as string,
       },
       input: { channelId: id, ...parsed.data },
@@ -216,7 +234,7 @@ export const openApi = {
       },
       responses: [
         { status: 202, description: 'Import job queued; returns { progressJobId }' },
-        { status: 400, description: 'Invalid channel id or unsupported provider' },
+        { status: 400, description: 'Invalid channel id, organization scope, or unsupported provider' },
         { status: 401, description: 'Unauthorized' },
         { status: 404, description: 'Channel not found / not accessible' },
         { status: 409, description: 'Channel is not connected (requires reauth / error)' },

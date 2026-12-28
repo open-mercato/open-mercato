@@ -93,7 +93,7 @@ packages/core/src/modules/integrations/
 | Service Name | Factory | Purpose |
 |---|---|---|
 | `integrationCredentialsService` | `createCredentialsService(em, tenantEncryptionService)` | Encrypted credential CRUD with bundle fallthrough |
-| `integrationStateService` | `createIntegrationStateService(em)` | Upsert integration state (enabled, version, health, reauth) |
+| `integrationStateService` | `createIntegrationStateService(em)` | Upsert integration state (enabled, version, health, reauth); `resolveEnabledStates(ids, scope)` reads many enabled flags in one scoped query — use it instead of awaiting `isEnabled` per integration on request paths |
 | `integrationLogService` | `createIntegrationLogService(em)` | Structured logging: write, query, prune, scoped logger |
 | `integrationOAuthGrantService` | `createIntegrationOAuthGrantService` (`@internal`; always resolve from DI) | Tenant-level OAuth2 grants: connect, token refresh under a cross-process lock, inspection, disconnect |
 | `integrationHealthService` | `createHealthService(container, stateService, logService)` | Resolves named health check service from DI, runs check with **10s timeout**, returns `unconfigured` when no checker/credentials, persists latency, updates state |

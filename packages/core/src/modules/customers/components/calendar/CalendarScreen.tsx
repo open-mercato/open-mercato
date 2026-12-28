@@ -335,8 +335,10 @@ export function CalendarScreen({ resourcesEnabled = false, staffEnabled = true }
   }, [baseItems, tab])
 
   const conflictMap = React.useMemo(
-    () => findConflicts(baseItems, { scope: preferences.conflictScope, currentUserId }),
-    [baseItems, preferences.conflictScope, currentUserId],
+    () => preferences.conflictWarnings
+      ? findConflicts(baseItems, { scope: preferences.conflictScope, currentUserId })
+      : new Map<string, string[]>(),
+    [baseItems, preferences.conflictScope, preferences.conflictWarnings, currentUserId],
   )
   const staffCandidates = React.useMemo(
     () => preferences.conflictWarnings ? calendarStaffAvailabilityCandidates(baseItems, preferences.conflictScope, currentUserId) : [],

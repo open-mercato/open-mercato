@@ -95,6 +95,7 @@ async function loadOverrideSnapshots(em: EntityManager, toggleId: string): Promi
 
 const createToggleCommand: CommandHandler<ToggleCreateInput, { toggleId: string }> = {
   id: 'feature_toggles.global.create',
+  authorizeReplay: ({ ctx }) => assertGlobalToggleSuperAdmin(ctx),
   async execute(rawInput, ctx) {
     assertGlobalToggleSuperAdmin(ctx)
     const parsed = toggleCreateSchema.parse(rawInput)
@@ -147,6 +148,7 @@ const createToggleCommand: CommandHandler<ToggleCreateInput, { toggleId: string 
     }
   },
   undo: async ({ logEntry, ctx }) => {
+    assertGlobalToggleSuperAdmin(ctx)
     const toggleId = logEntry?.resourceId ?? null
     if (!toggleId) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -167,6 +169,7 @@ const createToggleCommand: CommandHandler<ToggleCreateInput, { toggleId: string 
     }
   },
   redo: async ({ logEntry, ctx }) => {
+    assertGlobalToggleSuperAdmin(ctx)
     const after = resolveRedoSnapshot<ToggleSnapshot>(logEntry)
     if (!after) throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for toggle create' })
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -208,6 +211,7 @@ const createToggleCommand: CommandHandler<ToggleCreateInput, { toggleId: string 
 
 const updateToggleCommand: CommandHandler<ToggleUpdateInput, { toggleId: string }> = {
   id: 'feature_toggles.global.update',
+  authorizeReplay: ({ ctx }) => assertGlobalToggleSuperAdmin(ctx),
   async prepare(rawInput, ctx) {
     const parsed = toggleUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -294,6 +298,7 @@ const updateToggleCommand: CommandHandler<ToggleUpdateInput, { toggleId: string 
     }
   },
   undo: async ({ logEntry, ctx }) => {
+    assertGlobalToggleSuperAdmin(ctx)
     const payload = extractUndoPayload<ToggleUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
@@ -338,6 +343,7 @@ const updateToggleCommand: CommandHandler<ToggleUpdateInput, { toggleId: string 
 const deleteToggleCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { toggleId: string }> =
 {
   id: 'feature_toggles.global.delete',
+  authorizeReplay: ({ ctx }) => assertGlobalToggleSuperAdmin(ctx),
   async prepare(input, ctx) {
     const id = requireId(input, 'Feature toggle id required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -393,6 +399,7 @@ const deleteToggleCommand: CommandHandler<{ body?: Record<string, unknown>; quer
     }
   },
   undo: async ({ logEntry, ctx }) => {
+    assertGlobalToggleSuperAdmin(ctx)
     const payload = extractUndoPayload<ToggleUndoPayload>(logEntry)
     const before = payload?.before
     const overrides = payload?.overrides || []

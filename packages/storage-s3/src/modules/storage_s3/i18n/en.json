@@ -44,6 +44,7 @@
   "storage_s3.errors.quotaTargetExists": "The target storage key already exists.",
   "storage_s3.errors.quotaUnavailable": "Storage quota accounting is unavailable.",
   "storage_s3.errors.readFailed": "Failed to read attachment.",
+  "storage_s3.errors.reservedPartitionDenied": "Access denied: this storage partition is reserved for system use.",
   "storage_s3.errors.reservedSizeExceeded": "Attachment exceeds the reserved upload size.",
   "storage_s3.errors.unauthorized": "Unauthorized",
   "storage_s3.errors.uploadTokenInvalid": "Upload token is invalid or expired.",

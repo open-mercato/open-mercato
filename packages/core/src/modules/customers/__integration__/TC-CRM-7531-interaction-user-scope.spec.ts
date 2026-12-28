@@ -201,12 +201,28 @@ for (const field of ['authorUserId', 'ownerUserId'] as const) {
 
       const siblingInteractionId = await create(home, INTERACTIONS, { ...input, [field]: sibling.id })
       expect((await listItems(request, actor, path)).find((item) => item.id === siblingInteractionId)?.[field], 'same-tenant cross-organization references remain valid').toBe(sibling.id)
-      const siblingUpdate = await scopedRequest(request, actor, 'PUT', INTERACTIONS, { id: interactionId, [field]: sibling.id })
+      if (field === 'authorUserId') {
+        const ordinaryAttempt = await scopedRequest(request, actor, 'PUT', INTERACTIONS, {
+          id: interactionId, title: `${marker}-ordinary-edit`, authorUserId: sibling.id,
+        })
+        expect(ordinaryAttempt.status(), 'ordinary edit supplying authorUserId should succeed without changing attribution').toBe(200)
+        expect((await listItems(request, actor, path)).find((item) => item.id === interactionId)).toMatchObject({
+          title: `${marker}-ordinary-edit`, authorUserId: local.id,
+        })
+        const ordinaryClear = await scopedRequest(request, actor, 'PUT', INTERACTIONS, {
+          id: interactionId, authorUserId: null,
+        })
+        expect(ordinaryClear.status(), 'ordinary edit clearing authorUserId should preserve attribution').toBe(200)
+        expect((await listItems(request, actor, path)).find((item) => item.id === interactionId)?.authorUserId).toBe(local.id)
+      }
+      const updater = field === 'authorUserId' ? home : actor
+      const siblingUpdate = await scopedRequest(request, updater, 'PUT', INTERACTIONS, { id: interactionId, [field]: sibling.id })
       expect(siblingUpdate.status(), 'same-tenant users from another organization remain assignable').toBe(200)
       expect((await listItems(request, actor, path)).find((item) => item.id === interactionId)?.[field]).toBe(sibling.id)
-      const accepted = await scopedRequest(request, actor, 'PUT', INTERACTIONS, { id: interactionId, [field]: local.id })
+      const accepted = await scopedRequest(request, updater, 'PUT', INTERACTIONS, { id: interactionId, [field]: local.id })
       expect(accepted.status(), 'a same-scope user remains assignable').toBe(200)
-      const cleared = await scopedRequest(request, actor, 'PUT', INTERACTIONS, { id: interactionId, [field]: null })
+      expect((await listItems(request, actor, path)).find((item) => item.id === interactionId)?.[field]).toBe(local.id)
+      const cleared = await scopedRequest(request, updater, 'PUT', INTERACTIONS, { id: interactionId, [field]: null })
       expect(cleared.status(), 'an optional reference remains clearable').toBe(200)
       const current = (await listItems(request, actor, path)).find((item) => item.id === interactionId)
       expect(current?.[field]).toBeNull()
@@ -235,10 +251,23 @@ test('TC-CRM-7531: legacy activity create and update reject foreign authors', as
     expect((await listItems(request, actor, path)).find((item) => item.id === interactionId)).toEqual(before)
     const siblingInteractionId = await create(home, ACTIVITIES, { ...input, authorUserId: sibling.id })
     expect((await listItems(request, actor, path)).find((item) => item.id === siblingInteractionId)).toMatchObject({ authorName: sibling.name, authorEmail: sibling.email })
-    const siblingUpdate = await scopedRequest(request, actor, 'PUT', ACTIVITIES, { id: interactionId, authorUserId: sibling.id })
-    expect(siblingUpdate.status(), 'legacy updates should accept a same-tenant author from another organization').toBe(200)
-    const accepted = await scopedRequest(request, actor, 'PUT', ACTIVITIES, { id: interactionId, authorUserId: local.id })
-    expect(accepted.status(), 'legacy updates should accept a same-scope author').toBe(200)
+    const ordinaryLegacyUpdate = await scopedRequest(request, actor, 'PUT', ACTIVITIES, {
+      id: interactionId, subject: `${marker}-ordinary-legacy`, authorUserId: sibling.id,
+    })
+    expect(ordinaryLegacyUpdate.status(), 'ordinary legacy updates should succeed while preserving author attribution').toBe(200)
+    expect((await listItems(request, actor, path)).find((item) => item.id === interactionId)).toMatchObject({
+      subject: `${marker}-ordinary-legacy`, authorUserId: local.id, authorName: local.name,
+    })
+    const siblingUpdate = await scopedRequest(request, home, 'PUT', ACTIVITIES, { id: interactionId, authorUserId: sibling.id })
+    expect(siblingUpdate.status(), 'privileged legacy updates should accept a same-tenant author from another organization').toBe(200)
+    expect((await listItems(request, actor, path)).find((item) => item.id === interactionId)).toMatchObject({
+      authorUserId: sibling.id, authorName: sibling.name,
+    })
+    const accepted = await scopedRequest(request, home, 'PUT', ACTIVITIES, { id: interactionId, authorUserId: local.id })
+    expect(accepted.status(), 'privileged legacy updates should accept a same-scope author').toBe(200)
+    expect((await listItems(request, actor, path)).find((item) => item.id === interactionId)).toMatchObject({
+      authorUserId: local.id, authorName: local.name,
+    })
   })
 })
 

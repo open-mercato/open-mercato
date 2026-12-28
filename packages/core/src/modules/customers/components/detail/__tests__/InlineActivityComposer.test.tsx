@@ -18,12 +18,17 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: jest.fn(),
 }))
 
-const miniWeekCalendarMock = jest.fn((_props: { refreshKey?: number }) => (
-  <div data-testid="mini-week-calendar">mini-week-calendar</div>
+type WeekProps = React.ComponentProps<typeof import('../MiniWeekCalendar').MiniWeekCalendar>
+
+const miniWeekCalendarMock = jest.fn(({ onSelectedDayChange, selectedDay, renderDayAction }: WeekProps) => (
+  <div data-testid="mini-week-calendar">
+    <button type="button" onClick={() => onSelectedDayChange?.(new Date(2026, 1, 2))}>Browse February 2</button>
+    {selectedDay && renderDayAction?.(selectedDay)}
+  </div>
 ))
 
 jest.mock('../MiniWeekCalendar', () => ({
-  MiniWeekCalendar: (props: { refreshKey?: number }) => miniWeekCalendarMock(props),
+  MiniWeekCalendar: (props: WeekProps) => miniWeekCalendarMock(props),
 }))
 
 describe('InlineActivityComposer', () => {
@@ -97,7 +102,7 @@ describe('InlineActivityComposer', () => {
       fireEvent.change(screen.getByLabelText('Minute'), { target: { value: '30' } })
       fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
       fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: 'Renewal call' } })
-      fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+      fireEvent.click(screen.getByRole('button', { name: status === 'planned' ? 'Schedule call' : 'Log call' }))
 
       await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
       const payload = {
@@ -116,6 +121,72 @@ describe('InlineActivityComposer', () => {
         body: JSON.stringify(payload),
       }))
       expect(screen.getByRole('button', { name: 'Date and time' })).toHaveTextContent('Now')
+    })
+
+    it('browses without editing the draft and requires confirmation to transfer an agenda day', async () => {
+      const onSelectedDayChange = jest.fn()
+      const onActivityCreated = jest.fn()
+      renderWithProviders(
+        <InlineActivityComposer entityType="deal" entityId="company-1" dealId="deal-1"
+          onSelectedDayChange={onSelectedDayChange} onActivityCreated={onActivityCreated} />,
+      )
+      const description = screen.getByRole('textbox', { name: 'Description' })
+      const trigger = screen.getByRole('button', { name: 'Date and time' })
+      const agenda = screen.getByRole('region', { name: 'Agenda' })
+      expect(agenda).not.toContainElement(trigger)
+      fireEvent.change(description, { target: { value: 'Review renewal' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Meeting' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Browse February 2' }))
+      expect(onSelectedDayChange).toHaveBeenCalledWith(new Date(2026, 1, 2))
+      expect(trigger).toHaveTextContent('Now')
+      const transfer = screen.getByRole('button', { name: /Use .* for meeting/ })
+      fireEvent.click(transfer)
+      expect(screen.getByLabelText('Hour')).toHaveValue('12')
+      expect(screen.getByRole('button', { name: /February 2(nd)?, 2026, selected/ })).toBeInTheDocument()
+      fireEvent.keyDown(screen.getByLabelText('Minute'), { key: 'Enter', ctrlKey: true })
+      expect(apiCallOrThrow).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      act(() => { jest.advanceTimersByTime(1) })
+      expect(trigger).toHaveFocus()
+      expect(trigger).toHaveTextContent('Now')
+      expect(description).toHaveValue('Review renewal')
+      fireEvent.click(transfer)
+      fireEvent.change(screen.getByLabelText('Hour'), { target: { value: '09' } })
+      fireEvent.change(screen.getByLabelText('Minute'), { target: { value: '45' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+      act(() => { jest.advanceTimersByTime(1) })
+      expect(trigger).toHaveFocus()
+      expect(screen.getByRole('status')).toHaveTextContent('Planned activities')
+      fireEvent.click(screen.getByRole('button', { name: 'Schedule meeting' }))
+      await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
+      expect(JSON.parse((apiCallOrThrow as jest.Mock).mock.calls[0][1].body)).toMatchObject({
+        interactionType: 'meeting', status: 'planned', body: 'Review renewal',
+        scheduledAt: new Date(2026, 1, 2, 9, 45).toISOString(), occurredAt: null,
+      })
+    })
+
+    it('preserves the chosen time, reverts a canceled transfer and allows returning to Now', () => {
+      renderWithProviders(<InlineActivityComposer entityType="person" entityId="person-1" />)
+      fireEvent.click(screen.getByRole('button', { name: 'Date and time' }))
+      fireEvent.click(screen.getByRole('button', { name: /January 13/ }))
+      fireEvent.change(screen.getByLabelText('Hour'), { target: { value: '14' } })
+      fireEvent.change(screen.getByLabelText('Minute'), { target: { value: '35' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+      const previous = screen.getByRole('status').textContent
+      fireEvent.click(screen.getByRole('button', { name: 'Browse February 2' }))
+      const transfer = screen.getByRole('button', { name: /Use .* for call/ })
+      fireEvent.click(transfer)
+      expect(screen.getByLabelText('Hour')).toHaveValue('14')
+      expect(screen.getByLabelText('Minute')).toHaveValue('35')
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(screen.getByRole('status').textContent).toBe(previous)
+      fireEvent.click(transfer)
+      fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+      expect(screen.getByRole('button', { name: 'Schedule call' })).toBeInTheDocument()
+      act(() => { jest.advanceTimersByTime(new Date(2026, 1, 2, 14, 35).getTime() - Date.now()) })
+      expect(screen.getByRole('button', { name: 'Log call' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Use now' }))
+      expect(screen.getByRole('button', { name: 'Log call now' })).toBeInTheDocument()
     })
 
     it('uses the submit time when no date has been selected', async () => {
@@ -161,7 +232,7 @@ describe('InlineActivityComposer', () => {
         onActivityCreated={onActivityCreated} runGuardedMutation={runGuardedMutation} />,
     )
     fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: 'Spoke to the customer' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Log call now' }))
 
     await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
     await act(async () => { await Promise.resolve() })
@@ -188,7 +259,7 @@ describe('InlineActivityComposer', () => {
         onActivityCreated={onActivityCreated} runGuardedMutation={runGuardedMutation} />,
     )
     fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: 'Spoke to the customer' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Log call now' }))
     await waitFor(() => expect(runGuardedMutation).toHaveBeenCalledTimes(1))
     await act(async () => { await Promise.resolve() })
     expect(onActivityCreated).not.toHaveBeenCalled()
@@ -214,7 +285,7 @@ describe('InlineActivityComposer', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), {
       target: { value: '  Call the customer about the offer\nKeep the pricing context  ' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Log task now' }))
     await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
     expect(apiCallOrThrow).toHaveBeenCalledWith('/api/customers/interactions', expect.objectContaining({
       method: 'POST',
@@ -244,7 +315,7 @@ describe('InlineActivityComposer', () => {
     renderWithProviders(<InlineActivityComposer entityType="person" entityId="person-1" onActivityCreated={onActivityCreated} />)
     fireEvent.click(screen.getByRole('button', { name: 'Task', exact: true }))
     fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), { target: { value: description } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save activity' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Log task now' }))
     await waitFor(() => expect(onActivityCreated).toHaveBeenCalledTimes(1))
     const payload = JSON.parse((apiCallOrThrow as jest.Mock).mock.calls[0][1].body)
     expect(payload.title).toBe('A'.repeat(200))
@@ -313,13 +384,11 @@ describe('InlineActivityComposer', () => {
     expect(screen.getByTestId('mini-week-calendar')).toBeInTheDocument()
   })
 
-  it('lets the heading and save action share a wrapping row at narrow widths (#8382)', () => {
+  it('keeps the action and time summary in a wrapping footer at narrow widths (#8382)', () => {
     renderWithProviders(<InlineActivityComposer entityType="deal" entityId="deal-1" />)
 
-    const saveButton = screen.getByRole('button', { name: /Save activity/i })
-    const headerRow = screen.getByRole('heading', { name: /Add activity/i }).parentElement
-
-    expect(headerRow).toContainElement(saveButton)
-    expect(headerRow).toHaveClass('flex-wrap')
+    const footer = screen.getByRole('status').parentElement
+    expect(footer).toContainElement(screen.getByRole('button', { name: 'Log call now' }))
+    expect(footer).toHaveClass('flex-wrap')
   })
 })

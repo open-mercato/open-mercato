@@ -63,8 +63,10 @@ jest.mock('@open-mercato/ui/primitives/dialog', () => ({
   DialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
 }))
 
+const mockInvalidateQueries = jest.fn(async () => undefined)
+
 jest.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => ({ invalidateQueries: jest.fn(async () => undefined) }),
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
 }))
 
 jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
@@ -119,8 +121,14 @@ const access = {
   canRelease: true,
 } as unknown as React.ComponentProps<typeof CycleCountWizardDialog>['access']
 
-async function advanceToReviewStep(countedQuantity = '0'): Promise<HTMLTextAreaElement> {
+async function advanceToReviewStep(countedQuantity = '0', assigneeId?: string): Promise<HTMLTextAreaElement> {
   render(<CycleCountWizardDialog open onOpenChange={jest.fn()} access={access} />)
+
+  if (assigneeId) {
+    fireEvent.change(await screen.findByPlaceholderText('Select assignee'), {
+      target: { value: assigneeId },
+    })
+  }
 
   fireEvent.change(screen.getByPlaceholderText('Select warehouse'), {
     target: { value: UUID_WAREHOUSE },
@@ -138,6 +146,9 @@ async function advanceToReviewStep(countedQuantity = '0'): Promise<HTMLTextAreaE
   fireEvent.change(screen.getByPlaceholderText('Select location'), {
     target: { value: UUID_LOCATION },
   })
+  fireEvent.change(screen.getByRole('spinbutton'), {
+    target: { value: countedQuantity },
+  })
   await waitFor(() =>
     expect(
       (screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled,
@@ -145,9 +156,6 @@ async function advanceToReviewStep(countedQuantity = '0'): Promise<HTMLTextAreaE
   )
   await act(async () => {
     await Promise.resolve()
-  })
-  fireEvent.change(screen.getByRole('spinbutton'), {
-    target: { value: countedQuantity },
   })
   fireEvent.click(screen.getByRole('button', { name: 'Review variances' }))
 
@@ -174,6 +182,18 @@ describe('CycleCountWizardDialog reason field (issue #11174)', () => {
       result: { ok: true, adjustmentDelta: '0', movementId: null },
       response: { ok: true, status: 200 },
     })
+  })
+
+  it('localizes incomplete setup validation instead of showing raw zod messages', async () => {
+    render(<CycleCountWizardDialog open onOpenChange={jest.fn()} access={access} />)
+    await act(async () => { await Promise.resolve() })
+
+    fireEvent.submit(screen.getByRole('button', { name: 'Start counting' }).closest('form')!)
+
+    expect(await screen.findByText('Select a warehouse first.')).toBeTruthy()
+    expect(screen.getByText('Select zone')).toBeTruthy()
+    expect(screen.getByText('Enter a whole number of at least one.')).toBeTruthy()
+    expect(screen.queryByText(/Invalid UUID|Too small/)).toBeNull()
   })
 
   it('does not pre-fill the Reason field with the internal cycle_count code', async () => {
@@ -218,6 +238,7 @@ describe('CycleCountWizardDialog reason field (issue #11174)', () => {
     fireEvent.change(screen.getByPlaceholderText('Select location'), {
       target: { value: UUID_LOCATION },
     })
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '0' } })
     await waitFor(() =>
       expect(
         (screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled,
@@ -337,6 +358,7 @@ describe('CycleCountWizardDialog reference id per posted line (issue #11344)', (
     await screen.findByPlaceholderText('Select lot (optional)')
     fireEvent.change(screen.getByPlaceholderText('Search variant or SKU'), { target: { value: UUID_VARIANT } })
     fireEvent.change(screen.getByPlaceholderText('Select location'), { target: { value: UUID_LOCATION } })
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '0' } })
     await waitFor(() =>
       expect((screen.getByRole('button', { name: 'Review variances' }) as HTMLButtonElement).disabled).toBe(false),
     )
@@ -374,5 +396,39 @@ describe('CycleCountWizardDialog success flash (issue #11344)', () => {
       ),
     )
     expect(flash).toHaveBeenCalledWith('Cycle count posted (+2)', 'success')
+  })
+})
+
+describe('CycleCountWizardDialog performedBy', () => {
+  const UUID_ASSIGNEE = '88888888-8888-4888-8888-888888888888'
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: true,
+      result: { ok: true, adjustmentDelta: '0', movementId: null },
+      response: { ok: true, status: 200 },
+    })
+  })
+
+  it('AC-1: posts the signed-in user as performedBy and keeps a different assignee only in the setup metadata', async () => {
+    await advanceToReviewStep('0', UUID_ASSIGNEE)
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+
+    await waitFor(() => expect(postedPayloads()).toHaveLength(1))
+    const payload = postedPayload()
+    expect(payload.performedBy).toBe(UUID_USER)
+    expect((payload.metadata as { setup?: { assigneeId?: string } } | undefined)?.setup?.assigneeId).toBe(UUID_ASSIGNEE)
+  })
+
+  it('invalidates inventory console, SKU, location, and lot detail queries after posting a cycle count', async () => {
+    await advanceToReviewStep('3')
+    fireEvent.click(screen.getByRole('button', { name: 'Commit & count next' }))
+
+    await waitFor(() => expect(mockInvalidateQueries).toHaveBeenCalledTimes(4))
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-inventory-console'] })
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-sku-detail'] })
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-location-detail'] })
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-lot-detail'] })
   })
 })

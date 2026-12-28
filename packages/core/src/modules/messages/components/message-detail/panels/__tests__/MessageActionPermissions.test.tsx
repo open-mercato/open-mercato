@@ -198,4 +198,44 @@ describe('message detail action visibility', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
     expect(renderAsCommand.mock.calls[0]?.[0].actions).toEqual([])
   })
+
+  it('omits registered command actions when the server did not expose any resolved object actions', () => {
+    configureMessageUiComponentRegistry({
+      listItemComponents: {},
+      contentComponents: {},
+      actionsComponents: {},
+      objectDetailComponents: { 'example:record': MessageObjectDetail },
+      objectPreviewComponents: {},
+    })
+    registerMessageObjectTypes([{
+      module: 'example',
+      entityType: 'record',
+      labelKey: 'example.record',
+      icon: 'file',
+      actions: [
+        { id: 'details', labelKey: 'example.details', href: '/backend/example/records/{entityId}' },
+        { id: 'approve', labelKey: 'example.approve', commandId: 'example.records.approve' },
+      ],
+    }])
+
+    render(<MessageDetailObjectsSection
+      detail={{
+        ...messageDetail,
+        objects: [{
+          id: 'attachment-1',
+          entityModule: 'example',
+          entityType: 'record',
+          entityId: 'record-1',
+          actionRequired: true,
+        }],
+      }}
+      objectActionsByObjectId={new Map()}
+      canExecuteActions
+      onExecuteAction={jest.fn()}
+    />)
+
+    expect(screen.getByRole('link', { name: 'details' }))
+      .toHaveAttribute('href', '/backend/example/records/record-1')
+    expect(screen.queryByRole('button', { name: 'approve' })).not.toBeInTheDocument()
+  })
 })

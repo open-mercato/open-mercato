@@ -1,3 +1,4 @@
+import { DEFAULT_OUTBOUND_DNS_TIMEOUT_MS } from '@open-mercato/shared/lib/url-safety'
 import { FetchTimeoutError } from '@open-mercato/shared/lib/http/fetchWithTimeout'
 import { createAkeneoClient, encodeAkeneoPathParam, normalizeAkeneoDateTime, sanitizeAkeneoProductNextUrl, validateAkeneoApiUrl, type AkeneoClientDeps } from '../lib/client'
 
@@ -394,14 +395,10 @@ describe('akeneo client resilience (issue #2976)', () => {
   beforeEach(() => {
     global.fetch = jest.fn() as typeof fetch
     capturedDelays = []
-    // Fire backoff/retry-after sleeps synchronously so the retry loop runs
-    // without real timers while we assert the requested wait durations. The
-    // shared `fetchWithTimeout` helper also schedules a per-request timeout timer
-    // (`AKENEO_DEFAULT_REQUEST_TIMEOUT_MS`); delegate that one to the real timer —
-    // the helper clears it in its `finally` before the mocked fetch resolves, so
-    // it never fires and never pollutes the recorded backoff delays.
+    // Only advance retry sleeps. The shared client cancels its DNS and HTTP
+    // deadlines when the mocked lookup and request promises settle.
     global.setTimeout = ((callback: () => void, ms?: number) => {
-      if (ms === AKENEO_DEFAULT_REQUEST_TIMEOUT_MS) {
+      if (ms === DEFAULT_OUTBOUND_DNS_TIMEOUT_MS || ms === AKENEO_DEFAULT_REQUEST_TIMEOUT_MS) {
         return originalSetTimeout(callback, ms)
       }
       capturedDelays.push(typeof ms === 'number' ? ms : 0)

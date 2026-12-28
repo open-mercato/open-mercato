@@ -1,3 +1,4 @@
+import { buildSessionCookieOptions, getStaffAuthCookieName } from '@open-mercato/shared/lib/auth/cookies'
 import { NextResponse } from 'next/server'
 import { isSudoRequiredError } from '../../lib/sudo-middleware'
 import { z } from 'zod'
@@ -174,13 +175,11 @@ export function issueVerifiedMfaToken(auth: MfaRequestContext['auth'], methods: 
 }
 
 export function setAuthCookie(response: NextResponse, token: string): void {
-  response.cookies.set('auth_token', token, {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 60 * 60 * 8,
-  })
+  response.cookies.set(
+    getStaffAuthCookieName(),
+    token,
+    buildSessionCookieOptions({ maxAge: 60 * 60 * 8 }),
+  )
 }
 
 export async function completeMfaDeviceRecognition(

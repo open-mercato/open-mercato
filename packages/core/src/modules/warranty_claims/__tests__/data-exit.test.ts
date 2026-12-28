@@ -32,6 +32,7 @@ const EXPECTED_ENTITIES = [
   'warranty_claims:warranty_claim_event',
   'warranty_claims:warranty_claim_line',
   'warranty_claims:warranty_claim_registration',
+  'warranty_claims:warranty_claim_return_label_operation',
   'warranty_claims:warranty_claim_sequence',
   'warranty_claims:warranty_claim_settings',
   'warranty_claims:warranty_claim_sla_signal',
@@ -93,6 +94,7 @@ describe('warranty_claims data-exit GDPR return declaration', () => {
     expect(validated.gdprReturn?.externalObjects).toBeUndefined()
     expect(validated.denyFields).toEqual({
       'warranty_claims:warranty_claim_sla_signal': ['lease_token'],
+      'warranty_claims:warranty_claim_return_label_operation': ['lease_token'],
     })
 
     const declarationSrc = fs.readFileSync(path.resolve(__dirname, '../data-exit.ts'), 'utf8')
@@ -120,6 +122,7 @@ describe('warranty_claims data-exit GDPR return declaration', () => {
       }),
     ])
     expect(Object.keys(warrantyClaimsPrivacy.exemptTables ?? {}).sort()).toEqual([
+      'warranty_claim_return_label_operations',
       'warranty_claim_sequences',
       'warranty_claim_settings',
       'warranty_claim_sla_signals',
@@ -131,7 +134,7 @@ describe('warranty_claims data-exit GDPR return declaration', () => {
   it('covers 100% of warranty_claims ORM entities and migration snapshot tables with strict scoping and safe column allowlists', () => {
     const { entities, snapshotTables } = loadWarrantyClaimsOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(9)
+    expect(entities).toHaveLength(10)
 
     const declaredEntities = warrantyClaimsDataExit.gdprReturn?.entities ?? {}
     expect(Object.keys(declaredEntities).sort()).toEqual(EXPECTED_ENTITIES)

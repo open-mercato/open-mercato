@@ -78,7 +78,7 @@ describe('buildAnnualReportCsv', () => {
     expect(result.content.split('\n')).toEqual([
       'commodity,count,quantityKg,supplementaryUnit,supplementaryQuantity',
       'wood,2,10.000,M3,2.500',
-      'wood,2,10.000,KG,1.000',
+      'wood,,,KG,1.000',
       'cocoa,1,3.500,,',
     ])
   })
@@ -99,8 +99,8 @@ describe('buildAnnualReportCsv', () => {
 
     expect(result.content.split('\n').slice(1)).toEqual([
       'wood,1,1.000,"\'=HYPERLINK(""http://x"")",1.000',
-      "wood,1,1.000,'+1,2.000",
-      "wood,1,1.000,'@cmd,3.000",
+      "wood,,,'+1,2.000",
+      "wood,,,'@cmd,3.000",
     ])
   })
 

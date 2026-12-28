@@ -6,6 +6,7 @@ import {
   buildCheckoutRateLimitKey,
   buildCheckoutSessionScopedRateLimitKey,
   checkoutPasswordRateLimitConfig,
+  checkoutDeliveryOptionsRateLimitConfig,
   checkoutSessionCreateRateLimitConfig,
   checkoutSessionMutateIpRateLimitConfig,
   checkoutSessionMutateSessionRateLimitConfig,
@@ -565,5 +566,6 @@ describe('enforceCheckoutRateLimit keyOverride (session buckets)', () => {
     expect(checkoutSessionMutateSessionRateLimitConfig).toMatchObject({ points: 60, duration: 60 })
     expect(checkoutSessionMutateIpRateLimitConfig).toMatchObject({ points: 120, duration: 60 })
     expect(checkoutSessionOtherGetRateLimitConfig).toMatchObject({ points: 120, duration: 60 })
+    expect(checkoutDeliveryOptionsRateLimitConfig).toMatchObject({ points: 30, duration: 60, keyPrefix: 'checkout-delivery-options' })
   })
 })

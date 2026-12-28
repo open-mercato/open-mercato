@@ -3,9 +3,12 @@
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { fetchAllDictionaryEntries } from '@open-mercato/core/modules/dictionaries/lib/fetchAllEntries'
 import {
+  localizeUnavailabilityReasonLabel,
   resolveUnavailabilityReasonDictionary,
   type UnavailabilityReasonSubjectType,
 } from '@open-mercato/core/modules/planner/lib/unavailabilityReasons'
+
+export { localizeUnavailabilityReasonLabel }
 
 export type UnavailabilityReasonEntry = {
   id: string

@@ -29,6 +29,7 @@ import { normalizeProviderId } from './model-allowlist'
 const SCHEME_PREFIX = /^[a-z][a-z0-9+.-]*:\/\//i
 const DEFAULT_PORTS: Record<string, string> = { 'http:': '80', 'https:': '443' }
 const SCOPED_ENTRY = /^([a-z0-9][a-z0-9_.-]*)=(https?:\/\/(?:\[[\da-f:.]+\]|[^:[\]/?#@\\\s=%]+)(?::\d+)?\/?)$/i
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
 export class StoredAiBaseUrlNotAllowlistedError extends Error {
   readonly code = 'baseurl_not_allowlisted'
@@ -63,6 +64,7 @@ function parseAllowlistEntry(entry: string): AllowlistEntry | null {
   } catch {
     return null
   }
+  if (url.username || url.password) return null
   const port = effectivePort(url)
   if (!port) return null
   const wildcard = url.hostname.startsWith('*.')
@@ -94,6 +96,9 @@ function matchesBaseurlRule(
   } catch {
     return false
   }
+  if (candidate.username || candidate.password || candidate.search || candidate.hash) {
+    return false
+  }
   const port = effectivePort(candidate)
   if (!port) return false
 
@@ -103,6 +108,42 @@ function matchesBaseurlRule(
       return false
     }
     return entry.wildcard ? candidate.hostname.endsWith(`.${entry.host}`) : candidate.hostname === entry.host
+  })
+}
+
+export function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase()
+  if (LOOPBACK_HOSTS.has(normalized)) return true
+  const unbracketed = normalized.startsWith('[') && normalized.endsWith(']')
+    ? normalized.slice(1, -1)
+    : normalized
+  return unbracketed === '::1' || unbracketed === '127.0.0.1' || unbracketed.startsWith('127.')
+}
+
+/**
+ * Returns true only when `rawUrl` targets a loopback host AND `allowlist`
+ * contains an explicit non-wildcard rule matching its protocol, host, and port.
+ */
+export function isExplicitLoopbackAllowlisted(
+  rawUrl: string,
+  allowlist: string[],
+): boolean {
+  let candidate: URL
+  try {
+    candidate = new URL(rawUrl)
+  } catch {
+    return false
+  }
+  if (candidate.username || candidate.password) return false
+  const port = effectivePort(candidate)
+  if (!port) return false
+  if (!isLoopbackHostname(candidate.hostname)) return false
+
+  return allowlist.some((rawEntry) => {
+    const entry = parseAllowlistEntry(rawEntry)
+    if (!entry || entry.wildcard) return false
+    if (!isLoopbackHostname(entry.host)) return false
+    return entry.protocol === candidate.protocol && entry.port === port && candidate.hostname === entry.host
   })
 }
 

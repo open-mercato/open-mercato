@@ -5,7 +5,8 @@ import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/customers/extension-points'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { useQueryClient } from '@tanstack/react-query'
+import { pipelinesQueryOptions } from '../../../components/pipelineQueries'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable, type DataTableExportFormat, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
@@ -90,6 +91,8 @@ import {
   fetchAssignableStaffMembers,
   mapAssignableStaffToFilterOptions,
 } from '../../../lib/assignableStaff'
+import { expandCreatedAtDayRules } from '../../../lib/createdAtDayFilter'
+import { getUserTimeZone } from '../../../lib/localDay'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { UserCircle2 } from 'lucide-react'
 import { ReassignOwnerDialog } from './components/ReassignOwnerDialog'
@@ -147,7 +150,7 @@ type DealRow = {
   pipelineStage?: string | null
   pipelineStageId?: string | null
   pipelineId?: string | null
-  valueAmount?: number | null
+  valueAmount?: number | string | null
   valueCurrency?: string | null
   probability?: number | null
   expectedCloseAt?: string | null
@@ -196,9 +199,9 @@ function coerceStatusBadgeVariant(
 
 const groupedAmountFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 })
 
-function formatGroupedAmount(amount: number | null | undefined): string | null {
-  if (typeof amount !== 'number' || Number.isNaN(amount)) return null
-  return groupedAmountFormatter.format(amount)
+function formatGroupedAmount(amount: number | string | null | undefined): string | null {
+  if (amount == null || !Number.isFinite(Number(amount))) return null
+  return groupedAmountFormatter.format(Number(amount))
 }
 
 export default function CustomersDealsPage() {
@@ -284,7 +287,6 @@ export default function CustomersDealsPage() {
   const [selectedPersonIds, setSelectedPersonIds] = React.useState<string[]>(initialPersonIds)
   const [selectedCompanyIds, setSelectedCompanyIds] = React.useState<string[]>(initialCompanyIds)
 
-  const [pipelineNames, setPipelineNames] = React.useState<Record<string, string>>({})
   const [dictionaryState, setDictionaryState] = React.useState<{
     scopeVersion: number
     data: Partial<Record<DictionaryKey, CustomerDictionaryQueryData>>
@@ -344,25 +346,14 @@ export default function CustomersDealsPage() {
     }
   }, [dictionaryMaps])
 
-  React.useEffect(() => {
-    let cancelled = false
-    async function loadPipelines() {
-      try {
-        const call = await apiCall<{ items?: Array<{ id: string; name: string }> }>('/api/customers/pipelines')
-        if (cancelled || !call.ok) return
-        const items = Array.isArray(call.result?.items) ? call.result.items : []
-        const map: Record<string, string> = {}
-        items.forEach((p) => { if (p.id && p.name) map[p.id] = p.name })
-        setPipelineNames(map)
-      } catch (err) {
-        logger.warn('failed to load pipelines', { component: 'deals.list', err })
-      }
+  const pipelinesQuery = useQuery(pipelinesQueryOptions<{ id: string; name: string }>(scopeVersion))
+  const pipelineNames = React.useMemo(() => {
+    const map: Record<string, string> = {}
+    for (const pipeline of pipelinesQuery.data ?? []) {
+      if (pipeline.id && pipeline.name) map[pipeline.id] = pipeline.name
     }
-    loadPipelines().catch((err) => {
-      logger.warn('loadPipelines threw', { component: 'deals.list', err })
-    })
-    return () => { cancelled = true }
-  }, [reloadToken, scopeVersion])
+    return map
+  }, [pipelinesQuery.data])
 
   const handleSearchChange = React.useCallback((value: string) => {
     setSearch(value.trim())
@@ -382,7 +373,7 @@ export default function CustomersDealsPage() {
     if (selectedCompanyIds.length) params.set('companyId', selectedCompanyIds.join(','))
     if (needsAttentionOnly) params.set('needsAttention', 'true')
     if (hasExpectedCloseAt !== null) params.set('hasExpectedCloseAt', hasExpectedCloseAt ? 'true' : 'false')
-    const advancedParams = serializeTree(advancedFilterState)
+    const advancedParams = serializeTree(expandCreatedAtDayRules(advancedFilterState, getUserTimeZone()))
     for (const [key, val] of Object.entries(advancedParams)) {
       params.set(key, val)
     }
@@ -406,22 +397,23 @@ export default function CustomersDealsPage() {
   }), [currentParams])
 
   React.useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     async function load() {
       setIsLoading(true)
       setCacheStatus(null)
       try {
         const fallback: DealsResponse = { items: [], total: 0, totalPages: 1 }
-        const call = await apiCall<DealsResponse>(`/api/customers/deals?${queryParams}`, undefined, { fallback })
+        const call = await apiCall<DealsResponse>(`/api/customers/deals?${queryParams}`, { signal }, { fallback })
         if (!call.ok) {
-          if (cancelled) return
+          if (signal.aborted) return
           setLoadFailed(true)
           const payload = call.result as { error?: string } | undefined
           flash(typeof payload?.error === 'string' ? payload.error : t('customers.deals.list.error.load'), 'error')
           return
         }
         const payload = call.result ?? fallback
-        if (cancelled) return
+        if (signal.aborted) return
         setLoadFailed(false)
         setCacheStatus(call.cacheStatus ?? null)
         const items = Array.isArray(payload.items) ? payload.items : []
@@ -433,16 +425,16 @@ export default function CustomersDealsPage() {
         setTotalPages(typeof payload.totalPages === 'number' ? payload.totalPages : 1)
         setTotalIsCapped(payload.totalIsCapped === true)
       } catch (err) {
-        if (!cancelled) {
+        if (!signal.aborted) {
           setLoadFailed(true)
           flash(err instanceof Error ? err.message : t('customers.deals.list.error.load'), 'error')
         }
       } finally {
-        if (!cancelled) setIsLoading(false)
+        if (!signal.aborted) setIsLoading(false)
       }
     }
     load()
-    return () => { cancelled = true }
+    return () => { controller.abort() }
   }, [queryParams, reloadToken, scopeVersion, t])
 
   React.useEffect(() => {
@@ -1575,7 +1567,7 @@ function mapDeal(item: Record<string, unknown>): DealRow | null {
     typeof valueAmountRaw === 'number'
       ? valueAmountRaw
       : typeof valueAmountRaw === 'string' && valueAmountRaw.trim()
-        ? Number(valueAmountRaw)
+        ? valueAmountRaw.trim()
         : null
   const valueCurrency =
     typeof item.value_currency === 'string' && item.value_currency.trim().length

@@ -274,6 +274,18 @@ export type SerializedGroup = {
 // (`promotionTreeUpdateSchema`'s `root`, §Data Models). `clientId` is dropped; `id` is
 // included only when the node already exists server-side. Sort order is recomputed from
 // array position so drag/reorder is reflected regardless of how it happened.
+// Blank-only label entries are omitted so an untouched secondary locale row never
+// triggers a 422 when another locale already carries a valid buyer-facing label.
+function compactBenefitLabels(labels: Record<string, string>): Record<string, string> {
+  const compacted: Record<string, string> = {}
+  for (const [locale, text] of Object.entries(labels)) {
+    if (typeof text === 'string' && text.trim() !== '') {
+      compacted[locale] = text
+    }
+  }
+  return compacted
+}
+
 export function toServerTree(node: LocalRuleGroupNode): SerializedGroup {
   return {
     ...(node.id ? { id: node.id } : {}),
@@ -290,7 +302,7 @@ export function toServerTree(node: LocalRuleGroupNode): SerializedGroup {
       sortOrder: index,
       benefitType: benefit.benefitType,
       appliesTo: benefit.appliesTo,
-      config: { ...benefit.config, labels: benefit.labels },
+      config: { ...benefit.config, labels: compactBenefitLabels(benefit.labels) },
     })),
     children: node.children.map((child, index) => ({ ...toServerTree(child), sortOrder: index })),
   }

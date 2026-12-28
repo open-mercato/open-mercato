@@ -8,8 +8,10 @@ import {
   CATALOG_PRODUCT_TYPES,
   CATALOG_SERVICE_WORK_ALLOCATION_MODES,
   CATALOG_SERVICE_WORK_TARGET_TYPES,
+  CATALOG_SKU_FORMAT_ERROR_KEY,
+  CATALOG_SKU_FORMAT_FALLBACK,
   CATALOG_SKU_MAX_LENGTH,
-  CATALOG_SKU_PATTERN,
+  isCatalogSkuFormatValid,
 } from './types'
 import { isValidGtin, normalizeGtinValue } from '../lib/gtin'
 import { canonicalizeUnitCode, isValidReferenceUnitCode } from '../lib/unitCodes'
@@ -28,6 +30,7 @@ import {
 import { CATALOG_PRODUCT_AI_CATEGORIZE_MAX_PRODUCTS } from '../lib/aiCategorization/bulkLimits'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { slugify } from '@open-mercato/shared/lib/slugify'
 
 const uuid = () => z.string().uuid()
 
@@ -61,17 +64,15 @@ const handleSchema = z
   .regex(/^[a-z0-9\-_]+$/, 'handle must contain lowercase letters, digits, hyphen, or underscore')
   .max(150)
 
-const SKU_FORMAT_FALLBACK = 'SKU must not contain control characters, tabs, or line breaks.'
-
 const skuSchema = z
   .string()
+  .refine(isCatalogSkuFormatValid, {
+    message: CATALOG_SKU_FORMAT_FALLBACK,
+    params: { i18nKey: CATALOG_SKU_FORMAT_ERROR_KEY, i18nFallback: CATALOG_SKU_FORMAT_FALLBACK },
+  })
   .trim()
   .min(1)
   .max(CATALOG_SKU_MAX_LENGTH)
-  .refine((value) => CATALOG_SKU_PATTERN.test(value), {
-    message: SKU_FORMAT_FALLBACK,
-    params: { i18nKey: 'catalog.products.validation.skuFormat', i18nFallback: SKU_FORMAT_FALLBACK },
-  })
 
 const variantOptionValuesSchema = z
   .record(
@@ -84,27 +85,123 @@ const variantOptionValuesSchema = z
   )
   .optional()
 
+const OPTION_SCHEMA_MAX_OPTIONS = 64
+const OPTION_SCHEMA_MAX_CHOICES = 200
+const OPTION_SCHEMA_MAX_LABEL_LENGTH = 255
+const OPTION_SCHEMA_MAX_CODE_LENGTH = 150
+const LEGACY_OPTION_SCHEMA_KEYS = ['optionSchema', 'option_schema'] as const
+
+const LEGACY_OPTION_SCHEMA_ERROR_KEYS = {
+  maxOptions: 'catalog.products.validation.legacyOptionSchema.maxOptions',
+  titleTooLong: 'catalog.products.validation.legacyOptionSchema.titleTooLong',
+  codeTooLong: 'catalog.products.validation.legacyOptionSchema.codeTooLong',
+  maxValues: 'catalog.products.validation.legacyOptionSchema.maxValues',
+  valueLabelTooLong: 'catalog.products.validation.legacyOptionSchema.valueLabelTooLong',
+  valueCodeTooLong: 'catalog.products.validation.legacyOptionSchema.valueCodeTooLong',
+} as const
+
+const LEGACY_OPTION_SCHEMA_ERROR_FALLBACKS: Record<
+  keyof typeof LEGACY_OPTION_SCHEMA_ERROR_KEYS,
+  string
+> = {
+  maxOptions: `Option schema cannot contain more than ${OPTION_SCHEMA_MAX_OPTIONS} options.`,
+  titleTooLong: `Option title must be at most ${OPTION_SCHEMA_MAX_LABEL_LENGTH} characters.`,
+  codeTooLong: `Option code must be at most ${OPTION_SCHEMA_MAX_CODE_LENGTH} characters.`,
+  maxValues: `Option cannot contain more than ${OPTION_SCHEMA_MAX_CHOICES} values.`,
+  valueLabelTooLong: `Option value label must be at most ${OPTION_SCHEMA_MAX_LABEL_LENGTH} characters.`,
+  valueCodeTooLong: `Option value code must be at most ${OPTION_SCHEMA_MAX_CODE_LENGTH} characters.`,
+}
+
+function addLegacyOptionSchemaIssue(
+  ctx: z.RefinementCtx,
+  path: Array<string | number>,
+  reason: keyof typeof LEGACY_OPTION_SCHEMA_ERROR_KEYS,
+) {
+  const i18nKey = LEGACY_OPTION_SCHEMA_ERROR_KEYS[reason]
+  const i18nFallback = LEGACY_OPTION_SCHEMA_ERROR_FALLBACKS[reason]
+  ctx.addIssue({
+    code: 'custom',
+    path,
+    message: i18nFallback,
+    params: { i18nKey, i18nFallback },
+  })
+}
+
 const optionChoiceSchema = z.object({
   code: slugSchema,
-  label: z.string().trim().max(255).optional(),
+  label: z.string().trim().max(OPTION_SCHEMA_MAX_LABEL_LENGTH).optional(),
 })
 
 const optionDefinitionSchema = z.object({
   code: slugSchema,
-  label: z.string().trim().min(1).max(255),
+  label: z.string().trim().min(1).max(OPTION_SCHEMA_MAX_LABEL_LENGTH),
   description: z.string().trim().max(2000).nullable().optional(),
   inputType: z.enum(['select', 'text', 'textarea', 'number']),
   isRequired: z.boolean().optional(),
   isMultiple: z.boolean().optional(),
-  choices: z.array(optionChoiceSchema).max(200).optional(),
+  choices: z.array(optionChoiceSchema).max(OPTION_SCHEMA_MAX_CHOICES).optional(),
 })
 
 const optionSchema = z.object({
   version: z.number().int().min(1).optional(),
   name: z.string().trim().max(255).nullable().optional(),
   description: z.string().trim().max(4000).nullable().optional(),
-  options: z.array(optionDefinitionSchema).max(64),
+  options: z.array(optionDefinitionSchema).max(OPTION_SCHEMA_MAX_OPTIONS),
 })
+
+const productLegacyOptionSchemaRefinement = (
+  input: { metadata?: Record<string, unknown> },
+  ctx: z.RefinementCtx,
+) => {
+  const metadata = input.metadata
+  if (!metadata || typeof metadata !== 'object') return
+
+  for (const key of LEGACY_OPTION_SCHEMA_KEYS) {
+    const raw = metadata[key]
+    if (!Array.isArray(raw)) continue
+    if (raw.length > OPTION_SCHEMA_MAX_OPTIONS) {
+      addLegacyOptionSchemaIssue(ctx, ['metadata', key], 'maxOptions')
+      continue
+    }
+    raw.forEach((entry, optionIndex) => {
+      if (!entry || typeof entry !== 'object') return
+      const source = entry as Record<string, unknown>
+      if (typeof source.title === 'string') {
+        const title = source.title.trim()
+        if (title.length > OPTION_SCHEMA_MAX_LABEL_LENGTH) {
+          addLegacyOptionSchemaIssue(ctx, ['metadata', key, optionIndex, 'title'], 'titleTooLong')
+        } else if (title.length > 0 && slugify(title).length > OPTION_SCHEMA_MAX_CODE_LENGTH) {
+          addLegacyOptionSchemaIssue(ctx, ['metadata', key, optionIndex, 'title'], 'codeTooLong')
+        }
+      }
+      const values = source.values
+      if (!Array.isArray(values)) return
+      if (values.length > OPTION_SCHEMA_MAX_CHOICES) {
+        addLegacyOptionSchemaIssue(ctx, ['metadata', key, optionIndex, 'values'], 'maxValues')
+        return
+      }
+      values.forEach((value, choiceIndex) => {
+        if (!value || typeof value !== 'object') return
+        const choice = value as Record<string, unknown>
+        if (typeof choice.label !== 'string') return
+        const label = choice.label.trim()
+        if (label.length > OPTION_SCHEMA_MAX_LABEL_LENGTH) {
+          addLegacyOptionSchemaIssue(
+            ctx,
+            ['metadata', key, optionIndex, 'values', choiceIndex, 'label'],
+            'valueLabelTooLong',
+          )
+        } else if (label.length > 0 && slugify(label).length > OPTION_SCHEMA_MAX_CODE_LENGTH) {
+          addLegacyOptionSchemaIssue(
+            ctx,
+            ['metadata', key, optionIndex, 'values', choiceIndex, 'label'],
+            'valueCodeTooLong',
+          )
+        }
+      })
+    })
+  }
+}
 
 const tagLabelSchema = z.string().trim().min(1).max(100)
 
@@ -399,11 +496,13 @@ const productComplianceCrossFieldRefinement = (
 export const productCreateSchema = productBaseSchema
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
+  .superRefine(productLegacyOptionSchemaRefinement)
 
 export const productBulkCreateRowSchema = productBaseSchema
   .omit({ organizationId: true, tenantId: true })
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
+  .superRefine(productLegacyOptionSchemaRefinement)
 
 export const productsBulkCreateSchema = z.object({
   items: z.array(productBulkCreateRowSchema).min(1).max(2000),
@@ -425,6 +524,7 @@ export const productUpdateSchema = z
   })
   .superRefine(productUomCrossFieldRefinement)
   .superRefine(productComplianceCrossFieldRefinement)
+  .superRefine(productLegacyOptionSchemaRefinement)
 
 export const serviceMediaInputSchema = z.object({
   id: uuid().optional(),

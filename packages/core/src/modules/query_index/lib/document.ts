@@ -1,8 +1,17 @@
+import { sql, type RawBuilder } from 'kysely'
 import {
   isSearchFieldBlocklisted,
   resolveSearchConfig,
   type SearchConfig,
 } from '@open-mercato/shared/lib/search/config'
+import {
+  extractSearchTokenTexts,
+  isKnownNumericSearchField,
+  isTokenExcludedSearchField,
+  resolveEntitySearchFieldPolicy,
+  resolveJsonTokenPathsForField,
+  type ResolvedEntitySearchFieldPolicy,
+} from '@open-mercato/shared/lib/search/fieldPolicy'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { isIndexDocEnrichedKey } from './doc-enrichers'
 import { isAddressCustomFieldHost, isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
@@ -25,6 +34,71 @@ export type IndexCustomFieldValue = {
  * fallback queries. earliest-removal=0.13.0
  */
 export const AGGREGATE_SEARCH_FIELD = 'search_text'
+
+const CUSTOMER_PROFILE_ENTITY_TYPES = new Set([
+  'customers:customer_person_profile',
+  'customers:customer_company_profile',
+])
+
+export function isCustomerProfileEntityType(entityType: string): boolean {
+  return CUSTOMER_PROFILE_ENTITY_TYPES.has(entityType)
+}
+
+export function customerProfileParentActive(profileTable: string): RawBuilder<boolean> {
+  return sql<boolean>`exists (select 1 from ${sql.table('customer_entities')} as ${sql.id('parent_entity')} where ${sql.ref('parent_entity.id')} = ${sql.ref(`${profileTable}.entity_id`)} and ${sql.ref('parent_entity.tenant_id')} = ${sql.ref(`${profileTable}.tenant_id`)} and ${sql.ref('parent_entity.organization_id')} = ${sql.ref(`${profileTable}.organization_id`)} and ${sql.ref('parent_entity.deleted_at')} is null)`
+}
+
+function readScopeId(row: Record<string, unknown>, snakeKey: string, camelKey: string): string | null {
+  const value = row[snakeKey] ?? row[camelKey]
+  if (value === undefined || value === null) return null
+  const normalized = String(value).trim()
+  return normalized.length > 0 ? normalized : null
+}
+
+export type CustomerProfileScope = {
+  tenantId: string | null
+  organizationId: string | null
+}
+
+export function readCustomerProfileScope(row: Record<string, unknown>): CustomerProfileScope {
+  return {
+    tenantId: readScopeId(row, 'tenant_id', 'tenantId'),
+    organizationId: readScopeId(row, 'organization_id', 'organizationId'),
+  }
+}
+
+export function doesCustomerProfileParentMatchScope(
+  profileRow: Record<string, unknown>,
+  parentRow: Record<string, unknown>,
+): boolean {
+  const profileScope = readCustomerProfileScope(profileRow)
+  const parentScope = readCustomerProfileScope(parentRow)
+  if (!profileScope.tenantId || !parentScope.tenantId || profileScope.tenantId !== parentScope.tenantId) {
+    return false
+  }
+  if (!profileScope.organizationId || !parentScope.organizationId || profileScope.organizationId !== parentScope.organizationId) {
+    return false
+  }
+  return true
+}
+
+const VERIFIED_ACTIVE_CUSTOMER_PROFILE_DOCS_KEY = Symbol.for('@open-mercato/query-index/verified-active-customer-profile-docs')
+type VerifiedActiveCustomerProfileGlobals = typeof globalThis & {
+  [VERIFIED_ACTIVE_CUSTOMER_PROFILE_DOCS_KEY]?: WeakSet<Record<string, unknown>>
+}
+
+function verifiedActiveCustomerProfileDocs(): WeakSet<Record<string, unknown>> {
+  const globals = globalThis as VerifiedActiveCustomerProfileGlobals
+  return globals[VERIFIED_ACTIVE_CUSTOMER_PROFILE_DOCS_KEY] ??= new WeakSet<Record<string, unknown>>()
+}
+
+export function markCustomerProfileParentVerifiedActive(doc: Record<string, unknown>): void {
+  verifiedActiveCustomerProfileDocs().add(doc)
+}
+
+export function isCustomerProfileParentVerifiedActive(doc: Record<string, unknown>): boolean {
+  return verifiedActiveCustomerProfileDocs().has(doc)
+}
 
 export function omitCustomerPhoneLookupField(doc: Record<string, unknown>, entityType: string | null | undefined): void {
   if (
@@ -107,6 +181,7 @@ function collectAggregateSearchValues(
   entityType: string | null,
   config: SearchConfig,
   guardCiphertext: boolean,
+  policy: ResolvedEntitySearchFieldPolicy | undefined,
 ): string[] {
   const lower = field.toLowerCase()
   if (
@@ -122,23 +197,16 @@ function collectAggregateSearchValues(
 
   if (isSearchFieldBlocklisted(field, entityType, config)) return []
   if (isIndexDocEnrichedKey(entityType, field)) return []
+  if (isTokenExcludedSearchField(policy, field)) return []
 
   const isIndexable = (entry: string) =>
     entry.length > 0 && !(guardCiphertext && looksLikeEncryptedPayload(entry))
 
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    return isIndexable(trimmed) ? [trimmed] : []
-  }
-
-  if (Array.isArray(value)) {
-    return value
-      .filter((entry): entry is string => typeof entry === 'string')
-      .map((entry) => entry.trim())
-      .filter(isIndexable)
-  }
-
-  return []
+  const jsonPaths = resolveJsonTokenPathsForField(policy, field)
+  const suppressDecimalStrings = isKnownNumericSearchField(field, policy)
+  const extracted = extractSearchTokenTexts(value, jsonPaths, { suppressDecimalStrings })
+  if (!extracted.length) return []
+  return extracted.map((entry) => entry.trim()).filter(isIndexable)
 }
 
 /**
@@ -153,6 +221,7 @@ export function attachAggregateSearchField(
   const config = options.config ?? resolveSearchConfig()
   const entityType = options.entityType ?? null
   const guardCiphertext = options.guardCiphertext === true
+  const policy = entityType ? resolveEntitySearchFieldPolicy(entityType, config) : undefined
   const parts: string[] = []
   const seen = new Set<string>()
 
@@ -161,7 +230,7 @@ export function attachAggregateSearchField(
       delete doc[field]
       continue
     }
-    const values = collectAggregateSearchValues(field, value, entityType, config, guardCiphertext)
+    const values = collectAggregateSearchValues(field, value, entityType, config, guardCiphertext, policy)
     for (const entry of values) {
       const key = entry.toLowerCase()
       if (seen.has(key)) continue

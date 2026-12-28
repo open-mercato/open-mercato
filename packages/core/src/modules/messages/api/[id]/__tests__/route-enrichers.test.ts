@@ -224,7 +224,7 @@ describe('GET /api/messages/[id] — response enrichers', () => {
 
     expect(response.status).toBe(200)
     expect(getGrantedFeaturesMock).toHaveBeenCalledWith(userId, { tenantId, organizationId })
-    expect(loadCustomerPreview).toHaveBeenCalledWith('customer-id', { tenantId, organizationId })
+    expect(loadCustomerPreview).toHaveBeenCalledWith('customer-id', { tenantId, organizationId, grantedFeatures: ['messages.view', 'customers.*'] })
     expect(loadStaffPreview).not.toHaveBeenCalled()
     await expect(response.json()).resolves.toMatchObject({
       objects: [

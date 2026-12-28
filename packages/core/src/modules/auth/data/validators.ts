@@ -3,6 +3,8 @@ import { buildPasswordSchema } from '@open-mercato/shared/lib/auth/passwordPolic
 
 const passwordSchema = buildPasswordSchema()
 
+export const authDeleteIdSchema = z.string().uuid().transform((id) => id.toLowerCase()).optional()
+
 // Core auth validators
 export const userLoginSchema = z.object({
   email: z.string().email(),

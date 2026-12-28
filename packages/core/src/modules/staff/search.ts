@@ -76,7 +76,6 @@ function buildTeamPresenter(
     title: String(title),
     subtitle: formatSubtitle(description),
     icon: 'users',
-    badge: t('staff.search.badge.team', 'Team'),
   }
 }
 
@@ -95,7 +94,6 @@ function buildTeamMemberPresenter(
     title: String(title),
     subtitle: formatSubtitle(description, tags),
     icon: 'user',
-    badge: t('staff.search.badge.teamMember', 'Employee'),
   }
 }
 
@@ -113,7 +111,6 @@ function buildTeamRolePresenter(
     title: String(title),
     subtitle: formatSubtitle(description),
     icon: 'shield',
-    badge: t('staff.search.badge.teamRole', 'Role'),
   }
 }
 
@@ -187,7 +184,6 @@ function buildTimeTaskPresenter(t: TranslateFn, record: Record<string, unknown>)
     title: String(title),
     subtitle: formatSubtitle(record.reference, snippet(record.description, 80)),
     icon: 'list-checks',
-    badge: t('staff.search.badge.timeTask', 'Task'),
   }
 }
 
@@ -198,7 +194,6 @@ function buildTimeReportPresenter(t: TranslateFn, record: Record<string, unknown
     title: String(title),
     subtitle: formatSubtitle(record.reference, record.period_from ?? record.periodFrom, record.period_to ?? record.periodTo),
     icon: 'file-text',
-    badge: t('staff.search.badge.timeReport', 'Report'),
   }
 }
 
@@ -209,7 +204,6 @@ function buildTimeTagPresenter(t: TranslateFn, record: Record<string, unknown>):
     title: String(title),
     subtitle: formatSubtitle(record.slug),
     icon: 'tag',
-    badge: t('staff.search.badge.timeTag', 'Tag'),
   }
 }
 
@@ -219,7 +213,6 @@ function buildTimeEntryPresenter(t: TranslateFn, record: Record<string, unknown>
     title,
     subtitle: formatSubtitle(record.date, record.duration_minutes ?? record.durationMinutes),
     icon: 'timer',
-    badge: t('staff.search.badge.timeEntry', 'Time entry'),
   }
 }
 
@@ -314,19 +307,14 @@ export const searchConfig: SearchModuleConfig = {
           title: buildStaffTimeProjectCitationLabel(record) ?? String(record.id ?? t('staff.search.badge.timeProject', 'Project')),
           subtitle: formatSubtitle(record.code, record.project_type ?? record.projectType),
           icon: 'clock',
-          badge: t('staff.search.badge.timeProject', 'Project'),
         }
         return buildIndexSource(ctx, presenter, lines)
       },
-      formatResult: async (ctx) => {
-        const { t } = await resolveTranslations()
-        return {
-          title: buildStaffTimeProjectCitationLabel(ctx.record) ?? String(ctx.record.id ?? ''),
-          subtitle: formatSubtitle(ctx.record.code, ctx.record.project_type ?? ctx.record.projectType),
-          icon: 'clock',
-          badge: t('staff.search.badge.timeProject', 'Project'),
-        }
-      },
+      formatResult: async (ctx) => ({
+        title: buildStaffTimeProjectCitationLabel(ctx.record) ?? String(ctx.record.id ?? ''),
+        subtitle: formatSubtitle(ctx.record.code, ctx.record.project_type ?? ctx.record.projectType),
+        icon: 'clock',
+      }),
       resolveUrl: async (ctx) => buildStaffTimeProjectHref(ctx.record.id),
       fieldPolicy: {
         searchable: ['name', 'code', 'description', 'project_type', 'cost_center'],

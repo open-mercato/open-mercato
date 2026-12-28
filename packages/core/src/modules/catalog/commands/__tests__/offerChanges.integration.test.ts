@@ -5,6 +5,10 @@ import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { StartedTestContainer } from 'testcontainers'
+import { registerDeletedTranslationHooks } from '@open-mercato/core/helpers/localization/deletedTranslations'
+import { E } from '#generated/entities.ids.generated'
+import { EntityTranslation } from '@open-mercato/core/modules/translations/data/entities'
+import { deletedTranslationHooks } from '@open-mercato/core/modules/translations/lib/deleted-translations'
 import { CatalogOffer, CatalogProduct } from '../../data/entities'
 import { productUpdateSchema } from '../../data/validators'
 import { offerChangesHeader, offerChangesProtocol, type OfferChangesSnapshot } from '../../lib/offerChangesProtocol'
@@ -102,6 +106,7 @@ describeWithPostgres('catalog offer transactions against PostgreSQL', () => {
   beforeAll(async () => {
     require('../products')
     require('../offers')
+    registerDeletedTranslationHooks(deletedTranslationHooks)
     const { GenericContainer, Wait } = await import('testcontainers')
     postgres = await new GenericContainer('postgres:16')
       .withEnvironment({ POSTGRES_DB: 'catalog_offer_test', POSTGRES_USER: 'catalog_test', POSTGRES_PASSWORD: 'catalog_test' })
@@ -115,7 +120,7 @@ describeWithPostgres('catalog offer transactions against PostgreSQL', () => {
       dbName: 'catalog_offer_test',
       user: 'catalog_test',
       password: 'catalog_test',
-      entities: [CatalogProduct, CatalogOffer],
+      entities: [CatalogProduct, CatalogOffer, EntityTranslation],
       pool: { min: 0, max: 8 },
     })
     await orm.schema.create()
@@ -200,6 +205,15 @@ describeWithPostgres('catalog offer transactions against PostgreSQL', () => {
 
   it('preserves the committed direct edit and rolls back a stale parent/sibling batch', async () => {
     const { product, first, second } = await seed()
+    const seedEm = orm.em.fork()
+    seedEm.create(EntityTranslation, {
+      entityType: E.catalog.catalog_offer,
+      entityId: second.id,
+      tenantId,
+      organizationId,
+      translations: { pl: { title: 'Druga oferta' } },
+    })
+    await seedEm.flush()
     const direct = await command('catalog.offers.update').execute({ id: first.id, title: 'Standalone edit' }, context({ offerVersion: initialVersion }))
     emitEvent.mockClear()
     await expect(command('catalog.products.update').execute({
@@ -215,6 +229,7 @@ describeWithPostgres('catalog offer transactions against PostgreSQL', () => {
     expect(await em.findOneOrFail(CatalogProduct, product.id)).toMatchObject({ title: product.title, updatedAt: product.updatedAt })
     expect(await em.findOneOrFail(CatalogOffer, first.id)).toMatchObject({ title: 'Standalone edit' })
     expect(await em.count(CatalogOffer, { product: product.id })).toBe(2)
+    expect(await em.count(EntityTranslation, { entityType: E.catalog.catalog_offer, entityId: second.id, tenantId, organizationId })).toBe(1)
     expect(emitEvent).not.toHaveBeenCalled()
     expect(markOrmEntityChange).not.toHaveBeenCalled()
   })
@@ -292,8 +307,24 @@ describeWithPostgres('catalog offer transactions against PostgreSQL', () => {
     }
   })
 
-  it('audits owned versions and custom fields, supports another save, and undoes the aggregate', async () => {
+  it('audits owned versions and custom fields, cleans up and restores offer translations, supports another save, and undoes the aggregate', async () => {
     const { product, first, second } = await seed()
+    const seedEm = orm.em.fork()
+    seedEm.create(EntityTranslation, {
+      entityType: E.catalog.catalog_offer,
+      entityId: first.id,
+      tenantId,
+      organizationId,
+      translations: { pl: { title: 'Pierwsza oferta' } },
+    })
+    seedEm.create(EntityTranslation, {
+      entityType: E.catalog.catalog_offer,
+      entityId: second.id,
+      tenantId,
+      organizationId,
+      translations: { pl: { title: 'Druga oferta' } },
+    })
+    await seedEm.flush()
     customValues.set(first.id, { kept: 'before', cleared: 'before' })
     customValues.set(second.id, { restored: 'removed value' })
     const update = command('catalog.products.update')
@@ -317,12 +348,23 @@ describeWithPostgres('catalog offer transactions against PostgreSQL', () => {
       } },
     })
     expect(emitEvent.mock.calls.map((call) => call[1].crudAction)).toEqual(['deleted', 'updated'])
+    expect(emitEvent.mock.calls[0][1]).toMatchObject({ recordId: second.id, crudAction: 'deleted', translationsHandled: true })
+    const postDeleteEm = orm.em.fork()
+    expect(await postDeleteEm.count(EntityTranslation, { entityType: E.catalog.catalog_offer, entityId: second.id, tenantId, organizationId })).toBe(0)
+    expect(await postDeleteEm.count(EntityTranslation, { entityType: E.catalog.catalog_offer, entityId: first.id, tenantId, organizationId })).toBe(1)
     const undoLog = { commandPayload: log?.payload } as CommandUndoLogEntry
     await update.undo?.({ ctx, logEntry: undoLog })
     const restored = await orm.em.fork().find(CatalogOffer, { product: product.id }, { orderBy: { title: 'asc' } })
     expect(restored.map((offer) => offer.title)).toEqual(['First', 'Second'])
     expect(customValues.get(first.id)).toEqual({ kept: 'before', cleared: 'before' })
     expect(customValues.get(second.id)).toEqual({ restored: 'removed value' })
+    const restoredTranslation = await orm.em.fork().findOne(EntityTranslation, {
+      entityType: E.catalog.catalog_offer,
+      entityId: second.id,
+      tenantId,
+      organizationId,
+    })
+    expect(restoredTranslation?.translations).toEqual({ pl: { title: 'Druga oferta' } })
     const reloadedProduct = await orm.em.fork().findOneOrFail(CatalogProduct, product.id)
     const next = await update.execute({
       id: product.id, offerChanges: {

@@ -1,11 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import { MikroORM, SchemaGenerator } from '@mikro-orm/postgresql'
 import { Client } from 'pg'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { listClaimEvents, loadPortalEndingTransitions } from '../lib/claimEventPages'
 import * as entities from '../data/entities'
 import { WarrantyClaim, WarrantyClaimEvent, WarrantyClaimLine } from '../data/entities'
 import { deleteClaimLineCommand, setClaimLineAssessmentCommand, updateClaimLineCommand } from '../commands/claim-lines'
+import handleVendorReconciliation from '../subscribers/vendor-recovery-reconciliation'
+import sweepSla from '../workers/sla-escalation-sweep'
+import {
+  commentClaimCommand, createVendorRecoveryCommand, deleteClaimCommand, submitClaimCommand, transitionClaimCommand,
+} from '../commands/claims'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
@@ -61,6 +67,72 @@ postgresDescribe('actual claim line commands against disposable PostgreSQL', () 
     }
   })
 
+  test('an overdue resume and a missing legacy stamp reuse one published breach', async () => {
+    const { claim } = await fixture()
+    const where = { id: claim.id, ...scope }
+    const due = new Date(Date.now() - 3_600_000)
+    await orm.em.fork().nativeUpdate(WarrantyClaim, where, {
+      status: 'in_review', submittedAt: new Date(Date.now() - 72 * 3_600_000), slaDueAt: due,
+    })
+    const sweep = () => sweepSla(
+      { payload: { scope } } as Parameters<typeof sweepSla>[0],
+      { resolve: () => orm.em.fork() } as unknown as Parameters<typeof sweepSla>[1],
+    )
+    const read = () => orm.em.fork().findOneOrFail(WarrantyClaim, where)
+    await sweep()
+    const stamp = (await read()).slaBreachedNotifiedAt
+    expect(stamp).toBeInstanceOf(Date)
+    for (const toStatus of ['info_requested', 'in_review'] as const) {
+      const current = await read()
+      await transitionClaimCommand.execute({ id: claim.id, toStatus }, context(current.updatedAt.toISOString()).ctx)
+    }
+    expect((await read()).slaBreachedNotifiedAt).toEqual(stamp)
+    await orm.em.fork().nativeUpdate(WarrantyClaim, where, { slaBreachedNotifiedAt: null })
+    await sweep()
+    await sweep()
+    expect((await read()).slaBreachedNotifiedAt).toBeInstanceOf(Date)
+    const signals = await orm.em.fork().find(entities.WarrantyClaimSlaSignal, { ...scope, claimId: claim.id })
+    expect(signals).toMatchObject([{
+      eventId: 'warranty_claims.claim.sla_breached', cycleKey: due.toISOString(), publishedAt: expect.any(Date),
+    }])
+  })
+
+  test('reconciliation ignores rejected closures and removes reopened recoveries on replay', async () => {
+    const { claim: source } = await fixture()
+    const rejected = await fixture()
+    const successful = await fixture()
+    const em = orm.em.fork()
+    const linkage = { sourceClaimId: source.id, claimType: 'vendor_recovery' as const }
+    await em.nativeUpdate(WarrantyClaim, { id: rejected.claim.id, ...scope }, { ...linkage, status: 'in_review' })
+    await em.nativeUpdate(WarrantyClaim, { id: successful.claim.id, ...scope }, { ...linkage, status: 'approved' })
+    await em.nativeUpdate(WarrantyClaimLine, { id: successful.line.id, ...scope }, {
+      lineStatus: 'resolved', coreCreditAmount: '2', restockingFee: '1',
+    })
+    await updateClaimLineCommand.execute(
+      { id: rejected.line.id, ...scope, lineStatus: 'approved' },
+      context(rejected.line.updatedAt.toISOString()).ctx,
+    )
+    async function move(claimId: string, toStatus: 'rejected' | 'resolved' | 'closed' | 'in_review', recovered: string) {
+      const current = await orm.em.fork().findOneOrFail(WarrantyClaim, { id: claimId, ...scope })
+      const { ctx } = context(current.updatedAt.toISOString())
+      Object.assign(ctx.container.resolve('dataEngine'), { flushOrmEntityChanges: async () => undefined })
+      await transitionClaimCommand.execute({
+        id: claimId, toStatus, ...(toStatus === 'rejected' ? { rejectionReasonCode: 'denied' } : {}),
+      }, ctx)
+      const event = { claimId, claimType: 'vendor_recovery', fromStatus: current.status, toStatus }
+      const trusted = { ...scope, resolve: ctx.container.resolve.bind(ctx.container) }
+      await handleVendorReconciliation(event, trusted)
+      await handleVendorReconciliation(event, trusted)
+      const after = await orm.em.fork().findOneOrFail(WarrantyClaim, { id: source.id, ...scope })
+      expect(after.totalRecoveredAmount ?? '0').toBe(recovered)
+    }
+    await move(rejected.claim.id, 'rejected', '0')
+    await move(rejected.claim.id, 'closed', '0')
+    await move(successful.claim.id, 'resolved', '9')
+    await move(successful.claim.id, 'closed', '9')
+    await move(successful.claim.id, 'in_review', '0')
+  })
+
   async function fixture() {
     const em = orm.em.fork()
     const claim = em.create(WarrantyClaim, {
@@ -80,6 +152,47 @@ postgresDescribe('actual claim line commands against disposable PostgreSQL', () 
     return { claim, line }
   }
 
+  test('pages 2,000 tied timeline entries without gaps and preserves customer-visible closure details', async () => {
+    const { claim } = await fixture()
+    const claimId = claim.id
+    const baseTime = Date.parse('2026-07-01T00:00:00.000Z')
+    const comments = Array.from({ length: 2000 }, (_, index) => ({
+      ...scope, claim: claimId, id: randomUUID(), kind: 'comment' as const, visibility: 'customer' as const,
+      body: 'Comment ' + index, createdAt: new Date(baseTime + Math.floor(index / 125)),
+    }))
+    const em = orm.em.fork()
+    await em.insertMany(WarrantyClaimEvent, comments)
+    await em.insertMany(WarrantyClaimEvent, [
+      { ...scope, claim: claimId, kind: 'status_changed', visibility: 'customer', payload: { from: 'in_review', to: 'rejected' }, createdAt: new Date(baseTime - 2) },
+      { ...scope, claim: claimId, kind: 'status_changed', visibility: 'customer', payload: { from: 'rejected', to: 'closed' }, createdAt: new Date(baseTime - 1) },
+      { ...scope, claim: claimId, kind: 'status_changed', visibility: 'internal', payload: { from: 'resolved', to: 'closed' }, createdAt: new Date(baseTime + 20) },
+    ])
+    const legacy = await listClaimEvents(orm.em.fork(), scope, { claimId }, 'customer')
+    const first = await listClaimEvents(orm.em.fork(), scope, { claimId, pageSize: 50 }, 'customer')
+    const transitions = await loadPortalEndingTransitions(orm.em.fork(), scope, claimId, 'closed')
+    expect(legacy.events).toHaveLength(2002)
+    expect(first.events).toHaveLength(50)
+    expect(first.events.every((event) => event.kind === 'comment')).toBe(true)
+    expect(transitions.map((event) => event.payload)).toEqual([
+      { from: 'in_review', to: 'rejected' }, { from: 'rejected', to: 'closed' },
+    ])
+    expect(JSON.stringify({ events: first.events, transitions }).length).toBeLessThan(JSON.stringify(legacy.events).length / 10)
+    const ids = first.events.map((event) => event.id)
+    let cursor = first.nextCursor
+    while (cursor && ids.length <= legacy.events.length) {
+      const page = await listClaimEvents(orm.em.fork(), scope, { claimId, cursor, pageSize: 50 }, 'customer')
+      expect(page.events.length).toBeGreaterThan(0)
+      expect(page.events.length).toBeLessThanOrEqual(50)
+      ids.unshift(...page.events.map((event) => event.id))
+      cursor = page.nextCursor
+    }
+    expect(cursor).toBeNull()
+    expect(ids).toEqual(legacy.events.map((event) => event.id))
+    const staff = await listClaimEvents(orm.em.fork(), scope, { claimId, pageSize: 50 }, 'staff')
+    expect(staff.events).toHaveLength(50)
+    expect(staff.events.at(-1)?.visibility).toBe('internal')
+  }, 30000)
+
   function context(version: string, requestScope = scope) {
     const changes: unknown[] = []
     const dataEngine = { markOrmEntityChange: (change: unknown) => changes.push(change) }
@@ -88,6 +201,7 @@ postgresDescribe('actual claim line commands against disposable PostgreSQL', () 
         resolve: (key: string) => {
           if (key === 'em') return orm.em
           if (key === 'dataEngine') return dataEngine
+          if (key === 'warrantyAdjudicationEvaluator') return { evaluate: async () => ({ decision: 'manual_review' }) }
           throw new Error(`[internal] Unregistered optional regression dependency ${key}`)
         },
       },
@@ -139,6 +253,104 @@ postgresDescribe('actual claim line commands against disposable PostgreSQL', () 
       [claimId, scope.tenantId, scope.organizationId])
     return { lock, pid: owner.rows[0].pid }
   }
+
+  test.each([
+    ['in_review', 'approved', 'cancelled'],
+    ['draft', 'submitted', 'submitted'],
+    ['draft', 'submitted', 'delete'],
+    ['draft', 'delete', 'submitted'],
+    ['info_requested', 'cancelled', 'reply'],
+    ['info_requested', 'reply', 'cancelled'],
+  ] as const)('serializes %s claim actions %s and %s', async (status, first, second) => {
+    const { claim } = await fixture()
+    const where = { id: claim.id, ...scope }
+    await orm.em.fork().nativeUpdate(WarrantyClaim, where, { status })
+    const initial = await orm.em.fork().findOneOrFail(WarrantyClaim, where)
+    const { lock, pid } = await heldParent(claim.id)
+    const pending: Promise<number>[] = []
+    try {
+      for (const action of [first, second]) {
+        const { ctx } = context(initial.updatedAt.toISOString())
+        const run = async () => {
+          if (action === 'delete') return deleteClaimCommand.execute(where, ctx)
+          if (action === 'submitted') return submitClaimCommand.execute(where, ctx)
+          if (action === 'reply') return commentClaimCommand.execute({
+            claimId: claim.id, visibility: 'customer', body: 'Requested details', actorCustomerId: randomUUID(),
+          }, ctx)
+          return transitionClaimCommand.execute({ id: claim.id, toStatus: action }, ctx)
+        }
+        pending.push(run().then(() => 200, (error: unknown) => {
+          if (!(error instanceof CrudHttpError)) throw error
+          return error.status
+        }))
+        await waitForBlocked(pid, pending.length)
+      }
+    } finally {
+      await lock.query('rollback')
+      await lock.end()
+      await Promise.allSettled(pending)
+    }
+    expect(await Promise.all(pending)).toEqual([200, 409])
+    const em = orm.em.fork()
+    const current = await em.findOneOrFail(WarrantyClaim, where)
+    const events = await em.find(WarrantyClaimEvent, { claim: claim.id, ...scope })
+    const to = first === 'reply' ? 'in_review' : first
+    if (first === 'delete') {
+      expect(current.deletedAt).toBeInstanceOf(Date)
+      expect(events).toHaveLength(0)
+    } else {
+      expect(current.deletedAt).toBeFalsy()
+      expect(current.status).toBe(to)
+      expect(events.filter((event) => event.kind === 'status_changed').map((event) => event.payload))
+        .toEqual([{ from: status, to }])
+    }
+    expect(events.filter((event) => event.kind === 'comment')).toHaveLength(first === 'reply' ? 1 : 0)
+  })
+
+  async function removeWithUndo<Input, Result>(command: CommandHandler<Input, Result>, input: Input, ctx: CommandRuntimeContext) {
+    const prepared = await command.prepare!(input, ctx)
+    const result = await command.execute(input, ctx)
+    const after = await command.captureAfter!(input, result, ctx)
+    const logEntry = await command.buildLog!({ input, result, ctx, snapshots: { before: prepared?.before, after } })
+    return async () => command.undo!({ input, logEntry: logEntry as CommandUndoLogEntry, ctx })
+  }
+
+  test.each(['claim', 'line'])('deleting a recovery %s frees its source and undo respects a replacement', async (kind) => {
+    const { claim, line } = await fixture()
+    const em = orm.em.fork()
+    await em.nativeUpdate(WarrantyClaim, { id: claim.id, ...scope }, { status: 'resolved', resolvedAt: new Date() })
+    await em.nativeUpdate(WarrantyClaimLine, { id: line.id, ...scope }, { lineStatus: 'resolved' })
+    const readLink = async () => (await orm.em.fork().findOneOrFail(WarrantyClaimLine, { id: line.id, ...scope })).vendorClaimLineId
+    const recover = async () => {
+      const current = await orm.em.fork().findOneOrFail(WarrantyClaim, { id: claim.id, ...scope })
+      return createVendorRecoveryCommand.execute(
+        { ...scope, claimId: claim.id, lineIds: [line.id], vendorName: 'Supplier' }, context(current.updatedAt.toISOString()).ctx,
+      )
+    }
+    const { claimId } = await recover()
+    const childLineId = (await readLink())!
+    const remove = async () => {
+      const fresh = orm.em.fork()
+      if (kind === 'claim') {
+        const draft = await fresh.findOneOrFail(WarrantyClaim, { id: claimId, ...scope })
+        return removeWithUndo(deleteClaimCommand, { id: claimId, ...scope }, context(draft.updatedAt.toISOString()).ctx)
+      }
+      const child = await fresh.findOneOrFail(WarrantyClaimLine, { id: childLineId, ...scope })
+      return removeWithUndo(deleteClaimLineCommand, { id: child.id, ...scope }, context(child.updatedAt.toISOString()).ctx)
+    }
+    const undo = await remove()
+    expect(await readLink()).toBeNull()
+    await undo()
+    expect(await readLink()).toBe(childLineId)
+    const staleUndo = await remove()
+    await recover()
+    const replacement = await readLink()
+    expect(replacement).toBeTruthy()
+    expect(replacement).not.toBe(childLineId)
+    await expect(staleUndo()).rejects.toMatchObject({ status: 409 })
+    expect(await readLink()).toBe(replacement)
+    expect((await orm.em.fork().findOneOrFail(WarrantyClaimLine, { id: childLineId, ...scope })).deletedAt).toBeInstanceOf(Date)
+  })
 
   test.each<[Operation, Operation]>([['update', 'update'], ['update', 'delete'], ['assessment', 'assessment']])(
     '%s/%s same-version contenders commit once, reject the loser, and allow a refreshed retry', async (first, second) => {

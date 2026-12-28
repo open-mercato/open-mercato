@@ -8,6 +8,8 @@ import {
   selectPublicVariantPriceDrafts,
   findInvalidVariantPriceKinds,
   resolveVariantPriceAmount,
+  formatVariantPriceDisplay,
+  formatVariantPricePlaceholder,
 } from '../variantForm'
 import type { VariantFormValues } from '../variantForm'
 import type { PriceKindSummary } from '../productForm'
@@ -458,6 +460,58 @@ describe('resolveVariantPriceAmount', () => {
     expect(resolveVariantPriceAmount(draft('abc'))).toBeNull()
     expect(resolveVariantPriceAmount(draft('-1'))).toBeNull()
   })
+})
+
+describe('formatVariantPricePlaceholder', () => {
+  it.each([
+    ['PLN', 'pl-PL', '0,00'],
+    ['PLN', 'en-US', '0.00'],
+    ['pln', 'de-DE', '0,00'],
+    [' eur ', 'es-ES', '0,00'],
+    ['KRW', 'ko-KR', '0'],
+    ['JPY', 'pl-PL', '0'],
+    ['KWD', 'pl-PL', '0,000'],
+    ['KWD', 'en-US', '0.000'],
+    ['ETH', 'pl-PL', '0,00'],
+    [null, 'pl-PL', '0,00'],
+    [undefined, 'en-US', '0.00'],
+  ])('formats empty placeholder for %s in %s as %s', (currencyCode, locale, expected) => {
+    expect(formatVariantPricePlaceholder(currencyCode, locale)).toBe(expected)
+  })
+})
+
+describe('formatVariantPriceDisplay', () => {
+  it.each([
+    ['246.0000', 'PLN', 'pl-PL', '246,00'],
+    ['246.0000', 'PLN', 'en-US', '246.00'],
+    ['246.1200', 'PLN', 'pl-PL', '246,12'],
+    ['246.1234', 'PLN', 'pl-PL', '246,1234'],
+    ['246.5', 'EUR', 'de-DE', '246,50'],
+    ['246.5', 'EUR', 'es-ES', '246,50'],
+    ['246.5', 'KRW', 'ko-KR', '246.5'],
+    ['246.0000', 'JPY', 'pl-PL', '246'],
+    ['246.5000', 'JPY', 'pl-PL', '246,5'],
+    ['246.0000', 'KWD', 'pl-PL', '246,000'],
+    ['246.1234', 'KWD', 'pl-PL', '246,1234'],
+    ['0.0000', 'PLN', 'pl-PL', '0,00'],
+    ['0.0000', 'JPY', 'pl-PL', '0'],
+    ['0.000000000000000001', 'ETH', 'pl-PL', '0,000000000000000001'],
+    ['12345678901234.123456789012345678', 'PLN', 'pl-PL', '12345678901234,123456789012345678'],
+    ['1\u00a0234,5', 'PLN', 'pl-PL', '1234,50'],
+    ['1000000000000000000000', 'PLN', 'pl-PL', '1000000000000000000000,00'],
+  ])('formats %s (%s, %s) as %s and round-trips through resolveVariantPriceAmount', (raw, currencyCode, locale, expected) => {
+    const formatted = formatVariantPriceDisplay(raw, currencyCode, locale)
+    expect(formatted).toBe(expected)
+    expect(resolveVariantPriceAmount({ priceKindId: 'k', amount: formatted, displayMode: 'excluding-tax' }))
+      .toBe(resolveVariantPriceAmount({ priceKindId: 'k', amount: raw, displayMode: 'excluding-tax' }))
+  })
+
+  it.each(['', '   ', '12,', '12.', '12,3,4', 'abc', '-1,50', '1e2'])(
+    'leaves empty, partial, or invalid input %s untouched',
+    (raw) => {
+      expect(formatVariantPriceDisplay(raw, 'PLN', 'pl-PL')).toBe(raw)
+    },
+  )
 })
 
 describe('isPublicVariantPriceItem', () => {

@@ -3,6 +3,10 @@ import { POST, metadata as resolveMetadata } from '../reconciliations/[id]/resol
 import { resolveReconciliationCommand } from '../../commands/reconciliation'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
+import enDictionary from '../../i18n/en.json'
+import plDictionary from '../../i18n/pl.json'
 
 const mockResolve = jest.fn()
 const mockList = jest.fn()
@@ -12,6 +16,11 @@ const mockAfter = jest.fn()
 const mockResolveCase = jest.fn()
 const mockPermission = jest.fn()
 const mockResolveAuthorizedOrg = jest.fn()
+const mockResolveTranslations = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: () => mockResolveTranslations(),
+}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => ({ resolve: mockResolve }) }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
@@ -34,6 +43,7 @@ const request = (body: unknown = evidence) => new Request('http://localhost/api/
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockResolveTranslations.mockResolvedValue({ translate: createFallbackTranslator(enDictionary) })
   mockResolve.mockImplementation((key: string) => {
     if (key === 'commandBus') return { execute: mockExecute }
     if (key === 'rbacService') return { userHasAllFeatures: mockPermission }
@@ -106,6 +116,101 @@ it('revalidates modified guard payloads', async () => {
   mockGuard.mockResolvedValue({ ok: true, modifiedPayload: { ...evidence, confirmed: false }, afterSuccessCallbacks: [] })
   expect((await POST(request(), { auth, params: { id } })).status).toBe(422)
   expect(mockExecute).not.toHaveBeenCalled()
+})
+
+it.each(['abc', '12,5,0', '12.5.0', '1e5000', '', 100])(
+  'returns HTTP 422 with structured refund.amount field error for malformed amount %p instead of 500',
+  async (amount) => {
+    const response = await POST(request({ ...evidence, refund: { ...evidence.refund, amount } }), { auth, params: { id } })
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({
+      error: enDictionary['payment_gateways.reconciliation.errors.invalidPayload'],
+      fieldErrors: {
+        'refund.amount': enDictionary['payment_gateways.errors.amountInvalid'],
+      },
+      details: expect.arrayContaining([
+        expect.objectContaining({
+          path: ['refund', 'amount'],
+          message: enDictionary['payment_gateways.errors.amountInvalid'],
+        }),
+      ]),
+    })
+    expect(mockGuard).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
+  },
+)
+
+it('localizes malformed refund.amount field validation errors for Polish requests', async () => {
+  mockResolveTranslations.mockResolvedValue({ translate: createFallbackTranslator(plDictionary) })
+  const response = await POST(request({ ...evidence, refund: { ...evidence.refund, amount: '12,5,0' } }), { auth, params: { id } })
+  expect(response.status).toBe(422)
+  expect(await response.json()).toMatchObject({
+    error: plDictionary['payment_gateways.reconciliation.errors.invalidPayload'],
+    fieldErrors: {
+      'refund.amount': plDictionary['payment_gateways.errors.amountInvalid'],
+    },
+  })
+  expect(mockGuard).not.toHaveBeenCalled()
+})
+
+it.each(['0', '0.00', '-5', '-0.01'])(
+  'returns HTTP 422 with amountMustBePositive field error for non-positive amount %s',
+  async (amount) => {
+    const response = await POST(request({ ...evidence, refund: { ...evidence.refund, amount } }), { auth, params: { id } })
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({
+      error: enDictionary['payment_gateways.reconciliation.errors.invalidPayload'],
+      fieldErrors: {
+        'refund.amount': enDictionary['payment_gateways.errors.amountMustBePositive'],
+      },
+    })
+    expect(mockGuard).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
+  },
+)
+
+it('accepts valid decimal-dot amounts and forwards normalized exact strings to the command', async () => {
+  const response = await POST(request({ ...evidence, refund: { amount: ' 123.45 ', currencyCode: 'pln' } }), { auth, params: { id } })
+  expect(response.status).toBe(200)
+  expect(mockExecute).toHaveBeenCalledWith(
+    'payment_gateways.reconciliation.resolve',
+    expect.objectContaining({
+      input: expect.objectContaining({
+        id,
+        evidence: expect.objectContaining({
+          refund: { amount: '123.45', currencyCode: 'PLN' },
+        }),
+      }),
+    }),
+  )
+})
+
+it('returns structured 422 when a mutation guard rewrites refund.amount to a malformed string', async () => {
+  mockGuard.mockResolvedValueOnce({
+    ok: true,
+    modifiedPayload: { ...evidence, refund: { ...evidence.refund, amount: 'abc' } },
+    afterSuccessCallbacks: [],
+  })
+  const response = await POST(request(), { auth, params: { id } })
+  expect(response.status).toBe(422)
+  expect(await response.json()).toMatchObject({
+    fieldErrors: {
+      'refund.amount': enDictionary['payment_gateways.errors.amountInvalid'],
+    },
+  })
+  expect(mockExecute).not.toHaveBeenCalled()
+})
+
+it('forwards HTTP 409 mismatch refusals from the command boundary', async () => {
+  const mismatchBody = {
+    error: enDictionary['payment_gateways.reconciliation.errors.evidenceMismatch'],
+    code: 'payment_reconciliation_evidenceMismatch',
+  }
+  mockExecute.mockRejectedValueOnce(new CrudHttpError(409, mismatchBody))
+  const response = await POST(request({ ...evidence, refund: { amount: '49.99', currencyCode: 'USD' } }), { auth, params: { id } })
+  expect(response.status).toBe(409)
+  expect(await response.json()).toEqual(mismatchBody)
+  expect(mockAfter).not.toHaveBeenCalled()
 })
 
 it('forwards explicit command-interceptor HTTP refusals and leaves unexpected failures to the error funnel', async () => {

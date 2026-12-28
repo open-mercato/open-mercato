@@ -8,6 +8,7 @@ import { POST as applyPromotion } from '../promotions/route'
 import { DELETE as removePromotion } from '../promotions/[id]/route'
 import { POST as merge } from '../merge/route'
 import { POST as undoMerge } from '../undo-merge/route'
+import { POST as requestApproval } from '../request-approval/route'
 
 const mockExecute = jest.fn()
 let mockRefusal: unknown
@@ -32,6 +33,7 @@ const handlers: Array<[string, (request: Request) => Promise<Response>]> = [
   ['remove promotion', (request) => removePromotion(request, { params: { id: '22222222-2222-4222-8222-222222222222' } })],
   ['merge', merge],
   ['undo merge', undoMerge],
+  ['request approval', requestApproval],
 ]
 const refusals: Array<[StorefrontResolutionStatus, StorefrontResolutionErrorCode]> = [
   [400, 'store_slug_not_allowed'],

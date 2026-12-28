@@ -30,6 +30,7 @@ import {
   ensureTenantScope,
   explicitStaffCommandScope,
   extractUndoPayload,
+  requireAuthorUserInScope,
   requireTeamMember,
   scopedStaffSnapshotWhere,
   staffSnapshotScopeFromContext,
@@ -37,6 +38,7 @@ import {
   type StaffSnapshotScope,
 } from './shared'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
+import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import { E } from '#generated/entities.ids.generated'
 import {
   loadCustomFieldSnapshot,
@@ -139,6 +141,18 @@ const createActivityCommand: CommandHandler<
     ensureTenantScope(ctx, member.tenantId)
     ensureOrganizationScope(ctx, member.organizationId)
 
+    if (
+      parsed.authorUserId &&
+      normalizedAuthor === parsed.authorUserId &&
+      ctx.auth?.isSuperAdmin === true &&
+      ctx.auth.isApiKey !== true
+    ) {
+      await requireAuthorUserInScope(em, parsed.authorUserId, {
+        tenantId: member.tenantId,
+        organizationId: member.organizationId,
+      })
+    }
+
     const activity = em.create(StaffTeamMemberActivity, {
       organizationId: parsed.organizationId,
       tenantId: parsed.tenantId,
@@ -213,10 +227,11 @@ const createActivityCommand: CommandHandler<
     }
   },
   redo: async ({ logEntry, ctx }) => {
-    const after = resolveRedoSnapshot<ActivitySnapshot>(logEntry)
-    if (!after) {
+    const snapshot = resolveRedoSnapshot<ActivitySnapshot>(logEntry)
+    if (!snapshot) {
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for activity create' })
     }
+    const after = { ...snapshot, activity: reviveSnapshotDates(snapshot.activity, ['occurredAt']) }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshotScope = staffSnapshotScopeFromSnapshot(after.activity)
     const member = await requireTeamMember(
@@ -293,6 +308,13 @@ const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, 
     if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
     ensureTenantScope(ctx, activity.tenantId)
     ensureOrganizationScope(ctx, activity.organizationId)
+
+    if (parsed.authorUserId && parsed.authorUserId !== activity.authorUserId) {
+      await requireAuthorUserInScope(em, parsed.authorUserId, {
+        tenantId: activity.tenantId,
+        organizationId: activity.organizationId,
+      })
+    }
 
     if (parsed.entityId !== undefined) {
       const member = await requireTeamMember(em, parsed.entityId, scope)

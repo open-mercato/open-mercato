@@ -4,10 +4,12 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { ObjectPreviewData } from '@open-mercato/shared/modules/messages/types'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CatalogProduct, CatalogProductCategory, CatalogProductPrice, CatalogProductVariant } from '../data/entities'
+import { isCatalogPricingViewAclAllowed } from './pricingAccess'
 
 type PreviewContext = {
   tenantId: string
   organizationId?: string | null
+  grantedFeatures?: readonly string[]
 }
 
 async function resolveEm() {
@@ -104,17 +106,21 @@ export async function loadCatalogVariantPreview(
     }
   }
 
-  const prices = await findWithDecryption(
-    em,
-    CatalogProductPrice,
-    {
-      variant,
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-    },
-    { orderBy: { createdAt: 'ASC' }, limit: 10 },
-    { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
-  )
+  const canViewPrices = Array.isArray(ctx.grantedFeatures)
+    && isCatalogPricingViewAclAllowed({ features: ctx.grantedFeatures })
+  const prices = canViewPrices
+    ? await findWithDecryption(
+        em,
+        CatalogProductPrice,
+        {
+          variant,
+          tenantId: ctx.tenantId,
+          organizationId: ctx.organizationId,
+        },
+        { orderBy: { createdAt: 'ASC' }, limit: 10 },
+        { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+      )
+    : []
 
   const firstPrice = prices.find((entry) => Boolean(entry.unitPriceGross || entry.unitPriceNet))
   const priceLabel = formatVariantPrice(

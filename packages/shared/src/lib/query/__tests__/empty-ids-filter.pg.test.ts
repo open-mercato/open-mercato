@@ -9,6 +9,7 @@
  *   docker run --rm -d -p 54329:5432 -e POSTGRES_PASSWORD=t postgres:16
  *   OM_COUNT_CAP_PG_URL=postgres://postgres:t@localhost:54329/postgres yarn jest empty-ids-filter.pg
  */
+import { membershipContract } from './membershipContract'
 import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool } from 'pg'
 import { BasicQueryEngine } from '../engine'
@@ -18,6 +19,8 @@ import { SortDir } from '../types'
 
 const PG_URL = process.env.OM_COUNT_CAP_PG_URL
 const maybe = PG_URL ? describe : describe.skip
+
+membershipContract(PG_URL, 'base', (db) => new BasicQueryEngine({} as never, () => db))
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT = '11111111-1111-4111-8111-111111111112'
@@ -67,37 +70,6 @@ maybe('empty filter expressions against PostgreSQL', () => {
     fields: ['id'],
     page: { page: 1, pageSize: 10 },
   }
-
-  test('?ids= with no valid id returns an empty page instead of a 500 (AND path)', async () => {
-    const result = await makeEngine().query(ENTITY, {
-      ...baseOpts,
-      filters: { id: { $in: [] } },
-    })
-    expect(result.items).toEqual([])
-    expect(result.total).toBe(0)
-  })
-
-  test('a disjoint ?id=&?ids= intersection inside an $or group still matches the other disjunct', async () => {
-    const result = await makeEngine().query(ENTITY, {
-      ...baseOpts,
-      filters: {
-        $or: [
-          { id: { $in: [] } },
-          { status: { $eq: 'closed' } },
-        ],
-      },
-    })
-    expect(result.items.map((row: any) => row.id)).toEqual([ID_B])
-    expect(result.total).toBe(1)
-  })
-
-  test('an empty $nin excludes nothing, matching every row', async () => {
-    const result = await makeEngine().query(ENTITY, {
-      ...baseOpts,
-      filters: { id: { $nin: [] } },
-    })
-    expect(result.total).toBe(2)
-  })
 
   test('an unconstrained OR alternative matches all rows in the selected tenant and organization', async () => {
     const result = await makeEngine().query(ENTITY, {

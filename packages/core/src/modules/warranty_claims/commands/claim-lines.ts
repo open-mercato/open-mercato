@@ -53,7 +53,7 @@ import {
   withWarrantyExactAmounts,
   withoutWarrantyExactKeys,
 } from './shared'
-import { assertPendingClaimQuantitiesWithinSold, validateClaimReferences } from './claims'
+import { assertLineAdjustmentsAllowed, assertPendingClaimQuantitiesWithinSold, changeRecoveryLinks, type RecoveryLinks, validateClaimReferences } from './claims'
 import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
 const claimCrudEvents: CrudEventsConfig = {
@@ -127,6 +127,7 @@ type LineSnapshot = {
   vendorName: string | null
   deletedAt: string | null
   updatedAt: string | null
+  releasedLinks?: RecoveryLinks
 }
 
 type LineUndoPayload = {
@@ -739,6 +740,7 @@ const createClaimLineCommand: CommandHandler<ClaimLineCreateInput, { lineId: str
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const claim = await requireScopedClaim(em, input.claimId, scope)
     assertDispositionAllowedForType(claim.claimType, input.disposition ?? null)
+    assertLineAdjustmentsAllowed(claim.claimType, input)
     await enforceWarrantyClaimOptimisticLock(ctx, claim)
     assertParentMutable(claim)
     let line!: WarrantyClaimLine
@@ -746,6 +748,7 @@ const createClaimLineCommand: CommandHandler<ClaimLineCreateInput, { lineId: str
     await withAtomicFlush(em, [
       async () => {
         await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+        await enforceWarrantyClaimOptimisticLock(ctx, claim)
         assertParentMutable(claim)
         if (input.orderLineId) {
           await validateClaimReferences(ctx, scope, {
@@ -836,6 +839,7 @@ const updateClaimLineCommand: CommandHandler<ClaimLineUpdateInput, { lineId: str
         }
         assertParentMutable(claim)
         await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND)
+        assertLineAdjustmentsAllowed(claim.claimType, input)
         const effectiveOrderLineId = hasOwn(input, 'orderLineId') ? (input.orderLineId ?? null) : (line.orderLineId ?? null)
         if (hasOwn(input, 'disposition')) {
           assertDispositionAllowedForType(claim.claimType, input.disposition ?? null)
@@ -906,7 +910,7 @@ const updateClaimLineCommand: CommandHandler<ClaimLineUpdateInput, { lineId: str
   },
 }
 
-const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; claimId: string }> = {
+const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; claimId: string; releasedLinks?: RecoveryLinks }> = {
   id: 'warranty_claims.claim_line.delete',
   isUndoable: true,
   prepare: async (rawInput, ctx) => {
@@ -921,6 +925,7 @@ const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let line = await requireScopedLine(em, input.id, scope)
     let claim = await requireScopedClaim(em, claimIdOf(line), scope)
+    let released!: Awaited<ReturnType<typeof changeRecoveryLinks>>
     await withAtomicFlush(em, [
       async () => {
         claim = await requireScopedClaim(em, claim.id, scope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
@@ -930,6 +935,7 @@ const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; 
         }
         assertParentMutable(claim)
         await enforceWarrantyClaimOptimisticLock(ctx, line, WARRANTY_CLAIM_LINE_RESOURCE_KIND)
+        released = await changeRecoveryLinks(em, claim, { remove: [line.id] })
       },
       () => {
         line.deletedAt = new Date()
@@ -939,13 +945,16 @@ const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; 
     ], { transaction: true, label: 'warranty_claims.claim_line.delete' })
     await emitClaimUpdated(ctx, claim)
     await emitLineCrud(ctx, 'deleted', line)
-    return { lineId: line.id, claimId: claim.id }
+    await Promise.all(released.lines.map((source) => emitLineCrud(ctx, 'updated', source)))
+    return { lineId: line.id, claimId: claim.id, ...(released.lines.length ? { releasedLinks: released.links } : {}) }
   },
   captureAfter: async (rawInput, result, ctx) => {
     const input = parseCommandInput(lineDeleteSchema, rawInput)
     const scope = resolveScope(ctx, input)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    return loadLineSnapshot(em, result.lineId, scope)
+    const snapshot = await loadLineSnapshot(em, result.lineId, scope)
+    if (snapshot && result.releasedLinks) snapshot.releasedLinks = result.releasedLinks
+    return snapshot
   },
   buildLog: async ({ result, snapshots }) => buildLineLog('warranty_claims.audit.claim_line.delete', 'Delete claim line', result.lineId, snapshots),
   undo: async ({ logEntry, ctx }) => {
@@ -954,11 +963,13 @@ const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; 
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     let state!: LineUndoState
+    let relinked: WarrantyClaimLine[] = []
     await withAtomicFlush(em, [
       async () => {
         state = await requireCurrentLineUndoState(em, payload?.after, mutableParentUndoRule)
         await assertLineSnapshotNumberAvailable(em, state.claim, before)
         await validateLineRestore(em, ctx, state, before)
+        if (payload.after?.releasedLinks) relinked = (await changeRecoveryLinks(em, state.claim, { restore: payload.after.releasedLinks })).lines
       },
       () => {
         restoreLineFromSnapshot(state.line, before)
@@ -966,6 +977,7 @@ const deleteClaimLineCommand: CommandHandler<LineDeleteInput, { lineId: string; 
       },
       () => recomputeClaimRollups(em, state.claim),
     ], { transaction: true, label: 'warranty_claims.claim_line.delete.undo' })
+    await Promise.all(relinked.map((source) => emitLineUndoCrud(ctx, 'updated', source)))
     await emitClaimUpdated(ctx, state.claim)
     await emitLineUndoCrud(ctx, 'created', state.line)
   },

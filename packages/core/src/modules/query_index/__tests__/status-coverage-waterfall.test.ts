@@ -18,9 +18,20 @@ jest.mock('@open-mercato/shared/lib/entities/system-entities', () => ({
   flattenSystemEntityIds: (...args: unknown[]) => mockFlattenSystemEntityIds(...args),
 }))
 
+let lastResolvedScope: { selectedId?: string | null; allowedIds?: string[] | null } | null = null
 const mockResolveOrganizationScopeForRequest = jest.fn()
+const mockResolveAuthorizedOrganizationIdForRequest = jest.fn(async () =>
+  lastResolvedScope?.selectedId
+    ?? (Array.isArray(lastResolvedScope?.allowedIds) ? lastResolvedScope.allowedIds[0] ?? null : null),
+)
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScopeForRequest(...args),
+  resolveOrganizationScopeForRequest: async (...args: unknown[]) => {
+    const scope = await mockResolveOrganizationScopeForRequest(...args)
+    lastResolvedScope = scope ?? null
+    return scope
+  },
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) =>
+    mockResolveAuthorizedOrganizationIdForRequest(...args),
 }))
 
 const mockReadCoverageSnapshot = jest.fn()
@@ -107,6 +118,7 @@ describe('query_index status route — coverage waterfall (#3285)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    lastResolvedScope = null
     mockGetAuthFromRequest.mockResolvedValue({ tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' })
     mockGetEntityIds.mockReturnValue({ catalog: { product: ENTITY_A }, customers: { person: ENTITY_B } })
     mockFlattenSystemEntityIds.mockReturnValue([ENTITY_A, ENTITY_B])

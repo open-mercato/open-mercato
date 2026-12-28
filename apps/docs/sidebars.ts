@@ -69,6 +69,7 @@ const sidebars: SidebarsConfig = {
       label: "Deployment",
       items: [
         "deployment/production-readiness",
+        "deployment/sizing",
         "deployment/shared-redis",
         "deployment/read-replicas",
         "deployment/readiness-scanner",
@@ -248,6 +249,7 @@ const sidebars: SidebarsConfig = {
         "enterprise/data-exit",
         "enterprise/gdpr-subject-export",
         "enterprise/privacy-request-inbox",
+        "enterprise/elevenlabs-voice-agents",
         {
           type: "category",
           label: "Security",

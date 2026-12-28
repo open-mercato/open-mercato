@@ -23,8 +23,15 @@ export {
   type OpenedScopedAttachment,
   type ReadScopedAttachmentInput,
   type ReadScopedAttachmentResult,
+  type ReleaseOwnedScopedAttachmentsInput,
+  type ReleaseOwnedScopedAttachmentsResult,
   type ReleaseScopedAttachmentInput,
 } from './lib/attachment-service'
+export type {
+  AttachmentPersistLink,
+  AttachmentPersistLinkExtras,
+  AttachmentTextExtractionMode,
+} from './lib/scoped-upload-service'
 
 export {
   type AttachmentDocumentStructureService,
@@ -84,7 +91,11 @@ export type {
   ProtectedAttachmentTarget,
 } from './lib/access-types'
 export { registerAttachmentAccessResolvers } from './lib/access-registry'
-export { syncAttachmentAccessProtection } from './lib/access-protection'
+export {
+  ATTACHMENT_ACCESS_REGISTRY_INVALID_MESSAGE,
+  isAttachmentAccessRegistryInvalidError,
+  syncAttachmentAccessProtection,
+} from './lib/access-protection'
 export {
   createAttachmentAccessContext,
   evaluateAttachmentAccess,
@@ -104,7 +115,11 @@ export {
   type AttachmentParentFeatureReader,
 } from './lib/parent-entity-access'
 export { buildAttachmentAccessAuth, evaluateAttachmentRowAccess } from './lib/access-rows'
-export { KNOWN_DIRECT_ATTACHMENT_READER_MODULES, listUnguardedAttachmentReaders } from './lib/access-readers'
+export {
+  isAttachmentAccessRegistryInvalid,
+  KNOWN_DIRECT_ATTACHMENT_READER_MODULES,
+  listUnguardedAttachmentReaders,
+} from './lib/access-readers'
 export type {
   AttachmentAccessDestination,
   AttachmentAccessPrincipal,

@@ -214,3 +214,55 @@ test('core modules summary tells fixers they can ask a core-team member to take 
   const body = formatCoreModulesSummaryMarkdown({ addedFiles: [NEW_FILE], prAuthorViolation: '@octocat', violations: [] })
   assert.match(body, /If this is a fix to an existing core module that really needs a new file, ask a core-team member to take over the PR\./)
 })
+
+test('skips getCommitFileChanges for allowlisted and bot commits so large merge commits do not hit the API cap', async () => {
+  const fetchedShas: string[] = []
+  const result = await evaluate({
+    prAuthor: { login: 'pat-lewczuk', type: 'User' },
+    listFileChanges: async () => [added(NEW_FILE)],
+    listCommits: async () => [
+      { sha: 'merge-main', authorLogin: 'pat-lewczuk', authorType: 'User', authorEmail: null },
+      { sha: 'bot-commit', authorLogin: 'dependabot[bot]', authorType: 'Bot', authorEmail: null },
+    ],
+    getCommitFileChanges: async (sha: string) => {
+      fetchedShas.push(sha)
+      throw new Error(`GitHub commit ${sha} file list reached API cap (3000 files); refusing to pass enterprise guard.`)
+    },
+    allowedLogins: ALLOWED_LOGINS,
+  })
+  assert.deepEqual(fetchedShas, [])
+  assert.equal(result.prAuthorViolation, null)
+  assert.deepEqual(result.violations, [])
+})
+
+test('fails closed in evaluateCoreModules when a non-allowlisted commit reaches the 3000-file API cap', async () => {
+  const deps = buildGithubDeps({
+    owner: 'open-mercato',
+    repo: 'open-mercato',
+    prNumber: 13090,
+    token: 'tok',
+    apiUrl: 'https://api.github.com',
+    request: async (apiPath) => {
+      if (apiPath.includes('/pulls/13090/files')) {
+        return [{ filename: NEW_FILE, status: 'added' }]
+      }
+      if (apiPath.includes('/pulls/13090/commits')) {
+        return [
+          { sha: 'allowlisted-merge', author: { login: 'pat-lewczuk', type: 'User' }, commit: { author: { email: 'pat@example.com' } } },
+          { sha: 'external-huge', author: { login: 'octocat', type: 'User' }, commit: { author: { email: 'octo@example.com' } } },
+        ]
+      }
+      if (apiPath.includes('/commits/external-huge')) {
+        return {
+          files: Array.from({ length: 300 }, (_, index) => ({ filename: `packages/core/file-${index}.ts`, status: 'modified' })),
+        }
+      }
+      throw new Error(`Unexpected commit fetch: ${apiPath}`)
+    },
+  })
+
+  await assert.rejects(
+    () => evaluate({ prAuthor: { login: 'pat-lewczuk', type: 'User' }, ...deps, allowedLogins: ALLOWED_LOGINS }),
+    /GitHub commit external-huge file list reached API cap \(3000 files\)/,
+  )
+})

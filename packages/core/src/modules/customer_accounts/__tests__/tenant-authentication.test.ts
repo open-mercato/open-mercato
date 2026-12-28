@@ -31,7 +31,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({ resolve: (name: string) => mockResolve(name) }),
 }))
-jest.mock('next/headers', () => ({ cookies: () => mockCookies() }))
+jest.mock('next/headers', () => ({ cookies: () => mockCookies(), headers: async () => new Headers() }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string) => key }),
 }))

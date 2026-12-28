@@ -5,7 +5,7 @@ const mockCookies = jest.fn()
 const mockCanonicalAuth = jest.fn()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/encryption/kms-driver', () => ({ isKmsDriverError: () => false }))
-jest.mock('next/headers.js', () => ({ cookies: () => mockCookies() }))
+jest.mock('next/headers.js', () => ({ cookies: () => mockCookies(), headers: async () => new Headers() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/core/modules/auth/lib/sessionIntegrity', () => ({
   resolveCanonicalStaffAuthContext: (...args: unknown[]) => mockCanonicalAuth(...args),

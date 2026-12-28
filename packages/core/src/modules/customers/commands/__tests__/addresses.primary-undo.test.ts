@@ -380,7 +380,7 @@ describe('customers.addresses update undo and custom values', () => {
     if (scope === 'tenant') ctx.auth = { ...ctx.auth!, tenantId: OTHER_TENANT_ID }
     else ctx.selectedOrganizationId = OTHER_ORG_ID
 
-    await expect(undo(command, log, store, ctx)).rejects.toMatchObject({ status: 403 })
+    await expect(undo(command, log, store, ctx)).rejects.toMatchObject({ status: scope === 'tenant' ? 404 : 403 })
     expect(store.rows.get(ADDRESS_A_ID)?.customValues).toEqual(customValues)
   })
 

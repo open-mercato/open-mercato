@@ -40,6 +40,14 @@ function formatRelative(value: string | null, fallback: string, locale?: DateFns
   return formatDistanceToNow(parsed, { addSuffix: true, locale })
 }
 
+const EMAIL_OTP_SETUP_ATTEMPTS_EXHAUSTED_CODE = 'email_otp_setup_attempts_exhausted'
+
+function isSetupAttemptsExhaustedError(failure: unknown): boolean {
+  if (!failure || typeof failure !== 'object') return false
+  const record = failure as { code?: unknown }
+  return record.code === EMAIL_OTP_SETUP_ATTEMPTS_EXHAUSTED_CODE
+}
+
 function readMetadataEmail(method: MfaMethod): string | null {
   const emailValue = method.providerMetadata?.email
   if (typeof emailValue !== 'string' || emailValue.length === 0) return null
@@ -89,6 +97,12 @@ export default function OtpEmailProviderDetails({
     }
   }, [apiBase, configuredMethod, loading, mutateMfa, t])
 
+  const cancelSetup = React.useCallback(() => {
+    setSetupId(null)
+    setCode('')
+    setError(null)
+  }, [])
+
   const confirmSetup = React.useCallback(async () => {
     if (!setupId || loading || !/^\d{6}$/.test(code)) return
     setLoading(true)
@@ -110,6 +124,10 @@ export default function OtpEmailProviderDetails({
       await onMethodsChanged?.()
       flash(t('security.profile.mfa.providers.otpEmail.enabled', 'Email OTP enabled.'), 'success')
     } catch (failure) {
+      if (isSetupAttemptsExhaustedError(failure)) {
+        setSetupId(null)
+        setCode('')
+      }
       setError(failure instanceof Error ? failure.message : t('security.api.errors.mfaRequestFailed'))
     } finally {
       setLoading(false)
@@ -176,7 +194,7 @@ export default function OtpEmailProviderDetails({
               onSubmit={(event) => { event.preventDefault(); void confirmSetup() }}
               className="grid gap-3"
               onKeyDown={(event) => {
-                if (event.key === 'Escape') { setSetupId(null); setCode('') }
+                if (event.key === 'Escape' && !loading) { cancelSetup() }
                 if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void confirmSetup() }
               }}
             >
@@ -193,7 +211,7 @@ export default function OtpEmailProviderDetails({
               <Button type="submit" disabled={loading || !/^\d{6}$/.test(code)}>
                 {t('security.profile.mfa.generic.confirm')}
               </Button>
-              <Button type="button" variant="outline" disabled={loading} onClick={() => setSetupId(null)}>
+              <Button type="button" variant="outline" disabled={loading} onClick={cancelSetup}>
                 {t('ui.actions.cancel')}
               </Button>
             </form>

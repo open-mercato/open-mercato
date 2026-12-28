@@ -5,6 +5,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getZodIssueTranslation } from '@open-mercato/shared/lib/i18n/translate'
 import { enqueueBulkJob } from '../../../lib/enqueueBulkJob'
 import {
   CATALOG_BULK_PROGRESS_UNAVAILABLE_STATUS,
@@ -55,14 +56,18 @@ export async function POST(req: Request) {
 
   const parsed = productsBulkCreateSchema.safeParse(await readJsonSafe(req))
   if (!parsed.success) {
+    const { translate } = await resolveTranslations()
     return NextResponse.json(responseSchema.parse({
       ok: false,
       progressJobId: null,
       message: 'Invalid payload',
-      errors: parsed.error.issues.slice(0, MAX_REPORTED_ISSUES).map((issue) => ({
-        path: issue.path.join('.'),
-        message: issue.message,
-      })),
+      errors: parsed.error.issues.slice(0, MAX_REPORTED_ISSUES).map((issue) => {
+        const translation = getZodIssueTranslation(issue as { message: string; params?: Record<string, unknown> })
+        return {
+          path: issue.path.join('.'),
+          message: translation ? translate(translation.key, translation.fallback) : issue.message,
+        }
+      }),
     }), { status: 400 })
   }
 
