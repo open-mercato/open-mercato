@@ -21,6 +21,7 @@
     "apm.tables.sort.5xx": "5xx %",
     "apm.tables.sort.p95": "p95",
     "auth.users.consents.documentVersion": "v{version}",
+    "business_rules.components.conditionBuilder.json.placeholder": "{\"operator\": \"AND\", \"rules\": [{\"field\": \"status\", \"operator\": \"=\", \"value\": \"ACTIVE\"}]}",
     "cart.vat": "VAT",
     "catalog.products.unitPrice.options.custom": "1 {{unit}}",
     "catalog.products.unitPrice.options.m": "1 m",
