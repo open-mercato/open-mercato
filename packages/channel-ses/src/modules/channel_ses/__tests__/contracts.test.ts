@@ -2,6 +2,7 @@ import { features } from '../acl'
 import { sesCapabilities } from '../capabilities'
 import { integration } from '../integration'
 import { metadata } from '../index'
+import { getSesChannelAdapter } from '../lib/adapter'
 
 describe('channel_ses contracts', () => {
   it('declares supported module metadata and coordinated versions', () => {
@@ -23,5 +24,11 @@ describe('channel_ses contracts', () => {
       { id: 'channel_ses.configure', title: expect.any(String), module: 'channel_ses' },
     ])
     expect(sesCapabilities.fileSharing).toBe(false)
+  })
+
+  it('declares tenant scope and credential validation so employees cannot connect personal SES channels', () => {
+    const adapter = getSesChannelAdapter()
+    expect(adapter.channelScope).toBe('tenant')
+    expect(typeof adapter.validateCredentials).toBe('function')
   })
 })

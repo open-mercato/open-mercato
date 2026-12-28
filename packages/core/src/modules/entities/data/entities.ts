@@ -274,6 +274,11 @@ export class CustomFieldValue {
   properties: ['entityId', 'tenantId', 'organizationId'],
 })
 @Index({
+  name: 'encryption_maps_active_scope_idx',
+  expression:
+    'create index "encryption_maps_active_scope_idx" on "encryption_maps" ("tenant_id", "organization_id", "created_at", "id") where is_active = true and deleted_at is null',
+})
+@Index({
   name: 'encryption_maps_entity_scope_live_unique',
   expression:
     'create unique index "encryption_maps_entity_scope_live_unique" on "encryption_maps" ("entity_id", "tenant_id", "organization_id") nulls not distinct where deleted_at is null',
