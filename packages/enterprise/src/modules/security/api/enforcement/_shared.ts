@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
@@ -186,6 +186,20 @@ export function toPolicyResponse(policy: MfaEnforcementPolicy): {
   }
 }
 
+function readOrganizationTenantId(organization: Organization): string | null {
+  const tenant = (organization as { tenant?: unknown }).tenant
+  if (typeof tenant === 'string' && tenant.length > 0) return tenant
+  if (tenant && typeof tenant === 'object' && 'id' in tenant) {
+    const id = (tenant as { id?: unknown }).id
+    return typeof id === 'string' && id.length > 0 ? id : null
+  }
+  return null
+}
+
+function organizationScopeKey(tenantId: string, organizationId: string): string {
+  return `${tenantId}:${organizationId}`
+}
+
 export async function attachPolicyScopeNames(
   container: RequestContainer,
   policies: MfaEnforcementPolicy[],
@@ -200,20 +214,24 @@ export async function attachPolicyScopeNames(
         .filter((tenantId): tenantId is string => typeof tenantId === 'string' && tenantId.length > 0),
     ),
   )
-  const organizationIds = Array.from(
-    new Set(
-      policies
-        .map((policy) => policy.organizationId ?? null)
-        .filter((organizationId): organizationId is string => typeof organizationId === 'string' && organizationId.length > 0),
-    ),
+  const scopedOrganizationPairs = policies.filter(
+    (policy): policy is MfaEnforcementPolicy & { tenantId: string; organizationId: string } =>
+      typeof policy.tenantId === 'string' && policy.tenantId.length > 0
+      && typeof policy.organizationId === 'string' && policy.organizationId.length > 0,
   )
+  const organizationIds = Array.from(new Set(scopedOrganizationPairs.map((policy) => policy.organizationId)))
+  const organizationTenantIds = Array.from(new Set(scopedOrganizationPairs.map((policy) => policy.tenantId)))
 
   const [tenants, organizations] = await Promise.all([
     tenantIds.length
       ? em.find(Tenant, { id: { $in: tenantIds }, deletedAt: null })
       : Promise.resolve([]),
-    organizationIds.length
-      ? em.find(Organization, { id: { $in: organizationIds }, deletedAt: null })
+    organizationIds.length && organizationTenantIds.length
+      ? em.find(Organization, {
+          id: { $in: organizationIds },
+          tenant: { $in: organizationTenantIds },
+          deletedAt: null,
+        } as FilterQuery<Organization>)
       : Promise.resolve([]),
   ])
 
@@ -225,10 +243,12 @@ export async function attachPolicyScopeNames(
   }, {})
   const organizationMap = organizations.reduce<Record<string, string>>((acc, organization) => {
     const organizationId = organization?.id ? String(organization.id) : null
-    if (!organizationId) return acc
-    acc[organizationId] = typeof organization.name === 'string' && organization.name.length > 0
-      ? organization.name
-      : organizationId
+    const organizationTenantId = readOrganizationTenantId(organization)
+    if (!organizationId || !organizationTenantId) return acc
+    acc[organizationScopeKey(organizationTenantId, organizationId)] =
+      typeof organization.name === 'string' && organization.name.length > 0
+        ? organization.name
+        : organizationId
     return acc
   }, {})
 
@@ -238,7 +258,9 @@ export async function attachPolicyScopeNames(
       ...response,
       tenantName: response.tenantId ? tenantMap[response.tenantId] ?? response.tenantId : null,
       organizationName: response.organizationId
-        ? organizationMap[response.organizationId] ?? response.organizationId
+        ? (response.tenantId
+            ? organizationMap[organizationScopeKey(response.tenantId, response.organizationId)]
+            : undefined) ?? response.organizationId
         : null,
     }
   })

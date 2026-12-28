@@ -1,7 +1,12 @@
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { enforceTenantSelection, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
-import { EnforcementAudience, EnforcementScope } from '../../../data/entities'
+import { EnforcementAudience, EnforcementScope, type MfaEnforcementPolicy } from '../../../data/entities'
 import { resolveEnforcementAudienceAccess } from '../_access'
-import { assertActorOwnsEnforcementScope, type EnforcementRequestContext } from '../_shared'
+import {
+  assertActorOwnsEnforcementScope,
+  attachPolicyScopeNames,
+  type EnforcementRequestContext,
+} from '../_shared'
 
 jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
   enforceTenantSelection: jest.fn(async (_ctx: unknown, requested?: string | null) => requested ?? null),
@@ -186,5 +191,75 @@ describe('assertActorOwnsEnforcementScope', () => {
       backoffice: false,
       portal: false,
     })
+  })
+})
+
+describe('attachPolicyScopeNames', () => {
+  const foreignTenantId = '88888888-8888-4888-8888-888888888888'
+  const foreignOrgId = '99999999-9999-4999-8999-999999999999'
+  const now = new Date('2026-01-01T00:00:00.000Z')
+
+  function makePolicy(overrides: Partial<MfaEnforcementPolicy>): MfaEnforcementPolicy {
+    return {
+      id: '11111111-1111-4111-8111-111111111111',
+      audience: EnforcementAudience.BACKOFFICE,
+      scope: EnforcementScope.ORGANISATION,
+      tenantId,
+      organizationId: orgA,
+      isEnforced: true,
+      allowedMethods: null,
+      enforcementDeadline: null,
+      enforcedBy: 'admin-1',
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+      ...overrides,
+    } as MfaEnforcementPolicy
+  }
+
+  test('scopes Organization lookup by tenant and does not leak foreign organization names', async () => {
+    const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Tenant) {
+        return [
+          { id: tenantId, name: 'Tenant One' },
+          { id: foreignTenantId, name: 'Tenant Two' },
+        ]
+      }
+      if (entity === Organization) {
+        const requestedTenants = ((where.tenant as { $in?: string[] } | undefined)?.$in) ?? []
+        const allOrgs = [
+          { id: orgA, name: 'Own Org A', tenant: { id: tenantId } },
+          { id: foreignOrgId, name: 'Secret Foreign Org', tenant: { id: foreignTenantId } },
+        ]
+        return allOrgs.filter((org) => requestedTenants.includes(org.tenant.id))
+      }
+      return []
+    })
+    const container = {
+      resolve: (name: string) => {
+        if (name === 'em') return { find }
+        throw new Error(`Unexpected dependency: ${name}`)
+      },
+    } as unknown as EnforcementRequestContext['container']
+
+    const singleTenant = await attachPolicyScopeNames(container, [
+      makePolicy({ id: '11111111-1111-4111-8111-111111111111', tenantId, organizationId: orgA }),
+      makePolicy({ id: '11111111-1111-4111-8111-111111111112', tenantId, organizationId: foreignOrgId }),
+    ])
+
+    expect(find).toHaveBeenCalledWith(Organization, {
+      id: { $in: [orgA, foreignOrgId] },
+      tenant: { $in: [tenantId] },
+      deletedAt: null,
+    })
+    expect(singleTenant[0]).toMatchObject({ tenantName: 'Tenant One', organizationName: 'Own Org A' })
+    expect(singleTenant[1]).toMatchObject({ tenantName: 'Tenant One', organizationName: foreignOrgId })
+
+    const multiTenant = await attachPolicyScopeNames(container, [
+      makePolicy({ id: '11111111-1111-4111-8111-111111111112', tenantId, organizationId: foreignOrgId }),
+      makePolicy({ id: '11111111-1111-4111-8111-111111111113', tenantId: foreignTenantId, organizationId: foreignOrgId }),
+    ])
+    expect(multiTenant[0]).toMatchObject({ tenantName: 'Tenant One', organizationName: foreignOrgId })
+    expect(multiTenant[1]).toMatchObject({ tenantName: 'Tenant Two', organizationName: 'Secret Foreign Org' })
   })
 })

@@ -2,7 +2,7 @@ import { normalizeIsoToken } from '@open-mercato/shared/lib/crud/optimistic-lock
 import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import type { EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -69,6 +69,20 @@ export function toSudoConfigResponse(config: SudoChallengeConfig) {
   }
 }
 
+function readOrganizationTenantId(organization: Organization): string | null {
+  const tenant = (organization as { tenant?: unknown }).tenant
+  if (typeof tenant === 'string' && tenant.length > 0) return tenant
+  if (tenant && typeof tenant === 'object' && 'id' in tenant) {
+    const id = (tenant as { id?: unknown }).id
+    return typeof id === 'string' && id.length > 0 ? id : null
+  }
+  return null
+}
+
+function organizationScopeKey(tenantId: string, organizationId: string): string {
+  return `${tenantId}:${organizationId}`
+}
+
 export async function attachSudoConfigScopeNames(
   container: RequestContainer,
   configs: SudoChallengeConfig[],
@@ -78,22 +92,41 @@ export async function attachSudoConfigScopeNames(
 
   const tenantIds = new Set<string>()
   const organizationIds = new Set<string>()
+  const organizationTenantIds = new Set<string>()
   for (const item of items) {
     if (item.tenantId) tenantIds.add(item.tenantId)
-    if (item.organizationId) organizationIds.add(item.organizationId)
+    if (item.tenantId && item.organizationId) {
+      organizationIds.add(item.organizationId)
+      organizationTenantIds.add(item.tenantId)
+    }
   }
   const em = container.resolve<EntityManager>('em')
   const [tenants, organizations] = await Promise.all([
     tenantIds.size ? em.find(Tenant, { id: { $in: [...tenantIds] }, deletedAt: null }) : [],
-    organizationIds.size ? em.find(Organization, { id: { $in: [...organizationIds] }, deletedAt: null }) : [],
+    organizationIds.size && organizationTenantIds.size
+      ? em.find(Organization, {
+          id: { $in: [...organizationIds] },
+          tenant: { $in: [...organizationTenantIds] },
+          deletedAt: null,
+        } as FilterQuery<Organization>)
+      : [],
   ])
   const tenantNames = new Map(tenants.map(({ id, name }) => [id, name || id] as const))
-  const organizationNames = new Map(organizations.map(({ id, name }) => [id, name || id] as const))
+  const organizationNames = new Map<string, string>()
+  for (const organization of organizations) {
+    const orgId = organization?.id ? String(organization.id) : null
+    const orgTenantId = readOrganizationTenantId(organization)
+    if (!orgId || !orgTenantId) continue
+    organizationNames.set(organizationScopeKey(orgTenantId, orgId), organization.name || orgId)
+  }
 
   return items.map((item) => ({
     ...item,
     tenantName: item.tenantId ? tenantNames.get(item.tenantId) ?? item.tenantId : null,
-    organizationName: item.organizationId ? organizationNames.get(item.organizationId) ?? item.organizationId : null,
+    organizationName: item.organizationId
+      ? (item.tenantId ? organizationNames.get(organizationScopeKey(item.tenantId, item.organizationId)) : undefined)
+        ?? item.organizationId
+      : null,
   }))
 }
 

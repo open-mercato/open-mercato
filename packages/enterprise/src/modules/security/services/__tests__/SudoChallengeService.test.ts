@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ChallengeMethod, SudoChallengeConfig, SudoSession } from '../../data/entities'
 import { registerSecuritySudoTargetEntries } from '../../lib/module-security-registry'
@@ -51,6 +52,12 @@ type SessionRecord = {
   createdAt: Date
 }
 
+type OrganizationRecord = {
+  id: string
+  tenant: string
+  deletedAt: Date | null
+}
+
 const mockedFindOneWithDecryption = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
 
 function matchesConfigQuery(config: ConfigRecord, query: Record<string, unknown>): boolean {
@@ -85,6 +92,12 @@ function createServiceContext(
 ) {
   const configs: ConfigRecord[] = []
   const sessions: SessionRecord[] = []
+  const organizations: OrganizationRecord[] = [
+    { id: 'org-1', tenant: 'tenant-1', deletedAt: null },
+    { id: 'org-2', tenant: 'tenant-1', deletedAt: null },
+    { id: 'org-foreign', tenant: 'tenant-2', deletedAt: null },
+    { id: 'org-deleted', tenant: 'tenant-1', deletedAt: new Date('2026-01-01T00:00:00.000Z') },
+  ]
   const connectionExecute = jest.fn(async () => [])
   const transactional = jest.fn()
 
@@ -138,6 +151,14 @@ function createServiceContext(
     findOne: jest.fn(async (entity: unknown, query: Record<string, unknown>) => {
       if (entity === SudoChallengeConfig) {
         return configs.find((config) => matchesConfigQuery(config, query)) ?? null
+      }
+      if (entity === Organization) {
+        return organizations.find((organization) => {
+          if (query.id !== undefined && organization.id !== query.id) return false
+          if (query.tenant !== undefined && organization.tenant !== query.tenant) return false
+          if ('deletedAt' in query && organization.deletedAt !== query.deletedAt) return false
+          return true
+        }) ?? null
       }
       if ('sessionToken' in query || 'id' in query) {
         return sessions.find((session) => {
@@ -209,6 +230,7 @@ function createServiceContext(
     service,
     configs,
     sessions,
+    organizations,
     passwordService,
     mfaService,
     mfaVerificationService,
@@ -230,12 +252,14 @@ describe('SudoChallengeService', () => {
     delete process.env.AUTH_SECRET
     delete process.env.JWT_SECRET
     mockedFindOneWithDecryption.mockImplementation(async (em, entity, where, options) => (
-      entity === SudoChallengeConfig ? em.findOne(entity, where, options) : {
-        id: 'user-1',
-        tenantId: 'tenant-1',
-        organizationId: 'org-1',
-        deletedAt: null,
-      } as never
+      entity === SudoChallengeConfig || entity === Organization
+        ? em.findOne(entity, where, options)
+        : {
+          id: 'user-1',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          deletedAt: null,
+        } as never
     ))
     registerSecuritySudoTargetEntries([
       {
@@ -721,6 +745,118 @@ describe('SudoChallengeService', () => {
         .resolves.toMatchObject({ ttlSeconds: 240 })
       await expect(service.updateConfig(ownOrganization.id, { organizationId: null }, 'user-2', restricted))
         .rejects.toMatchObject(forbidden)
+    })
+
+    test.each([
+      ['foreign tenant organization', 'org-foreign'],
+      ['nonexistent organization', 'org-missing'],
+      ['soft-deleted organization', 'org-deleted'],
+    ])('rejects creating a sudo config targeting a %s for both unrestricted tenant and platform admins', async (_label, badOrganizationId) => {
+      const { service, configs } = createServiceContext()
+      const unrestrictedTenantAdmin = { tenantId: 'tenant-1', organizationId: null, allowedOrganizationIds: null }
+
+      await expect(
+        service.createConfig(
+          { ...policy, tenantId: 'tenant-1', organizationId: badOrganizationId },
+          'user-1',
+          unrestrictedTenantAdmin,
+        ),
+      ).rejects.toMatchObject(notFound)
+
+      await expect(
+        service.createConfig(
+          { ...policy, tenantId: 'tenant-1', organizationId: badOrganizationId },
+          'platform-admin',
+          platformAdmin,
+        ),
+      ).rejects.toMatchObject(notFound)
+
+      expect(configs.some((row) => row.targetIdentifier === policy.targetIdentifier)).toBe(false)
+    })
+
+    test.each([
+      ['foreign tenant organization', 'org-foreign'],
+      ['nonexistent organization', 'org-missing'],
+      ['soft-deleted organization', 'org-deleted'],
+    ])('rejects updating a sudo config to a %s and leaves the row unchanged', async (_label, badOrganizationId) => {
+      const { service } = createServiceContext()
+      const unrestrictedTenantAdmin = { tenantId: 'tenant-1', organizationId: null, allowedOrganizationIds: null }
+      const config = await service.createConfig(
+        { ...policy, tenantId: 'tenant-1', organizationId: 'org-1' },
+        'user-1',
+        unrestrictedTenantAdmin,
+      )
+      const originalUpdatedAt = config.updatedAt
+
+      await expect(
+        service.updateConfig(config.id, { organizationId: badOrganizationId }, 'user-1', unrestrictedTenantAdmin),
+      ).rejects.toMatchObject(notFound)
+      await expect(
+        service.updateConfig(config.id, { organizationId: badOrganizationId }, 'platform-admin', platformAdmin),
+      ).rejects.toMatchObject(notFound)
+
+      expect(config).toMatchObject({ tenantId: 'tenant-1', organizationId: 'org-1', updatedAt: originalUpdatedAt })
+    })
+
+    test('allows unrestricted tenant admin to create and update sudo configs for active organizations of the same tenant', async () => {
+      const { service } = createServiceContext()
+      const unrestrictedTenantAdmin = { tenantId: 'tenant-1', organizationId: null, allowedOrganizationIds: null }
+
+      const created = await service.createConfig(
+        { ...policy, tenantId: 'tenant-1', organizationId: 'org-1' },
+        'user-1',
+        unrestrictedTenantAdmin,
+      )
+      expect(created).toMatchObject({ tenantId: 'tenant-1', organizationId: 'org-1' })
+
+      const updated = await service.updateConfig(
+        created.id,
+        { organizationId: 'org-2' },
+        'user-1',
+        unrestrictedTenantAdmin,
+      )
+      expect(updated).toMatchObject({ tenantId: 'tenant-1', organizationId: 'org-2' })
+    })
+
+    test('allows clearing organizationId or deleting a legacy config with a foreign organization', async () => {
+      const { service, configs } = createServiceContext()
+      const unrestrictedTenantAdmin = { tenantId: 'tenant-1', organizationId: null, allowedOrganizationIds: null }
+      configs.push({
+        id: 'legacy-foreign-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-foreign',
+        label: 'Legacy row',
+        targetIdentifier: 'legacy.target.1',
+        isEnabled: true,
+        isDeveloperDefault: false,
+        ttlSeconds: 300,
+        challengeMethod: ChallengeMethod.PASSWORD,
+        configuredBy: 'user-1',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      })
+      configs.push({
+        id: 'legacy-foreign-2',
+        tenantId: 'tenant-1',
+        organizationId: 'org-foreign',
+        label: 'Legacy row 2',
+        targetIdentifier: 'legacy.target.2',
+        isEnabled: true,
+        isDeveloperDefault: false,
+        ttlSeconds: 300,
+        challengeMethod: ChallengeMethod.PASSWORD,
+        configuredBy: 'user-1',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      })
+
+      await expect(
+        service.updateConfig('legacy-foreign-1', { organizationId: null }, 'user-1', unrestrictedTenantAdmin),
+      ).resolves.toMatchObject({ tenantId: 'tenant-1', organizationId: null })
+      await expect(service.deleteConfig('legacy-foreign-2', unrestrictedTenantAdmin)).resolves.toBeUndefined()
+      expect(configs.find((row) => row.id === 'legacy-foreign-2')?.deletedAt).toBeInstanceOf(Date)
     })
   })
 
