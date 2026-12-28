@@ -394,6 +394,28 @@ describe('wms sales order enrichers', () => {
     ])
   })
 
+  it('excludes ineligible lots and inactive warehouses from catalog Available but keeps them on hand', async () => {
+    const catalogEnricher = enrichers.find((enricher) => enricher.id === 'wms.catalog-variant-inventory')
+    findWithDecryptionMock.mockImplementation(async (_em, entity) =>
+      entity === InventoryBalance
+        ? [
+            { quantityOnHand: '10', quantityReserved: '0', lot: { status: 'available', expiresAt: new Date('2999-01-01') } },
+            { quantityOnHand: '3', quantityReserved: '1', lot: { status: 'quarantine' } },
+            { quantityOnHand: '4', quantityReserved: '0', lot: { status: 'hold' } },
+            { quantityOnHand: '5', quantityReserved: '0', lot: { status: 'available', expiresAt: new Date('2000-01-01') } },
+            { quantityOnHand: '6', quantityReserved: '0', lot: null, warehouse: { isActive: false } },
+            { quantityOnHand: '7', quantityReserved: '0', lot: null },
+          ].map((row) => ({ catalogVariantId: 'variant-1', quantityAllocated: '0', ...row }) as unknown as InventoryBalance)
+        : [],
+    )
+
+    const result = await catalogEnricher!.enrichMany!([{ id: 'variant-1' }], createContext(true))
+
+    expect(result[0]).toMatchObject({
+      _wms: { stockSummary: [{ onHand: '35', reserved: '1', available: '17' }] },
+    })
+  })
+
   it('prefers explicit warehouse assignment over reservation-derived warehouse', async () => {
     const queryEngine = createQueryEngine((entityId) => {
       if (entityId === E.sales.sales_order_line) {

@@ -24,8 +24,12 @@ describe('WMS inventory enrichers — read-through cache declaration', () => {
     expect(enricher.cache?.tags).toContain(WMS_INVENTORY_CACHE_TAG)
   })
 
-  it('tags the sales-order enricher with the warehouse tag it also depends on', () => {
-    expect(byId('wms.sales-order-inventory').cache?.tags).toEqual(
+  it.each([
+    'wms.sales-order-inventory',
+    'wms.catalog-product-inventory',
+    'wms.catalog-variant-inventory',
+  ])('%s carries the warehouse tag it also depends on', (id) => {
+    expect(byId(id).cache?.tags).toEqual(
       expect.arrayContaining([WMS_INVENTORY_CACHE_TAG, WMS_WAREHOUSE_CACHE_TAG]),
     )
   })
