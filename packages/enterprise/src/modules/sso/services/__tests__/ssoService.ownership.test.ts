@@ -23,7 +23,6 @@ function buildService(emFindOne: jest.Mock) {
     { resolve: () => provider } as never,
     { resolveUser: jest.fn() } as never,
     {} as never,
-    {} as never,
     { invalidateUserCache: jest.fn() } as never,
   )
   return { service, provider }

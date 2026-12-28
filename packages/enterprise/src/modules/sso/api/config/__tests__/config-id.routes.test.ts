@@ -28,7 +28,12 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: jest.fn(async () => ({ resolve: () => mockService })),
+  createRequestContainer: jest.fn(async () => ({
+    resolve: (name: string) => {
+      if (name === 'ssoConfigService') return mockService
+      throw new Error(`Unexpected dependency: ${name}`)
+    },
+  })),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({

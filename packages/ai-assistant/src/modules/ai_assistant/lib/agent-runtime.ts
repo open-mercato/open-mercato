@@ -87,8 +87,8 @@ import type { AiPendingActionChannel } from './pending-action-types'
 import { toolRegistry } from './tool-registry'
 import {
   attachmentPartsToUiFileParts,
+  formatAttachmentContextForUserMessage,
   resolveAttachmentPartsForAgent,
-  summarizeAttachmentPartsForPrompt,
 } from './attachment-parts'
 import { AiAgentPromptOverrideRepository } from '../data/repositories/AiAgentPromptOverrideRepository'
 import { AiAgentMutationPolicyOverrideRepository } from '../data/repositories/AiAgentMutationPolicyOverrideRepository'
@@ -246,6 +246,8 @@ export interface RunAiAgentTextInput {
   trace?: AiAgentRunTraceOptions
   callSettings?: AiAgentCallSettings
   observe?: AiAgentCallObserver
+  /** Caller-owned signal (e.g. `req.signal`); aborting it aborts the turn's model/tool calls (`AI-19`). */
+  abortSignal?: AbortSignal
 }
 
 /**
@@ -257,6 +259,22 @@ export interface RunAiAgentTextInput {
 const WRAPPER_DEFAULT_LOOP_CHAT: AiAgentLoopConfig = { maxSteps: 10 }
 const WRAPPER_DEFAULT_LOOP_OBJECT: AiAgentLoopConfig = {}
 
+const HTTP_LOOP_BUDGET_PRESET_SYMBOL = Symbol.for('ai_assistant.httpLoopBudgetPreset')
+
+function tagHttpLoopBudgetPreset(config: Partial<AiAgentLoopConfig>): Partial<AiAgentLoopConfig> {
+  Object.defineProperty(config, HTTP_LOOP_BUDGET_PRESET_SYMBOL, {
+    value: true,
+    enumerable: false,
+    configurable: false,
+  })
+  return config
+}
+
+function isHttpLoopBudgetPreset(config: Partial<AiAgentLoopConfig> | undefined): boolean {
+  if (!config) return false
+  return (config as Record<symbol, unknown>)[HTTP_LOOP_BUDGET_PRESET_SYMBOL] === true
+}
+
 /**
  * Named loop-budget preset values for `?loopBudget=<preset>` query param.
  *
@@ -267,16 +285,18 @@ export type AiAgentLoopBudgetPreset = 'tight' | 'default' | 'loose'
 /**
  * Maps a `loopBudget` preset name to the corresponding `AiAgentLoopBudget`
  * triple. `'default'` returns `undefined` (no override — agent default applies).
- * Values are pinned per spec §"loopBudget preset values (Phase 4)".
+ * Values are pinned per spec §"loopBudget preset values (Phase 4)" and clamped
+ * in {@link resolveEffectiveLoopConfig} so HTTP callers can never widen tighter
+ * operator/tenant/agent ceilings (`AI-27`).
  */
 export function resolveLoopBudgetPreset(
   preset: AiAgentLoopBudgetPreset,
 ): Partial<AiAgentLoopConfig> | undefined {
   switch (preset) {
     case 'tight':
-      return { maxSteps: 3, budget: { maxToolCalls: 3, maxWallClockMs: 10_000, maxTokens: 50_000 } }
+      return tagHttpLoopBudgetPreset({ maxSteps: 3, budget: { maxToolCalls: 3, maxWallClockMs: 10_000, maxTokens: 50_000 } })
     case 'loose':
-      return { maxSteps: 20, budget: { maxToolCalls: 20, maxWallClockMs: 120_000, maxTokens: 500_000 } }
+      return tagHttpLoopBudgetPreset({ maxSteps: 20, budget: { maxToolCalls: 20, maxWallClockMs: 120_000, maxTokens: 500_000 } })
     case 'default':
       return undefined
   }
@@ -341,6 +361,8 @@ type StreamFinalizeOptions = {
   emitLoopTrace: boolean
   finalizeLoopTrace: () => LoopTrace
   abortSignal?: AbortSignal
+  onDownstreamClose?: () => void
+  onCleanup?: () => void
   onSettled?: (outcome: TextRunStreamOutcome, trace: LoopTrace) => Promise<unknown>
 }
 
@@ -371,53 +393,62 @@ function appendLoopFinishToStream(baseResponse: Response, options: StreamFinaliz
     let outcome: TextRunStreamOutcome = { status: 'completed', error: null }
     let trace: LoopTrace | null = null
     let downstreamClosed = false
+    const notifyDownstreamClosed = () => {
+      if (downstreamClosed) return
+      downstreamClosed = true
+      options.onDownstreamClose?.()
+    }
     const writeDownstream = async (chunk: Uint8Array): Promise<void> => {
       try {
         await writer.write(chunk)
       } catch (error) {
-        downstreamClosed = true
+        notifyDownstreamClosed()
         throw error
       }
     }
-    if (!baseResponse.body) {
-      await writer.close()
-    } else {
-      const reader = baseResponse.body.getReader()
-      writer.closed.catch((reason: unknown) => {
-        downstreamClosed = true
-        void cancelReaderQuietly(reader, reason)
-      })
-      try {
-        for (;;) {
-          const { value, done } = await reader.read()
-          if (done) break
-          scanner?.push(value)
-          await writeDownstream(value)
+    try {
+      if (!baseResponse.body) {
+        await writer.close()
+      } else {
+        const reader = baseResponse.body.getReader()
+        writer.closed.catch((reason: unknown) => {
+          notifyDownstreamClosed()
+          void cancelReaderQuietly(reader, reason)
+        })
+        try {
+          for (;;) {
+            const { value, done } = await reader.read()
+            if (done) break
+            scanner?.push(value)
+            await writeDownstream(value)
+          }
+          if (downstreamClosed) throw new Error('[internal] downstream stream closed')
+          trace = options.finalizeLoopTrace()
+          if (options.emitLoopTrace) {
+            const eventLine = `data: ${JSON.stringify({ type: 'loop-finish', trace })}\n\n`
+            await writeDownstream(SSE_ENCODER.encode(eventLine))
+          }
+          if (scanner) outcome = scanner.outcome()
+          if (outcome.status === 'completed' && options.abortSignal?.aborted === true) {
+            outcome = { status: 'aborted', error: null }
+          }
+        } catch (error) {
+          await cancelReaderQuietly(reader, error)
+          const aborted =
+            downstreamClosed ||
+            options.abortSignal?.aborted === true ||
+            (error instanceof Error && error.name === 'AbortError') ||
+            (scanner !== null && scanner.outcome().status === 'aborted')
+          outcome = aborted
+            ? { status: 'aborted', error: null }
+            : { status: 'failed', error: { code: 'stream_error', message: error instanceof Error ? error.message : String(error) } }
+        } finally {
+          reader.releaseLock()
+          await writer.close().catch(() => undefined)
         }
-        if (downstreamClosed) throw new Error('[internal] downstream stream closed')
-        trace = options.finalizeLoopTrace()
-        if (options.emitLoopTrace) {
-          const eventLine = `data: ${JSON.stringify({ type: 'loop-finish', trace })}\n\n`
-          await writeDownstream(SSE_ENCODER.encode(eventLine))
-        }
-        if (scanner) outcome = scanner.outcome()
-        if (outcome.status === 'completed' && options.abortSignal?.aborted === true) {
-          outcome = { status: 'aborted', error: null }
-        }
-      } catch (error) {
-        await cancelReaderQuietly(reader, error)
-        const aborted =
-          downstreamClosed ||
-          options.abortSignal?.aborted === true ||
-          (error instanceof Error && error.name === 'AbortError') ||
-          (scanner !== null && scanner.outcome().status === 'aborted')
-        outcome = aborted
-          ? { status: 'aborted', error: null }
-          : { status: 'failed', error: { code: 'stream_error', message: error instanceof Error ? error.message : String(error) } }
-      } finally {
-        reader.releaseLock()
-        await writer.close().catch(() => undefined)
       }
+    } finally {
+      options.onCleanup?.()
     }
     if (options.onSettled) {
       try {
@@ -661,10 +692,41 @@ function readModuleLoopEnv(moduleId: string): Partial<AiAgentLoopConfig> {
  *
  * Phase 0 + Phase 1 + Phase 3 of spec `2026-04-28-ai-agents-agentic-loop-controls`.
  */
+function mergeLoopBudget(
+  lower: AiAgentLoopConfig['budget'] | undefined,
+  higher: AiAgentLoopConfig['budget'] | undefined,
+): AiAgentLoopConfig['budget'] | undefined {
+  if (!lower && !higher) return undefined
+  const merged = { ...(lower ?? {}), ...(higher ?? {}) }
+  return Object.keys(merged).length > 0 ? merged : undefined
+}
+
+function clampOptionalMin(ceiling: number | undefined, requested: number | undefined): number | undefined {
+  if (ceiling === undefined) return requested
+  if (requested === undefined) return ceiling
+  return Math.min(ceiling, requested)
+}
+
+function clampBudgetToCeiling(
+  ceiling: AiAgentLoopConfig['budget'] | undefined,
+  requested: AiAgentLoopConfig['budget'] | undefined,
+): AiAgentLoopConfig['budget'] | undefined {
+  if (!ceiling && !requested) return undefined
+  const clamped: NonNullable<AiAgentLoopConfig['budget']> = {}
+  const maxToolCalls = clampOptionalMin(ceiling?.maxToolCalls, requested?.maxToolCalls)
+  const maxWallClockMs = clampOptionalMin(ceiling?.maxWallClockMs, requested?.maxWallClockMs)
+  const maxTokens = clampOptionalMin(ceiling?.maxTokens, requested?.maxTokens)
+  if (maxToolCalls !== undefined) clamped.maxToolCalls = maxToolCalls
+  if (maxWallClockMs !== undefined) clamped.maxWallClockMs = maxWallClockMs
+  if (maxTokens !== undefined) clamped.maxTokens = maxTokens
+  return Object.keys(clamped).length > 0 ? clamped : undefined
+}
+
 export function resolveEffectiveLoopConfig(
   agent: AiAgentDefinition,
   callerLoop?: Partial<AiAgentLoopConfig> | undefined,
   wrapperDefault?: AiAgentLoopConfig,
+  tenantLoopOverride?: Partial<AiAgentLoopConfig> | null,
 ): AiAgentLoopConfig {
   assertLoopRuntimeOverrideAllowed(agent, callerLoop)
 
@@ -682,27 +744,74 @@ export function resolveEffectiveLoopConfig(
     ...(agent.loop ?? {}),
   }
 
-  // Phase 3 — env shorthands at priority 3 (above agent.loop, below DB override).
-  // TODO(Phase 1782-3): hydrate loop columns from ai_agent_runtime_overrides
-  // and merge tenantOverride here at priority #2 (above envOverride).
+  // Priority #3: env shorthands (<MODULE>_AI_LOOP_*)
   const envOverride = readModuleLoopEnv(agent.moduleId)
+  const withEnvBudget = mergeLoopBudget(base.budget, envOverride.budget)
   const withEnv: AiAgentLoopConfig = {
     ...base,
     ...envOverride,
-    ...(envOverride.budget != null
-      ? { budget: { ...(base.budget ?? {}), ...envOverride.budget } }
-      : {}),
+    ...(withEnvBudget !== undefined ? { budget: withEnvBudget } : {}),
   }
 
-  const withCaller: AiAgentLoopConfig = callerLoop
-    ? { ...withEnv, ...callerLoop }
+  // Priority #2: persisted tenant/agent DB loop override (AI-10)
+  const sanitizedTenantLoop: Partial<AiAgentLoopConfig> | null = tenantLoopOverride
+    ? {
+        ...tenantLoopOverride,
+        ...(Array.isArray(tenantLoopOverride.activeTools)
+          ? {
+              activeTools: tenantLoopOverride.activeTools.filter(
+                (toolName) => normalizeAllowedToolNameForAgent(toolName, agent) !== null,
+              ),
+            }
+          : {}),
+      }
+    : null
+  const withTenantBudget = mergeLoopBudget(withEnv.budget, sanitizedTenantLoop?.budget)
+  const withTenant: AiAgentLoopConfig = sanitizedTenantLoop
+    ? {
+        ...withEnv,
+        ...sanitizedTenantLoop,
+        ...(withTenantBudget !== undefined ? { budget: withTenantBudget } : {}),
+      }
     : withEnv
 
-  // Phase 3 — kill switch: when disabled is set to true, force maxSteps: 1 so the
-  // agent executes as a single model call with no tool looping. All other loop config
-  // is preserved (budget, etc.) but the step cap wins.
-  if (withCaller.disabled === true) {
-    return { ...withCaller, maxSteps: 1 }
+  // Priority #1: caller loop override. Deep-merge budget so partial caller
+  // budgets never drop other axes, and clamp HTTP `?loopBudget=` presets so
+  // callers can only tighten (never widen) operator/tenant/agent ceilings (`AI-27`).
+  let withCaller: AiAgentLoopConfig
+  if (!callerLoop) {
+    withCaller = withTenant
+  } else if (isHttpLoopBudgetPreset(callerLoop)) {
+    // Only clamp against explicit operator/tenant/agent ceilings (not wrapper default).
+    const explicitCeilingMaxSteps =
+      sanitizedTenantLoop?.maxSteps
+      ?? envOverride.maxSteps
+      ?? agent.loop?.maxSteps
+      ?? legacyMaxSteps?.maxSteps
+    const clampedMaxSteps = clampOptionalMin(explicitCeilingMaxSteps, callerLoop.maxSteps)
+    const clampedBudget = clampBudgetToCeiling(withTenant.budget, callerLoop.budget)
+    withCaller = {
+      ...withTenant,
+      ...callerLoop,
+      ...(clampedMaxSteps !== undefined ? { maxSteps: clampedMaxSteps } : {}),
+      ...(clampedBudget !== undefined ? { budget: clampedBudget } : {}),
+    }
+  } else {
+    const mergedCallerBudget = mergeLoopBudget(withTenant.budget, callerLoop.budget)
+    withCaller = {
+      ...withTenant,
+      ...callerLoop,
+      ...(mergedCallerBudget !== undefined ? { budget: mergedCallerBudget } : {}),
+    }
+  }
+
+  // Kill switch: persisted tenant kill switch (for HTTP presets or when caller
+  // did not explicitly unset it) or active `disabled: true` forces `maxSteps: 1`.
+  if (
+    withCaller.disabled === true
+    || (sanitizedTenantLoop?.disabled === true && (callerLoop === undefined || isHttpLoopBudgetPreset(callerLoop)))
+  ) {
+    return { ...withCaller, disabled: true, maxSteps: 1 }
   }
 
   return withCaller
@@ -754,6 +863,15 @@ export class BudgetEnforcer {
     this.toolCallsUsed += usage.toolCalls ?? 0
     this.tokensUsed += (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)
     this.checkLimits()
+  }
+
+  /**
+   * Unconditionally aborts the turn for wall-clock exhaustion when invoked by
+   * the turn's wall-clock timer, avoiding 1ms libuv setTimeout jitter races (`AI-19`).
+   */
+  abortWallClock(): void {
+    if (!this.budget || this.budget.maxWallClockMs === undefined) return
+    this.abort('budget-wall-clock')
   }
 
   private checkLimits(): void {
@@ -994,8 +1112,27 @@ export function mergeStepOverrides(
   if (userOverride.model !== undefined) {
     merged.model = userOverride.model
   }
+  if (userOverride.system !== undefined) {
+    merged.system = userOverride.system
+  }
+  if (userOverride.messages !== undefined) {
+    merged.messages = userOverride.messages
+  }
   if (userOverride.toolChoice !== undefined) {
-    merged.toolChoice = userOverride.toolChoice
+    const choice = userOverride.toolChoice
+    if (choice && typeof choice === 'object' && choice.type === 'tool' && typeof choice.toolName === 'string') {
+      const normalizedChoiceTool = normalizeAllowedToolNameForAgent(choice.toolName, agent)
+      if (normalizedChoiceTool === null) {
+        logger.warn('loop:tool_choice_filtered — tool not in agent allowedTools; dropping toolChoice', {
+          toolName: choice.toolName,
+          agentId: agent.id,
+        })
+      } else {
+        merged.toolChoice = { ...choice, toolName: normalizedChoiceTool } as typeof choice
+      }
+    } else {
+      merged.toolChoice = choice
+    }
   }
 
   if (userOverride.activeTools !== undefined) {
@@ -1043,11 +1180,25 @@ function mapPrepareStepResultForModel(
   result: PrepareStepResult<ToolSet>,
   wrappedTools: Record<string, unknown>,
 ): PrepareStepResult<ToolSet> {
-  if (!result?.activeTools) return result
-  const activeTools = result.activeTools
-    .map((toolName) => sanitizeToolNameForModel(toolName))
-    .filter((toolName) => wrappedTools[toolName] !== undefined)
-  return { ...result, activeTools }
+  if (!result) return result
+  let next: PrepareStepResult<ToolSet> = result
+  if (result.activeTools) {
+    const activeTools = result.activeTools
+      .map((toolName) => sanitizeToolNameForModel(toolName))
+      .filter((toolName) => wrappedTools[toolName] !== undefined)
+    next = { ...next, activeTools }
+  }
+  if (result.toolChoice && typeof result.toolChoice === 'object' && result.toolChoice.type === 'tool') {
+    const sanitizedName = sanitizeToolNameForModel(String(result.toolChoice.toolName))
+    if (wrappedTools[sanitizedName] !== undefined) {
+      next = { ...next, toolChoice: { ...result.toolChoice, toolName: sanitizedName } as typeof result.toolChoice }
+    } else {
+      const rest = { ...(next as Record<string, unknown>) }
+      delete rest.toolChoice
+      next = rest as PrepareStepResult<ToolSet>
+    }
+  }
+  return next
 }
 
 function mapToolChoiceForModel(
@@ -1422,7 +1573,7 @@ async function resolveTenantAllowlistSnapshot(
   } catch {
     em = null
   }
-  if (!em) return null
+  if (!em || typeof (em as { findOne?: unknown }).findOne !== 'function') return null
   try {
     const repo = new AiTenantModelAllowlistRepository(em)
     return await repo.getSnapshot({
@@ -1430,8 +1581,12 @@ async function resolveTenantAllowlistSnapshot(
       organizationId: organizationId ?? null,
     })
   } catch (error) {
-    logger.warn('Tenant allowlist lookup failed; falling back to env-only enforcement', { err: error })
-    return null
+    logger.error('Tenant allowlist lookup failed; failing closed', { err: error })
+    reportAiAssistantError(error, 'ai_assistant.tenant_allowlist_lookup_failed')
+    throw new AgentPolicyError(
+      'tenant_allowlist_unavailable',
+      '[internal] Tenant model allowlist lookup failed; refusing to bypass tenant model restrictions.',
+    )
   }
 }
 
@@ -1549,6 +1704,7 @@ export async function composeSystemPromptWithMeta(
     }
   } catch (error) {
     logger.error('resolvePageContext failed; continuing without hydration', { agentId: agent.id, err: error })
+    reportAiAssistantError(error, 'ai_assistant.page_context_hydration_failed', { agentId: agent.id })
   }
   return unhydrated
 }
@@ -1594,16 +1750,16 @@ export async function resolveSystemPromptWithOverrideMeta(
     }
   } catch (error) {
     logger.warn('Prompt-override lookup failed; falling back to built-in prompt', { agentId: agent.id, err: error })
+    reportAiAssistantError(error, 'ai_assistant.prompt_override_lookup_failed', { agentId: agent.id })
     return fallback
   }
 }
 
 /**
  * Looks up the tenant-scoped `mutationPolicy` override for `agentId` (Step
- * 5.4). Fails SAFE: any repo error, missing container, missing `em`
- * registration, or corrupt enum value returns `null`, which causes the
- * runtime to fall back to the agent's code-declared policy. A chat turn
- * MUST never fail on override lookup.
+ * 5.4). Fails SAFE (`AI-28`): when the DB query throws or returns a corrupt
+ * enum value, downgrades to `'read-only'` rather than failing open to a
+ * code-declared mutating policy. Missing container/`em` still returns `null`.
  */
 async function resolveMutationPolicyOverride(
   agentId: string,
@@ -1618,41 +1774,116 @@ async function resolveMutationPolicyOverride(
   } catch {
     em = null
   }
-  if (!em) return null
+  if (!em || typeof (em as { findOne?: unknown }).findOne !== 'function') return null
   try {
     const repo = new AiAgentMutationPolicyOverrideRepository(em)
     const row = await repo.get(agentId, { tenantId, organizationId: organizationId ?? null })
     if (!row) return null
     const raw = row.mutationPolicy
     if (!isKnownMutationPolicy(raw)) {
-      logger.warn('Ignoring corrupt mutationPolicy override row; falling back to code-declared policy', { agentId, policy: raw })
-      return null
+      logger.warn('Corrupt mutationPolicy override row; failing safe to read-only', { agentId, policy: raw })
+      reportAiAssistantError(new Error('Corrupt mutationPolicy override row'), 'ai_assistant.mutation_policy_override_corrupt', { agentId })
+      return 'read-only'
     }
     return raw
   } catch (error) {
-    logger.warn('mutationPolicy override lookup failed; falling back to code-declared policy', { agentId, err: error })
-    
-    return null
+    logger.error('mutationPolicy override lookup failed; failing safe to read-only', { agentId, err: error })
+    reportAiAssistantError(error, 'ai_assistant.mutation_policy_override_lookup_failed', { agentId })
+    return 'read-only'
   }
 }
 
+type PersistedRuntimeOverrideRow = {
+  providerId?: string | null
+  modelId?: string | null
+  baseUrl?: string | null
+  loopDisabled?: boolean | null
+  loopMaxSteps?: number | null
+  loopMaxToolCalls?: number | null
+  loopMaxWallClockMs?: number | null
+  loopMaxTokens?: number | null
+  loopStopWhenJson?: unknown
+  loopActiveToolsJson?: unknown
+}
+
+type HydratedRuntimeOverride = {
+  providerId?: string | null
+  modelId?: string | null
+  baseURL?: string | null
+  loop?: Partial<AiAgentLoopConfig> | null
+}
+
+function sanitizePersistedStopWhen(raw: unknown): AiAgentLoopConfig['stopWhen'] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const valid: Array<{ kind: 'stepCount'; count: number } | { kind: 'hasToolCall'; toolName: string }> = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    if (record.kind === 'stepCount' && typeof record.count === 'number' && Number.isInteger(record.count) && record.count > 0) {
+      valid.push({ kind: 'stepCount', count: record.count })
+    } else if (record.kind === 'hasToolCall' && typeof record.toolName === 'string' && record.toolName.trim().length > 0) {
+      valid.push({ kind: 'hasToolCall', toolName: record.toolName.trim() })
+    }
+  }
+  return valid.length > 0 ? valid : undefined
+}
+
+function sanitizePersistedActiveTools(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const valid = raw.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+  return valid
+}
+
+function extractLoopOverrideFromRows(
+  agentRow: PersistedRuntimeOverrideRow | null | undefined,
+  tenantRow: PersistedRuntimeOverrideRow | null | undefined,
+): Partial<AiAgentLoopConfig> | null {
+  const disabled = agentRow?.loopDisabled ?? tenantRow?.loopDisabled ?? null
+  const maxSteps = agentRow?.loopMaxSteps ?? tenantRow?.loopMaxSteps ?? null
+  const maxToolCalls = agentRow?.loopMaxToolCalls ?? tenantRow?.loopMaxToolCalls ?? null
+  const maxWallClockMs = agentRow?.loopMaxWallClockMs ?? tenantRow?.loopMaxWallClockMs ?? null
+  const maxTokens = agentRow?.loopMaxTokens ?? tenantRow?.loopMaxTokens ?? null
+  const rawStopWhen = agentRow?.loopStopWhenJson ?? tenantRow?.loopStopWhenJson ?? null
+  const rawActiveTools = agentRow?.loopActiveToolsJson ?? tenantRow?.loopActiveToolsJson ?? null
+
+  const loop: Partial<AiAgentLoopConfig> = {}
+  if (typeof disabled === 'boolean') loop.disabled = disabled
+  if (typeof maxSteps === 'number' && Number.isFinite(maxSteps) && maxSteps > 0) {
+    loop.maxSteps = Math.floor(maxSteps)
+  }
+  const budget: NonNullable<AiAgentLoopConfig['budget']> = {}
+  if (typeof maxToolCalls === 'number' && Number.isFinite(maxToolCalls) && maxToolCalls > 0) {
+    budget.maxToolCalls = Math.floor(maxToolCalls)
+  }
+  if (typeof maxWallClockMs === 'number' && Number.isFinite(maxWallClockMs) && maxWallClockMs > 0) {
+    budget.maxWallClockMs = Math.floor(maxWallClockMs)
+  }
+  if (typeof maxTokens === 'number' && Number.isFinite(maxTokens) && maxTokens > 0) {
+    budget.maxTokens = Math.floor(maxTokens)
+  }
+  if (Object.keys(budget).length > 0) {
+    loop.budget = budget
+  }
+  const stopWhen = sanitizePersistedStopWhen(rawStopWhen)
+  if (stopWhen !== undefined) loop.stopWhen = stopWhen
+  const activeTools = sanitizePersistedActiveTools(rawActiveTools)
+  if (activeTools !== undefined) loop.activeTools = activeTools
+
+  return Object.keys(loop).length > 0 ? loop : null
+}
+
 /**
- * Looks up the per-tenant AI runtime override (provider / model / baseURL) for
- * the given agent (Phase 4a of spec
- * `2026-04-27-ai-agents-provider-model-baseurl-overrides`).
- *
- * Mirrors the fail-open contract of {@link resolveMutationPolicyOverride}: any
- * error — missing container, missing `em`, repository throw, missing migration
- * — is logged at `warn` level and returns null so the model factory falls
- * through to lower-priority sources. Allowlist validation happens during
- * model resolution, where higher-priority endpoint overrides are known.
+ * Looks up the per-tenant AI runtime override (provider / model / baseURL and
+ * all 7 persisted loop columns) for the given agent, merging per-agent and
+ * tenant-wide rows axis-by-axis so a loop-only agent row never shadows the
+ * tenant-wide model override (`AI-10`).
  */
 async function resolveRuntimeModelOverride(
   agentId: string,
   container: AwilixContainer | undefined,
   tenantId: string | null,
   organizationId: string | null,
-): Promise<{ providerId?: string | null; modelId?: string | null; baseURL?: string | null } | null> {
+): Promise<HydratedRuntimeOverride | null> {
   if (!tenantId || !container) return null
   let em: EntityManager | null = null
   try {
@@ -1663,29 +1894,41 @@ async function resolveRuntimeModelOverride(
   if (!em) return null
   try {
     const repo = new AiAgentRuntimeOverrideRepository(em)
-    const row = await repo.getDefault({
-      tenantId,
-      organizationId: organizationId ?? null,
-      agentId,
-    })
-    if (!row) return null
+    const hasGetExact = typeof (repo as { getExact?: unknown }).getExact === 'function'
+    const [agentRow, tenantRow] = hasGetExact
+      ? await Promise.all([
+          repo.getExact({ tenantId, organizationId: organizationId ?? null, agentId }),
+          repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null }),
+        ])
+      : [
+          await repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId }),
+          null,
+        ]
+    if (!agentRow && !tenantRow) return null
+    const providerId = agentRow?.providerId ?? tenantRow?.providerId ?? null
+    const modelId = agentRow?.modelId ?? tenantRow?.modelId ?? null
+    const baseURL = agentRow?.baseUrl ?? tenantRow?.baseUrl ?? null
+    const loop = extractLoopOverrideFromRows(
+      agentRow as PersistedRuntimeOverrideRow | null,
+      tenantRow as PersistedRuntimeOverrideRow | null,
+    )
     return {
-      providerId: row.providerId ?? null,
-      modelId: row.modelId ?? null,
-      baseURL: row.baseUrl ?? null,
+      providerId,
+      modelId,
+      baseURL,
+      ...(loop ? { loop } : {}),
     }
   } catch (error) {
-    logger.warn('Runtime model override lookup failed; falling back to lower-priority sources', { agentId, err: error })
-    return null
+    logger.error('Runtime model override lookup failed; refusing to run without operator controls', { agentId, err: error })
+    reportAiAssistantError(error, 'ai_assistant.runtime_model_override_lookup_failed', { agentId })
+    throw new AgentPolicyError('tenant_allowlist_unavailable', '[internal] Runtime policy unavailable.')
   }
 }
 
 /**
  * Resolves the per-agent and tenant-wide `input_moderation` override values for
- * the moderation policy precedence. Best-effort and fail-open (returns nulls on
- * any error so the gate falls back to the env default). Returns the two values
- * separately because the precedence treats per-agent and tenant-wide as
- * distinct steps.
+ * the moderation policy precedence. Fails safe (`perAgentOverride: true`) on
+ * DB errors so transient outages cannot disable moderation (`AI-28`).
  */
 async function resolveModerationOverrideValues(
   container: AwilixContainer | undefined,
@@ -1701,11 +1944,14 @@ async function resolveModerationOverrideValues(
   } catch {
     em = null
   }
-  if (!em) return empty
+  if (!em || typeof (em as { findOne?: unknown }).findOne !== 'function') return empty
   try {
     const repo = new AiAgentRuntimeOverrideRepository(em)
+    const hasGetExact = typeof (repo as { getExact?: unknown }).getExact === 'function'
     const [agentRow, tenantRow] = await Promise.all([
-      repo.getExact({ tenantId, organizationId: organizationId ?? null, agentId }),
+      hasGetExact
+        ? repo.getExact({ tenantId, organizationId: organizationId ?? null, agentId })
+        : Promise.resolve(null),
       repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null }),
     ])
     return {
@@ -1713,8 +1959,9 @@ async function resolveModerationOverrideValues(
       tenantWideOverride: tenantRow?.inputModeration ?? null,
     }
   } catch (error) {
-    logger.warn('Moderation override lookup failed; falling back to env default', { agentId, err: error })
-    return empty
+    logger.error('Moderation override lookup failed; failing safe with moderation enabled', { agentId, err: error })
+    reportAiAssistantError(error, 'ai_assistant.moderation_override_lookup_failed', { agentId })
+    return { perAgentOverride: true, tenantWideOverride: true }
   }
 }
 
@@ -1752,7 +1999,12 @@ function attachAttachmentsToMessages(
 ): UIMessage[] {
   if (parts.length === 0) return messages
   const fileParts = attachmentPartsToUiFileParts(parts)
-  if (fileParts.length === 0) return messages
+  const attachmentTextContext = formatAttachmentContextForUserMessage(parts)
+  const appendedParts: Array<Record<string, unknown>> = [
+    ...fileParts,
+    ...(attachmentTextContext ? [{ type: 'text', text: attachmentTextContext }] : []),
+  ]
+  if (appendedParts.length === 0) return messages
   const next = messages.slice()
   let lastUserIndex = -1
   for (let index = next.length - 1; index >= 0; index -= 1) {
@@ -1766,7 +2018,7 @@ function attachAttachmentsToMessages(
     next.push({
       id: 'ai-runtime-attachments',
       role: 'user',
-      parts: fileParts as unknown as UIMessage['parts'],
+      parts: appendedParts as unknown as UIMessage['parts'],
     } as unknown as UIMessage)
     return next
   }
@@ -1774,14 +2026,66 @@ function attachAttachmentsToMessages(
   const existingParts = Array.isArray(source.parts) ? source.parts : []
   next[lastUserIndex] = {
     ...(next[lastUserIndex] as object),
-    parts: [...existingParts, ...fileParts],
+    parts: [...existingParts, ...appendedParts],
   } as UIMessage
   return next
 }
 
-function appendAttachmentSummary(systemPrompt: string, summary: string | null): string {
-  if (!summary) return systemPrompt
-  return `${systemPrompt}\n\n${summary}`
+async function executeInputModerationGateForAgent(params: {
+  agent: AiAgentDefinition
+  authContext: AiChatRequestContext
+  container?: AwilixContainer
+  resolvedModel: {
+    providerId: string
+    modelId: string
+    baseURL?: string
+    supportsInputModeration?: boolean
+  }
+  normalizedMessages: UIMessage[]
+  attachmentContext: string | null
+}): Promise<void> {
+  let moderationService: ModerationService | null = null
+  try {
+    moderationService = params.container?.resolve<ModerationService>('moderationService') ?? null
+  } catch {
+    moderationService = null
+  }
+  const moderationOverrides =
+    params.resolvedModel.supportsInputModeration && params.agent.untrustedInput !== true
+      ? await resolveModerationOverrideValues(
+          params.container,
+          params.authContext.tenantId,
+          params.authContext.organizationId,
+          params.agent.id,
+        )
+      : { perAgentOverride: null, tenantWideOverride: null }
+
+  await runInputModerationGate({
+    untrustedInput: params.agent.untrustedInput,
+    supportsInputModeration: params.resolvedModel.supportsInputModeration === true,
+    perAgentOverride: moderationOverrides.perAgentOverride,
+    tenantWideOverride: moderationOverrides.tenantWideOverride,
+    get userText() {
+      return collectModerationText(params.normalizedMessages, params.attachmentContext)
+    },
+    service: moderationService,
+    resolveApiKey: () => llmProviderRegistry.get(params.resolvedModel.providerId)?.resolveApiKey() ?? null,
+    baseURL: params.resolvedModel.baseURL,
+    moderationModel: process.env.OM_AI_MODERATION_MODEL,
+    onFlagged: (categories) =>
+      recordModerationFlag(
+        {
+          tenantId: params.authContext.tenantId,
+          organizationId: params.authContext.organizationId,
+          agentId: params.agent.id,
+          userId: params.authContext.userId,
+          providerId: params.resolvedModel.providerId,
+          modelId: params.resolvedModel.modelId,
+          categories,
+        },
+        params.container,
+      ),
+  })
 }
 
 /**
@@ -1989,7 +2293,13 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     container: input.container,
     conversationId: effectiveSessionId,
     citations: true,
-    resolveCitationActiveTools: (agent) => resolveEffectiveLoopConfig(agent, input.loop).activeTools,
+    resolveCitationActiveTools: (resolvedAgent) =>
+      resolveEffectiveLoopConfig(
+        resolvedAgent,
+        input.loop,
+        WRAPPER_DEFAULT_LOOP_CHAT,
+        tenantRuntimeOverride?.loop,
+      ).activeTools,
   })
   assertCallSettingsOverrideAllowed(agent, input.callSettings)
 
@@ -2008,10 +2318,12 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     input.authContext.organizationId,
     input.authContext.userId,
   )
-  const attachmentSummary = summarizeAttachmentPartsForPrompt(resolvedAttachments)
+  // Untrusted attachment extracts are injected into delimited user message parts
+  // (never into the privileged system prompt) to prevent prompt injection (`AI-11`).
+  const attachmentUserContext = formatAttachmentContextForUserMessage(resolvedAttachments)
   const systemPrompt = appendRuntimeMutationPolicy(
     appendRuntimeCitationPrompt(
-      appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, attachmentSummary), agent),
+      appendRuntimeTaskPlanPrompt(composedPrompt.prompt, agent),
       citationsEnabled,
     ),
     agent,
@@ -2077,55 +2389,24 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
   // call on enabled/enforced surfaces where the provider supports moderation.
   // Throws AiModerationBlockedError (flagged) or AiModerationUnavailableError
   // (enforced + outage); both are surfaced by the SSE error path.
-  let moderationService: ModerationService | null = null
-  try {
-    moderationService = input.container?.resolve<ModerationService>('moderationService') ?? null
-  } catch {
-    moderationService = null
-  }
-  // Read tenant overrides only when the provider can moderate and the agent is
-  // not already enforced (untrustedInput short-circuits to enforced) — avoids a
-  // DB round-trip on the common skip paths.
-  const moderationOverrides =
-    resolvedModel.supportsInputModeration && agent.untrustedInput !== true
-      ? await resolveModerationOverrideValues(
-          input.container,
-          input.authContext.tenantId,
-          input.authContext.organizationId,
-          agent.id,
-        )
-      : { perAgentOverride: null, tenantWideOverride: null }
-  await runInputModerationGate({
-    untrustedInput: agent.untrustedInput,
-    supportsInputModeration: resolvedModel.supportsInputModeration,
-    perAgentOverride: moderationOverrides.perAgentOverride,
-    tenantWideOverride: moderationOverrides.tenantWideOverride,
-    get userText() {
-      return collectModerationText(normalizedMessages, attachmentSummary)
-    },
-    service: moderationService,
-    resolveApiKey: () => llmProviderRegistry.get(resolvedModel.providerId)?.resolveApiKey() ?? null,
-    baseURL: resolvedModel.baseURL,
-    moderationModel: process.env.OM_AI_MODERATION_MODEL,
-    onFlagged: (categories) =>
-      recordModerationFlag(
-        {
-          tenantId: input.authContext.tenantId,
-          organizationId: input.authContext.organizationId,
-          agentId: agent.id,
-          userId: input.authContext.userId,
-          providerId: resolvedModel.providerId,
-          modelId: resolvedModel.modelId,
-          categories,
-        },
-        input.container,
-      ),
+  await executeInputModerationGateForAgent({
+    agent,
+    authContext: input.authContext,
+    container: input.container,
+    resolvedModel,
+    normalizedMessages,
+    attachmentContext: attachmentUserContext,
   })
 
   const hydratedMessages = attachAttachmentsToMessages(normalizedMessages, resolvedAttachments)
   const modelMessages = await convertToModelMessages(hydratedMessages)
 
-  const effectiveLoop = resolveEffectiveLoopConfig(agent, input.loop, WRAPPER_DEFAULT_LOOP_CHAT)
+  const effectiveLoop = resolveEffectiveLoopConfig(
+    agent,
+    input.loop,
+    WRAPPER_DEFAULT_LOOP_CHAT,
+    tenantRuntimeOverride?.loop,
+  )
   const stopConditions = withCitationStopCondition(
     translateStopConditions(effectiveLoop, sanitizeToolNameForModel),
     citationsEnabled && agent.citations?.stopAfterDeclaration !== false,
@@ -2147,6 +2428,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     toolCallTimings,
   )
   const abortController = new AbortController()
+  linkCallerAbortSignal(input.abortSignal, abortController)
   const budgetEnforcer = new BudgetEnforcer(effectiveLoop.budget, abortController)
   const tracedOnStepFinish = budgetEnforcer.wire(loopTraceCollector.onStepFinish)
 
@@ -2194,10 +2476,18 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
   }
 
   let wallClockTimer: ReturnType<typeof setTimeout> | undefined
+  const clearWallClockTimer = () => {
+    if (wallClockTimer !== undefined) {
+      clearTimeout(wallClockTimer)
+      wallClockTimer = undefined
+    }
+  }
   if (effectiveLoop.budget?.maxWallClockMs) {
     wallClockTimer = setTimeout(() => {
-      budgetEnforcer.recordStep({ toolCalls: 0 })
+      budgetEnforcer.abortWallClock()
     }, effectiveLoop.budget.maxWallClockMs)
+    const unrefable = wallClockTimer as { unref?: () => void }
+    unrefable.unref?.()
   }
 
   // Phase 5 — construct ToolLoopAgent when executionEngine === 'tool-loop-agent'.
@@ -2219,6 +2509,9 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
       stopWhen: stopConditions,
       prepareStep: wrapperPrepareStep,
       onStepFinish: wiredOnStepFinish,
+      ...(effectiveLoop.onStepStart !== undefined ? { experimental_onStepStart: effectiveLoop.onStepStart as never } : {}),
+      ...(effectiveLoop.onToolCallStart !== undefined ? { experimental_onToolCallStart: effectiveLoop.onToolCallStart as never } : {}),
+      ...(effectiveLoop.onToolCallFinish !== undefined ? { experimental_onToolCallFinish: effectiveLoop.onToolCallFinish as never } : {}),
       ...(effectiveLoop.repairToolCall !== undefined
         ? { experimental_repairToolCall: effectiveLoop.repairToolCall }
         : {}),
@@ -2297,7 +2590,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
         })
         return injectTaskPlanIntoStream(baseResponse, taskPlanId, { citationLedger })
       } finally {
-        if (wallClockTimer !== undefined) clearTimeout(wallClockTimer)
+        clearWallClockTimer()
       }
     }
 
@@ -2312,10 +2605,6 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
         messages: modelMessages,
         abortSignal: abortController.signal,
       })
-      if (wallClockTimer !== undefined) {
-        const clearTimer = () => clearTimeout(wallClockTimer!)
-        Promise.resolve(agentStreamResult.consumeStream()).then(clearTimer, clearTimer)
-      }
       const baseResponse = agentStreamResult.toUIMessageStreamResponse({
         sendReasoning: true,
         headers: {
@@ -2347,10 +2636,6 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
       ...(modelCallHooks ?? {}),
       abortSignal: abortController.signal,
     })
-    if (wallClockTimer !== undefined) {
-      const clearTimer = () => clearTimeout(wallClockTimer!)
-      Promise.resolve(result.consumeStream()).then(clearTimer, clearTimer)
-    }
     const baseResponse = result.toUIMessageStreamResponse({
       sendReasoning: true,
       headers: {
@@ -2365,6 +2650,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
   try {
     streamResponse = await dispatchTextStream()
   } catch (error) {
+    clearWallClockTimer()
     void settleTextRun(
       abortController.signal.aborted ? 'aborted' : 'failed',
       preparedOptions.finalizeLoopTrace(),
@@ -2372,11 +2658,16 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     )
     throw error
   }
-  if (!input.emitLoopTrace && !runCapture) return streamResponse
   return appendLoopFinishToStream(streamResponse, {
     emitLoopTrace: input.emitLoopTrace === true,
     finalizeLoopTrace: preparedOptions.finalizeLoopTrace,
     abortSignal: abortController.signal,
+    onDownstreamClose: () => {
+      if (!abortController.signal.aborted) {
+        abortController.abort('client-disconnected')
+      }
+    },
+    onCleanup: clearWallClockTimer,
     ...(runCapture
       ? { onSettled: (outcome: TextRunStreamOutcome, trace: LoopTrace) => settleTextRun(outcome.status, trace, outcome.error) }
       : {}),
@@ -2707,9 +2998,11 @@ export async function runAiAgentObject<TSchema = unknown>(
     input.authContext.organizationId,
     input.authContext.userId,
   )
-  const attachmentSummary = summarizeAttachmentPartsForPrompt(resolvedAttachments)
+  // Untrusted attachment extracts are injected into delimited user message parts
+  // (never into the privileged system prompt) to prevent prompt injection (`AI-11`).
+  const attachmentUserContext = formatAttachmentContextForUserMessage(resolvedAttachments)
   const systemPrompt = appendRuntimeMutationPolicy(
-    appendRuntimeTaskPlanPrompt(appendAttachmentSummary(composedPrompt.prompt, attachmentSummary), agent),
+    appendRuntimeTaskPlanPrompt(composedPrompt.prompt, agent),
     agent,
     runMutationPolicyOverride,
     input.channel,
@@ -2724,6 +3017,7 @@ export async function runAiAgentObject<TSchema = unknown>(
     tenantRuntimeOverride,
     input.requestOverride,
     tenantAllowlistSnapshot,
+    resolveEndUserIdentifier(input.authContext),
   )
   const { model } = resolvedObjectModel
   const objectRunId = input.runId ?? randomUUID()
@@ -2762,12 +3056,26 @@ export async function runAiAgentObject<TSchema = unknown>(
   await reportPromptResolved(objectObserve, agent.id, runPromptContext)
   const effectiveCallSettings = mergeCallSettings(agent.modelSettings, input.callSettings)
   const hasCallSettings = Object.keys(effectiveCallSettings).length > 0
-  const { providerOptions: objectProviderOptions, ...objectCallSettings } = toSdkCallSettings(effectiveCallSettings)
+  const { providerOptions: objectProviderOptions, ...objectCallSettings } = toSdkCallSettings(
+    effectiveCallSettings,
+    resolvedObjectModel.providerOptions,
+  )
   const sdkCallSettings = {
     ...objectCallSettings,
     ...(objectProviderOptions !== undefined ? { providerOptions: objectProviderOptions as never } : {}),
   }
   const normalizedMessages = ensureUiMessageShape(normalizeObjectMessages(input.input))
+
+  // Pre-loop input moderation gate parity with runAiAgentText (`AI-17`).
+  await executeInputModerationGateForAgent({
+    agent,
+    authContext: input.authContext,
+    container: input.container,
+    resolvedModel: resolvedObjectModel,
+    normalizedMessages,
+    attachmentContext: attachmentUserContext,
+  })
+
   const hydratedMessages = attachAttachmentsToMessages(
     normalizedMessages,
     resolvedAttachments,
@@ -2782,7 +3090,56 @@ export async function runAiAgentObject<TSchema = unknown>(
   const objectInputText = extractLatestUserText(normalizedMessages) || null
   const objectModelSource = toAgentRunModelSource(resolvedObjectModel.source)
   let objectRunLoop: AiAgentLoopConfig = {}
-  const objectToolLoop: { trace: ReturnType<typeof buildLoopTraceCollector> | null } = { trace: null }
+  const objectToolLoop: {
+    trace: ReturnType<typeof buildLoopTraceCollector> | null
+    budgetEnforcer: BudgetEnforcer | null
+  } = { trace: null, budgetEnforcer: null }
+  let objectWallClockTimer: ReturnType<typeof setTimeout> | undefined
+  const clearObjectWallClockTimer = () => {
+    if (objectWallClockTimer !== undefined) {
+      clearTimeout(objectWallClockTimer)
+      objectWallClockTimer = undefined
+    }
+  }
+  const armObjectWallClockTimer = (budgetEnforcer: BudgetEnforcer, maxWallClockMs: number | undefined) => {
+    clearObjectWallClockTimer()
+    if (!maxWallClockMs) return
+    objectWallClockTimer = setTimeout(() => {
+      budgetEnforcer.abortWallClock()
+    }, maxWallClockMs)
+    const unrefable = objectWallClockTimer as { unref?: () => void }
+    unrefable.unref?.()
+  }
+
+  const recordObjectTokenUsage = (params: {
+    stepIndex: number
+    usage?: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; reasoningTokens?: number }
+    finishReason?: string
+    loopAbortReason?: string
+  }) => {
+    if (!input.container) return
+    void recordTokenUsage(
+      {
+        authContext: input.authContext,
+        agentId: agent.id,
+        moduleId: agent.moduleId,
+        sessionId: effectiveObjectSessionId,
+        turnId: objectTurnId,
+        stepIndex: params.stepIndex,
+        providerId: resolvedObjectModel.providerId,
+        modelId: resolvedObjectModel.modelId,
+        usage: {
+          inputTokens: params.usage?.inputTokens,
+          outputTokens: params.usage?.outputTokens,
+          cachedInputTokens: params.usage?.cachedInputTokens,
+          reasoningTokens: params.usage?.reasoningTokens,
+        },
+        finishReason: params.finishReason,
+        loopAbortReason: params.loopAbortReason,
+      },
+      input.container,
+    )
+  }
 
   const settleObjectRun = async (
     status: 'completed' | 'failed' | 'aborted',
@@ -2852,14 +3209,17 @@ export async function runAiAgentObject<TSchema = unknown>(
       )
     }
     if (input.enableTools && resolvedToolNames.length > 0) {
-      const toolLoopConfig = resolveEffectiveLoopConfig(agent, input.loop, WRAPPER_DEFAULT_LOOP_CHAT)
+      const toolLoopConfig = resolveEffectiveLoopConfig(
+        agent,
+        input.loop,
+        WRAPPER_DEFAULT_LOOP_CHAT,
+        tenantRuntimeOverride?.loop,
+      )
       const toolStopConditions = translateStopConditions(toolLoopConfig, sanitizeToolNameForModel)
       const toolWrapperPrepareStep = buildWrapperPrepareStep(agent, toolLoopConfig, tools)
       // Per-step exposure (native-runtime spec Phase 1, additive): aggregate the
       // AI SDK's step records through the same collector the chat path uses and
-      // forward the caller's `loop.onStepFinish` — previously silently dropped on
-      // this branch. Callers that pass no `loop.onStepFinish` observe identical
-      // behavior plus the optional `steps` field on the result.
+      // enforce BudgetEnforcer + token usage metering parity (`AI-17`).
       objectRunLoop = toolLoopConfig
       const toolLoopTrace = buildLoopTraceCollector(
         agent.id,
@@ -2868,42 +3228,63 @@ export async function runAiAgentObject<TSchema = unknown>(
         toolLoopConfig.onStepFinish,
         toolCallTimings,
       )
+      const objectBudgetEnforcer = new BudgetEnforcer(toolLoopConfig.budget, abortController)
       objectToolLoop.trace = toolLoopTrace
-      const toolLoopOnStepFinish: AiAgentLoopConfig['onStepFinish'] = objectRunCapture
-        ? async (event) => {
-            await toolLoopTrace.onStepFinish?.(event)
-            objectRunCapture.recordStep(event)
-          }
-        : toolLoopTrace.onStepFinish
+      objectToolLoop.budgetEnforcer = objectBudgetEnforcer
+      armObjectWallClockTimer(objectBudgetEnforcer, toolLoopConfig.budget?.maxWallClockMs)
+      const budgetedOnStepFinish = objectBudgetEnforcer.wire(toolLoopTrace.onStepFinish)
+      let objectStepIndex = 0
+      const toolLoopOnStepFinish: AiAgentLoopConfig['onStepFinish'] = async (event) => {
+        const capturedIndex = objectStepIndex
+        objectStepIndex += 1
+        if (budgetedOnStepFinish) {
+          await budgetedOnStepFinish(event)
+        }
+        objectRunCapture?.recordStep(event)
+        const rawEvent = event as unknown as {
+          usage?: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; reasoningTokens?: number }
+          finishReason?: string
+        }
+        recordObjectTokenUsage({
+          stepIndex: capturedIndex,
+          usage: rawEvent.usage,
+          finishReason: rawEvent.finishReason,
+          loopAbortReason: objectBudgetEnforcer.abortReason ?? undefined,
+        })
+      }
       const toolLoopModelCallHooks = createModelCallObserverHooks(objectObserve, {
         agentId: agent.id,
         providerOptions: objectProviderOptions,
         responseFormat: objectResponseFormat,
       })
-      const toolResult = await generateText({
-        model,
-        ...(resolvedObjectModel.experimental_download ? { experimental_download: resolvedObjectModel.experimental_download } : {}),
-        system: systemPrompt,
-        messages: modelMessages,
-        tools,
-        stopWhen: toolStopConditions as never,
-        prepareStep: toolWrapperPrepareStep as never,
-        onStepFinish: toolLoopOnStepFinish as never,
-        output: Output.object({ schema: resolvedOutput.schema as never }),
-        ...sdkCallSettings,
-        ...(toolLoopModelCallHooks ?? {}),
-        abortSignal: abortController.signal,
-      })
-      return {
-        mode: 'generate',
-        object: (toolResult as unknown as { output: TSchema }).output,
-        finishReason: (toolResult as { finishReason?: string }).finishReason,
-        usage: {
-          inputTokens: toolResult.usage?.inputTokens,
-          outputTokens: toolResult.usage?.outputTokens,
-        },
-        steps: toolLoopTrace.finalize(null).steps,
-        ...(pendingActionIds.length > 0 ? { pendingActionIds: [...pendingActionIds] } : {}),
+      try {
+        const toolResult = await generateText({
+          model,
+          ...(resolvedObjectModel.experimental_download ? { experimental_download: resolvedObjectModel.experimental_download } : {}),
+          system: systemPrompt,
+          messages: modelMessages,
+          tools,
+          stopWhen: toolStopConditions as never,
+          prepareStep: toolWrapperPrepareStep as never,
+          onStepFinish: toolLoopOnStepFinish as never,
+          output: Output.object({ schema: resolvedOutput.schema as never }),
+          ...sdkCallSettings,
+          ...(toolLoopModelCallHooks ?? {}),
+          abortSignal: abortController.signal,
+        })
+        return {
+          mode: 'generate',
+          object: (toolResult as unknown as { output: TSchema }).output,
+          finishReason: (toolResult as { finishReason?: string }).finishReason,
+          usage: {
+            inputTokens: toolResult.usage?.inputTokens,
+            outputTokens: toolResult.usage?.outputTokens,
+          },
+          steps: toolLoopTrace.finalize(objectBudgetEnforcer.abortReason).steps,
+          ...(pendingActionIds.length > 0 ? { pendingActionIds: [...pendingActionIds] } : {}),
+        }
+      } finally {
+        clearObjectWallClockTimer()
       }
     }
 
@@ -2917,8 +3298,16 @@ export async function runAiAgentObject<TSchema = unknown>(
     if (toollessLoop) {
       assertLoopObjectModeCompatible(toollessLoop)
     }
-    const effectiveLoop = resolveEffectiveLoopConfig(agent, toollessLoop, WRAPPER_DEFAULT_LOOP_OBJECT)
+    const effectiveLoop = resolveEffectiveLoopConfig(
+      agent,
+      toollessLoop,
+      WRAPPER_DEFAULT_LOOP_OBJECT,
+      tenantRuntimeOverride?.loop,
+    )
     objectRunLoop = effectiveLoop
+    const toollessBudgetEnforcer = new BudgetEnforcer(effectiveLoop.budget, abortController)
+    objectToolLoop.budgetEnforcer = toollessBudgetEnforcer
+    armObjectWallClockTimer(toollessBudgetEnforcer, effectiveLoop.budget?.maxWallClockMs)
 
     const preparedObjectOptions: PreparedAiSdkObjectOptions = {
       model,
@@ -2971,8 +3360,19 @@ export async function runAiAgentObject<TSchema = unknown>(
           usage: streamResult.usage,
         }
       }
+      clearObjectWallClockTimer()
       const genResult = typedResult as { object: unknown; finishReason?: string; usage?: { inputTokens?: number; outputTokens?: number } }
       await synthesizedModelCall?.end(readSynthesizedResultMetadata(typedResult))
+      toollessBudgetEnforcer.recordStep({
+        inputTokens: genResult.usage?.inputTokens,
+        outputTokens: genResult.usage?.outputTokens,
+      })
+      recordObjectTokenUsage({
+        stepIndex: 0,
+        usage: genResult.usage,
+        finishReason: genResult.finishReason,
+        loopAbortReason: toollessBudgetEnforcer.abortReason ?? undefined,
+      })
       const genWarnings = readCallWarnings(typedResult)
       return {
         mode: 'generate',
@@ -3015,29 +3415,45 @@ export async function runAiAgentObject<TSchema = unknown>(
       }
     }
 
-    const generateArgs = {
-      model,
-      ...(resolvedObjectModel.experimental_download ? { experimental_download: resolvedObjectModel.experimental_download } : {}),
-      system: systemPrompt,
-      messages: modelMessages,
-      schema: resolvedOutput.schema as never,
-      schemaName: resolvedOutput.schemaName,
-      ...(effectiveLoop.maxSteps !== undefined ? { maxSteps: effectiveLoop.maxSteps } : {}),
-      onStepFinish: effectiveLoop.onStepFinish,
-      onStepStart: effectiveLoop.onStepStart,
-      ...sdkCallSettings,
-      abortSignal: abortController.signal,
-    } as Parameters<typeof generateObject>[0]
+    try {
+      const generateArgs = {
+        model,
+        ...(resolvedObjectModel.experimental_download ? { experimental_download: resolvedObjectModel.experimental_download } : {}),
+        system: systemPrompt,
+        messages: modelMessages,
+        schema: resolvedOutput.schema as never,
+        schemaName: resolvedOutput.schemaName,
+        ...(effectiveLoop.maxSteps !== undefined ? { maxSteps: effectiveLoop.maxSteps } : {}),
+        onStepFinish: effectiveLoop.onStepFinish,
+        onStepStart: effectiveLoop.onStepStart,
+        ...sdkCallSettings,
+        abortSignal: abortController.signal,
+      } as Parameters<typeof generateObject>[0]
 
-    const result = await generateObject(generateArgs)
-    await synthesizedModelCall?.end(readSynthesizedResultMetadata(result))
-    const resultWarnings = readCallWarnings(result)
-    return {
-      mode: 'generate',
-      object: (result as { object: unknown }).object as TSchema,
-      finishReason: (result as { finishReason?: string }).finishReason,
-      usage: (result as { usage?: { inputTokens?: number; outputTokens?: number } }).usage,
-      ...(resultWarnings ? { warnings: resultWarnings } : {}),
+      const result = await generateObject(generateArgs)
+      await synthesizedModelCall?.end(readSynthesizedResultMetadata(result))
+      const resultUsage = (result as { usage?: { inputTokens?: number; outputTokens?: number } }).usage
+      const resultFinishReason = (result as { finishReason?: string }).finishReason
+      toollessBudgetEnforcer.recordStep({
+        inputTokens: resultUsage?.inputTokens,
+        outputTokens: resultUsage?.outputTokens,
+      })
+      recordObjectTokenUsage({
+        stepIndex: 0,
+        usage: resultUsage,
+        finishReason: resultFinishReason,
+        loopAbortReason: toollessBudgetEnforcer.abortReason ?? undefined,
+      })
+      const resultWarnings = readCallWarnings(result)
+      return {
+        mode: 'generate',
+        object: (result as { object: unknown }).object as TSchema,
+        finishReason: resultFinishReason,
+        usage: resultUsage,
+        ...(resultWarnings ? { warnings: resultWarnings } : {}),
+      }
+    } finally {
+      clearObjectWallClockTimer()
     }
   }
 
@@ -3045,14 +3461,16 @@ export async function runAiAgentObject<TSchema = unknown>(
   try {
     objectResult = await dispatchObjectRun()
   } catch (error) {
+    clearObjectWallClockTimer()
     void settleObjectRun(abortController.signal.aborted ? 'aborted' : 'failed', {
-      steps: objectToolLoop.trace ? objectToolLoop.trace.finalize(null).steps : [],
+      steps: objectToolLoop.trace ? objectToolLoop.trace.finalize(objectToolLoop.budgetEnforcer?.abortReason ?? null).steps : [],
       error,
     })
     throw error
   }
 
   if (objectResult.mode === 'generate') {
+    clearObjectWallClockTimer()
     void settleObjectRun('completed', {
       steps: objectResult.steps ?? synthesizeObjectStep(objectResult.finishReason, objectResult.usage),
       object: objectResult.object,
@@ -3062,26 +3480,40 @@ export async function runAiAgentObject<TSchema = unknown>(
     return { ...objectResult, runId: objectRunId }
   }
 
-  if (objectRunCapture) {
-    const streamed = objectResult
-    void Promise.resolve(streamed.object).then(
-      async (value) => {
-        const [finishReason, usage] = await Promise.all([
-          Promise.resolve(streamed.finishReason).catch(() => undefined),
-          Promise.resolve(streamed.usage).catch(() => undefined),
-        ])
+  const streamed = objectResult
+  void Promise.resolve(streamed.object).then(
+    async (value) => {
+      clearObjectWallClockTimer()
+      const [finishReason, usage] = await Promise.all([
+        Promise.resolve(streamed.finishReason).catch(() => undefined),
+        Promise.resolve(streamed.usage).catch(() => undefined),
+      ])
+      objectToolLoop.budgetEnforcer?.recordStep({
+        inputTokens: usage?.inputTokens,
+        outputTokens: usage?.outputTokens,
+      })
+      recordObjectTokenUsage({
+        stepIndex: 0,
+        usage,
+        finishReason,
+        loopAbortReason: objectToolLoop.budgetEnforcer?.abortReason ?? undefined,
+      })
+      if (objectRunCapture) {
         await settleObjectRun('completed', {
           steps: synthesizeObjectStep(finishReason, usage),
           object: value,
           finishReason: finishReason ?? null,
           usage: usage ?? null,
         })
-      },
-      async (error: unknown) => {
+      }
+    },
+    async (error: unknown) => {
+      clearObjectWallClockTimer()
+      if (objectRunCapture) {
         await settleObjectRun(abortController.signal.aborted ? 'aborted' : 'failed', { steps: [], error })
-      },
-    )
-  }
+      }
+    },
+  )
   return { ...objectResult, runId: objectRunId }
 }
 

@@ -1,8 +1,8 @@
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveNotificationService } from '../../notifications/lib/notificationService'
 import { buildFeatureNotificationFromType } from '../../notifications/lib/notificationBuilder'
 import { notificationTypes } from '../notifications'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('business_rules').child({ component: 'rule-execution-failed-notification' })
 
@@ -14,6 +14,7 @@ export const metadata = {
 
 type RuleExecutionFailedPayload = {
   ruleId: string
+  ruleRecordId?: string | null
   ruleName: string
   entityType?: string | null
   errorMessage?: string | null
@@ -31,6 +32,7 @@ export default async function handle(payload: RuleExecutionFailedPayload, ctx: R
     const typeDef = notificationTypes.find((type) => type.type === 'business_rules.rule.execution_failed')
     if (!typeDef) return
 
+    const targetEntityId = payload.ruleRecordId || payload.ruleId
     const notificationInput = buildFeatureNotificationFromType(typeDef, {
       requiredFeature: 'business_rules.manage',
       bodyVariables: {
@@ -39,8 +41,8 @@ export default async function handle(payload: RuleExecutionFailedPayload, ctx: R
         errorMessage: payload.errorMessage ?? 'Unknown error',
       },
       sourceEntityType: 'business_rules:rule',
-      sourceEntityId: payload.ruleId,
-      linkHref: `/backend/business-rules/${payload.ruleId}`,
+      sourceEntityId: targetEntityId,
+      linkHref: `/backend/rules/${encodeURIComponent(targetEntityId)}`,
     })
 
     await notificationService.createForFeature(notificationInput, {
@@ -48,6 +50,11 @@ export default async function handle(payload: RuleExecutionFailedPayload, ctx: R
       organizationId: payload.organizationId ?? null,
     })
   } catch (err) {
-    logger.error('Failed to create notification', { err })
+    logger.error('Failed to create notification', { err, ruleId: payload.ruleId })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'business_rules',
+      code: 'business_rules.execution_failed_notification_error',
+      attributes: { ruleId: payload.ruleId },
+    })
   }
 }

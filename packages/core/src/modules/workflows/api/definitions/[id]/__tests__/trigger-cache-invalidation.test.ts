@@ -47,6 +47,7 @@ const mockEm = {
   create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data, id: DEFINITION_ID })),
   persist: jest.fn(function persist(this: { flush: () => Promise<void> }) { return this }),
   remove: jest.fn(),
+  refresh: jest.fn(),
   count: jest.fn(async () => 0),
   flush: jest.fn(async () => undefined),
 }
@@ -198,7 +199,8 @@ describe('workflows definition customize/reset-to-code/publish trigger cache inv
     const res = await resetToCode(request(`${DEFINITION_ID}/reset-to-code`) as never, context as never)
 
     expect(res.status).toBe(200)
-    expect(mockEm.remove).toHaveBeenCalled()
+    expect(mockEm.remove).not.toHaveBeenCalled()
+    expect(mockEm.flush).toHaveBeenCalled()
     expect(mockInvalidateTriggerCache).toHaveBeenCalledWith(TENANT_ID, ORG_ID)
   })
 

@@ -8,7 +8,7 @@
     "build": "node build.mjs",
     "watch": "node watch.mjs",
     "test": "jest --config jest.config.cjs",
-    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/lib/(db/__tests__/advisoryLock|db/__tests__/moneyColumns|data/__tests__/engine.custom-entity-storage-upsert|crud/__tests__/deleted-list-scope|encryption/__tests__/tenantDataEncryptionService.transaction)\\.integration\\.test\\.ts$'",
+    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/lib/(db/__tests__/advisoryLock|db/__tests__/moneyColumns|data/__tests__/engine.custom-entity-storage-upsert|crud/__tests__/deleted-list-scope|crud/__tests__/enricher-presence-subscriber|crud/__tests__/enricher-presence-cross-process|encryption/__tests__/tenantDataEncryptionService.transaction)\\.integration\\.test\\.ts$'",
     "typecheck": "tsc --noEmit"
   },
   "exports": {
@@ -76,6 +76,10 @@
     "./lib/profiler": {
       "types": "./src/lib/profiler/index.ts",
       "default": "./dist/lib/profiler/index.js"
+    },
+    "./lib/perfSeed": {
+      "types": "./src/lib/perfSeed/index.ts",
+      "default": "./dist/lib/perfSeed/index.js"
     },
     "./lib/testing": {
       "types": "./src/lib/testing/index.ts",
@@ -176,6 +180,10 @@
     "./lib/ratelimit/admission": {
       "types": "./src/lib/ratelimit/admission.ts",
       "default": "./dist/lib/ratelimit/admission.js"
+    },
+    "./lib/ratelimit/telemetryContext": {
+      "types": "./src/lib/ratelimit/telemetryContext.ts",
+      "default": "./dist/lib/ratelimit/telemetryContext.js"
     },
     "./lib/ratelimit/provider": {
       "types": "./src/lib/ratelimit/provider.ts",

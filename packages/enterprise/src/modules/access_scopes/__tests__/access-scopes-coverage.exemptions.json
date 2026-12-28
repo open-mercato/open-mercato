@@ -1,6 +1,7 @@
 {
   "routes": {
     "/api/customers/deals/reopen": "Loads the deal by the body id, then runs customers.deals.reopen, which the declared command binding checks (404 outside scope, 403 when not writable) before any change.",
+    "/api/inbox_ops/proposals/[id]/actions/[actionId]/complete": "Checks only the existence of a freshly created linked entity id (fields: ['id']) when marking an inbox proposal action executed; does not return product fields.",
     "/api/sync_akeneo/custom-fields": "Reads custom field definitions keyed by the product entity id, never product rows."
   },
   "commands": {

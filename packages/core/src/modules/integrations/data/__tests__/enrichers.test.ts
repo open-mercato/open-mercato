@@ -4,6 +4,7 @@ import {
   applyResponseEnricherToRecord,
 } from '@open-mercato/shared/lib/crud/enricher-runner'
 import { registerResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-registry'
+import { resetEnricherPresenceStateForTests } from '@open-mercato/shared/lib/crud/enricher-presence'
 import { enrichers } from '../enrichers'
 import { SyncExternalIdMapping } from '../entities'
 
@@ -15,6 +16,7 @@ const mockedFindWithDecryption = jest.mocked(findWithDecryption)
 
 beforeEach(() => {
   jest.clearAllMocks()
+  resetEnricherPresenceStateForTests()
   registerResponseEnrichers([{ moduleId: 'integrations', enrichers }])
 })
 
@@ -180,6 +182,46 @@ describe('external ID mapping response enricher', () => {
 
       expect(mockedFindWithDecryption).not.toHaveBeenCalled()
       expect(result.items).toEqual([{ id: 'record-1', _integrations: {} }])
+    })
+  })
+
+  describe('presenceGuard empty-scope short-circuit', () => {
+    it('returns cloned empty _integrations with 1 cold probe and 0 warm probes without forking em', async () => {
+      const store = new Map<string, unknown>()
+      const cache = {
+        get: jest.fn(async (key: string) => (store.has(key) ? store.get(key) : null)),
+        set: jest.fn(async (key: string, value: unknown) => {
+          store.set(key, value)
+        }),
+        delete: jest.fn(async (key: string) => {
+          store.delete(key)
+        }),
+      }
+      const execute = jest.fn(async () => [{ t_0: false }])
+      const fork = jest.fn()
+      const ctx = {
+        organizationId: 'org-1',
+        tenantId: 'tenant-1',
+        userId: 'user-1',
+        userFeatures: ['integrations.view'],
+        em: { fork, getConnection: () => ({ execute }) },
+        container: { resolve: (name: string) => (name === 'cache' ? cache : undefined) },
+      }
+
+      const cold = await applyResponseEnrichers([{ id: 'r-1' }, { id: 'r-2' }], 'customers.person', ctx)
+      expect(cold.items).toEqual([
+        { id: 'r-1', _integrations: {} },
+        { id: 'r-2', _integrations: {} },
+      ])
+      expect(cold.items[0]._integrations).not.toBe(cold.items[1]._integrations)
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(fork).not.toHaveBeenCalled()
+      expect(mockedFindWithDecryption).not.toHaveBeenCalled()
+
+      const warm = await applyResponseEnrichers([{ id: 'r-3' }], 'customers.person', ctx)
+      expect(warm.items).toEqual([{ id: 'r-3', _integrations: {} }])
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(fork).not.toHaveBeenCalled()
     })
   })
 })

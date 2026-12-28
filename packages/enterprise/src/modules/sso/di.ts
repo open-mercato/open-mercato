@@ -18,8 +18,12 @@ import { resolveRoleAssignmentSyncHook } from './lib/role-assignment-sync-hook'
 import { resolveReportingLineSyncHook } from './lib/reporting-line-sync-hook'
 import { createSsoPrivacyHandler } from './lib/privacy'
 import { createActorPrivacyHandler } from './lib/actorPrivacy'
+import { registerSsoSessionOwnerEligibilityChecker } from './lib/sessionOwnerEligibility'
+
+registerSsoSessionOwnerEligibilityChecker()
 
 export function register(container: AppContainer) {
+  registerSsoSessionOwnerEligibilityChecker()
 
   container.register({
     ssoAuthorizationService: asClass(SsoAuthorizationService).scoped(),

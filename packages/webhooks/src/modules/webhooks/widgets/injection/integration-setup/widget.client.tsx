@@ -4,8 +4,11 @@ import * as React from 'react'
 import Link from 'next/link'
 import { ExternalLink, PencilLine, Plus, Webhook } from 'lucide-react'
 import type { InjectionWidgetComponentProps } from '@open-mercato/shared/modules/widgets/injection'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Badge } from '@open-mercato/ui/primitives/badge'
@@ -13,6 +16,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { webhookCustomIntegrationId } from '../../../integration'
+import { useWebhookFeatureAccess } from '../../../backend/webhooks/useWebhookFeatureAccess'
 
 type WebhookIntegrationContext = {
   state?: {
@@ -39,24 +43,31 @@ type WebhookIntegrationCredentials = Record<string, string | number | boolean | 
 
 type WebhookCredentialsResponse = {
   credentials: WebhookIntegrationCredentials
+  updatedAt?: string | null
 }
 
 export default function IntegrationSetupWidget({ context }: InjectionWidgetComponentProps) {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
+  const access = useWebhookFeatureAccess()
   const typedContext = context as WebhookIntegrationContext | undefined
   const [items, setItems] = React.useState<WebhookListItem[]>([])
   const [total, setTotal] = React.useState(0)
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
-  const [credentials, setCredentials] = React.useState<WebhookIntegrationCredentials>({})
+  const [settings, setSettings] = React.useState<WebhookCredentialsResponse | null>(null)
+  const settingsRequest = React.useRef(0)
   const [settingsError, setSettingsError] = React.useState<string | null>(null)
   const [isSavingSettings, setIsSavingSettings] = React.useState(false)
+  const [reloadToken, setReloadToken] = React.useState(0)
 
   React.useEffect(() => {
     let mounted = true
 
     const load = async () => {
       setIsLoading(true)
+      setSettings(null)
+      setIsSavingSettings(false)
       setError(null)
 
       try {
@@ -85,7 +96,7 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
         }
 
         if (credentialsCall.ok && credentialsCall.result?.credentials) {
-          setCredentials(credentialsCall.result.credentials)
+          setSettings(credentialsCall.result)
           setSettingsError(null)
         } else {
           setSettingsError(t('webhooks.integrationSetup.settingsLoadError', 'Failed to load webhook integration settings.'))
@@ -105,19 +116,22 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
 
     return () => {
       mounted = false
+      settingsRequest.current += 1
     }
-  }, [t])
+  }, [reloadToken, scopeVersion, t])
 
   const isEnabled = typedContext?.state?.isEnabled !== false
-  const notifyOnFailedDelivery = credentials.notifyOnFailedDelivery === true
+  const notifyOnFailedDelivery = settings?.credentials.notifyOnFailedDelivery === true
 
   const handleToggleFailedDeliveryNotifications = React.useCallback(async (nextValue: boolean) => {
+    if (!settings || isSavingSettings) return
+    const request = settingsRequest.current
     const nextCredentials: WebhookIntegrationCredentials = {
-      ...credentials,
+      ...settings.credentials,
       notifyOnFailedDelivery: nextValue,
     }
 
-    setCredentials(nextCredentials)
+    setSettings({ ...settings, credentials: nextCredentials })
     setIsSavingSettings(true)
     setSettingsError(null)
 
@@ -126,28 +140,53 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
         `/api/integrations/${encodeURIComponent(webhookCustomIntegrationId)}/credentials`,
         {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...buildUpsertOptimisticLockHeader(settings.updatedAt),
+          },
           body: JSON.stringify({ credentials: nextCredentials }),
         },
         { fallback: null },
       )
 
+      if (request !== settingsRequest.current) return
       if (!call.ok) {
-        setCredentials(credentials)
+        setSettings(settings)
+        if (surfaceRecordConflict({ status: call.status, body: call.result }, t)) {
+          setReloadToken((token) => token + 1)
+          return
+        }
         setSettingsError(t('webhooks.integrationSetup.settingsSaveError', 'Failed to save webhook integration settings.'))
         flash(t('webhooks.integrationSetup.settingsSaveError', 'Failed to save webhook integration settings.'), 'error')
         return
       }
 
       flash(t('webhooks.integrationSetup.settingsSaveSuccess', 'Webhook integration settings saved.'), 'success')
-    } catch {
-      setCredentials(credentials)
+      const refreshed = await apiCall<WebhookCredentialsResponse>(
+        `/api/integrations/${encodeURIComponent(webhookCustomIntegrationId)}/credentials`,
+        undefined,
+        { fallback: null },
+      ).catch(() => null)
+      if (request !== settingsRequest.current) return
+      if (refreshed?.ok && refreshed.result?.credentials) {
+        setSettings(refreshed.result)
+      } else {
+        setSettings(null)
+        setSettingsError(t('webhooks.integrationSetup.settingsLoadError', 'Failed to load webhook integration settings.'))
+      }
+    } catch (saveError) {
+      if (request !== settingsRequest.current) return
+      setSettings(settings)
+      if (surfaceRecordConflict(saveError, t)) {
+        setReloadToken((token) => token + 1)
+        return
+      }
       setSettingsError(t('webhooks.integrationSetup.settingsSaveError', 'Failed to save webhook integration settings.'))
       flash(t('webhooks.integrationSetup.settingsSaveError', 'Failed to save webhook integration settings.'), 'error')
     } finally {
-      setIsSavingSettings(false)
+      if (request === settingsRequest.current) setIsSavingSettings(false)
     }
-  }, [credentials, t])
+  }, [isSavingSettings, settings, t])
 
   return (
     <div className="space-y-4">
@@ -178,12 +217,14 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
             {t('webhooks.integrationSetup.actions.openList', 'Open webhook list')}
           </Link>
         </Button>
-        <Button asChild variant="outline">
-          <Link href="/backend/webhooks/create">
-            <Plus className="mr-2 h-4 w-4" />
-            {t('webhooks.integrationSetup.actions.create', 'Create webhook')}
-          </Link>
-        </Button>
+        {access.canManage ? (
+          <Button asChild variant="outline">
+            <Link href="/backend/webhooks/create">
+              <Plus className="mr-2 h-4 w-4" />
+              {t('webhooks.integrationSetup.actions.create', 'Create webhook')}
+            </Link>
+          </Button>
+        ) : null}
       </div>
 
       <div className="rounded-lg border bg-muted/30 p-4">
@@ -207,7 +248,7 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
             </Badge>
             <Switch
               checked={notifyOnFailedDelivery}
-              disabled={isSavingSettings}
+              disabled={!settings || isSavingSettings}
               onCheckedChange={(checked) => { void handleToggleFailedDeliveryNotifications(checked) }}
             />
           </div>
@@ -277,12 +318,14 @@ export default function IntegrationSetupWidget({ context }: InjectionWidgetCompo
                   <code className="block truncate text-xs text-muted-foreground">{item.url}</code>
                 </div>
 
-                <Button asChild variant="ghost" size="sm" className="w-fit">
-                  <Link href={`/backend/webhooks/${encodeURIComponent(item.id)}`}>
-                    <PencilLine className="mr-2 h-4 w-4" />
-                    {t('webhooks.integrationSetup.actions.edit', 'Edit webhook')}
-                  </Link>
-                </Button>
+                {access.canManage ? (
+                  <Button asChild variant="ghost" size="sm" className="w-fit">
+                    <Link href={`/backend/webhooks/${encodeURIComponent(item.id)}`}>
+                      <PencilLine className="mr-2 h-4 w-4" />
+                      {t('webhooks.integrationSetup.actions.edit', 'Edit webhook')}
+                    </Link>
+                  </Button>
+                ) : null}
               </div>
             ))}
           </div>

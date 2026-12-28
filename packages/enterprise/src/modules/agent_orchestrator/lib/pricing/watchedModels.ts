@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentPricingWatchedModel } from '../../data/entities'
-import { listAgentEntries } from '../sdk/defineAgent'
+import { createAgentRegistryService, type AgentRegistryService } from '../sdk/agentRegistry'
 
 export type WatchScope = { tenantId: string; organizationId: string }
 
@@ -63,10 +63,15 @@ async function listOverrideKeys(
   return new Set(rows.map((row) => `${row.provider}/${row.model}`))
 }
 
-function agentModelSets(): { agentKeys: Set<string>; agentModels: Set<string> } {
+async function agentModelSets(
+  scope: WatchScope,
+  agentRegistry?: AgentRegistryService,
+): Promise<{ agentKeys: Set<string>; agentModels: Set<string> }> {
+  const registry = agentRegistry ?? createAgentRegistryService()
+  const entries = await registry.list(scope)
   const agentKeys = new Set<string>()
   const agentModels = new Set<string>()
-  for (const entry of listAgentEntries()) {
+  for (const entry of entries) {
     if (!entry.defaultModel) continue
     if (entry.defaultProvider) agentKeys.add(`${entry.defaultProvider}/${entry.defaultModel}`)
     else agentModels.add(entry.defaultModel)
@@ -74,12 +79,17 @@ function agentModelSets(): { agentKeys: Set<string>; agentModels: Set<string> } 
   return { agentKeys, agentModels }
 }
 
-export async function loadTrackedModelSets(em: EntityManager, scope: WatchScope): Promise<TrackedModelSets> {
-  const [watchedKeys, overrideKeys] = await Promise.all([
+export async function loadTrackedModelSets(
+  em: EntityManager,
+  scope: WatchScope,
+  agentRegistry?: AgentRegistryService,
+): Promise<TrackedModelSets> {
+  const [watchedKeys, overrideKeys, agentSets] = await Promise.all([
     listWatchedKeys(em, scope),
     listOverrideKeys(em, scope.tenantId, scope.organizationId),
+    agentModelSets(scope, agentRegistry),
   ])
-  return { watchedKeys, overrideKeys, ...agentModelSets() }
+  return { watchedKeys, overrideKeys, ...agentSets }
 }
 
 export function trackedModelIds(sets: TrackedModelSets, usedModels: Iterable<string>): string[] {
