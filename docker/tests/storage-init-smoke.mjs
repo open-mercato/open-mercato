@@ -20,6 +20,8 @@ const context = mkdtempSync(join(tmpdir(), 'om-storage-smoke-'))
 const tag = `om-storage-smoke:${process.pid}`
 const container = `om-storage-smoke-${process.pid}`
 const volume = `om-storage-smoke-${process.pid}`
+const initMarkerVolume = `om-init-marker-smoke-${process.pid}`
+const mcpSharedVolume = `om-mcp-shared-smoke-${process.pid}`
 
 function docker(args, options = {}) {
   const result = spawnSync('docker', args, { encoding: 'utf8', timeout: 180_000, ...options })
@@ -110,9 +112,28 @@ echo 'PASS: non-root startup, fresh/existing storage, no arbitrary chown, no lin
   docker(['run', '--rm', '--name', container, '--mount', mount, tag, 'sh', '-ec',
     'test "$(id -u)" = 1001; sudo -n /usr/local/sbin/om-init-storage; test -f /app/apps/mercato/storage/.initialized; echo restart >> /app/apps/mercato/storage/existing/attachment'])
   process.stdout.write('PASS: existing volume remains writable after container replacement\n')
+
+  // Verify fresh Docker named volumes for init_marker and mcp_shared inherit non-root ownership and group 54817 access.
+  docker(['volume', 'create', initMarkerVolume])
+  docker(['volume', 'create', mcpSharedVolume])
+  const initMarkerMount = `type=volume,source=${initMarkerVolume},target=/tmp/init-marker`
+  const mcpSharedMount = `type=volume,source=${mcpSharedVolume},target=/run/mcp-shared`
+  const mcpSharedReadOnlyMount = `type=volume,source=${mcpSharedVolume},target=/run/mcp-shared,readonly`
+
+  docker(['run', '--rm', '--name', container, '--mount', initMarkerMount, tag, 'sh', '-ec',
+    'test "$(id -u)" = 1001; test "$(stat -c %u:%g:%a /tmp/init-marker)" = 1001:1001:750; touch /tmp/init-marker/.seeded; test -f /tmp/init-marker/.seeded'])
+  docker(['run', '--rm', '--name', container, '--group-add', '54817', '--mount', mcpSharedMount, tag, 'sh', '-ec',
+    'test "$(id -u)" = 1001; test "$(stat -c %u:%g:%a /run/mcp-shared)" = 1001:54817:750; printf "omk_test_secret\\n" > /run/mcp-shared/mcp-api-key; chgrp 54817 /run/mcp-shared/mcp-api-key; chmod 0640 /run/mcp-shared/mcp-api-key'])
+  docker(['run', '--rm', '--name', container, '--group-add', '54817', '--mount', mcpSharedReadOnlyMount, tag, 'sh', '-ec',
+    'test "$(id -u)" = 1001; test "$(cat /run/mcp-shared/mcp-api-key)" = "omk_test_secret"'])
+  docker(['run', '--rm', '--name', container, '--user', '1002:1002', '--group-add', '54817', '--mount', mcpSharedReadOnlyMount, tag, 'sh', '-ec',
+    'test "$(cat /run/mcp-shared/mcp-api-key)" = "omk_test_secret"'])
+  docker(['run', '--rm', '--name', container, '--user', '1002:1002', '--mount', mcpSharedReadOnlyMount, tag, 'sh', '-ec',
+    '! cat /run/mcp-shared/mcp-api-key 2>/dev/null'])
+  process.stdout.write('PASS: fresh init_marker and mcp_shared named volumes work as non-root omuser with group 54817\n')
 } finally {
   spawnSync('docker', ['rm', '-f', container], { stdio: 'ignore', timeout: 15_000 })
-  spawnSync('docker', ['volume', 'rm', volume], { stdio: 'ignore', timeout: 15_000 })
+  spawnSync('docker', ['volume', 'rm', volume, initMarkerVolume, mcpSharedVolume], { stdio: 'ignore', timeout: 15_000 })
   spawnSync('docker', ['image', 'rm', tag], { stdio: 'ignore', timeout: 15_000 })
   rmSync(context, { recursive: true, force: true })
 }
