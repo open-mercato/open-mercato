@@ -1,13 +1,15 @@
+import {
+  PERF_TIERS,
+  type PerfTier,
+  type SeedScope,
+  type SqlRow,
+  type SqlValue,
+  type TableSchemaInfo,
+} from '@open-mercato/shared/lib/perfSeed'
 import type { CatalogPriceDisplayMode, CatalogProductType } from '../../data/types'
-import type { PerfProfile, PerfTier, ProductBucket } from './profile'
+import type { PerfProfile, ProductBucket } from './profile'
 
-export type SqlValue = string | number | boolean | Date | null
-export type SqlRow = Record<string, SqlValue>
-
-export type SeedScope = {
-  tenantId: string
-  organizationId: string
-}
+export { PERF_TIERS, type PerfTier, type SeedScope, type SqlRow, type SqlValue, type TableSchemaInfo }
 
 export type CategoryRef = {
   id: string
