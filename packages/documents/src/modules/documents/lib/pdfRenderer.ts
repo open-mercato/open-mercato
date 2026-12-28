@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import puppeteer from 'puppeteer-core'
 
 export const PDF_RENDER_MAX_CONCURRENCY = 2
@@ -6,6 +7,22 @@ export const PDF_RENDER_ACQUIRE_TIMEOUT_MS = 2_000
 export const PDF_RENDER_TIMEOUT_MS = 20_000
 export const PDF_PAGE_CLOSE_TIMEOUT_MS = 1_000
 export const PDF_MAX_OUTPUT_BYTES = 25 * 1024 * 1024
+
+const COMMON_CHROMIUM_PATHS = [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+]
+
+export function resolveChromiumExecutablePath(): string | null {
+  const configured =
+    process.env.DOCUMENTS_PDF_CHROMIUM_PATH?.trim() ||
+    process.env.PUPPETEER_EXECUTABLE_PATH?.trim()
+  if (configured) return configured
+  return COMMON_CHROMIUM_PATHS.find((path) => existsSync(path)) ?? null
+}
 
 const PDF_OVERLOADED_MARKER = Symbol.for('open-mercato.documents.pdfRenderer.overloaded')
 const PDF_TIMEOUT_MARKER = Symbol.for('open-mercato.documents.pdfRenderer.timeout')
