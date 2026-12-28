@@ -32,7 +32,7 @@ const TEMPLATE_PACKAGE_FILE = path.join(ROOT, 'packages', 'create-app', 'templat
 const TEMPLATE_ENV_EXAMPLE_FILE = path.join(ROOT, 'packages', 'create-app', 'template', '.env.example')
 const COMMUNICATION_CHANNELS_ENV_HEADER = '# --- Email / Communication Channels (per-user email integration) ---'
 const SYSTEM_EMAIL_PROVIDERS_ENV_HEADER = '# --- Outbound system email provider examples ---'
-const STANDALONE_ENV_OPTION_KEYS = new Set(['OPENCODE_URL'])
+const STANDALONE_ENV_OPTION_KEYS = new Set(['MCP_PORT'])
 export const SYNC_FOLDERS = ['app', 'components', 'i18n', 'lib', 'modules', 'providers'] as const
 const SYNC_ROOT_FILES = ['bootstrap.ts', 'modules.ts', 'official-modules.generated.ts'] as const
 const EXPLICIT_TEMPLATE_FILE_MAPPINGS = [
@@ -62,13 +62,6 @@ const EXPLICIT_TEMPLATE_FILE_MAPPINGS = [
     sourceFile: path.join(ROOT, 'scripts', 'dev-session-guard.mjs'),
     templateFile: path.join(ROOT, 'packages', 'create-app', 'template', 'scripts', 'dev-session-guard.mjs'),
     rel: 'scripts/dev-session-guard.mjs',
-  },
-  {
-    // `scripts/dev.mjs` imports this to keep its optional Docker probe bounded,
-    // so a scaffolded app fails to boot `yarn dev` without it.
-    sourceFile: path.join(ROOT, 'scripts', 'dev-docker-availability.mjs'),
-    templateFile: path.join(ROOT, 'packages', 'create-app', 'template', 'scripts', 'dev-docker-availability.mjs'),
-    rel: 'scripts/dev-docker-availability.mjs',
   },
   {
     sourceFile: path.join(ROOT, 'scripts', 'dev-memory-sampler.mjs'),
@@ -262,6 +255,8 @@ const SYNC_INTERNAL_PACKAGE_KEYS = [
   '@open-mercato/gateway-stripe',
   '@open-mercato/gateway-tpay',
   '@open-mercato/gus-regon',
+  // Enabled behind OM_ENABLE_PRODUCT_CONFIGURATOR, same reasoning as enterprise above.
+  '@open-mercato/product-configurator',
   '@open-mercato/sync-akeneo',
 ] as const
 // Modules whose source ships in every scaffold but must stay runtime-disabled there.
@@ -363,6 +358,11 @@ function stripTemplateDisabledModules(content: string, rel: string): string {
 // replacement goes in as a function so a `$` in a template body stays literal instead of being
 // read as a String.replace substitution pattern.
 export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; template: string }> = {
+  inbox_ops: {
+    source: `  { id: 'inbox_ops', from: '@open-mercato/inbox-ops' },`,
+    template: `  // To enable Inbox Ops, run yarn add @open-mercato/inbox-ops, then uncomment the registration.
+  // { id: 'inbox_ops', from: '@open-mercato/inbox-ops' },`,
+  },
   customer_groups: {
     source: `  { id: 'customer_groups', from: '@open-mercato/customer-groups' },`,
     template: `  // customer_groups (Release 2 part 1 — .ai/specs/2026-08-14-customer-groups-and-b2b-terms.md
@@ -444,22 +444,22 @@ export const TEMPLATE_COMMENTED_MODULES: Record<string, { source: string; templa
   // yarn add @open-mercato/ledger, then uncomment the registration.
   // { id: 'ledger', from: '@open-mercato/ledger' },`,
   },
-  sales_invoices_gl_posting: {
-    source: `  { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },`,
+  ledger_invoices: {
+    source: `  { id: 'ledger_invoices', from: '@open-mercato/ledger' },`,
     template: `  // Sales Invoice GL Posting — requires the General Ledger above, so it stays
   // disabled in the scaffold while ledger is. Tracked in TEMPLATE_COMMENTED_MODULES
   // (scripts/template-sync.ts) as a deliberate divergence, not drift. To enable it
   // in an app, first run yarn add @open-mercato/ledger, then uncomment the registration.
-  // { id: 'sales_invoices_gl_posting', from: '@open-mercato/ledger' },`,
+  // { id: 'ledger_invoices', from: '@open-mercato/ledger' },`,
   },
-  journal_entry_line_dimensions: {
-    source: `  { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },`,
+  ledger_dimensions: {
+    source: `  { id: 'ledger_dimensions', from: '@open-mercato/ledger' },`,
     template: `  // Journal Entry Line Dimensions — tags on posted ledger lines. Requires
   // ledger, so it stays disabled here while ledger is. Tracked in
   // TEMPLATE_COMMENTED_MODULES (scripts/template-sync.ts) as a deliberate
   // divergence, not drift. To enable it in an app, first run
   // yarn add @open-mercato/ledger, then uncomment the registration.
-  // { id: 'journal_entry_line_dimensions', from: '@open-mercato/ledger' },`,
+  // { id: 'ledger_dimensions', from: '@open-mercato/ledger' },`,
   },
   gateway_autopay: {
     source: `  { id: 'gateway_autopay', from: '@open-mercato/gateway-autopay' },`,

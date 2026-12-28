@@ -39,6 +39,7 @@ describe('module-facts privacy metadata extraction and rendering', () => {
             retentionMinDays: 30,
             retentionRecommendedDays: null,
             retentionSetting: 'records.days',
+            retentionInstallationDefault: { envVar: 'OM_RECORDS_ENTRIES_RETENTION_DAYS', defaultDays: 365 },
             retentionPolicy: { mode: 'configurable' },
           }],
           operationalRetention: [{
@@ -65,6 +66,7 @@ describe('module-facts privacy metadata extraction and rendering', () => {
         labelKey: 'records.privacy.entries',
         retentionMinDays: 30,
         retentionRecommendedDays: null,
+        retentionInstallationDefault: { envVar: 'OM_RECORDS_ENTRIES_RETENTION_DAYS', defaultDays: 365 },
         retentionPolicy: { mode: 'configurable' },
       })
       expect(json.privacy.operationalRetention).toEqual([{
@@ -142,7 +144,10 @@ describe('module-facts privacy metadata extraction and rendering', () => {
     expect(markdown).toContain('reason=Company entities; not a natural person')
 
     const json = JSON.parse(renderModuleFactsJson({ customers: facts }))
-    expect(json.customers.privacy.dataClasses[0].id).toBe('customers.people')
+    expect(json.customers.privacy.dataClasses.map((dataClass: { id: string }) => dataClass.id)).toEqual([
+      'customers.email_thread_summaries',
+      'customers.people',
+    ])
   })
 
   it('emits retentionSetting, supportedEraseModes, identifierKinds, and sanitized exemption reasons in directory rendering', () => {

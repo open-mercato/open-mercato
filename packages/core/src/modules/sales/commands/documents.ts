@@ -1,9 +1,18 @@
 // @ts-nocheck
 
 import { calculateDocumentTotalsInCurrency } from '../lib/documentCurrency'
+import {
+  buildPaymentMethodSnapshotFromEntity,
+  buildShippingMethodSnapshotFromEntity,
+  sanitizeDocumentCommandInput,
+  sanitizeMethodSnapshot,
+  sanitizeProviderAdjustmentMetadata,
+} from '../lib/providers/sanitization'
 
 import { randomUUID } from "crypto";
+import { enforceSalesDocumentWorkflowPolicy, isSalesDocumentWorkflowGuardEnabled, withSalesDocumentWorkflowTransaction } from "../lib/documentWorkflowPolicy";
 import { isDeepStrictEqual } from "node:util";
+import { asValue } from "awilix";
 import { z } from "zod";
 import { registerCommand } from "@open-mercato/shared/lib/commands";
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from "@open-mercato/shared/lib/commands";
@@ -31,6 +40,8 @@ import type { RbacService } from "@open-mercato/core/modules/auth/services/rbacS
 import { resolveNotificationService } from "../../notifications/lib/notificationService";
 import { buildFeatureNotificationFromType } from "../../notifications/lib/notificationBuilder";
 import { setRecordCustomFields } from "@open-mercato/core/modules/entities/lib/helpers";
+import { sanitizeCustomFieldHtmlRichTextValuesServer } from "@open-mercato/core/modules/entities/lib/htmlRichTextSanitizer";
+import { buildCustomFieldResetMap } from "@open-mercato/shared/lib/commands/customFieldSnapshots";
 import { loadCustomFieldValues } from "@open-mercato/shared/lib/crud/custom-fields";
 import {
   normalizeCustomFieldResponse,
@@ -104,7 +115,9 @@ import {
   primaryAddressCustomFields,
   orderAdjustmentCreateSchema,
   invoiceCreateSchema,
+  invoiceCreateInputSchema,
   invoiceUpdateSchema,
+  invoiceUpdateInputSchema,
   creditMemoCreateSchema,
   creditMemoUpdateSchema,
   customerSnapshotSchema,
@@ -119,6 +132,7 @@ import {
   type OrderLineCreateInput,
   type OrderAdjustmentCreateInput,
   type InvoiceCreateInput,
+  type InvoiceLineInput,
   type CreditMemoCreateInput,
 } from "../data/validators";
 import {
@@ -132,6 +146,7 @@ import {
   resolveOrderPaymentTotals,
   enforceSalesDocumentOptimisticLock,
   lockSalesDocumentRow,
+  INVOICE_LINES_HELD_BY_PAYMENT_CODE,
   SALES_RESOURCE_KIND_CREDIT_MEMO,
   SALES_RESOURCE_KIND_INVOICE,
   SALES_RESOURCE_KIND_ORDER,
@@ -203,6 +218,7 @@ import {
   toDecimal,
   withExactAmounts,
   withExactListAmounts,
+  type WithExactAmounts,
 } from "@open-mercato/shared/lib/decimal";
 import { resolveCurrencyAmountDecimalPlaces } from "@open-mercato/shared/lib/currencyPrecision";
 import type { TaxCalculationService } from "../services/taxCalculationService";
@@ -1887,35 +1903,12 @@ async function applyDocumentUpdate({
         input.shippingMethodCode ?? shippingMethod?.code ?? null;
     }
     if (input.shippingMethodSnapshot !== undefined) {
-      (entity as any).shippingMethodSnapshot =
-        input.shippingMethodSnapshot ?? null;
-    } else if (input.shippingMethodId !== undefined) {
-      (entity as any).shippingMethodSnapshot = shippingMethod
-        ? {
-            id: shippingMethod.id,
-            code: shippingMethod.code,
-            name: shippingMethod.name,
-            description: shippingMethod.description ?? null,
-            carrierCode: shippingMethod.carrierCode ?? null,
-            providerKey: shippingMethod.providerKey ?? null,
-            serviceLevel: shippingMethod.serviceLevel ?? null,
-            estimatedTransitDays: shippingMethod.estimatedTransitDays ?? null,
-            baseRateNet: shippingMethod.baseRateNet,
-            baseRateGross: shippingMethod.baseRateGross,
-            currencyCode: shippingMethod.currencyCode ?? null,
-            metadata: shippingMethod.metadata
-              ? cloneJson(shippingMethod.metadata)
-              : null,
-            providerSettings:
-              shippingMethod.metadata &&
-              typeof shippingMethod.metadata === "object"
-                ? cloneJson(
-                    (shippingMethod.metadata as Record<string, unknown>)
-                      .providerSettings ?? null,
-                  )
-                : null,
-          }
+      (entity as any).shippingMethodSnapshot = input.shippingMethodSnapshot
+        ? sanitizeMethodSnapshot("shipping", input.shippingMethodSnapshot)
         : null;
+    } else if (input.shippingMethodId !== undefined) {
+      (entity as any).shippingMethodSnapshot =
+        buildShippingMethodSnapshotFromEntity(shippingMethod);
     }
   }
   if (
@@ -1952,30 +1945,12 @@ async function applyDocumentUpdate({
         input.paymentMethodCode ?? paymentMethod?.code ?? null;
     }
     if (input.paymentMethodSnapshot !== undefined) {
-      (entity as any).paymentMethodSnapshot =
-        input.paymentMethodSnapshot ?? null;
-    } else if (input.paymentMethodId !== undefined) {
-      (entity as any).paymentMethodSnapshot = paymentMethod
-        ? {
-            id: paymentMethod.id,
-            code: paymentMethod.code,
-            name: paymentMethod.name,
-            description: paymentMethod.description ?? null,
-            providerKey: paymentMethod.providerKey ?? null,
-            terms: paymentMethod.terms ?? null,
-            metadata: paymentMethod.metadata
-              ? cloneJson(paymentMethod.metadata)
-              : null,
-            providerSettings:
-              paymentMethod.metadata &&
-              typeof paymentMethod.metadata === "object"
-                ? cloneJson(
-                    (paymentMethod.metadata as Record<string, unknown>)
-                      .providerSettings ?? null,
-                  )
-                : null,
-          }
+      (entity as any).paymentMethodSnapshot = input.paymentMethodSnapshot
+        ? sanitizeMethodSnapshot("payment", input.paymentMethodSnapshot)
         : null;
+    } else if (input.paymentMethodId !== undefined) {
+      (entity as any).paymentMethodSnapshot =
+        buildPaymentMethodSnapshotFromEntity(paymentMethod);
     }
   }
 
@@ -2198,13 +2173,13 @@ async function loadQuoteSnapshot(
       paymentMethodCode: quote.paymentMethodCode ?? null,
       channelId: quote.channelId ?? null,
       shippingMethodSnapshot: quote.shippingMethodSnapshot
-        ? cloneJson(quote.shippingMethodSnapshot)
+        ? sanitizeMethodSnapshot("shipping", quote.shippingMethodSnapshot)
         : null,
       deliveryWindowSnapshot: quote.deliveryWindowSnapshot
         ? cloneJson(quote.deliveryWindowSnapshot)
         : null,
       paymentMethodSnapshot: quote.paymentMethodSnapshot
-        ? cloneJson(quote.paymentMethodSnapshot)
+        ? sanitizeMethodSnapshot("payment", quote.paymentMethodSnapshot)
         : null,
       metadata: quote.metadata ? cloneJson(quote.metadata) : null,
       approvalRequirement: quote.approvalRequirement
@@ -2285,7 +2260,9 @@ async function loadQuoteSnapshot(
       amountNet: adj.amountNet,
       amountGross: adj.amountGross,
       currencyCode: adj.currencyCode ?? null,
-      metadata: adj.metadata ? cloneJson(adj.metadata) : null,
+      metadata: adj.metadata
+        ? sanitizeProviderAdjustmentMetadata(adj.calculatorKey ?? null, cloneJson(adj.metadata))
+        : null,
       position: adj.position,
       quoteLineId:
         typeof adj.quoteLine === "string"
@@ -2507,13 +2484,13 @@ async function loadOrderSnapshot(
       comments: order.comments ?? null,
       internalNotes: order.internalNotes ?? null,
       shippingMethodSnapshot: order.shippingMethodSnapshot
-        ? cloneJson(order.shippingMethodSnapshot)
+        ? sanitizeMethodSnapshot("shipping", order.shippingMethodSnapshot)
         : null,
       deliveryWindowSnapshot: order.deliveryWindowSnapshot
         ? cloneJson(order.deliveryWindowSnapshot)
         : null,
       paymentMethodSnapshot: order.paymentMethodSnapshot
-        ? cloneJson(order.paymentMethodSnapshot)
+        ? sanitizeMethodSnapshot("payment", order.paymentMethodSnapshot)
         : null,
       metadata: order.metadata ? cloneJson(order.metadata) : null,
       customFieldSetId: order.customFieldSetId ?? null,
@@ -2605,7 +2582,9 @@ async function loadOrderSnapshot(
       amountNet: adj.amountNet,
       amountGross: adj.amountGross,
       currencyCode: adj.currencyCode ?? null,
-      metadata: adj.metadata ? cloneJson(adj.metadata) : null,
+      metadata: adj.metadata
+        ? sanitizeProviderAdjustmentMetadata(adj.calculatorKey ?? null, cloneJson(adj.metadata))
+        : null,
       position: adj.position,
       orderLineId:
         typeof adj.orderLine === "string"
@@ -2632,7 +2611,7 @@ async function loadInvoiceSnapshot(
   if (!invoice) return null;
   const lines = await em.find(
     SalesInvoiceLine,
-    { invoice: invoice },
+    { invoice: invoice, organizationId: invoice.organizationId, tenantId: invoice.tenantId },
     { orderBy: { lineNumber: "asc" } },
   );
   const [invoiceCustomFields] = await Promise.all([
@@ -2653,8 +2632,8 @@ async function loadInvoiceSnapshot(
       orderId: invoice.order?.id ?? null,
       statusEntryId: invoice.statusEntryId ?? null,
       status: invoice.status ?? null,
-      issueDate: invoice.issueDate ?? null,
-      dueDate: invoice.dueDate ?? null,
+      issueDate: invoice.issueDate ? new Date(invoice.issueDate) : null,
+      dueDate: invoice.dueDate ? new Date(invoice.dueDate) : null,
       currencyCode: invoice.currencyCode,
       subtotalNetAmount: String(invoice.subtotalNetAmount),
       subtotalGrossAmount: String(invoice.subtotalGrossAmount),
@@ -2664,13 +2643,13 @@ async function loadInvoiceSnapshot(
       grandTotalGrossAmount: String(invoice.grandTotalGrossAmount),
       paidTotalAmount: String(invoice.paidTotalAmount),
       outstandingAmount: String(invoice.outstandingAmount),
-      metadata: invoice.metadata ?? null,
+      metadata: cloneJson(invoice.metadata ?? null),
       customFieldSetId: invoice.customFieldSetId ?? null,
       customFields: invoiceCustomFields[invoice.id] ?? null,
     },
     lines: lines.map((line) => ({
       id: line.id,
-      orderLineId: line.orderLineId ?? null,
+      orderLineId: line.orderLine?.id ?? null,
       lineNumber: line.lineNumber,
       kind: line.kind ?? "product",
       serviceId: line.serviceId ?? null,
@@ -2681,7 +2660,7 @@ async function loadInvoiceSnapshot(
       quantityUnit: line.quantityUnit ?? null,
       normalizedQuantity: String(line.normalizedQuantity),
       normalizedUnit: line.normalizedUnit ?? null,
-      uomSnapshot: line.uomSnapshot ?? null,
+      uomSnapshot: cloneJson(line.uomSnapshot ?? null),
       currencyCode: line.currencyCode,
       unitPriceNet: String(line.unitPriceNet),
       unitPriceGross: String(line.unitPriceGross),
@@ -2691,7 +2670,7 @@ async function loadInvoiceSnapshot(
       taxAmount: String(line.taxAmount),
       totalNetAmount: String(line.totalNetAmount),
       totalGrossAmount: String(line.totalGrossAmount),
-      metadata: line.metadata ?? null,
+      metadata: cloneJson(line.metadata ?? null),
     })),
   };
 }
@@ -3402,66 +3381,44 @@ function normalizeShippingMethodContext(
   code?: string | null,
   currencyCode?: string,
 ): ShippingMethodContext | null {
-  if (!snapshot || typeof snapshot !== "object") return null;
-  const metadata = (snapshot as Record<string, unknown>).metadata;
-  const providerSettings =
-    (snapshot as Record<string, unknown>).providerSettings ??
-    (metadata && typeof metadata === "object"
-      ? ((metadata as Record<string, unknown>).providerSettings ?? null)
-      : null);
+  const sanitized = sanitizeMethodSnapshot("shipping", snapshot);
+  if (!sanitized) return null;
+  const providerSettings = sanitized.providerSettings ?? null;
   return {
-    id:
-      ((snapshot as Record<string, unknown>).id as string | undefined) ??
-      id ??
-      null,
-    code:
-      typeof (snapshot as Record<string, unknown>).code === "string"
-        ? ((snapshot as Record<string, unknown>).code as string)
-        : (code ?? null),
-    name:
-      typeof (snapshot as Record<string, unknown>).name === "string"
-        ? ((snapshot as Record<string, unknown>).name as string)
-        : null,
+    id: (sanitized.id as string | undefined) ?? id ?? null,
+    code: typeof sanitized.code === "string" ? sanitized.code : (code ?? null),
+    name: typeof sanitized.name === "string" ? sanitized.name : null,
     providerKey:
-      typeof (snapshot as Record<string, unknown>).providerKey === "string"
-        ? ((snapshot as Record<string, unknown>).providerKey as string)
-        : null,
+      typeof sanitized.providerKey === "string" ? sanitized.providerKey : null,
     currencyCode:
-      typeof (snapshot as Record<string, unknown>).currencyCode === "string"
-        ? ((snapshot as Record<string, unknown>).currencyCode as string)
+      typeof sanitized.currencyCode === "string"
+        ? sanitized.currencyCode
         : (currencyCode ?? null),
     baseRateNet: toNumeric(
-      ((snapshot as Record<string, unknown>).baseRateNet ??
-        (snapshot as Record<string, unknown>).base_rate_net) as
+      (sanitized.baseRateNet ?? sanitized.base_rate_net) as
         | string
         | number
         | null,
     ),
     baseRateGross: toNumeric(
-      ((snapshot as Record<string, unknown>).baseRateGross ??
-        (snapshot as Record<string, unknown>).base_rate_gross) as
+      (sanitized.baseRateGross ?? sanitized.base_rate_gross) as
         | string
         | number
         | null,
     ),
     baseRateNetExact: toNumericString(
-      ((snapshot as Record<string, unknown>).baseRateNet ??
-        (snapshot as Record<string, unknown>).base_rate_net) as
+      (sanitized.baseRateNet ?? sanitized.base_rate_net) as
         | string
         | number
         | null,
     ),
     baseRateGrossExact: toNumericString(
-      ((snapshot as Record<string, unknown>).baseRateGross ??
-        (snapshot as Record<string, unknown>).base_rate_gross) as
+      (sanitized.baseRateGross ?? sanitized.base_rate_gross) as
         | string
         | number
         | null,
     ),
-    metadata:
-      metadata && typeof metadata === "object"
-        ? cloneJson(metadata as Record<string, unknown>)
-        : null,
+    metadata: null,
     providerSettings:
       providerSettings && typeof providerSettings === "object"
         ? cloneJson(providerSettings as Record<string, unknown>)
@@ -3474,38 +3431,17 @@ function normalizePaymentMethodContext(
   id?: string | null,
   code?: string | null,
 ): PaymentMethodContext | null {
-  if (!snapshot || typeof snapshot !== "object") return null;
-  const metadata = (snapshot as Record<string, unknown>).metadata;
-  const providerSettings =
-    (snapshot as Record<string, unknown>).providerSettings ??
-    (metadata && typeof metadata === "object"
-      ? ((metadata as Record<string, unknown>).providerSettings ?? null)
-      : null);
+  const sanitized = sanitizeMethodSnapshot("payment", snapshot);
+  if (!sanitized) return null;
+  const providerSettings = sanitized.providerSettings ?? null;
   return {
-    id:
-      ((snapshot as Record<string, unknown>).id as string | undefined) ??
-      id ??
-      null,
-    code:
-      typeof (snapshot as Record<string, unknown>).code === "string"
-        ? ((snapshot as Record<string, unknown>).code as string)
-        : (code ?? null),
-    name:
-      typeof (snapshot as Record<string, unknown>).name === "string"
-        ? ((snapshot as Record<string, unknown>).name as string)
-        : null,
+    id: (sanitized.id as string | undefined) ?? id ?? null,
+    code: typeof sanitized.code === "string" ? sanitized.code : (code ?? null),
+    name: typeof sanitized.name === "string" ? sanitized.name : null,
     providerKey:
-      typeof (snapshot as Record<string, unknown>).providerKey === "string"
-        ? ((snapshot as Record<string, unknown>).providerKey as string)
-        : null,
-    terms:
-      typeof (snapshot as Record<string, unknown>).terms === "string"
-        ? ((snapshot as Record<string, unknown>).terms as string)
-        : null,
-    metadata:
-      metadata && typeof metadata === "object"
-        ? cloneJson(metadata as Record<string, unknown>)
-        : null,
+      typeof sanitized.providerKey === "string" ? sanitized.providerKey : null,
+    terms: typeof sanitized.terms === "string" ? sanitized.terms : null,
+    metadata: null,
     providerSettings:
       providerSettings && typeof providerSettings === "object"
         ? cloneJson(providerSettings as Record<string, unknown>)
@@ -3581,7 +3517,9 @@ function mapOrderAdjustmentToDraft(
     amountGross: toNumeric(adjustment.amountGross),
     amountGrossExact: toNumericString(adjustment.amountGross) ?? "0",
     currencyCode: adjustment.currencyCode ?? null,
-    metadata: adjustment.metadata ? cloneJson(adjustment.metadata) : null,
+    metadata: adjustment.metadata
+      ? sanitizeProviderAdjustmentMetadata(adjustment.calculatorKey ?? null, cloneJson(adjustment.metadata))
+      : null,
     position: adjustment.position ?? 0,
   };
 }
@@ -3603,7 +3541,9 @@ function mapQuoteAdjustmentToDraft(
     amountGross: toNumeric(adjustment.amountGross),
     amountGrossExact: toNumericString(adjustment.amountGross) ?? "0",
     currencyCode: adjustment.currencyCode ?? null,
-    metadata: adjustment.metadata ? cloneJson(adjustment.metadata) : null,
+    metadata: adjustment.metadata
+      ? sanitizeProviderAdjustmentMetadata(adjustment.calculatorKey ?? null, cloneJson(adjustment.metadata))
+      : null,
     position: adjustment.position ?? 0,
   };
 }
@@ -3864,7 +3804,9 @@ function convertAdjustmentResultToEntityInput(
   document: { organizationId: string; tenantId: string },
   index: number,
 ) {
-  const metadata = adjustment.metadata ? cloneJson(adjustment.metadata) : null;
+  const metadata = adjustment.metadata
+    ? sanitizeProviderAdjustmentMetadata(adjustment.calculatorKey ?? null, cloneJson(adjustment.metadata))
+    : null;
   const resolvedPosition =
     sourceAdjustment?.position ??
     (adjustment.position !== null && adjustment.position !== undefined
@@ -4459,12 +4401,23 @@ function resolveExistingPaymentTotals(order: SalesOrder) {
   return resolveOrderPaymentTotals(order);
 }
 
+async function translateQuoteNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations();
+  return translate("sales.errors.quoteNotFound", "Sales quote not found");
+}
+
+async function translateOrderNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations();
+  return translate("sales.errors.orderNotFound", "Sales order not found");
+}
+
 function ensureQuoteScope(
   ctx: Parameters<typeof ensureTenantScope>[0],
   organizationId: string,
   tenantId: string,
+  notFoundMessage?: string,
 ): void {
-  ensureTenantScope(ctx, tenantId);
+  ensureTenantScope(ctx, tenantId, notFoundMessage);
   ensureOrganizationScope(ctx, organizationId);
 }
 
@@ -4472,8 +4425,9 @@ function ensureOrderScope(
   ctx: Parameters<typeof ensureTenantScope>[0],
   organizationId: string,
   tenantId: string,
+  notFoundMessage?: string,
 ): void {
-  ensureTenantScope(ctx, tenantId);
+  ensureTenantScope(ctx, tenantId, notFoundMessage);
   ensureOrganizationScope(ctx, organizationId);
 }
 
@@ -4798,13 +4752,13 @@ function applyQuoteSnapshot(
   quote.paymentMethodId = snapshot.paymentMethodId ?? null;
   quote.paymentMethodCode = snapshot.paymentMethodCode ?? null;
   quote.shippingMethodSnapshot = snapshot.shippingMethodSnapshot
-    ? cloneJson(snapshot.shippingMethodSnapshot)
+    ? sanitizeMethodSnapshot("shipping", snapshot.shippingMethodSnapshot)
     : null;
   quote.deliveryWindowSnapshot = snapshot.deliveryWindowSnapshot
     ? cloneJson(snapshot.deliveryWindowSnapshot)
     : null;
   quote.paymentMethodSnapshot = snapshot.paymentMethodSnapshot
-    ? cloneJson(snapshot.paymentMethodSnapshot)
+    ? sanitizeMethodSnapshot("payment", snapshot.paymentMethodSnapshot)
     : null;
   quote.metadata = snapshot.metadata ? cloneJson(snapshot.metadata) : null;
   if (snapshot.approvalRequirement !== undefined) {
@@ -4872,13 +4826,13 @@ function applyOrderSnapshot(
   order.comments = snapshot.comments ?? null;
   order.internalNotes = snapshot.internalNotes ?? null;
   order.shippingMethodSnapshot = snapshot.shippingMethodSnapshot
-    ? cloneJson(snapshot.shippingMethodSnapshot)
+    ? sanitizeMethodSnapshot("shipping", snapshot.shippingMethodSnapshot)
     : null;
   order.deliveryWindowSnapshot = snapshot.deliveryWindowSnapshot
     ? cloneJson(snapshot.deliveryWindowSnapshot)
     : null;
   order.paymentMethodSnapshot = snapshot.paymentMethodSnapshot
-    ? cloneJson(snapshot.paymentMethodSnapshot)
+    ? sanitizeMethodSnapshot("payment", snapshot.paymentMethodSnapshot)
     : null;
   order.metadata = snapshot.metadata ? cloneJson(snapshot.metadata) : null;
   order.customFieldSetId = snapshot.customFieldSetId ?? null;
@@ -5087,13 +5041,13 @@ async function restoreQuoteGraph(
       paymentMethodId: snapshot.quote.paymentMethodId ?? null,
       paymentMethodCode: snapshot.quote.paymentMethodCode ?? null,
       shippingMethodSnapshot: snapshot.quote.shippingMethodSnapshot
-        ? cloneJson(snapshot.quote.shippingMethodSnapshot)
+        ? sanitizeMethodSnapshot("shipping", snapshot.quote.shippingMethodSnapshot)
         : null,
       deliveryWindowSnapshot: snapshot.quote.deliveryWindowSnapshot
         ? cloneJson(snapshot.quote.deliveryWindowSnapshot)
         : null,
       paymentMethodSnapshot: snapshot.quote.paymentMethodSnapshot
-        ? cloneJson(snapshot.quote.paymentMethodSnapshot)
+        ? sanitizeMethodSnapshot("payment", snapshot.quote.paymentMethodSnapshot)
         : null,
       metadata: snapshot.quote.metadata
         ? cloneJson(snapshot.quote.metadata)
@@ -5364,24 +5318,27 @@ async function restoreQuoteGraph(
   return quote;
 }
 
-async function throwDocumentUndoStale(kind: "order" | "quote" | "credit_memo"): Promise<never> {
+async function throwDocumentUndoStale(kind: "order" | "quote" | "invoice" | "credit_memo"): Promise<never> {
   const { translate } = await resolveTranslations();
-  const error =
-    kind === "order"
-      ? translate(
-          "sales.documents.errors.undoStaleOrder",
-          "This change can no longer be undone because the order was changed afterwards.",
-        )
-      : kind === "quote"
-        ? translate(
-            "sales.documents.errors.undoStaleQuote",
-            "This change can no longer be undone because the quote was changed afterwards.",
-          )
-        : translate(
-            "sales.documents.errors.undoStaleCreditMemo",
-            "This change can no longer be undone because the credit memo was changed afterwards.",
-          );
-  throw new CrudHttpError(409, { error });
+  const messages = {
+    order: translate(
+      "sales.documents.errors.undoStaleOrder",
+      "This change can no longer be undone because the order was changed afterwards.",
+    ),
+    quote: translate(
+      "sales.documents.errors.undoStaleQuote",
+      "This change can no longer be undone because the quote was changed afterwards.",
+    ),
+    invoice: translate(
+      "sales.documents.errors.undoStaleInvoice",
+      "This change can no longer be undone because the invoice was changed afterwards.",
+    ),
+    credit_memo: translate(
+      "sales.documents.errors.undoStaleCreditMemo",
+      "This change can no longer be undone because the credit memo was changed afterwards.",
+    ),
+  } satisfies Record<typeof kind, string>;
+  throw new CrudHttpError(409, { error: messages[kind] });
 }
 
 type ComparableRecord = Record<string, unknown>;
@@ -5774,13 +5731,13 @@ async function restoreOrderGraph(
       comments: snapshot.order.comments ?? null,
       internalNotes: snapshot.order.internalNotes ?? null,
       shippingMethodSnapshot: snapshot.order.shippingMethodSnapshot
-        ? cloneJson(snapshot.order.shippingMethodSnapshot)
+        ? sanitizeMethodSnapshot("shipping", snapshot.order.shippingMethodSnapshot)
         : null,
       deliveryWindowSnapshot: snapshot.order.deliveryWindowSnapshot
         ? cloneJson(snapshot.order.deliveryWindowSnapshot)
         : null,
       paymentMethodSnapshot: snapshot.order.paymentMethodSnapshot
-        ? cloneJson(snapshot.order.paymentMethodSnapshot)
+        ? sanitizeMethodSnapshot("payment", snapshot.order.paymentMethodSnapshot)
         : null,
       metadata: snapshot.order.metadata
         ? cloneJson(snapshot.order.metadata)
@@ -6220,33 +6177,8 @@ const createQuoteCommand = {
       paymentMethodCode:
         parsed.paymentMethodCode ?? paymentMethod?.code ?? null,
       shippingMethodSnapshot: parsed.shippingMethodSnapshot
-        ? cloneJson(parsed.shippingMethodSnapshot)
-        : shippingMethod
-          ? {
-              id: shippingMethod.id,
-              code: shippingMethod.code,
-              name: shippingMethod.name,
-              description: shippingMethod.description ?? null,
-              carrierCode: shippingMethod.carrierCode ?? null,
-              providerKey: shippingMethod.providerKey ?? null,
-              serviceLevel: shippingMethod.serviceLevel ?? null,
-              estimatedTransitDays: shippingMethod.estimatedTransitDays ?? null,
-              baseRateNet: shippingMethod.baseRateNet,
-              baseRateGross: shippingMethod.baseRateGross,
-              currencyCode: shippingMethod.currencyCode ?? null,
-              metadata: shippingMethod.metadata
-                ? cloneJson(shippingMethod.metadata)
-                : null,
-              providerSettings:
-                shippingMethod.metadata &&
-                typeof shippingMethod.metadata === "object"
-                  ? cloneJson(
-                      (shippingMethod.metadata as Record<string, unknown>)
-                        .providerSettings ?? null,
-                    )
-                  : null,
-            }
-          : null,
+        ? sanitizeMethodSnapshot("shipping", parsed.shippingMethodSnapshot)
+        : buildShippingMethodSnapshotFromEntity(shippingMethod),
       deliveryWindowSnapshot: parsed.deliveryWindowSnapshot
         ? cloneJson(parsed.deliveryWindowSnapshot)
         : deliveryWindow
@@ -6261,28 +6193,8 @@ const createQuoteCommand = {
             }
           : null,
       paymentMethodSnapshot: parsed.paymentMethodSnapshot
-        ? cloneJson(parsed.paymentMethodSnapshot)
-        : paymentMethod
-          ? {
-              id: paymentMethod.id,
-              code: paymentMethod.code,
-              name: paymentMethod.name,
-              description: paymentMethod.description ?? null,
-              providerKey: paymentMethod.providerKey ?? null,
-              terms: paymentMethod.terms ?? null,
-              metadata: paymentMethod.metadata
-                ? cloneJson(paymentMethod.metadata)
-                : null,
-              providerSettings:
-                paymentMethod.metadata &&
-                typeof paymentMethod.metadata === "object"
-                  ? cloneJson(
-                      (paymentMethod.metadata as Record<string, unknown>)
-                        .providerSettings ?? null,
-                    )
-                  : null,
-            }
-          : null,
+        ? sanitizeMethodSnapshot("payment", parsed.paymentMethodSnapshot)
+        : buildPaymentMethodSnapshotFromEntity(paymentMethod),
       metadata: parsed.metadata ? cloneJson(parsed.metadata) : null,
       channelId: parsed.channelId ?? null,
       customFieldSetId: parsed.customFieldSetId ?? null,
@@ -6537,7 +6449,7 @@ const createQuoteCommand = {
   },
   captureAfter: async (_input, result, ctx) =>
     result.duplicate ? null : captureLockedQuoteGraphAfter(ctx, result, result.quoteId, result.recurrence ?? null),
-  buildLog: async ({ result, snapshots }) => {
+  buildLog: async ({ input, result, snapshots }) => {
     if (result?.duplicate) return { skipLog: true };
     const after = snapshots.after as QuoteGraphSnapshot | undefined;
     if (!after) return null;
@@ -6549,6 +6461,7 @@ const createQuoteCommand = {
       tenantId: after.quote.tenantId,
       organizationId: after.quote.organizationId,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
       payload: {
         undo: {
           after,
@@ -6626,6 +6539,7 @@ const deleteQuoteCommand: CommandHandler<
         ctx,
         snapshot.quote.organizationId,
         snapshot.quote.tenantId,
+        await translateQuoteNotFound(),
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -6635,8 +6549,13 @@ const deleteQuoteCommand: CommandHandler<
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     const existingQuote = await findOneWithDecryption(em, SalesQuote, { id });
     if (!existingQuote)
-      throw notFound("Sales quote not found");
-    ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId);
+      throw notFound(await translateQuoteNotFound());
+    ensureQuoteScope(
+      ctx,
+      existingQuote.organizationId,
+      existingQuote.tenantId,
+      await translateQuoteNotFound(),
+    );
     const scope = { tenantId: existingQuote.tenantId, organizationId: existingQuote.organizationId };
     const deletedEntities: Array<[entities: DeletableEntity | DeletableEntity[], entityType: string]> = [];
     // Delete the quote and its cascade atomically so a mid-cascade failure
@@ -6790,7 +6709,7 @@ async function lockOrderForTotalsWrite(
     resolveRequestDecryptionScope(ctx),
   );
   if (!existingOrder) throw notFound(missingOrderMessage);
-  ensureOrderScope(ctx, existingOrder.organizationId, existingOrder.tenantId);
+  ensureOrderScope(ctx, existingOrder.organizationId, existingOrder.tenantId, missingOrderMessage);
   const scope = {
     tenantId: existingOrder.tenantId,
     organizationId: existingOrder.organizationId,
@@ -6824,7 +6743,7 @@ async function lockQuoteForTotalsWrite(
     resolveRequestDecryptionScope(ctx),
   );
   if (!existingQuote) throw notFound(missingQuoteMessage);
-  ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId);
+  ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId, missingQuoteMessage);
   const scope = {
     tenantId: existingQuote.tenantId,
     organizationId: existingQuote.organizationId,
@@ -7004,6 +6923,23 @@ async function captureLockedQuoteGraphAfter(
   return loadQuoteSnapshot(em, quoteId, recurrence);
 }
 
+async function invalidateSentQuoteAcceptance(
+  em: EntityManager,
+  quote: SalesQuote,
+  wasSent = (quote.status ?? null) === "sent",
+): Promise<boolean> {
+  if (!wasSent) return false;
+  quote.acceptanceToken = null;
+  quote.sentAt = null;
+  quote.status = "draft";
+  quote.statusEntryId = await resolveStatusEntryIdByValue(em, {
+    tenantId: quote.tenantId,
+    organizationId: quote.organizationId,
+    value: "draft",
+  });
+  return true;
+}
+
 type UpdateQuoteResult = { quote: SalesQuote; recurrence: QuoteRecurrenceSnapshot | null };
 
 const updateQuoteCommand = {
@@ -7018,6 +6954,7 @@ const updateQuoteCommand = {
         ctx,
         snapshot.quote.organizationId,
         snapshot.quote.tenantId,
+        await translateQuoteNotFound(),
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -7055,7 +6992,7 @@ const updateQuoteCommand = {
       em,
       [
         async () => {
-          quote = await lockQuoteForTotalsWrite(em, ctx, parsed.id, "Sales quote not found");
+          quote = await lockQuoteForTotalsWrite(em, ctx, parsed.id, await translateQuoteNotFound());
           if (parsed.recurrence !== undefined) {
             await ensureRecurrenceWritePermission(ctx, "quote", {
               tenantId: quote.tenantId,
@@ -7080,16 +7017,7 @@ const updateQuoteCommand = {
           // After applyDocumentUpdate, not before it: the reset must not happen
           // for an update that turns out to be invalid, or a rejected payload
           // still strips a sent quote of its acceptance link.
-          if (shouldInvalidateSentToken) {
-            quote.acceptanceToken = null;
-            quote.sentAt = null;
-            quote.status = "draft";
-            quote.statusEntryId = await resolveStatusEntryIdByValue(em, {
-              tenantId: quote.tenantId,
-              organizationId: quote.organizationId,
-              value: "draft",
-            });
-          }
+          await invalidateSentQuoteAcceptance(em, quote, shouldInvalidateSentToken);
         },
         async () => {
           const writtenRecurrence = await writeQuoteRecurrence(em, quote, parsed.recurrence);
@@ -7255,6 +7183,7 @@ const updateQuoteCommand = {
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
       changes: Object.keys(changes).length ? changes : null,
     };
   },
@@ -7379,6 +7308,7 @@ const updateOrderCommand = {
         ctx,
         snapshot.order.organizationId,
         snapshot.order.tenantId,
+        await translateOrderNotFound(),
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -7423,7 +7353,7 @@ const updateOrderCommand = {
       em,
       [
         async () => {
-          order = await lockOrderForTotalsWrite(em, ctx, parsed.id, "Sales order not found");
+          order = await lockOrderForTotalsWrite(em, ctx, parsed.id, await translateOrderNotFound());
           if (parsed.expectedStatusEntryId !== undefined) {
             await assertOrderStatusFence(em, order, {
               expectedStatusEntryId: parsed.expectedStatusEntryId,
@@ -7729,6 +7659,7 @@ const updateOrderCommand = {
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
       changes: Object.keys(changes).length ? changes : null,
     };
   },
@@ -7980,33 +7911,8 @@ const createOrderCommand = {
       comments: parsed.comments ?? null,
       internalNotes: parsed.internalNotes ?? null,
       shippingMethodSnapshot: parsed.shippingMethodSnapshot
-        ? cloneJson(parsed.shippingMethodSnapshot)
-        : shippingMethod
-          ? {
-              id: shippingMethod.id,
-              code: shippingMethod.code,
-              name: shippingMethod.name,
-              description: shippingMethod.description ?? null,
-              carrierCode: shippingMethod.carrierCode ?? null,
-              providerKey: shippingMethod.providerKey ?? null,
-              serviceLevel: shippingMethod.serviceLevel ?? null,
-              estimatedTransitDays: shippingMethod.estimatedTransitDays ?? null,
-              baseRateNet: shippingMethod.baseRateNet,
-              baseRateGross: shippingMethod.baseRateGross,
-              currencyCode: shippingMethod.currencyCode ?? null,
-              metadata: shippingMethod.metadata
-                ? cloneJson(shippingMethod.metadata)
-                : null,
-              providerSettings:
-                shippingMethod.metadata &&
-                typeof shippingMethod.metadata === "object"
-                  ? cloneJson(
-                      (shippingMethod.metadata as Record<string, unknown>)
-                        .providerSettings ?? null,
-                    )
-                  : null,
-            }
-          : null,
+        ? sanitizeMethodSnapshot("shipping", parsed.shippingMethodSnapshot)
+        : buildShippingMethodSnapshotFromEntity(shippingMethod),
       deliveryWindowSnapshot: parsed.deliveryWindowSnapshot
         ? cloneJson(parsed.deliveryWindowSnapshot)
         : deliveryWindow
@@ -8021,28 +7927,8 @@ const createOrderCommand = {
             }
           : null,
       paymentMethodSnapshot: parsed.paymentMethodSnapshot
-        ? cloneJson(parsed.paymentMethodSnapshot)
-        : paymentMethod
-          ? {
-              id: paymentMethod.id,
-              code: paymentMethod.code,
-              name: paymentMethod.name,
-              description: paymentMethod.description ?? null,
-              providerKey: paymentMethod.providerKey ?? null,
-              terms: paymentMethod.terms ?? null,
-              metadata: paymentMethod.metadata
-                ? cloneJson(paymentMethod.metadata)
-                : null,
-              providerSettings:
-                paymentMethod.metadata &&
-                typeof paymentMethod.metadata === "object"
-                  ? cloneJson(
-                      (paymentMethod.metadata as Record<string, unknown>)
-                        .providerSettings ?? null,
-                    )
-                  : null,
-            }
-          : null,
+        ? sanitizeMethodSnapshot("payment", parsed.paymentMethodSnapshot)
+        : buildPaymentMethodSnapshotFromEntity(paymentMethod),
       metadata: parsed.metadata ? cloneJson(parsed.metadata) : null,
       customFieldSetId: parsed.customFieldSetId ?? null,
       subtotalNetAmount: "0",
@@ -8305,7 +8191,7 @@ const createOrderCommand = {
   },
   captureAfter: async (_input, result, ctx) =>
     result.duplicate ? null : captureLockedOrderGraphAfter(ctx, result, result.orderId, result.recurrence ?? null),
-  buildLog: async ({ result, snapshots }) => {
+  buildLog: async ({ input, result, snapshots }) => {
     if (result?.duplicate) return { skipLog: true };
     const after = snapshots.after as OrderGraphSnapshot | undefined;
     if (!after) return null;
@@ -8317,6 +8203,7 @@ const createOrderCommand = {
       tenantId: after.order.tenantId,
       organizationId: after.order.organizationId,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
       payload: {
         undo: {
           after,
@@ -8394,6 +8281,7 @@ const deleteOrderCommand: CommandHandler<
         ctx,
         snapshot.order.organizationId,
         snapshot.order.tenantId,
+        await translateOrderNotFound(),
       );
     }
     return snapshot ? { before: snapshot } : {};
@@ -8403,8 +8291,8 @@ const deleteOrderCommand: CommandHandler<
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     const order = await findOneWithDecryption(em, SalesOrder, { id });
     if (!order)
-      throw notFound("Sales order not found");
-    ensureOrderScope(ctx, order.organizationId, order.tenantId);
+      throw notFound(await translateOrderNotFound());
+    ensureOrderScope(ctx, order.organizationId, order.tenantId, await translateOrderNotFound());
     const graphRows = await loadOrderGraphRows(em, order);
     // Delete the order and its cascade atomically so a mid-cascade failure
     // cannot leave a partially-deleted order committed (#2336).
@@ -8463,10 +8351,11 @@ const quoteConvertToOrderSchema = z.object({
   orderNumber: z.string().trim().max(191).optional(),
 });
 
-async function queueConvertedOrderIndex(
+async function queueConvertedOrderSideEffects(
   ctx: CommandRuntimeContext,
   action: "created" | "deleted",
   order: SalesOrder,
+  emitCreated = false,
 ): Promise<DataEngine> {
   const dataEngine = ctx.container.resolve<DataEngine>("dataEngine");
   await emitCrudSideEffects({
@@ -8479,14 +8368,14 @@ async function queueConvertedOrderIndex(
       tenantId: order.tenantId,
     },
     indexer: { entityType: E.sales.sales_order },
+    ...(emitCreated ? { events: orderCrudEvents, actorUserId: ctx.auth?.sub ?? null } : {}),
   });
   return dataEngine;
 }
 
-const convertQuoteToOrderCommand: CommandHandler<
-  { body?: Record<string, unknown>; query?: Record<string, unknown> },
-  { orderId: string }
-> = {
+type ConvertQuoteToOrderInput = { body?: Record<string, unknown>; query?: Record<string, unknown> };
+
+const convertQuoteToOrderCommand = {
   id: "sales.quotes.convert_to_order",
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
@@ -8499,15 +8388,25 @@ const convertQuoteToOrderCommand: CommandHandler<
     if (!quoteId) return {};
     const em = ctx.transactionalEm ?? (ctx.container.resolve("em") as EntityManager);
     const snapshot = await loadQuoteSnapshot(em, quoteId);
-    if (snapshot)
+    if (snapshot) {
+      const { translate } = await resolveTranslations();
       ensureQuoteScope(
         ctx,
         snapshot.quote.organizationId,
         snapshot.quote.tenantId,
+        translate(
+          "sales.documents.detail.error",
+          "Document not found or inaccessible.",
+        ),
       );
+    }
     return snapshot ? { before: snapshot } : {};
   },
-  async execute(rawInput, ctx) {
+  async execute(
+    rawInput: ConvertQuoteToOrderInput,
+    ctx: CommandRuntimeContext,
+    replayingConversion = false,
+  ): Promise<{ orderId: string }> {
     const payload = quoteConvertToOrderSchema.parse(rawInput ?? {});
     // When the caller supplies an existing transactional EntityManager, reuse it
     // (and its row locks) so the quote status flip and the order materialization
@@ -8536,7 +8435,15 @@ const convertQuoteToOrderCommand: CommandHandler<
             "sales.documents.detail.error",
             "Document not found or inaccessible.",
           ));
-      ensureQuoteScope(ctx, quote.organizationId, quote.tenantId);
+      ensureQuoteScope(
+        ctx,
+        quote.organizationId,
+        quote.tenantId,
+        translate(
+          "sales.documents.detail.error",
+          "Document not found or inaccessible.",
+        ),
+      );
       if (payload.orderNumber) {
         await ensureDocumentNumberEditPermission(ctx, quote);
       }
@@ -8681,13 +8588,13 @@ const convertQuoteToOrderCommand: CommandHandler<
         comments: snapshot.quote.comments ?? null,
         internalNotes: null,
         shippingMethodSnapshot: snapshot.quote.shippingMethodSnapshot
-          ? cloneJson(snapshot.quote.shippingMethodSnapshot)
+          ? sanitizeMethodSnapshot("shipping", snapshot.quote.shippingMethodSnapshot)
           : null,
         deliveryWindowSnapshot: snapshot.quote.deliveryWindowSnapshot
           ? cloneJson(snapshot.quote.deliveryWindowSnapshot)
           : null,
         paymentMethodSnapshot: snapshot.quote.paymentMethodSnapshot
-          ? cloneJson(snapshot.quote.paymentMethodSnapshot)
+          ? sanitizeMethodSnapshot("payment", snapshot.quote.paymentMethodSnapshot)
           : null,
         metadata: snapshot.quote.metadata
           ? cloneJson(snapshot.quote.metadata)
@@ -8800,7 +8707,9 @@ const convertQuoteToOrderCommand: CommandHandler<
           amountNet: adj.amountNet,
           amountGross: adj.amountGross,
           currencyCode: adj.currencyCode ?? null,
-          metadata: adj.metadata ? cloneJson(adj.metadata) : null,
+          metadata: adj.metadata
+            ? sanitizeProviderAdjustmentMetadata(adj.calculatorKey ?? null, cloneJson(adj.metadata))
+            : null,
           position: adj.position ?? index,
           createdAt: new Date(),
           updatedAt: new Date(),
@@ -8921,18 +8830,35 @@ const convertQuoteToOrderCommand: CommandHandler<
     if (callerEm) {
       const { result, order } = await runConversion(callerEm);
       await deferAfterTransactionCommit(callerEm, async () => {
-        const dataEngine = await queueConvertedOrderIndex(ctx, "created", order);
+        const dataEngine = await queueConvertedOrderSideEffects(ctx, "created", order, !replayingConversion);
         await flushCrudSideEffects(dataEngine, ctx.bulkImport);
       });
+      if (!replayingConversion) {
+        await deferAfterTransactionCommit(callerEm, async () => {
+          const notificationScope = ctx.container.createScope();
+          try {
+            notificationScope.register({
+              em: asValue(callerEm.fork({ disableContextResolution: true, useContext: false })),
+            });
+            await notifyStaffOfCreatedOrder({ ...ctx, container: notificationScope, transactionalEm: undefined }, order);
+          } finally {
+            await notificationScope.dispose();
+          }
+        });
+      }
       await deferAfterTransactionCommit(callerEm, () => emitOrderLifecycleEventsForTransition({ order, previousStatus: null }));
       return result;
     }
     const { result, order } = typeof transactionalEm.transactional === "function"
       ? await transactionalEm.transactional(runConversion)
       : await runConversion(rootEm);
-    await queueConvertedOrderIndex(ctx, "created", order);
+    if (!replayingConversion) await notifyStaffOfCreatedOrder(ctx, order);
+    await queueConvertedOrderSideEffects(ctx, "created", order, !replayingConversion);
     await emitOrderLifecycleEventsForTransition({ order, previousStatus: null });
     return result;
+  },
+  redo({ input, ctx }) {
+    return convertQuoteToOrderCommand.execute(input, ctx, true);
   },
   captureAfter: async (_input, result, ctx) => {
     const locked = lockedOrderGraphSnapshots.get(result);
@@ -9028,14 +8954,14 @@ const convertQuoteToOrderCommand: CommandHandler<
       );
       if (removedOrder) {
         await emitOrderDeletedEvent(removedOrder);
-        await queueConvertedOrderIndex(ctx, "deleted", removedOrder);
+        await queueConvertedOrderSideEffects(ctx, "deleted", removedOrder);
       }
       return;
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     await em.transactional((tx) => revertConversion(tx, false));
   },
-};
+} satisfies CommandHandler<ConvertQuoteToOrderInput, { orderId: string }>;
 
 // Nested rather than spread flat: a line payload already has a `totalNetAmount`
 // that means the line's, not the document's.
@@ -9418,10 +9344,15 @@ async function assertShippedOrderLineEditable(
   amountDecimalPlaces: number,
 ): Promise<void> {
   if (!existingSnapshot?.id) return;
-  const shippedQuantityByLine = await loadShippedQuantityByLine(em, order.id, {
-    tenantId: order.tenantId,
-    organizationId: order.organizationId,
-  });
+  const shippedQuantityByLine = await loadShippedQuantityByLine(
+    em,
+    order.id,
+    {
+      tenantId: order.tenantId,
+      organizationId: order.organizationId,
+    },
+    { includeUndispatched: true },
+  );
   await assertShippedOrderLineEditableAgainst(
     shippedQuantityByLine,
     existingSnapshot,
@@ -9436,10 +9367,15 @@ async function assertShippedOrderGraphRestorable(
   existingLines: SalesOrderLine[],
   snapshot: OrderGraphSnapshot,
 ): Promise<void> {
-  const shippedByLine = await loadShippedQuantityByLine(em, order.id, {
-    tenantId: order.tenantId,
-    organizationId: order.organizationId,
-  });
+  const shippedByLine = await loadShippedQuantityByLine(
+    em,
+    order.id,
+    {
+      tenantId: order.tenantId,
+      organizationId: order.organizationId,
+    },
+    { includeUndispatched: true },
+  );
   if (shippedByLine.size === 0) return;
 
   const snapshotLinesById = new Map(
@@ -9818,7 +9754,7 @@ const orderLineUpsertCommand: CommandHandler<
       rawBody,
       LINE_EXACT_AMOUNT_FIELDS,
     );
-    return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+    return writeLockedOrderGraph(input, ctx, parsed.orderId, await translateOrderNotFound(), async (em, order) => {
       await assertOrderRecurrenceUnlocked(em, order);
       const [existingLines, adjustments] = await Promise.all([
         em.find(SalesOrderLine, { order }, { orderBy: { lineNumber: "asc" } }),
@@ -10193,7 +10129,7 @@ const orderLineBulkUpsertCommand: CommandHandler<
       ...parsedBody,
       lines: withExactListAmounts(parsedBody.lines, rawBody, "lines", LINE_EXACT_AMOUNT_FIELDS) ?? parsedBody.lines,
     };
-    return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+    return writeLockedOrderGraph(input, ctx, parsed.orderId, await translateOrderNotFound(), async (em, order) => {
       await assertOrderRecurrenceUnlocked(em, order);
       const totalsMode: SalesAmountsMode = order.totalsMode ?? "computed";
       await assertUniformAmountsMode(totalsMode, parsed.lines);
@@ -10255,10 +10191,15 @@ const orderLineBulkUpsertCommand: CommandHandler<
         (line) => line.id != null && existingSnapshotsById.has(line.id),
       );
       const shippedQuantityByLine = editsExistingLine
-        ? await loadShippedQuantityByLine(em, order.id, {
-            tenantId: order.tenantId,
-            organizationId: order.organizationId,
-          })
+        ? await loadShippedQuantityByLine(
+            em,
+            order.id,
+            {
+              tenantId: order.tenantId,
+              organizationId: order.organizationId,
+            },
+            { includeUndispatched: true },
+          )
         : new Map<string, number>();
 
       const dependencies: OrderLineUpsertDependencies = {
@@ -10470,7 +10411,7 @@ const quoteLineUpsertCommand: CommandHandler<
       LINE_EXACT_AMOUNT_FIELDS,
     );
     await assertAmountsModeUnsupportedOnQuote([parsed]);
-    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, await translateQuoteNotFound(), async (em, quote) => {
       const [existingLines, adjustments] = await Promise.all([
         em.find(SalesQuoteLine, { quote }, { orderBy: { lineNumber: "asc" } }),
         em.find(
@@ -10771,6 +10712,8 @@ const quoteLineUpsertCommand: CommandHandler<
         replaySnapshots: readOmnibusReplaySnapshots(ctx),
       });
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
+      quote.updatedAt = new Date();
       return { result: { quoteId: quote.id, lineId }, calculation };
     });
   },
@@ -10830,7 +10773,7 @@ const quoteLineDeleteCommand: CommandHandler<
     const parsed = quoteLineDeleteSchema.parse(
       (input?.body as Record<string, unknown> | undefined) ?? {},
     );
-    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, await translateQuoteNotFound(), async (em, quote) => {
       const existingLines = await em.find(
         SalesQuoteLine,
         { quote },
@@ -10890,6 +10833,8 @@ const quoteLineDeleteCommand: CommandHandler<
         existingLines,
       });
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
+      quote.updatedAt = new Date();
       return { result: { quoteId: quote.id, lineId: parsed.id }, calculation };
     });
   },
@@ -10937,7 +10882,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
       input?.body,
       ADJUSTMENT_EXACT_AMOUNT_FIELDS,
     );
-    return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+    return writeLockedOrderGraph(input, ctx, parsed.orderId, await translateOrderNotFound(), async (em, order) => {
       await assertOrderRecurrenceUnlocked(em, order);
       if (isExternalAmountsMode(order.totalsMode ?? "computed")) await refuseOnExternalOrder();
       if (parsed.scope === "line") {
@@ -10960,14 +10905,16 @@ const orderAdjustmentUpsertCommand: CommandHandler<
         ? (adjustmentDrafts.find((adj) => adj.id === parsed.id) ?? null)
         : null;
       const adjustmentId = parsed.id ?? existingSnapshot?.id ?? randomUUID();
-      let metadata =
+      const calculatorKey =
+        parsed.calculatorKey ?? existingSnapshot?.calculatorKey ?? null;
+      let metadata = sanitizeProviderAdjustmentMetadata(
+        calculatorKey,
         typeof parsed.metadata === "object" && parsed.metadata
           ? cloneJson(parsed.metadata)
           : existingSnapshot?.metadata
             ? cloneJson(existingSnapshot.metadata)
-            : null;
-      const calculatorKey =
-        parsed.calculatorKey ?? existingSnapshot?.calculatorKey ?? null;
+            : null,
+      );
       if (
         parsed.id &&
         calculatorKey &&
@@ -11169,7 +11116,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
   },
   captureAfter: async (_input, result, ctx) =>
     captureLockedOrderGraphAfter(ctx, result, result.orderId),
-  buildLog: async ({ snapshots, result }) => {
+  buildLog: async ({ input, snapshots, result }) => {
     const before = resolveLockedOrderGraphBefore(result, snapshots.before);
     const after = snapshots.after as OrderGraphSnapshot | undefined;
     if (!after) return null;
@@ -11185,6 +11132,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11207,7 +11155,7 @@ const orderAdjustmentDeleteCommand: CommandHandler<
     const parsed = orderAdjustmentDeleteSchema.parse(
       (input?.body as Record<string, unknown> | undefined) ?? {},
     );
-    return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+    return writeLockedOrderGraph(input, ctx, parsed.orderId, await translateOrderNotFound(), async (em, order) => {
       await assertOrderRecurrenceUnlocked(em, order);
       if (isExternalAmountsMode(order.totalsMode ?? "computed")) await refuseOnExternalOrder();
       const [existingLines, adjustments] = await Promise.all([
@@ -11326,7 +11274,7 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
       input?.body,
       ADJUSTMENT_EXACT_AMOUNT_FIELDS,
     );
-    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, await translateQuoteNotFound(), async (em, quote) => {
       if (parsed.scope === "line") {
         throw new CrudHttpError(400, {
           error: "Line-scoped adjustments are not supported yet.",
@@ -11347,14 +11295,16 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
         ? (adjustmentDrafts.find((adj) => adj.id === parsed.id) ?? null)
         : null;
       const adjustmentId = parsed.id ?? existingSnapshot?.id ?? randomUUID();
-      let metadata =
+      const calculatorKey =
+        parsed.calculatorKey ?? existingSnapshot?.calculatorKey ?? null;
+      let metadata = sanitizeProviderAdjustmentMetadata(
+        calculatorKey,
         typeof parsed.metadata === "object" && parsed.metadata
           ? cloneJson(parsed.metadata)
           : existingSnapshot?.metadata
             ? cloneJson(existingSnapshot.metadata)
-            : null;
-      const calculatorKey =
-        parsed.calculatorKey ?? existingSnapshot?.calculatorKey ?? null;
+            : null,
+      );
       if (
         parsed.id &&
         calculatorKey &&
@@ -11548,13 +11498,14 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
       }));
       await replaceQuoteAdjustments(em, quote, calculation, adjustmentInputs);
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
       quote.updatedAt = new Date();
       return { result: { quoteId: quote.id, adjustmentId }, calculation };
     });
   },
   captureAfter: async (_input, result, ctx) =>
     captureLockedQuoteGraphAfter(ctx, result, result.quoteId),
-  buildLog: async ({ snapshots, result }) => {
+  buildLog: async ({ input, snapshots, result }) => {
     const before = resolveLockedQuoteGraphBefore(result, snapshots.before);
     const after = snapshots.after as QuoteGraphSnapshot | undefined;
     if (!after) return null;
@@ -11570,6 +11521,7 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -11592,7 +11544,7 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
     const parsed = quoteAdjustmentDeleteSchema.parse(
       (input?.body as Record<string, unknown> | undefined) ?? {},
     );
-    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, await translateQuoteNotFound(), async (em, quote) => {
       const [existingLines, adjustments] = await Promise.all([
         em.find(SalesQuoteLine, { quote }, { orderBy: { lineNumber: "asc" } }),
         em.find(
@@ -11660,6 +11612,7 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
       }));
       await replaceQuoteAdjustments(em, quote, calculation, adjustmentInputs);
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
       quote.updatedAt = new Date();
       return { result: { quoteId: quote.id, adjustmentId: parsed.id }, calculation };
     });
@@ -11707,13 +11660,393 @@ const invoiceCrudEvents: CrudEventsConfig<SalesInvoice> = {
   }),
 };
 
+type InvoiceRecordScope = { organizationId: string; tenantId: string };
+
+/**
+ * Refuses invoice lines whose `orderLineId` is not a live order line in the
+ * invoice's organization and tenant, so a line never links another tenant's order line.
+ */
+async function assertInvoiceOrderLinesInScope(
+  em: EntityManager,
+  lines: InvoiceLineInput[] | null | undefined,
+  scope: InvoiceRecordScope,
+): Promise<void> {
+  const orderLineIds = [...new Set((lines ?? []).flatMap((line) => (line.orderLineId ? [line.orderLineId] : [])))];
+  if (!orderLineIds.length) return;
+  const found = await em.count(SalesOrderLine, {
+    id: { $in: orderLineIds },
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    deletedAt: null,
+  });
+  if (found !== orderLineIds.length) {
+    const { translate } = await resolveTranslations();
+    throw new CrudHttpError(400, {
+      error: translate(
+        "sales.documents.errors.invoiceOrderLineNotFound",
+        "Referenced order line not found in current scope.",
+      ),
+    });
+  }
+}
+
+/**
+ * Returns the snapshot lines' order line ids that still have a row, soft-deleted
+ * ones included. Undo links only those, as the `order_line_id` foreign key
+ * (`on delete set null`) would have left the line had it existed meanwhile.
+ */
+async function loadRestorableOrderLineIds(
+  em: EntityManager,
+  lines: InvoiceLineSnapshot[],
+  scope: InvoiceRecordScope,
+): Promise<Set<string>> {
+  const orderLineIds = [...new Set(lines.flatMap((line) => (line.orderLineId ? [line.orderLineId] : [])))];
+  if (!orderLineIds.length) return new Set();
+  const rows = await findWithDecryption(
+    em,
+    SalesOrderLine,
+    { id: { $in: orderLineIds }, organizationId: scope.organizationId, tenantId: scope.tenantId },
+    { fields: ["id"] },
+    scope,
+  );
+  return new Set(rows.map((row) => row.id));
+}
+
+/**
+ * Maps one invoice line input to a new line entity. Create and line replacement
+ * share it, so a line stores the same net and order line link on both paths.
+ * Callers check `orderLineId` with `assertInvoiceOrderLinesInScope` first.
+ */
+function buildInvoiceLineEntity(
+  em: EntityManager,
+  invoice: SalesInvoice,
+  line: WithExactAmounts<InvoiceLineInput, (typeof LINE_EXACT_AMOUNT_FIELDS)[number]>,
+  index: number,
+  fallbackCurrencyCode: string,
+): SalesInvoiceLine {
+  return em.create(SalesInvoiceLine, {
+    id: randomUUID(),
+    invoice,
+    orderLine: line.orderLineId ? em.getReference(SalesOrderLine, line.orderLineId) : null,
+    organizationId: invoice.organizationId,
+    tenantId: invoice.tenantId,
+    lineNumber: line.lineNumber ?? index + 1,
+    kind: line.kind ?? "product",
+    serviceId: line.serviceId ?? null,
+    name: line.name ?? null,
+    sku: line.sku ?? null,
+    description: line.description ?? null,
+    quantity: toNumericString(line.quantity ?? 0),
+    quantityUnit: line.quantityUnit ?? null,
+    normalizedQuantity: toNumericString(line.normalizedQuantity ?? 0),
+    normalizedUnit: line.normalizedUnit ?? null,
+    uomSnapshot: line.uomSnapshot ?? null,
+    currencyCode: line.currencyCode ?? fallbackCurrencyCode,
+    unitPriceNet: exactAmountString(line.unitPriceNetExact, line.unitPriceNet ?? 0),
+    unitPriceGross: exactAmountString(line.unitPriceGrossExact, line.unitPriceGross ?? 0),
+    discountAmount: exactAmountString(line.discountAmountExact, line.discountAmount ?? 0),
+    discountPercent: toNumericString(line.discountPercent ?? 0),
+    taxRate: toNumericString(line.taxRate ?? 0),
+    taxAmount: exactAmountString(line.taxAmountExact, line.taxAmount ?? 0),
+    totalNetAmount: deriveExactLineNetFromGross(
+      exactAmountString(line.totalNetAmountExact, line.totalNetAmount ?? 0),
+      exactAmountString(line.totalGrossAmountExact, line.totalGrossAmount ?? 0),
+      line.taxRate ?? 0,
+    ),
+    totalGrossAmount: exactAmountString(line.totalGrossAmountExact, line.totalGrossAmount ?? 0),
+    metadata: line.metadata ?? null,
+  });
+}
+
+/**
+ * Re-creates a line from an undo snapshot with its original id and stored values.
+ * Its order line is linked only when `restorableOrderLineIds` still has it.
+ */
+function restoreInvoiceLineEntity(
+  em: EntityManager,
+  invoice: SalesInvoice,
+  line: InvoiceLineSnapshot,
+  restorableOrderLineIds: Set<string>,
+): SalesInvoiceLine {
+  return em.create(SalesInvoiceLine, {
+    id: line.id,
+    invoice,
+    orderLine:
+      line.orderLineId && restorableOrderLineIds.has(line.orderLineId)
+        ? em.getReference(SalesOrderLine, line.orderLineId)
+        : null,
+    organizationId: invoice.organizationId,
+    tenantId: invoice.tenantId,
+    lineNumber: line.lineNumber,
+    kind: line.kind as SalesLineKind,
+    serviceId: line.serviceId ?? null,
+    name: line.name,
+    sku: line.sku,
+    description: line.description,
+    quantity: line.quantity,
+    quantityUnit: line.quantityUnit,
+    normalizedQuantity: line.normalizedQuantity,
+    normalizedUnit: line.normalizedUnit,
+    uomSnapshot: line.uomSnapshot as SalesInvoiceLine["uomSnapshot"],
+    currencyCode: line.currencyCode,
+    unitPriceNet: line.unitPriceNet,
+    unitPriceGross: line.unitPriceGross,
+    discountAmount: line.discountAmount,
+    discountPercent: line.discountPercent,
+    taxRate: line.taxRate,
+    taxAmount: line.taxAmount,
+    totalNetAmount: line.totalNetAmount,
+    totalGrossAmount: line.totalGrossAmount,
+    metadata: line.metadata,
+  });
+}
+
+/**
+ * Narrows `customFields` input to a non-empty plain object. `null`, arrays and
+ * primitives store nothing, as `setDocumentCustomFieldsIfSupplied` treats them.
+ */
+function narrowInvoiceCustomFieldInput(value: unknown): Record<string, unknown> | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  return Object.keys(record).length ? record : null;
+}
+
+/**
+ * Writes invoice custom fields inside the caller's transaction. `setRecordCustomFields`
+ * does not sanitize rich text, so values are sanitized first. Values are not
+ * validated against their definitions, as on orders; a value that cannot be
+ * stored fails the write and rolls the invoice back, so an invoice is never
+ * stored without the custom fields (for example its Company link) it was sent
+ * with. Callers run it in its own `withAtomicFlush` phase: it queries, and a
+ * query in the same phase as pending changes can drop them.
+ */
+async function writeInvoiceCustomFields(
+  em: EntityManager,
+  invoiceId: string,
+  scope: InvoiceRecordScope,
+  customFields: unknown,
+): Promise<void> {
+  const values = narrowInvoiceCustomFieldInput(customFields);
+  if (!values) return;
+  const sanitized = await sanitizeCustomFieldHtmlRichTextValuesServer(em, {
+    entityId: E.sales.sales_invoice,
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    values,
+  });
+  await setRecordCustomFields(em, {
+    entityId: E.sales.sales_invoice,
+    recordId: invoiceId,
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    values: normalizeCustomFieldValues(sanitized),
+  });
+}
+
+async function resetInvoiceCustomFields(
+  em: EntityManager,
+  invoiceId: string,
+  scope: InvoiceRecordScope,
+  resetValues: Record<string, unknown>,
+): Promise<void> {
+  if (!Object.keys(resetValues).length) return;
+  await setRecordCustomFields(em, {
+    entityId: E.sales.sales_invoice,
+    recordId: invoiceId,
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+    values: toSnapshotCustomFieldWriteValues(resetValues),
+  });
+}
+
+function isEmptyInvoiceCustomFieldValue(value: unknown): boolean {
+  return (
+    value === null ||
+    value === undefined ||
+    value === "" ||
+    (Array.isArray(value) && value.length === 0)
+  );
+}
+
+/**
+ * Clearing a custom field leaves a row that reads back `cf_x: null`, so empty
+ * values (`null`, `undefined`, `''`, `[]`) are dropped and `{}` is treated as
+ * `null` before two snapshots are compared. `0` and `false` stay values.
+ * Array values (multi-value fields, which `loadCustomFieldValues` reads without
+ * `orderBy`) are sorted by their JSON form.
+ */
+function compactInvoiceCustomFields(
+  values: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+  if (!values || typeof values !== "object") return null;
+  const entries = Object.entries(values)
+    .filter(([, value]) => !isEmptyInvoiceCustomFieldValue(value))
+    .map(([key, value]): [string, unknown] => [
+      key,
+      Array.isArray(value)
+        ? value
+            .map((entry: unknown) => ({ entry, sortKey: JSON.stringify(entry) }))
+            .sort((left, right) =>
+              left.sortKey < right.sortKey ? -1 : left.sortKey > right.sortKey ? 1 : 0,
+            )
+            .map(({ entry }) => entry)
+        : value,
+    ]);
+  return entries.length ? Object.fromEntries(entries) : null;
+}
+
+/**
+ * JSON form of an invoice snapshot for the undo staleness check. Arrays inside
+ * the header and line JSON (`metadata`, `uomSnapshot`) keep their order, so a
+ * reordered array counts as a change. Only the line collection (matched by id)
+ * and multi-value custom fields, which are read back without a stable order,
+ * are compared regardless of order.
+ */
+function comparableInvoiceSnapshot(snapshot: InvoiceGraphSnapshot): unknown {
+  const customFields = compactInvoiceCustomFields(snapshot.invoice.customFields);
+  const lines = (snapshot.lines ?? [])
+    .map((line) => ({ ...line, serviceId: line.serviceId ?? null }))
+    .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+  return JSON.parse(
+    JSON.stringify({
+      invoice: {
+        ...snapshot.invoice,
+        customFields,
+      },
+      lines,
+    }),
+  );
+}
+
+/**
+ * True when the stored invoice still matches the snapshot a write left behind.
+ * Undo of `sales.invoices.create` and `sales.invoices.update` refuses otherwise,
+ * because restoring `before` would overwrite another actor's later change.
+ */
+function invoiceMatchesSnapshot(
+  current: InvoiceGraphSnapshot | null,
+  expected: InvoiceGraphSnapshot | null | undefined,
+): boolean {
+  if (!current || !expected) return false;
+  return isDeepStrictEqual(comparableInvoiceSnapshot(current), comparableInvoiceSnapshot(expected));
+}
+
+/**
+ * Counts the rows that would be silently unlinked or stranded if the invoice
+ * were deleted: payment allocations and credit memos (`on delete set null`,
+ * soft-deleted credit memos included) and invoice notes (no foreign key).
+ * Allocation and credit-memo inserts wait for the create undo's `FOR UPDATE`
+ * lock; a note has no foreign key, so one written between this count and the
+ * delete is not blocked and stays behind.
+ */
+async function countInvoiceDependants(
+  em: EntityManager,
+  invoiceId: string,
+  scope: InvoiceRecordScope,
+): Promise<number> {
+  const [allocationCount, creditMemoCount, noteCount] = await Promise.all([
+    em.count(SalesPaymentAllocation, {
+      invoice: invoiceId,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+    }),
+    em.count(SalesCreditMemo, {
+      invoice: invoiceId,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+    }),
+    em.count(SalesNote, {
+      contextType: "invoice",
+      contextId: invoiceId,
+      organizationId: scope.organizationId,
+      tenantId: scope.tenantId,
+    }),
+  ]);
+  return allocationCount + creditMemoCount + noteCount;
+}
+
+/**
+ * Refuses a line replacement on an invoice a payment allocation references, until
+ * #7202 settles how allocations maintain the invoice's paid and outstanding
+ * amounts. The caller holds `FOR UPDATE` on the invoice row: an allocation
+ * insert takes a foreign-key `KEY SHARE` lock, which `FOR NO KEY UPDATE` admits,
+ * so under the weaker lock one could commit between this count and the
+ * replacement.
+ */
+async function assertInvoiceLinesNotHeldByPayment(
+  em: EntityManager,
+  invoiceId: string,
+  scope: InvoiceRecordScope,
+): Promise<void> {
+  const allocationCount = await em.count(SalesPaymentAllocation, {
+    invoice: invoiceId,
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
+  });
+  if (allocationCount === 0) return;
+  const { translate } = await resolveTranslations();
+  throw new CrudHttpError(409, {
+    error: translate(
+      "sales.invoices.errors.replaceLinesHeldByPayment",
+      "Invoice lines cannot be replaced while a payment is allocated to the invoice.",
+    ),
+    code: INVOICE_LINES_HELD_BY_PAYMENT_CODE,
+  });
+}
+
+/**
+ * Locks the invoice for create undo with `FOR UPDATE`, not `lockSalesDocumentRow`:
+ * `FOR NO KEY UPDATE` still admits the `KEY SHARE` lock of a foreign-key insert,
+ * so an allocation committed after the dependant count would be unlinked by the delete.
+ */
+async function lockInvoiceForCreateUndo(
+  em: EntityManager,
+  invoiceId: string,
+  scope: InvoiceRecordScope,
+): Promise<SalesInvoice | null> {
+  return findOneWithDecryption(
+    em,
+    SalesInvoice,
+    { id: invoiceId, deletedAt: null, ...scope },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  );
+}
+
+function restoreInvoiceHeader(invoice: SalesInvoice, before: InvoiceGraphSnapshot): void {
+  invoice.invoiceNumber = before.invoice.invoiceNumber;
+  invoice.statusEntryId = before.invoice.statusEntryId;
+  invoice.status = before.invoice.status;
+  invoice.issueDate = before.invoice.issueDate ? new Date(before.invoice.issueDate as string) : null;
+  invoice.dueDate = before.invoice.dueDate ? new Date(before.invoice.dueDate as string) : null;
+  invoice.currencyCode = before.invoice.currencyCode;
+  invoice.subtotalNetAmount = before.invoice.subtotalNetAmount;
+  invoice.subtotalGrossAmount = before.invoice.subtotalGrossAmount;
+  invoice.discountTotalAmount = before.invoice.discountTotalAmount;
+  invoice.taxTotalAmount = before.invoice.taxTotalAmount;
+  invoice.grandTotalNetAmount = before.invoice.grandTotalNetAmount;
+  invoice.grandTotalGrossAmount = before.invoice.grandTotalGrossAmount;
+  invoice.paidTotalAmount = before.invoice.paidTotalAmount;
+  invoice.outstandingAmount = before.invoice.outstandingAmount;
+  invoice.metadata = before.invoice.metadata;
+  invoice.updatedAt = new Date();
+}
+
+/**
+ * `after` snapshots `sales.invoices.create` captures inside its transaction, keyed
+ * by the result object, so a write by another actor between commit and
+ * `captureAfter` cannot become part of what create undo accepts as unchanged.
+ */
+const invoiceCreateSnapshots = new WeakMap<object, InvoiceGraphSnapshot | null>();
+
 const createInvoiceCommand: CommandHandler<
   InvoiceCreateInput,
   { invoiceId: string }
 > = {
   id: "sales.invoices.create",
   async execute(rawInput, ctx) {
-    const initial = invoiceCreateSchema.parse(rawInput ?? {});
+    const initial = invoiceCreateInputSchema.parse(rawInput ?? {});
     const invoiceNumber = await resolveDocumentCreateNumber(ctx, initial, "invoice", initial.invoiceNumber);
     const parsed = withExactAmounts(
       invoiceCreateSchema.parse({ ...initial, invoiceNumber }),
@@ -11733,133 +12066,116 @@ const createInvoiceCommand: CommandHandler<
       );
     }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const status = await resolveSalesStatusValue(
-      em,
-      parsed.statusEntryId ?? null,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-    );
-
-    // Validate orderId belongs to same org/tenant
-    if (parsed.orderId) {
-      const orderExists = await findOneWithDecryption(
+    const replay = readDocumentCreateReplay(ctx, parsed);
+    const isReplay = Boolean(replay);
+    const { invoice, after } = await withSalesDocumentWorkflowTransaction(em, async (em) => {
+      const status = await resolveSalesStatusValue(
         em,
-        SalesOrder,
-        {
-          id: parsed.orderId,
-          organizationId: parsed.organizationId,
-          tenantId: parsed.tenantId,
-          deletedAt: null,
-        },
-        {},
-        {
-          tenantId: parsed.tenantId,
-          organizationId: parsed.organizationId,
-        },
+        parsed.statusEntryId ?? null,
+        { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
       );
-      if (!orderExists) {
-        throw new CrudHttpError(400, { error: "Referenced order not found in current scope." });
+
+      // Validate orderId belongs to same org/tenant
+      if (parsed.orderId) {
+        const orderExists = await findOneWithDecryption(
+          em,
+          SalesOrder,
+          {
+            id: parsed.orderId,
+            organizationId: parsed.organizationId,
+            tenantId: parsed.tenantId,
+            deletedAt: null,
+          },
+          !isReplay && isSalesDocumentWorkflowGuardEnabled() ? { lockMode: LockMode.PESSIMISTIC_WRITE } : {},
+          {
+            tenantId: parsed.tenantId,
+            organizationId: parsed.organizationId,
+          },
+        );
+        if (!orderExists) {
+          throw new CrudHttpError(400, { error: "Referenced order not found in current scope." });
+        }
+        if (!isReplay) {
+          await enforceSalesDocumentWorkflowPolicy(ctx, orderExists, "invoice");
+        }
       }
-    }
-    await assertLineServicesExistInScope(
-      em,
-      { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
-      inputLines.map((line, index) => ({
-        serviceId: line.serviceId,
-        lineNumber: line.lineNumber ?? index + 1,
-      })),
-      { includeDeleted: true },
-    );
+      await assertInvoiceOrderLinesInScope(em, parsed.lines, {
+        organizationId: parsed.organizationId,
+        tenantId: parsed.tenantId,
+      });
+      await assertLineServicesExistInScope(
+        em,
+        { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+        inputLines.map((line, index) => ({
+          serviceId: line.serviceId,
+          lineNumber: line.lineNumber ?? index + 1,
+        })),
+        { includeDeleted: true },
+      );
 
-    const invoiceId = readDocumentCreateReplay(ctx, parsed)?.id ?? randomUUID();
-    const invoice = em.create(SalesInvoice, {
-      id: invoiceId,
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      invoiceNumber: ensuredInvoiceNumber,
-      order: parsed.orderId ? em.getReference(SalesOrder, parsed.orderId) : null,
-      statusEntryId: parsed.statusEntryId ?? null,
-      status,
-      issueDate: parsed.issueDate ?? new Date(),
-      dueDate: parsed.dueDate ?? null,
-      currencyCode: parsed.currencyCode,
-      subtotalNetAmount: exactAmountString(parsed.subtotalNetAmountExact, parsed.subtotalNetAmount ?? 0),
-      subtotalGrossAmount: exactAmountString(parsed.subtotalGrossAmountExact, parsed.subtotalGrossAmount ?? 0),
-      discountTotalAmount: exactAmountString(parsed.discountTotalAmountExact, parsed.discountTotalAmount ?? 0),
-      taxTotalAmount: exactAmountString(parsed.taxTotalAmountExact, parsed.taxTotalAmount ?? 0),
-      grandTotalNetAmount: exactAmountString(parsed.grandTotalNetAmountExact, parsed.grandTotalNetAmount ?? 0),
-      grandTotalGrossAmount: exactAmountString(parsed.grandTotalGrossAmountExact, parsed.grandTotalGrossAmount ?? 0),
-      paidTotalAmount: exactAmountString(parsed.paidTotalAmountExact, parsed.paidTotalAmount ?? 0),
-      outstandingAmount: exactAmountString(parsed.outstandingAmountExact, parsed.outstandingAmount ?? 0),
-      metadata: parsed.metadata ?? null,
-      customFieldSetId: parsed.customFieldSetId ?? null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
+      const invoiceId = replay?.id ?? randomUUID();
+      const invoice = em.create(SalesInvoice, {
+        id: invoiceId,
+        organizationId: parsed.organizationId,
+        tenantId: parsed.tenantId,
+        invoiceNumber: ensuredInvoiceNumber,
+        order: parsed.orderId ? em.getReference(SalesOrder, parsed.orderId) : null,
+        statusEntryId: parsed.statusEntryId ?? null,
+        status,
+        issueDate: parsed.issueDate ?? new Date(),
+        dueDate: parsed.dueDate ?? null,
+        currencyCode: parsed.currencyCode,
+        subtotalNetAmount: exactAmountString(parsed.subtotalNetAmountExact, parsed.subtotalNetAmount ?? 0),
+        subtotalGrossAmount: exactAmountString(parsed.subtotalGrossAmountExact, parsed.subtotalGrossAmount ?? 0),
+        discountTotalAmount: exactAmountString(parsed.discountTotalAmountExact, parsed.discountTotalAmount ?? 0),
+        taxTotalAmount: exactAmountString(parsed.taxTotalAmountExact, parsed.taxTotalAmount ?? 0),
+        grandTotalNetAmount: exactAmountString(parsed.grandTotalNetAmountExact, parsed.grandTotalNetAmount ?? 0),
+        grandTotalGrossAmount: exactAmountString(parsed.grandTotalGrossAmountExact, parsed.grandTotalGrossAmount ?? 0),
+        paidTotalAmount: exactAmountString(parsed.paidTotalAmountExact, parsed.paidTotalAmount ?? 0),
+        outstandingAmount: exactAmountString(parsed.outstandingAmountExact, parsed.outstandingAmount ?? 0),
+        metadata: parsed.metadata ?? null,
+        customFieldSetId: parsed.customFieldSetId ?? null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
 
-    // Header + lines + custom-field writes must commit atomically.
-    // setRecordCustomFields flushes mid-build, so without a transaction a
-    // partial write could persist the header without its lines/custom fields.
-    await withAtomicFlush(
-      em,
-      [
-        async () => {
-          em.persist(invoice);
-
-          if (parsed.lines?.length) {
-            for (let i = 0; i < parsed.lines.length; i++) {
-              const line = withExactAmounts(
-                parsed.lines[i],
-                rawListItem(rawInput, "lines", i),
-                LINE_EXACT_AMOUNT_FIELDS,
-              );
+      let after: InvoiceGraphSnapshot | null = null;
+      await withAtomicFlush(
+        em,
+        [
+          () => {
+            em.persist(invoice);
+            (parsed.lines ?? []).forEach((line, index) => {
               em.persist(
-                em.create(SalesInvoiceLine, {
-                  id: randomUUID(),
+                buildInvoiceLineEntity(
+                  em,
                   invoice,
-                  orderLineId: line.orderLineId ?? null,
-                  organizationId: parsed.organizationId,
-                  tenantId: parsed.tenantId,
-                  lineNumber: line.lineNumber ?? i + 1,
-                  kind: line.kind ?? "product",
-                  serviceId: line.serviceId ?? null,
-                  name: line.name ?? null,
-                  sku: line.sku ?? null,
-                  description: line.description ?? null,
-                  quantity: toNumericString(line.quantity ?? 0),
-                  quantityUnit: line.quantityUnit ?? null,
-                  normalizedQuantity: toNumericString(line.normalizedQuantity ?? 0),
-                  normalizedUnit: line.normalizedUnit ?? null,
-                  uomSnapshot: line.uomSnapshot ?? null,
-                  currencyCode: line.currencyCode ?? parsed.currencyCode,
-                  unitPriceNet: exactAmountString(line.unitPriceNetExact, line.unitPriceNet ?? 0),
-                  unitPriceGross: exactAmountString(line.unitPriceGrossExact, line.unitPriceGross ?? 0),
-                  discountAmount: exactAmountString(line.discountAmountExact, line.discountAmount ?? 0),
-                  discountPercent: toNumericString(line.discountPercent ?? 0),
-                  taxRate: toNumericString(line.taxRate ?? 0),
-                  taxAmount: exactAmountString(line.taxAmountExact, line.taxAmount ?? 0),
-                  totalNetAmount: deriveExactLineNetFromGross(exactAmountString(line.totalNetAmountExact, line.totalNetAmount ?? 0), exactAmountString(line.totalGrossAmountExact, line.totalGrossAmount ?? 0), line.taxRate ?? 0),
-                  totalGrossAmount: exactAmountString(line.totalGrossAmountExact, line.totalGrossAmount ?? 0),
-                  metadata: line.metadata ?? null,
-                }),
+                  withExactAmounts(line, rawListItem(rawInput, "lines", index), LINE_EXACT_AMOUNT_FIELDS),
+                  index,
+                  parsed.currencyCode,
+                ),
               );
-            }
-          }
-
-          if (parsed.customFieldSetId) {
-            await setRecordCustomFields(em, {
-              entityId: E.sales.sales_invoice,
-              recordId: invoiceId,
-              organizationId: parsed.organizationId,
-              tenantId: parsed.tenantId,
-              values: normalizeCustomFieldValues(
-                ((parsed as Record<string, unknown>).customFields as Record<string, unknown>) ?? {},
-              ),
             });
-          }
-        },
-      ],
-      { transaction: true },
-    );
+          },
+          async () => {
+            await writeInvoiceCustomFields(
+              em,
+              invoiceId,
+              { organizationId: parsed.organizationId, tenantId: parsed.tenantId },
+              parsed.customFields,
+            );
+          },
+          async () => {
+            em.clear();
+            after = await loadInvoiceSnapshot(em, invoiceId);
+          },
+        ],
+        { transaction: true, label: "sales.invoices.create" },
+      );
+      return { invoice, after };
+    });
+    const result = { invoiceId: invoice.id };
+    invoiceCreateSnapshots.set(result, after);
 
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await emitCrudSideEffects({
@@ -11887,9 +12203,10 @@ const createInvoiceCommand: CommandHandler<
       "created",
     );
 
-    return { invoiceId: invoice.id };
+    return result;
   },
   captureAfter: async (_input, result, ctx) => {
+    if (invoiceCreateSnapshots.has(result)) return invoiceCreateSnapshots.get(result) ?? null;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     return loadInvoiceSnapshot(em, result.invoiceId);
   },
@@ -11910,20 +12227,51 @@ const createInvoiceCommand: CommandHandler<
     const payload = extractUndoPayload<InvoiceUndoPayload>(logEntry);
     const after = payload?.after;
     if (!after) return;
+    const scope: InvoiceRecordScope = {
+      organizationId: after.invoice.organizationId,
+      tenantId: after.invoice.tenantId,
+    };
+    ensureOrganizationScope(ctx, scope.organizationId);
+    ensureTenantScope(ctx, scope.tenantId);
+    const removed: { invoice: SalesInvoice | null; lines: DeletableEntity[] } = {
+      invoice: null,
+      lines: [],
+    };
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     await em.transactional(async (tx) => {
-      const invoice = await findOneWithDecryption(
-        tx,
-        SalesInvoice,
-        { id: after.invoice.id },
-        { fields: ["id", "organizationId", "tenantId"] },
-      );
-      if (!invoice) return;
-      ensureOrganizationScope(ctx, invoice.organizationId);
-      ensureTenantScope(ctx, invoice.tenantId);
-      await tx.nativeDelete(SalesInvoiceLine, { invoice: invoice.id });
-      tx.remove(invoice);
-      await tx.flush();
+      const invoice = await lockInvoiceForCreateUndo(tx, after.invoice.id, scope);
+      if (!invoice) return throwDocumentUndoStale("invoice");
+      const current = await loadInvoiceSnapshot(tx, invoice.id);
+      if (!invoiceMatchesSnapshot(current, after)) return throwDocumentUndoStale("invoice");
+      if ((await countInvoiceDependants(tx, invoice.id, scope)) > 0) {
+        return throwDocumentUndoStale("invoice");
+      }
+      removed.lines = (current?.lines ?? []).map((line) => ({ id: line.id, ...scope }));
+      removed.invoice = invoice;
+      tx.clear();
+      await tx.nativeDelete(CustomFieldValue, {
+        entityId: E.sales.sales_invoice,
+        recordId: invoice.id,
+        organizationId: scope.organizationId,
+        tenantId: scope.tenantId,
+      });
+      await tx.nativeDelete(SalesInvoiceLine, { invoice: invoice.id, ...scope });
+      await tx.nativeDelete(SalesInvoice, { id: invoice.id, ...scope });
+    });
+    const invoice = removed.invoice;
+    if (!invoice) return;
+    const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
+    await queueDeletionSideEffects(dataEngine, removed.lines, E.sales.sales_invoice_line);
+    await emitCrudUndoSideEffects({
+      dataEngine,
+      action: "deleted",
+      entity: invoice,
+      identifiers: {
+        id: invoice.id,
+        organizationId: invoice.organizationId,
+        tenantId: invoice.tenantId,
+      },
+      indexer: { entityType: E.sales.sales_invoice },
     });
   },
   async redo({ input, ctx, logEntry }) {
@@ -11961,6 +12309,7 @@ const invoiceUpdateChangeKeys = [
   "paidTotalAmount",
   "outstandingAmount",
   "metadata",
+  "customFields",
 ] as const;
 
 function toAuditISOString(value: unknown): string | null {
@@ -12027,6 +12376,16 @@ function applyInvoiceHeaderUpdate(
   if (input.metadata !== undefined) invoice.metadata = input.metadata;
 }
 
+/**
+ * Snapshots `sales.invoices.update` captures under its row lock, keyed by the
+ * result object: zod hands `execute` a new input object, so the input cannot key
+ * them. `captureAfter` and `buildLog` read them back.
+ */
+const invoiceUpdateSnapshots = new WeakMap<
+  object,
+  { before: InvoiceGraphSnapshot | null; after: InvoiceGraphSnapshot | null }
+>();
+
 const updateInvoiceCommand: CommandHandler<
   z.infer<typeof invoiceUpdateSchema>,
   { invoiceId: string }
@@ -12034,42 +12393,136 @@ const updateInvoiceCommand: CommandHandler<
   id: "sales.invoices.update",
   async prepare(input, ctx) {
     const id = requireId(input);
-    const em = ctx.container.resolve("em") as EntityManager;
-    const snapshot = await loadInvoiceSnapshot(em, id);
-    if (snapshot) {
-      ensureOrganizationScope(ctx, snapshot.invoice.organizationId);
-      ensureTenantScope(ctx, snapshot.invoice.tenantId);
+    const em = (ctx.container.resolve("em") as EntityManager).fork();
+    const invoice = await findOneWithDecryption(
+      em,
+      SalesInvoice,
+      { id, deletedAt: null },
+      {},
+      resolveRequestDecryptionScope(ctx),
+    );
+    if (invoice) {
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        invoice.tenantId,
+        translate("sales.documents.errors.invoiceNotFound", "Invoice not found."),
+      );
+      ensureOrganizationScope(ctx, invoice.organizationId);
     }
-    return snapshot ? { before: snapshot } : {};
+    return {};
   },
   async execute(rawInput, ctx) {
     const parsed = withExactAmounts(
-      invoiceUpdateSchema.parse(rawInput ?? {}),
+      invoiceUpdateInputSchema.parse(rawInput ?? {}),
       rawInput,
       DOCUMENT_TOTAL_EXACT_AMOUNT_FIELDS,
     );
     const id = requireId(parsed);
     ensureOrganizationScope(ctx, parsed.organizationId);
     ensureTenantScope(ctx, parsed.tenantId);
+    const { translate } = await resolveTranslations();
+    const missingMessage = translate("sales.documents.errors.invoiceNotFound", "Invoice not found.");
+    const replacementLines = parsed.replaceLines === true ? parsed.lines ?? [] : null;
+    for (const [index, line] of (replacementLines ?? []).entries()) {
+      await assertLineReferencesConsistent(
+        { kind: line.kind ?? "product", serviceId: line.serviceId ?? null },
+        line.lineNumber ?? index + 1,
+      );
+    }
     const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const invoice = await em.findOneOrFail(SalesInvoice, {
-      id,
-      organizationId: parsed.organizationId,
-      tenantId: parsed.tenantId,
-      deletedAt: null,
-    });
-    if (parsed.invoiceNumber !== undefined && parsed.invoiceNumber !== invoice.invoiceNumber) {
-      await ensureDocumentNumberEditPermission(ctx, invoice);
-    }
+    let invoice!: SalesInvoice;
+    let scope!: InvoiceRecordScope;
+    let previousLines: DeletableEntity[] = [];
+    let before: InvoiceGraphSnapshot | null = null;
+    let after: InvoiceGraphSnapshot | null = null;
 
-    let resolvedStatus: string | null | undefined;
-    if (parsed.statusEntryId !== undefined) {
-      resolvedStatus = await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, { tenantId: invoice.tenantId, organizationId: invoice.organizationId });
-    }
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          const where: Record<string, unknown> = { id, deletedAt: null };
+          if (parsed.organizationId !== undefined) where.organizationId = parsed.organizationId;
+          if (parsed.tenantId !== undefined) where.tenantId = parsed.tenantId;
+          const existing = await findOneWithDecryption(
+            em,
+            SalesInvoice,
+            where,
+            {},
+            resolveRequestDecryptionScope(ctx),
+          );
+          if (!existing) throw notFound(missingMessage);
+          ensureTenantScope(ctx, existing.tenantId, missingMessage);
+          ensureOrganizationScope(ctx, existing.organizationId);
+          scope = { organizationId: existing.organizationId, tenantId: existing.tenantId };
+          await assertInvoiceOrderLinesInScope(em, replacementLines, scope);
+          await assertLineServicesExistInScope(
+            em,
+            scope,
+            (replacementLines ?? []).map((line, index) => ({
+              serviceId: line.serviceId,
+              lineNumber: line.lineNumber ?? index + 1,
+            })),
+            { includeDeleted: true },
+          );
+          if (!(await lockSalesDocumentRow(em, "sales_invoices", id, scope))) {
+            throw notFound(missingMessage);
+          }
+          const locked = await findOneWithDecryption(
+            em,
+            SalesInvoice,
+            { id, deletedAt: null, ...scope },
+            replacementLines ? { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE } : { refresh: true },
+            scope,
+          );
+          if (!locked) throw notFound(missingMessage);
+          await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_INVOICE);
+          if (parsed.invoiceNumber !== undefined && parsed.invoiceNumber !== locked.invoiceNumber) {
+            await ensureDocumentNumberEditPermission(ctx, locked);
+          }
+          if (replacementLines) await assertInvoiceLinesNotHeldByPayment(em, locked.id, scope);
+          invoice = locked;
+          const lockedBefore = await loadInvoiceSnapshot(em, invoice.id);
+          before = lockedBefore;
+          previousLines = (lockedBefore?.lines ?? []).map((line) => ({ id: line.id, ...scope }));
+          let resolvedStatus: string | null | undefined;
+          if (parsed.statusEntryId !== undefined) {
+            resolvedStatus = await resolveSalesStatusValue(em, parsed.statusEntryId ?? null, {
+              tenantId: invoice.tenantId,
+              organizationId: invoice.organizationId,
+            });
+          }
+          applyInvoiceHeaderUpdate(invoice, parsed, resolvedStatus);
+          invoice.updatedAt = new Date();
+        },
+        async () => {
+          if (!replacementLines) return;
+          await em.nativeDelete(SalesInvoiceLine, { invoice: invoice.id, ...scope });
+          replacementLines.forEach((line, index) => {
+            em.persist(
+              buildInvoiceLineEntity(
+                em,
+                invoice,
+                withExactAmounts(line, rawListItem(rawInput, "lines", index), LINE_EXACT_AMOUNT_FIELDS),
+                index,
+                invoice.currencyCode,
+              ),
+            );
+          });
+        },
+        async () => {
+          await writeInvoiceCustomFields(em, invoice.id, scope, parsed.customFields);
+        },
+        async () => {
+          em.clear();
+          after = await loadInvoiceSnapshot(em, id);
+        },
+      ],
+      { transaction: true, label: "sales.invoices.update" },
+    );
 
-    applyInvoiceHeaderUpdate(invoice, parsed, resolvedStatus);
-    invoice.updatedAt = new Date();
-    await em.flush();
+    const result = { invoiceId: invoice.id };
+    invoiceUpdateSnapshots.set(result, { before, after });
 
     const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
     await emitCrudSideEffects({
@@ -12084,6 +12537,9 @@ const updateInvoiceCommand: CommandHandler<
       events: invoiceCrudEvents,
       indexer: { entityType: E.sales.sales_invoice },
     });
+    if (replacementLines) {
+      await queueDeletionSideEffects(dataEngine, previousLines, E.sales.sales_invoice_line);
+    }
 
     await invalidateCrudCache(
       ctx.container,
@@ -12097,14 +12553,19 @@ const updateInvoiceCommand: CommandHandler<
       "updated",
     );
 
-    return { invoiceId: invoice.id };
+    return result;
   },
   captureAfter: async (_input, result, ctx) => {
+    const locked = invoiceUpdateSnapshots.get(result);
+    if (locked) return locked.after;
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     return loadInvoiceSnapshot(em, result.invoiceId);
   },
   buildLog: async ({ input, result, snapshots }) => {
-    const before = snapshots.before as InvoiceGraphSnapshot | undefined;
+    const before =
+      invoiceUpdateSnapshots.get(result)?.before ??
+      (snapshots.before as InvoiceGraphSnapshot | undefined) ??
+      null;
     const after = snapshots.after as InvoiceGraphSnapshot | undefined;
     if (!after) return null;
     const { translate } = await resolveTranslations();
@@ -12130,29 +12591,87 @@ const updateInvoiceCommand: CommandHandler<
     const payload = extractUndoPayload<InvoiceUndoPayload>(logEntry);
     const before = payload?.before;
     if (!before) return;
-    const em = (ctx.container.resolve("em") as EntityManager).fork();
-    const scope = { tenantId: before.invoice.tenantId, organizationId: before.invoice.organizationId };
+    const after = payload?.after ?? null;
+    const scope: InvoiceRecordScope = {
+      organizationId: before.invoice.organizationId,
+      tenantId: before.invoice.tenantId,
+    };
     ensureOrganizationScope(ctx, scope.organizationId);
     ensureTenantScope(ctx, scope.tenantId);
-    const invoice = await findOneWithDecryption(em, SalesInvoice, { id: before.invoice.id, ...scope }, {}, scope);
+    const linesReplaced = !!after && !sameIds(before.lines, after.lines);
+    const restored: { invoice: SalesInvoice | null } = { invoice: null };
+    const em = (ctx.container.resolve("em") as EntityManager).fork();
+
+    await withAtomicFlush(
+      em,
+      [
+        async () => {
+          if (!(await lockSalesDocumentRow(em, "sales_invoices", before.invoice.id, scope))) {
+            return throwDocumentUndoStale("invoice");
+          }
+          const current = await loadInvoiceSnapshot(em, before.invoice.id);
+          if (!invoiceMatchesSnapshot(current, after)) return throwDocumentUndoStale("invoice");
+          em.clear();
+          const invoice = await findOneWithDecryption(
+            em,
+            SalesInvoice,
+            { id: before.invoice.id, deletedAt: null, ...scope },
+            linesReplaced ? { lockMode: LockMode.PESSIMISTIC_WRITE } : {},
+            scope,
+          );
+          if (!invoice) return throwDocumentUndoStale("invoice");
+          if (linesReplaced) await assertInvoiceLinesNotHeldByPayment(em, invoice.id, scope);
+          restoreInvoiceHeader(invoice, before);
+          restored.invoice = invoice;
+        },
+        async () => {
+          const invoice = restored.invoice;
+          if (!linesReplaced || !invoice) return;
+          await em.nativeDelete(SalesInvoiceLine, { invoice: invoice.id, ...scope });
+          const restorableOrderLineIds = await loadRestorableOrderLineIds(em, before.lines, scope);
+          for (const line of before.lines) {
+            em.persist(restoreInvoiceLineEntity(em, invoice, line, restorableOrderLineIds));
+          }
+        },
+        async () => {
+          await resetInvoiceCustomFields(
+            em,
+            before.invoice.id,
+            scope,
+            buildCustomFieldResetMap(
+              before.invoice.customFields ?? undefined,
+              after?.invoice.customFields ?? undefined,
+            ),
+          );
+        },
+      ],
+      { transaction: true, label: "sales.invoices.update.undo" },
+    );
+
+    const invoice = restored.invoice;
     if (!invoice) return;
-    invoice.invoiceNumber = before.invoice.invoiceNumber;
-    invoice.statusEntryId = before.invoice.statusEntryId;
-    invoice.status = before.invoice.status;
-    invoice.issueDate = before.invoice.issueDate ? new Date(before.invoice.issueDate as string) : null;
-    invoice.dueDate = before.invoice.dueDate ? new Date(before.invoice.dueDate as string) : null;
-    invoice.currencyCode = before.invoice.currencyCode;
-    invoice.subtotalNetAmount = before.invoice.subtotalNetAmount;
-    invoice.subtotalGrossAmount = before.invoice.subtotalGrossAmount;
-    invoice.discountTotalAmount = before.invoice.discountTotalAmount;
-    invoice.taxTotalAmount = before.invoice.taxTotalAmount;
-    invoice.grandTotalNetAmount = before.invoice.grandTotalNetAmount;
-    invoice.grandTotalGrossAmount = before.invoice.grandTotalGrossAmount;
-    invoice.paidTotalAmount = before.invoice.paidTotalAmount;
-    invoice.outstandingAmount = before.invoice.outstandingAmount;
-    invoice.metadata = before.invoice.metadata;
-    invoice.updatedAt = new Date();
-    await em.flush();
+    const dataEngine = ctx.container.resolve("dataEngine") as DataEngine;
+    await emitCrudUndoSideEffects({
+      dataEngine,
+      action: "updated",
+      entity: invoice,
+      identifiers: {
+        id: invoice.id,
+        organizationId: invoice.organizationId,
+        tenantId: invoice.tenantId,
+      },
+      indexer: { entityType: E.sales.sales_invoice },
+    });
+    if (linesReplaced && after) {
+      const restoredLineIds = new Set(before.lines.map((line) => line.id));
+      await queueDeletionSideEffects(
+        dataEngine,
+        after.lines
+          .filter((line) => !restoredLineIds.has(line.id))
+          .map((line) => ({ id: line.id, ...scope })),
+        E.sales.sales_invoice_line,
+      );
+    }
   },
 };
 
@@ -12166,8 +12685,13 @@ const deleteInvoiceCommand: CommandHandler<
     const em = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadInvoiceSnapshot(em, id);
     if (snapshot) {
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        snapshot.invoice.tenantId,
+        translate("sales.documents.detail.notFound", "Document not found."),
+      );
       ensureOrganizationScope(ctx, snapshot.invoice.organizationId);
-      ensureTenantScope(ctx, snapshot.invoice.tenantId);
     }
     return snapshot ? { before: snapshot } : {};
   },
@@ -12661,8 +13185,9 @@ const updateCreditMemoCommand: CommandHandler<
             const { translate } = await resolveTranslations();
             throw notFound(translate("sales.documents.detail.notFound", "Document not found."));
           }
+          const { translate } = await resolveTranslations();
+          ensureTenantScope(ctx, locked.tenantId, translate("sales.documents.detail.notFound", "Document not found."));
           ensureOrganizationScope(ctx, locked.organizationId);
-          ensureTenantScope(ctx, locked.tenantId);
           await enforceSalesDocumentOptimisticLock(ctx, locked, SALES_RESOURCE_KIND_CREDIT_MEMO);
           if (parsed.creditMemoNumber !== undefined && parsed.creditMemoNumber !== locked.creditMemoNumber) {
             await ensureDocumentNumberEditPermission(ctx, locked);
@@ -12803,8 +13328,13 @@ const deleteCreditMemoCommand: CommandHandler<
     const em = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadCreditMemoSnapshot(em, id);
     if (snapshot) {
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        snapshot.creditMemo.tenantId,
+        translate("sales.documents.detail.notFound", "Document not found."),
+      );
       ensureOrganizationScope(ctx, snapshot.creditMemo.organizationId);
-      ensureTenantScope(ctx, snapshot.creditMemo.tenantId);
     }
     return snapshot ? { before: snapshot } : {};
   },

@@ -244,7 +244,14 @@ describeWithPostgres('confirmed-first conversion: availability.commit vs the sal
   function runOrderConfirmedAutomation(fixture: CheckoutFixture): Promise<void> {
     return reserveInventoryForConfirmedOrder(
       { orderId: fixture.orderId, ...fixture.scope },
-      { ...fixture.scope, resolve: resolver.resolve } as never,
+      {
+        ...fixture.scope,
+        container: {
+          resolve: resolver.resolve,
+          hasRegistration: (name: string) => name !== 'commandOperationLedger',
+        },
+        resolve: resolver.resolve,
+      } as never,
     )
   }
 

@@ -23,10 +23,14 @@ const CUSTOMER = '33333333-3333-4333-8333-333333333333'
 const REPORT_ID = '44444444-4444-4444-8444-444444444444'
 
 const em = { fork: () => em }
-const ctx = { resolve: <T>(name: string): T => {
-  if (name === 'em') return em as unknown as T
-  throw new Error(`[internal] unexpected resolve: ${name}`)
-} }
+const ctx = {
+  resolve: <T>(name: string): T => {
+    if (name === 'em') return em as unknown as T
+    throw new Error(`[internal] unexpected resolve: ${name}`)
+  },
+  tenantId: TENANT,
+  organizationId: ORGANIZATION,
+}
 
 const closedReport = {
   id: REPORT_ID,
@@ -49,8 +53,9 @@ describe('time-report portal broadcast subscriber', () => {
   it('emits with the recipients pinned and no money on the wire', async () => {
     await handle(payload, ctx)
     expect(emitStaffEvent).toHaveBeenCalledTimes(1)
-    const [eventId, body] = emitStaffEvent.mock.calls[0] as unknown as [string, Record<string, unknown>]
+    const [eventId, body, options] = emitStaffEvent.mock.calls[0] as unknown as [string, Record<string, unknown>, Record<string, unknown>]
     expect(eventId).toBe('staff.timesheets.time_report.portal_published')
+    expect(options).toEqual({ persistent: true, tenantId: TENANT, organizationId: ORGANIZATION })
     expect(body).toEqual({
       id: REPORT_ID,
       tenantId: TENANT,
@@ -100,5 +105,21 @@ describe('time-report portal broadcast subscriber', () => {
       organizationId: ORGANIZATION,
       deletedAt: null,
     })
+  })
+
+  it('does not promote payload scope when subscriber context scope is missing or mismatched', async () => {
+    await handle(payload, { resolve: ctx.resolve })
+    expect(emitStaffEvent).toHaveBeenLastCalledWith(
+      'staff.timesheets.time_report.portal_published',
+      expect.objectContaining({ id: REPORT_ID }),
+      { persistent: true, tenantId: null, organizationId: null },
+    )
+
+    await handle(payload, { ...ctx, organizationId: '99999999-9999-4999-8999-999999999999' })
+    expect(emitStaffEvent).toHaveBeenLastCalledWith(
+      'staff.timesheets.time_report.portal_published',
+      expect.objectContaining({ id: REPORT_ID }),
+      { persistent: true, tenantId: null, organizationId: null },
+    )
   })
 })

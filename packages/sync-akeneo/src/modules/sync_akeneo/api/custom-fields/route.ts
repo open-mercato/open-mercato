@@ -11,6 +11,7 @@ import { createAkeneoClient } from '../../lib/client'
 import { createAkeneoImporter } from '../../lib/catalog-importer'
 import { normalizeAkeneoMapping } from '../../lib/shared'
 import { loadAkeneoMapping } from '../../lib/mapping'
+import { resolveAkeneoRouteOrganizationId } from '../../lib/request-scope'
 
 const PRODUCT_ENTITY_ID = 'catalog:catalog_product'
 const VARIANT_ENTITY_ID = 'catalog:catalog_product_variant'
@@ -37,20 +38,17 @@ export const openApi = {
   summary: 'Inspect and create Akeneo-backed custom fields',
 }
 
-async function loadActiveKeys(auth: { orgId?: string | null; tenantId?: string | null }, em: EntityManager) {
+async function loadActiveKeys(scope: { organizationId: string; tenantId: string }, em: EntityManager) {
   const defs = await findWithDecryption(em, CustomFieldDef, {
     entityId: { $in: [PRODUCT_ENTITY_ID, VARIANT_ENTITY_ID] },
-    organizationId: auth.orgId ?? undefined,
-    tenantId: auth.tenantId ?? undefined,
+    organizationId: scope.organizationId,
+    tenantId: scope.tenantId,
     deletedAt: null,
     isActive: true,
   }, {
     fields: ['entityId', 'key'],
     orderBy: { key: 'asc' },
-  }, {
-    organizationId: auth.orgId ?? undefined,
-    tenantId: auth.tenantId ?? undefined,
-  })
+  }, scope)
 
   const productKeys = new Set<string>()
   const variantKeys = new Set<string>()
@@ -67,13 +65,17 @@ async function loadActiveKeys(auth: { orgId?: string | null; tenantId?: string |
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  if (!auth?.tenantId) {
     return NextResponse.json({ ok: false, productKeys: [], variantKeys: [], message: 'Unauthorized' }, { status: 401 })
   }
 
   const container = await createRequestContainer()
+  const orgResolution = await resolveAkeneoRouteOrganizationId({ container, auth, request: req })
+  if (!orgResolution.ok) return orgResolution.response
+  const { organizationId } = orgResolution
+
   const em = container.resolve('em') as EntityManager
-  const keys = await loadActiveKeys(auth, em)
+  const keys = await loadActiveKeys({ organizationId, tenantId: auth.tenantId }, em)
   return NextResponse.json(responseSchema.parse({
     ok: true,
     ...keys,
@@ -82,7 +84,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  if (!auth?.tenantId) {
     return NextResponse.json({ ok: false, productKeys: [], variantKeys: [], message: 'Unauthorized' }, { status: 401 })
   }
 
@@ -92,10 +94,14 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
+  const orgResolution = await resolveAkeneoRouteOrganizationId({ container, auth, request: req })
+  if (!orgResolution.ok) return orgResolution.response
+  const { organizationId } = orgResolution
+
   const credentialsService = container.resolve('integrationCredentialsService') as CredentialsService
   const em = container.resolve('em') as EntityManager
   const scope = {
-    organizationId: auth.orgId,
+    organizationId,
     tenantId: auth.tenantId,
   }
 
@@ -109,14 +115,14 @@ export async function POST(req: Request) {
     }), { status: 400 })
   }
 
-  const before = await loadActiveKeys(auth, em)
+  const before = await loadActiveKeys(scope, em)
   const baseMapping = parsedBody.data.mapping
     ? normalizeAkeneoMapping('products', parsedBody.data.mapping)
     : await loadAkeneoMapping(em, 'products', scope)
   const client = createAkeneoClient(credentials)
   const importer = await createAkeneoImporter(client, scope)
   await importer.syncMappedCustomFields(baseMapping, baseMapping.settings?.products?.locale ?? 'en_US')
-  const after = await loadActiveKeys(auth, em)
+  const after = await loadActiveKeys(scope, em)
 
   const createdKeys = [
     ...after.productKeys

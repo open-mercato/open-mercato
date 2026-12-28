@@ -441,14 +441,15 @@ export class SearchService {
   }
 
   /**
-   * Index a record across all available strategies.
+   * Index a record across all available strategies, or a single strategy when provided.
    *
    * @param record - Record to index
+   * @param strategyId - Restrict writes to this strategy when provided
    */
-  async index(record: IndexableRecord): Promise<void> {
-    const strategies = (await this.getAvailableStrategies()).filter((strategy) =>
-      this.isIndexStrategyAllowed(record.entityId, strategy.id),
-    )
+  async index(record: IndexableRecord, strategyId?: SearchStrategyId): Promise<void> {
+    const strategies = (
+      await this.getAvailableStrategies(strategyId === undefined ? undefined : [strategyId])
+    ).filter((strategy) => this.isIndexStrategyAllowed(record.entityId, strategy.id))
 
     if (strategies.length === 0) {
       return

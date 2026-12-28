@@ -5,6 +5,10 @@ import type { StartedTestContainer } from 'testcontainers'
 import { Kysely, PostgresDialect, type CompiledQuery } from 'kysely'
 import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
 import { buildChannelInboxPredicate } from '../../../communication_channels/lib/channel-inbox-predicate'
+import {
+  buildInboundMessagePredicate,
+  findInboundChannelMessageIds,
+} from '../../../communication_channels/lib/inbound-message-predicate'
 import { enrichers } from '../../../communication_channels/data/enrichers'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { commandRegistry, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -15,7 +19,7 @@ import { PUT as archive, DELETE as unarchive } from '../[id]/archive/route'
 import '../../commands/messages'
 import '../../commands/recipients'
 import { listMessagesSchema } from '../../data/validators'
-import { MessageReaction } from '../../../communication_channels/data/entities'
+import { ChannelThreadMapping, CommunicationChannel, MessageReaction } from '../../../communication_channels/data/entities'
 import type { MessagesParticipantScopeDatabase } from '../../lib/participantScope'
 import { GET as list } from '../route'
 import { GET as unread } from '../unread-count/route'
@@ -87,6 +91,8 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     if (name === 'cache') return cache
     if (name === 'rbacService') return rbac
     if (name === 'communicationChannelsBuildChannelInboxPredicate') return buildChannelInboxPredicate
+    if (name === 'communicationChannelsBuildInboundMessagePredicate') return buildInboundMessagePredicate
+    if (name === 'communicationChannelsIsInboundMessage') return findInboundChannelMessageIds
     throw new Error(`[internal] Unexpected test dependency ${name}`)
   } }
 
@@ -156,7 +162,7 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     cacheSet.mockClear()
     rbac.userHasAllFeatures.mockClear()
     resolveMessageContextMock.mockResolvedValue({ ctx: { container }, scope: { userId, tenantId, organizationId } })
-    await client.query('truncate messages, message_channel_inbox_states, message_recipients, message_channel_links, channel_thread_mappings, external_conversations, communication_channels')
+    await client.query('truncate messages, message_external_participants, message_channel_inbox_states, message_recipients, message_channel_links, channel_thread_mappings, external_conversations, communication_channels')
     await client.query('insert into communication_channels values ($1,$2,$3,null,null)', [channelId, tenantId, organizationId])
     await client.query('insert into external_conversations values ($1,$2,$3,$4)', [conversationId, channelId, tenantId, organizationId])
     await client.query('insert into channel_thread_mappings values ($1,$2,$3,$4,$5,null)', [conversationId, threadId, channelId, tenantId, organizationId])
@@ -385,10 +391,10 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     expect(statements).toHaveLength(1)
   })
 
-  it('retains the original recipient branch draft behavior', async () => {
+  it('excludes drafts from the recipient unread count', async () => {
     featuresGranted = false
     await client.query('update messages set is_draft=true')
-    await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: 1 })
+    await expect((await unread(countRequest())).json()).resolves.toEqual({ unreadCount: 0 })
   })
 
   it('reflects an out-of-band recipient read update immediately despite a warmed Inbox payload', async () => {
@@ -405,7 +411,12 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
   it.each(['sent', 'drafts', 'archived'])('retains cache hits for unaffected %s folder', async (folder) => {
     featuresGranted = false
     if (folder === 'archived') await client.query('update message_recipients set archived_at=now()')
-    else await client.query('update messages set sender_user_id=$1,is_draft=$2 where id=$3', [userId, folder === 'drafts', widenedId])
+    else {
+      // Clear the inbound channel link when repurposing widenedId as a user-authored
+      // sent/draft message: inbound channel rows are excluded from sent/drafts (#13873).
+      await client.query('delete from message_channel_links where message_id=$1', [widenedId])
+      await client.query('update messages set sender_user_id=$1,is_draft=$2 where id=$3', [userId, folder === 'drafts', widenedId])
+    }
     const expectedId = folder === 'archived' ? recipientId : widenedId
     const payload: ListPayload = await (await list(request(folder))).json()
     expect(payload.items.map(item => item.id)).toEqual([expectedId])
@@ -483,5 +494,134 @@ describePg('actual inbox routes with PostgreSQL and warm legacy caches', () => {
     const result = await enricher.enrichMany([{ id: widenedId }, { id: recipientId }], { container: null, em, userId, tenantId, organizationId })
     expect(result.find(row => row.id === widenedId)?._reactions).toEqual([])
     expect(result.find(row => row.id === recipientId)?._reactions).toHaveLength(1)
+  })
+
+  it('excludes an inbound-linked channel message from sent, drafts, all, and enrichers for its technical sender (#13873)', async () => {
+    featuresGranted = false
+    await client.query('update messages set sender_user_id=$1 where id=$2', [userId, widenedId])
+    for (const folder of ['sent', 'drafts', 'all'] as const) {
+      const payload: ListPayload = await (await list(request(folder))).json()
+      expect(payload.items.map(item => item.id)).not.toContain(widenedId)
+    }
+    const enricher = enrichers.find(entry => entry.id === 'communication_channels.message-reactions')
+    if (!enricher?.enrichMany) throw new Error('[internal] Missing reaction enricher')
+    const enriched = await enricher.enrichMany([{ id: widenedId }, { id: recipientId }], { container, em, userId, tenantId, organizationId })
+    expect(enriched.find(row => row.id === widenedId)?._reactions).toEqual([])
+    expect(enriched.find(row => row.id === recipientId)?._reactions).toHaveLength(1)
+  })
+
+  it('hides an unsent draft from a named recipient in folder=all, inbox, drafts, detail, actions and enrichers until sent (#13912)', async () => {
+    const draftId = randomUUID()
+    await client.query(
+      `insert into messages (id, tenant_id, organization_id, sender_user_id, thread_id, is_draft, status, visibility, source_entity_type, sent_at)
+       values ($1,$2,$3,$4,$5,true,'draft','internal',null,null)`,
+      [draftId, tenantId, organizationId, senderId, draftId],
+    )
+    await client.query(
+      `insert into message_recipients (id, message_id, recipient_user_id, recipient_type, status)
+       values ($1,$2,$3,'to','unread')`,
+      [randomUUID(), draftId, userId],
+    )
+
+    for (const folder of ['all', 'inbox', 'drafts', 'archived'] as const) {
+      const payload: ListPayload = await (await list(request(folder))).json()
+      expect(payload.items.map(item => item.id)).not.toContain(draftId)
+    }
+
+    const enricher = enrichers.find(entry => entry.id === 'communication_channels.message-reactions')
+    if (!enricher?.enrichMany) throw new Error('[internal] Missing reaction enricher')
+    const enrichedBeforeSend = await enricher.enrichMany([{ id: draftId }], { container, em, userId, tenantId, organizationId })
+    expect(enrichedBeforeSend[0]?._reactions).toEqual([])
+
+    const liveEm = orm.em.fork()
+    const liveContainer = {
+      resolve: (name: string) => {
+        if (name === 'em') return liveEm
+        if (name === 'rbacService') return rbac
+        if (name === 'commandBus') return { execute: jest.fn(async () => ({ result: { ok: true }, logEntry: null })) }
+        return null
+      },
+    }
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container: liveContainer, auth: { sub: userId, tenantId, orgId: organizationId } },
+      scope: { tenantId, organizationId, userId },
+    })
+
+    expect((await openMessage(new Request(`http://localhost/api/messages/${draftId}`), { params: { id: draftId } })).status).toBe(403)
+    expect((await markRead(new Request(`http://localhost/api/messages/${draftId}/read`, { method: 'PUT' }), { params: { id: draftId } })).status).toBe(403)
+    expect((await archive(new Request(`http://localhost/api/messages/${draftId}/archive`, { method: 'PUT' }), { params: { id: draftId } })).status).toBe(403)
+    expect((await deleteMessage(new Request(`http://localhost/api/messages/${draftId}`, { method: 'DELETE' }), { params: { id: draftId } })).status).toBe(403)
+
+    await client.query(`update messages set is_draft=false, status='sent', sent_at=now() where id=$1`, [draftId])
+    await runWithCacheTenant(tenantId, () => cache.clear())
+
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: { container, auth: { sub: userId, tenantId, orgId: organizationId } },
+      scope: { tenantId, organizationId, userId },
+    })
+    const allAfterSend: ListPayload = await (await list(request('all'))).json()
+    expect(allAfterSend.items.map(item => item.id)).toContain(draftId)
+    const inboxAfterSend: ListPayload = await (await list(request('inbox'))).json()
+    expect(inboxAfterSend.items.map(item => item.id)).toContain(draftId)
+
+    const enrichedAfterSend = await enricher.enrichMany([{ id: draftId }], { container, em, userId, tenantId, organizationId })
+    expect(enrichedAfterSend[0]?._reactions).toHaveLength(1)
+
+    // Also verify a public external-conversation draft stays hidden from both
+    // channelInboxWideningClause (list + participant enricher) and
+    // loadChannelReadableMessageIds (channel-thread enricher fallback), then
+    // becomes visible after flipping is_draft = false (non-vacuous positive control).
+    const channelDraftId = randomUUID()
+    await client.query(
+      `insert into messages (id, tenant_id, organization_id, sender_user_id, thread_id, is_draft, status, visibility, source_entity_type, sent_at)
+       values ($1,$2,$3,$4,$5,true,'draft','public','communication_channels.external_conversation',null)`,
+      [channelDraftId, tenantId, organizationId, senderId, threadId],
+    )
+    await client.query(
+      `insert into message_channel_links values ($1,$2,'inbound',$3,$4)`,
+      [channelDraftId, conversationId, tenantId, organizationId],
+    )
+    await runWithCacheTenant(tenantId, () => cache.clear())
+
+    for (const folder of ['all', 'inbox'] as const) {
+      const payload: ListPayload = await (await list(request(folder))).json()
+      expect(payload.items.map(item => item.id)).not.toContain(channelDraftId)
+    }
+
+    const previousFindWithDecryption = findWithDecryptionMock.getMockImplementation()
+    try {
+      findWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+        if (entity === Message) {
+          return orm.em.fork().find(Message, where as never)
+        }
+        if (entity === ChannelThreadMapping) {
+          return [{ messageThreadId: threadId, channelId, assignedUserId: null }]
+        }
+        if (entity === CommunicationChannel) {
+          return [{ id: channelId, tenantId, organizationId, userId: null, deletedAt: null }]
+        }
+        if (entity === MessageReaction) {
+          const ids = (where.messageId as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map(messageId => ({ messageId, emoji: 'test', reactedByUserId: userId, providerKey: 'test' }))
+        }
+        return []
+      })
+
+      const draftEnriched = await enricher.enrichMany([{ id: channelDraftId }], { container, em, userId, tenantId, organizationId })
+      expect(draftEnriched[0]?._reactions).toEqual([])
+
+      // Positive control: once sent, both channelInboxWideningClause and loadChannelReadableMessageIds admit the message
+      await client.query(`update messages set is_draft=false, status='sent', sent_at=now() where id=$1`, [channelDraftId])
+      await runWithCacheTenant(tenantId, () => cache.clear())
+      expect((await (await list(request('all'))).json() as ListPayload).items.map(item => item.id)).toContain(channelDraftId)
+      expect((await (await list(request('inbox'))).json() as ListPayload).items.map(item => item.id)).toContain(channelDraftId)
+
+      // Remove message_channel_links so participant widening returns empty and ONLY loadChannelReadableMessageIds runs
+      await client.query(`delete from message_channel_links where message_id=$1`, [channelDraftId])
+      const sentViaChannelFallback = await enricher.enrichMany([{ id: channelDraftId }], { container, em, userId, tenantId, organizationId })
+      expect(sentViaChannelFallback[0]?._reactions).toHaveLength(1)
+    } finally {
+      if (previousFindWithDecryption) findWithDecryptionMock.mockImplementation(previousFindWithDecryption)
+    }
   })
 })

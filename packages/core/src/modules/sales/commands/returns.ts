@@ -23,8 +23,10 @@ import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import { SalesOrder, SalesOrderAdjustment, SalesOrderLine, SalesReturn, SalesReturnLine } from '../data/entities'
 import { mapOrderLineEntityToSnapshot } from '../lib/lineSnapshots'
 import { loadShippedQuantityByLine } from '../lib/shipments/snapshots'
+import { enforceSalesDocumentWorkflowPolicy } from '../lib/documentWorkflowPolicy'
 import { computeAvailableReturnQuantity } from '../lib/returnQuantity'
 import { assertOrderRecurrenceUnlocked } from '../lib/recurringOrderGuard'
+import { sanitizeMethodSnapshot } from '../lib/providers/sanitization'
 import {
   returnCreateSchema,
   returnUpdateSchema,
@@ -196,9 +198,11 @@ function buildCalculationContext(order: SalesOrder) {
     currencyCode: order.currencyCode,
     metadata: {
       shippingMethod: order.shippingMethodSnapshot
-        ? cloneJson(order.shippingMethodSnapshot as Record<string, unknown>)
+        ? sanitizeMethodSnapshot('shipping', order.shippingMethodSnapshot)
         : null,
-      paymentMethod: order.paymentMethodSnapshot ? cloneJson(order.paymentMethodSnapshot as Record<string, unknown>) : null,
+      paymentMethod: order.paymentMethodSnapshot
+        ? sanitizeMethodSnapshot('payment', order.paymentMethodSnapshot)
+        : null,
     },
   }
 }
@@ -706,6 +710,8 @@ const createReturnCommand: CommandHandler<ReturnCreateInput, { returnId: string 
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
       await assertOrderRecurrenceUnlocked(tx, order, 'return')
 
+      const workflowPolicy = await enforceSalesDocumentWorkflowPolicy(ctx, order, 'return')
+
       const orderLines = await findWithDecryption(
         tx,
         SalesOrderLine,
@@ -715,10 +721,15 @@ const createReturnCommand: CommandHandler<ReturnCreateInput, { returnId: string 
       )
       const lineMap = new Map(orderLines.map((line) => [line.id, line]))
 
-      const shippedByLine = await loadShippedQuantityByLine(tx, order.id, {
-        tenantId: input.tenantId,
-        organizationId: input.organizationId,
-      })
+      const shippedByLine = await loadShippedQuantityByLine(
+        tx,
+        order.id,
+        {
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+        },
+        workflowPolicy ? { allowedShipmentStatuses: workflowPolicy.returnableShipmentStatuses } : undefined,
+      )
 
       requested.forEach(({ orderLineId, quantity }) => {
         const line = lineMap.get(orderLineId)
@@ -982,7 +993,8 @@ const updateReturnCommand: CommandHandler<ReturnUpdateInput, { returnId: string 
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadReturnHeaderSnapshot(em, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      const { translate } = await resolveTranslations()
+      ensureTenantScope(ctx, snapshot.tenantId, translate('sales.returns.notFound', 'Return not found.'))
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1108,7 +1120,8 @@ const deleteReturnCommand: CommandHandler<ReturnDeleteInput, { returnId: string 
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadReturnSnapshot(em, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      const { translate } = await resolveTranslations()
+      ensureTenantScope(ctx, snapshot.tenantId, translate('sales.returns.notFound', 'Return not found.'))
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}

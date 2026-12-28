@@ -1,3 +1,12 @@
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
+}))
+
+import { reportAiAssistantError } from '../../../../../../lib/report-ai-assistant-error'
+
+jest.mock('../../../../../../lib/report-ai-assistant-error')
+
 import { z } from 'zod'
 
 const authMock = jest.fn()
@@ -23,7 +32,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => attachmentFindMock(...args),
-  findOneWithDecryption: jest.fn(),
+  findOneWithDecryption: jest.fn(async (_em, _model, filter) => filter.isConfirmed ? { id: 'user-1' } : null),
 }))
 
 const filterAttachmentRowsByOwnerAccessMock = jest.fn(async (_principal: unknown, rows: unknown[]) => ({ allowed: rows, denied: [] }))
@@ -207,7 +216,7 @@ describe('POST /api/ai/actions/:id/confirm route (Step 5.8)', () => {
               required.every((feature) => granted.includes(feature)),
           }
         }
-        if (name === 'em') return {}
+        if (name === 'em') return { find: async () => [] }
         if (name === 'eventBus') return { emitEvent: jest.fn().mockResolvedValue(undefined) }
         return null
       },
@@ -730,7 +739,7 @@ describe('POST /api/ai/actions/:id/confirm route (Step 5.8)', () => {
     expect(row.executionResult).toEqual(expected)
     expect(repoGetByIdMock).toHaveBeenCalledWith(PENDING_ACTION_ID, { tenantId: 'tenant-1', organizationId: 'org-1' })
     expect(handler).toHaveBeenCalledTimes(1)
-    expect(repoSetStatusMock.mock.calls.map((call) => call[1])).toEqual(['confirmed', 'executing', 'failed'])
+    expect(repoSetStatusMock.mock.calls.map((call) => call[1])).toEqual(['executing', 'failed'])
   })
 
   describe('owner / approver visibility', () => {
@@ -841,11 +850,19 @@ describe('POST /api/ai/actions/:id/confirm route (Step 5.8)', () => {
   })
 
   it('500 confirm_internal_error when the repo throws unexpectedly', async () => {
-    repoGetByIdMock.mockRejectedValueOnce(new Error('db down'))
+    const failure = new Error('Mock repository failure')
+    repoGetByIdMock.mockRejectedValueOnce(failure)
 
-    const response = await POST(buildRequest() as any, buildContext(PENDING_ACTION_ID))
+    const response = await POST(
+      buildRequest() as Parameters<typeof POST>[0],
+      buildContext(PENDING_ACTION_ID),
+    )
+
     expect(response.status).toBe(500)
-    const body = await response.json()
-    expect(body.code).toBe('confirm_internal_error')
+    expect(await response.json()).toEqual({
+      error: 'Failed to confirm pending action.',
+      code: 'confirm_internal_error',
+    })
+    expect(reportAiAssistantError).toHaveBeenCalledWith(failure, 'ai_assistant.pending_action_confirm_failed')
   })
 })

@@ -34,7 +34,11 @@ jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
   useSearchParams: () => ({ get: () => null }),
 }))
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate, useLocale: () => 'en' }))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
+  useT: () => mockTranslate,
+  useLocale: () => 'en',
+  useOptionalLocale: () => 'en',
+}))
 jest.mock('@open-mercato/shared/lib/logger', () => ({ createLogger: () => ({ error: jest.fn() }) }))
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -114,6 +118,32 @@ describe('CreateCatalogProductPage media readiness', () => {
     expect(createCrudMock).toHaveBeenCalledWith('catalog/prices', expect.objectContaining({
       priceKindId: 'sale', unitPriceNet: '0',
     }))
+  })
+
+  it('passes currencyCode to variant price inputs for 0- and 3-decimal placeholders', async () => {
+    readApiResultMock.mockResolvedValueOnce({ items: [
+      { id: 'jpy', code: 'jpy', title: 'Japan', displayMode: 'excluding-tax', currencyCode: 'JPY' },
+      { id: 'kwd', code: 'kwd', title: 'Kuwait', displayMode: 'excluding-tax', currencyCode: 'KWD' },
+    ] } as never)
+    await act(async () => { render(<CreateCatalogProductPage />) })
+    const form = mockForm!
+    const builder = form.groups[0].component!({
+      values: { ...form.initialValues, title: 'Multi-currency product' },
+      setValue: jest.fn(),
+      errors: {},
+    } as CrudFormGroupComponentProps)
+    const { container, getByRole } = render(<>{builder}</>)
+    fireEvent.click(getByRole('button', { name: 'Variants' }))
+    const jpyInput = within(container).getByPlaceholderText('0')
+    const kwdInput = within(container).getByPlaceholderText('0.000')
+    expect(jpyInput).toBeTruthy()
+    expect(kwdInput).toBeTruthy()
+    fireEvent.input(jpyInput, { target: { value: '246' } })
+    fireEvent.blur(jpyInput)
+    expect(jpyInput).toHaveValue('246')
+    fireEvent.input(kwdInput, { target: { value: '246' } })
+    fireEvent.blur(kwdInput)
+    expect(kwdInput).toHaveValue('246.000')
   })
 
   it.each(['success', 'HTTP failure', 'transit failure', 'short acknowledgement'] as const)(

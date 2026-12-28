@@ -28,6 +28,7 @@ const WARMUP_ENV_KEYS = [
   'QUERY_INDEX_WARMUP_CONCURRENCY',
   'QUERY_INDEX_WARMUP_STAGGER_MS',
   'QUERY_INDEX_WARMUP_THROTTLE_MS',
+  'OM_QUERY_INDEX_ENTITY_BLOCKLIST',
 ] as const
 
 function createContext() {
@@ -181,5 +182,44 @@ describe('query_index coverage warmup burst spreading', () => {
     const primeOrder = mockPrimeColumnCache.mock.invocationCallOrder[0]
     const firstEmitOrder = emit.mock.invocationCallOrder[0]
     expect(primeOrder).toBeLessThan(firstEmitOrder)
+  })
+
+  it('skips entities listed in OM_QUERY_INDEX_ENTITY_BLOCKLIST from snapshot reads, column priming, and refresh emits', async () => {
+    const entityIds = mockFlattenSystemEntityIds()
+    const [excludedA, excludedB, ...remaining] = entityIds
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = ` ${excludedA}, ${excludedB} `
+    const { ctx, emit } = createContext()
+
+    await handleWarmup({ tenantId: null }, ctx)
+
+    expect(mockReadCoverageSnapshots).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ entityTypes: remaining }),
+    )
+    const checks = mockPrimeColumnCache.mock.calls[0][1] as Array<{ table: string; column: string }>
+    expect(checks.some((check) => check.table === `${excludedA}_table`)).toBe(false)
+    expect(checks.some((check) => check.table === `${excludedB}_table`)).toBe(false)
+    const delays = delaysByEntity(emit)
+    expect(Object.keys(delays)).not.toContain(excludedA)
+    expect(Object.keys(delays)).not.toContain(excludedB)
+    expect(Object.keys(delays).sort()).toEqual([...remaining].sort())
+  })
+
+  it('skips default-excluded entities when OM_QUERY_INDEX_ENTITY_BLOCKLIST is unset and restores them on -entity opt-out', async () => {
+    const baseEntities = mockFlattenSystemEntityIds()
+    const defaultExcluded = 'customers:customer_interaction'
+    mockFlattenSystemEntityIds.mockReturnValue([...baseEntities, defaultExcluded])
+    delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+    const first = createContext()
+
+    await handleWarmup({ tenantId: null }, first.ctx)
+
+    expect(Object.keys(delaysByEntity(first.emit))).not.toContain(defaultExcluded)
+
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = `-${defaultExcluded}`
+    const second = createContext()
+    await handleWarmup({ tenantId: 'tenant-opt-out' }, second.ctx)
+
+    expect(Object.keys(delaysByEntity(second.emit))).toContain(defaultExcluded)
   })
 })

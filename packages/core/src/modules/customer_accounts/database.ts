@@ -9,6 +9,7 @@ export const databaseDeclarations: DatabaseModuleDeclarations = {
       || (queue === 'domain-tls-retry' && workerIds[0] === 'customer_accounts:domain-tls-retry')
       || (queue === 'customer-accounts-cleanup-sessions' && workerIds[0] === 'customer_accounts:cleanup-expired-sessions')
       || (queue === 'customer-accounts-cleanup-tokens' && workerIds[0] === 'customer_accounts:cleanup-expired-tokens')
+      || (queue === 'customer-accounts-deletion-cleanup' && workerIds[0] === 'customer_accounts:reconcile-deletion-cleanups')
     ),
     resolve: async ({ queue }) => ({ kind: 'maintenance', tenantId: null, source: 'maintenance', operation: queue }),
   }],

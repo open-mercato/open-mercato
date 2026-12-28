@@ -11,7 +11,9 @@ import type {
   AvailabilityState,
 } from '@open-mercato/shared/lib/availability'
 import { formatCurrency } from '@open-mercato/ui/utils/format'
+import { serializeMoney } from '@open-mercato/shared/lib/money'
 import type { MoneyInput } from '@open-mercato/shared/lib/money'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CatalogProductPrice } from '@open-mercato/core/modules/catalog/data/entities'
 import { buildPriceRowFilter, resolvePriceVariantId } from '@open-mercato/core/modules/catalog/lib/pricing'
 import type { PriceRow, PricingContext } from '@open-mercato/core/modules/catalog/lib/pricing'
@@ -33,6 +35,9 @@ import type { CartPriceChange } from './reprice'
 import { resolveCartWarningMessage } from './warningMessages'
 import { resolveCartCurrencyDecimalPlaces, resolvedPriceString } from './exactPricing'
 import { hasUnitPriceOverride, readUnitPriceOverride } from './unitPriceOverride'
+import { approvalForCart, approvalQualifies, computeGoodsGrossExact } from './approvalGate'
+import type { CartApprovalService, CartGateApprovalView } from './approvalGate'
+import { resolveCartApprovalServiceBestEffort } from './approvalLifecycle'
 
 // Step 5.2 — PLAN.md's own plan-correction note: Step 4.5's `commands/cart.ts` deferred
 // building "the richer public `CartView` envelope (§10.1 ... that lands with the routes and
@@ -304,8 +309,30 @@ function buildNextTierView(resolved: ResolvedLinePrice, cart: Cart): CartLineNex
 // §10.1 response envelope
 // ---------------------------------------------------------------------------
 
-/** `{ id; status } | null` — §10.1's own shape. See `buildCartResponseEnvelope`'s doc comment for the `status` judgment call. */
-export type CartApprovalView = { id: string; status: string } | null
+/**
+ * §10.1 (rev 10.19): the cart's approval, read live through `customer_groups`' request-root
+ * approval service (§9a.4). `null` when `approvalId` is null, the service is absent, or the
+ * approval is missing or another subject's.
+ */
+export type CartApprovalView = {
+  id: string
+  status: string
+  amountGross: string
+  currencyCode: string
+  qualifies: boolean
+} | null
+
+/**
+ * §10.1 (rev 10.19 — RL-65): whether `POST /current/request-approval` can succeed. Non-null only
+ * while `requiresApproval` is true and no qualifying approval exists.
+ */
+export type CartApprovalRequestView = {
+  requestable: boolean
+  notRequestableReason: 'company_required' | null
+} | null
+
+export const CART_VIEW_APPROVAL_READ_FAILED = 'cart.view_approval_read_failed'
+export const CART_VIEW_APPROVAL_ELIGIBILITY_FAILED = 'cart.view_approval_eligibility_failed'
 
 /**
  * §10.1's `promotions: AppliedPromotionView[]` — one entry per `CartPromotionApplication`
@@ -341,6 +368,8 @@ export type CartView = {
   promotions: AppliedPromotionView[]
   requiresApproval: boolean
   approval: CartApprovalView
+  approvalRequest: CartApprovalRequestView
+  awaitingApprovalSince: Date | null
   itemCount: number
   lineCount: number
   expiresAt: Date
@@ -422,6 +451,71 @@ async function buildAppliedPromotionViews(
   return views
 }
 
+async function readLiveApproval(
+  service: CartApprovalService,
+  cart: Cart,
+  scope: CartViewScope,
+): Promise<CartGateApprovalView | null> {
+  if (!cart.approvalId) return null
+  try {
+    return approvalForCart(await service.getApproval({ scope, approvalId: cart.approvalId }), cart.id)
+  } catch (error) {
+    reportTelemetryError(error, { module: 'cart', code: CART_VIEW_APPROVAL_READ_FAILED })
+    return null
+  }
+}
+
+async function readApprovalRequestable(
+  service: CartApprovalService,
+  cart: Cart,
+  scope: CartViewScope,
+): Promise<NonNullable<CartApprovalRequestView>> {
+  const requestable = { requestable: true, notRequestableReason: null }
+  if (!service.checkRequestEligibility || !cart.customerUserId) return requestable
+  try {
+    const eligibility = await service.checkRequestEligibility({
+      scope,
+      buyer: { customerIds: cart.customerIds ?? [] },
+      requestedBy: { actorType: 'customer_user', actorId: cart.customerUserId },
+    })
+    return eligibility.eligible ? requestable : { requestable: false, notRequestableReason: eligibility.reason }
+  } catch (error) {
+    reportTelemetryError(error, { module: 'cart', code: CART_VIEW_APPROVAL_ELIGIBILITY_FAILED })
+    return requestable
+  }
+}
+
+/**
+ * §10.1 `approval` and `approvalRequest` (rev 10.19): one live read of the cart's approval and,
+ * while the cart still needs one, one eligibility read. Never throws: a failing read is reported
+ * and degrades to no approval and a requestable cart.
+ */
+async function buildApprovalViews(
+  container: AppContainer,
+  cart: Cart,
+  scope: CartViewScope,
+): Promise<{ approval: CartApprovalView; approvalRequest: CartApprovalRequestView }> {
+  if (!cart.approvalId && !cart.requiresApproval) return { approval: null, approvalRequest: null }
+  const service = resolveCartApprovalServiceBestEffort(container)
+  const gateApproval = service ? await readLiveApproval(service, cart, scope) : null
+  const goodsGrossExact = computeGoodsGrossExact(cart.totals)
+  const qualifies = approvalQualifies({ approval: gateApproval, cartCurrencyCode: cart.currencyCode, goodsGrossExact })
+  const approval: CartApprovalView = gateApproval
+    ? {
+        id: gateApproval.id,
+        status: gateApproval.status,
+        amountGross: serializeMoney(gateApproval.amountGross).amount,
+        currencyCode: gateApproval.amountGross.currency.code,
+        qualifies,
+      }
+    : null
+  if (!cart.requiresApproval || qualifies) return { approval, approvalRequest: null }
+  const approvalRequest = service
+    ? await readApprovalRequestable(service, cart, scope)
+    : { requestable: true, notRequestableReason: null }
+  return { approval, approvalRequest }
+}
+
 export type BuildCartResponseEnvelopeParams = {
   container: AppContainer
   cartId: string
@@ -458,12 +552,8 @@ export type BuildCartResponseEnvelopeParams = {
  * no cheaper path that still threads already-loaded data through.
  *
  * Judgment calls (documented here since no later step owns them):
- * - `approval`: `Cart.approvalId`/`requiresApproval` exist, but no approval ENTITY or status
- *   field exists anywhere in this worktree yet (`commands/cart.ts`'s own comment on
- *   `approvalId`: "not yet a real entity in this repo"). `status: 'pending'` is the only
- *   state reachable today — nothing can resolve or reject an approval yet — so it is the
- *   literal used whenever `approvalId` is non-null; `approval` is `null` otherwise, per
- *   §10.1's own `{ id; status } | null` shape (never omitted).
+ * - `approval`/`approvalRequest`: read live through `customer_groups`' approval service
+ *   (`buildApprovalViews`), never from the stored row alone, and never omitted.
  * - `itemCount`/`lineCount`: no storefront cart-like view in this worktree's `ecommerce`
  *   module to borrow a precedent from (checked). The obvious reading: `lineCount` is the
  *   number of non-deleted `CartLine` rows; `itemCount` sums their quantities (a cart with one
@@ -570,7 +660,7 @@ export async function buildCartResponseEnvelope(params: BuildCartResponseEnvelop
 
   const lineCount = lineViews.length
   const itemCount = lines.reduce((sum, line) => sum + Number(line.quantity), 0)
-  const approval: CartApprovalView = cart.approvalId ? { id: cart.approvalId, status: 'pending' } : null
+  const { approval, approvalRequest } = await buildApprovalViews(params.container, cart, scope)
 
   const promotionApplications = (await findWithDecryption(
     em,
@@ -593,6 +683,8 @@ export async function buildCartResponseEnvelope(params: BuildCartResponseEnvelop
     promotions,
     requiresApproval: cart.requiresApproval,
     approval,
+    approvalRequest,
+    awaitingApprovalSince: cart.awaitingApprovalSince ?? null,
     itemCount,
     lineCount,
     expiresAt: cart.expiresAt,

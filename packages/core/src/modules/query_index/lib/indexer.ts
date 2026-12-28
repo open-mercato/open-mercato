@@ -1,3 +1,4 @@
+import { isReservedSystemEntityType } from '@open-mercato/shared/lib/entities/system-entities'
 import { isQueryIndexEntityExcluded } from './entity-exclusions'
 import { randomUUID } from 'node:crypto'
 import { resolveQueryIndexSourceTableMetadata } from './subscriber-scope'
@@ -104,7 +105,7 @@ async function recordTokenMaintenanceFailure(em: EntityManager, scope: BuildDocP
 }
 
 export async function buildIndexDoc(em: EntityManager, params: BuildDocParams): Promise<Record<string, any> | null> {
-  if (isQueryIndexEntityExcluded(params.entityType)) return null
+  if (isQueryIndexEntityExcluded(params.entityType) || isReservedSystemEntityType(params.entityType)) return null
   const db = params.trx ?? (em as any).getKysely()
   const baseTable = resolveEntityTableName(em, params.entityType)
 
@@ -639,7 +640,7 @@ export async function reindexSearchTokensForRecord(
   },
 ): Promise<void> {
   const db = args.trx ?? (em as any).getKysely()
-  if (!args.doc || isQueryIndexEntityExcluded(args.entityType)) {
+  if (!args.doc || isQueryIndexEntityExcluded(args.entityType) || isReservedSystemEntityType(args.entityType)) {
     await deleteSearchTokensForRecord(db, {
       entityType: args.entityType,
       recordId: args.recordId,
@@ -648,6 +649,8 @@ export async function reindexSearchTokensForRecord(
     }, { trx: args.trx })
     return
   }
+  const searchConfig = resolveSearchConfig()
+  if (!searchConfig.enabled) return
   const effectiveTrx = args.trx ?? ((db as { isTransaction?: boolean }).isTransaction === true ? db : undefined)
   const encryption = resolveTenantEncryptionService(em as any)
   const decryptStatus: DecryptStatus = {}
@@ -689,11 +692,9 @@ export async function reindexSearchTokensForRecord(
   }
   // Rebuilt on the decrypted document: the aggregate stored in `entity_indexes` was
   // composed from the row as it sits at rest, so for every encryption-mapped field it
-  // holds ciphertext no user query can ever match (#5625). `resolveSearchConfig` re-parses
-  // the environment on every call, so it is resolved once and threaded into both the
-  // rebuild and the token writer — that also makes the aggregate's blocklist filter and
-  // the per-field one provably read the same snapshot, as the batch path already does.
-  const searchConfig = resolveSearchConfig()
+  // holds ciphertext no user query can ever match (#5625). `searchConfig` was resolved
+  // once at entry and is threaded into both the rebuild and the token writer so the
+  // aggregate's blocklist filter and the per-field one provably read the same snapshot.
   const searchDoc = rebuildAggregateSearchField(omitCustomerLookupHashes(tokenDoc, args.entityType), {
     entityType: args.entityType,
     config: searchConfig,

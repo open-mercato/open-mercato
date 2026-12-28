@@ -136,7 +136,11 @@ describe('approval e-mail recipients (real encryption)', () => {
     const tenantId = randomUUID()
     const service = createEncryptionService()
     const undecryptable = await service.encryptEntityPayload(CUSTOMER_USER_MAP.entityId, { email: 'leak@example.com' }, tenantId)
-    const corrupted = String(undecryptable.email).replace(/^(.{8})./, (_match, head: string) => `${head}${head[0] === 'A' ? 'B' : 'A'}`)
+    const original = String(undecryptable.email)
+    const corrupted = original.replace(/^(.{8})(.)/, (_match, head: string, character: string) =>
+      `${head}${character === 'A' ? 'B' : 'A'}`,
+    )
+    expect(corrupted).not.toBe(original)
     const good = await service.encryptEntityPayload(CUSTOMER_USER_MAP.entityId, { email: 'good@example.com' }, tenantId)
     const context = contextFor(tenantId)
     const { em } = makeDomainEm([

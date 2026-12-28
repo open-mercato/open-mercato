@@ -1,8 +1,8 @@
-import packageMetadata from '../package.json'
 import {
   defineRateLimitAdmissionProviderRegistration,
   RATE_LIMIT_ADMISSION_PROVIDER_CONTRACT_VERSION,
   type RateLimitAdmissionProviderDefinition,
+  type RateLimitAdmissionProviderPackageMetadata,
   type RateLimitAdmissionProviderRegistration,
 } from '@open-mercato/shared/lib/ratelimit/admission'
 import {
@@ -49,11 +49,22 @@ function createDisabledStandInDefinition(): RateLimitAdmissionProviderDefinition
  * (`OM_ENABLE_ENTERPRISE_MODULES` + `OM_ENABLE_ENTERPRISE_MODULES_RATE_LIMIT_PROVIDERS`)
  * is closed, `load()` returns a disabled stand-in definition and `settings()` is never called.
  */
+const PACKAGE_METADATA: RateLimitAdmissionProviderPackageMetadata = Object.freeze({
+  name: '@open-mercato/enterprise-rate-limit-vercel-firewall',
+  openMercato: Object.freeze({
+    rateLimitAdmissionProvider: Object.freeze({
+      contractVersion: RATE_LIMIT_ADMISSION_PROVIDER_CONTRACT_VERSION,
+      id: VERCEL_FIREWALL_ADMISSION_PROVIDER_ID,
+      edition: 'enterprise',
+    }),
+  }),
+})
+
 export function vercelFirewallRateLimitAdmissionRegistration(
   options: VercelFirewallRegistrationOptions,
 ): RateLimitAdmissionProviderRegistration<VercelFirewallAdmissionSettingsInput | undefined> {
   return defineRateLimitAdmissionProviderRegistration<VercelFirewallAdmissionSettingsInput | undefined>({
-    packageMetadata,
+    packageMetadata: PACKAGE_METADATA,
     load: async () => {
       if (!isEnterpriseRateLimitProvidersEnabled(process.env)) {
         return createDisabledStandInDefinition()

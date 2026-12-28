@@ -3,7 +3,8 @@ import path from 'node:path'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { CommandBus, commandRegistry } from '@open-mercato/shared/lib/commands'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
-import { readPreferredIdOrder } from '@open-mercato/shared/lib/query/types'
+import { readPreferredSearchOrder } from '@open-mercato/shared/lib/query/types'
+import { PRODUCT_SEARCH_COLUMNS } from '../lib/productSearch'
 import {
   buildProductFilters,
   compareProductSearchRelevance,
@@ -49,20 +50,8 @@ describe('CRUD 1.0 review fixes — core coverage (CRUD-05, CRUD-09, CRUD-10, CR
 
   describe('CRUD-05: exact SKU ranking before pagination and both sort parameter pairs', () => {
     it.each([8, 10, 100])(
-      'ranks exact SKU ahead of %i prefix matches ordered earlier by ID, without duplicates across pages',
-      async (prefixCount) => {
-        const prefixRows = Array.from({ length: prefixCount }, (_, idx) => ({
-          id: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
-          sku: `D01-${String(idx + 1).padStart(3, '0')}`,
-          title: `Desk ${String(idx + 1).padStart(3, '0')}`,
-        }))
-        const exactRow = {
-          id: `00000000-0000-4000-8000-${String(prefixCount + 999).padStart(12, '0')}`,
-          sku: 'D01',
-          title: 'Zebra Desk',
-        }
-        ;(findWithDecryption as jest.Mock).mockResolvedValueOnce([...prefixRows, exactRow])
-
+      'attaches SQL preferredSearchOrder and $accentSearch without materializing %i matching IDs upfront',
+      async () => {
         const ctx: any = {
           auth: { tenantId: 'tenant-1', orgId: 'org-1' },
           selectedOrganizationId: 'org-1',
@@ -75,19 +64,17 @@ describe('CRUD 1.0 review fixes — core coverage (CRUD-05, CRUD-09, CRUD-10, CR
           { page: 1, pageSize: 8, search: 'D01' } as any,
           ctx,
         )
-        const orderedIds = readPreferredIdOrder(filters)
-        expect(orderedIds).toBeDefined()
-        expect(orderedIds).toHaveLength(prefixCount + 1)
-        expect(orderedIds![0]).toBe(exactRow.id)
-        expect(new Set(orderedIds).size).toBe(prefixCount + 1)
-
-        // Slicing into pages of 8 yields exact SKU on page 1 and zero duplicates/missing IDs
-        const pages: string[][] = []
-        for (let offset = 0; offset < orderedIds!.length; offset += 8) {
-          pages.push(orderedIds!.slice(offset, offset + 8))
-        }
-        expect(pages[0]).toContain(exactRow.id)
-        expect(pages.flat()).toEqual(orderedIds)
+        expect(findWithDecryption).not.toHaveBeenCalled()
+        expect(filters.$accentSearch).toEqual({
+          columns: [...PRODUCT_SEARCH_COLUMNS],
+          term: 'D01',
+        })
+        expect(filters.id).toBeUndefined()
+        expect(readPreferredSearchOrder(filters)).toEqual({
+          columns: ['title', 'sku'],
+          term: 'D01',
+          tiebreakColumn: 'title',
+        })
       },
     )
 
@@ -96,15 +83,10 @@ describe('CRUD 1.0 review fixes — core coverage (CRUD-05, CRUD-09, CRUD-10, CR
       expect(hasExplicitProductSort({ search: 'D01', sortField: 'title', sortDir: 'asc' })).toBe(true)
       expect(hasExplicitProductSort({ search: 'D01', sort: 'title', order: 'asc' })).toBe(true)
 
-      const candidates = [
-        { id: '00000000-0000-4000-8000-000000000001', sku: 'D01-1', title: 'Alpha' },
-        { id: '00000000-0000-4000-8000-000000000002', sku: 'D01', title: 'Beta' },
-      ]
       for (const explicitQuery of [
         { page: 1, pageSize: 8, search: 'D01', sortField: 'title', sortDir: 'asc' },
         { page: 1, pageSize: 8, search: 'D01', sort: 'title', order: 'asc' },
       ]) {
-        ;(findWithDecryption as jest.Mock).mockResolvedValueOnce(candidates)
         const ctx: any = {
           auth: { tenantId: 'tenant-1', orgId: 'org-1' },
           selectedOrganizationId: 'org-1',
@@ -112,7 +94,7 @@ describe('CRUD 1.0 review fixes — core coverage (CRUD-05, CRUD-09, CRUD-10, CR
           container: { resolve: () => ({ fork: () => ({}) }) },
         }
         const filters = await buildProductFilters(explicitQuery as any, ctx)
-        expect(readPreferredIdOrder(filters)).toBeUndefined()
+        expect(readPreferredSearchOrder(filters)).toBeUndefined()
       }
     })
 
@@ -274,6 +256,9 @@ describe('CRUD 1.0 review fixes — core coverage (CRUD-05, CRUD-09, CRUD-10, CR
         em: asValue(em),
         dataEngine: asValue(dataEngine),
         actionLogService: asValue(actionLogService),
+        rbacService: asValue({
+          resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+        }),
       })
       const tenantId = '22222222-2222-4222-8222-222222222222'
       const ctx: any = {

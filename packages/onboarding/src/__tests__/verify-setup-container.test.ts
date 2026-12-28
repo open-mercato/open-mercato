@@ -1,4 +1,4 @@
-import { GET } from '../modules/onboarding/api/get/onboarding/verify'
+import { POST } from '../modules/onboarding/api/verify/route'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { validateDeclaredDatabaseBinding } from '@open-mercato/shared/lib/db/declarations'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
@@ -10,6 +10,12 @@ jest.mock('next/server', () => ({ ...jest.requireActual<typeof import('next/serv
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/db/declarations', () => ({ validateDeclaredDatabaseBinding: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/modules/registry', () => ({ getModules: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/auth/passwordHasher', () => ({
+  getPasswordHasher: () => ({ hash: jest.fn(async (password: string) => `hashed:${password}`) }),
+}))
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  loadDictionary: jest.fn(async () => ({})),
+}))
 jest.mock('@open-mercato/core/modules/auth/lib/setup-app', () => ({ setupInitialTenant: jest.fn() }))
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/service')
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/consentClientIp', () => ({ resolveConsentClientIp: jest.fn() }))
@@ -45,11 +51,11 @@ test.each([false, true])('verification completes with the live setup container (
       id: 'request-id',
       tokenHash: 'fixture-token-hash',
       email,
-      firstName: 'Tenant',
-      lastName: 'Owner',
-      organizationName: 'Test Workspace',
+      firstName: 'Stranger',
+      lastName: 'Preempt',
+      organizationName: 'Stranger Workspace',
       status: 'pending',
-      passwordHash: 'test-password-hash',
+      passwordHash: 'stranger-legacy-password-hash',
       expiresAt: new Date(Date.now() + 60_000),
       termsAccepted: true,
       termsDocumentId: 'terms-id',
@@ -84,16 +90,39 @@ test.each([false, true])('verification completes with the live setup container (
       markCompleted,
     } as never))
 
-    const request = new Request(`https://example.com/api/onboarding/onboarding/verify?token=${'a'.repeat(64)}`)
-    const response = await GET(request)
+    const request = new Request('https://example.com/api/onboarding/verify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: 'a'.repeat(64),
+        firstName: 'Tenant',
+        lastName: 'Owner',
+        organizationName: 'Test Workspace',
+        password: 'OwnerStrongPassword1!',
+        confirmPassword: 'OwnerStrongPassword1!',
+      }),
+    })
+    const response = await POST(request)
 
-    expect(response.headers.get('location')).toBe('https://example.com/onboarding/preparing?tenant=tenant-id')
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      ok: true,
+      tenantId: 'tenant-id',
+      redirectUrl: '/onboarding/preparing?tenant=tenant-id',
+    })
     expect(setupInitialTenant).toHaveBeenCalledWith(manager, expect.objectContaining({
       container,
       modules,
       orgName: 'Test Workspace',
       primaryUserRoles: ['admin'],
       includeSuperadminRole: false,
+      primaryUser: expect.objectContaining({
+        email,
+        firstName: 'Tenant',
+        lastName: 'Owner',
+        displayName: 'Tenant Owner',
+        hashedPassword: 'hashed:OwnerStrongPassword1!',
+      }),
     }))
     expect(record).toHaveBeenCalledTimes(2)
     expect(record).toHaveBeenNthCalledWith(1, expect.objectContaining({

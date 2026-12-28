@@ -4,7 +4,7 @@ import * as React from 'react'
 import { useUrlSearchState } from '@open-mercato/ui/backend/hooks/useUrlSearchState'
 import { extensionPoints } from '@open-mercato/core/modules/messages/extension-points'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
@@ -19,12 +19,13 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { BRIDGE_RECONNECTED_EVENT_ID, useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { useAppEventCoalesced } from '@open-mercato/ui/backend/injection/useAppEventCoalesced'
-import { Archive, ChevronDown, FilePenLine, Inbox, Layers, Send } from 'lucide-react'
+import { Archive, ChevronDown, Clock, FilePenLine, Inbox, Info, Layers, Send } from 'lucide-react'
 import { getMessageUiComponentRegistry } from './utils/typeUiRegistry'
 import { DefaultMessageListItem } from './defaults/DefaultMessageListItem'
 import { getMessageListParticipantLabel } from './messageListLabels'
 import { toErrorMessage } from './message-detail/utils'
 import { useMessagesInboxBulkActions, type MessageFolder } from './useMessagesInboxBulkActions'
+import { messageDetailHref, messageListHref, parseMessageFolder } from './messageFolderRoutes'
 import {
   buildMessagesInboxFilters,
   buildMessagesListParams,
@@ -51,9 +52,11 @@ type MessageListItem = {
   hasAttachments: boolean
   attachmentCount: number
   recipientCount?: number
+  recipientSummary?: { labels: string[]; total: number } | null
   hasActions: boolean
   actionTaken?: string | null
   sentAt?: string | null
+  scheduledAt?: string | null
   readAt?: string | null
   threadId?: string | null
 }
@@ -101,7 +104,8 @@ export function MessagesInboxPageClient() {
   // Reconnect means events were missed while offline, so it refreshes uncoalesced.
   useAppEvent(BRIDGE_RECONNECTED_EVENT_ID, invalidateMessageListQueries, [invalidateMessageListQueries])
 
-  const [folder, setFolder] = React.useState<MessageFolder>('inbox')
+  const searchParams = useSearchParams()
+  const [folder, setFolder] = React.useState<MessageFolder>(() => parseMessageFolder(searchParams?.get('folder')))
   const [folderMenuOpen, setFolderMenuOpen] = React.useState(false)
   const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
@@ -297,29 +301,32 @@ export function MessagesInboxPageClient() {
         const ComponentToUse = ListItemComponent || DefaultMessageListItem
 
         return (
-          <ComponentToUse
-            message={{
-              id: item.id,
-              type: item.type,
-              typeLabel: messageTypeLabelMap[item.type] ?? item.type,
-              subject: item.subject,
-              body: item.bodyPreview,
-              bodyFormat: 'text' as const,
-              priority: (item.priority as 'low' | 'normal' | 'high' | 'urgent') ?? 'normal',
-              sentAt: item.sentAt ? new Date(item.sentAt) : null,
-              isDraft: item.isDraft,
-              senderName: getMessageListParticipantLabel(item, folder, t),
-              hasObjects: item.hasObjects,
-              objectCount: item.objectCount,
-              hasAttachments: item.hasAttachments,
-              attachmentCount: item.attachmentCount,
-              recipientCount: item.recipientCount ?? 0,
-              hasActions: item.hasActions,
-              actionTaken: item.actionTaken ?? null,
-              unread: item.status === 'unread',
-            }}
-            onClick={() => router.push(`/backend/messages/${item.id}`)}
-          />
+          <div className="min-w-0 w-full overflow-hidden" data-message-list-item="">
+            <ComponentToUse
+              message={{
+                id: item.id,
+                type: item.type,
+                typeLabel: messageTypeLabelMap[item.type] ?? item.type,
+                subject: item.subject,
+                body: item.bodyPreview,
+                bodyFormat: 'text' as const,
+                priority: (item.priority as 'low' | 'normal' | 'high' | 'urgent') ?? 'normal',
+                sentAt: item.sentAt ? new Date(item.sentAt) : null,
+                isDraft: item.isDraft,
+                scheduledAt: item.scheduledAt ? new Date(item.scheduledAt) : null,
+                senderName: getMessageListParticipantLabel(item, folder, t),
+                hasObjects: item.hasObjects,
+                objectCount: item.objectCount,
+                hasAttachments: item.hasAttachments,
+                attachmentCount: item.attachmentCount,
+                recipientCount: item.recipientCount ?? 0,
+                hasActions: item.hasActions,
+                actionTaken: item.actionTaken ?? null,
+                unread: item.status === 'unread',
+              }}
+              onClick={() => router.push(messageDetailHref(item.id, folder))}
+            />
+          </div>
         )
       },
     },
@@ -329,6 +336,7 @@ export function MessagesInboxPageClient() {
     { id: 'inbox' as const, label: t('messages.folder.inbox', 'Inbox'), icon: Inbox },
     { id: 'sent' as const, label: t('messages.folder.sent', 'Sent'), icon: Send },
     { id: 'drafts' as const, label: t('messages.folder.drafts', 'Drafts'), icon: FilePenLine },
+    { id: 'scheduled' as const, label: t('messages.folder.scheduled', 'Scheduled'), icon: Clock },
     { id: 'archived' as const, label: t('messages.folder.archived', 'Archived'), icon: Archive },
     { id: 'all' as const, label: t('messages.folder.all', 'All'), icon: Layers },
   ], [t])
@@ -362,7 +370,21 @@ export function MessagesInboxPageClient() {
   const totalPages = listQuery.data?.totalPages ?? 0
 
   return (
-    <div className="min-w-0 max-w-full space-y-4 [&_.isolate]:overflow-x-auto">
+    <div className="min-w-0 max-w-full space-y-4 [&_.isolate]:overflow-x-auto [&_td:has([data-message-list-item])]:w-full [&_td:has([data-message-list-item])]:max-w-0">
+      {canUseMessageActions && folder === 'all' ? (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+        >
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-status-info-icon" aria-hidden />
+          <span>
+            {t(
+              'messages.bulk.allUnavailable',
+              'Bulk actions are unavailable in All because it mixes sent, received, and draft messages. Switch to Inbox, Archived, Sent, or Drafts to select messages in bulk.',
+            )}
+          </span>
+        </div>
+      ) : null}
       <DataTable
         title={t('messages.title', 'Messages')}
         titleHeadingLevel={1}
@@ -436,6 +458,7 @@ export function MessagesInboxPageClient() {
                         className={`w-full justify-start h-auto px-2 py-1.5 text-sm font-normal ${isActive ? 'bg-accent/60' : ''}`}
                         onClick={() => {
                           setFolder(option.id)
+                          router.replace(messageListHref(option.id, searchParams?.toString()), { scroll: false })
                           setPage(1)
                           setFolderMenuOpen(false)
                         }}
@@ -456,7 +479,7 @@ export function MessagesInboxPageClient() {
           </div>
         }
         onRowClick={(row) => {
-          router.push(`/backend/messages/${row.id}`)
+          router.push(messageDetailHref(row.id, folder))
         }}
         emptyState={(
           <ListEmptyState

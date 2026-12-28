@@ -88,9 +88,10 @@ test('TC-CRM-8500: Customer Tasks hides source IDs and preserves record links', 
     await expect(externalRow.getByText(externalTitle, { exact: true })).toBeVisible();
     for (const row of [canonicalRow, externalRow]) {
       await expect(row.getByText(/customers:interaction|example:todo/)).toHaveCount(0);
-      await expect(row.getByRole('link', { name: 'View record' })).toHaveAttribute('href', customerPath);
     }
     await expect(canonicalRow.getByRole('link')).toHaveCount(1);
+    await expect(canonicalRow.getByRole('link')).toHaveAttribute('href', customerPath);
+    await expect(externalRow.getByRole('link', { name: 'View record' })).toHaveAttribute('href', customerPath);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(canonicalRow).toBeVisible();
@@ -98,12 +99,12 @@ test('TC-CRM-8500: Customer Tasks hides source IDs and preserves record links', 
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    await canonicalRow.getByRole('link', { name: 'View record' }).click();
+    await canonicalRow.getByRole('link').click();
     await expect(page).toHaveURL(new RegExp(`${customerPath}$`));
     await expect(page.getByText(displayName, { exact: true }).first()).toBeVisible();
 
     await page.goto('/backend');
-    const openTask = externalRow.getByRole('link', { name: 'Open task' });
+    const openTask = externalRow.getByRole('link', { name: new RegExp(externalTitle) });
     await expect(openTask).toHaveAttribute('href', todoPath);
     await openTask.click();
     await expect(page).toHaveURL(new RegExp(`${todoPath}$`));

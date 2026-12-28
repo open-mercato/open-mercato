@@ -20,3 +20,14 @@ export async function seedCatalogVariant(
     [variantId, scope.organizationId, scope.tenantId, productId],
   )
 }
+
+export async function softDeleteCatalogVariant(
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+  variantId: string,
+): Promise<void> {
+  await em.execute(
+    'update catalog_product_variants set deleted_at = now() where id = ? and organization_id = ? and tenant_id = ?',
+    [variantId, scope.organizationId, scope.tenantId],
+  )
+}

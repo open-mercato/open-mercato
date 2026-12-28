@@ -27,7 +27,7 @@ import { buildPortalUrlPattern } from '../../../../lib/portalUrl'
 type UserDetail = {
   id: string
   tenantId?: string
-  organizationId?: string
+  organizationId?: string | null
   displayName: string
   email: string
   emailVerifiedAt: string | null
@@ -350,6 +350,12 @@ export type PortalUserDetailPageClientProps = {
   canManage?: boolean
 }
 
+type RoleOptionsState = {
+  organizationId: string | null
+  status: 'loading' | 'ready' | 'error'
+  items: Array<{ id: string; name: string }>
+}
+
 export function PortalUserDetailPageClient({ params, portalOrigin, canManage: serverCanManage }: PortalUserDetailPageClientProps) {
   const id = params?.id
   const t = useT()
@@ -371,7 +377,8 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
   const [isSaving, setIsSaving] = React.useState(false)
   const [editActive, setEditActive] = React.useState<boolean | null>(null)
   const [editDisplayName, setEditDisplayName] = React.useState('')
-  const [availableRoles, setAvailableRoles] = React.useState<Array<{ id: string; name: string }>>([])
+  const [roleOptionsState, setRoleOptionsState] = React.useState<RoleOptionsState>({ organizationId: null, status: 'loading', items: [] })
+  const [roleOptionsReloadKey, setRoleOptionsReloadKey] = React.useState(0)
   const [selectedRoleIds, setSelectedRoleIds] = React.useState<string[]>([])
   const [resetPasswordOpen, setResetPasswordOpen] = React.useState(false)
   const [changeEmailOpen, setChangeEmailOpen] = React.useState(false)
@@ -448,26 +455,42 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
     return () => { cancelled = true }
   }, [id, t])
 
+  const userOrganizationId = data?.organizationId ?? null
+
   React.useEffect(() => {
-    if (!canManage) return
+    if (!canManage || !userOrganizationId) return
     let cancelled = false
+    // Key the options to the organization they were loaded for, so options of a
+    // previously opened organization are never offered for another one.
+    setRoleOptionsState({ organizationId: userOrganizationId, status: 'loading', items: [] })
     async function loadRoles() {
       try {
+        const query = new URLSearchParams({ pageSize: '100', organizationId: userOrganizationId! })
         const call = await apiCall<{ items?: Array<{ id: string; name: string }> }>(
-          '/api/customer_accounts/admin/roles?pageSize=100',
+          `/api/customer_accounts/admin/roles?${query.toString()}`,
         )
-        if (cancelled || !call.ok) return
+        if (cancelled) return
+        if (!call.ok) {
+          setRoleOptionsState({ organizationId: userOrganizationId, status: 'error', items: [] })
+          return
+        }
         const items = Array.isArray(call.result?.items) ? call.result!.items : []
-        setAvailableRoles(
-          items.filter((item) => typeof item?.id === 'string' && typeof item?.name === 'string'),
-        )
+        setRoleOptionsState({
+          organizationId: userOrganizationId,
+          status: 'ready',
+          items: items.filter((item) => typeof item?.id === 'string' && typeof item?.name === 'string'),
+        })
       } catch {
-        // silently ignore role loading failures
+        if (!cancelled) setRoleOptionsState({ organizationId: userOrganizationId, status: 'error', items: [] })
       }
     }
     loadRoles()
     return () => { cancelled = true }
-  }, [canManage])
+  }, [canManage, userOrganizationId, roleOptionsReloadKey])
+
+  const roleOptionsStatus: RoleOptionsState['status'] =
+    roleOptionsState.organizationId === userOrganizationId ? roleOptionsState.status : 'loading'
+  const availableRoles = roleOptionsStatus === 'ready' ? roleOptionsState.items : []
 
   const personEntityId = data?.personEntityId ?? null
   const customerEntityId = data?.customerEntityId ?? null
@@ -742,6 +765,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
   }
 
   const visibleRoles = canManage ? availableRoles : data.roles
+  const visibleRolesStatus: RoleOptionsState['status'] = canManage ? roleOptionsStatus : 'ready'
 
   return (
     <>
@@ -973,7 +997,25 @@ export function PortalUserDetailPageClient({ params, portalOrigin, canManage: se
                   </Button>
                 )
               })}
-              {visibleRoles.length === 0 && (
+              {visibleRolesStatus === 'loading' && (
+                <span className="text-sm text-muted-foreground">
+                  {t('customer_accounts.admin.detail.rolesLoading', 'Loading roles...')}
+                </span>
+              )}
+              {visibleRolesStatus === 'error' && (
+                <span className="flex items-center gap-2 text-sm text-destructive" role="alert">
+                  {t('customer_accounts.admin.detail.rolesLoadError', 'Failed to load roles.')}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setRoleOptionsReloadKey((key) => key + 1)}
+                  >
+                    {t('customer_accounts.admin.detail.actions.retry', 'Retry')}
+                  </Button>
+                </span>
+              )}
+              {visibleRolesStatus === 'ready' && visibleRoles.length === 0 && (
                 <span className="text-sm text-muted-foreground">
                   {t('customer_accounts.admin.detail.noRolesAvailable', 'No roles available')}
                 </span>

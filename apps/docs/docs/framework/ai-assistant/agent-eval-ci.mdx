@@ -14,7 +14,7 @@ Native evals support fully offline model and tool replay. Record a synthetic-dat
 
 Recording writes model fixtures to `<dir>/<agentId>/<caseKey>.<trialIndex>.model.json` alongside the existing `.tools.json` files. Each model fixture contains ordered model resolutions and calls, including judge calls, plus URL-download results used by SDK preprocessing. Offline replay supplies the recorded bytes without fetching attachment URLs. Recorded tool outputs encapsulate nested inference and delegated agents; replay answers those tools from their fixtures without executing children. Request fingerprints cover the prompt, tools, effective structured-output schema and model settings. A changed prompt, schema, or call sequence requires a new recording. The original provider and model identity remain in traces; the report's `modelMode: scripted` comes from the suite's recorded replay mode, not an environment variable.
 
-An eval-set case may instead reference `fixtures.model` and `fixtures.tools` relative to its file. Model fixture identity must match the agent, case key and trial index. A model-replayed case requires tool replay with `onMiss: error`. OpenCode runtimes, including nested delegated agents on OpenCode, are rejected before dispatch in offline mode. Application database and storage access still operate normally; offline means no live model or tool calls.
+An eval-set case may instead reference `fixtures.model` and `fixtures.tools` relative to its file. Model fixture identity must match the agent, case key and trial index. A model-replayed case requires tool replay with `onMiss: error`. Non-native runtimes are rejected before dispatch in offline mode. Application database and storage access still operate normally; offline means no live model or tool calls.
 
 A file may mix cases with and without `fixtures.model`. Without `--offline true`, only the cases that declare `fixtures.model` replay the model; the rest call the live model, and the suite records `model_mode: mixed` on the suite run (the report's environment shows `live`, since live model calls ran). With `--offline true`, every case must have a model fixture, otherwise it errors with `model_fixture_missing`. A `fixtures.model` file holds a single recorded trial, so `--repeat` above 1 together with a case that declares `fixtures.model` exits 2. To repeat model replay, record and replay per-trial files with `--record <dir>` / `--replay <dir>`.
 
@@ -142,7 +142,7 @@ yarn mercato agent_orchestrator eval --agent <id> --tenant <t> --org <o> \
 - A tool call with no fixture errors the case with `tool_fixture_missing`. `--on-fixture-miss live` runs the real tool instead and marks the suite as `mixed`.
 - `--fixtures-from-run` writes a best-effort fixture from the stored run summary and exits without running the suite.
 - Each fixture file is capped at `OM_AGENT_EVAL_TOOL_FIXTURE_MAX_BYTES` (default 5 MiB).
-- Tool-only replay reports OpenCode as `unsupported_runtime`; fully offline replay rejects it before dispatch.
+- Tool-only replay reports non-native runtimes as `unsupported_runtime`; fully offline replay rejects them before dispatch.
 
 :::warning
 Fixture files contain real tool inputs and outputs, which are tenant data. Record against a synthetic or scrubbed tenant, review every file before committing, and never commit real customer data.

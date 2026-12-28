@@ -741,9 +741,9 @@ rule").
 
 ### Access Control (`acl.ts`)
 
-- `sales_invoices_gl_posting.invoices.post` — required by
+- `ledger_invoices.invoices.post` — required by
   `postSalesInvoiceToLedger` and by the posting-status GET route.
-- `sales_invoices_gl_posting.settings.manage` — required by both settings
+- `ledger_invoices.settings.manage` — required by both settings
   routes (`GET` and `PUT`). Kept separate from `invoices.post` so an
   accountant can post without being able to repoint the account
   configuration, which is the control that keeps revenue out of a wrong
@@ -751,7 +751,7 @@ rule").
 
 No *separate* feature gates reading `SalesInvoiceGlPosting` in Phase 1
 — the one read route (see API Contracts) reuses
-`sales_invoices_gl_posting.invoices.post`, since there is no dedicated
+`ledger_invoices.invoices.post`, since there is no dedicated
 read UI yet (see Backend Pages) and no confirmed need for a caller who
 can check posting status but not post; a reversal, once designed,
 would need its own feature.
@@ -760,7 +760,7 @@ would need its own feature.
 
 ```typescript
 export const metadata: ModuleInfo = {
-  name: 'sales_invoices_gl_posting',
+  name: 'ledger_invoices',
   title: 'Sales Invoice GL Posting',
   version: '0.1.0',
   description:
@@ -791,8 +791,8 @@ surface.
 ```typescript
 defaultRoleFeatures: {
   admin: [
-    'sales_invoices_gl_posting.invoices.post',
-    'sales_invoices_gl_posting.settings.manage',
+    'ledger_invoices.invoices.post',
+    'ledger_invoices.settings.manage',
   ],
 }
 ```
@@ -889,7 +889,7 @@ organization posts until an admin turns it on (see Migration & Deployment).
   insert violates the index, which rolls back its whole transaction
   *including its journal entry* and is mapped to `409 ALREADY_POSTED`,
   never a 500. Requires
-  `sales_invoices_gl_posting.invoices.post`.
+  `ledger_invoices.invoices.post`.
 
 ### Events (`events.ts`)
 
@@ -930,7 +930,7 @@ retry delivery. The Phase 2 payment bridge adds a separate subscriber.
   the lock transaction (Module Config). The default app also runs with the
   `configs` module omitted (`scripts/ci/test-configs-omitted.sh`), so the
   dependency is declared in `optionalRequires` with the English capability
-  label `sales_invoices_gl_posting.optionalRequires.configs`, not in
+  label `ledger_invoices.optionalRequires.configs`, not in
   `requires`. `assertConfigsEnabled` (`isModuleEnabled('configs')`) guards the
   settings routes: without `configs` both answer a translated 503
   `SETTINGS_STORAGE_UNAVAILABLE`, as the `entities` settings route does. Any
@@ -976,18 +976,18 @@ the `GET` route; both are ordinary authenticated, feature-gated routes.
   Phase 1 deliverable. **Decided (2026-10-09, author):** Phase 1 ships API-only, because the
   posting action and its tests do not depend on a UI, and the invoice
   surface is a `sales` deliverable that would otherwise gate this module.
-- **The module-config settings page** (`backend/sales_invoices_gl_posting/settings/page.tsx`,
+- **The module-config settings page** (`backend/ledger_invoices/settings/page.tsx`,
   File Manifest) is a minimal `<CrudForm>` (from
   `@open-mercato/ui/backend/CrudForm`) with three `<FormField>`-wrapped
   `LedgerAccount` pickers (`receivableAccountId`, `vatOutputAccountId`,
   optional `roundingAccountId`) and a `postingEnabled` checkbox, off by
   default, for the **active organization**. The pickers load their options
-  from `GET /api/sales_invoices_gl_posting/settings/accounts` (API
+  from `GET /api/ledger_invoices/settings/accounts` (API
   Contracts), not from the ledger account list, so they offer only accounts
   of the active organization and need no ledger feature. It loads
-  `GET /api/sales_invoices_gl_posting/settings` into `initialValues`
+  `GET /api/ledger_invoices/settings` into `initialValues`
   (including `updatedAt`) and saves through
-  `PUT /api/sales_invoices_gl_posting/settings`; `CrudForm` derives the
+  `PUT /api/ledger_invoices/settings`; `CrudForm` derives the
   optimistic-lock header from `initialValues.updatedAt`, so a second admin's
   stale save surfaces the standard conflict bar instead of overwriting the
   first. It does **not** call a generic module-config HTTP endpoint — none
@@ -1094,7 +1094,7 @@ readers. No cache operation publishes uncommitted values.
 
 ## API Contracts
 
-- `POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId/post`
+- `POST /api/ledger_invoices/postings/:salesInvoiceId/post`
   — the invoice posting route. A custom write route, mapped to `update`
   in the mutation guard registry per `packages/core/AGENTS.md` → API
   Routes (this isn't a field edit, so it doesn't go through
@@ -1104,7 +1104,7 @@ readers. No cache operation publishes uncommitted values.
   directly from the browser. **Body**:
   `{ lineAccounts: { salesInvoiceLineId, accountId }[], contractorId?: string }`.
   The route file exports `metadata` with `POST: { requireAuth: true,
-  requireFeatures: ['sales_invoices_gl_posting.invoices.post'] }` (no
+  requireFeatures: ['ledger_invoices.invoices.post'] }` (no
   top-level `export const requireAuth`), and is `openApi`-documented
   per File Manifest and Implementation Plan step 5. **Response 200**:
   `{ salesInvoiceId, journalEntryId, postedAt }`. **Response 409**
@@ -1129,21 +1129,21 @@ readers. No cache operation publishes uncommitted values.
   precedent Accounts Payable sets with `FISCAL_PERIOD_LOCKED`. In Phase 1 it is called
   by API clients only (Backend Pages); the Phase 2 widget will call it via
   `useGuardedMutation(...).runMutation(...)`, never raw `fetch`.
-- `GET /api/sales_invoices_gl_posting/postings/:salesInvoiceId` — thin
+- `GET /api/ledger_invoices/postings/:salesInvoiceId` — thin
   read route returning the `SalesInvoiceGlPosting` row (or 404) for a
   given invoice, so a caller can show "posted on {postedAt}" and link the journal entry
   by `journalEntryId` without a second command. The route file exports
   `metadata` with `GET: { requireAuth: true, requireFeatures:
-  ['sales_invoices_gl_posting.invoices.post'] }` (no top-level `export
+  ['ledger_invoices.invoices.post'] }` (no top-level `export
   const requireAuth`), per `packages/core/AGENTS.md` — the same feature
   the command itself requires (reading whether an invoice a user is
   allowed to post has already been posted is not a separate privilege
   in Phase 1). Called by API clients in Phase 1 (Backend Pages); the Phase 2 widget
   will use `apiCall`, never raw `fetch`.
-- `GET /api/sales_invoices_gl_posting/settings` — the settings read route.
+- `GET /api/ledger_invoices/settings` — the settings read route.
   A module-owned custom route, the exact shape
   `catalog/api/settings/route.ts` establishes: `metadata` with
-  `GET: { requireAuth: true, requireFeatures: ['sales_invoices_gl_posting.settings.manage'] }`
+  `GET: { requireAuth: true, requireFeatures: ['ledger_invoices.settings.manage'] }`
   (no top-level `export const requireAuth`) — the same feature as the PUT, so
   the settings surface is one permission and an admin cannot write a
   configuration they are not allowed to read back. Returns
@@ -1153,9 +1153,9 @@ readers. No cache operation publishes uncommitted values.
   active organization, read through `lib/moduleConfig.ts`; `updatedAt` is the
   newest `ModuleConfig.updatedAt` among the four rows (`null` when none is
   set) and is the version the PUT compares against.
-- `GET /api/sales_invoices_gl_posting/settings/accounts` — the account
+- `GET /api/ledger_invoices/settings/accounts` — the account
   options of the settings pickers. `metadata` with `GET: { requireAuth: true,
-  requireFeatures: ['sales_invoices_gl_posting.settings.manage'] }`, the same
+  requireFeatures: ['ledger_invoices.settings.manage'] }`, the same
   feature as the settings page and routes, so a settings manager needs no
   `ledger.accounts.view`. **Query**: optional `search` (matches the account
   number or description). **Response 200**: `{ items: [{ id, number,
@@ -1166,9 +1166,9 @@ readers. No cache operation publishes uncommitted values.
   403 outside the caller's filter, 422 `ORGANIZATION_REQUIRED`). The ledger's
   own list (`GET /api/ledger/accounts`) searches every organization in the
   caller's scope and requires `ledger.accounts.view`, so it does not fit.
-- `PUT /api/sales_invoices_gl_posting/settings` — the settings write route.
+- `PUT /api/ledger_invoices/settings` — the settings write route.
   `metadata` with `PUT: { requireAuth: true, requireFeatures:
-  ['sales_invoices_gl_posting.settings.manage'] }`. **Body** (zod,
+  ['ledger_invoices.settings.manage'] }`. **Body** (zod,
   `data/validators.ts`): `{ receivableAccountId: uuid, vatOutputAccountId:
   uuid, roundingAccountId: uuid | null, updatedAt: string | null }`, plus
   `postingEnabled: boolean`. It
@@ -1180,7 +1180,7 @@ readers. No cache operation publishes uncommitted values.
   tenant/organization scope (422 `ACCOUNT_OUT_OF_SCOPE`), and runs
   the route mutation guards (`runRouteMutationGuards`, which runs the
   registered guards and the bridged legacy service) with
-  `resourceKind: 'sales_invoices_gl_posting.settings'`,
+  `resourceKind: 'ledger_invoices.settings'`,
   `resourceId: '<organizationId>'`, `operation: 'update'`. Writes go through
   `lib/moduleConfig.ts` so the organization-qualified keys stay in one place.
   **Optimistic locking:** apply the Module Config transaction and lock before
@@ -1228,15 +1228,15 @@ configuration is in place.
 3. Implement the transaction-scoped settings accessor for `receivableAccountId`/
    `vatOutputAccountId`/`roundingAccountId`/`postingEnabled` through `lib/moduleConfig.ts`'s
    organization-qualified keys, plus the `GET`/`PUT`
-   `/api/sales_invoices_gl_posting/settings` routes and the settings page
+   `/api/ledger_invoices/settings` routes and the settings page
    (API Contracts, Backend Pages).
 4. `postSalesInvoiceToLedger` command (inside `em.transactional`,
    passing `ctx.transactionalEm`; unique-violation mapped to `409`; the FX
    conversion and rounding step from Design decisions activated only after
    Sales ships the invoice-rate column) +
    `acl.ts` + `setup.ts`.
-5. `GET /api/sales_invoices_gl_posting/postings/:salesInvoiceId` route
-   and `POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId/post`
+5. `GET /api/ledger_invoices/postings/:salesInvoiceId` route
+   and `POST /api/ledger_invoices/postings/:salesInvoiceId/post`
    route (dispatches `postSalesInvoiceToLedger` via `commandBus`,
    mapped to `update` in the mutation guard registry) — both with
    `openApi`, per `packages/core/AGENTS.md`, plus the settings routes
@@ -1254,7 +1254,7 @@ configuration is in place.
 ## File Manifest
 
 All paths below are relative to
-`packages/core/src/modules/sales_invoices_gl_posting/` — this module
+`packages/core/src/modules/ledger_invoices/` — this module
 lands under `packages/core`, not `apps/mercato/src/modules/`, per root
 AGENTS.md → Where to Put Code, which forbids new module code there.
 
@@ -1268,14 +1268,14 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
 | `acl.ts` | Create | Invoice posting and settings management features |
 | `setup.ts` | Create | `defaultRoleFeatures`, no seed data |
 | `index.ts` | Create | `requires: ['ledger', 'sales', 'currencies']` |
-| `api/postings/[salesInvoiceId]/route.ts` | Create | `openApi`-documented read route, served at `/api/sales_invoices_gl_posting/postings/:salesInvoiceId` |
-| `api/postings/[salesInvoiceId]/post/route.ts` | Create | Custom write route (served at `/api/sales_invoices_gl_posting/postings/:salesInvoiceId/post`), dispatches `postSalesInvoiceToLedger` via `commandBus`, mapped to `update` |
-| `api/settings/route.ts` | Create | `GET`/`PUT` module settings (served at `/api/sales_invoices_gl_posting/settings`), organization-qualified keys via `lib/moduleConfig.ts`, mutation guard on `PUT`, `openApi`-documented |
-| `api/settings/accounts/route.ts` | Create | `GET` account options of the settings pickers (served at `/api/sales_invoices_gl_posting/settings/accounts`), active accounts of the selected organization only, `settings.manage`, `openApi`-documented |
+| `api/postings/[salesInvoiceId]/route.ts` | Create | `openApi`-documented read route, served at `/api/ledger_invoices/postings/:salesInvoiceId` |
+| `api/postings/[salesInvoiceId]/post/route.ts` | Create | Custom write route (served at `/api/ledger_invoices/postings/:salesInvoiceId/post`), dispatches `postSalesInvoiceToLedger` via `commandBus`, mapped to `update` |
+| `api/settings/route.ts` | Create | `GET`/`PUT` module settings (served at `/api/ledger_invoices/settings`), organization-qualified keys via `lib/moduleConfig.ts`, mutation guard on `PUT`, `openApi`-documented |
+| `api/settings/accounts/route.ts` | Create | `GET` account options of the settings pickers (served at `/api/ledger_invoices/settings/accounts`), active accounts of the selected organization only, `settings.manage`, `openApi`-documented |
 | `lib/settingsContext.ts` | Create | Route context (selected organization, caller filter) and error mapping shared by the settings routes |
 | `lib/settingsAccounts.ts` | Create | Account options query for the settings pickers |
 | `lib/routeRequest.ts` | Create | JSON body reading (400 `INVALID_JSON`) and reporting of unexpected route failures to telemetry |
-| `backend/sales_invoices_gl_posting/settings/page.tsx` | Create | Minimal `receivableAccountId`/`vatOutputAccountId`/`roundingAccountId`/`postingEnabled` config UI, served at `/backend/sales_invoices_gl_posting/settings` |
+| `backend/ledger_invoices/settings/page.tsx` | Create | Minimal `receivableAccountId`/`vatOutputAccountId`/`roundingAccountId`/`postingEnabled` config UI, served at `/backend/ledger_invoices/settings` |
 | `i18n/{en,pl,de,es,ko}.json` | Create | Settings page labels and the settings route's error messages |
 
 ## Testing Strategy
@@ -1306,7 +1306,7 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
   tenant/organization boundaries.
 - Assert `sales`'s own invoice commands/events are fully unaffected
   (no behavior change, no new validation) when
-  `sales_invoices_gl_posting` is not installed for a tenant.
+  `ledger_invoices` is not installed for a tenant.
 - Assert the command rejects with a readable error when
   `grandTotalGrossAmount !== Σ(line.totalNetAmount) + Σ(line.taxAmount)`
   (before attempting to post) — covering both a header discount and a
@@ -1355,11 +1355,11 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
 - Assert editing or deactivating a `Contractor` after a posting exists
   does not change that posting's already-written `contractorSnapshot`
   (Invariant 5 — point-in-time, not live-linked).
-- Assert `GET /api/sales_invoices_gl_posting/postings/:salesInvoiceId`
+- Assert `GET /api/ledger_invoices/postings/:salesInvoiceId`
   returns the posting record for a posted invoice, 404 for an unposted
   one, and 403 for a caller without
-  `sales_invoices_gl_posting.invoices.post`.
-- Assert `POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId/post`
+  `ledger_invoices.invoices.post`.
+- Assert `POST /api/ledger_invoices/postings/:salesInvoiceId/post`
   returns 200 with `{ salesInvoiceId, journalEntryId, postedAt }` on a
   valid first call, 409 on a second call against the same invoice
   (Invariant 1), and 422 with a discriminated error code for each of
@@ -1370,13 +1370,13 @@ AGENTS.md → Where to Put Code, which forbids new module code there.
   accounts configured, and creates no posting, journal entry or event; the
   same invoice posts once the setting is `true`.
 
-- Assert `GET /api/sales_invoices_gl_posting/settings` returns the active
+- Assert `GET /api/ledger_invoices/settings` returns the active
   organization's three account ids, `postingEnabled` (`false` when unset) and
   `updatedAt`, `403` without
-  `sales_invoices_gl_posting.settings.manage`, and never another organization's
+  `ledger_invoices.settings.manage`, and never another organization's
   values in a two-organization tenant.
-- Assert `PUT /api/sales_invoices_gl_posting/settings` requires
-  `sales_invoices_gl_posting.settings.manage` (403 without it), validates the
+- Assert `PUT /api/ledger_invoices/settings` requires
+  `ledger_invoices.settings.manage` (403 without it), validates the
   body with zod (400), rejects an account id outside the active
   tenant/organization (422 `ACCOUNT_OUT_OF_SCOPE`), rejects a missing
   organization (422 `ORGANIZATION_REQUIRED`), and rejects a stale `updatedAt`
@@ -1775,7 +1775,7 @@ review above hasn't already covered.
 |-------------|------|--------|-------|
 | root AGENTS.md | No direct ORM relationships between modules | Compliant | `SalesInvoiceGlPosting.salesInvoiceId`/`journalEntryId`/`contractorId` and `SalesInvoiceLineRevenueAccount.salesInvoiceLineId`/`accountId` are all plain FK-ids, explicitly "no ORM relation" (Architecture → Entities) |
 | root AGENTS.md | Filter by `organization_id` | Compliant | Both new entities are tenant/org-scoped (Data Models); the command scopes every `sales`/`ledger`/`currencies` read by `tenantId`/`organizationId`, and the module config uses organization-qualified keys so one organization's accounts never configure another's (Module Config, Commands) |
-| packages/core/AGENTS.md → API Routes | API routes MUST export `openApi` | Compliant | All routes — `GET`/`POST /api/sales_invoices_gl_posting/postings/:salesInvoiceId[/post]`, `GET`/`PUT /api/sales_invoices_gl_posting/settings` and `GET /api/sales_invoices_gl_posting/settings/accounts` — are `openApi`-documented per File Manifest and Implementation Plan step 5 |
+| packages/core/AGENTS.md → API Routes | API routes MUST export `openApi` | Compliant | All routes — `GET`/`POST /api/ledger_invoices/postings/:salesInvoiceId[/post]`, `GET`/`PUT /api/ledger_invoices/settings` and `GET /api/ledger_invoices/settings/accounts` — are `openApi`-documented per File Manifest and Implementation Plan step 5 |
 | packages/core/AGENTS.md → API Routes | `metadata` export with per-method `requireAuth`/`requireFeatures` | Compliant | Each route exports `metadata` with `requireAuth: true` and a feature on its method: `invoices.post` for the two posting routes, `settings.manage` for both settings routes; no top-level `export const requireAuth` |
 | packages/core/AGENTS.md → CRUD Factory | CRUD APIs use `makeCrudRoute` | N/A | No CRUD collection in Phase 1 — the mutation is a custom write route (`POST .../post`, mapped to `update` in the mutation guard registry, mirroring Accounts Payable's own `.../post` route) dispatching `postSalesInvoiceToLedger` via `commandBus`, not a `makeCrudRoute` list/detail surface; the other route is a bespoke single-record GET |
 | packages/core/AGENTS.md | All user input validated with zod before persistence | Compliant | `postSalesInvoiceToLedger`'s input shape and the settings `PUT` body are validated via `data/validators.ts` before any business-rule check or write (Commands, API Contracts) |
@@ -1785,7 +1785,7 @@ review above hasn't already covered.
 | packages/events/AGENTS.md | No direct cross-module calls; events for side effects | Compliant | No direct cross-module *service* calls; writes into `ledger` go through `commandBus.execute('ledger.postJournalEntry', ...)`; reads of `sales.SalesInvoice`/`SalesInvoiceLine` and `ledger.LedgerAccount` are the sanctioned hard-dependency direct-entity-read pattern (see Cross-module integration), not a rule violation; Phase 1 declares no AR event and publishes the existing persistent ledger event after commit |
 | packages/cache/AGENTS.md | Cache resolved via DI; tenant-scoped tags; invalidation declared per write path | N/A | Both GETs read the database. The status route uses the unique posting index and the settings route fetches four qualified keys in one snapshot. |
 | packages/ui/AGENTS.md | Backend forms use `<CrudForm>`; non-`CrudForm` writes use `useGuardedMutation` | Compliant | Backend Pages: the settings page uses `<CrudForm>`/`<FormField>`; the posting widget (`useGuardedMutation(...).runMutation(...)`) is Phase 2, so Phase 1 has no non-`CrudForm` UI write |
-| packages/ui/src/backend/AGENTS.md | All HTTP goes through `apiCall`/`apiCallOrThrow` (never raw `fetch`) | Compliant | The settings page is a `<CrudForm>` loading `GET /api/sales_invoices_gl_posting/settings` and saving through the `PUT`, with its submit path on `apiCall` (the Phase 2 widget's reads and trigger will too) — no raw `fetch` |
+| packages/ui/src/backend/AGENTS.md | All HTTP goes through `apiCall`/`apiCallOrThrow` (never raw `fetch`) | Compliant | The settings page is a `<CrudForm>` loading `GET /api/ledger_invoices/settings` and saving through the `PUT`, with its submit path on `apiCall` (the Phase 2 widget's reads and trigger will too) — no raw `fetch` |
 | root AGENTS.md (Design System Rules) | Semantic status tokens, Tailwind text scale, shared primitives, `aria-label` on icon-only buttons | N/A in Phase 1 (applies to the Phase 2 widget) | `<StatusBadge>` for posted/not-posted status (semantic tokens only, e.g. `bg-status-success-bg`, never `bg-green-*`); neither new control is icon-only, so no `aria-label` gap applies |
 | checklist §5 | i18n keys planned for all user-facing strings | Compliant | Settings-page labels/errors (and the Phase 2 widget's status text) go through `useT()` (client) / `resolveTranslations()` (server) — no hard-coded strings |
 | checklist §1.2 | Spec covers ONE independently deployable capability (fresh-context subagent check) | Compliant | **COHESIVE** verdict from an isolated, fresh-context review given only this spec file — no text in the document admits any part functions independently of the others (see narrative above) |
@@ -2258,3 +2258,7 @@ Not yet re-reviewed after these edits.
 ### 2026-12-10 — `configs` is an optional dependency (PR 11389)
 
 - Module Dependency: `configs` moves from `requires` to `optionalRequires`. A hard `requires: ['configs']` fails `yarn generate` with the `configs` module omitted ("Module dependency check failed"), which the CI step "Verify Entities settings with Configs omitted" exercises. `assertConfigsEnabled` guards the settings `GET`/`PUT`, which answer a translated 503 `SETTINGS_STORAGE_UNAVAILABLE` when `configs` is disabled; the guard satisfies `check:module-coupling` rule R2. Cross-module integration lists `configs` as an optional peer.
+
+### 2026-12-16 — Module id renamed to `ledger_invoices`
+
+- Module id `sales_invoices_gl_posting` → `ledger_invoices`: folder, `metadata.name`, ACL features (`ledger_invoices.invoices.post`, `ledger_invoices.settings.manage`), API routes `/api/ledger_invoices/settings` and `/settings/accounts`, backend page `/backend/ledger_invoices/settings`, `module_configs` module id. Bridges until 0.13.0: legacy API paths answer with `Deprecation` and `Link: rel="successor-version"` headers, the legacy backend page redirects, legacy feature ids map to the new ones in RBAC, the legacy activation entry is redirected with a warning, and `db migrate` moves the migration table, `module_configs` rows and stored grants. Migration files, migration class names and data tables are unchanged. See `.ai/specs/2026-12-16-module-id-rename.md`.

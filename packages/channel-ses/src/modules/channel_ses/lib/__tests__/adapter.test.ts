@@ -24,7 +24,11 @@ describe('SesChannelAdapter', () => {
   const originalEnv = process.env
 
   beforeEach(() => {
-    process.env = { ...originalEnv, NOTIFICATIONS_EMAIL_FROM: 'from@example.com' }
+    process.env = {
+      ...originalEnv,
+      NOTIFICATIONS_EMAIL_FROM: 'from@example.com',
+      OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY: 'true',
+    }
     sendMailMock.mockClear()
     createTransportMock.mockClear()
     SESv2ClientMock.mockClear()
@@ -165,6 +169,17 @@ describe('SesChannelAdapter', () => {
     expect(sendMailMock).not.toHaveBeenCalled()
   })
 
+  it.each([[503, true], [429, true], [400, false]] as const)('uses HTTP %i for retry classification', async (statusCode, transient) => {
+    sendMailMock.mockRejectedValueOnce(Object.assign(new Error('Backend busy'), { $metadata: { httpStatusCode: statusCode } }))
+    const result = await getSesChannelAdapter().sendMessage({
+      content: { text: 'Hello' },
+      credentials: { region: 'eu-west-2', fromAddress: 'from@example.com' },
+      scope: { tenantId: 'tenant', organizationId: 'org' },
+      metadata: { to: ['user@example.com'], subject: 'Hello' },
+    })
+    expect(result).toMatchObject({ status: 'failed', transient })
+  })
+
   it('returns a failed result when the SES transport rejects', async () => {
     sendMailMock.mockRejectedValueOnce(new Error('temporary outage'))
     const adapter = getSesChannelAdapter()
@@ -180,5 +195,92 @@ describe('SesChannelAdapter', () => {
       status: 'failed',
       error: 'SES_SEND_FAILED: temporary outage',
     }))
+  })
+
+  it.each([undefined, 'false', '0'])('fails closed without touching AWS SDK when OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY is %s', async (flagValue) => {
+    if (flagValue === undefined) delete process.env.OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY
+    else process.env.OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY = flagValue
+
+    const result = await getSesChannelAdapter().sendMessage({
+      content: { text: 'Hello' },
+      credentials: { region: 'eu-west-2', fromAddress: 'from@example.com' },
+      scope: { tenantId: 'tenant', organizationId: 'org' },
+      metadata: { to: ['user@example.com'], subject: 'Hello' },
+    })
+
+    expect(result.status).toBe('failed')
+    expect(result.transient).toBe(false)
+    expect(result.error).toContain('OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true')
+    expect(SESv2ClientMock).not.toHaveBeenCalled()
+    expect(createTransportMock).not.toHaveBeenCalled()
+    expect(sendMailMock).not.toHaveBeenCalled()
+  })
+
+  it('returns a failed result for malformed credentials instead of throwing', async () => {
+    const result = await getSesChannelAdapter().sendMessage({
+      content: { text: 'Hello' },
+      credentials: {},
+      scope: { tenantId: 'tenant', organizationId: 'org' },
+      metadata: { to: ['user@example.com'], subject: 'Hello' },
+    })
+
+    expect(result.status).toBe('failed')
+    expect(result.transient).toBe(false)
+    expect(result.error).toContain('Amazon SES credentials invalid')
+    expect(SESv2ClientMock).not.toHaveBeenCalled()
+    expect(sendMailMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('SesChannelAdapter header sanitization', () => {
+  const originalEnv = process.env
+
+  beforeEach(() => {
+    process.env = {
+      ...originalEnv,
+      NOTIFICATIONS_EMAIL_FROM: 'from@example.com',
+      OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY: 'true',
+    }
+    sendMailMock.mockClear()
+  })
+
+  afterEach(() => {
+    process.env = originalEnv
+  })
+
+  it('AC-2: strips CR/LF from caller-supplied from, replyTo and subject before they reach nodemailer', async () => {
+    const adapter = getSesChannelAdapter()
+    const converted = await adapter.convertOutbound({
+      body: 'Body',
+      bodyFormat: 'text',
+      channelMetadata: {
+        to: 'recipient@example.com',
+        subject: 'Hello\r\nBcc: attacker@evil.example',
+        from: 'sender@example.com\r\nBcc: attacker@evil.example',
+        replyTo: 'reply@example.com\r\nX-Injected: 1',
+      },
+    })
+    expect(converted.metadata).toEqual(expect.objectContaining({
+      from: 'sender@example.com Bcc: attacker@evil.example',
+      replyTo: 'reply@example.com X-Injected: 1',
+      subject: 'Hello Bcc: attacker@evil.example',
+    }))
+
+    const result = await adapter.sendMessage({
+      credentials: { region: 'eu-west-2', fromAddress: 'sender@example.com' },
+      scope: { tenantId: 'tenant', organizationId: 'org' },
+      content: { text: 'Body' },
+      metadata: {
+        to: 'recipient@example.com',
+        subject: 'Hello\r\nBcc: attacker@evil.example',
+        replyTo: 'reply@example.com\r\nX-Injected: 1',
+      },
+    })
+
+    expect(result.status).toBe('sent')
+    const options = sendMailMock.mock.calls[0][0] as Record<string, unknown>
+    for (const value of [options.from, options.replyTo, options.subject]) {
+      expect(String(value)).not.toMatch(/[\r\n]/)
+    }
   })
 })

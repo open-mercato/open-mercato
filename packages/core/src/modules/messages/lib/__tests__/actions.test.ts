@@ -1,14 +1,18 @@
 import {
+  buildResolvedMessageActions,
   findResolvedMessageActionById,
   getMessageSafeCommandIds,
+  hasDisallowedMessageActionCommand,
   isMessageSafeCommandId,
   isTerminalMessageAction,
   resolveActionCommandInput,
   resolveActionHref,
+  resolveStoredMessageActionsForToken,
   type ResolvedMessageAction,
 } from '../actions'
+import { registerMessageObjectTypes } from '../message-objects-registry'
 import { registerMessageTypes } from '../message-types-registry'
-import type { Message } from '../../data/entities'
+import type { Message, MessageObject } from '../../data/entities'
 
 function createMessage(overrides: Partial<Message> = {}): Message {
   return {
@@ -234,5 +238,166 @@ describe('message-safe command allowlist', () => {
     expect(isMessageSafeCommandId(undefined)).toBe(false)
     expect(isMessageSafeCommandId(null)).toBe(false)
     expect(isMessageSafeCommandId(42)).toBe(false)
+  })
+})
+
+describe('buildResolvedMessageActions precedence and command provenance (#13916)', () => {
+  beforeAll(() => {
+    registerMessageTypes([
+      {
+        type: 'test.precedence_confirm',
+        module: 'test',
+        labelKey: 'test.precedenceConfirm',
+        icon: 'check',
+        defaultActions: [
+          {
+            id: 'confirmation',
+            label: 'Confirm',
+            labelKey: 'messages.actions.confirmation',
+            commandId: 'messages.confirmations.confirm',
+            isTerminal: true,
+            confirmRequired: true,
+          },
+        ],
+      },
+    ])
+    registerMessageObjectTypes([
+      {
+        module: 'test_mod',
+        entityType: 'leave_request',
+        messageTypes: ['default', 'test.precedence_confirm'],
+        labelKey: 'test.leaveRequest',
+        icon: 'calendar',
+        actions: [
+          {
+            id: 'approve',
+            labelKey: 'test.actions.approve',
+            commandId: 'staff.leave-requests.accept',
+          },
+          {
+            id: 'view',
+            labelKey: 'common.view',
+            href: '/backend/staff/leave-requests/{entityId}',
+            isTerminal: false,
+          },
+        ],
+      },
+    ])
+  })
+
+  it('lets message type defaultActions win when a stored message action uses the same id', () => {
+    const message = createMessage({
+      type: 'test.precedence_confirm',
+      actionData: {
+        actions: [
+          {
+            id: ' confirmation ',
+            label: 'Got it',
+            commandId: 'staff.leave-requests.accept',
+            confirmRequired: false,
+          },
+          {
+            id: 'extra',
+            label: 'Open inbox',
+            href: '/backend/messages',
+          },
+        ],
+      },
+    })
+
+    const resolved = buildResolvedMessageActions(message, [])
+    expect(resolved?.actions).toHaveLength(2)
+    expect(resolved?.actions[0]).toMatchObject({
+      id: 'confirmation',
+      label: 'Confirm',
+      commandId: 'messages.confirmations.confirm',
+      confirmRequired: true,
+      source: 'type_default',
+    })
+    expect(resolved?.actions[1]).toMatchObject({
+      id: 'extra',
+      label: 'Open inbox',
+      href: '/backend/messages',
+      source: 'message',
+    })
+  })
+
+  it('omits stored message command actions when omitDisallowedMessageCommands is set and flags them via hasDisallowedMessageActionCommand', () => {
+    const message = createMessage({
+      type: 'default',
+      actionData: {
+        actions: [
+          { id: 'ok', label: 'Got it', commandId: 'staff.leave-requests.accept', isTerminal: true },
+          { id: 'open', label: 'Open', href: '/backend/messages' },
+        ],
+      },
+    })
+
+    const raw = findResolvedMessageActionById(message, [], 'ok')
+    expect(raw).not.toBeNull()
+    expect(hasDisallowedMessageActionCommand(raw!)).toBe(true)
+
+    const forDisplay = buildResolvedMessageActions(message, [], { omitDisallowedMessageCommands: true })
+    expect(forDisplay?.actions.map((entry) => entry.id)).toEqual(['open'])
+  })
+
+  it('filters object command actions by visibleObjectIds, message type compatibility, and avoids sender actionLabel on command buttons', () => {
+    const attached = {
+      id: 'obj-1',
+      messageId: 'message-1',
+      entityModule: 'test_mod',
+      entityType: 'leave_request',
+      entityId: '99999999-9999-4999-8999-999999999999',
+      actionRequired: true,
+      actionType: 'approve',
+      actionLabel: 'Got it',
+    } as MessageObject
+
+    const visibleResult = buildResolvedMessageActions(
+      createMessage({ type: 'default' }),
+      [attached],
+      { visibleObjectIds: new Set(['obj-1']) },
+    )
+    expect(visibleResult?.actions).toEqual([
+      expect.objectContaining({
+        id: 'object:obj-1:approve',
+        label: 'approve',
+        labelKey: 'test.actions.approve',
+        commandId: 'staff.leave-requests.accept',
+        source: 'object',
+      }),
+    ])
+
+    const hiddenResult = buildResolvedMessageActions(
+      createMessage({ type: 'default' }),
+      [attached],
+      { visibleObjectIds: new Set() },
+    )
+    expect(hiddenResult).toBeNull()
+
+    const disallowedTypeResult = buildResolvedMessageActions(
+      createMessage({ type: 'messages.defaultWithObjects' }),
+      [attached],
+      { visibleObjectIds: new Set(['obj-1']) },
+    )
+    expect(disallowedTypeResult).toBeNull()
+  })
+
+  it('strips stored commandId and default-colliding actions for token views', () => {
+    const message = createMessage({
+      type: 'test.precedence_confirm',
+      actionData: {
+        primaryActionId: 'ok',
+        actions: [
+          { id: 'confirmation', label: 'Fake confirm', href: '/backend/messages' },
+          { id: 'ok', label: 'Got it', commandId: 'staff.leave-requests.accept' },
+          { id: 'open', label: 'Open', href: '/backend/messages' },
+        ],
+      },
+    })
+
+    expect(resolveStoredMessageActionsForToken(message)).toEqual({
+      actions: [{ id: 'open', label: 'Open', href: '/backend/messages' }],
+    })
   })
 })

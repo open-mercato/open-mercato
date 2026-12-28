@@ -301,7 +301,7 @@ export type RunDetailView = {
   review: RunReviewDetailView | null
 }
 
-export type AgentRuntime = 'native' | 'opencode' | 'external'
+export type AgentRuntime = 'native' | 'external'
 
 export type AgentDefinitionSource = 'code' | 'file'
 
@@ -323,6 +323,8 @@ export type AgentView = {
    */
   allowedActions: string[] | null
   runtime: AgentRuntime
+  /** Registered runner key for `runtime: 'external'` agents; null otherwise. */
+  externalRunner?: string | null
   /**
    * Where the agent is authored: `file` for an agents/<id>/ directory, `code` for
    * `defineAgent`. Independent of `runtime` — file agents run natively by default.
@@ -934,8 +936,7 @@ export function mapAgent(item: Record<string, unknown>): AgentView | null {
   const id = asString(item.id)
   if (!id) return null
   const resultKind = item.resultKind === 'proposal' ? 'proposal' : 'research'
-  const runtime: AgentRuntime =
-    item.runtime === 'opencode' ? 'opencode' : item.runtime === 'external' ? 'external' : 'native'
+  const runtime: AgentRuntime = item.runtime === 'external' ? 'external' : 'native'
   return {
     id,
     label: asString(item.label) ?? id,
@@ -946,7 +947,8 @@ export function mapAgent(item: Record<string, unknown>): AgentView | null {
       ? item.allowedActions.filter((action): action is string => typeof action === 'string')
       : null,
     runtime,
-    source: item.source === 'file' || (item.source === undefined && runtime === 'opencode') ? 'file' : 'code',
+    externalRunner: runtime === 'external' ? asString(item.externalRunner) : null,
+    source: item.source === 'file' ? 'file' : 'code',
     icon: isAgentIconName(item.icon) ? item.icon : null,
     tags: normalizeAgentTags(item.tags),
     tools: Array.isArray(item.tools) ? item.tools.filter((tool): tool is string => typeof tool === 'string') : [],

@@ -12,6 +12,7 @@ import { UserDevice } from '../data/entities'
 import { updateDeviceCommandSchema, type UpdateDeviceCommandInput } from '../data/validators'
 import {
   authorizeDeviceReplay,
+  applyPushRegistration,
   applySnapshot,
   deviceEvents,
   deviceIndexer,
@@ -63,13 +64,7 @@ const updateDeviceCommand: CommandHandler<UpdateDeviceCommandInput, { id: string
           if (Object.prototype.hasOwnProperty.call(parsed, 'locale')) {
             device.locale = parsed.locale ?? null
           }
-          if (Object.prototype.hasOwnProperty.call(parsed, 'pushToken')) {
-            device.pushToken = parsed.pushToken ?? null
-            device.pushTokenUpdatedAt = now
-          }
-          if (Object.prototype.hasOwnProperty.call(parsed, 'pushProvider')) {
-            device.pushProvider = parsed.pushProvider ?? null
-          }
+          applyPushRegistration(device, parsed.pushProvider, parsed.pushToken, now)
           // Only a client-supplied lastSeenAt advances presence. Metadata-only edits (e.g. an admin
           // changing push_provider) must NOT bump last_seen_at — device presence is maintained by the
           // register heartbeat, not by edits.

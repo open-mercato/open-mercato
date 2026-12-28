@@ -36,7 +36,11 @@ test('TC-AI-ACTIONS-CLAIM-011: concurrent confirmation creates exactly one comme
     const bodies = await Promise.all(confirmations.map((response) => readJsonSafe<Confirmation>(response)))
     for (const [index, response] of confirmations.entries()) {
       expect([200, 409], JSON.stringify(bodies[index])).toContain(response.status())
-      if (response.status() === 409) expect(bodies[index]?.code).toBe('invalid_status')
+      if (response.status() === 409) {
+        expect(bodies[index]?.code).toBe('execution_still_active')
+      } else {
+        expect(bodies[index]).toMatchObject({ ok: true, pendingAction: { status: 'confirmed' } })
+      }
     }
     expect(bodies.some((body) => body?.ok === true)).toBe(true)
     const replay = await apiRequest(request, 'POST', `${actionsPath}/${action.id}/confirm`, { token, data: {} })

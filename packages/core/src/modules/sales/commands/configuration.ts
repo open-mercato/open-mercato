@@ -64,6 +64,12 @@ import {
 } from './shared'
 import { withExactAmounts } from '@open-mercato/shared/lib/decimal'
 import { SHIPPING_METHOD_EXACT_AMOUNT_FIELDS } from '../lib/exactAmountFields'
+import {
+  mergeSanitizedProviderSettings,
+  readSanitizedProviderSettings,
+  sanitizeMethodCommandInput,
+  sanitizeMethodMetadata,
+} from '../lib/providers/sanitization'
 
 type ChannelSnapshot = {
   id: string
@@ -172,26 +178,20 @@ type TaxRateAudit = Pick<ActionLogService, 'log' | 'updateTransactionalContext'>
 const taxRateIndexer: CrudIndexerConfig = { entityType: E.sales.sales_tax_rate }
 
 function mergeProviderSettings(
+  kind: 'payment' | 'shipping',
+  providerKey: string | null | undefined,
   metadata: Record<string, unknown> | null | undefined,
   settings: Record<string, unknown> | null | undefined
 ) {
-  const base =
-    metadata && typeof metadata === 'object'
-      ? cloneJson(metadata)
-      : {}
-  if (settings && typeof settings === 'object' && Object.keys(settings).length > 0) {
-    return { ...base, providerSettings: cloneJson(settings) }
-  }
-  return Object.keys(base).length ? base : null
+  return mergeSanitizedProviderSettings(kind, providerKey, metadata, settings)
 }
 
-function readProviderSettings(metadata: Record<string, unknown> | null | undefined) {
-  if (!metadata || typeof metadata !== 'object') return null
-  const raw = (metadata as Record<string, unknown>).providerSettings
-  if (raw && typeof raw === 'object') {
-    return cloneJson(raw as Record<string, unknown>)
-  }
-  return null
+function readProviderSettings(
+  kind: 'payment' | 'shipping',
+  providerKey: string | null | undefined,
+  metadata: Record<string, unknown> | null | undefined
+) {
+  return readSanitizedProviderSettings(kind, providerKey, metadata)
 }
 
 
@@ -306,7 +306,7 @@ function shippingMethodSeedFromSnapshot(snapshot: ShippingMethodSnapshot) {
     baseRateNet: snapshot.baseRateNet,
     baseRateGross: snapshot.baseRateGross,
     currencyCode: snapshot.currencyCode ?? null,
-    metadata: mergeProviderSettings(snapshot.metadata, snapshot.providerSettings),
+    metadata: mergeProviderSettings('shipping', snapshot.providerKey, snapshot.metadata, snapshot.providerSettings),
     isActive: snapshot.isActive,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -323,7 +323,7 @@ function paymentMethodSeedFromSnapshot(snapshot: PaymentMethodSnapshot) {
     description: snapshot.description ?? null,
     providerKey: snapshot.providerKey ?? null,
     terms: snapshot.terms ?? null,
-    metadata: mergeProviderSettings(snapshot.metadata, snapshot.providerSettings),
+    metadata: mergeProviderSettings('payment', snapshot.providerKey, snapshot.metadata, snapshot.providerSettings),
     isActive: snapshot.isActive,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -410,11 +410,8 @@ async function loadShippingMethodSnapshot(
     baseRateNet: record.baseRateNet,
     baseRateGross: record.baseRateGross,
     currencyCode: record.currencyCode ?? null,
-    metadata: record.metadata ? cloneJson(record.metadata) : null,
-    providerSettings:
-      record.metadata && typeof record.metadata === 'object' && record.metadata.providerSettings
-        ? cloneJson(record.metadata.providerSettings as Record<string, unknown>)
-        : null,
+    metadata: sanitizeMethodMetadata('shipping', record.providerKey ?? null, record.metadata),
+    providerSettings: readProviderSettings('shipping', record.providerKey ?? null, record.metadata),
     isActive: record.isActive,
     custom: Object.keys(custom).length ? custom : null,
   }
@@ -441,11 +438,8 @@ async function loadPaymentMethodSnapshot(
     description: record.description ?? null,
     providerKey: record.providerKey ?? null,
     terms: record.terms ?? null,
-    metadata: record.metadata ? cloneJson(record.metadata) : null,
-    providerSettings:
-      record.metadata && typeof record.metadata === 'object' && record.metadata.providerSettings
-        ? cloneJson(record.metadata.providerSettings as Record<string, unknown>)
-        : null,
+    metadata: sanitizeMethodMetadata('payment', record.providerKey ?? null, record.metadata),
+    providerSettings: readProviderSettings('payment', record.providerKey ?? null, record.metadata),
     isActive: record.isActive,
     custom: Object.keys(custom).length ? custom : null,
   }
@@ -541,7 +535,7 @@ function applyShippingMethodSnapshot(
   record.baseRateNet = snapshot.baseRateNet
   record.baseRateGross = snapshot.baseRateGross
   record.currencyCode = snapshot.currencyCode ?? null
-  record.metadata = mergeProviderSettings(snapshot.metadata, snapshot.providerSettings)
+  record.metadata = mergeProviderSettings('shipping', snapshot.providerKey, snapshot.metadata, snapshot.providerSettings)
   record.isActive = snapshot.isActive
 }
 
@@ -556,7 +550,7 @@ function applyPaymentMethodSnapshot(
   record.description = snapshot.description ?? null
   record.providerKey = snapshot.providerKey ?? null
   record.terms = snapshot.terms ?? null
-  record.metadata = mergeProviderSettings(snapshot.metadata, snapshot.providerSettings)
+  record.metadata = mergeProviderSettings('payment', snapshot.providerKey, snapshot.metadata, snapshot.providerSettings)
   record.isActive = snapshot.isActive
 }
 
@@ -581,14 +575,40 @@ function applyTaxRateSnapshot(record: SalesTaxRate, snapshot: TaxRateSnapshot): 
   record.endsAt = snapshot.endsAt ? new Date(snapshot.endsAt) : null
 }
 
+async function translateChannelNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('sales.errors.channelNotFound', 'Channel not found')
+}
+
+async function translateDeliveryWindowNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('sales.errors.deliveryWindowNotFound', 'Delivery window not found')
+}
+
+async function translateShippingMethodNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('sales.errors.shippingMethodNotFound', 'Shipping method not found')
+}
+
+async function translatePaymentMethodNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('sales.errors.paymentMethodNotFound', 'Payment method not found')
+}
+
+async function translateTaxRateNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('sales.errors.taxRateNotFound', 'Tax rate not found')
+}
+
 function resolveScopeFromUpdate<T extends { organizationId: string; tenantId: string }>(
   entity: T,
   patch: { organizationId?: string; tenantId?: string },
-  ctx: Parameters<typeof ensureTenantScope>[0]
+  ctx: Parameters<typeof ensureTenantScope>[0],
+  notFoundMessage?: string,
 ): { organizationId: string; tenantId: string } {
   const organizationId = patch.organizationId ?? entity.organizationId
   const tenantId = patch.tenantId ?? entity.tenantId
-  ensureTenantScope(ctx, tenantId)
+  ensureTenantScope(ctx, tenantId, notFoundMessage)
   ensureOrganizationScope(ctx, organizationId)
   ensureSameScope(entity, organizationId, tenantId)
   return { organizationId, tenantId }
@@ -915,7 +935,7 @@ const updateChannelCommand: CommandHandler<ChannelUpdateInput, { channelId: stri
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadChannelSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translateChannelNotFound())
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -924,9 +944,10 @@ const updateChannelCommand: CommandHandler<ChannelUpdateInput, { channelId: stri
     const { parsed, custom } = parseWithCustomFields(channelUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findOneWithDecryption(em, SalesChannel, { id: parsed.id, deletedAt: null }, {}, { tenantId: parsed.tenantId, organizationId: parsed.organizationId })
-    if (!record) throw notFound('Channel not found')
+    const notFoundMsg = await translateChannelNotFound()
+    if (!record) throw notFound(notFoundMsg)
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
-    const scope = resolveScopeFromUpdate(record, parsed, ctx)
+    const scope = resolveScopeFromUpdate(record, parsed, ctx, notFoundMsg)
 
     if (parsed.name !== undefined) record.name = parsed.name
     if (parsed.code !== undefined) record.code = parsed.code ?? null
@@ -1063,7 +1084,7 @@ const deleteChannelCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadChannelSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translateChannelNotFound())
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1072,8 +1093,9 @@ const deleteChannelCommand: CommandHandler<
     const id = requireId(input, 'Channel id is required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findOneWithDecryption(em, SalesChannel, { id }, {})
-    if (!record) throw notFound('Channel not found')
-    ensureTenantScope(ctx, record.tenantId)
+    const notFoundMsg = await translateChannelNotFound()
+    if (!record) throw notFound(notFoundMsg)
+    ensureTenantScope(ctx, record.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, record.organizationId)
     em.remove(record)
     await em.flush()
@@ -1261,7 +1283,7 @@ const updateDeliveryWindowCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadDeliveryWindowSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translateDeliveryWindowNotFound())
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1270,8 +1292,9 @@ const updateDeliveryWindowCommand: CommandHandler<
     const { parsed, custom } = parseWithCustomFields(deliveryWindowUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(SalesDeliveryWindow, { id: parsed.id, deletedAt: null })
-    if (!record) throw notFound('Delivery window not found')
-    const scope = resolveScopeFromUpdate(record, parsed, ctx)
+    const notFoundMsg = await translateDeliveryWindowNotFound()
+    if (!record) throw notFound(notFoundMsg)
+    const scope = resolveScopeFromUpdate(record, parsed, ctx, notFoundMsg)
     record.organizationId = scope.organizationId
     record.tenantId = scope.tenantId
     if (parsed.name !== undefined) record.name = parsed.name
@@ -1365,7 +1388,7 @@ const deleteDeliveryWindowCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadDeliveryWindowSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translateDeliveryWindowNotFound())
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1374,8 +1397,9 @@ const deleteDeliveryWindowCommand: CommandHandler<
     const id = requireId(input, 'Delivery window id is required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(SalesDeliveryWindow, { id })
-    if (!record) throw notFound('Delivery window not found')
-    ensureTenantScope(ctx, record.tenantId)
+    const notFoundMsg = await translateDeliveryWindowNotFound()
+    if (!record) throw notFound(notFoundMsg)
+    ensureTenantScope(ctx, record.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, record.organizationId)
     em.remove(record)
     await em.flush()
@@ -1450,7 +1474,7 @@ const createShippingMethodCommand: CommandHandler<
       baseRateNet: exactAmountString(parsed.baseRateNetExact, parsed.baseRateNet) ?? '0',
       baseRateGross: exactAmountString(parsed.baseRateGrossExact, parsed.baseRateGross) ?? '0',
       currencyCode: parsed.currencyCode ?? null,
-      metadata: mergeProviderSettings(parsed.metadata, parsed.providerSettings),
+      metadata: mergeProviderSettings('shipping', parsed.providerKey ?? null, parsed.metadata, parsed.providerSettings),
       isActive: parsed.isActive ?? true,
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -1471,7 +1495,7 @@ const createShippingMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return loadShippingMethodSnapshot(em, result.shippingMethodId)
   },
-  buildLog: async ({ result, snapshots }) => {
+  buildLog: async ({ input, result, snapshots }) => {
     const after = snapshots.after as ShippingMethodSnapshot | undefined
     if (!after) return null
     const { translate } = await resolveTranslations()
@@ -1482,6 +1506,7 @@ const createShippingMethodCommand: CommandHandler<
       tenantId: after.tenantId,
       organizationId: after.organizationId,
       snapshotAfter: after,
+      redoInput: sanitizeMethodCommandInput('shipping', input, after.providerKey),
       payload: {
         undo: {
           after,
@@ -1542,7 +1567,7 @@ const updateShippingMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadShippingMethodSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translateShippingMethodNotFound())
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1552,8 +1577,9 @@ const updateShippingMethodCommand: CommandHandler<
     const parsed = withExactAmounts(parsedInput, rawInput, SHIPPING_METHOD_EXACT_AMOUNT_FIELDS)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(SalesShippingMethod, { id: parsed.id, deletedAt: null })
-    if (!record) throw notFound('Shipping method not found')
-    const scope = resolveScopeFromUpdate(record, parsed, ctx)
+    const notFoundMsg = await translateShippingMethodNotFound()
+    if (!record) throw notFound(notFoundMsg)
+    const scope = resolveScopeFromUpdate(record, parsed, ctx, notFoundMsg)
     record.organizationId = scope.organizationId
     record.tenantId = scope.tenantId
     if (parsed.name !== undefined) record.name = parsed.name
@@ -1572,7 +1598,12 @@ const updateShippingMethodCommand: CommandHandler<
       record.baseRateGross = exactAmountString(parsed.baseRateGrossExact, parsed.baseRateGross) ?? '0'
     }
     if (parsed.currencyCode !== undefined) record.currencyCode = parsed.currencyCode ?? null
-    if (parsed.metadata !== undefined || parsed.providerSettings !== undefined) {
+    if (
+      parsed.metadata !== undefined ||
+      parsed.providerSettings !== undefined ||
+      parsed.providerKey !== undefined
+    ) {
+      const nextProviderKey = record.providerKey ?? null
       const baseMeta =
         parsed.metadata !== undefined
           ? parsed.metadata
@@ -1582,8 +1613,12 @@ const updateShippingMethodCommand: CommandHandler<
       const settings =
         parsed.providerSettings !== undefined
           ? (parsed.providerSettings ?? null)
-          : readProviderSettings(record.metadata)
-      record.metadata = mergeProviderSettings(baseMeta, settings)
+          : parsed.metadata !== undefined &&
+              parsed.metadata !== null &&
+              'providerSettings' in parsed.metadata
+            ? undefined
+            : readProviderSettings('shipping', nextProviderKey, record.metadata)
+      record.metadata = mergeProviderSettings('shipping', nextProviderKey, baseMeta, settings)
     }
     if (parsed.isActive !== undefined) record.isActive = parsed.isActive
     await em.flush()
@@ -1603,7 +1638,7 @@ const updateShippingMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return loadShippingMethodSnapshot(em, result.shippingMethodId)
   },
-  buildLog: async ({ snapshots }) => {
+  buildLog: async ({ input, snapshots }) => {
     const before = snapshots.before as ShippingMethodSnapshot | undefined
     const after = snapshots.after as ShippingMethodSnapshot | undefined
     if (!before || !after) return null
@@ -1616,6 +1651,7 @@ const updateShippingMethodCommand: CommandHandler<
       organizationId: before.organizationId,
       snapshotBefore: before,
       snapshotAfter: after,
+      redoInput: sanitizeMethodCommandInput('shipping', input, after.providerKey ?? before.providerKey),
       changes: buildChanges(
         before as Record<string, unknown>,
         after as Record<string, unknown>,
@@ -1667,7 +1703,7 @@ const deleteShippingMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadShippingMethodSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translateShippingMethodNotFound())
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1676,8 +1712,9 @@ const deleteShippingMethodCommand: CommandHandler<
     const id = requireId(input, 'Shipping method id is required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(SalesShippingMethod, { id })
-    if (!record) throw notFound('Shipping method not found')
-    ensureTenantScope(ctx, record.tenantId)
+    const notFoundMsg = await translateShippingMethodNotFound()
+    if (!record) throw notFound(notFoundMsg)
+    ensureTenantScope(ctx, record.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, record.organizationId)
     em.remove(record)
     await em.flush()
@@ -1746,7 +1783,7 @@ const createPaymentMethodCommand: CommandHandler<
       description: parsed.description ?? null,
       providerKey: parsed.providerKey ?? null,
       terms: parsed.terms ?? null,
-      metadata: mergeProviderSettings(parsed.metadata, parsed.providerSettings),
+      metadata: mergeProviderSettings('payment', parsed.providerKey ?? null, parsed.metadata, parsed.providerSettings),
       isActive: parsed.isActive ?? true,
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -1767,7 +1804,7 @@ const createPaymentMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return loadPaymentMethodSnapshot(em, result.paymentMethodId)
   },
-  buildLog: async ({ result, snapshots }) => {
+  buildLog: async ({ input, result, snapshots }) => {
     const after = snapshots.after as PaymentMethodSnapshot | undefined
     if (!after) return null
     const { translate } = await resolveTranslations()
@@ -1778,6 +1815,7 @@ const createPaymentMethodCommand: CommandHandler<
       tenantId: after.tenantId,
       organizationId: after.organizationId,
       snapshotAfter: after,
+      redoInput: sanitizeMethodCommandInput('payment', input, after.providerKey),
       payload: {
         undo: {
           after,
@@ -1838,7 +1876,7 @@ const updatePaymentMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadPaymentMethodSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translatePaymentMethodNotFound())
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1847,8 +1885,9 @@ const updatePaymentMethodCommand: CommandHandler<
     const { parsed, custom } = parseWithCustomFields(paymentMethodUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(SalesPaymentMethod, { id: parsed.id, deletedAt: null })
-    if (!record) throw notFound('Payment method not found')
-    const scope = resolveScopeFromUpdate(record, parsed, ctx)
+    const notFoundMsg = await translatePaymentMethodNotFound()
+    if (!record) throw notFound(notFoundMsg)
+    const scope = resolveScopeFromUpdate(record, parsed, ctx, notFoundMsg)
     record.organizationId = scope.organizationId
     record.tenantId = scope.tenantId
     if (parsed.name !== undefined) record.name = parsed.name
@@ -1856,7 +1895,12 @@ const updatePaymentMethodCommand: CommandHandler<
     if (parsed.description !== undefined) record.description = parsed.description ?? null
     if (parsed.providerKey !== undefined) record.providerKey = parsed.providerKey ?? null
     if (parsed.terms !== undefined) record.terms = parsed.terms ?? null
-    if (parsed.metadata !== undefined || parsed.providerSettings !== undefined) {
+    if (
+      parsed.metadata !== undefined ||
+      parsed.providerSettings !== undefined ||
+      parsed.providerKey !== undefined
+    ) {
+      const nextProviderKey = record.providerKey ?? null
       const baseMeta =
         parsed.metadata !== undefined
           ? parsed.metadata
@@ -1866,8 +1910,12 @@ const updatePaymentMethodCommand: CommandHandler<
       const settings =
         parsed.providerSettings !== undefined
           ? (parsed.providerSettings ?? null)
-          : readProviderSettings(record.metadata)
-      record.metadata = mergeProviderSettings(baseMeta, settings)
+          : parsed.metadata !== undefined &&
+              parsed.metadata !== null &&
+              'providerSettings' in parsed.metadata
+            ? undefined
+            : readProviderSettings('payment', nextProviderKey, record.metadata)
+      record.metadata = mergeProviderSettings('payment', nextProviderKey, baseMeta, settings)
     }
     if (parsed.isActive !== undefined) record.isActive = parsed.isActive
     await em.flush()
@@ -1887,7 +1935,7 @@ const updatePaymentMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     return loadPaymentMethodSnapshot(em, result.paymentMethodId)
   },
-  buildLog: async ({ snapshots }) => {
+  buildLog: async ({ input, snapshots }) => {
     const before = snapshots.before as PaymentMethodSnapshot | undefined
     const after = snapshots.after as PaymentMethodSnapshot | undefined
     if (!before || !after) return null
@@ -1900,6 +1948,7 @@ const updatePaymentMethodCommand: CommandHandler<
       organizationId: before.organizationId,
       snapshotBefore: before,
       snapshotAfter: after,
+      redoInput: sanitizeMethodCommandInput('payment', input, after.providerKey ?? before.providerKey),
       changes: buildChanges(
         before as Record<string, unknown>,
         after as Record<string, unknown>,
@@ -1951,7 +2000,7 @@ const deletePaymentMethodCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadPaymentMethodSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translatePaymentMethodNotFound())
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1960,8 +2009,9 @@ const deletePaymentMethodCommand: CommandHandler<
     const id = requireId(input, 'Payment method id is required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(SalesPaymentMethod, { id })
-    if (!record) throw notFound('Payment method not found')
-    ensureTenantScope(ctx, record.tenantId)
+    const notFoundMsg = await translatePaymentMethodNotFound()
+    if (!record) throw notFound(notFoundMsg)
+    ensureTenantScope(ctx, record.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, record.organizationId)
     em.remove(record)
     await em.flush()
@@ -2155,7 +2205,7 @@ const updateTaxRateCommand = {
     const em = getTaxRateEntityManager(ctx)
     const snapshot = await loadTaxRateSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translateTaxRateNotFound())
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -2164,11 +2214,12 @@ const updateTaxRateCommand = {
     const { parsed, custom } = parseWithCustomFields(taxRateUpdateSchema, rawInput)
     const em = getTaxRateEntityManager(ctx)
     const target = await em.findOne(SalesTaxRate, { id: parsed.id, deletedAt: null })
-    if (!target) throw notFound('Tax rate not found')
-    const scope = resolveScopeFromUpdate(target, parsed, ctx)
+    const notFoundMsg = await translateTaxRateNotFound()
+    if (!target) throw notFound(notFoundMsg)
+    const scope = resolveScopeFromUpdate(target, parsed, ctx, notFoundMsg)
     await lockTaxRateDefaults(em, scope)
     const record = await findOneWithDecryption(em, SalesTaxRate, { ...scope, id: parsed.id, deletedAt: null }, { refresh: true }, scope)
-    if (!record) throw notFound('Tax rate not found')
+    if (!record) throw notFound(notFoundMsg)
     await enforceTaxRateVersion(ctx, record)
     await ctx.beforeTransactionalWrite?.(em, rawInput)
     const clearsDefault = record.isDefault && parsed.isDefault === false
@@ -2290,7 +2341,7 @@ const deleteTaxRateCommand = {
     const em = getTaxRateEntityManager(ctx)
     const snapshot = await loadTaxRateSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translateTaxRateNotFound())
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -2299,11 +2350,12 @@ const deleteTaxRateCommand = {
     const id = requireId(input, 'Tax rate id is required')
     const em = getTaxRateEntityManager(ctx)
     const target = await em.findOne(SalesTaxRate, { id })
-    if (!target) throw notFound('Tax rate not found')
-    const scope = resolveScopeFromUpdate(target, {}, ctx)
+    const notFoundMsg = await translateTaxRateNotFound()
+    if (!target) throw notFound(notFoundMsg)
+    const scope = resolveScopeFromUpdate(target, {}, ctx, notFoundMsg)
     await lockTaxRateDefaults(em, scope)
     const record = await findOneWithDecryption(em, SalesTaxRate, { ...scope, id }, { refresh: true }, scope)
-    if (!record) throw notFound('Tax rate not found')
+    if (!record) throw notFound(notFoundMsg)
     await enforceTaxRateVersion(ctx, record)
     await ctx.beforeTransactionalWrite?.(em, input)
     const snapshot = await loadTaxRateSnapshot(em, id, scope)

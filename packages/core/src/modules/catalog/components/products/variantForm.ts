@@ -1,8 +1,19 @@
 "use client"
 
+import { padDecimalPlaces, resolveCurrencyDisplayDecimalPlaces } from '@open-mercato/shared/lib/decimal'
+import { resolveLocaleNumberSeparators } from '@open-mercato/shared/lib/number'
 import type { ProductMediaItem } from './ProductMediaManager'
 import { createLocalId, type PriceKindSummary } from './productForm'
 import { validateCatalogPriceAmountInput } from '../../lib/priceValidation'
+import {
+  CATALOG_SKU_FORMAT_ERROR_KEY,
+  CATALOG_SKU_FORMAT_FALLBACK,
+  CATALOG_SKU_MAX_LENGTH,
+  isCatalogSkuFormatValid,
+  isUnchangedCatalogSku,
+} from '../../data/types'
+
+const DEFAULT_VARIANT_PRICE_FRACTION_DIGITS = 2
 
 export type OptionDefinition = {
   id: string
@@ -108,6 +119,40 @@ export function buildVariantMetadata(values: VariantFormValues): Record<string, 
   return metadata
 }
 
+export type VariantSkuValidationError = 'format' | 'maxLength'
+
+export function validateVariantSkuInput(rawSku: string | null | undefined): VariantSkuValidationError | null {
+  if (typeof rawSku !== 'string' || rawSku.length === 0) return null
+  if (!isCatalogSkuFormatValid(rawSku)) return 'format'
+  if (rawSku.trim().length > CATALOG_SKU_MAX_LENGTH) return 'maxLength'
+  return null
+}
+
+export function resolveVariantSkuErrorMessage(
+  error: VariantSkuValidationError,
+  t: (key: string, fallback?: string, params?: Record<string, string | number>) => string,
+): string {
+  if (error === 'format') {
+    return t(CATALOG_SKU_FORMAT_ERROR_KEY, CATALOG_SKU_FORMAT_FALLBACK)
+  }
+  return t(
+    'catalog.products.validation.skuMaxLength',
+    `SKU must be at most ${CATALOG_SKU_MAX_LENGTH} characters.`,
+    { max: CATALOG_SKU_MAX_LENGTH },
+  )
+}
+
+export function buildVariantSkuUpdateField(
+  currentSku: string | null | undefined,
+  initialSku: string | null | undefined,
+): { sku?: string } {
+  if (isUnchangedCatalogSku(currentSku, initialSku)) {
+    return {}
+  }
+  const trimmed = typeof currentSku === 'string' ? currentSku.trim() : ''
+  return trimmed.length ? { sku: trimmed } : {}
+}
+
 export function findInvalidVariantPriceKinds(
   priceKinds: PriceKindSummary[],
   priceDrafts: Record<string, VariantPriceDraft> | undefined,
@@ -127,6 +172,41 @@ export function resolveVariantPriceAmount(draft: VariantPriceDraft | null | unde
   if (!amount) return null
   const validation = validateCatalogPriceAmountInput(amount.replace(',', '.'))
   return validation.ok ? validation.exact : null
+}
+
+function resolveVariantPriceFractionDigits(currencyCode?: string | null): number {
+  const trimmed = typeof currencyCode === 'string' ? currencyCode.trim() : ''
+  return resolveCurrencyDisplayDecimalPlaces(trimmed || null) ?? DEFAULT_VARIANT_PRICE_FRACTION_DIGITS
+}
+
+function formatCanonicalVariantPrice(
+  canonical: string,
+  currencyCode?: string | null,
+  locale?: string,
+): string {
+  const padded = padDecimalPlaces(canonical, resolveVariantPriceFractionDigits(currencyCode))
+  const { decimal } = resolveLocaleNumberSeparators(locale)
+  return decimal === '.' ? padded : padded.replace('.', decimal)
+}
+
+export function formatVariantPricePlaceholder(
+  currencyCode?: string | null,
+  locale?: string,
+): string {
+  return formatCanonicalVariantPrice('0', currencyCode, locale)
+}
+
+export function formatVariantPriceDisplay(
+  value: string,
+  currencyCode?: string | null,
+  locale?: string,
+): string {
+  const canonical = resolveVariantPriceAmount({
+    priceKindId: '',
+    amount: value,
+    displayMode: 'excluding-tax',
+  })
+  return canonical === null ? value : formatCanonicalVariantPrice(canonical, currencyCode, locale)
 }
 
 export function mapPriceItemToDraft(

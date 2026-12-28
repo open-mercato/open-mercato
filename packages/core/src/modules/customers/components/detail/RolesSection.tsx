@@ -35,6 +35,7 @@ interface RolesSectionProps {
   entityType: 'company' | 'person'
   entityId: string
   entityName?: string | null
+  readOnly?: boolean
 }
 
 type GuardedMutationRunner = <T,>(
@@ -80,17 +81,17 @@ async function resolveRosterNames(roles: RoleAssignment[], signal: AbortSignal) 
 }
 
 export function RolesSection(props: RolesSectionProps) {
-  const { payload } = useBackendChrome()
+  const { payload, isReady: isChromeReady = true } = useBackendChrome()
   const staffEnabled = useModuleEnabled('staff')
   const features = payload?.grantedFeatures ?? []
-  if (!hasFeature(features, 'customers.roles.view')) return null
+  if (!isChromeReady || !hasFeature(features, 'customers.roles.view')) return null
 
   return (
     <RolesSectionContent
       {...props}
       canReadRoleTypes={hasFeature(features, 'customers.people.view')}
       canManageRoleTypes={hasFeature(features, 'customers.settings.manage')}
-      canManageRoles={hasFeature(features, 'customers.roles.manage')}
+      canManageRoles={!props.readOnly && hasFeature(features, 'customers.roles.manage')}
       canReadRoster={staffEnabled !== false && (hasFeature(features, 'customers.roles.manage') || hasFeature(features, 'customers.activities.manage'))}
       organizationId={payload?.currentOrganization?.id ?? null}
     />
@@ -444,6 +445,7 @@ function RolesSectionContent({
                   entityId={entityId}
                   onRemoved={loadRoles}
                   onUpdated={loadRoles}
+                  readOnly={!canManageRoles}
                   onChangeUser={canManageRoles ? () => openReassignDialog(assignment) : undefined}
                 />
               </div>

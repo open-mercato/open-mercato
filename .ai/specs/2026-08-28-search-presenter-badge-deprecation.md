@@ -1,6 +1,6 @@
 # Deprecate `SearchResultPresenter.badge`
 
-- **Status:** Implemented (deprecation staged; removal pending)
+- **Status:** Implemented (field removed in #14131; `result_badge` storage column retirement deferred to a separate migration)
 - **Issue:** [#5716](https://github.com/open-mercato/open-mercato/issues/5716)
 - **PR:** [#5731](https://github.com/open-mercato/open-mercato/pull/5731)
 - **Contract surface:** category 2 (public types) — `SearchResultPresenter` in `@open-mercato/shared/modules/search`
@@ -122,3 +122,4 @@ This change does **not** add a `SearchResultPresenter` / `VectorResultPresenter`
 - **2026-09-10** — `BACKWARD_COMPATIBILITY.md` § Types gains the `SearchResultPresenter` / `VectorResultPresenter` row, so the deprecation is recorded in the contract registry the removal PR will read rather than only in this spec, the JSDoc and `UPGRADE_NOTES.md`.
 - **2026-09-03** — Review follow-up on #5731: the deprecation extended to `VectorResultPresenter.badge`, the entity-type-label evidence narrowed to the producers that actually have a key (`wms`, `eudr` and `documents` do not, and now gate the removal), the replacement keys added for the two migrated modules from their own dictionaries, and the migration guidance told authors where to declare that key.
 - **2026-10-14** — Re-pinned after 0.8.0 and 0.9.0 shipped while #5731 was open: removal target moved from 0.9.0 to 0.11.0, the `UPGRADE_NOTES.md` entry moved to `0.9.0 → 0.9.1 (unreleased)`, the `wms` / `eudr` / `documents` precondition recorded as satisfied by #6006, and `ecommerce` (#7142) recorded as the one producer still lacking a `search.entityType.*` key. The `BACKWARD_COMPATIBILITY.md` row added on 2026-09-10 was withdrawn: it overflowed the create-app harness `OMH-030` context budget after the `develop` merge (see Migration & Backward Compatibility).
+- **2026-12-23** — Removal implemented in #14131 (on `0.12.0` `main`, after `v0.11.0` shipped): deleted `badge` from `SearchResultPresenter` and `VectorResultPresenter`, removed all remaining in-repo `badge` writes/reads across `packages/search` and module `search.ts` files, added missing `search.entityType.*` keys for the 9 remaining producers (`attachments`, `catalog_service`, `staff` time entities, `wms` ASN/putaway), pruned the 8 newly unused `*.search.badge.*` keys, and documented the removal in `upgrade-notes/unreleased/2026-12-23-remove-search-presenter-badge.md`. Step 4 (`result_badge` storage column and vector-store adapter retirement) remains deferred to a separate migration-assessed change.

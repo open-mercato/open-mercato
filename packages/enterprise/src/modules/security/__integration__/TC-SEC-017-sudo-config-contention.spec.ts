@@ -83,7 +83,13 @@ for (const mode of ['versioned', 'headerless', 'off'] as const) {
             em: asValue(em),
             sudoChallengeService: asValue(new SudoChallengeService(em, {} as never, {} as never, {} as never)),
             actionLogService: asValue(new ActionLogService(em)),
-            rbacService: asValue({ loadAcl: async () => ({ isSuperAdmin: false, organizations: [organizationId] }) }),
+            rbacService: asValue({
+              loadAcl: async () => ({ isSuperAdmin: false, organizations: [organizationId] }),
+              resolveFeatureOrganizationAccess: async () => ({
+                unrestricted: true,
+                filterOrganizationIds: () => [organizationId],
+              }),
+            }),
             eventBus: asValue({
               emit: async (event: string) => {
                 const persisted = await database.em.fork().findOneOrFail(SudoChallengeConfig, { id, tenantId, organizationId })

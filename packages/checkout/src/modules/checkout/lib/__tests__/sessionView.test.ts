@@ -13,6 +13,7 @@ const VIEW_KEYS = [
 const FORBIDDEN_KEYS = [
   'tokenHash', 'token_hash', 'creditReservationKey', 'stockReservationKey', 'submitIdempotencyKey',
   'paymentIntentRef', 'failureDetail', 'pendingEvents', 'linkSlotAttempt', 'tenantId', 'organizationId',
+  'invalidationReason',
 ]
 
 const SECRET_VALUES = [
@@ -44,6 +45,7 @@ function buildSession(): CheckoutSession {
     billingSameAsShipping: true,
     shippingMethod: null,
     quotedTotals: null,
+    invalidationReason: null,
     deliveryWindowId: null,
     paymentMethodCode: null,
     paymentIntentRef: 'pi_secret',
@@ -111,5 +113,76 @@ describe('toCheckoutSessionView', () => {
     expect(view.requiredSteps).toEqual(['contact', 'addresses', 'delivery', 'payment', 'review'])
     expect(view.completedSteps).toEqual(['contact', 'addresses'])
     expect(view.availableTransitions).toEqual(['contact', 'delivery'])
+  })
+
+  it('serializes the stored shipping method and quoted totals as money objects, without the internal tax rate', () => {
+    const eur = (amount: string) => ({ amount, currencyCode: 'EUR', currencyDecimalPlaces: 2 })
+    const session = {
+      ...buildSession(),
+      shippingMethod: {
+        deliveryMethodCode: 'flat_rate', providerKey: null, serviceCode: null, label: 'Standard delivery',
+        cost: eur('10.00'), estimatedDays: null, quotedAt: '2026-12-22T10:00:00.000Z', source: 'flat_rate', taxRate: '23',
+      },
+      quotedTotals: {
+        goodsGross: eur('100.00'), deliveryCost: eur('12.30'), deliveryDiscount: eur('12.30'), payableGross: eur('100.00'),
+        currencyCode: 'EUR', appliedPromotionIds: ['promo-1'], cartUpdatedAt: '2026-12-22T09:00:00.000Z', evaluatedAt: '2026-12-22T10:00:00.000Z',
+      },
+    } as CheckoutSession
+
+    const view = toCheckoutSessionView(session, { includePii: false })
+
+    expect(view.shippingMethod).toEqual({
+      deliveryMethodCode: 'flat_rate', providerKey: null, serviceCode: null, label: 'Standard delivery',
+      cost: '10', costMoney: { amount: '10', currencyCode: 'EUR' }, currencyCode: 'EUR', estimatedDays: null,
+      quotedAt: '2026-12-22T10:00:00.000Z', source: 'flat_rate',
+    })
+    expect(view.quotedTotals).toEqual({
+      goodsGross: '100',
+      goodsGrossMoney: { amount: '100', currencyCode: 'EUR' },
+      deliveryCost: '12.3',
+      deliveryCostMoney: { amount: '12.3', currencyCode: 'EUR' },
+      deliveryDiscount: '12.3',
+      deliveryDiscountMoney: { amount: '12.3', currencyCode: 'EUR' },
+      payableGross: '100',
+      payableGrossMoney: { amount: '100', currencyCode: 'EUR' },
+      currencyCode: 'EUR', appliedPromotionIds: ['promo-1'], cartUpdatedAt: '2026-12-22T09:00:00.000Z', evaluatedAt: '2026-12-22T10:00:00.000Z',
+    })
+  })
+
+  it('preserves legacy decimal-string snapshots without inventing currency precision', () => {
+    const shippingMethod = {
+      deliveryMethodCode: 'flat_rate', providerKey: null, serviceCode: null, label: 'Standard delivery',
+      cost: '10.00', currencyCode: 'EUR', estimatedDays: null, quotedAt: '2026-12-22T10:00:00.000Z', source: 'flat_rate',
+    }
+    const quotedTotals = {
+      goodsGross: '100.00', deliveryCost: '12.30', deliveryDiscount: '0.00', payableGross: '112.30',
+      currencyCode: 'EUR', appliedPromotionIds: [], cartUpdatedAt: '2026-12-22T09:00:00.000Z', evaluatedAt: '2026-12-22T10:00:00.000Z',
+    }
+    const view = toCheckoutSessionView({ ...buildSession(), shippingMethod, quotedTotals } as CheckoutSession, { includePii: false })
+
+    expect(view.shippingMethod).toEqual(shippingMethod)
+    expect(view.quotedTotals).toEqual(quotedTotals)
+  })
+
+  it('reads a stored value of another shape as null', () => {
+    const session = {
+      ...buildSession(),
+      shippingMethod: { deliveryMethodCode: 'flat_rate', cost: '10.00' },
+      quotedTotals: { deliveryCost: '10.00' },
+    } as CheckoutSession
+
+    const view = toCheckoutSessionView(session, { includePii: true })
+
+    expect(view.shippingMethod).toBeNull()
+    expect(view.quotedTotals).toBeNull()
+  })
+
+  it('reads invalidation from the stored reason and ignores an unknown one', () => {
+    expect(toCheckoutSessionView({ ...buildSession(), invalidationReason: 'address_changed' } as CheckoutSession, { includePii: false }).invalidation)
+      .toEqual({ reason: 'address_changed' })
+    expect(toCheckoutSessionView({ ...buildSession(), invalidationReason: 'cart_changed' } as CheckoutSession, { includePii: false }).invalidation)
+      .toEqual({ reason: 'cart_changed' })
+    expect(toCheckoutSessionView({ ...buildSession(), invalidationReason: 'other' } as unknown as CheckoutSession, { includePii: false }).invalidation)
+      .toBeNull()
   })
 })

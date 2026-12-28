@@ -4,7 +4,7 @@ import * as React from 'react'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Archive, ArchiveRestore, Bell, Copy, History, Star, Trash2 } from 'lucide-react'
+import { Archive, ArchiveRestore, ArrowLeft, Bell, Copy, History, Star, Trash2 } from 'lucide-react'
 import type { Editor } from '@tiptap/core'
 import { Page, PageBody, PageHeader } from '@open-mercato/ui/backend/Page'
 import { LoadingMessage, ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
@@ -370,9 +370,18 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
   const capabilities = document.capabilities
   return (
     <Page>
-      <PageHeader title={t('documents.nav.document')} actions={(
+      <div className="flex flex-col items-start gap-2">
+        <LinkButton asChild variant="gray">
+          <Link href="/backend/documents">
+            <ArrowLeft aria-hidden="true" />
+            {t('documents.actions.backToList')}
+          </Link>
+        </LinkButton>
+        <PageHeader
+          title={t('documents.nav.document')}
+          className="w-full sm:flex-col sm:items-stretch 2xl:flex-row 2xl:items-start"
+          actions={(
         <>
-          <LinkButton asChild variant="gray"><Link href="/backend/documents">{t('documents.actions.backToList')}</Link></LinkButton>
           <SimpleTooltip content={t(document.isFavorite ? 'documents.actions.unfavorite' : 'documents.actions.favorite')} size="sm">
             <IconButton
               type="button"
@@ -420,7 +429,9 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
           {capabilities.canShare ? <Button type="button" variant="outline" onClick={() => setShareOpen(true)}>{t('documents.actions.share')}</Button> : null}
           {capabilities.canDelete ? <Button type="button" variant="destructive" onClick={() => void handleDelete()}><Trash2 />{t('documents.actions.delete')}</Button> : null}
         </>
-      )} />
+          )}
+        />
+      </div>
       <PageBody>
         {document.archivedAt ? (
           <div
@@ -459,6 +470,9 @@ export function DocumentPageClient({ documentId }: { documentId: string }) {
                 onEditorReady={setEditor}
                 onSaveReady={registerContentSave}
                 onContentConflict={handleContentConflict}
+                onContentRefresh={(content) => setState((current) => current.status === 'ready' && current.document.id === document.id
+                  ? { ...current, content }
+                  : current)}
                 onComment={capabilities.canComment ? (anchor) => setCommentFocusRequest((current) => ({ anchor, requestId: (current?.requestId ?? 0) + 1 })) : undefined}
                 onTitleChange={(title, updatedAt) => setState((current) => current.status === 'ready' ? {
                   ...current,

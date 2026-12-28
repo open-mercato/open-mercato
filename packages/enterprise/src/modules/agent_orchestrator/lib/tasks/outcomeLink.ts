@@ -1,4 +1,5 @@
 import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
+import { getBackendRouteManifests } from '@open-mercato/shared/modules/registry'
 import { outcomeEntityName, outcomeModuleId, type ProcessOutcome } from './outcome'
 
 /**
@@ -32,9 +33,19 @@ function tryResolveOutcomeModule(
   modules?: OutcomeModuleLike[] | null,
 ): OutcomeModuleLike | null {
   try {
-    const registered = modules ?? (tryGetModules() as OutcomeModuleLike[] | null)
+    if (modules !== undefined) {
+      if (!modules) return null
+      return modules.find((module) => module.id === moduleId) ?? null
+    }
+    const registered = tryGetModules() as OutcomeModuleLike[] | null
     if (!registered) return null
-    return registered.find((module) => module.id === moduleId) ?? null
+    const owner = registered.find((module) => module.id === moduleId) ?? null
+    if (!owner) return null
+    if (owner.backendRoutes && owner.backendRoutes.length > 0) return owner
+    // Bootstrap modules (`modules.bootstrap.generated.ts`) omit `backendRoutes`;
+    // fall back to the backend route manifest registry populated at startup.
+    const manifests = getBackendRouteManifests().filter((route) => route.moduleId === moduleId)
+    return manifests.length > 0 ? { ...owner, backendRoutes: manifests } : owner
   } catch {
     return null
   }

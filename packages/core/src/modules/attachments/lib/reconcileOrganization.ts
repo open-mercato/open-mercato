@@ -141,7 +141,9 @@ export async function reconcileAttachmentOrganizations(opts: {
         // and the final flush keep working.
         const result = await em.transactional(async () =>
           queryEngine.query(entityId as any, {
+            // Only id/organization_id are read across arbitrary parent entities; skip DEK lookups (#5845).
             fields: ['id', 'organization_id'],
+            decryptEncryptedFields: false,
             filters: { id: chunk.length === 1 ? { $eq: chunk[0] } : { $in: chunk } },
             tenantId,
             withDeleted: true,

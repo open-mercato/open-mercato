@@ -557,7 +557,7 @@ function addModule(collector: SnapshotCollector, roots: WatchRoots, index: numbe
     convention(relativePath, { category: 'extension', extensionId })
   }
   collector.pair(identity, roots, 'widgets/payments/client.tsx', { category: 'extension', extensionId: 'registry.notifications' })
-  for (const category of ['cli', 'di', 'search', 'events'] as const) convention(category, { category })
+  for (const category of ['cli', 'di', 'instrumentation', 'search', 'events'] as const) convention(category, { category })
   convention('widgets/injection-table', { category: 'injection-widgets' })
   for (const descriptor of convention('generators', { category: 'generator-plugin' })) {
     const cached = collector.entry(descriptor)

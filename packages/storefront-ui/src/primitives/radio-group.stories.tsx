@@ -11,7 +11,7 @@ const meta = {
     docs: {
       description: {
         component:
-          'One Radix radio group, three variants. `chip` for product options up to about twelve values (weight, grind, size). `card` for delivery, payment, pickup and purchase-mode choices; the right slot takes a price or a logo, and children render under the selected card, outside the radio, so the radio is named by its label only. `unavailable` items stay focusable and announce as disabled. Arrow keys move and select, Space selects.',
+          'One Radix radio group, three variants. `chip` for product options up to about twelve values (weight, grind, size). `card` for delivery, payment, pickup and purchase-mode choices; the right slot takes a price or a logo, and children render under the selected card, outside the radio, so the radio is named by its label only. `unavailable` items stay focusable and announce as disabled; `unavailable="selectable"` keeps the strike but can be chosen, for a choice that leads to a back-in-stock sign-up, and needs a `description` because it is not announced as disabled. Arrow keys move and select, Space selects.',
       },
     },
   },
@@ -34,6 +34,17 @@ export const Chips: Story = {
         <RadioGroup.Item value="espresso" label="Espresso" />
       </RadioGroup>
     </div>
+  ),
+}
+
+export const ChipsOutOfStockSelectable: Story = {
+  name: 'Chips, out of stock but selectable',
+  render: () => (
+    <RadioGroup variant="chip" defaultValue="250" aria-label="Weight">
+      <RadioGroup.Item value="250" label="250 g" />
+      <RadioGroup.Item value="1000" label="1 kg" unavailable="selectable" description="Out of stock" />
+      <RadioGroup.Item value="5000" label="5 kg" unavailable="selectable" description="Out of stock" />
+    </RadioGroup>
   ),
 }
 

@@ -14,7 +14,7 @@ export const setup: ModuleSetupConfig = {
     ],
   },
 
-  async seedDefaults({ tenantId, organizationId, container }) {
+  async applyIntegrationPresets({ tenantId, organizationId, container }) {
     try {
       const result = await applyTillioEnvPreset({
         credentialsService: container.resolve('integrationCredentialsService') as TillioCredentialsService,

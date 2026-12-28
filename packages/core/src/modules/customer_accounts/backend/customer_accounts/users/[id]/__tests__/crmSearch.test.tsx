@@ -20,6 +20,7 @@ const readApiResultOrThrowMock = jest.fn()
 
 const userDetail = {
   id: 'user-1',
+  organizationId: 'org-1',
   displayName: 'User One',
   email: 'user@example.com',
   emailVerifiedAt: null,

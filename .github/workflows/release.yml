@@ -87,7 +87,7 @@ jobs:
 
       - name: Install dependencies
         if: ${{ inputs.dry_run }}
-        run: yarn install --immutable
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
 
       - name: Verify version alignment
         if: ${{ inputs.dry_run }}

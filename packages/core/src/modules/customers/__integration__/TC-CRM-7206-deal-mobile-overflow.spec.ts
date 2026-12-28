@@ -8,7 +8,7 @@
  * - Add activity header, activity-type buttons, Planned activities actions,
  *   Mark done, and AI action chips stay inside their cards without clipping or overlap
  * - Link existing / New from template stay inside their card on the Related documents tab (EN and PL)
- * - At desktop width (1440px) the composer header, activity-type row, and Mark done row keep single-row alignment
+ * - At desktop width (1440px) the composer footer, activity-type row, and Mark done row keep single-row alignment
  */
 import { test, expect, type Page } from '@playwright/test'
 import { login } from '@open-mercato/core/helpers/integration/auth'
@@ -181,12 +181,6 @@ async function measureActivityTypeButtons(page: Page, labels: string[]): Promise
   }, labels)
 }
 
-async function verticalCenter(page: Page, locatorText: string, role: 'button' | 'heading'): Promise<number> {
-  const box = await page.getByRole(role, { name: locatorText }).first().boundingBox()
-  expect(box, `${locatorText} should be rendered`).not.toBeNull()
-  return box ? box.y + box.height / 2 : 0
-}
-
 async function openWorkspaceTab(page: Page, label: RegExp): Promise<void> {
   await expect(async () => {
     const tab = page.getByRole('tab', { name: label })
@@ -315,7 +309,7 @@ test.describe('TC-CRM-7206: deal detail page fits a 390px viewport', () => {
       await assertNoHorizontalOverflow(page, 'EN 390px Activities tab')
       await assertButtonsWithinCards(
         page,
-        ['Save activity', 'Schedule', 'Mark done', 'Transcription', 'Action items'],
+        ['Log call now', 'Schedule', 'Mark done', 'Transcription', 'Action items'],
         'EN 390px Activities tab',
       )
 
@@ -335,12 +329,12 @@ test.describe('TC-CRM-7206: deal detail page fits a 390px viewport', () => {
       await setUiLocale(page, 'pl')
       await page.goto(`/backend/customers/deals/${dealId}`, { waitUntil: 'domcontentloaded' })
       await expect(page.getByText(completedTitle).first()).toBeVisible({ timeout: 30_000 })
-      await expect(page.getByRole('button', { name: 'Zapisz aktywność' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Telefon — zapisz teraz' })).toBeVisible()
 
       await assertNoHorizontalOverflow(page, 'PL 390px Activities tab')
       await assertButtonsWithinCards(
         page,
-        ['Zapisz aktywność', 'Zaplanuj', 'Oznacz jako wykonane'],
+        ['Telefon — zapisz teraz', 'Zaplanuj', 'Oznacz jako wykonane'],
         'PL 390px Activities tab',
       )
 
@@ -370,12 +364,14 @@ test.describe('TC-CRM-7206: deal detail page fits a 390px viewport', () => {
       await setUiLocale(page, 'en')
       await page.setViewportSize({ width: 1440, height: 900 })
       await page.goto(`/backend/customers/deals/${dealId}`, { waitUntil: 'domcontentloaded' })
-      await expect(page.getByRole('button', { name: 'Save activity' })).toBeVisible({ timeout: 30_000 })
+      await expect(page.getByRole('button', { name: 'Log call now' })).toBeVisible({ timeout: 30_000 })
       await assertNoHorizontalOverflow(page, 'EN 1440px Activities tab')
 
-      const headingCenter = await verticalCenter(page, 'Add activity', 'heading')
-      const saveCenter = await verticalCenter(page, 'Save activity', 'button')
-      expect(Math.abs(headingCenter - saveCenter), 'composer header should stay on one row on desktop').toBeLessThan(6)
+      const summary = await page.getByRole('status').filter({ hasText: 'Interaction history' }).boundingBox()
+      const submit = await page.getByRole('button', { name: 'Log call now', exact: true }).boundingBox()
+      expect(summary).not.toBeNull()
+      expect(submit).not.toBeNull()
+      expect(Math.abs(summary!.y + summary!.height / 2 - submit!.y - submit!.height / 2), 'composer footer should stay on one row on desktop').toBeLessThan(6)
 
       const enDesktopTypes = await measureActivityTypeButtons(page, ['Call', 'Email', 'Meeting', 'Note', 'Task'])
       expect(enDesktopTypes.missing, 'all EN activity-type buttons should render on desktop').toEqual([])

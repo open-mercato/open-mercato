@@ -3,6 +3,7 @@
  */
 
 import * as React from 'react'
+import { DetailReadOnly } from '../DetailReadOnly'
 import { act, fireEvent, screen, within } from '@testing-library/react'
 import { raiseCrudError } from '../../utils/serverErrors'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
@@ -594,5 +595,33 @@ describe('InlineSelectEditor stale draft on value refresh while editing (#8647)'
       fireEvent.click(screen.getByRole('button', { name: /Save|⌘/ }))
     })
     expect(onSave).toHaveBeenCalledWith('active')
+  })
+})
+
+describe('DetailReadOnly', () => {
+  it('discards an open editor when access changes and prevents nested click and keyboard editing', () => {
+    const onSave = jest.fn()
+    const fields = (readOnly: boolean) => (
+      <DetailReadOnly readOnly={readOnly}>
+        <DetailReadOnly readOnly={false}>
+          <InlineTextEditor label="Site" type="url" value="https://example.org" emptyLabel="None" activateOnClick onSave={onSave} />
+          <InlineMultilineEditor label="Notes" value="Hello" emptyLabel="None" activateOnClick onSave={onSave} />
+          <InlineSelectEditor label="State" value="open" options={[{ value: 'open', label: 'Open' }]} emptyLabel="None" activateOnClick onSave={onSave} />
+        </DetailReadOnly>
+      </DetailReadOnly>
+    )
+    const { rerender } = renderWithProviders(fields(false), { dict: {} })
+    fireEvent.click(screen.getByText('Hello'))
+    expect(screen.getByRole('textbox')).toBeInTheDocument()
+    rerender(fields(true))
+    expect(screen.getByRole('link')).toHaveAttribute('href', 'https://example.org')
+    expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
+    for (const value of ['Hello', 'Open']) {
+      fireEvent.click(screen.getByText(value))
+      fireEvent.keyDown(screen.getByText(value), { key: 'Enter' })
+    }
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+    expect(onSave).not.toHaveBeenCalled()
   })
 })

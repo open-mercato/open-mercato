@@ -1,10 +1,39 @@
 import { z } from 'zod'
+import { moneyInputSchema } from '@open-mercato/shared/lib/money'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import type { OpenApiResponseDoc } from '@open-mercato/shared/lib/openapi/types'
 import { checkoutSessionAddressSchema, checkoutSessionStatusSchema } from '../../data/validators'
 import { CHECKOUT_SESSION_STEPS } from '../../lib/sessionSteps'
 
 const stepSchema = z.enum(CHECKOUT_SESSION_STEPS)
+
+export const checkoutShippingMethodDocSchema = z.object({
+  deliveryMethodCode: z.string(),
+  providerKey: z.string().nullable(),
+  serviceCode: z.string().nullable(),
+  label: z.string(),
+  cost: z.string(),
+  costMoney: moneyInputSchema.optional(),
+  currencyCode: z.string(),
+  estimatedDays: z.number().nullable(),
+  quotedAt: z.string(),
+  source: z.enum(['carrier', 'flat_rate']),
+})
+
+export const checkoutQuotedTotalsDocSchema = z.object({
+  goodsGross: z.string(),
+  goodsGrossMoney: moneyInputSchema.optional(),
+  deliveryCost: z.string(),
+  deliveryCostMoney: moneyInputSchema.optional(),
+  deliveryDiscount: z.string(),
+  deliveryDiscountMoney: moneyInputSchema.optional(),
+  payableGross: z.string(),
+  payableGrossMoney: moneyInputSchema.optional(),
+  currencyCode: z.string(),
+  appliedPromotionIds: z.array(z.string()),
+  cartUpdatedAt: z.string(),
+  evaluatedAt: z.string(),
+})
 
 export const checkoutSessionViewDocSchema = z.object({
   id: z.uuid(),
@@ -23,8 +52,8 @@ export const checkoutSessionViewDocSchema = z.object({
   shippingAddress: checkoutSessionAddressSchema.nullable(),
   billingAddress: checkoutSessionAddressSchema.nullable(),
   billingSameAsShipping: z.boolean(),
-  shippingMethod: z.record(z.string(), z.unknown()).nullable(),
-  quotedTotals: z.record(z.string(), z.unknown()).nullable(),
+  shippingMethod: checkoutShippingMethodDocSchema.nullable(),
+  quotedTotals: checkoutQuotedTotalsDocSchema.nullable(),
   paymentMethodCode: z.string().nullable(),
   purchaseOrderNumber: z.string().nullable(),
   requiredSteps: z.array(stepSchema),
@@ -46,6 +75,34 @@ export const checkoutSessionViewDocSchema = z.object({
 })
 
 export const checkoutSessionResponseDocSchema = z.object({ session: checkoutSessionViewDocSchema })
+
+export const checkoutDeliveryOptionDocSchema = z.object({
+  deliveryMethodCode: z.string(),
+  providerKey: z.string().nullable(),
+  serviceCode: z.string().nullable(),
+  label: z.string(),
+  cost: moneyInputSchema,
+  costGross: moneyInputSchema,
+  deliveryDiscount: moneyInputSchema,
+  currencyCode: z.string(),
+  estimatedDays: z.number().nullable(),
+  source: z.enum(['carrier', 'flat_rate']),
+})
+
+export const checkoutDeliveryOptionsResponseDocSchema = z.object({
+  options: z.array(checkoutDeliveryOptionDocSchema),
+  evaluatedAt: z.string(),
+})
+
+export const checkoutPaymentMethodDocSchema = z.object({
+  kind: z.literal('gateway'),
+  providerKey: z.string(),
+  label: z.string(),
+})
+
+export const checkoutPaymentMethodsResponseDocSchema = z.object({
+  methods: z.array(checkoutPaymentMethodDocSchema),
+})
 
 export const checkoutSessionErrorDocSchema = z.object({
   error: z.string(),

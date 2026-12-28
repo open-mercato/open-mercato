@@ -125,7 +125,7 @@ const toggleOutboundReactionCommand: CommandHandler<
       undefined,
       dscope,
     )
-    if (!message) {
+    if (!message || message.isDraft) {
       return { status: 'not_found', reason: 'message not found' }
     }
     const isSender = message.senderUserId === input.reactedByUserId

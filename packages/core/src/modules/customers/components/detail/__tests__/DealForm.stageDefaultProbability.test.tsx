@@ -123,7 +123,7 @@ describe('DealForm stage default probability with seeded pipeline metadata', () 
       })
     })
 
-    expect(crudFormMock.mock.calls.length).toBeGreaterThan(renderCountBeforeMetadata)
+    await waitFor(() => expect(crudFormMock.mock.calls.length).toBeGreaterThan(renderCountBeforeMetadata))
     expect(probabilityWrites(setFormValue)).toEqual([['probability', 60]])
   })
 

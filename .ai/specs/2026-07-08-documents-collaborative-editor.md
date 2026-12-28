@@ -6,6 +6,8 @@
 - **Package:** `@open-mercato/documents` (workspace package) · module id `documents`
 - **Author:** Platform team
 
+The [managed collaboration specification](2026-12-21-managed-documents-collaboration.md) updates the startup, endpoint discovery, diagnostics and recovery behavior below. Existing external sidecars remain supported.
+
 ## TLDR
 
 A tenant/organization-scoped backoffice module where staff author rich-text documents together in **real time**. Word-like editing (headings, bold/italic, lists, tables, links, images, alignment, highlight, colour) on a **TipTap v3** surface, backed by a **Yjs** CRDT synced over a **Hocuspocus** WebSocket sidecar with **live-cursor presence**. Documents live in **folders**, are shared **per document** (owner / editor / commenter / viewer), carry **inline comments + @mentions** that fire Open Mercato notifications, keep **version history**, and export to **.docx** and **PDF**.
@@ -728,6 +730,8 @@ Integration fixtures are created and cleaned up by each test and never rely on s
 - The `OMDF1` Redis generation envelope predates the module's first release, so any future wire-version change requires a coordinated, non-overlapping sidecar rollout.
 
 ## Changelog
+
+- **2026-12-21** — [#13685](https://github.com/open-mercato/open-mercato/issues/13685) adds managed startup in new standalone apps, runtime endpoint selection, a readiness command and safe retry after initial sync failure.
 
 - **2026-12-21** — [#13536](https://github.com/open-mercato/open-mercato/issues/13536) covers restore and draft recovery, save ordering, linked record insertion, comment links, mention identity, share pagination, template search and list ordering. List search is explicitly title-only. `lastActivityAt` includes body edits while `updatedAt` remains the metadata lock token. Share lists expose an optional `nextCursor` for the next bounded page.
 

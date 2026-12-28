@@ -185,7 +185,18 @@ test('rejects capability-to-method mismatch and invalid MEILISEARCH_REQUEST_TIME
     await expect(
       resolveFulltextProvider([], { MEILISEARCH_HOST: 'http://localhost:7700', MEILISEARCH_REQUEST_TIMEOUT_MS: badTimeout }),
     ).rejects.toMatchObject({ code: 'invalid_settings' })
+    await expect(
+      resolveFulltextProvider([], { MEILISEARCH_HOST: 'http://localhost:7700', MEILISEARCH_TASK_TIMEOUT_MS: badTimeout }),
+    ).rejects.toMatchObject({ code: 'invalid_settings' })
   }
+
+  const validTaskTimeout = await resolveFulltextProvider([], {
+    MEILISEARCH_HOST: 'http://localhost:7700',
+    MEILISEARCH_REQUEST_TIMEOUT_MS: '15000',
+    MEILISEARCH_TASK_TIMEOUT_MS: '600000',
+  })
+  expect(validTaskTimeout?.definition.id).toBe('open-mercato/meilisearch')
+  expect(validTaskTimeout?.definition.fields).toContain('MEILISEARCH_TASK_TIMEOUT_MS')
 })
 
 test('isFulltextProviderError identifies branded and cross-realm errors', () => {
@@ -319,7 +330,18 @@ test('rejects capability-to-method mismatch and invalid MEILISEARCH_REQUEST_TIME
     await expect(
       resolveFulltextProvider([], { MEILISEARCH_HOST: 'http://localhost:7700', MEILISEARCH_REQUEST_TIMEOUT_MS: badTimeout }),
     ).rejects.toMatchObject({ code: 'invalid_settings' })
+    await expect(
+      resolveFulltextProvider([], { MEILISEARCH_HOST: 'http://localhost:7700', MEILISEARCH_TASK_TIMEOUT_MS: badTimeout }),
+    ).rejects.toMatchObject({ code: 'invalid_settings' })
   }
+
+  const validTaskTimeout = await resolveFulltextProvider([], {
+    MEILISEARCH_HOST: 'http://localhost:7700',
+    MEILISEARCH_REQUEST_TIMEOUT_MS: '15000',
+    MEILISEARCH_TASK_TIMEOUT_MS: '600000',
+  })
+  expect(validTaskTimeout?.definition.id).toBe('open-mercato/meilisearch')
+  expect(validTaskTimeout?.definition.fields).toContain('MEILISEARCH_TASK_TIMEOUT_MS')
 })
 
 test('isFulltextProviderError identifies branded and cross-realm errors', () => {
@@ -345,4 +367,33 @@ test('FullTextSearchStrategy.bulkIndex resolves encryption maps once per unique 
   expect(encryptionMapResolver).toHaveBeenCalledTimes(2)
   await expect(strategy.clearIndex('t1')).rejects.toMatchObject({ code: 'unsupported_operation' })
   await expect(strategy.recreateIndex('t1')).rejects.toMatchObject({ code: 'unsupported_operation' })
+})
+
+test('FullTextSearchStrategy strips deprecated badge from pre-upgrade indexed presenters', async () => {
+  const { driver } = fixture()
+  const legacyPresenter = {
+    title: 'Legacy company',
+    subtitle: 'Acme Corp',
+    icon: 'building',
+    badge: 'Company',
+  } as unknown as NonNullable<Awaited<ReturnType<typeof driver.search>>[number]['presenter']>
+  const search = jest.fn().mockResolvedValue([
+    {
+      entityId: 'customers:customer_company_profile',
+      recordId: 'rec-1',
+      score: 0.95,
+      organizationId: 'o1',
+      presenter: legacyPresenter,
+      url: '/backend/customers/companies/rec-1',
+    },
+  ])
+  const strategy = new FullTextSearchStrategy({ ...driver, search }, undefined, capabilities)
+  const results = await strategy.search('Acme', { tenantId: 't1', organizationId: 'o1' })
+
+  expect(results[0]?.presenter).toEqual({
+    title: 'Legacy company',
+    subtitle: 'Acme Corp',
+    icon: 'building',
+  })
+  expect(Object.prototype.hasOwnProperty.call(results[0]?.presenter ?? {}, 'badge')).toBe(false)
 })

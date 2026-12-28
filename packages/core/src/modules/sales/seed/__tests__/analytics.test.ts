@@ -13,6 +13,7 @@ describe('Sales analytics example data', () => {
     const scope = { tenantId: 'tenant-1', organizationId: 'org-1' }
     const createCompany = jest.fn().mockReturnValue({ id: 'customer-1', kind: 'company', displayName: 'Acme Corp #1' })
     const createDeal = jest.fn()
+    const loadOwnerIds = jest.fn().mockResolvedValue(['owner-1'])
     const createProduct = jest.fn().mockReturnValue({
       id: 'product-1',
       title: 'Product 1',
@@ -20,7 +21,7 @@ describe('Sales analytics example data', () => {
       variant: { id: 'variant-1', sku: 'SKU-1-DEFAULT', name: 'Default' },
     })
     jest.mocked(createRequestContainer).mockResolvedValue({
-      resolve: (key: string) => key === 'customerAnalyticsFixtures' ? { createCompany, createDeal } : { createProduct },
+      resolve: (key: string) => key === 'customerAnalyticsFixtures' ? { createCompany, createDeal, loadOwnerIds } : { createProduct },
     } as Awaited<ReturnType<typeof createRequestContainer>>)
 
     const create = jest.fn((_entity: unknown, fields: unknown) => fields)
@@ -31,7 +32,7 @@ describe('Sales analytics example data', () => {
     })).resolves.toEqual({ orders: 31, customers: 1, products: 1, deals: 1 })
 
     expect(createCompany).toHaveBeenCalledWith(em, scope, expect.objectContaining({ displayName: 'Acme Corp #1' }))
-    expect(createDeal).toHaveBeenCalledWith(em, scope, expect.objectContaining({ title: expect.stringContaining('Acme Corp #1') }))
+    expect(createDeal).toHaveBeenCalledWith(em, scope, expect.objectContaining({ title: expect.stringContaining('Acme Corp #1'), ownerUserId: 'owner-1' }))
     expect(createProduct).toHaveBeenCalledWith(em, scope, expect.objectContaining({ sku: 'SKU-ANALYTICS-001' }))
     expect(new Set(create.mock.calls.map(([entity]) => entity))).toEqual(new Set([SalesOrder, SalesOrderLine]))
     expect(create).toHaveBeenCalledWith(SalesOrderLine, expect.objectContaining({

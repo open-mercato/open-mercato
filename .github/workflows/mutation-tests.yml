@@ -181,7 +181,7 @@ jobs:
           restore-keys: yarn-${{ runner.os }}-
 
       - name: Install dependencies
-        run: yarn install --immutable
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/yarn-retry-on-install-crash.sh" yarn install --immutable
 
       # The package test suites resolve sibling packages through their built
       # dist/ output (for example @open-mercato/cache from packages/shared), so

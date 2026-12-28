@@ -36,6 +36,7 @@ import { createCustomerPurchaseApprovalService, type ApprovalActor, type Commerc
 import type { CustomerGroupsService } from '../../services/customerGroupsService'
 import { createApprovalDecidedHandler } from '../approvalDecidedSubscriberHandler'
 import { handleApprovalRequested } from '../approvalRequestedSubscriberHandler'
+import { createApprovalAudienceCache, NO_PORTAL_RECIPIENT_ID, resolveApprovalPortalRecipientIds } from '../approvalPortalAudience'
 
 // Real-Postgres proof of the approval e-mail delivery ledger (spec §5.6a, §10.2, §13): one
 // row per recipient and kind, written after the send; a redelivery sends only to recipients
@@ -243,6 +244,40 @@ describeWithPostgres('approval e-mails on PostgreSQL', () => {
     jest.clearAllMocks()
     mockSendEmail.mockImplementation(async () => {})
   })
+
+  it('isolates cached portal recipients across database scopes and refreshes grants on the next tick', async () => {
+    const companyId = randomUUID()
+    const otherCompanyId = randomUUID()
+    const otherOrg = { ...SCOPE, organizationId: randomUUID() }
+    const otherTenant = { ...SCOPE, tenantId: randomUUID() }
+    const allowed = await insertCustomerUser(SCOPE, companyId, 'allowed@example.com')
+    const denied = await insertCustomerUser(SCOPE, companyId, 'denied@example.com')
+    const otherCompanyUser = await insertCustomerUser(SCOPE, otherCompanyId, 'other-company@example.com')
+    const otherOrgUser = await insertCustomerUser(otherOrg, companyId, 'other-org@example.com')
+    const otherTenantUser = await insertCustomerUser(otherTenant, companyId, 'other-tenant@example.com')
+    const grants = new Set([allowed, otherCompanyUser, otherOrgUser, otherTenantUser])
+    const userHasAllFeatures = jest.fn(async (userId: string) => grants.has(userId))
+    const rbac = { userHasAllFeatures }
+    const cache = createApprovalAudienceCache()
+    const facts = { ...SCOPE, customerId: companyId, requestedByActorType: 'staff_user', requestedByActorId: randomUUID() }
+    const recipients = (approval: typeof facts) => resolveApprovalPortalRecipientIds({ em: freshEm(), rbac, approval, cache })
+
+    expect(await recipients(facts)).toEqual([allowed])
+    expect(await recipients(facts)).toEqual([allowed])
+    expect(userHasAllFeatures).toHaveBeenCalledTimes(2)
+    expect(userHasAllFeatures).toHaveBeenCalledWith(denied, ['customer_groups.portal.approvals.decide'], SCOPE)
+    expect(await recipients({ ...facts, customerId: otherCompanyId })).toEqual([otherCompanyUser])
+    expect(await recipients({ ...facts, ...otherOrg })).toEqual([otherOrgUser])
+    expect(await recipients({ ...facts, ...otherTenant })).toEqual([otherTenantUser])
+    expect(await recipients({ ...facts, organizationId: randomUUID() })).toEqual([NO_PORTAL_RECIPIENT_ID])
+
+    grants.delete(allowed)
+    expect(await resolveApprovalPortalRecipientIds({ em: freshEm(), rbac, approval: facts, cache: createApprovalAudienceCache() }))
+      .toEqual([NO_PORTAL_RECIPIENT_ID])
+    grants.add(denied)
+    expect(await resolveApprovalPortalRecipientIds({ em: freshEm(), rbac, approval: facts, cache: createApprovalAudienceCache() }))
+      .toEqual([denied])
+  }, CASE_TIMEOUT_MS)
 
   it('sends each decider the requested e-mail once across a redelivery, never the requester', async () => {
     const buyer = await seedBuyer()

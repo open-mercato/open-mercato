@@ -60,6 +60,24 @@ it('renders all deals independently of vocabulary loading and errors', async () 
   expect(mockFetchWidgetData).toHaveBeenCalledTimes(1)
 })
 
+it('follows dashboard date changes for all deals without loading status vocabulary', async () => {
+  const settings = { ...DEFAULT_SETTINGS, statusScope: 'all' as const }
+  const dateRange = { preset: 'custom', compare: 'none', from: '2026-03-01', to: '2026-03-31' } as const
+  const context = { ...props.context, dateRange }
+  const view = render(<PipelineSummaryWidget {...props} settings={settings} context={context} />)
+  await waitFor(() => expect(mockFetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({
+    dateRange: { field: 'createdAt', from: dateRange.from, to: dateRange.to },
+  })))
+
+  const nextRange = { ...dateRange, from: '2026-04-01', to: '2026-04-30' }
+  view.rerender(<PipelineSummaryWidget {...props} settings={settings} context={{ ...context, dateRange: nextRange }} />)
+  await waitFor(() => expect(mockFetchWidgetData).toHaveBeenLastCalledWith(expect.objectContaining({
+    dateRange: { field: 'createdAt', from: nextRange.from, to: nextRange.to },
+  })))
+  expect(mockVocabulary).toHaveBeenLastCalledWith({ enabled: false })
+  expect(mockFetchWidgetData).toHaveBeenCalledTimes(2)
+})
+
 it('uses the scoped vocabulary in its actual analytics request', async () => {
   render(<PipelineSummaryWidget {...props} />)
   await waitFor(() => expect(mockFetchWidgetData).toHaveBeenCalledWith(expect.objectContaining({

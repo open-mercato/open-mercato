@@ -114,9 +114,12 @@ describeWithPostgres('sales document creation key against PostgreSQL', () => {
     }
   }, 30_000)
 
+  const staffNotificationEvents: Array<{ orderId?: string }> = []
+
   beforeEach(() => {
     createForFeatureMock.mockClear()
     totalsEvents.length = 0
+    staffNotificationEvents.length = 0
   })
 
   function newScope(): Scope {
@@ -134,7 +137,11 @@ describeWithPostgres('sales document creation key against PostgreSQL', () => {
         flushOrmEntityChanges: async () => undefined,
       }),
       eventBus: asValue({
-        emit: async () => undefined,
+        emit: async (eventId: string, payload?: { orderId?: string }) => {
+          if (eventId === 'sales.order.staff_notification.requested') {
+            staffNotificationEvents.push({ orderId: payload?.orderId })
+          }
+        },
         emitEvent: async (eventId: string, payload: { documentId?: string }) => {
           if (eventId !== TOTALS_EVENT) return
           totalsEvents.push(payload?.documentId ?? '')
@@ -239,7 +246,8 @@ describeWithPostgres('sales document creation key against PostgreSQL', () => {
     expect(replays).toHaveLength(CONCURRENCY - 1)
     expect(replays.every(({ logEntry }) => !logEntry)).toBe(true)
     expect(created[0].logEntry?.undoToken).toBeTruthy()
-    expect(createForFeatureMock).toHaveBeenCalledTimes(1)
+    expect(staffNotificationEvents).toEqual([{ orderId: order.id }])
+    expect(createForFeatureMock).not.toHaveBeenCalled()
     expect(totalsEvents).toEqual([order.id])
     expect(await orm.em.fork().count(SalesOrderLine, { order: order.id })).toBe(2)
     expect(await ledger(scope, creationKey)).toEqual([
@@ -282,6 +290,7 @@ describeWithPostgres('sales document creation key against PostgreSQL', () => {
       expect(await documentCount(kind, scope)).toBe(0)
       expect(await orm.em.fork().count(SalesOrderLine, scope)).toBe(0)
       expect(totalsEvents).toEqual([])
+      expect(staffNotificationEvents).toEqual([])
       expect(createForFeatureMock).not.toHaveBeenCalled()
       expect(await ledger(scope, creationKey)).toEqual([
         expect.objectContaining({ state: 'retired', documentId: null, documentKind: kind }),

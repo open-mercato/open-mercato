@@ -18,7 +18,7 @@ import {
   productLookupSource,
   tagLookupSource,
 } from '@open-mercato/core/modules/catalog/components/lookupSources'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOptionalLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import {
   decimalToString,
@@ -26,6 +26,9 @@ import {
   isNegativeDecimal,
   resolveExactDecimal,
 } from '@open-mercato/shared/lib/decimal'
+import { formatLocaleDecimalInput } from '@open-mercato/shared/lib/number'
+import { E } from '#generated/entities.ids.generated'
+import extensionPoints from '../extension-points'
 import { CustomerGroupTermsPriceKindField } from './CustomerGroupTermsPriceKindField'
 import {
   buildAssortmentScopePayload,
@@ -124,18 +127,20 @@ function normalizeCurrencyCode(value: string | undefined): string | null {
   return value && value.trim().length ? value.trim().toUpperCase() : null
 }
 
-type CustomerGroupTermsFormValues = AssortmentScopeFormValues & {
-  priceKindId: string
+type CustomerGroupTermsFormValues = Partial<AssortmentScopeFormValues> & {
+  id?: string
+  groupId?: string
+  priceKindId?: string
   paymentTermsDays?: number
-  allowPurchaseOnAccount: PurchaseOnAccountValue
+  allowPurchaseOnAccount?: PurchaseOnAccountValue
   defaultCreditLimit?: string
-  creditCurrencyCode: string
+  creditCurrencyCode?: string
   approvalRequiredAbove?: string
   minOrderValue?: string
-  termsCurrencyCode: string
-  approvalPolicy: ApprovalPolicyValue
-  allowQuoteRequests: PurchaseOnAccountValue
-  requiresPoNumber: PurchaseOnAccountValue
+  termsCurrencyCode?: string
+  approvalPolicy?: ApprovalPolicyValue
+  allowQuoteRequests?: PurchaseOnAccountValue
+  requiresPoNumber?: PurchaseOnAccountValue
 }
 
 function exactAmountOrUndefined(exact: string | null | undefined, legacy: number | null | undefined): string | undefined {
@@ -150,8 +155,14 @@ function isEmptyAmount(value: unknown): boolean {
   return value === undefined || value === null || value === ''
 }
 
-function mapTermsToFormValues(terms: CustomerGroupTermsDTO | null): CustomerGroupTermsFormValues {
+function hasOwn(record: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(record, key)
+}
+
+function mapTermsToFormValues(terms: CustomerGroupTermsDTO | null, groupId: string): CustomerGroupTermsFormValues {
   return {
+    ...(terms?.id ? { id: terms.id } : {}),
+    groupId,
     priceKindId: terms?.priceKindId ?? '',
     paymentTermsDays: terms?.paymentTermsDays ?? undefined,
     allowPurchaseOnAccount: toPurchaseOnAccountValue(terms?.allowPurchaseOnAccount),
@@ -239,6 +250,7 @@ function formatInheritedValue(
   field: CustomerGroupInheritedTermsField,
   value: string | number | boolean | null,
   t: Translate,
+  locale?: string,
 ): string {
   if (value === null) return t('customer_groups.groups.form.terms.inherited.notSet', 'not set')
   switch (field) {
@@ -258,6 +270,9 @@ function formatInheritedValue(
       if (value === 'merchant') return t('customer_groups.groups.form.terms.field.approvalPolicyOptions.merchant', 'Merchant')
       if (value === 'both') return t('customer_groups.groups.form.terms.field.approvalPolicyOptions.both', 'Buyer and merchant')
       return t('customer_groups.groups.form.terms.field.approvalPolicyOptions.buyer', 'Buyer')
+    case 'approvalRequiredAbove':
+    case 'minOrderValue':
+      return isDecimalInput(value) ? formatLocaleDecimalInput(value, locale) : String(value)
     default:
       return String(value)
   }
@@ -271,6 +286,7 @@ function InheritedTermHint({
   inherited: CustomerGroupInheritedTermsDTO
 }) {
   const t = useT()
+  const locale = useOptionalLocale()
   const entry = inherited[field]
   const source =
     entry.source === 'base_currency'
@@ -281,7 +297,7 @@ function InheritedTermHint({
   return (
     <span className="block" data-testid={`customer-group-terms-inherited-${field}`}>
       {t('customer_groups.groups.form.terms.inherited.hint', 'Inherited: {value} ({source})', {
-        value: formatInheritedValue(field, entry.value, t),
+        value: formatInheritedValue(field, entry.value, t, locale),
         source,
       })}
     </span>
@@ -377,14 +393,15 @@ export function CustomerGroupTermsSection({
       )
       .transform((value) => (isEmptyAmount(value) ? undefined : amountOrNull(value) ?? undefined))
     return z.object({
-        priceKindId: z.string().trim(),
+        priceKindId: z.string().trim().optional(),
         paymentTermsDays: z.coerce.number().int().min(0, negativeMessage).optional(),
-        allowPurchaseOnAccount: z.enum(PURCHASE_ON_ACCOUNT_VALUES),
+        allowPurchaseOnAccount: z.enum(PURCHASE_ON_ACCOUNT_VALUES).optional(),
         defaultCreditLimit: amountSchema,
         creditCurrencyCode: z
           .string()
           .trim()
-          .max(4, t('customer_groups.groups.form.terms.errors.currencyLength', 'Use up to 4 characters.')),
+          .max(4, t('customer_groups.groups.form.terms.errors.currencyLength', 'Use up to 4 characters.'))
+          .optional(),
         approvalRequiredAbove: amountSchema,
         minOrderValue: amountSchema,
         termsCurrencyCode: z
@@ -393,15 +410,16 @@ export function CustomerGroupTermsSection({
           .refine(
             (value) => value.length === 0 || TERMS_CURRENCY_PATTERN.test(value),
             t('customer_groups.groups.form.terms.errors.termsCurrencyCode', 'Use a three-letter ISO 4217 code, e.g., EUR.'),
-          ),
-        approvalPolicy: z.enum(APPROVAL_POLICY_VALUES),
-        allowQuoteRequests: z.enum(PURCHASE_ON_ACCOUNT_VALUES),
-        requiresPoNumber: z.enum(PURCHASE_ON_ACCOUNT_VALUES),
-        categoryIds: z.array(z.string()).default([]),
-        tagIds: z.array(z.string()).default([]),
-        excludeProductIds: z.array(z.string()).default([]),
-        excludeCategoryIds: z.array(z.string()).default([]),
-        excludeTagIds: z.array(z.string()).default([]),
+          )
+          .optional(),
+        approvalPolicy: z.enum(APPROVAL_POLICY_VALUES).optional(),
+        allowQuoteRequests: z.enum(PURCHASE_ON_ACCOUNT_VALUES).optional(),
+        requiresPoNumber: z.enum(PURCHASE_ON_ACCOUNT_VALUES).optional(),
+        categoryIds: z.array(z.string()).optional(),
+        tagIds: z.array(z.string()).optional(),
+        excludeProductIds: z.array(z.string()).optional(),
+        excludeCategoryIds: z.array(z.string()).optional(),
+        excludeTagIds: z.array(z.string()).optional(),
       })
   }, [negativeMessage, t])
 
@@ -606,26 +624,60 @@ export function CustomerGroupTermsSection({
     [t],
   )
 
-  const initialValues = React.useMemo(() => mapTermsToFormValues(terms ?? null), [terms])
+  const initialValues = React.useMemo(() => mapTermsToFormValues(terms ?? null, groupId), [terms, groupId])
+  const pendingSavedTermsRef = React.useRef<CustomerGroupTermsDTO | null>(null)
 
   const handleSubmit = React.useCallback(
     async (values: CustomerGroupTermsFormValues) => {
+      const assortmentValues: Partial<Record<AssortmentScopeField, unknown>> = {
+        categoryIds: values.categoryIds !== undefined ? values.categoryIds : terms?.assortmentScope?.categoryIds,
+        tagIds: values.tagIds !== undefined ? values.tagIds : terms?.assortmentScope?.tagIds,
+        excludeProductIds:
+          values.excludeProductIds !== undefined ? values.excludeProductIds : terms?.assortmentScope?.excludeProductIds,
+        excludeCategoryIds:
+          values.excludeCategoryIds !== undefined
+            ? values.excludeCategoryIds
+            : terms?.assortmentScope?.excludeCategoryIds,
+        excludeTagIds:
+          values.excludeTagIds !== undefined ? values.excludeTagIds : terms?.assortmentScope?.excludeTagIds,
+      }
       const payload: Record<string, unknown> = {
-        priceKindId: values.priceKindId && values.priceKindId.trim().length ? values.priceKindId : null,
-        paymentTermsDays: typeof values.paymentTermsDays === 'number' ? values.paymentTermsDays : null,
-        allowPurchaseOnAccount: fromPurchaseOnAccountValue(values.allowPurchaseOnAccount),
-        defaultCreditLimit: amountOrNull(values.defaultCreditLimit),
-        creditCurrencyCode:
-          values.creditCurrencyCode && values.creditCurrencyCode.trim().length
-            ? values.creditCurrencyCode.trim().toUpperCase()
-            : null,
-        approvalRequiredAbove: amountOrNull(values.approvalRequiredAbove),
-        minOrderValue: amountOrNull(values.minOrderValue),
-        termsCurrencyCode: normalizeCurrencyCode(values.termsCurrencyCode),
-        approvalPolicy: fromApprovalPolicyValue(values.approvalPolicy),
-        allowQuoteRequests: fromPurchaseOnAccountValue(values.allowQuoteRequests),
-        requiresPoNumber: fromPurchaseOnAccountValue(values.requiresPoNumber),
-        assortmentScope: buildAssortmentScopePayload(values),
+        assortmentScope: buildAssortmentScopePayload(assortmentValues),
+      }
+      if (hasOwn(values, 'paymentTermsDays')) {
+        payload.paymentTermsDays = typeof values.paymentTermsDays === 'number' ? values.paymentTermsDays : null
+      }
+      if (hasOwn(values, 'defaultCreditLimit')) {
+        payload.defaultCreditLimit = amountOrNull(values.defaultCreditLimit)
+      }
+      if (hasOwn(values, 'approvalRequiredAbove')) {
+        payload.approvalRequiredAbove = amountOrNull(values.approvalRequiredAbove)
+      }
+      if (hasOwn(values, 'minOrderValue')) {
+        payload.minOrderValue = amountOrNull(values.minOrderValue)
+      }
+      if (values.priceKindId !== undefined) {
+        payload.priceKindId = values.priceKindId.trim().length ? values.priceKindId : null
+      }
+      if (values.allowPurchaseOnAccount !== undefined) {
+        payload.allowPurchaseOnAccount = fromPurchaseOnAccountValue(values.allowPurchaseOnAccount)
+      }
+      if (values.creditCurrencyCode !== undefined) {
+        payload.creditCurrencyCode = values.creditCurrencyCode.trim().length
+          ? values.creditCurrencyCode.trim().toUpperCase()
+          : null
+      }
+      if (values.termsCurrencyCode !== undefined) {
+        payload.termsCurrencyCode = normalizeCurrencyCode(values.termsCurrencyCode)
+      }
+      if (values.approvalPolicy !== undefined) {
+        payload.approvalPolicy = fromApprovalPolicyValue(values.approvalPolicy)
+      }
+      if (values.allowQuoteRequests !== undefined) {
+        payload.allowQuoteRequests = fromPurchaseOnAccountValue(values.allowQuoteRequests)
+      }
+      if (values.requiresPoNumber !== undefined) {
+        payload.requiresPoNumber = fromPurchaseOnAccountValue(values.requiresPoNumber)
       }
       // `updateCrud` PUTs to `/api/customer_groups/customer-groups/{groupId}/terms`, matching the
       // upsert route (Step 2.4). `optimisticLockUpdatedAt` below is
@@ -633,11 +685,18 @@ export function CustomerGroupTermsSection({
       const call = await updateCrud<{ terms: CustomerGroupTermsDTO }>(`customer_groups/customer-groups/${groupId}/terms`, payload, {
         errorMessage: t('customer_groups.groups.form.terms.errors.save', 'Failed to save commercial terms.'),
       })
-      if (call.result?.terms) onSaved(call.result.terms)
+      pendingSavedTermsRef.current = call.result?.terms ?? null
       flash(t('customer_groups.groups.form.terms.flash.saved', 'Commercial terms saved.'), 'success')
+      return call.result?.terms?.id ? { resourceId: call.result.terms.id } : undefined
     },
-    [groupId, onSaved, t],
+    [groupId, t, terms],
   )
+
+  const handleSubmitSuccess = React.useCallback(() => {
+    const saved = pendingSavedTermsRef.current
+    pendingSavedTermsRef.current = null
+    if (saved) onSaved(saved)
+  }, [onSaved])
 
   return (
     <div className="rounded-md border border-border bg-card p-4 space-y-4">
@@ -671,6 +730,10 @@ export function CustomerGroupTermsSection({
           key={terms?.updatedAt ?? 'new'}
           embedded
           disableInitialFocus
+          entityId={E.customer_groups.customer_group_terms}
+          injectionSpotId={extensionPoints.hosts.customerGroupTermsForm.spotId}
+          resourceKind={E.customer_groups.customer_group_terms}
+          resourceId={terms?.id}
           schema={schema}
           fields={fields}
           groups={groups}
@@ -687,6 +750,7 @@ export function CustomerGroupTermsSection({
           )}
           submitLabel={t('customer_groups.groups.form.terms.action.save', 'Save terms')}
           onSubmit={handleSubmit}
+          onSubmitSuccess={handleSubmitSuccess}
         />
       )}
     </div>

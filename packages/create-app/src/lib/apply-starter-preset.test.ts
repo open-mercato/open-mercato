@@ -404,8 +404,8 @@ function readTopbarGatedModuleIds(): string[] {
   )
   const featureIds = [...chrome.matchAll(/hasFeature\(grantedFeatures,\s*'([^']+)'\)/g)].map((m) => m[1])
   assert.ok(
-    featureIds.length >= 3,
-    'expected the template topbar to gate at least the AI assistant, global search and notification affordances',
+    featureIds.length >= 2,
+    'expected the template topbar to gate at least the global search and notification affordances',
   )
   // Every feature id in this codebase is `<moduleId>.<rest>`, so the owning module is
   // the segment before the first dot.
@@ -572,6 +572,10 @@ test('template baseline installs every enabled Documents package', () => {
   assert.match(nextConfigSource, /serverExternalPackages:[\s\S]*'puppeteer-core'/)
   assert.match(nextConfigSource, /serverExternalPackages:[\s\S]*'jszip'/)
   assert.match(nextConfigSource, /serverExternalPackages:[\s\S]*'pdfjs-dist'/)
+  assert.match(environmentTemplate, /^DOCUMENTS_COLLAB_DEV_AUTO=true$/m)
+  assert.match(environmentTemplate, /^DOCUMENTS_COLLAB_MODE=$/m)
+  assert.match(environmentTemplate, /^DOCUMENTS_COLLAB_URL=$/m)
+  assert.match(environmentTemplate, /^DOCUMENTS_COLLAB_REDIS_URL=$/m)
   assert.match(environmentTemplate, /^NEXT_PUBLIC_DOCUMENTS_COLLAB_URL=/m)
   assert.match(environmentTemplate, /^DOCUMENTS_COLLAB_JWT_SECRET_V2=$/m)
   assert.match(environmentTemplate, /^DOCUMENTS_COLLAB_ALLOWED_ORIGINS=/m)

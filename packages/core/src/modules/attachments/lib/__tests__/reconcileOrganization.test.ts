@@ -67,7 +67,12 @@ describe('reconcileAttachmentOrganizations', () => {
     expect(flushed).toEqual([{ id: 'att-1', organizationId: 'selected-org' }])
     expect(queryEngine.query).toHaveBeenCalledWith(
       'catalog:product_variant',
-      expect.objectContaining({ tenantId: 't1', withDeleted: true }),
+      expect.objectContaining({
+        tenantId: 't1',
+        withDeleted: true,
+        fields: ['id', 'organization_id'],
+        decryptEncryptedFields: false,
+      }),
     )
   })
 
