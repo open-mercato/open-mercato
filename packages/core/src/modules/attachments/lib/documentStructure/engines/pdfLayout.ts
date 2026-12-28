@@ -607,6 +607,7 @@ const PDF_BUDGET_TOO_LARGE_REASONS = new Set<PdfExpansionBudgetFailureReason>([
   'too_many_streams',
   'too_many_indirect_references',
   'filter_chain_too_deep',
+  'too_many_form_invocations',
 ])
 
 function mapPdfBudgetFailure(

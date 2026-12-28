@@ -4,10 +4,12 @@ import { PDFDocument, StandardFonts } from 'pdf-lib'
 import {
   DEFAULT_PDF_MAX_COMPRESSION_RATIO,
   DEFAULT_PDF_MAX_FILTER_CHAIN_DEPTH,
+  DEFAULT_PDF_MAX_FORM_INVOCATIONS,
   DEFAULT_PDF_MAX_STREAMS,
   PdfExpansionBudgetExceededError,
   checkPdfExpansionBudget,
   fitsPdfExpansionBudget,
+  resolveDefaultPdfMaxFormInvocations,
 } from '../pdfExpansionBudget'
 
 const TEN_MB = 10 * 1024 * 1024
@@ -1421,5 +1423,286 @@ describe('pdfExpansionBudget', () => {
     expect(error.code).toBe('pdf_expansion_budget_exceeded')
     expect(error.reason).toBe('compression_ratio_exceeded')
     expect(error.maxBytes).toBe(TEN_MB)
+  })
+
+  describe('nested Form XObject Do invocation budget', () => {
+    function buildRawPdf(objects: Array<{ objNum: number; body: Buffer }>, rootObjNum = 1): Buffer {
+      const parts: Buffer[] = [Buffer.from('%PDF-1.4\n', 'latin1')]
+      const offsets = new Map<number, number>()
+      let cursor = parts[0].length
+      let maxObjNum = 0
+
+      for (const obj of objects) {
+        offsets.set(obj.objNum, cursor)
+        if (obj.objNum > maxObjNum) maxObjNum = obj.objNum
+        const header = Buffer.from(`${obj.objNum} 0 obj\n`, 'latin1')
+        const footer = Buffer.from('\nendobj\n', 'latin1')
+        parts.push(header, obj.body, footer)
+        cursor += header.length + obj.body.length + footer.length
+      }
+
+      const xrefOffset = cursor
+      let xref = `xref\n0 ${maxObjNum + 1}\n0000000000 65535 f \n`
+      for (let i = 1; i <= maxObjNum; i += 1) {
+        const offset = offsets.get(i)
+        xref += offset !== undefined
+          ? `${String(offset).padStart(10, '0')} 00000 n \n`
+          : '0000000000 65535 f \n'
+      }
+      const trailer = `trailer\n<< /Size ${maxObjNum + 1} /Root ${rootObjNum} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`
+      parts.push(Buffer.from(xref + trailer, 'latin1'))
+      return Buffer.concat(parts)
+    }
+
+    function makeStreamBody(dictExtra: string, payload: Buffer, compress = false): Buffer {
+      const streamData = compress ? deflateSync(payload, { level: 9 }) : payload
+      const filterPart = compress ? ' /Filter /FlateDecode' : ''
+      const dictPrefix = dictExtra ? `${dictExtra} ` : ''
+      return Buffer.concat([
+        Buffer.from(`<< ${dictPrefix}/Length ${streamData.length}${filterPart} >>\nstream\n`, 'latin1'),
+        streamData,
+        Buffer.from('\nendstream', 'latin1'),
+      ])
+    }
+
+    function buildNestedFormsPdf(
+      levels: number,
+      drawsPerLevel: number,
+      options: { inheritResources?: boolean; compress?: boolean; parentResources?: boolean } = {},
+    ): Buffer {
+      const inheritResources = options.inheritResources === true
+      const compress = options.compress === true
+      const parentResources = options.parentResources === true
+      const objects: Array<{ objNum: number; body: Buffer }> = []
+
+      // Object 1: Catalog, 2: Pages, 3: Page, 4: Page Contents, 5..5+levels-1: Forms
+      const formObjStart = 5
+      const allXObjEntries = Array.from(
+        { length: levels },
+        (_, idx) => `/F${idx + 1} ${formObjStart + idx} 0 R`,
+      ).join(' ')
+      const fontDict = '/Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>'
+      const pageResources = `<< ${fontDict} /XObject << ${inheritResources ? allXObjEntries : `/F1 ${formObjStart} 0 R`} >> >>`
+
+      objects.push({ objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') })
+      objects.push({
+        objNum: 2,
+        body: Buffer.from(
+          parentResources
+            ? `<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources ${pageResources} >>`
+            : '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+          'latin1',
+        ),
+      })
+      objects.push({
+        objNum: 3,
+        body: Buffer.from(
+          parentResources
+            ? '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>'
+            : `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources ${pageResources} >>`,
+          'latin1',
+        ),
+      })
+
+      const pageContent = Buffer.from(
+        Array.from({ length: drawsPerLevel }, () => 'q /F1 Do Q').join('\n'),
+        'latin1',
+      )
+      objects.push({ objNum: 4, body: makeStreamBody('', pageContent, compress) })
+
+      for (let level = 0; level < levels; level += 1) {
+        const objNum = formObjStart + level
+        const isLeaf = level === levels - 1
+        const nextName = `/F${level + 2}`
+        const nextObjNum = formObjStart + level + 1
+        const content = isLeaf
+          ? Buffer.from('BT /Helv 12 Tf 72 700 Td (leaf) Tj ET', 'latin1')
+          : Buffer.from(Array.from({ length: drawsPerLevel }, () => `q ${nextName} Do Q`).join('\n'), 'latin1')
+        const ownResources = inheritResources
+          ? ''
+          : isLeaf
+            ? ` /Resources << ${fontDict} >>`
+            : ` /Resources << /XObject << ${nextName} ${nextObjNum} 0 R >> >>`
+        objects.push({
+          objNum,
+          body: makeStreamBody(`/Type /XObject /Subtype /Form /BBox [0 0 100 100]${ownResources}`, content, compress),
+        })
+      }
+
+      return buildRawPdf(objects)
+    }
+
+    afterEach(() => {
+      delete process.env.OM_ATTACHMENT_PDF_MAX_FORM_INVOCATIONS
+    })
+
+    it('rejects a 3x13 nested Form XObject PDF quickly with too_many_form_invocations', async () => {
+      const pdf = buildNestedFormsPdf(3, 13)
+      expect(pdf.length).toBeLessThan(2_500)
+      const startedAt = Date.now()
+      const result = await checkPdfExpansionBudget(pdf, TEN_MB)
+      const elapsedMs = Date.now() - startedAt
+
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.reason).toBe('too_many_form_invocations')
+      }
+      expect(elapsedMs).toBeLessThan(1_000)
+    })
+
+    it('rejects a 5x10 exponential nested Form XObject PDF immediately via memoization', async () => {
+      const pdf = buildNestedFormsPdf(5, 10)
+      expect(pdf.length).toBeLessThan(3_000)
+      const startedAt = Date.now()
+      const result = await checkPdfExpansionBudget(pdf, TEN_MB)
+      const elapsedMs = Date.now() - startedAt
+
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.reason).toBe('too_many_form_invocations')
+      }
+      expect(elapsedMs).toBeLessThan(500)
+    })
+
+    it('rejects nested Form XObjects that inherit caller /Resources (from Page or parent /Pages) and compressed streams', async () => {
+      const inheritedPdf = buildNestedFormsPdf(3, 13, { inheritResources: true, parentResources: true })
+      const inheritedRes = await checkPdfExpansionBudget(inheritedPdf, TEN_MB)
+      expect(inheritedRes.ok).toBe(false)
+      if (!inheritedRes.ok) {
+        expect(inheritedRes.reason).toBe('too_many_form_invocations')
+      }
+
+      const compressedPdf = buildNestedFormsPdf(3, 13, { inheritResources: true, compress: true })
+      const compressedRes = await checkPdfExpansionBudget(compressedPdf, TEN_MB)
+      expect(compressedRes.ok).toBe(false)
+      if (!compressedRes.ok) {
+        expect(compressedRes.reason).toBe('too_many_form_invocations')
+      }
+    })
+
+    it('rejects self-cyclic and mutually cyclic Form XObjects safely without infinite recursion', async () => {
+      // Self-cycle: Page -> /F1 -> /F1 (inheriting Page /Resources)
+      const selfCyclicPdf = buildRawPdf([
+        { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+        { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+        {
+          objNum: 3,
+          body: Buffer.from(
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /F1 5 0 R >> >> >>',
+            'latin1',
+          ),
+        },
+        { objNum: 4, body: makeStreamBody('', Buffer.from('/F1 Do', 'latin1')) },
+        { objNum: 5, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('/F1 Do', 'latin1')) },
+      ])
+      const selfRes = await checkPdfExpansionBudget(selfCyclicPdf, TEN_MB)
+      expect(selfRes.ok).toBe(false)
+      if (!selfRes.ok) expect(selfRes.reason).toBe('too_many_form_invocations')
+
+      // Mutual cycle: Page -> /F1 -> /F2 -> /F1 (each with its own /Resources)
+      const mutualCyclicPdf = buildRawPdf([
+        { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+        { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+        {
+          objNum: 3,
+          body: Buffer.from(
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /F1 5 0 R >> >> >>',
+            'latin1',
+          ),
+        },
+        { objNum: 4, body: makeStreamBody('', Buffer.from('/F1 Do', 'latin1')) },
+        {
+          objNum: 5,
+          body: makeStreamBody(
+            '/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /F2 6 0 R >> >>',
+            Buffer.from('/F2 Do', 'latin1'),
+          ),
+        },
+        {
+          objNum: 6,
+          body: makeStreamBody(
+            '/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /F1 5 0 R >> >>',
+            Buffer.from('/F1 Do', 'latin1'),
+          ),
+        },
+      ])
+      const mutualRes = await checkPdfExpansionBudget(mutualCyclicPdf, TEN_MB)
+      expect(mutualRes.ok).toBe(false)
+      if (!mutualRes.ok) expect(mutualRes.reason).toBe('too_many_form_invocations')
+    })
+
+    it('allows a 1x40 flat Form XObject PDF and small 3x2 nested forms within budget', async () => {
+      const flatPdf = buildNestedFormsPdf(1, 40)
+      const flatRes = await checkPdfExpansionBudget(flatPdf, TEN_MB)
+      expect(flatRes.ok).toBe(true)
+
+      const smallNestedPdf = buildNestedFormsPdf(3, 2)
+      const smallRes = await checkPdfExpansionBudget(smallNestedPdf, TEN_MB)
+      expect(smallRes.ok).toBe(true)
+    })
+
+    it('counts Do operators split across concatenated /Contents stream arrays and ignores literal strings/comments', async () => {
+      const splitPdf = buildRawPdf([
+        { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+        { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+        {
+          objNum: 3,
+          body: Buffer.from(
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [4 0 R 5 0 R] /Resources << /XObject << /F1 6 0 R /F2 7 0 R /F3 8 0 R >> >> >>',
+            'latin1',
+          ),
+        },
+        { objNum: 4, body: makeStreamBody('', Buffer.from('q /F1', 'latin1')) },
+        { objNum: 5, body: makeStreamBody('', Buffer.from('Do Q', 'latin1')) },
+        { objNum: 6, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('/F2 Do '.repeat(40), 'latin1')) },
+        { objNum: 7, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('/F3 Do '.repeat(40), 'latin1')) },
+        { objNum: 8, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('BT (x) Tj ET', 'latin1')) },
+      ])
+      const splitRes = await checkPdfExpansionBudget(splitPdf, TEN_MB)
+      expect(splitRes.ok).toBe(false)
+      if (!splitRes.ok) expect(splitRes.reason).toBe('too_many_form_invocations')
+
+      // Literal strings and comments containing `/F1 Do` must not trigger false positives
+      const literalOnlyPdf = buildRawPdf([
+        { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+        { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+        {
+          objNum: 3,
+          body: Buffer.from(
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /F1 5 0 R >> >> >>',
+            'latin1',
+          ),
+        },
+        {
+          objNum: 4,
+          body: makeStreamBody(
+            '',
+            Buffer.from(`BT (${'/F1 Do '.repeat(2_000)}) Tj ET\n% ${'/F1 Do '.repeat(2_000)}\n`, 'latin1'),
+          ),
+        },
+        { objNum: 5, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('/F1 Do', 'latin1')) },
+      ])
+      expect((await checkPdfExpansionBudget(literalOnlyPdf, TEN_MB)).ok).toBe(true)
+    })
+
+    it('supports OM_ATTACHMENT_PDF_MAX_FORM_INVOCATIONS and maxFormInvocations option overrides', async () => {
+      expect(DEFAULT_PDF_MAX_FORM_INVOCATIONS).toBe(1_000)
+      expect(resolveDefaultPdfMaxFormInvocations()).toBe(1_000)
+
+      const pdf = buildNestedFormsPdf(3, 13)
+      // 13 + 169 + 2197 = 2379 invocations -> allowed when budget raised to 3000
+      expect((await checkPdfExpansionBudget(pdf, TEN_MB, { maxFormInvocations: 3_000 })).ok).toBe(true)
+
+      process.env.OM_ATTACHMENT_PDF_MAX_FORM_INVOCATIONS = '3000'
+      expect(resolveDefaultPdfMaxFormInvocations()).toBe(3_000)
+      expect((await checkPdfExpansionBudget(pdf, TEN_MB)).ok).toBe(true)
+
+      process.env.OM_ATTACHMENT_PDF_MAX_FORM_INVOCATIONS = '-5'
+      expect(resolveDefaultPdfMaxFormInvocations()).toBe(1_000)
+
+      const invalidRes = await checkPdfExpansionBudget(pdf, TEN_MB, { maxFormInvocations: 0 })
+      expect(invalidRes.ok).toBe(false)
+      if (!invalidRes.ok) expect(invalidRes.reason).toBe('invalid_budget')
+    })
   })
 })

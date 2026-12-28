@@ -16,6 +16,12 @@ const MAX_OBJSTM_OBJECTS = 16_384
 const MAX_IMAGE_DIMENSION = 32_768
 const DEFAULT_MONOCHROME_MAX_COMPRESSION_RATIO = 500
 const CCITT_DEFAULT_COLUMNS = 1728
+const MAX_DO_LEXER_TOKEN_BYTES = 1024
+const MAX_FORM_NESTING_DEPTH = 64
+const MAX_PAGE_TREE_VISITS = 10_000
+const MAX_PARENT_RESOURCES_DEPTH = 32
+const MAX_FORM_REF_CHAIN_DEPTH = 8
+const MAX_FORM_WORK_STEPS = 65_536
 const STREAM_TOKEN = Buffer.from('stream', 'ascii')
 const ENDSTREAM_TOKEN = Buffer.from('endstream', 'ascii')
 const OBJ_TOKEN = Buffer.from('obj', 'ascii')
@@ -25,6 +31,7 @@ export const DEFAULT_PDF_MAX_FILTER_CHAIN_DEPTH = 4
 export const DEFAULT_PDF_MAX_COMPRESSION_RATIO = 100
 export const DEFAULT_PDF_COMPRESSION_RATIO_MIN_EXPANDED_BYTES = 256 * 1024
 export const DEFAULT_PDF_MAX_IMAGE_PIXELS = 50_000_000
+export const DEFAULT_PDF_MAX_FORM_INVOCATIONS = 1_000
 
 export type PdfExpansionBudgetOptions = {
   maxStreams?: number
@@ -32,6 +39,7 @@ export type PdfExpansionBudgetOptions = {
   maxCompressionRatio?: number
   compressionRatioMinExpandedBytes?: number
   maxImagePixels?: number
+  maxFormInvocations?: number
   signal?: AbortSignal
 }
 
@@ -45,6 +53,7 @@ export type PdfExpansionBudgetFailureReason =
   | 'unsupported_filter'
   | 'expanded_size_exceeded'
   | 'compression_ratio_exceeded'
+  | 'too_many_form_invocations'
   | 'encrypted_pdf'
   | 'invalid_compressed_stream'
   | 'aborted'
@@ -82,6 +91,13 @@ export function resolveDefaultPdfMaxExpandedBytes(): number {
   if (raw === undefined || raw.trim() === '') return DEFAULT_PDF_MAX_EXPANDED_BYTES
   const parsed = Number(raw)
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_PDF_MAX_EXPANDED_BYTES
+}
+
+export function resolveDefaultPdfMaxFormInvocations(): number {
+  const raw = process.env.OM_ATTACHMENT_PDF_MAX_FORM_INVOCATIONS
+  if (raw === undefined || raw.trim() === '') return DEFAULT_PDF_MAX_FORM_INVOCATIONS
+  const parsed = Number(raw)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_PDF_MAX_FORM_INVOCATIONS
 }
 
 function isPositiveFinite(value: number): boolean {
@@ -640,6 +656,7 @@ function findPrecedingDictEndFast(
 }
 
 type IndirectObjectHeader = {
+  key: string
   headerStart: number
   bodyStart: number
 }
@@ -737,7 +754,7 @@ function buildIndirectObjectIndex(buf: Buffer, signal?: AbortSignal): IndirectOb
       continue
     }
     const bodyStart = objIdx + 3
-    headers.push({ headerStart: numStart, bodyStart })
+    headers.push({ key, headerStart: numStart, bodyStart })
     const existing = byKey.get(key)
     if (existing) existing.push(bodyStart)
     else byKey.set(key, [bodyStart])
@@ -1314,9 +1331,193 @@ function createSlabBufferWriter(maxOutputBytes: number, keepOutput: boolean): Sl
   }
 }
 
+type DoScanResult = {
+  counts: Map<string, number>
+  leadingDo: boolean
+  trailingName: string | null
+  isEmpty: boolean
+}
+
 type StageDecodeResult =
-  | { ok: true; expandedBytes: number; output: Buffer | null; inlineCandidate: Buffer | null }
+  | {
+      ok: true
+      expandedBytes: number
+      output: Buffer | null
+      inlineCandidate: Buffer | null
+      doScan?: DoScanResult | null
+    }
   | { ok: false; code: 'limit' | 'data' | 'aborted' }
+
+class DoOperatorScanner {
+  private mode: 'normal' | 'comment' | 'string' | 'string_escape' | 'hex_string' | 'name' | 'token' | 'lt_pending' = 'normal'
+  private parenDepth = 0
+  private lastName: string | null = null
+  private tokenBuf: number[] = []
+  private tokenTruncated = false
+  private sawLeadingItem = false
+  private leadingDo = false
+  private isEmpty = true
+  readonly counts = new Map<string, number>()
+
+  private finishName(): void {
+    this.sawLeadingItem = true
+    if (this.tokenTruncated) {
+      this.lastName = null
+    } else {
+      const raw = Buffer.from(this.tokenBuf)
+      this.lastName = decodePdfName(raw, 0, raw.length)
+    }
+    this.tokenBuf.length = 0
+    this.tokenTruncated = false
+  }
+
+  private finishToken(): void {
+    const isDo =
+      !this.tokenTruncated
+      && this.tokenBuf.length === 2
+      && this.tokenBuf[0] === 0x44
+      && this.tokenBuf[1] === 0x6f
+    if (isDo) {
+      if (this.lastName !== null) {
+        this.counts.set(this.lastName, (this.counts.get(this.lastName) ?? 0) + 1)
+      } else if (!this.sawLeadingItem) {
+        this.leadingDo = true
+      }
+    }
+    this.sawLeadingItem = true
+    this.lastName = null
+    this.tokenBuf.length = 0
+    this.tokenTruncated = false
+  }
+
+  feed(chunk: Buffer): void {
+    for (let index = 0; index < chunk.length; index += 1) {
+      const byte = chunk[index]
+
+      if (this.mode === 'comment') {
+        if (byte === 0x0a || byte === 0x0d) this.mode = 'normal'
+        continue
+      }
+
+      if (this.mode === 'string_escape') {
+        this.mode = 'string'
+        continue
+      }
+
+      if (this.mode === 'string') {
+        if (byte === 0x5c) {
+          this.mode = 'string_escape'
+        } else if (byte === 0x28) {
+          this.parenDepth += 1
+        } else if (byte === 0x29) {
+          this.parenDepth -= 1
+          if (this.parenDepth === 0) this.mode = 'normal'
+        }
+        continue
+      }
+
+      if (this.mode === 'hex_string') {
+        if (byte === 0x3e) this.mode = 'normal'
+        continue
+      }
+
+      if (this.mode === 'lt_pending') {
+        if (byte === 0x3c || byte === 0x3e) {
+          this.mode = 'normal'
+          continue
+        }
+        this.mode = 'hex_string'
+        continue
+      }
+
+      if (this.mode === 'name') {
+        if (isPdfWhitespace(byte) || isPdfDelimiter(byte)) {
+          this.finishName()
+          this.mode = 'normal'
+        } else {
+          if (this.tokenBuf.length < MAX_DO_LEXER_TOKEN_BYTES) {
+            this.tokenBuf.push(byte)
+          } else {
+            this.tokenTruncated = true
+          }
+          continue
+        }
+      } else if (this.mode === 'token') {
+        if (isPdfWhitespace(byte) || isPdfDelimiter(byte)) {
+          this.finishToken()
+          this.mode = 'normal'
+        } else {
+          if (this.tokenBuf.length < MAX_DO_LEXER_TOKEN_BYTES) {
+            this.tokenBuf.push(byte)
+          } else {
+            this.tokenTruncated = true
+          }
+          continue
+        }
+      }
+
+      if (isPdfWhitespace(byte)) continue
+      if (byte === 0x25) {
+        this.mode = 'comment'
+        continue
+      }
+      this.isEmpty = false
+      if (byte === 0x28) {
+        this.sawLeadingItem = true
+        this.lastName = null
+        this.parenDepth = 1
+        this.mode = 'string'
+        continue
+      }
+      if (byte === 0x3c) {
+        this.sawLeadingItem = true
+        this.lastName = null
+        this.mode = 'lt_pending'
+        continue
+      }
+      if (byte === 0x2f) {
+        this.tokenBuf.length = 0
+        this.tokenTruncated = false
+        this.mode = 'name'
+        continue
+      }
+      if (isPdfDelimiter(byte)) {
+        this.sawLeadingItem = true
+        this.lastName = null
+        continue
+      }
+      this.tokenBuf.length = 0
+      this.tokenTruncated = false
+      this.tokenBuf.push(byte)
+      this.mode = 'token'
+    }
+  }
+
+  finish(): DoScanResult {
+    if (this.mode === 'token') {
+      this.finishToken()
+      this.mode = 'normal'
+    } else if (this.mode === 'name') {
+      this.finishName()
+      this.mode = 'normal'
+    }
+    return {
+      counts: this.counts,
+      leadingDo: this.leadingDo,
+      trailingName: this.lastName,
+      isEmpty: this.isEmpty,
+    }
+  }
+}
+
+function scanDoOperatorsInBuffer(buf: Buffer): DoScanResult | null {
+  if (buf.length === 0) {
+    return { counts: new Map(), leadingDo: false, trailingName: null, isEmpty: true }
+  }
+  const scanner = new DoOperatorScanner()
+  scanner.feed(buf)
+  return scanner.finish()
+}
 
 function decodeAsciiHexBounded(input: Buffer, maxOutputBytes: number, keepOutput: boolean): StageDecodeResult {
   const writer = createSlabBufferWriter(maxOutputBytes, keepOutput)
@@ -1546,6 +1747,7 @@ function decompressStreamBounded(
   mode: 'flate' | 'flate-raw' | 'brotli',
   captureInlineImages: boolean,
   signal?: AbortSignal,
+  scanDoOperators = false,
 ): Promise<StageDecodeResult> {
   if (signal?.aborted) {
     return Promise.resolve({ ok: false, code: 'aborted' })
@@ -1556,6 +1758,7 @@ function decompressStreamBounded(
       expandedBytes: 0,
       output: keepOutput ? Buffer.alloc(0) : null,
       inlineCandidate: null,
+      doScan: scanDoOperators ? { counts: new Map(), leadingDo: false, trailingName: null, isEmpty: true } : null,
     })
   }
   if (maxOutputBytes <= 0) {
@@ -1572,6 +1775,7 @@ function decompressStreamBounded(
 
     const chunks: Buffer[] = []
     const inlineChunks: Buffer[] = []
+    const doScanner = scanDoOperators ? new DoOperatorScanner() : null
     let inlineCaptureActive = false
     let inlineTail: Buffer = Buffer.alloc(0)
     let expandedBytes = 0
@@ -1601,6 +1805,9 @@ function decompressStreamBounded(
         finish({ ok: false, code: 'limit' })
         return
       }
+      if (doScanner) {
+        doScanner.feed(chunk)
+      }
       if (keepOutput) {
         chunks.push(chunk)
       } else if (captureInlineImages) {
@@ -1627,7 +1834,14 @@ function decompressStreamBounded(
         : inlineCaptureActive
           ? Buffer.concat(inlineChunks)
           : null
-      finish({ ok: true, expandedBytes, output, inlineCandidate })
+      const doScan = doScanner ? doScanner.finish() : null
+      finish({
+        ok: true,
+        expandedBytes,
+        output,
+        inlineCandidate,
+        doScan,
+      })
     })
 
     decompressor.on('error', (error: NodeJS.ErrnoException) => {
@@ -1667,6 +1881,7 @@ async function decodeFlateWithRawFallback(
   keepOutput: boolean,
   captureInlineImages: boolean,
   signal?: AbortSignal,
+  scanDoOperators = false,
 ): Promise<StageDecodeResult> {
   const zlibResult = await decompressStreamBounded(
     input,
@@ -1675,6 +1890,7 @@ async function decodeFlateWithRawFallback(
     'flate',
     captureInlineImages,
     signal,
+    scanDoOperators,
   )
   if (zlibResult.ok || zlibResult.code === 'limit' || zlibResult.code === 'aborted') return zlibResult
   // Fallback for raw deflate streams or legacy zlib streams missing only the 4-byte
@@ -1687,6 +1903,7 @@ async function decodeFlateWithRawFallback(
       'flate-raw',
       captureInlineImages,
       signal,
+      scanDoOperators,
     )
     if (
       strippedHeaderResult.ok
@@ -1696,7 +1913,15 @@ async function decodeFlateWithRawFallback(
       return strippedHeaderResult
     }
   }
-  return decompressStreamBounded(input, maxOutputBytes, keepOutput, 'flate-raw', captureInlineImages, signal)
+  return decompressStreamBounded(
+    input,
+    maxOutputBytes,
+    keepOutput,
+    'flate-raw',
+    captureInlineImages,
+    signal,
+    scanDoOperators,
+  )
 }
 
 function parseJpegDimensions(input: Buffer): { width: number; height: number } | null {
@@ -2307,6 +2532,16 @@ function inspectAndIndexObjStm(
   return null
 }
 
+type EvaluatedStreamRecord = {
+  id: number
+  objKey: string | null
+  dict: Map<string, PdfValue>
+  doCounts: Map<string, number> | null
+  leadingDo: boolean
+  trailingName: string | null
+  isEmpty: boolean
+}
+
 type StreamBudgetContext = {
   buf: Buffer
   maxBytes: number
@@ -2315,6 +2550,7 @@ type StreamBudgetContext = {
   maxCompressionRatio: number
   ratioMinExpandedBytes: number
   maxImagePixels: number
+  maxFormInvocations: number
   signal?: AbortSignal
   getIndex: () => IndirectObjectIndex
   isEncryptedPdf: () => boolean
@@ -2323,6 +2559,31 @@ type StreamBudgetContext = {
   totalExpandedBytes: number
   totalExpandedCompressedBytes: number
   totalImagePixels: number
+  evaluatedStreams: EvaluatedStreamRecord[]
+  streamsByKey: Map<string, EvaluatedStreamRecord[]>
+}
+
+function recordEvaluatedStream(
+  ctx: StreamBudgetContext,
+  objKey: string | null,
+  dict: Map<string, PdfValue>,
+  doScan: DoScanResult | null,
+): void {
+  const record: EvaluatedStreamRecord = {
+    id: ctx.evaluatedStreams.length,
+    objKey,
+    dict,
+    doCounts: doScan && doScan.counts.size > 0 ? doScan.counts : null,
+    leadingDo: doScan?.leadingDo === true,
+    trailingName: doScan?.trailingName ?? null,
+    isEmpty: doScan?.isEmpty === true,
+  }
+  ctx.evaluatedStreams.push(record)
+  if (objKey !== null) {
+    const existing = ctx.streamsByKey.get(objKey)
+    if (existing) existing.push(record)
+    else ctx.streamsByKey.set(objKey, [record])
+  }
 }
 
 async function evaluateStreamPayload(
@@ -2331,11 +2592,13 @@ async function evaluateStreamPayload(
   rawSlice: Buffer,
   filters: string[],
   inlineDepth: number,
-  options: { isObjStm?: boolean; isInlineImage?: boolean } = {},
+  options: { isObjStm?: boolean; isInlineImage?: boolean; objKey?: string | null } = {},
 ): Promise<PdfExpansionBudgetFailureReason | null> {
   if (filters.length > ctx.maxFilterChainDepth) return 'filter_chain_too_deep'
   const isObjStm = options.isObjStm === true
   const isInlineImage = options.isInlineImage === true
+  const trackFormStream = inlineDepth === 0 && !isObjStm && !isInlineImage
+  const objKey = options.objKey ?? null
 
   if (filters.length === 0) {
     ctx.totalExpandedBytes += rawSlice.length
@@ -2354,6 +2617,9 @@ async function evaluateStreamPayload(
     if (isObjStm) {
       const objStmFailure = inspectAndIndexObjStm(ctx, dict, rawSlice)
       if (objStmFailure) return objStmFailure
+    }
+    if (trackFormStream) {
+      recordEvaluatedStream(ctx, objKey, dict, scanDoOperatorsInBuffer(rawSlice))
     }
     if (inlineDepth < MAX_INLINE_IMAGE_DEPTH) {
       return scanInlineImagesInStream(ctx, rawSlice, inlineDepth + 1)
@@ -2402,6 +2668,7 @@ async function evaluateStreamPayload(
   let hasImageCodecFilter = false
   let inlineCandidate: Buffer | null = null
   let objStmPayload: Buffer | null = null
+  let finalDoScan: DoScanResult | null = null
 
   for (let stage = 0; stage < normalizedFilters.length; stage += 1) {
     if (ctx.signal?.aborted) return 'aborted'
@@ -2469,6 +2736,7 @@ async function evaluateStreamPayload(
     const stageLimit = Math.min(remainingBudget, effectiveStreamCap)
     const needFullOutput = !isLastStage || isObjStm
     const captureInlineOnFinal = isLastStage && shouldScanInlineImages
+    const captureDoOnFinal = isLastStage && trackFormStream
 
     if (filter === 'FlateDecode') {
       isCompressedStream = true
@@ -2478,6 +2746,7 @@ async function evaluateStreamPayload(
         needFullOutput,
         captureInlineOnFinal,
         ctx.signal,
+        captureDoOnFinal,
       )
     } else if (filter === 'BrotliDecode') {
       isCompressedStream = true
@@ -2488,15 +2757,16 @@ async function evaluateStreamPayload(
         'brotli',
         captureInlineOnFinal,
         ctx.signal,
+        captureDoOnFinal,
       )
     } else if (filter === 'ASCIIHexDecode') {
-      stageResult = decodeAsciiHexBounded(currentBuf, stageLimit, needFullOutput || captureInlineOnFinal)
+      stageResult = decodeAsciiHexBounded(currentBuf, stageLimit, needFullOutput || captureInlineOnFinal || captureDoOnFinal)
     } else if (filter === 'ASCII85Decode') {
       isCompressedStream = true
-      stageResult = decodeAscii85Bounded(currentBuf, stageLimit, needFullOutput || captureInlineOnFinal)
+      stageResult = decodeAscii85Bounded(currentBuf, stageLimit, needFullOutput || captureInlineOnFinal || captureDoOnFinal)
     } else if (filter === 'RunLengthDecode') {
       isCompressedStream = true
-      stageResult = decodeRunLengthBounded(currentBuf, stageLimit, needFullOutput || captureInlineOnFinal)
+      stageResult = decodeRunLengthBounded(currentBuf, stageLimit, needFullOutput || captureInlineOnFinal || captureDoOnFinal)
     } else if (filter === 'LZWDecode') {
       isCompressedStream = true
       let earlyChange: number | null = null
@@ -2513,7 +2783,7 @@ async function evaluateStreamPayload(
       stageResult = decodeLzwBounded(
         currentBuf,
         stageLimit,
-        needFullOutput || captureInlineOnFinal,
+        needFullOutput || captureInlineOnFinal || captureDoOnFinal,
         earlyChange ?? 1,
       )
     } else {
@@ -2535,6 +2805,9 @@ async function evaluateStreamPayload(
     } else {
       inlineCandidate = stageResult.inlineCandidate
       if (isObjStm) objStmPayload = stageResult.output
+      if (captureDoOnFinal) {
+        finalDoScan = stageResult.doScan ?? (stageResult.output ? scanDoOperatorsInBuffer(stageResult.output) : null)
+      }
     }
   }
 
@@ -2577,6 +2850,10 @@ async function evaluateStreamPayload(
   if (isObjStm && objStmPayload) {
     const objStmFailure = inspectAndIndexObjStm(ctx, dict, objStmPayload)
     if (objStmFailure) return objStmFailure
+  }
+
+  if (trackFormStream && !hasImageCodecFilter) {
+    recordEvaluatedStream(ctx, objKey, dict, finalDoScan)
   }
 
   if (shouldScanInlineImages && inlineCandidate && inlineCandidate.length > 0) {
@@ -2825,8 +3102,772 @@ function isOffsetInsideRanges(offset: number, ranges: readonly ByteRange[]): boo
 }
 
 type DiscoveredStream = {
+  objKey: string | null
   streamKeywordPos: number
   dict: Map<string, PdfValue>
+}
+
+type XObjectResourceMap = {
+  id: number
+  entries: Map<string, EvaluatedStreamRecord[]>
+}
+
+function collectTrailerRootRefs(buf: Buffer): Array<{ objNum: number; genNum: number }> {
+  const roots: Array<{ objNum: number; genNum: number }> = []
+  const seen = new Set<string>()
+  const lineScanner = new LineCommentScanner(buf)
+  let pos = 0
+  while (pos < buf.length) {
+    const idx = buf.indexOf('/Root', pos, 'latin1')
+    if (idx < 0) break
+    const afterIdx = idx + 5
+    pos = afterIdx
+    if (afterIdx >= buf.length || !isPdfBoundary(buf[afterIdx])) continue
+    if (lineScanner.isInsideComment(idx)) continue
+    const valStart = skipWhitespaceAndComments(buf, afterIdx, buf.length)
+    if (valStart >= buf.length) continue
+    const parsed = parsePdfValue(buf, valStart, Math.min(buf.length, valStart + 128), 0)
+    if (parsed && parsed.value.kind === 'ref') {
+      const key = `${parsed.value.objNum}:${parsed.value.genNum}`
+      if (!seen.has(key)) {
+        seen.add(key)
+        roots.push({ objNum: parsed.value.objNum, genNum: parsed.value.genNum })
+      }
+    }
+  }
+  return roots
+}
+
+function checkPdfFormInvocationBudget(
+  ctx: StreamBudgetContext,
+  streamHeaderBodyStarts: ReadonlySet<number>,
+): PdfExpansionBudgetFailureReason | null {
+  const { buf, maxFormInvocations, signal, evaluatedStreams, streamsByKey } = ctx
+  const indirectIndex = ctx.getIndex()
+
+  const hasAnyDo = evaluatedStreams.some(
+    (stream) => (stream.doCounts !== null && stream.doCounts.size > 0) || stream.leadingDo,
+  )
+  let formParseBudget = Math.max(8 * buf.length, 4 * 1024 * 1024)
+  let formWorkUsed = 0
+  type OffsetParseOutcome =
+    | { kind: 'ok'; value: PdfValue }
+    | { kind: 'depth_exceeded' }
+    | { kind: 'none' }
+  const parsedOffsetCache = new Map<number, OffsetParseOutcome>()
+  const resolvedKeyMemo = new Map<string, PdfValue[]>()
+  const streamSubtypeFormCache = new Map<number, boolean>()
+
+  const consumeFormWork = (): PdfExpansionBudgetFailureReason | null => {
+    if (signal?.aborted) return 'aborted'
+    formWorkUsed += 1
+    if (formWorkUsed > MAX_FORM_WORK_STEPS) return 'too_many_indirect_references'
+    return null
+  }
+
+  const parseOffsetFull = (offset: number): OffsetParseOutcome => {
+    const cached = parsedOffsetCache.get(offset)
+    if (cached !== undefined) return cached
+    if (formParseBudget <= 0) {
+      const outcome: OffsetParseOutcome = { kind: 'depth_exceeded' }
+      parsedOffsetCache.set(offset, outcome)
+      return outcome
+    }
+    const limit = Math.min(buf.length, offset + formParseBudget)
+    const parsed = parsePdfValueWithStatus(buf, offset, limit, 0)
+    if (parsed.status === 'ok') {
+      formParseBudget -= Math.min(formParseBudget, Math.max(1, parsed.next - offset))
+      const outcome: OffsetParseOutcome = { kind: 'ok', value: parsed.value }
+      parsedOffsetCache.set(offset, outcome)
+      return outcome
+    }
+    if (parsed.status === 'depth_exceeded') {
+      const skipped = skipBalancedDictIterative(buf, skipWhitespaceAndComments(buf, offset, limit), limit)
+      formParseBudget -= Math.min(formParseBudget, Math.max(1, skipped.consumed))
+      const outcome: OffsetParseOutcome = { kind: 'depth_exceeded' }
+      parsedOffsetCache.set(offset, outcome)
+      return outcome
+    }
+    formParseBudget -= Math.min(formParseBudget, Math.max(1, parsed.consumed))
+    const outcome: OffsetParseOutcome = { kind: 'none' }
+    parsedOffsetCache.set(offset, outcome)
+    return outcome
+  }
+
+  const resolveKeyValues = (
+    key: string,
+    depth: number,
+    visiting: Set<string>,
+  ): { ok: true; values: PdfValue[] } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    const workFailure = consumeFormWork()
+    if (workFailure) return { ok: false, reason: workFailure }
+    if (depth >= MAX_FORM_REF_CHAIN_DEPTH || visiting.has(key)) return { ok: true, values: [] }
+
+    const memoized = resolvedKeyMemo.get(key)
+    if (memoized !== undefined) return { ok: true, values: memoized }
+
+    const offsets = indirectIndex.byKey.get(key)
+    const objStmVals = indirectIndex.objStmByKey.get(key)
+    if ((!offsets || offsets.length === 0) && (!objStmVals || objStmVals.length === 0)) {
+      resolvedKeyMemo.set(key, [])
+      return { ok: true, values: [] }
+    }
+
+    visiting.add(key)
+    try {
+      const results: PdfValue[] = []
+      const seenValues = new Set<PdfValue>()
+      const addCandidate = (candidate: PdfValue): PdfExpansionBudgetFailureReason | null => {
+        if (candidate.kind === 'ref') {
+          const nestedKey = `${candidate.objNum}:${candidate.genNum}`
+          const nested = resolveKeyValues(nestedKey, depth + 1, visiting)
+          if (!nested.ok) return nested.reason
+          for (const item of nested.values) {
+            if (!seenValues.has(item)) {
+              seenValues.add(item)
+              if (results.length >= MAX_INDIRECT_RESOLUTION_CANDIDATES) return 'too_many_indirect_references'
+              results.push(item)
+            }
+          }
+          return null
+        }
+        if (!seenValues.has(candidate)) {
+          seenValues.add(candidate)
+          if (results.length >= MAX_INDIRECT_RESOLUTION_CANDIDATES) return 'too_many_indirect_references'
+          results.push(candidate)
+        }
+        return null
+      }
+
+      if (offsets) {
+        for (const offset of offsets) {
+          const parsedOutcome = parseOffsetFull(offset)
+          if (parsedOutcome.kind === 'depth_exceeded') {
+            return { ok: false, reason: 'too_many_indirect_references' }
+          }
+          if (parsedOutcome.kind !== 'ok') continue
+          const failure = addCandidate(parsedOutcome.value)
+          if (failure) return { ok: false, reason: failure }
+        }
+      }
+      if (objStmVals) {
+        for (const entry of objStmVals) {
+          const failure = addCandidate(entry)
+          if (failure) return { ok: false, reason: failure }
+        }
+      }
+
+      resolvedKeyMemo.set(key, results)
+      return { ok: true, values: results }
+    } finally {
+      visiting.delete(key)
+    }
+  }
+
+  const resolveValues = (
+    value: PdfValue | undefined,
+  ): { ok: true; values: PdfValue[] } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    if (!value) return { ok: true, values: [] }
+    if (value.kind !== 'ref') return { ok: true, values: [value] }
+    return resolveKeyValues(`${value.objNum}:${value.genNum}`, 0, new Set())
+  }
+
+  const isFormStream = (
+    stream: EvaluatedStreamRecord,
+  ): { ok: true; isForm: boolean } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    const cached = streamSubtypeFormCache.get(stream.id)
+    if (cached !== undefined) return { ok: true, isForm: cached }
+    const subtypeVal = stream.dict.get('Subtype')
+    if (!subtypeVal) {
+      streamSubtypeFormCache.set(stream.id, false)
+      return { ok: true, isForm: false }
+    }
+    const resolved = resolveValues(subtypeVal)
+    if (!resolved.ok) return resolved
+    const isForm = resolved.values.some((entry) => entry.kind === 'name' && entry.value === 'Form')
+    streamSubtypeFormCache.set(stream.id, isForm)
+    return { ok: true, isForm }
+  }
+
+  let hasAnyFormStream = false
+  for (const stream of evaluatedStreams) {
+    const check = isFormStream(stream)
+    if (!check.ok) return check.reason
+    if (check.isForm) {
+      hasAnyFormStream = true
+      break
+    }
+  }
+  if (!hasAnyFormStream) return null
+  if (!hasAnyDo) {
+    // Still check page /Annots /AP only if there could be > maxFormInvocations appearance refs;
+    // otherwise no Do operators exist anywhere in the document.
+    if (indirectIndex.headers.length + indirectIndex.objStmByKey.size <= maxFormInvocations) {
+      return null
+    }
+  }
+
+  const resolveStreamTargets = (
+    value: PdfValue | undefined,
+    depth = 0,
+    visiting = new Set<string>(),
+  ): { ok: true; streams: EvaluatedStreamRecord[] } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    if (!value || value.kind !== 'ref') return { ok: true, streams: [] }
+    const workFailure = consumeFormWork()
+    if (workFailure) return { ok: false, reason: workFailure }
+    const key = `${value.objNum}:${value.genNum}`
+    if (depth >= MAX_FORM_REF_CHAIN_DEPTH || visiting.has(key)) return { ok: true, streams: [] }
+
+    const directStreams = streamsByKey.get(key)
+    const collected: EvaluatedStreamRecord[] = []
+    const seenIds = new Set<number>()
+    if (directStreams) {
+      for (const stream of directStreams) {
+        if (!seenIds.has(stream.id)) {
+          seenIds.add(stream.id)
+          collected.push(stream)
+        }
+      }
+    }
+
+    // Follow chained indirect refs (`5 0 obj 6 0 R endobj`) when `key` also/only holds a ref.
+    visiting.add(key)
+    try {
+      const offsets = indirectIndex.byKey.get(key)
+      if (offsets) {
+        for (const offset of offsets) {
+          if (streamHeaderBodyStarts.has(offset)) continue
+          const parsedOutcome = parseOffsetFull(offset)
+          if (parsedOutcome.kind === 'depth_exceeded') {
+            return { ok: false, reason: 'too_many_indirect_references' }
+          }
+          if (parsedOutcome.kind === 'ok' && parsedOutcome.value.kind === 'ref') {
+            const nested = resolveStreamTargets(parsedOutcome.value, depth + 1, visiting)
+            if (!nested.ok) return nested
+            for (const stream of nested.streams) {
+              if (!seenIds.has(stream.id)) {
+                seenIds.add(stream.id)
+                collected.push(stream)
+              }
+            }
+          }
+        }
+      }
+      const objStmVals = indirectIndex.objStmByKey.get(key)
+      if (objStmVals) {
+        for (const entry of objStmVals) {
+          if (entry.kind === 'ref') {
+            const nested = resolveStreamTargets(entry, depth + 1, visiting)
+            if (!nested.ok) return nested
+            for (const stream of nested.streams) {
+              if (!seenIds.has(stream.id)) {
+                seenIds.add(stream.id)
+                collected.push(stream)
+              }
+            }
+          }
+        }
+      }
+    } finally {
+      visiting.delete(key)
+    }
+
+    return { ok: true, streams: collected }
+  }
+
+  let nextResourceMapId = 1
+  const EMPTY_XOBJ_MAP: XObjectResourceMap = { id: 0, entries: new Map() }
+  const resourceMapByRefKey = new Map<string, XObjectResourceMap | null>()
+  const resourceMapByDictObj = new WeakMap<Map<string, PdfValue>, XObjectResourceMap>()
+
+  const buildResourceMapFromDicts = (
+    resDicts: readonly Map<string, PdfValue>[],
+  ): { ok: true; map: XObjectResourceMap } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    const entries = new Map<string, EvaluatedStreamRecord[]>()
+    for (const resDict of resDicts) {
+      const xobjRaw = resDict.get('XObject')
+      if (!xobjRaw || xobjRaw.kind === 'null') continue
+      const resolvedXobjs = resolveValues(xobjRaw)
+      if (!resolvedXobjs.ok) return resolvedXobjs
+      for (const xobjCandidate of resolvedXobjs.values) {
+        if (xobjCandidate.kind !== 'dict') continue
+        for (const [name, targetVal] of xobjCandidate.entries) {
+          const targetRes = resolveStreamTargets(targetVal)
+          if (!targetRes.ok) return targetRes
+          for (const candidateStream of targetRes.streams) {
+            const formCheck = isFormStream(candidateStream)
+            if (!formCheck.ok) return formCheck
+            if (!formCheck.isForm) continue
+            let list = entries.get(name)
+            if (!list) {
+              list = []
+              entries.set(name, list)
+            }
+            if (!list.includes(candidateStream)) {
+              list.push(candidateStream)
+            }
+          }
+        }
+      }
+    }
+    const id = nextResourceMapId
+    nextResourceMapId += 1
+    return { ok: true, map: { id, entries } }
+  }
+
+  // Matches pdfjs-dist `localResources instanceof Dict ? localResources : resources`:
+  // returns `null` when `/Resources` is absent or does not resolve to a dict, so callers
+  // inherit the enclosing `/Resources`.
+  const resolveXObjectResourceMap = (
+    resourcesVal: PdfValue | undefined,
+  ): { ok: true; map: XObjectResourceMap | null } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    if (!resourcesVal || resourcesVal.kind === 'null') return { ok: true, map: null }
+    if (resourcesVal.kind === 'dict') {
+      const cached = resourceMapByDictObj.get(resourcesVal.entries)
+      if (cached) return { ok: true, map: cached }
+      const built = buildResourceMapFromDicts([resourcesVal.entries])
+      if (!built.ok) return built
+      resourceMapByDictObj.set(resourcesVal.entries, built.map)
+      return { ok: true, map: built.map }
+    }
+    if (resourcesVal.kind === 'ref') {
+      const refKey = `${resourcesVal.objNum}:${resourcesVal.genNum}`
+      if (resourceMapByRefKey.has(refKey)) {
+        return { ok: true, map: resourceMapByRefKey.get(refKey) ?? null }
+      }
+      const resolved = resolveValues(resourcesVal)
+      if (!resolved.ok) return resolved
+      const dicts: Array<Map<string, PdfValue>> = []
+      for (const candidate of resolved.values) {
+        if (candidate.kind === 'dict') dicts.push(candidate.entries)
+      }
+      if (dicts.length === 0) {
+        resourceMapByRefKey.set(refKey, null)
+        return { ok: true, map: null }
+      }
+      const built = buildResourceMapFromDicts(dicts)
+      if (!built.ok) return built
+      resourceMapByRefKey.set(refKey, built.map)
+      return { ok: true, map: built.map }
+    }
+    return { ok: true, map: null }
+  }
+
+  const resolveParentInheritedResources = (
+    dict: Map<string, PdfValue>,
+  ): { ok: true; map: XObjectResourceMap | null } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    let currentParent = dict.get('Parent')
+    const visitedParents = new Set<string>()
+    for (let depth = 0; depth < MAX_PARENT_RESOURCES_DEPTH && currentParent; depth += 1) {
+      if (currentParent.kind === 'ref') {
+        const key = `${currentParent.objNum}:${currentParent.genNum}`
+        if (visitedParents.has(key)) break
+        visitedParents.add(key)
+      }
+      const resolved = resolveValues(currentParent)
+      if (!resolved.ok) return resolved
+      let nextParent: PdfValue | undefined
+      for (const candidate of resolved.values) {
+        if (candidate.kind !== 'dict') continue
+        const ownRes = resolveXObjectResourceMap(candidate.entries.get('Resources'))
+        if (!ownRes.ok) return ownRes
+        if (ownRes.map !== null) return ownRes
+        if (!nextParent) nextParent = candidate.entries.get('Parent')
+      }
+      currentParent = nextParent
+    }
+    return { ok: true, map: null }
+  }
+
+  const formNestedCostMemo = new Map<string, number>()
+  const visitingForms = new Set<string>()
+
+  const countDoMap = (
+    doCounts: Map<string, number>,
+    effectiveResources: XObjectResourceMap,
+    maxAllowed: number,
+    depth: number,
+  ): { ok: true; count: number } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    let total = 0
+    for (const [xobjName, repeatCount] of doCounts) {
+      if (signal?.aborted) return { ok: false, reason: 'aborted' }
+      const candidates = effectiveResources.entries.get(xobjName)
+      if (!candidates || candidates.length === 0) continue
+
+      let maxCandidateCost = 0
+      for (const targetForm of candidates) {
+        if (total + repeatCount > maxAllowed) {
+          return { ok: false, reason: 'too_many_form_invocations' }
+        }
+        const childMaxNested = Math.floor((maxAllowed - total - repeatCount) / repeatCount)
+        const childRes = computeFormNestedCost(targetForm, effectiveResources, childMaxNested, depth + 1)
+        if (!childRes.ok) return childRes
+        const candidateCost = repeatCount * (1 + childRes.nestedCost)
+        if (candidateCost > maxCandidateCost) maxCandidateCost = candidateCost
+      }
+
+      total += maxCandidateCost
+      if (total > maxAllowed) {
+        return { ok: false, reason: 'too_many_form_invocations' }
+      }
+    }
+    return { ok: true, count: total }
+  }
+
+  const computeFormNestedCost = (
+    form: EvaluatedStreamRecord,
+    callerResources: XObjectResourceMap,
+    maxAllowedNested: number,
+    depth: number,
+  ): { ok: true; nestedCost: number } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    if (signal?.aborted) return { ok: false, reason: 'aborted' }
+    if (depth > MAX_FORM_NESTING_DEPTH) {
+      return { ok: false, reason: 'too_many_form_invocations' }
+    }
+
+    const ownRes = resolveXObjectResourceMap(form.dict.get('Resources'))
+    if (!ownRes.ok) return ownRes
+    const effectiveResources = ownRes.map ?? callerResources
+    const stateKey = `${form.id}@${effectiveResources.id}`
+
+    if (visitingForms.has(stateKey)) {
+      return { ok: false, reason: 'too_many_form_invocations' }
+    }
+
+    const cached = formNestedCostMemo.get(stateKey)
+    if (cached !== undefined) {
+      if (cached > maxAllowedNested) {
+        return { ok: false, reason: 'too_many_form_invocations' }
+      }
+      return { ok: true, nestedCost: cached }
+    }
+
+    if (!form.doCounts || form.doCounts.size === 0) {
+      formNestedCostMemo.set(stateKey, 0)
+      return { ok: true, nestedCost: 0 }
+    }
+
+    visitingForms.add(stateKey)
+    try {
+      const res = countDoMap(form.doCounts, effectiveResources, maxAllowedNested, depth)
+      if (!res.ok) return res
+      formNestedCostMemo.set(stateKey, res.count)
+      return { ok: true, nestedCost: res.count }
+    } finally {
+      visitingForms.delete(stateKey)
+    }
+  }
+
+  let totalFormInvocations = 0
+
+  const collectContentsStreamRefs = (
+    contentsVal: PdfValue | undefined,
+    depth = 0,
+    visiting = new Set<string>(),
+  ): { ok: true; refs: PdfValue[] } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    if (!contentsVal || contentsVal.kind === 'null') return { ok: true, refs: [] }
+    if (depth >= MAX_FORM_REF_CHAIN_DEPTH) return { ok: true, refs: [] }
+    if (contentsVal.kind === 'array') {
+      const refs: PdfValue[] = []
+      for (const item of contentsVal.items) {
+        if (item.kind === 'ref') {
+          const itemKey = `${item.objNum}:${item.genNum}`
+          if (streamsByKey.has(itemKey)) {
+            refs.push(item)
+          } else {
+            const nested = collectContentsStreamRefs(item, depth + 1, visiting)
+            if (!nested.ok) return nested
+            refs.push(...nested.refs)
+          }
+        } else if (item.kind === 'array') {
+          const nested = collectContentsStreamRefs(item, depth + 1, visiting)
+          if (!nested.ok) return nested
+          refs.push(...nested.refs)
+        }
+      }
+      return { ok: true, refs }
+    }
+    if (contentsVal.kind === 'ref') {
+      const key = `${contentsVal.objNum}:${contentsVal.genNum}`
+      if (streamsByKey.has(key)) return { ok: true, refs: [contentsVal] }
+      if (visiting.has(key)) return { ok: true, refs: [] }
+      visiting.add(key)
+      try {
+        const resolved = resolveValues(contentsVal)
+        if (!resolved.ok) return resolved
+        const refs: PdfValue[] = []
+        for (const candidate of resolved.values) {
+          if (candidate.kind === 'array' || candidate.kind === 'ref') {
+            const nested = collectContentsStreamRefs(candidate, depth + 1, visiting)
+            if (!nested.ok) return nested
+            refs.push(...nested.refs)
+          }
+        }
+        return { ok: true, refs }
+      } finally {
+        visiting.delete(key)
+      }
+    }
+    return { ok: true, refs: [] }
+  }
+
+  const countAppearanceEntry = (
+    apEntryVal: PdfValue | undefined,
+    pageResources: XObjectResourceMap,
+  ): PdfExpansionBudgetFailureReason | null => {
+    if (!apEntryVal || apEntryVal.kind === 'null') return null
+    const refsToCheck: PdfValue[] = []
+    if (apEntryVal.kind === 'ref') {
+      const key = `${apEntryVal.objNum}:${apEntryVal.genNum}`
+      if (streamsByKey.has(key)) {
+        refsToCheck.push(apEntryVal)
+      } else {
+        const resolved = resolveValues(apEntryVal)
+        if (!resolved.ok) return resolved.reason
+        for (const candidate of resolved.values) {
+          if (candidate.kind === 'dict') {
+            for (const subVal of candidate.entries.values()) {
+              if (subVal.kind === 'ref') refsToCheck.push(subVal)
+            }
+          }
+        }
+      }
+    } else if (apEntryVal.kind === 'dict') {
+      for (const subVal of apEntryVal.entries.values()) {
+        if (subVal.kind === 'ref') refsToCheck.push(subVal)
+      }
+    }
+
+    for (const refVal of refsToCheck) {
+      const targetRes = resolveStreamTargets(refVal)
+      if (!targetRes.ok) return targetRes.reason
+      let maxCost = 0
+      for (const candidateStream of targetRes.streams) {
+        const formCheck = isFormStream(candidateStream)
+        if (!formCheck.ok) return formCheck.reason
+        if (!formCheck.isForm) continue
+        if (totalFormInvocations + 1 > maxFormInvocations) return 'too_many_form_invocations'
+        const nestedRes = computeFormNestedCost(
+          candidateStream,
+          pageResources,
+          maxFormInvocations - totalFormInvocations - 1,
+          1,
+        )
+        if (!nestedRes.ok) return nestedRes.reason
+        const cost = 1 + nestedRes.nestedCost
+        if (cost > maxCost) maxCost = cost
+      }
+      totalFormInvocations += maxCost
+      if (totalFormInvocations > maxFormInvocations) return 'too_many_form_invocations'
+    }
+    return null
+  }
+
+  const evaluatePageDict = (
+    pageDict: Map<string, PdfValue>,
+    inheritedResources: XObjectResourceMap | null,
+  ): PdfExpansionBudgetFailureReason | null => {
+    if (signal?.aborted) return 'aborted'
+    const ownRes = resolveXObjectResourceMap(pageDict.get('Resources'))
+    if (!ownRes.ok) return ownRes.reason
+    let pageResources = ownRes.map ?? inheritedResources
+    if (pageResources === null) {
+      const parentRes = resolveParentInheritedResources(pageDict)
+      if (!parentRes.ok) return parentRes.reason
+      pageResources = parentRes.map
+    }
+    const effectiveResources = pageResources ?? EMPTY_XOBJ_MAP
+
+    const contentsRes = collectContentsStreamRefs(pageDict.get('Contents'))
+    if (!contentsRes.ok) return contentsRes.reason
+    let carryTrailingNames = new Set<string>()
+    for (const contentRef of contentsRes.refs) {
+      const targetRes = resolveStreamTargets(contentRef)
+      if (!targetRes.ok) return targetRes.reason
+      let maxStreamCost = 0
+      const nextCarryNames = new Set<string>()
+      let anyEmptyCandidate = false
+      for (const contentStream of targetRes.streams) {
+        let candidateCost = 0
+        if (contentStream.leadingDo && carryTrailingNames.size > 0) {
+          const leadingMap = new Map<string, number>()
+          for (const carriedName of carryTrailingNames) {
+            leadingMap.set(carriedName, 1)
+          }
+          const leadingRes = countDoMap(
+            leadingMap,
+            effectiveResources,
+            maxFormInvocations - totalFormInvocations,
+            0,
+          )
+          if (!leadingRes.ok) return leadingRes.reason
+          candidateCost += leadingRes.count
+        }
+        if (contentStream.doCounts && contentStream.doCounts.size > 0) {
+          const countRes = countDoMap(
+            contentStream.doCounts,
+            effectiveResources,
+            maxFormInvocations - totalFormInvocations - candidateCost,
+            0,
+          )
+          if (!countRes.ok) return countRes.reason
+          candidateCost += countRes.count
+        }
+        if (candidateCost > maxStreamCost) maxStreamCost = candidateCost
+        if (contentStream.trailingName !== null) nextCarryNames.add(contentStream.trailingName)
+        if (contentStream.isEmpty) anyEmptyCandidate = true
+      }
+      totalFormInvocations += maxStreamCost
+      if (totalFormInvocations > maxFormInvocations) return 'too_many_form_invocations'
+      if (anyEmptyCandidate) {
+        for (const carriedName of carryTrailingNames) nextCarryNames.add(carriedName)
+      }
+      carryTrailingNames = nextCarryNames
+    }
+
+    const annotsRaw = pageDict.get('Annots')
+    if (annotsRaw && annotsRaw.kind !== 'null') {
+      const resolvedAnnots = resolveValues(annotsRaw)
+      if (!resolvedAnnots.ok) return resolvedAnnots.reason
+      for (const candidate of resolvedAnnots.values) {
+        if (candidate.kind !== 'array') continue
+        for (const annotItem of candidate.items) {
+          const annotResolved = resolveValues(annotItem)
+          if (!annotResolved.ok) return annotResolved.reason
+          for (const annotVal of annotResolved.values) {
+            if (annotVal.kind !== 'dict') continue
+            const apRaw = annotVal.entries.get('AP')
+            if (!apRaw || apRaw.kind === 'null') continue
+            const apResolved = resolveValues(apRaw)
+            if (!apResolved.ok) return apResolved.reason
+            for (const apVal of apResolved.values) {
+              if (apVal.kind !== 'dict') continue
+              for (const apKey of ['N', 'R', 'D'] as const) {
+                const apFailure = countAppearanceEntry(apVal.entries.get(apKey), effectiveResources)
+                if (apFailure) return apFailure
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return null
+  }
+
+  const reachedPageObjKeys = new Set<string>()
+  let pageTreeVisits = 0
+
+  const walkPageTreeNode = (
+    nodeRef: PdfValue | undefined,
+    inheritedResources: XObjectResourceMap | null,
+    activePath: Set<string>,
+  ): PdfExpansionBudgetFailureReason | null => {
+    if (!nodeRef || nodeRef.kind === 'null') return null
+    if (signal?.aborted) return 'aborted'
+    pageTreeVisits += 1
+    if (pageTreeVisits > MAX_PAGE_TREE_VISITS) return 'too_many_indirect_references'
+
+    const refKey = nodeRef.kind === 'ref' ? `${nodeRef.objNum}:${nodeRef.genNum}` : null
+    if (refKey && activePath.has(refKey)) return null
+
+    const resolved = resolveValues(nodeRef)
+    if (!resolved.ok) return resolved.reason
+
+    if (refKey) activePath.add(refKey)
+    try {
+      for (const candidate of resolved.values) {
+        if (candidate.kind !== 'dict') continue
+        const dict = candidate.entries
+        const ownRes = resolveXObjectResourceMap(dict.get('Resources'))
+        if (!ownRes.ok) return ownRes.reason
+        const currentResources = ownRes.map ?? inheritedResources
+
+        const typeResolved = resolveValues(dict.get('Type'))
+        if (!typeResolved.ok) return typeResolved.reason
+        const isPagesNode =
+          typeResolved.values.some((entry) => entry.kind === 'name' && entry.value === 'Pages')
+          || (dict.has('Kids') && !dict.has('Contents'))
+
+        if (isPagesNode) {
+          const kidsResolved = resolveValues(dict.get('Kids'))
+          if (!kidsResolved.ok) return kidsResolved.reason
+          for (const kidsVal of kidsResolved.values) {
+            if (kidsVal.kind !== 'array') continue
+            for (const kid of kidsVal.items) {
+              const kidFailure = walkPageTreeNode(kid, currentResources, activePath)
+              if (kidFailure) return kidFailure
+            }
+          }
+        } else {
+          if (refKey) reachedPageObjKeys.add(refKey)
+          const pageFailure = evaluatePageDict(dict, currentResources)
+          if (pageFailure) return pageFailure
+        }
+      }
+      return null
+    } finally {
+      if (refKey) activePath.delete(refKey)
+    }
+  }
+
+  // Pass 1: Walk from trailer `/Root` -> `/Pages` -> `/Kids` so inherited `/Resources`
+  // and repeated `/Kids` references are counted identically to pdfjs-dist.
+  const rootRefs = collectTrailerRootRefs(buf)
+  for (const rootRef of rootRefs) {
+    const catalogRes = resolveValues({ kind: 'ref', objNum: rootRef.objNum, genNum: rootRef.genNum })
+    if (!catalogRes.ok) return catalogRes.reason
+    for (const candidate of catalogRes.values) {
+      if (candidate.kind !== 'dict') continue
+      const pagesVal = candidate.entries.get('Pages')
+      if (!pagesVal) continue
+      const treeFailure = walkPageTreeNode(pagesVal, null, new Set())
+      if (treeFailure) return treeFailure
+    }
+  }
+
+  // Pass 2: Fallback scan for any `/Type /Page` (or dict with `/Contents`) not reached
+  // via trailer `/Root` (handles broken/missing trailers or xref recovery paths).
+  const checkFallbackPageDict = (
+    objKey: string,
+    dict: Map<string, PdfValue>,
+  ): PdfExpansionBudgetFailureReason | null => {
+    if (reachedPageObjKeys.has(objKey)) return null
+    const typeResolved = resolveValues(dict.get('Type'))
+    if (!typeResolved.ok) return typeResolved.reason
+    const isPage = typeResolved.values.some((entry) => entry.kind === 'name' && entry.value === 'Page')
+    const isCatalogOrPages = typeResolved.values.some(
+      (entry) => entry.kind === 'name' && (entry.value === 'Catalog' || entry.value === 'Pages'),
+    )
+    if (!isPage && (!dict.has('Contents') || isCatalogOrPages)) return null
+    reachedPageObjKeys.add(objKey)
+    return evaluatePageDict(dict, null)
+  }
+
+  for (let i = 0; i < indirectIndex.headers.length; i += 1) {
+    if ((i & 0x7f) === 0 && signal?.aborted) return 'aborted'
+    const header = indirectIndex.headers[i]
+    if (streamHeaderBodyStarts.has(header.bodyStart)) continue
+    if (reachedPageObjKeys.has(header.key)) continue
+    const dictStart = skipWhitespaceAndComments(buf, header.bodyStart, buf.length)
+    if (dictStart + 1 >= buf.length || buf[dictStart] !== 0x3c || buf[dictStart + 1] !== 0x3c) continue
+    const parsedOutcome = parseOffsetFull(header.bodyStart)
+    if (parsedOutcome.kind !== 'ok' || parsedOutcome.value.kind !== 'dict') continue
+    const failure = checkFallbackPageDict(header.key, parsedOutcome.value.entries)
+    if (failure) return failure
+  }
+
+  for (const [objKey, values] of indirectIndex.objStmByKey) {
+    if (signal?.aborted) return 'aborted'
+    if (reachedPageObjKeys.has(objKey)) continue
+    for (const val of values) {
+      if (val.kind !== 'dict') continue
+      const failure = checkFallbackPageDict(objKey, val.entries)
+      if (failure) return failure
+    }
+  }
+
+  return null
 }
 
 export async function checkPdfExpansionBudget(
@@ -2840,6 +3881,7 @@ export async function checkPdfExpansionBudget(
   const ratioMinExpandedBytes =
     options.compressionRatioMinExpandedBytes ?? DEFAULT_PDF_COMPRESSION_RATIO_MIN_EXPANDED_BYTES
   const maxImagePixels = options.maxImagePixels ?? DEFAULT_PDF_MAX_IMAGE_PIXELS
+  const maxFormInvocations = options.maxFormInvocations ?? resolveDefaultPdfMaxFormInvocations()
   const { signal } = options
 
   if (
@@ -2848,6 +3890,7 @@ export async function checkPdfExpansionBudget(
     || !isPositiveFinite(maxFilterChainDepth)
     || !isPositiveFinite(maxCompressionRatio)
     || !isPositiveFinite(maxImagePixels)
+    || !isPositiveFinite(maxFormInvocations)
     || !Number.isFinite(ratioMinExpandedBytes)
     || ratioMinExpandedBytes < 0
   ) {
@@ -2888,6 +3931,7 @@ export async function checkPdfExpansionBudget(
     maxCompressionRatio,
     ratioMinExpandedBytes,
     maxImagePixels,
+    maxFormInvocations,
     signal,
     getIndex,
     isEncryptedPdf,
@@ -2896,6 +3940,8 @@ export async function checkPdfExpansionBudget(
     totalExpandedBytes: 0,
     totalExpandedCompressedBytes: 0,
     totalImagePixels: 0,
+    evaluatedStreams: [],
+    streamsByKey: new Map(),
   }
 
   const fail = (reason: PdfExpansionBudgetFailureReason): PdfExpansionBudgetResult => ({
@@ -2912,6 +3958,7 @@ export async function checkPdfExpansionBudget(
   // `streamKeywordPos` first, while genuine wrapper-embedded `N G obj` streams at
   // distinct `streamKeywordPos` positions are also discovered.
   const matchedStreamPositions = new Set<number>()
+  const streamHeaderBodyStarts = new Set<number>()
   const discoveredStreams: DiscoveredStream[] = []
   let lastStreamKeywordPos = -1
   for (let scan = buf.length; scan > 0; ) {
@@ -2978,7 +4025,8 @@ export async function checkPdfExpansionBudget(
     ) {
       if (!matchedStreamPositions.has(afterDict)) {
         matchedStreamPositions.add(afterDict)
-        discoveredStreams.push({ streamKeywordPos: afterDict, dict: parsed.value.entries })
+        streamHeaderBodyStarts.add(header.bodyStart)
+        discoveredStreams.push({ objKey: header.key, streamKeywordPos: afterDict, dict: parsed.value.entries })
         if (discoveredStreams.length > maxStreams) {
           ctx.streamCount = discoveredStreams.length
           return fail('too_many_streams')
@@ -3054,7 +4102,7 @@ export async function checkPdfExpansionBudget(
       return fail('unresolved_filter')
     }
     matchedStreamPositions.add(streamIdx)
-    discoveredStreams.push({ streamKeywordPos: streamIdx, dict: bareDict })
+    discoveredStreams.push({ objKey: null, streamKeywordPos: streamIdx, dict: bareDict })
     lastBareScanFloor = streamIdx + STREAM_TOKEN.length
     if (discoveredStreams.length > maxStreams) {
       ctx.streamCount = discoveredStreams.length
@@ -3098,7 +4146,7 @@ export async function checkPdfExpansionBudget(
     const dataEnd = locateStreamDataEnd(buf, streamStart, declaredLength)
     const rawSlice = buf.subarray(streamStart, dataEnd)
 
-    return evaluateStreamPayload(ctx, item.dict, rawSlice, filters, 0, { isObjStm })
+    return evaluateStreamPayload(ctx, item.dict, rawSlice, filters, 0, { isObjStm, objKey: item.objKey })
   }
 
   let pendingObjStms = objStmStreams
@@ -3134,6 +4182,9 @@ export async function checkPdfExpansionBudget(
     const failure = await evaluateDiscovered(item, false)
     if (failure) return fail(failure)
   }
+
+  const formInvocationFailure = checkPdfFormInvocationBudget(ctx, streamHeaderBodyStarts)
+  if (formInvocationFailure) return fail(formInvocationFailure)
 
   return {
     ok: true,

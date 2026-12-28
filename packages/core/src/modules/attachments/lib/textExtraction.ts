@@ -161,10 +161,9 @@ async function extractPdfText(filePath: string): Promise<string | null> {
           let pageText = ''
           let exhausted = false
           try {
-            while (true) {
+            while (!exhausted) {
               const { done, value } = await reader.read()
               if (done) break
-              if (exhausted) continue
               for (const item of value.items) {
                 if (!('str' in item) || !item.str) continue
                 const text = pageText ? item.str : item.str.trimStart()

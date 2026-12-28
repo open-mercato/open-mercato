@@ -392,7 +392,7 @@ describe('extractAttachmentContent', () => {
     expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
   })
 
-  it('counts PDF page separators and drains the current stream after the character budget is exhausted', async () => {
+  it('counts PDF page separators and stops reading once the character budget is exhausted', async () => {
     process.env.OM_ATTACHMENT_TEXT_EXTRACTION_MAX_CHARS = '8'
     const firstPage = mockPdfPage({ str: 'first' })
     const secondPage = mockPdfPage({ str: 'second' })
@@ -405,7 +405,7 @@ describe('extractAttachmentContent', () => {
     const { extractAttachmentContent } = await import('../textExtraction')
     await expect(extractAttachmentContent({ filePath })).resolves.toBe('first\nse')
     expect(getPage).toHaveBeenCalledTimes(2)
-    expect(secondPage.reader.read).toHaveBeenCalledTimes(3)
+    expect(secondPage.reader.read).toHaveBeenCalledTimes(1)
     expect(secondPage.reader.cancel).not.toHaveBeenCalled()
     expect(secondPage.reader.releaseLock).toHaveBeenCalledTimes(1)
     expect(firstPage.cleanup).toHaveBeenCalledTimes(1)
@@ -441,7 +441,7 @@ describe('extractAttachmentContent', () => {
     const { extractAttachmentContent } = await import('../textExtraction')
     await expect(extractAttachmentContent({ filePath })).resolves.toBe('first')
     expect(getPage).toHaveBeenCalledTimes(1)
-    expect(firstPage.reader.read).toHaveBeenCalledTimes(2)
+    expect(firstPage.reader.read).toHaveBeenCalledTimes(1)
     expect(firstPage.reader.cancel).not.toHaveBeenCalled()
   })
 
@@ -518,6 +518,45 @@ describe('extractAttachmentContent', () => {
     })
     expect(reportedContext.attributes).not.toHaveProperty('filePath')
     expect(JSON.stringify(reportedContext)).not.toContain(filePath)
+  })
+
+  it('rejects a nested Form XObject PDF bomb before invoking pdfjs-dist and reports to telemetry', async () => {
+    const reportError = jest.fn()
+    registerTelemetryRuntime(createMockTelemetryRuntime(reportError))
+    const pageContent = 'q /F1 Do Q\n'.repeat(13)
+    const form1Content = 'q /F2 Do Q\n'.repeat(13)
+    const form2Content = 'q /F3 Do Q\n'.repeat(13)
+    const form3Content = 'BT /Helv 12 Tf (leaf) Tj ET'
+    const nestedFormPdf = Buffer.from(
+      [
+        '%PDF-1.4',
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj',
+        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj',
+        '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> >>\nendobj',
+        `4 0 obj\n<< /Length ${pageContent.length} >>\nstream\n${pageContent}\nendstream\nendobj`,
+        `5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length ${form1Content.length} >>\nstream\n${form1Content}\nendstream\nendobj`,
+        `6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length ${form2Content.length} >>\nstream\n${form2Content}\nendstream\nendobj`,
+        `7 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length ${form3Content.length} >>\nstream\n${form3Content}\nendstream\nendobj`,
+        'trailer\n<< /Root 1 0 R >>\n%%EOF',
+      ].join('\n'),
+      'latin1',
+    )
+    const filePath = await writeTempFile('nested-forms.pdf', nestedFormPdf)
+    const { extractAttachmentContent } = await import('../textExtraction')
+    await expect(extractAttachmentContent({ filePath, mimeType: 'application/pdf' })).resolves.toBeNull()
+    expect(getPdfMock().getDocument).not.toHaveBeenCalled()
+    expect(reportError).toHaveBeenCalledTimes(1)
+    const [reportedError, reportedContext] = reportError.mock.calls[0]
+    expect(reportedError).toBeInstanceOf(PdfExpansionBudgetExceededError)
+    expect(reportedContext).toEqual({
+      module: 'attachments',
+      code: 'attachments.pdf_expansion_budget_exceeded',
+      attributes: {
+        reason: 'too_many_form_invocations',
+        maxBytes: expect.any(Number),
+        expandedBytes: expect.any(Number),
+      },
+    })
   })
 
   it('returns null and reports to telemetry when PDF pdfjs extraction fails — does not propagate', async () => {

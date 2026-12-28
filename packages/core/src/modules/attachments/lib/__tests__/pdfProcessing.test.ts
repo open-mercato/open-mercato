@@ -173,6 +173,35 @@ describe('preparePdfPagesForOcr page selection', () => {
     expect(mockGetDocument).not.toHaveBeenCalled()
   })
 
+  it('rejects a nested Form XObject PDF bomb before invoking pdfjs-dist on the OCR path', async () => {
+    const pageContent = 'q /F1 Do Q\n'.repeat(13)
+    const form1Content = 'q /F2 Do Q\n'.repeat(13)
+    const form2Content = 'q /F3 Do Q\n'.repeat(13)
+    const form3Content = 'BT (leaf) Tj ET'
+    const nestedFormPdf = Buffer.from(
+      [
+        '%PDF-1.4',
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj',
+        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj',
+        '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> >>\nendobj',
+        `4 0 obj\n<< /Length ${pageContent.length} >>\nstream\n${pageContent}\nendstream\nendobj`,
+        `5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length ${form1Content.length} >>\nstream\n${form1Content}\nendstream\nendobj`,
+        `6 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length ${form2Content.length} >>\nstream\n${form2Content}\nendstream\nendobj`,
+        `7 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length ${form3Content.length} >>\nstream\n${form3Content}\nendstream\nendobj`,
+        'trailer\n<< /Root 1 0 R >>\n%%EOF',
+      ].join('\n'),
+      'latin1',
+    )
+    mockStat.mockResolvedValueOnce({ size: nestedFormPdf.length })
+    mockReadFile.mockResolvedValueOnce(nestedFormPdf)
+
+    const { preparePdfPagesForOcr } = await import('../pdfProcessing')
+    await expect(preparePdfPagesForOcr('/tmp/nested-form-bomb.pdf')).rejects.toMatchObject({
+      reason: 'too_many_form_invocations',
+    })
+    expect(mockGetDocument).not.toHaveBeenCalled()
+  })
+
   it('rejects an oversized PDF via fs.stat before reading the file into memory', async () => {
     mockStat.mockResolvedValueOnce({ size: 20 * 1024 * 1024 })
     const { preparePdfPagesForOcr } = await import('../pdfProcessing')
