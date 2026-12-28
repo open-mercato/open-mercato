@@ -71,7 +71,15 @@ export async function POST(req: Request, ctx: RouteContext) {
   // Fail-closed single-org attribution (same rule as the playground run route):
   // an execution must land in exactly one organization's ledger/caseload.
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+  let organizationId: string | null
+  try {
+    organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status })
+    }
+    throw err
+  }
   if (!organizationId) {
     return NextResponse.json(
       { error: 'Select a single organization before starting a process.' },

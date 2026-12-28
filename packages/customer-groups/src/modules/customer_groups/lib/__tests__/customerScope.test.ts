@@ -39,4 +39,135 @@ describe('organizationIdsFromScope', () => {
       organizationIdsFromScope({ selectedId: null, filterIds: [], allowedIds: [ORG_A], tenantId: TENANT_ID }, ORG_A),
     ).toEqual([ORG_A])
   })
+<<<<<<< HEAD
+=======
+
+  it('fails closed to an empty array when allowedIds is explicitly empty even with a fallback org', () => {
+    expect(
+      organizationIdsFromScope({ selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_ID }, ORG_A),
+    ).toEqual([])
+    expect(
+      organizationIdsFromScope({ selectedId: null, filterIds: null, allowedIds: [], tenantId: TENANT_ID }, ORG_A),
+    ).toEqual([])
+  })
+
+  it('never widens to an out-of-scope fallback organization when filterIds is null (#13898)', () => {
+    expect(
+      organizationIdsFromScope({ selectedId: null, filterIds: null, allowedIds: [ORG_B], tenantId: TENANT_ID }, ORG_A),
+    ).toEqual([ORG_B])
+    expect(
+      organizationIdsFromScope(
+        { selectedId: null, filterIds: null, allowedIds: [ORG_A, ORG_B], tenantId: TENANT_ID },
+        ORG_B,
+      ),
+    ).toEqual([ORG_B])
+  })
+})
+
+describe('permittedOrganizationIds and resolvePermittedOrganizationIdsForFeature', () => {
+  it('uses organizationScope.allowedIds rather than header-filtered organizationIds', () => {
+    expect(
+      permittedOrganizationIds({
+        organizationScope: { selectedId: ORG_B, filterIds: [ORG_B], allowedIds: null, tenantId: TENANT_ID },
+        organizationIds: [ORG_B],
+      }),
+    ).toBeNull()
+    expect(
+      permittedOrganizationIds({
+        organizationScope: { selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B, ORG_B], tenantId: TENANT_ID },
+        organizationIds: [ORG_B],
+      }),
+    ).toEqual([ORG_B])
+    expect(permittedOrganizationIds({ organizationScope: null, organizationIds: [ORG_A] })).toEqual([ORG_A])
+  })
+
+  it('narrows an all-organizations view scope when the manage feature is org-restricted', async () => {
+    const em = {
+      find: jest.fn(async () => [
+        { id: ORG_A, ancestorIds: [] },
+        { id: ORG_B, ancestorIds: [] },
+      ]),
+    }
+    const rbac = {
+      resolveFeatureOrganizationAccess: jest.fn(async () => ({
+        unrestricted: false,
+        filterOrganizationIds: (candidates: Array<{ id: string }>) =>
+          candidates.filter((entry) => entry.id === ORG_B).map((entry) => entry.id),
+      })),
+    }
+    const ctx = {
+      container: { resolve: (name: string) => (name === 'rbacService' ? rbac : undefined) },
+      auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_B },
+      organizationScope: { selectedId: ORG_B, filterIds: [ORG_B], allowedIds: null, tenantId: TENANT_ID },
+      organizationIds: [ORG_B],
+    }
+
+    await expect(
+      resolvePermittedOrganizationIdsForFeature(ctx as never, em as never, 'customer_groups.groups.manage'),
+    ).resolves.toEqual([ORG_B])
+  })
+})
+
+describe('isDefaultGroupOrAncestor', () => {
+  function makeEm(groups: Array<Pick<CustomerGroup, 'id' | 'parentId' | 'isDefault'>>) {
+    return {
+      findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
+        if (where.isDefault === true) return groups.find((entry) => entry.isDefault) ?? null
+        if (typeof where.id === 'string') return groups.find((entry) => entry.id === where.id) ?? null
+        return null
+      }),
+    }
+  }
+
+  it('detects the default group and any ancestor in its chain', async () => {
+    const em = makeEm([
+      { id: GROUP_ROOT, parentId: null, isDefault: false },
+      { id: GROUP_MID, parentId: GROUP_ROOT, isDefault: false },
+      { id: GROUP_DEF, parentId: GROUP_MID, isDefault: true },
+      { id: GROUP_OTHER, parentId: null, isDefault: false },
+    ])
+
+    await expect(isDefaultGroupOrAncestor(em as never, TENANT_ID, GROUP_DEF)).resolves.toBe(true)
+    await expect(isDefaultGroupOrAncestor(em as never, TENANT_ID, GROUP_MID)).resolves.toBe(true)
+    await expect(isDefaultGroupOrAncestor(em as never, TENANT_ID, GROUP_ROOT)).resolves.toBe(true)
+    await expect(isDefaultGroupOrAncestor(em as never, TENANT_ID, GROUP_OTHER)).resolves.toBe(false)
+  })
+})
+
+describe('assertGroupMembershipsInScope and assertAllOrganizationsAccess', () => {
+  it('throws 409 with action-specific messages when members exist outside scope', async () => {
+    const em = {
+      getTransactionContext: () => undefined,
+      getConnection: () => ({
+        execute: jest.fn(async (sql: string) => (sql.includes('to_regclass') ? [{ present: true }] : [{ total: '2' }])),
+      }),
+    }
+
+    await expect(
+      assertGroupMembershipsInScope(em as never, TENANT_ID, GROUP_ROOT, [ORG_B], translate, 'delete'),
+    ).rejects.toMatchObject({ status: 409, body: { error: expect.stringContaining('delete it') } })
+    await expect(
+      assertGroupMembershipsInScope(em as never, TENANT_ID, GROUP_ROOT, [ORG_B], translate, 'update'),
+    ).rejects.toMatchObject({ status: 409, body: { error: expect.stringContaining('update it') } })
+    await expect(
+      assertGroupMembershipsInScope(em as never, TENANT_ID, GROUP_ROOT, [ORG_B], translate, 'terms'),
+    ).rejects.toMatchObject({ status: 409, body: { error: expect.stringContaining('commercial terms') } })
+    await expect(
+      assertGroupMembershipsInScope(em as never, TENANT_ID, [GROUP_ROOT, GROUP_OTHER], [ORG_B], translate, 'reorder'),
+    ).rejects.toMatchObject({ status: 409, body: { error: expect.stringContaining('reorder them') } })
+  })
+
+  it('throws 403 for org-restricted callers and passes for unrestricted callers', () => {
+    expect(() => assertAllOrganizationsAccess(null, translate, 'defaultGroup')).not.toThrow()
+    expect(() => assertAllOrganizationsAccess([ORG_B], translate, 'defaultGroup')).toThrow(
+      expect.objectContaining({ status: 403 }),
+    )
+    expect(() => assertAllOrganizationsAccess([ORG_B], translate, 'priority')).toThrow(
+      expect.objectContaining({ status: 403 }),
+    )
+    expect(() => assertAllOrganizationsAccess([ORG_B], translate, 'adopt')).toThrow(
+      expect.objectContaining({ status: 403 }),
+    )
+  })
+>>>>>>> e9e14fb3ef (fix(auth): deny out-of-scope home organization fallback across inline routes (#13898) (#14597))
 })

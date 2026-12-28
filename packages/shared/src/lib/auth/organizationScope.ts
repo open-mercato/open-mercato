@@ -84,8 +84,19 @@ export function resolveSingleOrganizationIdOrDeny(
   if (isExplicitlyEmptyOrganizationScope(scope)) {
     throw forbidden()
   }
+<<<<<<< HEAD
   if (scope?.selectedId) return scope.selectedId
   return auth?.orgId ?? null
+=======
+  const organizationId = normalizeId(scope?.selectedId) ?? normalizeId(auth?.orgId)
+  if (organizationId && (
+    (Array.isArray(scope?.allowedIds) && !scope.allowedIds.includes(organizationId))
+    || (Array.isArray(scope?.filterIds) && !scope.filterIds.includes(organizationId))
+  )) {
+    throw forbidden()
+  }
+  return organizationId
+>>>>>>> e9e14fb3ef (fix(auth): deny out-of-scope home organization fallback across inline routes (#13898) (#14597))
 }
 
 /**

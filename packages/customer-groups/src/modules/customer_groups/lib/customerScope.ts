@@ -135,7 +135,14 @@ export function organizationIdsFromScope(
     : null
   if (filterIds === null) {
     if (scope.allowedIds === null) return null
+<<<<<<< HEAD
     return fallbackOrganizationId ? [fallbackOrganizationId] : null
+=======
+    if (fallbackOrganizationId && scope.allowedIds.includes(fallbackOrganizationId)) {
+      return [fallbackOrganizationId]
+    }
+    return Array.from(new Set(scope.allowedIds))
+>>>>>>> e9e14fb3ef (fix(auth): deny out-of-scope home organization fallback across inline routes (#13898) (#14597))
   }
   if (filterIds.length > 0) return Array.from(new Set(filterIds))
   if (!fallbackOrganizationId) return []

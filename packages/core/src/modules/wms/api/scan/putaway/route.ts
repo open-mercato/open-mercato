@@ -37,7 +37,23 @@ export async function POST(request: Request) {
       auth,
       request,
     })
+<<<<<<< HEAD
     const organizationId = organizationScope?.selectedId ?? auth.orgId ?? null
+=======
+    const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null
+    const authCtx: CommandRuntimeContext = {
+      container,
+      auth,
+      organizationScope,
+      selectedOrganizationId: organizationId,
+      organizationIds: organizationScope?.filterIds ?? (organizationId ? [organizationId] : null),
+      request,
+    }
+    await assertCommandFeatures(authCtx, PUTAWAY_EXECUTION_FEATURES, {
+      tenantId: auth.tenantId,
+      organizationId,
+    })
+>>>>>>> e9e14fb3ef (fix(auth): deny out-of-scope home organization fallback across inline routes (#13898) (#14597))
     if (!organizationId) {
       throw new CrudHttpError(400, { error: 'organization_scope_required' })
     }
