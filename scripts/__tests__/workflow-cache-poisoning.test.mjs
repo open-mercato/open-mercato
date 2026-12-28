@@ -94,13 +94,24 @@ function isJobPrivileged(workflow, job) {
   return SECRET_EXPRESSION_PATTERN.test(JSON.stringify(job ?? {}))
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 function isPrHeadCheckoutStep(step, workflowEnv = {}, jobEnv = {}) {
+  const mergedEnv = { ...workflowEnv, ...jobEnv, ...(step?.env ?? {}) }
   if (typeof step?.uses === 'string' && step.uses.startsWith('actions/checkout@')) {
     const ref = step?.with?.ref
-    return typeof ref === 'string' && PR_CHECKOUT_REF_PATTERN.test(ref)
+    if (typeof ref !== 'string') return false
+    if (PR_CHECKOUT_REF_PATTERN.test(ref)) return true
+    for (const [, envName] of ref.matchAll(/\benv\.([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+      if (PR_CHECKOUT_REF_PATTERN.test(`${envName}=${String(mergedEnv[envName] ?? '')}`)) {
+        return true
+      }
+    }
+    return false
   }
   if (typeof step?.run === 'string') {
-    const mergedEnv = { ...workflowEnv, ...jobEnv, ...(step.env ?? {}) }
     for (const line of step.run.split('\n')) {
       const trimmed = line.trim()
       if (trimmed.startsWith('#')) continue
@@ -111,7 +122,10 @@ function isPrHeadCheckoutStep(step, workflowEnv = {}, jobEnv = {}) {
       if (!isCheckoutCmd) continue
       if (PR_CHECKOUT_REF_PATTERN.test(trimmed)) return true
       for (const [envName, envValue] of Object.entries(mergedEnv)) {
-        const referencesVar = new RegExp(`\\$\\{?${envName}\\}?\\b`).test(trimmed)
+        const escaped = escapeRegExp(envName)
+        const referencesVar = new RegExp(
+          `(?:\\$${escaped}(?![A-Za-z0-9_])|\\$\\{${escaped}(?:\\}|[:?+#%/=-]))`,
+        ).test(trimmed)
         if (referencesVar && PR_CHECKOUT_REF_PATTERN.test(`${envName}=${String(envValue ?? '')}`)) {
           return true
         }
@@ -528,7 +542,7 @@ test('package previews require a verified same-repo PR branch dispatch and refus
   )
 })
 
-test('npm snapshot preview standalone integration checks out trusted base ref without package-manager cache', () => {
+test('npm snapshot preview standalone integration checks out trusted base ref without package-manager cache', async () => {
   const workflow = parse(fs.readFileSync(path.join(WORKFLOWS_DIR, 'npm-snapshot-preview.yml'), 'utf8'))
   const standalone = workflow.jobs['standalone-integration']
   const checkoutStep = standalone.steps.find((step) => step.uses?.startsWith('actions/checkout@'))
@@ -543,6 +557,81 @@ test('npm snapshot preview standalone integration checks out trusted base ref wi
   )
   assert.equal(setupNodeStep?.with?.['package-manager-cache'], false)
   assert.equal(snapshotSetupNode?.with?.['package-manager-cache'], false)
+
+  for (const step of standalone.steps) {
+    assert.doesNotMatch(
+      step.run ?? '',
+      /\$\{\{\s*needs\.snapshot\.outputs\./,
+      `standalone-integration step "${step.name}" must pass snapshot outputs via env instead of shell interpolation`,
+    )
+  }
+
+  const resolveStep = workflow.jobs['resolve-pr'].steps.find((step) => step.id === 'pr')
+  assert.equal(typeof resolveStep?.with?.script, 'string')
+  const prSha = '0123456789abcdef0123456789abcdef01234567'
+  const scenarios = [
+    {
+      name: 'valid same-repo PR',
+      prNumber: '42',
+      pr: { head: { sha: prSha, repo: { full_name: 'open-mercato/open-mercato' } }, user: { id: 7 } },
+      expectSuccess: true,
+    },
+    {
+      name: 'fork PR rejected',
+      prNumber: '42',
+      pr: { head: { sha: prSha, repo: { full_name: 'fork/open-mercato' } }, user: { id: 7 } },
+      expectFailure: /same-repository PR branches/,
+    },
+    {
+      name: 'deleted fork (null head.repo) rejected',
+      prNumber: '42',
+      pr: { head: { sha: prSha, repo: null }, user: { id: 7 } },
+      expectFailure: /same-repository PR branches/,
+    },
+    {
+      name: 'leading-zero PR number rejected',
+      prNumber: '042',
+      pr: { head: { sha: prSha, repo: { full_name: 'open-mercato/open-mercato' } }, user: { id: 7 } },
+      expectFailure: /positive integer/,
+    },
+    {
+      name: 'whitespace-padded PR number rejected',
+      prNumber: ' 42 ',
+      pr: { head: { sha: prSha, repo: { full_name: 'open-mercato/open-mercato' } }, user: { id: 7 } },
+      expectFailure: /positive integer/,
+    },
+  ]
+
+  for (const scenario of scenarios) {
+    const outputs = new Map()
+    const failures = []
+    const summary = {
+      addHeading: () => summary,
+      addLink: () => summary,
+      write: async () => {},
+    }
+    const sandbox = {
+      process: { env: { PR_NUMBER: scenario.prNumber } },
+      context: { repo: { owner: 'open-mercato', repo: 'open-mercato' } },
+      github: { rest: { pulls: { get: async () => ({ data: scenario.pr }) } } },
+      core: {
+        setOutput: (key, value) => outputs.set(key, value),
+        setFailed: (message) => failures.push(message),
+        summary,
+      },
+    }
+    await vm.runInNewContext(`(async () => {${resolveStep.with.script}\n})()`, sandbox, { timeout: 1000 })
+    if (scenario.expectSuccess) {
+      assert.deepEqual(failures, [], scenario.name)
+      assert.equal(outputs.get('same_repo'), 'true', scenario.name)
+      assert.equal(outputs.get('head_sha'), prSha, scenario.name)
+      assert.equal(outputs.get('author_id'), '7', scenario.name)
+    } else {
+      assert.equal(failures.length, 1, scenario.name)
+      assert.match(failures[0], scenario.expectFailure, scenario.name)
+      assert.notEqual(outputs.get('same_repo'), 'true', scenario.name)
+    }
+  }
 })
 
 test('the scheduled dependency audit treats release lockfiles as data', () => {
