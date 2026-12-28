@@ -89,12 +89,17 @@ export async function authenticateMcpRequest(
     const sessionBound = apiKey
       ? (typeof isSessionBoundApiKey === 'function'
           ? isSessionBoundApiKey(apiKey)
-          : Boolean(apiKey.sessionTokenHash || apiKey.sessionToken || apiKey.sessionUserId || apiKey.sessionSecretEncrypted || apiKey.opencodeSessionId))
+          : Boolean(apiKey.sessionTokenHash || apiKey.sessionToken || apiKey.sessionUserId || apiKey.sessionSecretEncrypted))
       : false
     const apiKeyUserId = apiKey ? await resolveVerifiedSessionKeyUserId(em, apiKey) : null
 
     if (!apiKey || (sessionBound && !apiKeyUserId)) {
       return { success: false, error: await resolveInvalidApiKeyMessage() }
+    }
+
+    const { isStaffTenantActive } = await import('@open-mercato/core/modules/auth/lib/tenantEligibility')
+    if (!await isStaffTenantActive(em, apiKey.tenantId)) {
+      return { success: false, error: 'Invalid or expired API key' }
     }
 
     const userId = `api_key:${apiKey.id}`

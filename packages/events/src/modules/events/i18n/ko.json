@@ -1,4 +1,5 @@
 {
+  "events.errors.invalidQuery": "잘못된 쿼리 매개변수입니다.",
   "events.optionalRequires.workflows": "워크플로 트리거용 이벤트 카탈로그",
   "events.stream.transportUnavailable": "이벤트 전송을 사용할 수 없습니다"
 }

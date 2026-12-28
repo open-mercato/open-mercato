@@ -1,5 +1,7 @@
 /** @jest-environment node */
 import { computeCostMicros, computeCostMinor, resolveModelPrice } from '../lib/runtime/modelPricing'
+import { OM_LLM_ATTRIBUTES } from '../lib/trace/genAiAttributes'
+import { buildIngestLlmMetadataAttributes } from '../lib/trace/ingestLlmAttributes'
 import { captureLogs } from './support/captureLogs'
 
 describe('modelPricing — Q8 minimal pricing config', () => {
@@ -125,6 +127,125 @@ describe('modelPricing — Q8 minimal pricing config', () => {
         currency: 'EUR',
         pricingSource: 'default',
       })
+    })
+
+    it('resolves claude-sonnet-5 from the builtin pricing snapshot (G8)', () => {
+      // claude-sonnet-5 builtin: 2 USD/1M input, 10 USD/1M output.
+      expect(resolveModelPrice('claude-sonnet-5')).toEqual({
+        inputPer1M: 2,
+        outputPer1M: 10,
+        currency: 'USD',
+      })
+      expect(computeCostMicros('anthropic/claude-sonnet-5', { inputTokens: 100_000, outputTokens: 50_000 })).toEqual({
+        micros: 700_000,
+        currency: 'USD',
+        pricingSource: 'default',
+      })
+    })
+  })
+
+  describe('buildIngestLlmMetadataAttributes pricing via resolveStaticPriceSchedule (G8)', () => {
+    beforeEach(() => {
+      delete process.env.OM_AGENT_MODEL_PRICING
+      delete process.env.OM_AGENT_COST_CURRENCY
+    })
+
+    it('prices claude-sonnet-5 including cached input reads via the builtin snapshot', () => {
+      // inputTotal = 100_000, cacheRead = 40_000 => inputUncached = 60_000
+      // 60_000 × 2 + 40_000 × 0.2 + 10_000 × 10 = 120_000 + 8_000 + 100_000 = 228_000 micros.
+      const attrs = buildIngestLlmMetadataAttributes({
+        provider: 'anthropic',
+        requestModel: 'claude-sonnet-5',
+        responseModel: 'claude-sonnet-5',
+        usage: {
+          inputTokens: 100_000,
+          outputTokens: 10_000,
+          cachedInputTokens: 40_000,
+        },
+      })
+      expect(attrs[OM_LLM_ATTRIBUTES.costMicros]).toBe(228_000)
+      expect(attrs[OM_LLM_ATTRIBUTES.costCurrency]).toBe('USD')
+      expect(attrs[OM_LLM_ATTRIBUTES.costPricingSource]).toBe('builtin')
+    })
+
+    it('marks empty usage or unknown model as pricing_source unknown', () => {
+      const emptyUsage = buildIngestLlmMetadataAttributes({
+        provider: 'anthropic',
+        responseModel: 'claude-sonnet-5',
+        usage: {},
+      })
+      expect(emptyUsage[OM_LLM_ATTRIBUTES.costPricingSource]).toBe('unknown')
+      expect(emptyUsage[OM_LLM_ATTRIBUTES.costMicros]).toBeUndefined()
+
+      const unknownModel = buildIngestLlmMetadataAttributes({
+        provider: 'custom',
+        responseModel: 'unknown-model-xyz',
+        usage: { inputTokens: 1000, outputTokens: 500 },
+      })
+      expect(unknownModel[OM_LLM_ATTRIBUTES.costPricingSource]).toBe('unknown')
+      expect(unknownModel[OM_LLM_ATTRIBUTES.costMicros]).toBeUndefined()
+    })
+
+    it('honors OM_AGENT_MODEL_PRICING env override in ingested LLM spans', () => {
+      process.env.OM_AGENT_MODEL_PRICING = JSON.stringify({
+        'claude-sonnet-5': { inputPer1M: 5, outputPer1M: 20 },
+      })
+      const attrs = buildIngestLlmMetadataAttributes({
+        provider: 'anthropic',
+        responseModel: 'claude-sonnet-5',
+        usage: { inputTokens: 1000, outputTokens: 500 },
+      })
+      expect(attrs[OM_LLM_ATTRIBUTES.costMicros]).toBe(15_000)
+      expect(attrs[OM_LLM_ATTRIBUTES.costCurrency]).toBe('USD')
+      expect(attrs[OM_LLM_ATTRIBUTES.costPricingSource]).toBe('env')
+    })
+
+    it('preserves OM_AGENT_COST_CURRENCY label on static schedules without FX conversion', () => {
+      process.env.OM_AGENT_COST_CURRENCY = 'eur'
+      const builtinAttrs = buildIngestLlmMetadataAttributes({
+        provider: 'anthropic',
+        responseModel: 'claude-sonnet-5',
+        usage: { inputTokens: 100_000, outputTokens: 10_000 },
+      })
+      // 100_000 × 2 + 10_000 × 10 = 300_000 micros (no FX conversion), labeled EUR.
+      expect(builtinAttrs[OM_LLM_ATTRIBUTES.costMicros]).toBe(300_000)
+      expect(builtinAttrs[OM_LLM_ATTRIBUTES.costCurrency]).toBe('EUR')
+      expect(builtinAttrs[OM_LLM_ATTRIBUTES.costPricingSource]).toBe('builtin')
+
+      process.env.OM_AGENT_MODEL_PRICING = JSON.stringify({
+        'claude-sonnet-5': { inputPer1M: 5, outputPer1M: 20 },
+      })
+      const envAttrs = buildIngestLlmMetadataAttributes({
+        provider: 'anthropic',
+        responseModel: 'claude-sonnet-5',
+        usage: { inputTokens: 1000, outputTokens: 500 },
+      })
+      expect(envAttrs[OM_LLM_ATTRIBUTES.costMicros]).toBe(15_000)
+      expect(envAttrs[OM_LLM_ATTRIBUTES.costCurrency]).toBe('EUR')
+      expect(envAttrs[OM_LLM_ATTRIBUTES.costPricingSource]).toBe('env')
+
+      const explicitScheduleAttrs = buildIngestLlmMetadataAttributes(
+        {
+          provider: 'anthropic',
+          responseModel: 'claude-sonnet-5',
+          usage: { inputTokens: 1000, outputTokens: 500 },
+        },
+        {
+          id: 'override-gbp',
+          provider: 'anthropic',
+          model: 'claude-sonnet-5',
+          effectiveFrom: '2026-01-01T00:00:00.000Z',
+          source: 'override',
+          currency: 'GBP',
+          rules: [
+            { meter: 'input', usdPerMillion: '4' },
+            { meter: 'output', usdPerMillion: '10' },
+          ],
+        },
+      )
+      expect(explicitScheduleAttrs[OM_LLM_ATTRIBUTES.costMicros]).toBe(9_000)
+      expect(explicitScheduleAttrs[OM_LLM_ATTRIBUTES.costCurrency]).toBe('GBP')
+      expect(explicitScheduleAttrs[OM_LLM_ATTRIBUTES.costPricingSource]).toBe('override')
     })
   })
 })

@@ -1,6 +1,16 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
+  operationalRetention: [
+    {
+      key: 'audit_logs:retention-prune',
+      name: 'Audit action logs retention prune',
+      description:
+        'Prunes expired action logs past the installation retention window on an installation-wide daily schedule, skipping tenants with a per-tenant override and preserving active undo/redo and privacy/Data Exit evidence.',
+      tables: ['action_logs'],
+      envVars: ['OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS'],
+    },
+  ],
   dataClasses: [
     {
       id: 'audit_logs.command_recovery', subjectKinds: [], tables: ['audit_log_recovery_operations'],
@@ -26,6 +36,10 @@ export const privacy: PrivacyModuleDeclaration = {
       labelKey: 'audit_logs.privacy.classes.action_logs',
       retentionMinDays: 90,
       retentionRecommendedDays: 365,
+      retentionInstallationDefault: {
+        envVar: 'OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS',
+        defaultDays: 365,
+      },
     },
   ],
   exemptTables: {

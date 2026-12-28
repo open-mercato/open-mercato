@@ -14,13 +14,18 @@ import {
   assertSchedulerSafeCommandAuthorized,
   SchedulerCommandAuthorizationError,
 } from '../lib/scheduler-safe-commands.js'
-import { buildScheduledCommandContext, resolveScheduledCommandActorUserId } from '../lib/commandContext.js'
+import {
+  buildScheduledCommandContextWithLiveAcl,
+  resolveScheduledCommandActorUserId,
+  type ScheduledCommandAclService,
+} from '../lib/commandContext.js'
 import { buildQueueTargetPayload, buildSchedulerIdempotencyKey } from '../lib/queueTargetPayload.js'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   canDispatchScheduleQueueTarget,
   getSchedulerQueueRequiredFeatures,
+  sanitizeSchedulerCommandPayload,
   sanitizeSchedulerTargetPayload,
   validateSchedulerTargetPayload,
 } from '../lib/safeQueueTargets'
@@ -98,7 +103,7 @@ function startOccurrenceRenewal(em: EntityManager, authority: OccurrenceAuthorit
 }
 
 type HandlerContext = { resolve: <T = unknown>(name: string) => T; container?: AppContainer }
-type RbacServiceLike = {
+type RbacServiceLike = ScheduledCommandAclService & {
   tenantHasFeature(
     tenantId: string | null | undefined,
     feature: string,
@@ -360,7 +365,7 @@ async function runSchedule(
       tenantId: schedule.tenantId,
       organizationId: schedule.organizationId,
       reason: 'Schedule is disabled',
-    })
+    }, organizationEventScope(schedule))
     return { state: 'skipped', attentionReason: 'schedule_disabled' }
   }
 
@@ -546,12 +551,9 @@ async function dispatchScheduleTarget(
 
   } else if (schedule.targetType === 'command' && schedule.targetCommand) {
     const commandBus = new CommandBus()
-    // A manual run acts as whoever pressed the button; an unattended run keeps
-    // acting as the schedule's creator. The gate below and the context built
-    // afterwards must agree on that identity, so it is resolved once, by the same
-    // helper the context itself uses.
-    const triggeredByUserId = payload.triggerType === 'manual' ? payload.triggeredByUserId ?? null : null
-    const actorUserId = resolveScheduledCommandActorUserId(schedule, { triggeredByUserId })
+    const manual = payload.triggerType === 'manual'
+    const triggeredByUserId = manual ? payload.triggeredByUserId?.trim() || null : null
+    const actorUserId = manual ? triggeredByUserId : resolveScheduledCommandActorUserId(schedule)
     try {
       await assertSchedulerSafeCommandAuthorized({
         commandId: schedule.targetCommand,
@@ -594,17 +596,20 @@ async function dispatchScheduleTarget(
       return { state: 'failed', attentionReason: 'command_unauthorized' }
     }
 
-    const commandInput = {
-      ...((schedule.targetPayload as Record<string, unknown>) || {}),
-      tenantId: schedule.tenantId,
-      organizationId: schedule.organizationId,
-    }
+    const commandInput = sanitizeSchedulerCommandPayload(
+      schedule.targetPayload as Record<string, unknown> | null | undefined,
+      schedule,
+    )
 
     // Build the schedule-scoped command context after the allowlist/RBAC gate.
-    // The gate authorized `actorUserId`; this must execute as that same identity.
-    const commandCtx = buildScheduledCommandContext(schedule, (ctx.container ?? ctx) as unknown as AppContainer, {
-      triggeredByUserId,
-    })
+    // The gate authorized `actorUserId`; this must execute as that same identity
+    // with the actor's live allowedOrganizationIds for tenant-scoped schedules.
+    const commandCtx = await buildScheduledCommandContextWithLiveAcl(
+      schedule,
+      (ctx.container ?? ctx) as unknown as AppContainer,
+      rbacService,
+      { triggeredByUserId },
+    )
     
     const commandResult = await commandBus.execute(schedule.targetCommand, {
       input: commandInput,

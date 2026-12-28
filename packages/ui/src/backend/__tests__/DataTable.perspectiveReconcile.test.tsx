@@ -1,5 +1,7 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
+import { renderToString } from 'react-dom/server'
+import { hydrateRoot, type Root } from 'react-dom/client'
 import { DataTable, writePerspectiveSnapshot, readPerspectiveSnapshot } from '../DataTable'
 import type { DataTableViewApi } from '../DataTable'
 import type { ColumnDef } from '@tanstack/react-table'
@@ -878,6 +880,75 @@ describe('DataTable default perspective priority on reload/return (#2036)', () =
     expect(afterCreate?.perspectives.find((p) => p.id === 'persp-3')?.isDefault).toBe(true)
     expect(afterCreate?.perspectives.find((p) => p.id === 'persp-1')?.updatedAt).toBe(createdAt)
     expect(afterCreate?.perspectives.find((p) => p.id === 'persp-2')?.updatedAt).toBe(createdAt)
+  })
+
+  it.each([
+    { snapshot: false, lateResponse: false },
+    { snapshot: true, lateResponse: false },
+    { snapshot: false, lateResponse: true },
+  ])('preserves edits before view restore (snapshot=$snapshot, lateResponse=$lateResponse)', async ({ snapshot, lateResponse }) => {
+    const defaultView = { ...buildPerspective('persp-default', 'saved'), isDefault: true }
+    const response = buildIndexResponse([defaultView], { defaultPerspectiveId: defaultView.id })
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
+    client.setQueryData(['feature-check', 'perspectives'], { use: true, roleDefaults: true })
+    const queryKey = ['table-perspectives', TABLE_ID]
+    if (!lateResponse) client.setQueryData(queryKey, response)
+    const changes: string[] = []
+    function Host() {
+      const [search, setSearch] = React.useState('')
+      return (
+        <DataTable<Row>
+          columns={columns}
+          data={[]}
+          searchValue={search}
+          onSearchChange={(value) => { changes.push(value); setSearch(value) }}
+          perspective={{ tableId: TABLE_ID }}
+        />
+      )
+    }
+    const table = (
+      <QueryClientProvider client={client}>
+        <I18nProvider locale="en" dict={{}}><Host /></I18nProvider>
+      </QueryClientProvider>
+    )
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    let root: Root | undefined
+    jest.useFakeTimers()
+    try {
+      container.innerHTML = renderToString(table)
+      if (snapshot) {
+        writePerspectiveSnapshot(TABLE_ID, {
+          perspectiveId: defaultView.id,
+          settings: { searchValue: 'saved' },
+          updatedAt: SERVER_UPDATED_AT_MS,
+        })
+      }
+      const input = container.querySelector<HTMLInputElement>('input[type=search]')!
+      input.focus()
+      if (!lateResponse) fireEvent.input(input, { target: { value: 'typed' } })
+      const onRecoverableError = jest.fn()
+      await act(async () => { root = hydrateRoot(container, table, { onRecoverableError }) })
+      if (lateResponse) {
+        fireEvent.change(input, { target: { value: 'typed' } })
+        await act(async () => {
+          client.setQueryData(queryKey, response)
+          await jest.advanceTimersByTimeAsync(10)
+        })
+      }
+      expect(onRecoverableError).not.toHaveBeenCalled()
+      expect(input).toHaveFocus()
+      expect(input).toHaveValue('typed')
+      expect(changes).toEqual([])
+      await act(async () => { await jest.advanceTimersByTimeAsync(1000) })
+      expect(changes).toEqual(['typed'])
+      expect(readPerspectiveSnapshot(TABLE_ID)?.settings.searchValue).toBe('saved')
+    } finally {
+      await act(async () => root?.unmount())
+      client.clear()
+      container.remove()
+      jest.useRealTimers()
+    }
   })
 
   it('preserves a URL-derived search query when reconciling to the default view, while keeping the default view search for a bare revisit', () => {

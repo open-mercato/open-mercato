@@ -7,6 +7,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { evalReportQuerySchema, type EvalReportFormat } from '../../../../data/validators'
 import { buildEvalReport, EvalRunNotFinishedError } from '../../../../lib/eval/report/buildEvalReport'
+import { tryResolveAgentRegistry } from '../../../../lib/sdk/agentRegistry'
 import { renderEvalReportJunit } from '../../../../lib/eval/report/renderJunit'
 import { renderEvalReportMarkdown } from '../../../../lib/eval/report/renderMarkdown'
 import type { EvalReport } from '../../../../lib/eval/report/reportSchema'
@@ -60,12 +61,14 @@ export async function GET(req: Request, ctx: RouteContext) {
   const em = (container.resolve('em') as EntityManager).fork()
   const scope = { tenantId: auth.tenantId, organizationId }
 
+  const agentRegistry = tryResolveAgentRegistry(container)
   let report: EvalReport | null
   try {
     report = await buildEvalReport(em, scope, id, {
       includePayloads: query.includePayloads,
       partial: query.partial,
       evidenceMaxChars: query.evidenceMaxChars,
+      ...(agentRegistry ? { agentRegistry } : {}),
     })
   } catch (err) {
     if (err instanceof EvalRunNotFinishedError) {

@@ -111,7 +111,7 @@ const transportStatusCommand: ModuleCli = {
         ]
         process.stdout.write(`${lines.join('\n')}\n`)
       }
-      if (report.state !== 'ready') {
+      if (report.state !== 'ready' || report.privateLane.state !== 'ready') {
         process.exitCode = 1
       }
     } finally {

@@ -10,7 +10,6 @@ import { createModerationService } from './lib/moderation'
 import { createDecisionModelService } from './lib/decision-model-service'
 import { AI_AGENT_OBJECT_RUNNER } from '@open-mercato/shared/lib/ai/agent-object-runner'
 import { createAgentObjectRunnerAdapter } from './lib/agent-object-runner-adapter'
-import { createOpenCodeClient } from './lib/opencode-client'
 import { createAgentRunReader } from './lib/agent-run-reader'
 import { createAiChatAttachmentReferencesService } from './lib/chat-attachment-references'
 import { MCP_AUDIT_RESOURCE_KIND, MCP_TRANSPORT_AUTH_AUDIT_RESOURCE_KIND } from './lib/mcp-audit'
@@ -32,10 +31,6 @@ export function register(container: AwilixContainer): void {
     // owns the only decision model registry; consumers resolve it soft-optionally.
     decisionModelService: asFunction(() => createDecisionModelService()).scoped(),
     [AI_AGENT_OBJECT_RUNNER]: asFunction(() => createAgentObjectRunnerAdapter()).scoped(),
-    // Injectable OpenCode client so the file-agent runner (and tests, via a
-    // fake client) resolve it from DI instead of constructing it inline.
-    // Production wiring uses the env-configured factory.
-    openCodeClient: asFunction(() => createOpenCodeClient()).scoped(),
     aiAgentRunReader: asScopedService((scope) =>
       createAgentRunReader(() => scope.resolve<EntityManager>('em')),
     ),

@@ -1,3 +1,4 @@
+import { serializeExecutionResult } from './pending-action-client'
 import { shouldIsolateModelFactoryTools, withModelFactoryToolScope } from './model-factory-context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { dynamicTool, type Tool } from 'ai'
@@ -86,7 +87,7 @@ export interface ResolveAiAgentToolsInput {
   /**
    * Optional chat-turn correlation id used when hashing the
    * `AiPendingAction.idempotencyKey` so retries of the same mutation collapse
-   * to a single row. The chat dispatcher supplies the OpenCode / AI SDK turn
+   * to a single row. The chat dispatcher supplies the AI SDK turn
    * id here; when omitted the hash falls back to `null` which still preserves
    * per-tenant/org uniqueness within the TTL window.
    */
@@ -278,7 +279,7 @@ function formatPendingActionToolResult(
       alreadyApplied: resultStatus === 'already-executed',
       approvalCardShown: false,
       awaitingConfirmation: false,
-      executionResult: executionResult ?? null,
+      executionResult: serializeExecutionResult(executionResult),
       message:
         resultStatus === 'executing'
           ? `Mutation "${tool.name}" is ALREADY executing from a prior confirmed call. No approval card was shown and nothing awaits confirmation. Tell the user the change is already running — do NOT submit it again or say it awaits approval.`
@@ -447,6 +448,8 @@ function adaptToolToAiSdk(
       } catch (error) {
         citationStage?.discard()
         throw error
+      } finally {
+        await freshContainer.dispose?.()
       }
       if (!execResult.success) {
         citationStage?.discard()

@@ -20,6 +20,13 @@ describe('createSyncScheduleSchema', () => {
     expect(createSyncScheduleSchema.safeParse({ ...baseCreatePayload, scheduleValue: '24h' }).success).toBe(true)
   })
 
+  it('allows long schedules but rejects an interval that has no representable run date', () => {
+    expect(createSyncScheduleSchema.safeParse({ ...baseCreatePayload, scheduleValue: '4000d' }).success).toBe(true)
+    const invalid = { scheduleType: 'interval', scheduleValue: '999999999d' }
+    expect(createSyncScheduleSchema.safeParse({ ...baseCreatePayload, ...invalid }).success).toBe(false)
+    expect(updateSyncScheduleSchema.safeParse(invalid).success).toBe(false)
+  })
+
   it('rejects a unitless interval with a scheduleValue field error', () => {
     const result = createSyncScheduleSchema.safeParse({ ...baseCreatePayload, scheduleValue: '3600' })
 

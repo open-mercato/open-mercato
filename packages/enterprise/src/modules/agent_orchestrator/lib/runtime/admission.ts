@@ -1,8 +1,8 @@
 /**
  * Process-local admission control for top-level agent runs (performance
  * hardening Phase 2). A bounded global + per-tenant semaphore protects this
- * process's DB pool, the LLM provider, and the single OpenCode container from
- * direct-caller bursts (playground, workflow jobs, scripts).
+ * process's DB pool and the LLM provider from direct-caller bursts (playground,
+ * workflow jobs, scripts).
  *
  * Semantics:
  * - Admit immediately when BOTH the global count is under the global cap AND

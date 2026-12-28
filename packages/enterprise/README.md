@@ -117,7 +117,7 @@ Maintenance mode (`maintenance`), Database Usage (`database_usage`), Data Exit K
 
 ### Enterprise AI Toolkit
 
-- **Agent Orchestrator** — Run in-process or OpenCode agents that return research, propose actions, or produce artifacts. Start agent-powered workflows manually, on a schedule, or from events, and track progress through business milestones. [AI agents](../../apps/docs/docs/framework/ai-assistant/agents.mdx)
+- **Agent Orchestrator** — Run native in-process, file-defined, or external agents that return research, propose actions, or produce artifacts. Start agent-powered workflows manually, on a schedule, or from events, and track progress through business milestones. [AI agents](../../apps/docs/docs/framework/ai-assistant/agents.mdx)
 - **Human review and approvals** — Give operators a shared caseload to review, edit, approve, or reject agent proposals. Capture reviewer decisions, reasons, and corrections, and use policy rules for routine approvals.
 - **Agent access controls and safeguards** — Scope agent identities and tool permissions, revoke delegated access, and screen inputs and outputs with configurable guardrails.
 - **Governed web research** — Configure search providers, allowed domains, and search and fetch budgets for agents that use the web. [Web research](../../apps/docs/docs/framework/ai-assistant/web-research.mdx)

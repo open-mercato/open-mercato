@@ -361,39 +361,5 @@ export {
   type AttachmentSigner,
 } from './modules/ai_assistant/lib/attachment-parts'
 
-// OpenCode client
-export {
-  OpenCodeClient,
-  createOpenCodeClient,
-  type OpenCodeClientConfig,
-  type OpenCodeSession,
-  type OpenCodeMessage,
-  type OpenCodeHealth,
-  type OpenCodeMcpStatus,
-} from './modules/ai_assistant/lib/opencode-client'
-
-// OpenCode route handlers
-export {
-  handleOpenCodeMessage,
-  handleOpenCodeHealth,
-  handleOpenCodeMessageStreaming,
-  handleOpenCodeAnswer,
-  getPendingQuestions,
-  getOwnedPendingQuestions,
-  OpenCodeSessionOwnershipError,
-  extractTextFromResponse,
-  extractAllPartsFromResponse,
-  extractMetadataFromResponse,
-  type OpenCodeTestRequest,
-  type OpenCodeTestResponse,
-  type OpenCodeHealthResponse,
-  type OpenCodeResponsePart,
-  type OpenCodeResponseMetadata,
-  type OpenCodeStreamEvent,
-  type OpenCodeQuestion,
-  type OpenCodeAuthContext,
-  type OpenCodeAnswerOwnershipOptions,
-} from './modules/ai_assistant/lib/opencode-handlers'
-
 // Module metadata
 export { metadata, features } from './modules/ai_assistant'
