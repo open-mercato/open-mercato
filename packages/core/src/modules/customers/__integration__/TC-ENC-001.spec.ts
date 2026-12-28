@@ -57,18 +57,18 @@ test.describe('TC-ENC-001: correctly scoped reads still return decrypted plainte
     expect(detail?.displayName ?? detail?.display_name).toBe(displayName)
 
     // List read — the paged path, where decryption runs per row inside the query engine.
-    const listResponse = await apiRequest(
-      request,
-      'GET',
-      `/api/customers/people?search=${encodeURIComponent(stamp)}&page=1&pageSize=25`,
-      { token },
-    )
-    expect(listResponse.status(), 'List read should return 200').toBe(200)
-    const listBody = await readJsonSafe<PersonList>(listResponse)
-    const match = (listBody?.items ?? []).find((item) => String(item.id) === personId)
-    expect(match, 'The created person should appear in a scoped list read').toBeTruthy()
+    const readListedName = async (pageSize: number) => {
+      const listPath = `/api/customers/people?search=${encodeURIComponent(stamp)}&page=1&pageSize=${pageSize}`
+      const response = await apiRequest(request, 'GET', listPath, { token })
+      expect(response.status(), 'List read should return 200').toBe(200)
+      const listBody = await readJsonSafe<PersonList>(response)
+      const match = listBody?.items?.find((item) => String(item.id) === personId)
+      expect(match, 'The created person should appear in a scoped list read').toBeTruthy()
+      return String(match?.displayName ?? match?.display_name ?? '')
+    }
 
-    const listedName = String(match?.displayName ?? match?.display_name ?? '')
+    expect(await readListedName(25)).toBe(displayName)
+    const listedName = await readListedName(20)
     expect(listedName).toBe(displayName)
     // Pin the detector against a real envelope before asserting its absence, so the negative
     // guard below cannot pass merely because the pattern matches nothing.

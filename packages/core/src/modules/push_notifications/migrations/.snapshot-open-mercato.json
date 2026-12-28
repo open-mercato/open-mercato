@@ -373,6 +373,15 @@
           "keyName": "push_notification_deliveries_tenant_status_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "push_notification_deliveries_terminal_updated_at_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"push_notification_deliveries_terminal_updated_at_idx\" on \"push_notification_deliveries\" (\"updated_at\") where \"status\" in ('sent', 'failed', 'skipped', 'expired')"
         }
       ],
       "checks": [],

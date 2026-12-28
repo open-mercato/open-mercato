@@ -1,16 +1,41 @@
 "use client";
 
 import * as React from "react";
+import { useOptionalLocale } from "@open-mercato/shared/lib/i18n/context";
 import { Input } from "@open-mercato/ui/primitives/input";
+import {
+  formatVariantPriceDisplay,
+  formatVariantPricePlaceholder,
+} from "./variantForm";
 
 type VariantPriceInputProps = {
+  id?: string;
+  className?: string;
   amount: string;
+  currencyCode?: string | null;
+  locale?: string;
   onAmountChange: (amount: string) => void;
+  "aria-invalid"?: React.AriaAttributes["aria-invalid"];
+  "aria-describedby"?: string;
 };
 
-export function VariantPriceInput({ amount, onAmountChange }: VariantPriceInputProps) {
+export function VariantPriceInput({
+  id,
+  className = "min-w-0 flex-1",
+  amount,
+  currencyCode,
+  locale,
+  onAmountChange,
+  "aria-invalid": ariaInvalid,
+  "aria-describedby": ariaDescribedBy,
+}: VariantPriceInputProps) {
+  const contextLocale = useOptionalLocale();
+  const effectiveLocale = locale ?? contextLocale ?? "en";
+  const displayAmount = formatVariantPriceDisplay(amount, currencyCode, effectiveLocale);
+  const placeholder = formatVariantPricePlaceholder(currencyCode, effectiveLocale);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const draftAmountRef = React.useRef(amount);
+  const displayedValueRef = React.useRef(displayAmount);
   const editedWhileFocusedRef = React.useRef(false);
 
   React.useLayoutEffect(() => {
@@ -20,29 +45,46 @@ export function VariantPriceInput({ amount, onAmountChange }: VariantPriceInputP
     const isFocused = input.ownerDocument.activeElement === input;
     if (isFocused && editedWhileFocusedRef.current) return;
 
-    if (input.value !== amount) input.value = amount;
+    if (input.value !== displayAmount) input.value = displayAmount;
     draftAmountRef.current = amount;
-  }, [amount]);
+    displayedValueRef.current = displayAmount;
+  }, [amount, displayAmount]);
 
   return (
     <Input
       ref={inputRef}
+      id={id}
+      className={className}
       type="text"
       inputMode="decimal"
-      defaultValue={amount}
+      aria-invalid={ariaInvalid}
+      aria-describedby={ariaDescribedBy}
+      defaultValue={displayAmount}
       onChange={(event) => {
         const input = event.currentTarget;
         const nextAmount = input.value;
         if (nextAmount.trim().startsWith("-")) {
-          input.value = draftAmountRef.current;
+          input.value = displayedValueRef.current;
           return;
         }
         draftAmountRef.current = nextAmount;
+        displayedValueRef.current = nextAmount;
         editedWhileFocusedRef.current = true;
         onAmountChange(nextAmount);
       }}
-      onBlur={() => { editedWhileFocusedRef.current = false; }}
-      placeholder="0.00"
+      onBlur={(event) => {
+        editedWhileFocusedRef.current = false;
+        const formatted = formatVariantPriceDisplay(
+          draftAmountRef.current,
+          currencyCode,
+          effectiveLocale,
+        );
+        if (event.currentTarget.value !== formatted) {
+          event.currentTarget.value = formatted;
+        }
+        displayedValueRef.current = formatted;
+      }}
+      placeholder={placeholder}
     />
   );
 }

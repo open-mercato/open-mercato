@@ -77,6 +77,45 @@ function buildLoopingSignalDefinitionPayload(timestamp: number) {
   }
 }
 
+function buildForkedSignalDefinitionPayload(timestamp: number) {
+  const id = `qa-wf-signal-forked-${timestamp}`
+  return {
+    workflowId: id,
+    workflowName: `QA Forked Signal Workflow ${timestamp}`,
+    description: `Integration test definition ${id}`,
+    version: 1,
+    definition: {
+      steps: [
+        { stepId: 'start', stepName: 'Start', stepType: 'START' },
+        { stepId: 'fork', stepName: 'Fork', stepType: 'PARALLEL_FORK', config: { joinStepId: 'join' } },
+        {
+          stepId: 'wait_branch_a',
+          stepName: 'Wait Branch A',
+          stepType: 'WAIT_FOR_SIGNAL',
+          signalConfig: { signalName: `${SIGNAL_NAME}_branch_a` },
+        },
+        {
+          stepId: 'wait_branch_b',
+          stepName: 'Wait Branch B',
+          stepType: 'WAIT_FOR_SIGNAL',
+          signalConfig: { signalName: `${SIGNAL_NAME}_branch_b` },
+        },
+        { stepId: 'join', stepName: 'Join', stepType: 'PARALLEL_JOIN', config: { forkStepId: 'fork' } },
+        { stepId: 'end', stepName: 'End', stepType: 'END' },
+      ],
+      transitions: [
+        { transitionId: 'start-to-fork', fromStepId: 'start', toStepId: 'fork', trigger: 'auto' },
+        { transitionId: 'fork-to-a', fromStepId: 'fork', toStepId: 'wait_branch_a', trigger: 'auto' },
+        { transitionId: 'fork-to-b', fromStepId: 'fork', toStepId: 'wait_branch_b', trigger: 'auto' },
+        { transitionId: 'a-to-join', fromStepId: 'wait_branch_a', toStepId: 'join', trigger: 'auto' },
+        { transitionId: 'b-to-join', fromStepId: 'wait_branch_b', toStepId: 'join', trigger: 'auto' },
+        { transitionId: 'join-to-end', fromStepId: 'join', toStepId: 'end', trigger: 'auto' },
+      ],
+    },
+    enabled: true,
+  }
+}
+
 async function countSignalReceived(request: APIRequestContext, token: string, instanceId: string): Promise<number> {
   const events = await listWorkflowInstanceEvents(request, token, instanceId, { eventType: 'SIGNAL_RECEIVED' })
   return events.length
@@ -239,6 +278,78 @@ test.describe('TC-WF-066: concurrent signal delivery (#7185)', () => {
       }
       const reparked = await pollWorkflowInstance(request, token, targetId, (i) => i.status === 'PAUSED' && i.currentStepId === 'wait')
       expect(reparked?.currentStepId).toBe('wait')
+    } finally {
+      await cancelWorkflowInstanceIfExists(request, token, instanceId)
+      await deleteWorkflowDefinitionIfExists(request, token, definitionId)
+    }
+  })
+
+  test('parallel branch signal records one branch receipt on acceptance and rejects declined re-delivery with 409 (#13222)', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const timestamp = Date.now()
+    const defPayload = buildForkedSignalDefinitionPayload(timestamp)
+    const signalA = `${SIGNAL_NAME}_branch_a`
+    const signalB = `${SIGNAL_NAME}_branch_b`
+    let definitionId: string | null = null
+    let instanceId: string | null = null
+
+    try {
+      definitionId = await createWorkflowDefinitionFixture(request, token, defPayload)
+      instanceId = await startWorkflowInstanceFixture(request, token, {
+        workflowId: defPayload.workflowId,
+        correlationKey: `qa-forked-branch-signal-${timestamp}`,
+      })
+      const forked = await pollWorkflowInstance(request, token, instanceId, (i) => i.status === 'FORKED')
+      expect(forked?.status, 'instance pauses in FORKED state with two waiting signal branches').toBe('FORKED')
+
+      const targetId = instanceId
+      // Accepted delivery for branch A → 200 and exactly one branch-scoped SIGNAL_RECEIVED receipt.
+      const acceptedA = await apiRequest(request, 'POST', `/api/workflows/instances/${encodeURIComponent(targetId)}/signal`, {
+        token,
+        data: { signalName: signalA, payload: { decidedBy: 'qa-branch-a' } },
+      })
+      expect(acceptedA.status(), `accepted branch A signal should return 200 (got ${acceptedA.status()})`).toBe(200)
+
+      await expect
+        .poll(() => countSignalReceived(request, token, targetId), { message: 'branch A records one SIGNAL_RECEIVED receipt' })
+        .toBe(1)
+      const eventsAfterA = await listWorkflowInstanceEvents(request, token, targetId, { eventType: 'SIGNAL_RECEIVED' })
+      expect(eventsAfterA).toHaveLength(1)
+      expect(eventsAfterA[0]?.eventData).toMatchObject({ signalName: signalA, branch: true })
+
+      // Re-delivering branch A while branch B is still paused → 409 with no extra receipt and instance remains FORKED.
+      const declinedA = await apiRequest(request, 'POST', `/api/workflows/instances/${encodeURIComponent(targetId)}/signal`, {
+        token,
+        data: { signalName: signalA, payload: { decidedBy: 'qa-duplicate-a' } },
+      })
+      expect(declinedA.status(), `declined branch A signal should return 409 (got ${declinedA.status()})`).toBe(409)
+      const declinedBody = await readJsonSafe<{ error?: string }>(declinedA)
+      expect(typeof declinedBody?.error).toBe('string')
+      expect((declinedBody?.error ?? '').length).toBeGreaterThan(0)
+      expect(await countSignalReceived(request, token, targetId), 'declined branch signal must not add a receipt').toBe(1)
+
+      const stillForked = await pollWorkflowInstance(request, token, targetId, (i) => i.status === 'FORKED')
+      expect(stillForked?.status, 'instance remains FORKED while branch B still awaits its signal').toBe('FORKED')
+
+      // Accepted delivery for branch B → 200, second receipt recorded, wait-all join completes workflow.
+      const acceptedB = await apiRequest(request, 'POST', `/api/workflows/instances/${encodeURIComponent(targetId)}/signal`, {
+        token,
+        data: { signalName: signalB, payload: { decidedBy: 'qa-branch-b' } },
+      })
+      expect(acceptedB.status(), `accepted branch B signal should return 200 (got ${acceptedB.status()})`).toBe(200)
+
+      const completed = await pollWorkflowInstance(request, token, targetId, (i) => i.status === 'COMPLETED')
+      expect(completed?.status, 'workflow completes once both parallel signal branches resume').toBe('COMPLETED')
+      expect(await countSignalReceived(request, token, targetId), 'exactly two SIGNAL_RECEIVED receipts after both branches resume').toBe(2)
+
+      // Sending a signal after completion → 409 with no extra receipt.
+      const afterComplete = await apiRequest(request, 'POST', `/api/workflows/instances/${encodeURIComponent(targetId)}/signal`, {
+        token,
+        data: { signalName: signalB },
+      })
+      expect(afterComplete.status(), 'signal after completion returns 409').toBe(409)
+      expect(await countSignalReceived(request, token, targetId)).toBe(2)
+      instanceId = null
     } finally {
       await cancelWorkflowInstanceIfExists(request, token, instanceId)
       await deleteWorkflowDefinitionIfExists(request, token, definitionId)

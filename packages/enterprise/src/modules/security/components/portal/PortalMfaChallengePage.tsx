@@ -45,7 +45,7 @@ export default function PortalMfaChallengePage({ orgSlug }: PortalMfaChallengePa
 
   React.useEffect(() => {
     let cancelled = false
-    apiCall<PortalChallengeResponse>(portalMfaPath('challenge'))
+    apiCall<PortalChallengeResponse>(portalMfaPath('challenge'), { cache: 'no-store' })
       .then((call) => {
         if (cancelled) return
         if (!call.ok || !call.result) {

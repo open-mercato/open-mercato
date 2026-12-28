@@ -1,9 +1,30 @@
 import type { PrivacyModuleDeclaration } from '@open-mercato/shared/modules/privacy'
 
 export const privacy: PrivacyModuleDeclaration = {
+  operationalRetention: [
+    {
+      key: 'auth:retention-prune',
+      name: 'Auth credential retention prune',
+      description:
+        'Prunes expired or revoked sessions and used, expired, or deleted password resets on an installation-wide daily schedule.',
+      tables: ['sessions', 'password_resets'],
+      envVars: ['OM_AUTH_SESSIONS_RETENTION_DAYS', 'OM_AUTH_PASSWORD_RESETS_RETENTION_DAYS'],
+    },
+  ],
+  tenantPurge: {
+    app_initializations: {
+      kind: 'global',
+      reason: 'Instance bootstrap initialization marker.',
+    },
+  },
   dataClasses: [
     {
       id: 'auth.users',
+      retentionPolicy: {
+        mode: 'operational',
+        scheduleKeys: ['auth:retention-prune'],
+        reason: 'Account identity and access records follow the controller lifecycle. Expired sessions and password resets are pruned on schedule.',
+      },
       subjectKinds: ['auth:user'],
       tables: [
         'users',

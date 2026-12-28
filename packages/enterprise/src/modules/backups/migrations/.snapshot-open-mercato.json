@@ -110,6 +110,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "enqueue_sequence": {
+          "name": "enqueue_sequence",
+          "type": "bigint",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "bigint"
+        },
         "error_code": {
           "name": "error_code",
           "type": "text",
@@ -126,6 +143,23 @@
           "collation": null,
           "enumItems": [],
           "mappedType": "text"
+        },
+        "execution_context": {
+          "name": "execution_context",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
         },
         "finished_at": {
           "name": "finished_at",
@@ -467,6 +501,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "storage_destination_id": {
+          "name": "storage_destination_id",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "trigger": {
           "name": "trigger",
           "type": "text",
@@ -646,6 +697,31 @@
           "keyName": "backup_runs_schedule_delivery_key_unique",
           "primary": false,
           "unique": true
+        },
+        {
+          "columnNames": [
+            "storage_destination_id",
+            "status",
+            "finished_at"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "backup_runs_destination_status_finished_idx",
+          "primary": false,
+          "unique": false
+        },
+        {
+          "columnNames": [
+            "enqueue_sequence",
+            "created_at",
+            "id"
+          ],
+          "composite": true,
+          "constraint": false,
+          "keyName": "backup_runs_pending_enqueue_seq_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"backup_runs_pending_enqueue_seq_idx\" on \"backup_runs\" (\"enqueue_sequence\", \"created_at\", \"id\") where \"status\" = 'pending'"
         }
       ],
       "checks": [],

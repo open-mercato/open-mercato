@@ -67,7 +67,17 @@ export function CustomerGroupParentField({
   const [validating, setValidating] = React.useState(false)
   const [chainLoading, setChainLoading] = React.useState(false)
 
+  // Pass the accepted validation result to the next controlled value change only.
+  const validatedParent = React.useRef<{ id: string; depth: number } | null>(null)
+
   React.useEffect(() => {
+    const accepted = validatedParent.current
+    validatedParent.current = null
+    if (accepted?.id === selectedId) {
+      setChainLength(accepted.depth)
+      setChainLoading(false)
+      return
+    }
     let cancelled = false
     if (!selectedId) {
       setChainLength(0)
@@ -115,6 +125,7 @@ export function CustomerGroupParentField({
 
   const handleChange = React.useCallback(
     async (next: string) => {
+      validatedParent.current = null
       if (!next) {
         setCycleRejected(false)
         setValue(null)
@@ -133,6 +144,7 @@ export function CustomerGroupParentField({
           return
         }
         setCycleRejected(false)
+        validatedParent.current = { id: next, depth: chain.length }
         setValue(next)
       } catch (err) {
         // The cycle check is a UX pre-check only; the server rejects a cyclic parent

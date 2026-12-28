@@ -15,6 +15,7 @@ import {
   normalizePriceKindSummary,
   formatTaxRateLabel,
   buildOptionSchemaDefinition,
+  serializeProductOptionsForComparison,
   resolveVariantMediaFallback,
   type VariantMediaFallbackInput,
   convertSchemaToProductOptions,
@@ -391,6 +392,73 @@ describe('formatTaxRateLabel', () => {
   })
 })
 
+describe('serializeProductOptionsForComparison', () => {
+  it('returns identical fingerprints regardless of local ids or surrounding whitespace', () => {
+    const first = [
+      {
+        id: 'local-1',
+        title: '  Size ',
+        values: [
+          { id: 'v-1', label: ' S ' },
+          { id: 'v-2', label: 'M' },
+        ],
+      },
+    ]
+    const second = [
+      {
+        id: 'local-999',
+        title: 'Size',
+        values: [
+          { id: 'v-99', label: 'S' },
+          { id: 'v-100', label: 'M' },
+        ],
+      },
+    ]
+    expect(serializeProductOptionsForComparison(first)).toBe(
+      serializeProductOptionsForComparison(second),
+    )
+  })
+
+  it('ignores blank options and blank choice labels', () => {
+    const withBlanks = [
+      { id: 'empty', title: '   ', values: [{ id: 'v-0', label: '  ' }] },
+      { id: 'opt-1', title: 'Color', values: [{ id: 'v-1', label: 'Red' }, { id: 'v-2', label: ' ' }] },
+    ]
+    const clean = [
+      { id: 'opt-2', title: 'Color', values: [{ id: 'v-3', label: 'Red' }] },
+    ]
+    expect(serializeProductOptionsForComparison(withBlanks)).toBe(
+      serializeProductOptionsForComparison(clean),
+    )
+  })
+
+  it('detects option title, value, and removal changes', () => {
+    const base = serializeProductOptionsForComparison([
+      { id: 'o1', title: 'Size', values: [{ id: 'v1', label: 'S' }, { id: 'v2', label: 'M' }] },
+    ])
+    const addedValue = serializeProductOptionsForComparison([
+      {
+        id: 'o1',
+        title: 'Size',
+        values: [
+          { id: 'v1', label: 'S' },
+          { id: 'v2', label: 'M' },
+          { id: 'v3', label: 'L' },
+        ],
+      },
+    ])
+    const renamed = serializeProductOptionsForComparison([
+      { id: 'o1', title: 'Fit', values: [{ id: 'v1', label: 'S' }, { id: 'v2', label: 'M' }] },
+    ])
+    const cleared = serializeProductOptionsForComparison([])
+
+    expect(addedValue).not.toBe(base)
+    expect(renamed).not.toBe(base)
+    expect(cleared).not.toBe(base)
+    expect(serializeProductOptionsForComparison(undefined)).toBe(cleared)
+  })
+})
+
 describe('buildOptionSchemaDefinition', () => {
   it('returns null for undefined options', () => {
     expect(buildOptionSchemaDefinition(undefined, 'Test')).toBeNull()
@@ -578,17 +646,14 @@ describe('productFormSchema SKU validation', () => {
     expect(result.success).toBe(true)
   })
 
-  it('rejects sku with spaces', () => {
-    const result = productFormSchema.safeParse({ title: 'Test', sku: 'PROD 001' })
-    expect(result.success).toBe(false)
-    if (!result.success) {
-      const paths = result.error.issues.map((issue) => issue.path.join('.'))
-      expect(paths).toContain('sku')
+  it('accepts sku with inner spaces and punctuation from external systems', () => {
+    for (const sku of ['PROD 001', 'PROD@001', 'AB-150/5', '1A2B3C#ABB', 'KIT-2+BASE']) {
+      expect(productFormSchema.safeParse({ title: 'Test', sku }).success).toBe(true)
     }
   })
 
-  it('rejects sku with special characters', () => {
-    const result = productFormSchema.safeParse({ title: 'Test', sku: 'PROD@001' })
+  it('rejects sku with control characters', () => {
+    const result = productFormSchema.safeParse({ title: 'Test', sku: 'PROD\n001' })
     expect(result.success).toBe(false)
     if (!result.success) {
       const paths = result.error.issues.map((issue) => issue.path.join('.'))

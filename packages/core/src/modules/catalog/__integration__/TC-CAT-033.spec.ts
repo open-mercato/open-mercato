@@ -13,11 +13,6 @@ import { getTokenContext } from '@open-mercato/core/helpers/integration/generalF
  * TC-CAT-033: RBAC enforcement on the price-kinds API.
  * Source: issue #2484 (catalog integration coverage), scenario TC-CAT-026
  *   (renumbered to 033 — TC-CAT-026 is occupied by the tier-pricing tie-break test).
- *
- * All price-kinds methods (GET/POST/PUT/DELETE) are gated by the single feature
- * `catalog.settings.manage`. The issue assumed GET was view-only; in reality a
- * user lacking the feature is forbidden from every method, and an unauthenticated
- * request is rejected with 401. A user granted the feature can read and create.
  */
 const PRICE_KINDS_PATH = '/api/catalog/price-kinds'
 const NON_EXISTENT_ID = '00000000-0000-0000-0000-000000000000'
@@ -25,7 +20,7 @@ const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000'
 const USER_PASSWORD = 'QaValid1!Pass'
 
 test.describe('TC-CAT-033: Price-kinds RBAC enforcement', () => {
-  test('forbids every method for a user without catalog.settings.manage', async ({ request, baseURL }) => {
+  test('forbids every method for a user with only catalog.categories.view', async ({ request, baseURL }) => {
     const suffix = Date.now()
     const adminToken = await getAuthToken(request, 'admin')
     const { organizationId } = getTokenContext(adminToken)
@@ -37,10 +32,9 @@ test.describe('TC-CAT-033: Price-kinds RBAC enforcement', () => {
       roleId = await createRoleFixture(request, adminToken, {
         name: `qa-cat-033-noaccess-${suffix}`,
       })
-      // A real but unrelated catalog feature — authenticated, yet lacking settings.manage.
       await setRoleAclFeatures(request, adminToken, {
         roleId,
-        features: ['catalog.products.view'],
+        features: ['catalog.categories.view'],
       })
 
       const userEmail = `qa-cat-033-noaccess-${suffix}@test.invalid`
@@ -53,7 +47,7 @@ test.describe('TC-CAT-033: Price-kinds RBAC enforcement', () => {
       const userToken = await getAuthToken(request, userEmail, USER_PASSWORD)
 
       const getRes = await apiRequest(request, 'GET', PRICE_KINDS_PATH, { token: userToken })
-      expect(getRes.status(), 'GET is also gated by catalog.settings.manage').toBe(403)
+      expect(getRes.status(), 'Category access must not grant price-kind reads').toBe(403)
 
       const postRes = await apiRequest(request, 'POST', PRICE_KINDS_PATH, {
         token: userToken,

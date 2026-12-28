@@ -225,6 +225,7 @@ describeWithPostgres('sales order lifecycle events and the update hook against P
       { id: 'sales.order.revived', status: 'confirmed', previousStatus: 'canceled', options: trusted },
       { id: 'sales.order.confirmed', status: 'confirmed', previousStatus: 'canceled', options: trusted },
       { id: 'sales.order.deleted', status: undefined, previousStatus: undefined, options: trusted },
+      { id: 'sales.order.revived', status: 'confirmed', previousStatus: null, options: trusted },
       { id: 'sales.order.confirmed', status: 'confirmed', previousStatus: null, options: trusted },
     ])
     for (const call of emitSalesEventMock.mock.calls) {

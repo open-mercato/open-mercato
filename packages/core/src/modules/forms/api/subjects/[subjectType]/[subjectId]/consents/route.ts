@@ -14,12 +14,14 @@
  *   - `?formId=<uuid>` — narrow to one form.
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthorizedFormsScope } from '../../../../authorized-scope'
 import { Form, FormConsentRecord, type FormConsentRecordStatus } from '../../../../../data/entities'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -64,7 +66,7 @@ export async function GET(
   if (!auth) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
   }
-  if (!auth.tenantId || !auth.orgId) {
+  if (!auth.tenantId) {
     return NextResponse.json({ error: 'Tenant scope required' }, { status: 403 })
   }
   const params = await Promise.resolve(context.params)
@@ -103,12 +105,14 @@ export async function GET(
   }
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
   const em = container.resolve('em') as EntityManager
 
   try {
     const where: Record<string, unknown> = {
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
+      organizationId: resolvedScope.organizationId,
+      tenantId: resolvedScope.tenantId,
       subjectType,
       subjectId,
     }
@@ -123,8 +127,8 @@ export async function GET(
     const forms = formIds.length
       ? await em.find(Form, {
           id: { $in: formIds },
-          organizationId: auth.orgId,
-          tenantId: auth.tenantId,
+          organizationId: resolvedScope.organizationId,
+          tenantId: resolvedScope.tenantId,
         })
       : []
     const formNameById = new Map(forms.map((form) => [form.id, form.name]))
@@ -146,10 +150,12 @@ export async function GET(
 
     return NextResponse.json({ items }, { status: 200 })
   } catch (error) {
-    return NextResponse.json(
-      { error: 'forms.errors.internal', message: error instanceof Error ? error.message : 'Unknown error' },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'forms',
+      code: 'forms.subject_consents_failed',
+      body: (message) => ({ error: 'forms.errors.internal', message }),
+    })
   }
 }
 

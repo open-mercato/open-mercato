@@ -29,6 +29,7 @@
   "push_notifications.deliveries.status.sent": "전송됨",
   "push_notifications.deliveries.status.skipped": "건너뜀",
   "push_notifications.deliveries.title": "푸시 전송 내역",
+  "push_notifications.errors.enqueue_failed": "일치하는 기기 중 어느 기기에도 푸시 알림을 대기열에 추가할 수 없습니다.",
   "push_notifications.errors.forbidden": "접근이 거부되었습니다",
   "push_notifications.errors.invalid_id": "잘못된 전송 ID입니다",
   "push_notifications.errors.invalid_payload": "잘못된 요청입니다",
@@ -49,7 +50,9 @@
   "push_notifications.send.device": "기기",
   "push_notifications.send.deviceAll": "모든 기기",
   "push_notifications.send.deviceHint": "이 특정 기기로 보내거나, 수신자의 모든 기기로 보냅니다.",
+  "push_notifications.send.deviceLoadFailed": "이 수신자의 기기를 불러오지 못했습니다. 다시 시도하세요.",
   "push_notifications.send.deviceNone": "이 수신자에게는 푸시를 받을 수 있는 기기가 없습니다",
+  "push_notifications.send.deviceRetry": "다시 시도",
   "push_notifications.send.deviceSelectUserFirst": "먼저 수신자를 선택하세요",
   "push_notifications.send.image": "이미지 URL",
   "push_notifications.send.message": "메시지",
@@ -76,5 +79,6 @@
   "push_notifications.types.admin_custom_silent.body": "백그라운드 업데이트입니다.",
   "push_notifications.types.admin_custom_silent.label": "관리자 무음 메시지",
   "push_notifications.types.admin_custom_silent.title": "무음 메시지",
-  "push_notifications.warnings.no_matching_devices_in_scope": "선택한 범위에서 이 수신자와 일치하는 푸시 가능 기기가 없어 아무것도 전송되지 않았습니다."
+  "push_notifications.warnings.no_matching_devices_in_scope": "선택한 범위에서 이 수신자와 일치하는 푸시 가능 기기가 없어 아무것도 전송되지 않았습니다.",
+  "push_notifications.warnings.partial_enqueue_failure": "기기 {matched}대 중 {enqueued}대에 대한 푸시 알림을 대기열에 추가했습니다. 다시 시도하기 전에 전송 기록을 확인하세요."
 }

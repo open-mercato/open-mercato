@@ -50,12 +50,17 @@ function resolveCache(container: Resolver | null | undefined): CacheService | nu
   return null
 }
 
+function scopeKeySegment(ids: string[] | null | undefined): string {
+  return ids && ids.length > 0 ? [...ids].sort((left, right) => left.localeCompare(right)).join(',') : '*'
+}
+
 function cacheKeyForItem(query: AvailabilityQuery, item: AvailabilityQuery['items'][number]): string {
   return [
     'wms:availability',
     query.organizationId,
     query.storeId ?? '',
-    query.locationIds && query.locationIds.length > 0 ? [...query.locationIds].sort((left, right) => left.localeCompare(right)).join(',') : '*',
+    scopeKeySegment(query.locationIds),
+    scopeKeySegment(query.warehouseIds),
     item.catalogProductId,
     item.catalogVariantId ?? '',
     item.quantity,

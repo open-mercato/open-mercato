@@ -28,24 +28,24 @@ describe('request-time presenter localization', () => {
       {
         id: 'demo',
         translations: {
-          en: { 'demo.search.badge': 'Person', 'demo.search.link.open': 'Open person' },
-          pl: { 'demo.search.badge': 'Osoba', 'demo.search.link.open': 'Otwórz osobę' },
+          en: { 'demo.search.subtitle': 'Person', 'demo.search.link.open': 'Open person' },
+          pl: { 'demo.search.subtitle': 'Osoba', 'demo.search.link.open': 'Otwórz osobę' },
         },
       },
     ] satisfies Module[])
   })
 
-  it('renders the presenter badge and link label in the request locale (pl)', async () => {
+  it('renders the presenter subtitle and link label in the request locale (pl)', async () => {
     const { locale, t } = await resolveTranslations()
     expect(locale).toBe('pl')
-    expect(t('demo.search.badge', 'Person')).toBe('Osoba')
+    expect(t('demo.search.subtitle', 'Person')).toBe('Osoba')
 
     const config: SearchEntityConfig = {
       entityId: DEMO_ENTITY_ID,
       enabled: true,
       formatResult: async () => {
         const { t: translate } = await resolveTranslations()
-        return { title: 'Ada', badge: translate('demo.search.badge', 'Person') }
+        return { title: 'Ada', subtitle: translate('demo.search.subtitle', 'Person') }
       },
       resolveLinks: async () => {
         const { t: translate } = await resolveTranslations()
@@ -64,13 +64,13 @@ describe('request-time presenter localization', () => {
       recordId: 'rec-1',
       score: 1,
       source: 'fulltext',
-      presenter: { title: 'Ada', badge: 'Person' },
+      presenter: { title: 'Ada', subtitle: 'Person' },
       links: [{ href: '/x', label: 'Open person', kind: 'primary' }],
     }]
 
     const [enriched] = await enrich(results, 'tenant-1', null)
 
-    expect(enriched.presenter?.badge).toBe('Osoba')
+    expect(enriched.presenter?.subtitle).toBe('Osoba')
     expect(enriched.links?.[0]?.label).toBe('Otwórz osobę')
   })
 })

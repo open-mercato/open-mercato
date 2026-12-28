@@ -1,0 +1,85 @@
+<!--meta
+{
+  "id": "s11", "order": 11, "label": "11 Sprawozdania finansowe",
+  "title": "Sprawozdania finansowe",
+  "task": "Główna księgowa sprawdza wynik narastająco, porównuje przychody z kosztami i generuje lub eksportuje sprawozdania za okres.",
+  "nav": "reports", "crumb": "Sprawozdania finansowe", "url": "/backend/finance/reports",
+  "refs": ["SPEC-024 §Financial Statements", "Figma 14:34019"],
+  "notes": [
+    "Wybór miesiąca w nagłówku przelicza wynik narastająco i wykres. \"Generuj raport\" oraz kafelki \"Raporty\" otwierają formularz generowania (ekran 11a).",
+    "Tytuły w \"Zestawieniach\" otwierają eksport gotowego zestawienia w wybranym formacie (ekran 11b). Wykres to statyczna ilustracja danych z zapisów księgowych."
+  ],
+  "height": 964
+}
+meta-->
+<div class="fin-head">
+  <div class="fin-head-text"><div><h1>Sprawozdania finansowe</h1><p>Wrzesień 2026</p></div></div>
+  <div class="fin-head-actions">
+    <button class="btn btn-outline" type="button"><span>Wrzesień 2026</span><svg><use href="#ic-chevron-down"/></svg></button>
+    <a class="btn btn-primary" href="#s11-generuj" data-goto="s11-generuj">Generuj raport</a>
+  </div>
+</div>
+
+<section class="fin-hero">
+  <div class="fin-hero-wave" aria-hidden="true">
+    <svg viewBox="0 0 1168 112" preserveAspectRatio="none">
+      <path class="fill" d="M0 112 L0 96 C120 92 240 84 360 78 C480 72 600 68 720 60 C840 52 960 40 1080 28 L1168 20 L1168 112 Z"/>
+      <path class="line" d="M0 96 C120 92 240 84 360 78 C480 72 600 68 720 60 C840 52 960 40 1080 28 L1168 20"/>
+    </svg>
+  </div>
+  <div class="fin-hero-main">
+    <div class="fin-hero-label">Wynik netto <small>styczeń do września 2026</small></div>
+    <div class="fin-hero-value num">489 460 zł</div>
+    <div class="fin-hero-delta"><b class="num">19,74%</b> marży netto</div>
+    <div class="fin-hero-stats">
+      <div class="fin-stat"><span class="l">Przychody</span><span class="v num">2 480 000 zł</span></div>
+      <div class="fin-stat"><span class="l">Koszty</span><span class="v num">1 990 540 zł</span></div>
+      <div class="fin-stat"><span class="l">Kapitał własny</span><span class="v num">2 481 900 zł</span></div>
+    </div>
+  </div>
+  <aside class="fin-hero-aside">
+    <h2>Raporty</h2>
+    <a class="fin-todo" href="#s11-generuj" data-goto="s11-generuj"><svg class="t-icon"><use href="#ic-file-text"/></svg><span class="tx">Bilans</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+    <a class="fin-todo" href="#s11-generuj" data-goto="s11-generuj"><svg class="t-icon"><use href="#ic-wallet-cards"/></svg><span class="tx">Rachunek wyników</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+    <a class="fin-todo" href="#s11-generuj" data-goto="s11-generuj"><svg class="t-icon"><use href="#ic-landmark"/></svg><span class="tx">Przepływy pieniężne</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+  </aside>
+</section>
+
+<div class="fin-grid-main-aside">
+  <div>
+    <div class="fin-chart-head">
+      <h2>Przychody i koszty</h2>
+      <button class="fin-select" type="button" style="width:auto;min-width:11.5rem"><span>2026 do września</span><svg><use href="#ic-chevron-down"/></svg></button>
+    </div>
+    <div class="fin-stats" style="margin-top:1rem">
+      <div class="fin-stat"><span class="l">Przychody we wrześniu</span><span class="v num">286 000 zł</span></div>
+      <div class="fin-stat"><span class="l">Koszty we wrześniu</span><span class="v num">225 540 zł</span></div>
+      <div class="fin-stat"><span class="l">Wynik września</span><span class="v num accent">+60 460 zł</span></div>
+    </div>
+    <div class="fin-bars" style="margin-top:1.5rem" role="img" aria-label="Przychody i koszty po miesiącach, kwoty w tys. zł">
+      <div class="y"><span>400</span><span>300</span><span>200</span><span>100</span><span>0</span></div>
+      <div class="plot">
+        <div class="g"><i class="a" style="height:55%"></i><i class="b" style="height:47%"></i></div>
+        <div class="g"><i class="a" style="height:62%"></i><i class="b" style="height:50%"></i></div>
+        <div class="g"><i class="a" style="height:65%"></i><i class="b" style="height:54%"></i></div>
+        <div class="g"><i class="a" style="height:56%"></i><i class="b" style="height:52%"></i></div>
+        <div class="g"><i class="a" style="height:68%"></i><i class="b" style="height:55%"></i></div>
+        <div class="g"><i class="a" style="height:73%"></i><i class="b" style="height:57%"></i></div>
+        <div class="g"><i class="a" style="height:78%"></i><i class="b" style="height:62%"></i></div>
+        <div class="g"><i class="a" style="height:81%"></i><i class="b" style="height:56%"></i></div>
+        <div class="g"><i class="a" style="height:71%"></i><i class="b" style="height:56%"></i></div>
+      </div>
+      <div class="x"><span>sty</span><span>lut</span><span>mar</span><span>kwi</span><span>maj</span><span>cze</span><span>lip</span><span>sie</span><span>wrz</span></div>
+    </div>
+    <div class="fin-legend"><span><i class="a"></i> Przychody</span><span><i class="b"></i> Koszty</span><span>Kwoty w tys. zł</span></div>
+  </div>
+  <aside class="fin-rail">
+    <h2>Zestawienia</h2>
+    <div class="fin-list">
+      <div><div><a class="t link" href="#s11-eksport" data-goto="s11-eksport">Bilans</a><div class="s">Aktywa i pasywa</div></div><div class="r"><b>PDF</b><small>30 wrz</small></div></div>
+      <div><div><a class="t link" href="#s11-eksport" data-goto="s11-eksport">Rachunek wyników</a><div class="s">Przychody i koszty</div></div><div class="r"><b>PDF</b><small>wrz 2026</small></div></div>
+      <div><div><a class="t link" href="#s11-eksport" data-goto="s11-eksport">Przepływy pieniężne</a><div class="s">Działalność operacyjna</div></div><div class="r"><b>PDF</b><small>wrz 2026</small></div></div>
+      <div><div><a class="t link" href="#s11-eksport" data-goto="s11-eksport">Obroty i salda</a><div class="s">Konta księgi głównej</div></div><div class="r"><b>XLSX</b><small>wrz 2026</small></div></div>
+    </div>
+  </aside>
+</div>

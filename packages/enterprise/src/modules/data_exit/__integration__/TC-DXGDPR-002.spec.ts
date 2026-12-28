@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integration/authFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   cleanupRun,
@@ -58,6 +59,12 @@ test('TC-DXGDPR-002: encrypted custom field with privacyIdentifierKind national_
     })
     expect(defRes.status(), 'POST /api/entities/definitions.batch (customer_entity) should succeed').toBe(200)
     cleanup.unshift(async () => {
+      await withClient((client) =>
+        client.query(
+          `delete from custom_field_values where entity_id = 'customers:customer_entity' and field_key = $1 and tenant_id = $2`,
+          [fieldKey, organization.tenantId],
+        ),
+      ).catch(() => undefined)
       await apiRequestWithSelectedOrg(request, 'DELETE', '/api/entities/definitions', {
         token,
         selectedOrgId: organization.id,
@@ -86,6 +93,12 @@ test('TC-DXGDPR-002: encrypted custom field with privacyIdentifierKind national_
     })
     expect(profileDefRes.status(), 'POST /api/entities/definitions.batch (customer_person_profile) should succeed').toBe(200)
     cleanup.unshift(async () => {
+      await withClient((client) =>
+        client.query(
+          `delete from custom_field_values where entity_id = 'customers:customer_person_profile' and field_key = $1 and tenant_id = $2`,
+          [profileFieldKey, organization.tenantId],
+        ),
+      ).catch(() => undefined)
       await apiRequestWithSelectedOrg(request, 'DELETE', '/api/entities/definitions', {
         token,
         selectedOrgId: organization.id,

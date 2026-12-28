@@ -1,4 +1,6 @@
+import { dashboardRangeDays, isoDateToUtcMs, MAX_DASHBOARD_DATE_RANGE_DAYS } from '@open-mercato/shared/modules/dashboard/dateRange'
 import { z } from 'zod'
+import { MAX_DECLARED_FILTERS } from '../../../lib/declaredFilters'
 import { MAX_WIDGET_GROUPS } from '../../../lib/aggregations'
 
 export const aggregateFunctionSchema = z.enum(['count', 'sum', 'avg', 'min', 'max'])
@@ -18,6 +20,35 @@ export const dateRangePresetSchema = z.enum([
   'last_30_days',
   'last_90_days',
 ])
+
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+
+const isoDateSchema = z.string().regex(ISO_DATE_PATTERN).refine((value) => isoDateToUtcMs(value) !== null)
+
+const presetDateRangeSchema = z.object({
+  field: z.string().min(1),
+  preset: dateRangePresetSchema,
+})
+
+const customDateRangeSchema = z
+  .object({
+    field: z.string().min(1),
+    from: isoDateSchema,
+    to: isoDateSchema,
+  })
+  .superRefine((range, ctx) => {
+    const from = isoDateToUtcMs(range.from)
+    const to = isoDateToUtcMs(range.to)
+    if (from === null || to === null) return
+    if (from > to) {
+      ctx.addIssue({ code: 'custom', path: ['from'], message: 'Date range start must be before end' })
+      return
+    }
+    const daysInclusive = dashboardRangeDays(from, to)
+    if (daysInclusive > MAX_DASHBOARD_DATE_RANGE_DAYS) {
+      ctx.addIssue({ code: 'custom', path: ['to'], message: 'Date range must not exceed 366 days' })
+    }
+  })
 
 const comparisonFilterOperators = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte'] as const
 const setFilterOperators = ['in', 'not_in'] as const
@@ -68,6 +99,27 @@ const widgetDataFilterSchema = z.discriminatedUnion('operator', [
   }),
 ])
 
+const declaredFilterShape = {
+  operator: setFilterOperatorSchema,
+  values: setFilterValueSchema,
+  includeEmpty: z.boolean().optional(),
+}
+
+export const widgetDataViewFilterSchema = z.object({
+  dimension: z.string().min(1).max(120),
+  ...declaredFilterShape,
+})
+
+export const widgetDataFieldFilterSchema = z.object({
+  filterId: z.string().min(1).max(120),
+  ...declaredFilterShape,
+})
+
+export const widgetDataGroupSortSchema = z.object({
+  by: z.enum(['value', 'label']),
+  direction: z.enum(['asc', 'desc']),
+})
+
 export const widgetDataRequestSchema = z.object({
   entityType: z.string().min(1),
   metric: z.object({
@@ -80,15 +132,13 @@ export const widgetDataRequestSchema = z.object({
       granularity: dateGranularitySchema.optional(),
       limit: z.number().int().min(1).max(MAX_WIDGET_GROUPS).optional(),
       resolveLabels: z.boolean().optional(),
+      sort: widgetDataGroupSortSchema.optional(),
     })
     .optional(),
   filters: z.array(widgetDataFilterSchema).optional(),
-  dateRange: z
-    .object({
-      field: z.string().min(1),
-      preset: dateRangePresetSchema,
-    })
-    .optional(),
+  viewFilters: z.array(widgetDataViewFilterSchema).max(MAX_DECLARED_FILTERS).optional(),
+  fieldFilters: z.array(widgetDataFieldFilterSchema).max(MAX_DECLARED_FILTERS).optional(),
+  dateRange: z.union([presetDateRangeSchema, customDateRangeSchema]).optional(),
   comparison: z
     .object({
       type: z.enum(['previous_period', 'previous_year']),
@@ -118,4 +168,5 @@ export const widgetDataResponseSchema = z.object({
     truncated: z.boolean().optional(),
     currency: z.string().nullable().optional(),
   }),
+  skippedViewFilters: z.array(z.string()).optional(),
 })

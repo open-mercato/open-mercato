@@ -11,7 +11,7 @@ import {
   type DealTimelineBucket,
   type DealTimelineGroupBy,
 } from '../../../../../lib/dealsTimeline'
-import { isClosedDealStatus } from '../../../../../lib/dealStatus'
+import { isClosedDealStatus, type DealStatusVocabulary } from '../../../../../lib/dealStatus'
 import {
   DEAL_TIMELINE_SAVED_VIEW_MAX_SEARCH_LENGTH,
   DEAL_TIMELINE_SAVED_VIEW_MAX_STATUS_LENGTH,
@@ -56,16 +56,12 @@ function readList(params: URLSearchParams, key: string): string[] {
   return Array.from(out)
 }
 
-function isClosedStatusValue(value: string): boolean {
-  return isClosedDealStatus(value.trim().toLowerCase())
+export function hasClosedStatus(status: string[], vocabulary?: DealStatusVocabulary): boolean {
+  return status.some((value) => isClosedDealStatus(value, vocabulary))
 }
 
-export function hasClosedStatus(status: string[]): boolean {
-  return status.some(isClosedStatusValue)
-}
-
-export function pruneClosedStatuses(status: string[]): string[] {
-  return status.filter((value) => !isClosedStatusValue(value))
+export function pruneClosedStatuses(status: string[], vocabulary?: DealStatusVocabulary): string[] {
+  return status.filter((value) => !isClosedDealStatus(value, vocabulary))
 }
 
 export function emptyTimelineFilters(): DealTimelineFilters {
@@ -80,22 +76,22 @@ export function emptyTimelineFilters(): DealTimelineFilters {
   }
 }
 
-export function normalizeTimelineFilters(filters: DealTimelineFilters): DealTimelineFilters {
-  if (!filters.excludeClosed || !hasClosedStatus(filters.status)) return filters
-  return { ...filters, status: pruneClosedStatuses(filters.status) }
+export function normalizeTimelineFilters(filters: DealTimelineFilters, vocabulary?: DealStatusVocabulary): DealTimelineFilters {
+  if (!filters.excludeClosed || !hasClosedStatus(filters.status, vocabulary)) return filters
+  return { ...filters, status: pruneClosedStatuses(filters.status, vocabulary) }
 }
 
-export function applyStatusSelection(filters: DealTimelineFilters, status: string[]): DealTimelineFilters {
+export function applyStatusSelection(filters: DealTimelineFilters, status: string[], vocabulary?: DealStatusVocabulary): DealTimelineFilters {
   return {
     ...filters,
     status,
-    excludeClosed: hasClosedStatus(status) ? false : filters.excludeClosed,
+    excludeClosed: hasClosedStatus(status, vocabulary) ? false : filters.excludeClosed,
   }
 }
 
-export function applyClosedToggle(filters: DealTimelineFilters, excludeClosed: boolean): DealTimelineFilters {
+export function applyClosedToggle(filters: DealTimelineFilters, excludeClosed: boolean, vocabulary?: DealStatusVocabulary): DealTimelineFilters {
   if (!excludeClosed) return { ...filters, excludeClosed: false }
-  return { ...filters, excludeClosed: true, status: pruneClosedStatuses(filters.status) }
+  return { ...filters, excludeClosed: true, status: pruneClosedStatuses(filters.status, vocabulary) }
 }
 
 export function hasActiveTimelineFilters(filters: DealTimelineFilters): boolean {
@@ -110,7 +106,7 @@ export function hasActiveTimelineFilters(filters: DealTimelineFilters): boolean 
   )
 }
 
-export function parseTimelineUrlState(params: URLSearchParams): TimelineUrlState {
+export function parseTimelineUrlState(params: URLSearchParams, vocabulary?: DealStatusVocabulary): TimelineUrlState {
   const bucketRaw = params.get('bucket')
   const bucket: DealTimelineBucket = isDealTimelineBucket(bucketRaw) ? bucketRaw : 'week'
   const groupByRaw = params.get('groupBy')
@@ -130,7 +126,7 @@ export function parseTimelineUrlState(params: URLSearchParams): TimelineUrlState
     personId: readUuidList(params, 'personId'),
     companyId: readUuidList(params, 'companyId'),
     excludeClosed: params.get('closed') !== 'all',
-  })
+  }, vocabulary)
   return { bucket, groupBy, from, filters, dealId, showEmptyStages: params.get('emptyStages') === 'show' }
 }
 
@@ -171,12 +167,12 @@ export const TIMELINE_BACK_NAVIGATION_TIMEOUT_MS = 1_000
 
 type TimelineNavigation = 'push' | 'replace'
 
-export function useTimelineUrlState() {
+export function useTimelineUrlState(vocabulary?: DealStatusVocabulary) {
   const router = useRouter()
   const pathname = usePathname() ?? TIMELINE_PATH
   const searchParams = useSearchParams()
   const paramsKey = searchParams?.toString() ?? ''
-  const state = React.useMemo(() => parseTimelineUrlState(new URLSearchParams(paramsKey)), [paramsKey])
+  const state = React.useMemo(() => parseTimelineUrlState(new URLSearchParams(paramsKey), vocabulary), [paramsKey, vocabulary])
   const stateRef = React.useRef(state)
   stateRef.current = state
   const pendingStateRef = React.useRef<TimelineUrlState | null>(null)
@@ -249,7 +245,7 @@ export function useTimelineUrlState() {
       const next: TimelineUrlState = {
         ...current,
         ...patch,
-        filters: patch.filters ? normalizeTimelineFilters(patch.filters) : current.filters,
+        filters: patch.filters ? normalizeTimelineFilters(patch.filters, vocabulary) : current.filters,
       }
       pendingStateRef.current = next
       const query = buildTimelineSearchParams(next).toString()
@@ -276,7 +272,7 @@ export function useTimelineUrlState() {
       inFlightQueriesRef.current = [...inFlightQueriesRef.current, query]
       navigate(query, navigation)
     },
-    [flushDeferredNavigation, navigate, router],
+    [flushDeferredNavigation, navigate, router, vocabulary],
   )
 
   return { state, update }

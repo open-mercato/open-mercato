@@ -13,9 +13,11 @@
  */
 
 import { NextResponse } from 'next/server'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isPortalBroadcastEvent, isPrivateCrossProcessBroadcastEvent } from '@open-mercato/shared/modules/events'
 import { resolveSseConnectionBounds } from '@open-mercato/shared/lib/sse/connectionBounds'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getTelemetryRuntime, reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { getCustomerAuthFromRequest, type CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 
@@ -23,6 +25,10 @@ export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth:
 
 const HEARTBEAT_INTERVAL_MS = 30_000
 const MAX_PAYLOAD_BYTES = 4096
+const PORTAL_EVENT_REQUIRED_FEATURES = new Map([
+  ['warranty_claims.claim.portal_status_changed', 'portal.warranty_claims.view'],
+  ['warranty_claims.claim.comment_added', 'portal.warranty_claims.view'],
+])
 
 type PortalSseIdentity = {
   tenantId: string
@@ -41,6 +47,7 @@ type PortalSseConnection = {
   tenantId: string
   organizationId: string
   customerUserId: string
+  resolvedFeatures: readonly string[]
   send: (data: string) => void
   close: () => void
 }
@@ -152,6 +159,18 @@ function matchesAudience(conn: PortalSseConnection, audience: PortalAudience): b
 const portalConnections = new Set<PortalSseConnection>()
 
 let portalTapRegistered = false
+let portalTapPromise: Promise<void> | null = null
+let portalTransportStateSubscribed = false
+
+function isExplicitBrowserTransportConfigured(): boolean {
+  return Boolean(process.env.OM_BROWSER_EVENT_TRANSPORT?.trim())
+}
+
+function closeAllPortalConnections(): void {
+  for (const conn of Array.from(portalConnections)) {
+    conn.close()
+  }
+}
 
 async function broadcastPortalEvent(
   eventName: string,
@@ -164,6 +183,8 @@ async function broadcastPortalEvent(
   const data = payload ?? {}
   const audience = applyTrustedScope(normalizeAudience(data), options)
   if (!audience) return
+  const requiredFeature = PORTAL_EVENT_REQUIRED_FEATURES.get(eventName)
+  if (requiredFeature && audience.recipientUserScopes.length === 0) return
   const organizationId = audience.organizationScopes[0] ?? ''
 
   let ssePayload = JSON.stringify({
@@ -191,6 +212,7 @@ async function broadcastPortalEvent(
 
   for (const conn of portalConnections) {
     if (!matchesAudience(conn, audience)) continue
+    if (requiredFeature && !authorizeFeatures([requiredFeature], { grantedFeatures: conn.resolvedFeatures })) continue
     try {
       conn.send(ssePayload)
     } catch {
@@ -199,13 +221,13 @@ async function broadcastPortalEvent(
   }
 }
 
-function ensurePortalTap(): void {
-  if (portalTapRegistered) return
+function ensurePortalTap(): Promise<void> {
+  if (portalTapRegistered && portalTapPromise) return portalTapPromise
   portalTapRegistered = true
 
   // Dynamically import to avoid circular dependency — the events bus
   // registers a global tap that fires for every emitted event.
-  import('@open-mercato/events/bus').then(({
+  portalTapPromise = import('@open-mercato/events/bus').then(async ({
     registerGlobalEventTap,
     registerCrossProcessEventListener,
     CROSS_PROCESS_EVENT_INSTANCE_ID,
@@ -221,22 +243,66 @@ function ensurePortalTap(): void {
         (envelope.payload ?? {}) as Record<string, unknown>,
         envelope.options,
       )
-    })
+    }, { lane: 'browser' })
+
+    if (!portalTransportStateSubscribed) {
+      portalTransportStateSubscribed = true
+      try {
+        const { onBrowserEventTransportStateChange } = await import('@open-mercato/events/transport')
+        onBrowserEventTransportStateChange((state) => {
+          if (state === 'unavailable') closeAllPortalConnections()
+        })
+      } catch {
+        portalTransportStateSubscribed = false
+      }
+    }
   }).catch(() => {
     // Silently ignore if events package is not available
     portalTapRegistered = false
+    portalTapPromise = null
   })
+  return portalTapPromise
 }
 
 export async function GET(req: Request): Promise<Response> {
-  const auth = await getCustomerAuthFromRequest(req)
+  const auth = await getCustomerAuthFromRequest(req, { throwOnPortalUnavailable: true })
   if (!auth) {
     return NextResponse.json({ ok: false, error: 'Authentication required' }, { status: 401 })
   }
   const authorizedIdentity = toIdentity(auth)
   const { authRevalidationIntervalMs, connectionMaxAgeMs } = resolveSseConnectionBounds()
 
-  ensurePortalTap()
+  const tapReady = ensurePortalTap()
+  let browserTransportCheck: (() => boolean) | null = null
+
+  if (isExplicitBrowserTransportConfigured()) {
+    await tapReady
+    try {
+      const [{ waitForBrowserEventTransportReady }, { getBrowserEventTransportState }] = await Promise.all([
+        import('@open-mercato/events/bridge'),
+        import('@open-mercato/events/transport'),
+      ])
+      if (await waitForBrowserEventTransportReady() && getBrowserEventTransportState() === 'ready') {
+        browserTransportCheck = () => getBrowserEventTransportState() === 'ready'
+      }
+    } catch {
+      const code = 'customer_accounts.browser_transport_unavailable'
+      reportTelemetryError(new Error('Portal browser event transport readiness check failed'), {
+        module: 'customer_accounts',
+        code,
+      })
+    }
+    if (!browserTransportCheck) {
+      const { t } = await resolveTranslations()
+      return new Response(t('customer_accounts.events.transportUnavailable'), {
+        status: 503,
+        headers: {
+          'Cache-Control': 'no-store',
+          'Retry-After': '2',
+        },
+      })
+    }
+  }
 
   const encoder = new TextEncoder()
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null
@@ -264,10 +330,15 @@ export async function GET(req: Request): Promise<Response> {
         tenantId: authorizedIdentity.tenantId,
         organizationId: authorizedIdentity.organizationId,
         customerUserId: authorizedIdentity.customerUserId,
+        resolvedFeatures: auth.resolvedFeatures,
         send,
         close: closeConnection,
       }
       portalConnections.add(connection)
+      if (browserTransportCheck && !browserTransportCheck()) {
+        closeConnection()
+        return
+      }
 
       // Flush an initial comment so the runtime sends the response headers and
       // first body byte immediately, firing the browser EventSource `open`
@@ -304,6 +375,8 @@ export async function GET(req: Request): Promise<Response> {
       if (cleanedUp) return
       if (!freshAuth || !identitiesMatch(authorizedIdentity, toIdentity(freshAuth))) {
         closeConnection()
+      } else if (connection) {
+        connection.resolvedFeatures = freshAuth.resolvedFeatures
       }
     } catch (error) {
       getTelemetryRuntime()?.reportError(error, {
@@ -366,7 +439,7 @@ export async function GET(req: Request): Promise<Response> {
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Subscribe to portal events via SSE (Portal Event Bridge)',
-  description: 'Server-bounded SSE connection that receives server-side events marked with portalBroadcast: true. Events are filtered by the customer\'s tenant, organization, and recipient user audience. The customer session is revalidated periodically and the connection is closed once the session is no longer valid or its bounded lifetime ends; clients must reconnect.',
+  description: 'Server-bounded SSE connection that receives server-side events marked with portalBroadcast: true. Events are filtered by the customer\'s tenant, organization, recipient user audience, and applicable feature permissions. The customer session is revalidated periodically and the connection is closed once the session is no longer valid or its bounded lifetime ends; clients must reconnect.',
   tags: ['Customer Portal'],
   responses: [
     {
@@ -376,6 +449,7 @@ const methodDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 401, description: 'Not authenticated' },
+    { status: 503, description: 'Configured browser event transport is unavailable' },
   ],
 }
 

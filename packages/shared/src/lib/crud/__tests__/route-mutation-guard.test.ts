@@ -181,9 +181,12 @@ describe('runRouteMutationGuards', () => {
         auth: baseAuth,
         input: { ...baseInput, operation: routeOperation },
         legacyOperation,
+        legacyValidationResourceId: '',
       })
-      expect(service.validateMutation).toHaveBeenCalledWith(expect.objectContaining({ operation: legacyOperation }))
-      expect(guard.validate).toHaveBeenCalledWith(expect.objectContaining({ operation }))
+      expect(service.validateMutation).toHaveBeenCalledWith(expect.objectContaining({
+        operation: legacyOperation, resourceId: '',
+      }))
+      expect(guard.validate).toHaveBeenCalledWith(expect.objectContaining({ operation, resourceId: baseInput.resourceId }))
       if (!result.ok) throw new Error('expected passed result')
       await result.runAfterSuccess('committed-id')
       expect(service.afterMutationSuccess).toHaveBeenCalledWith(expect.objectContaining({ operation: legacyOperation, resourceId: 'committed-id' }))

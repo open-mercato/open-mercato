@@ -263,3 +263,106 @@ describe('privacy module contract', () => {
     })
   })
 })
+
+describe('retention and tenant purge declarations', () => {
+  const declaration = {
+    dataClasses: [],
+    operationalRetention: [{ key: 'records:prune', name: 'Prune records', tables: ['records'] }],
+    tenantPurge: {
+      records: {
+        kind: 'discriminator_scope',
+        discriminatorColumn: 'scope_type',
+        discriminatorValue: 'tenant',
+        tenantColumn: 'scope_id',
+        extraParentLinks: [{ column: 'parent_id', parentTable: 'parent_records', parentColumn: 'id' }],
+      },
+    },
+  }
+
+  it('preserves valid schedule and purge metadata', () => {
+    expect(validatePrivacyDeclaration('records', declaration)).toEqual(declaration)
+  })
+
+  it('rejects schedule keys outside the module namespace', () => {
+    expect(() => validatePrivacyDeclaration('other', declaration)).toThrow('must start with "other:"')
+  })
+
+  it('rejects schedule key collisions across declaration entries', () => {
+    const entry = { moduleId: 'records', declaration }
+    expect(() => collectPrivacyDeclarations([entry, entry])).toThrow('Duplicate retention schedule key')
+  })
+
+  it.each([
+    { kind: 'parent_links', links: [] },
+    { kind: 'nullable_tenant_fallback', links: [{ column: 'invalid-name', parentTable: 'parents', parentColumn: 'id' }] },
+    { kind: 'discriminator_scope', discriminatorColumn: 'scope_type', discriminatorValue: '', tenantColumn: 'scope_id' },
+    { kind: 'global', reason: ' ' },
+  ])('rejects malformed tenant purge metadata %j', (rule) => {
+    expect(() => validatePrivacyDeclaration('records', { dataClasses: [], tenantPurge: { records: rule } }))
+      .toThrow('tenantPurge.records')
+  })
+
+  it('validates retentionInstallationDefault only when retentionSetting is declared', () => {
+    const valid = validatePrivacyDeclaration('records', {
+      dataClasses: [
+        {
+          id: 'records.entries',
+          subjectKinds: [],
+          tables: ['records'],
+          handler: 'recordsPrivacyHandler',
+          eraseMode: 'anonymize',
+          capabilities: ['retention'],
+          retentionSetting: 'records.retention.entryDays',
+          retentionMinDays: 90,
+          retentionRecommendedDays: 365,
+          retentionInstallationDefault: {
+            envVar: 'OM_RECORDS_ENTRIES_RETENTION_DAYS',
+            defaultDays: 365,
+          },
+        },
+      ],
+    })
+    expect(valid.dataClasses[0].retentionInstallationDefault).toEqual({
+      envVar: 'OM_RECORDS_ENTRIES_RETENTION_DAYS',
+      defaultDays: 365,
+    })
+
+    expect(() =>
+      validatePrivacyDeclaration('records', {
+        dataClasses: [
+          {
+            id: 'records.entries',
+            subjectKinds: [],
+            tables: ['records'],
+            handler: 'recordsPrivacyHandler',
+            eraseMode: 'anonymize',
+            retentionInstallationDefault: {
+              envVar: 'OM_RECORDS_ENTRIES_RETENTION_DAYS',
+              defaultDays: 365,
+            },
+          },
+        ],
+      }),
+    ).toThrow('retentionInstallationDefault')
+
+    expect(() =>
+      validatePrivacyDeclaration('records', {
+        dataClasses: [
+          {
+            id: 'records.entries',
+            subjectKinds: [],
+            tables: ['records'],
+            handler: 'recordsPrivacyHandler',
+            eraseMode: 'anonymize',
+            capabilities: ['retention'],
+            retentionSetting: 'records.retention.entryDays',
+            retentionInstallationDefault: {
+              envVar: 'OM_RECORDS_ENTRIES_RETENTION_DAYS',
+              defaultDays: 0,
+            },
+          },
+        ],
+      }),
+    ).toThrow('retentionInstallationDefault')
+  })
+})

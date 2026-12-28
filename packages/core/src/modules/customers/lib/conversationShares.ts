@@ -3,6 +3,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CustomerEmailConversationShare, CustomerInteraction } from '../data/entities'
+import type { SharedChannelRelation } from './visibilityFilter'
 
 const logger = createLogger('customers')
 
@@ -102,6 +103,65 @@ export async function listGrantsForViewer(
   return toGrants(rows.slice(0, SHARE_ARM_MAX))
 }
 
+export type ConversationVisibilityInputs = {
+  sharedConversations: ConversationShareGrant[]
+  sharedChannelIds: string[]
+}
+
+export async function loadConversationVisibilityForViewers(
+  em: EntityManager,
+  scope: ConversationShareScope,
+  viewerUserIds: readonly string[],
+): Promise<Map<string, ConversationVisibilityInputs>> {
+  const viewers = [...new Set(viewerUserIds)].filter((id) => id && !id.startsWith('api_key:'))
+  const result = new Map(viewers.map((id) => [id, { sharedConversations: [] as ConversationShareGrant[], sharedChannelIds: [] as string[] }]))
+  if (!viewers.length) return result
+  const parameters: unknown[] = [JSON.stringify(viewers), scope.tenantId]
+  let organizationFilter = ''
+  if (scope.organizationId) {
+    organizationFilter = 'and share.organization_id = ?'
+    parameters.push(scope.organizationId)
+  } else if (scope.organizationIds !== undefined) {
+    organizationFilter = 'and share.organization_id::text in (select jsonb_array_elements_text(?::jsonb))'
+    parameters.push(JSON.stringify(scope.organizationIds))
+  }
+  parameters.push(SHARE_ARM_MAX + 1)
+  try {
+    const rows = await em.getConnection().execute<Array<{ viewer_id: string; person_entity_id: string; owner_user_id: string }>>(
+      `select viewer.value as viewer_id, grant_row.person_entity_id, grant_row.owner_user_id
+       from jsonb_array_elements_text(?::jsonb) as viewer(value)
+       cross join lateral (
+         select share.person_entity_id, share.owner_user_id
+         from customer_email_conversation_shares as share
+         where share.tenant_id = ? and share.deleted_at is null
+           ${organizationFilter} and share.owner_user_id::text <> viewer.value
+         order by share.created_at asc limit ?
+       ) as grant_row`,
+      parameters,
+    )
+    if (Array.isArray(rows)) {
+      for (const viewer of viewers) {
+        const grants = rows.filter((row) => row?.viewer_id === viewer)
+        if (grants.length > SHARE_ARM_MAX) {
+          logger.warn('[internal] email conversation share grants truncated for read predicate', {
+            tenantId: scope.tenantId, organizationId: scope.organizationId,
+            limit: SHARE_ARM_MAX, dropped: grants.length - SHARE_ARM_MAX,
+          })
+        }
+        result.get(viewer)!.sharedConversations = toGrants(grants.slice(0, SHARE_ARM_MAX).map((row) => ({
+          ownerUserId: row.owner_user_id, personEntity: { id: row.person_entity_id },
+        })) as ShareRow[])
+      }
+    }
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.conversation_visibility_batch_failed' })
+    throw error
+  }
+  const channels = await loadSharedChannelRows(em, scope)
+  for (const viewer of viewers) result.get(viewer)!.sharedChannelIds = channelIdsForViewer(channels, viewer)
+  return result
+}
+
 /**
  * Person-scoped variant of {@link listGrantsForViewer}: the grants that widen what
  * `viewerUserId` may read for ONE Person. Cheaper and unbounded-safe, so the
@@ -197,6 +257,29 @@ export async function canShareConversation(
  */
 export const SHARED_CHANNEL_ARM_MAX = 500
 
+export function resolveSharedChannelRelation(em: EntityManager): SharedChannelRelation | null {
+  const meta = em.getMetadata().getByClassName('CommunicationChannel', false)
+  if (!meta) return null
+  const requiredName = (value: string | undefined) => {
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new Error('[internal] communication channel metadata is missing an expected property')
+    }
+    return value
+  }
+  const column = (name: keyof SharedChannelRelation['columns']) => requiredName(meta.properties?.[name]?.fieldNames?.[0])
+  return {
+    table: requiredName(meta.tableName),
+    columns: {
+      id: column('id'),
+      tenantId: column('tenantId'),
+      organizationId: column('organizationId'),
+      visibility: column('visibility'),
+      deletedAt: column('deletedAt'),
+      userId: column('userId'),
+    },
+  }
+}
+
 /**
  * Ids of channels marked as shared team mailboxes in this scope.
  *
@@ -215,37 +298,33 @@ export async function listSharedChannelIds(
   viewerUserId: string | null,
 ): Promise<string[]> {
   if (!viewerUserId || viewerUserId.startsWith('api_key:')) return []
-  try {
-    const where = { ...scopeWhere(scope), visibility: 'shared' }
-    const rows = (await em.find('CommunicationChannel' as never, where as never, {
-      limit: SHARED_CHANNEL_ARM_MAX + 1,
-    })) as unknown as Array<{ id?: string; userId?: string | null }>
-    if (!Array.isArray(rows)) return []
+  return channelIdsForViewer(await loadSharedChannelRows(em, scope), viewerUserId)
+}
 
-    // Check truncation against the RAW row count, before own channels are filtered
-    // out. Testing the filtered list would only warn when the caller happens to own
-    // none of the overflow, which is the wrong condition.
+type SharedChannelRow = { id?: string; userId?: string | null }
+
+async function loadSharedChannelRows(em: EntityManager, scope: ConversationShareScope): Promise<SharedChannelRow[]> {
+  try {
+    const rows = (await em.find('CommunicationChannel' as never, { ...scopeWhere(scope), visibility: 'shared' } as never, {
+      limit: SHARED_CHANNEL_ARM_MAX + 1,
+    })) as unknown as SharedChannelRow[]
+    if (!Array.isArray(rows)) return []
     if (rows.length > SHARED_CHANNEL_ARM_MAX) {
       logger.warn('[internal] shared channel ids truncated for read predicate', {
-        tenantId: scope.tenantId,
-        organizationId: scope.organizationId,
-        limit: SHARED_CHANNEL_ARM_MAX,
-        dropped: rows.length - SHARED_CHANNEL_ARM_MAX,
+        tenantId: scope.tenantId, organizationId: scope.organizationId,
+        limit: SHARED_CHANNEL_ARM_MAX, dropped: rows.length - SHARED_CHANNEL_ARM_MAX,
       })
     }
-
-    const ids: string[] = []
-    for (const row of rows.slice(0, SHARED_CHANNEL_ARM_MAX)) {
-      if (!row || typeof row.id !== 'string' || !row.id) continue
-      // Own channels add nothing — the author arm already admits their rows.
-      if (row.userId === viewerUserId) continue
-      ids.push(row.id)
-    }
-    return ids
+    return rows.slice(0, SHARED_CHANNEL_ARM_MAX)
   } catch {
-    // Fail closed: no ids means the strict predicate, never a wider one.
     return []
   }
+}
+
+function channelIdsForViewer(rows: SharedChannelRow[], viewer: string): string[] {
+  return rows.flatMap((row) => (
+    row && typeof row.id === 'string' && row.id && row.userId !== viewer ? [row.id] : []
+  ))
 }
 
 /** The CURRENT authority of a live `customer_interactions` row, for revocation checks. */

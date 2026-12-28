@@ -15,6 +15,48 @@ import { createPromotionFixture, deletePromotionIfExists, getPromotionDetail, pr
  * `PUT /api/promotions/[id]/tree` + §Implementation Plan Phase 1 step 17.
  */
 test.describe('TC-PROM-002: rule tree reconcile', () => {
+  for (const invalidGroupKind of ['foreign', 'duplicate'] as const) {
+    test(`returns a validation issue for a ${invalidGroupKind} group ID`, async ({ request }) => {
+      const token = await getAuthToken(request, 'admin');
+      let promotionId: string | null = null;
+      let otherPromotionId: string | null = null;
+
+      try {
+        const fixture = await createPromotionFixture(request, token);
+        promotionId = fixture.id;
+        const otherFixture = await createPromotionFixture(request, token);
+        otherPromotionId = otherFixture.id;
+        const before = await getPromotionDetail(request, token, promotionId);
+
+        const response = await apiRequest(request, 'PUT', promotionTreePath(promotionId), {
+          token,
+          data: {
+            updatedAt: fixture.updatedAt,
+            root: {
+              id: fixture.rootGroupId,
+              operator: 'and',
+              children: [{ id: invalidGroupKind === 'foreign' ? otherFixture.rootGroupId : fixture.rootGroupId, operator: 'or' }],
+            },
+          },
+        });
+
+        expect(response.status()).toBe(422);
+        expect(await readJsonSafe(response)).toMatchObject({
+          issues: [{ code: 'custom', path: ['root', 'children', 0, 'id'] }],
+        });
+        const after = await getPromotionDetail(request, token, promotionId);
+        expect(after.updatedAt).toBe(before.updatedAt);
+        expect(after.ruleGroupTree).toEqual(before.ruleGroupTree);
+      } finally {
+        try {
+          await deletePromotionIfExists(request, token, otherPromotionId);
+        } finally {
+          await deletePromotionIfExists(request, token, promotionId);
+        }
+      }
+    });
+  }
+
   test('adds, updates, and removes groups/rules/benefits; 409s on a stale updatedAt', async ({ request }) => {
     const token = await getAuthToken(request, 'admin');
     const stamp = uniqueStamp();

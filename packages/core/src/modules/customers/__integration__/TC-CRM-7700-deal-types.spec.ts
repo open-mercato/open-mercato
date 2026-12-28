@@ -327,7 +327,7 @@ test.describe('TC-CRM-7700-DT-01 writes and reads', () => {
     await status(await api.send('PUT', deals, { id, status: 'won', closureOutcome: 'won', ...lane }))
     await expect.poll(closureEvents).toEqual(['customers.deal.won'])
     const before = await api.detail(id)
-    expect(before).toMatchObject({ status: 'won', closureOutcome: 'won', ...lane, pipelineStage: expect.stringMatching(/\S/) })
+    expect(before).toMatchObject({ status: 'win', closureOutcome: 'won', ...lane, pipelineStage: expect.stringMatching(/\S/) })
     expect(Number(before.valueAmount)).toBe(123)
     const storedStage = () => withClient(async (client) => (await client.query(
       'select pipeline_stage from customer_deals where tenant_id = $1 and organization_id = $2 and id = $3',
@@ -742,7 +742,7 @@ const upgrades = test.extend<{ upgradeOrg: (parent?: Scope) => Promise<DealApi> 
       modules: z.array(z.object({ id: z.string() })),
     }))
     test.skip(!inventory.modules.some(({ id }) => id === 'upgrade_actions'), 'Requires the upgrade_actions module.')
-    const probe = await apiRequest(scopes.request, 'POST', '/api/configs/upgrade-actions', { token: scopes.root, data: { actionId: '' } })
+    const probe = await apiRequest(scopes.request, 'POST', '/api/upgrade_actions/actions', { token: scopes.root, data: { actionId: '' } })
     expect([400, 403]).toContain(probe.status())
     test.skip(probe.status() === 403, 'Requires the app server to run with UPGRADE_ACTIONS_ENABLED=true.')
     await provideFixture(async (parent) => {
@@ -757,7 +757,7 @@ const upgrades = test.extend<{ upgradeOrg: (parent?: Scope) => Promise<DealApi> 
 })
 
 async function runUpgrade(api: DealApi, expected: 'completed' | 'already_completed' = 'completed') {
-  const response = await apiRequestWithSelectedOrg(api.request, 'POST', '/api/configs/upgrade-actions', {
+  const response = await apiRequestWithSelectedOrg(api.request, 'POST', '/api/upgrade_actions/actions', {
     token: api.token, selectedOrgId: api.scope.organizationId, data: { actionId: upgradeAction },
   })
   expect(await readJsonSafe(await status(response))).toMatchObject({ status: expected })

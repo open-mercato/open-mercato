@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
+import { createRoleFixture, deleteRoleIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import {
   createUserFixture,
   deleteUserFixture,
   enrollTotp,
+  fetchJson,
   generateTotpCode,
   loginViaApi,
 } from './helpers/securityFixtures'
@@ -29,15 +32,17 @@ test.describe('TC-SEC-PORTAL-016: staff and portal MFA audiences are isolated', 
     const adminToken = await getAuthToken(request, 'admin')
     let fixture: PortalMfaUserFixture | null = null
     let staffUserId: string | null = null
+    const staffRoleId = await createRoleFixture(request, adminToken, { name: `MFA audience isolation ${randomUUID()}` })
 
     try {
-      const staffUser = await createUserFixture(request, adminToken)
+      await setRoleAclFeatures(request, adminToken, { roleId: staffRoleId, features: ['security.mfa.manage'] })
+      const staffUser = await createUserFixture(request, adminToken, { roles: [staffRoleId] })
       staffUserId = staffUser.id
-      const { staffEnrollment, staffPending } = await withCredentialIsolatedRequest(async (staffRequest) => {
+      const { staffEnrollment, staffPending, staffToken } = await withCredentialIsolatedRequest(async (staffRequest) => {
         const staffSession = await loginViaApi(staffRequest, staffUser.email, staffUser.password)
         const enrollment = await enrollTotp(staffRequest, staffSession.token)
         const pending = await loginViaApi(staffRequest, staffUser.email, staffUser.password)
-        return { staffEnrollment: enrollment, staffPending: pending }
+        return { staffEnrollment: enrollment, staffPending: pending, staffToken: staffSession.token }
       })
       expect(staffPending.mfa_required, 'staff login of an enrolled user is challenged').toBe(true)
       const staffChallengeId = staffPending.challenge_id as string
@@ -116,10 +121,15 @@ test.describe('TC-SEC-PORTAL-016: staff and portal MFA audiences are isolated', 
         const customerMethodId = customerMethods.methods?.[0]?.id
         expect(typeof customerMethodId, 'customer TOTP method id').toBe('string')
 
-        const staffDelete = await apiRequest(request, 'DELETE', `/api/security/mfa/methods/${customerMethodId}`, {
-          token: adminToken,
+        await withCredentialIsolatedRequest(async (staffRequest) => {
+          const methodPath = `/api/security/mfa/methods/${customerMethodId}`
+          const unsteppedDelete = await apiRequest(staffRequest, 'DELETE', methodPath, { token: staffToken })
+          expect(unsteppedDelete.status()).toBe(403)
+          expect(await unsteppedDelete.json()).toMatchObject({ error: 'sudo_required' })
+
+          const steppedDelete = await fetchJson(staffRequest, 'DELETE', methodPath, { token: staffToken })
+          expect(steppedDelete.status, 'stepped-up staff route cannot delete a customer method').toBe(404)
         })
-        expect(staffDelete.status(), 'staff route cannot delete a customer method').toBe(404)
 
         const customerMethodsAfter = await readPortalMethods(portal, portalEnrollment.session)
         expect(customerMethodsAfter.methods?.map((method) => method.id), 'customer method is untouched').toEqual([customerMethodId])
@@ -128,6 +138,7 @@ test.describe('TC-SEC-PORTAL-016: staff and portal MFA audiences are isolated', 
       await deletePortalMfaUserFixture(request, adminToken, fixture)
       await deleteStaffMfaRows(staffUserId)
       await deleteUserFixture(request, adminToken, staffUserId)
+      await deleteRoleIfExists(request, adminToken, staffRoleId)
     }
   })
 })

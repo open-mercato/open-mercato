@@ -1,6 +1,8 @@
 export {
   SECRET_PLACEHOLDER,
   describeOptionsSchema,
+  filterDescribedOptions,
+  findUndescribedOptionKeys,
   maskSecrets,
   unmaskSecrets,
   type OptionField,

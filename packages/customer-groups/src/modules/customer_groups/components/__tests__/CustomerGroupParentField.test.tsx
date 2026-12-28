@@ -34,6 +34,23 @@ describe('CustomerGroupParentField cycle check', () => {
     mockedApiCall.mockReset()
   })
 
+  it('uses the validated chain for the depth warning without reading it twice', async () => {
+    for (const id of [4, 3, 2, 1]) {
+      mockedApiCall.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        result: { items: [{ id: String(id), name: 'Group', code: 'group', parent_id: id === 1 ? null : String(id - 1) }] },
+      } as Awaited<ReturnType<typeof apiCall>>)
+    }
+    const setValue = jest.fn()
+    const { rerender } = render(<CustomerGroupParentField value="" setValue={setValue} excludeId="self" />)
+    fireEvent.change(screen.getByTestId('parent-combobox'), { target: { value: '4' } })
+    await waitFor(() => expect(setValue).toHaveBeenCalledWith('4'))
+    rerender(<CustomerGroupParentField value="4" setValue={setValue} excludeId="self" />)
+    expect(await screen.findByText(/already deeply nested/)).toBeTruthy()
+    expect(mockedApiCall).toHaveBeenCalledTimes(4)
+  })
+
   it('reports a failed cycle-check lookup and keeps the selection for server-side validation', async () => {
     mockedApiCall.mockRejectedValue(new Error('network down'))
     const setValue = jest.fn()

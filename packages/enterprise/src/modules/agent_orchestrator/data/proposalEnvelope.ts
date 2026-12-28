@@ -14,13 +14,12 @@ import {
  * Pure helpers over the proposal envelope (`{ options[], rationale? }`).
  *
  * Server-safe and dependency-free like `agentIcons.ts`/`agentTags.ts`, so the runner,
- * the dispose command, the migration's runtime twin and the Caseload all read one
- * implementation. Every function tolerates an arbitrary `unknown` payload: a stored
+ * the dispose command and the Caseload all read one implementation. Every function tolerates an arbitrary `unknown` payload: a stored
  * row, an agent's declared OUTCOME object and an operator's edited payload all arrive
  * here unvalidated.
  */
 
-/** Id + label the single implicit option carries when a legacy `{ actions }` payload is lifted. */
+/** Id prefix + label an option gets when the agent omits its own. */
 export const IMPLICIT_OPTION_ID = 'primary'
 export const IMPLICIT_OPTION_LABEL = 'Proposal'
 
@@ -70,18 +69,6 @@ function buildOption(raw: unknown, index: number, fallbackLabel: string): Propos
 }
 
 /**
- * Coerce any proposal payload into the canonical envelope.
- *
- * The lift of a pre-envelope `{ actions, confidence, rationale }` payload is the exact
- * rule the backfill migration applies: one implicit option `primary` carrying the old
- * actions and confidence — EXCEPT when `actions` is empty, which becomes an empty
- * option set rather than an option that would fail `actions.min(1)`.
- *
- * Bounds are applied by clamping rather than rejection: a model that returns an
- * over-long rationale or an eleventh option must not lose its whole proposal to a
- * validation error the operator can do nothing about.
- */
-/**
  * What a persisted payload actually is, before anything tries to read options
  * out of it.
  *
@@ -130,6 +117,20 @@ export function isProposalPayloadUnreadable(raw: unknown): boolean {
   return proposalPayloadSource(raw).kind === 'unreadable'
 }
 
+/** True when a payload is an object carrying an `options` array — the only proposal shape. */
+export function hasProposalOptions(raw: unknown): boolean {
+  const source = proposalPayloadSource(raw)
+  return source.kind === 'record' && Array.isArray(source.record.options)
+}
+
+/**
+ * Coerce a proposal payload into the canonical envelope. A payload without an
+ * `options` array has no options.
+ *
+ * Bounds are applied by clamping rather than rejection: a model that returns an
+ * over-long rationale or an eleventh option must not lose its whole proposal to a
+ * validation error the operator can do nothing about.
+ */
 export function normalizeProposalEnvelope(raw: unknown, fallbackLabel?: string): AgentProposalPayload {
   const label = clampText(fallbackLabel, PROPOSAL_OPTION_LABEL_MAX) ?? IMPLICIT_OPTION_LABEL
   const source = proposalPayloadSource(raw)
@@ -147,20 +148,6 @@ export function normalizeProposalEnvelope(raw: unknown, fallbackLabel?: string):
       .map((entry, index) => buildOption(entry, index, label))
       .filter((option): option is ProposalOption => option !== null)
     return withRationale(dedupeOptionIds(options))
-  }
-
-  if (Array.isArray(record.actions)) {
-    const actions = readActions(record.actions)
-    if (actions.length === 0) return withRationale([])
-    const confidence = clampConfidence(record.confidence)
-    return withRationale([
-      {
-        id: IMPLICIT_OPTION_ID,
-        label,
-        actions,
-        ...(confidence !== undefined ? { confidence } : {}),
-      },
-    ])
   }
 
   return withRationale([])
@@ -215,20 +202,10 @@ export function listProposalOptionIds(payload: unknown): string[] {
  * Derived for display, still persisted for query: the traces `low-confidence` facet
  * filters on the indexed float column and a jsonb scan cannot replace it. The leader
  * option's confidence before disposition, the CHOSEN option's after.
- *
- * A payload carrying no option confidence at all falls back to a numeric top-level
- * `confidence` — the shape a pre-envelope agent OUTCOME declares — so lifting an
- * proposal result that proposes no concrete action does not silently null the
- * column the facet reads.
  */
 export function deriveEnvelopeConfidence(payload: unknown, selectedOptionId?: string | null): number | null {
   const option = selectedOptionId ? findProposalOption(payload, selectedOptionId) : leadProposalOption(payload)
-  if (option && typeof option.confidence === 'number') return option.confidence
-  if (isRecord(payload)) {
-    const fallback = clampConfidence(payload.confidence)
-    if (fallback !== undefined) return fallback
-  }
-  return null
+  return option && typeof option.confidence === 'number' ? option.confidence : null
 }
 
 /** The plan that runs for the chosen option — or, absent a choice, the leader's. */

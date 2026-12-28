@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { Client } from 'pg'
 import { MikroORM, type PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
+import { createRecordAccessFixture, RECORD_ACCESS_FIXTURE_MASK, type RecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import { BasicQueryEngine } from '@open-mercato/shared/lib/query/engine'
 import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 import { makeRuleTree } from '@open-mercato/shared/lib/query/advanced-filter-tree'
@@ -25,10 +26,12 @@ const mockActor = {
   roles: ['admin'],
 }
 
+const mockOrganizationIds = [mockActor.orgId]
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: async () => ({ resolve: mockResolve }) }))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: async () => mockActor, getAuthFromCookies: async () => mockActor }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: async () => ({ selectedId: mockActor.orgId, filterIds: [mockActor.orgId], allowedIds: [mockActor.orgId], tenantId: mockActor.tenantId }),
+  resolveOrganizationScopeForRequest: async () => ({ selectedId: mockActor.orgId, filterIds: mockOrganizationIds, allowedIds: mockOrganizationIds, tenantId: mockActor.tenantId }),
 }))
 
 const resources = [
@@ -114,18 +117,29 @@ postgresSuite('CRM advanced-filter request SQL measurements (#12231)', () => {
     }
   })
 
-  test.each(resources)('$name: preserves paginated contents and measures actual SQL', async (resource) => {
+  function configureEngine(mode: 'basic' | 'hybrid', access?: RecordAccessFixture) {
     if (!orm) throw new Error('[internal] measurement database was not initialized')
     const em = orm.em.fork()
-    const basic = new BasicQueryEngine(em, () => em.getKysely(), () => encryption)
-    const engine = new HybridQueryEngine(em, basic, undefined, undefined, () => encryption)
+    const queryHook = () => access?.queryHook
+    const fieldHook = () => access?.fieldHook
+    const basic = new BasicQueryEngine(em, () => em.getKysely(), () => encryption, queryHook, fieldHook)
+    const engine = mode === 'basic' ? basic : new HybridQueryEngine(
+      em, basic, undefined, undefined, () => encryption, undefined, queryHook, fieldHook,
+    )
     mockResolve.mockImplementation((name: string) => {
       if (name === 'em') return em
       if (name === 'queryEngine') return engine
       if (name === 'tenantEncryptionService') return encryption
+      if (name === 'accessScopeQueryHook') return queryHook() ?? null
+      if (name === 'accessScopeFieldHook') return fieldHook() ?? null
       if (name === 'rbacService') return { userHasAllFeatures: async () => true }
       throw new Error(`[internal] unregistered measurement dependency: ${name}`)
     })
+    return em
+  }
+
+  test.each(resources)('$name: preserves paginated contents and measures actual SQL', async (resource) => {
+    const em = configureEngine('hybrid')
     for (const scenario of ['ordinary', 'encrypted-exclusion']) {
       const total = scenario === 'ordinary' ? fixtureCount : includedCount
       for (const page of [1, 2, 3, 4]) {
@@ -167,5 +181,130 @@ postgresSuite('CRM advanced-filter request SQL measurements (#12231)', () => {
       }
     }
     if (process.env.OM_CRM_SQL_REPORT) writeFileSync(process.env.OM_CRM_SQL_REPORT, JSON.stringify({ fixtureCount, includedCount, pageSize, measurements }, null, 2) + '\n')
+  })
+
+  test.each(['basic', 'hybrid'] as const)('%s engine scopes profile filters before pagination across organizations', async (mode) => {
+    const access = createRecordAccessFixture({ decisions: { 'customers:customer_entity': { kind: 'unrestricted' } } })
+    const em = configureEngine(mode, access)
+    const scope = { tenantId: mockActor.tenantId, organizationId: mockActor.orgId }
+    const otherOrg = randomUUID()
+    const status = randomUUID()
+    const parent = em.create(customerEntities.CustomerEntity, {
+      ...scope, kind: 'company', displayName: 'Former parent', deletedAt: fixedTime,
+    })
+    const secondParent = em.create(customerEntities.CustomerEntity, {
+      ...scope, organizationId: otherOrg, kind: 'company', displayName: 'Second parent',
+    })
+    await em.flush()
+    const createCompany = (name: string, organizationId: string, domain: string, ownerOrg = scope.organizationId) => {
+      const entity = em.create(customerEntities.CustomerEntity, { ...scope, id: randomUUID(), kind: 'company', displayName: name, status, organizationId: ownerOrg })
+      em.create(customerEntities.CustomerCompanyProfile, {
+        ...scope, organizationId, entity, domain, taxId: 'DE001234567', parentCompanyId: ownerOrg === otherOrg ? secondParent.id : parent.id,
+      })
+      return entity.id
+    }
+    const second = createCompany('Second valid', otherOrg, 'match.example', otherOrg)
+    const valid = createCompany('In scope', scope.organizationId, 'match.example')
+    const invalid = createCompany('Mismatched', otherOrg, 'match.example')
+    const other = createCompany('Unrelated', scope.organizationId, 'other.example')
+    await em.flush()
+    mockOrganizationIds.push(otherOrg)
+    try {
+      const matching = async (filters: Record<string, string>, expected: string[], total = expected.length) => {
+        em.clear()
+        const query = new URLSearchParams({ status, ...filters })
+        const response = await getCompanies(new Request(`http://localhost/api/customers/companies?${query}`))
+        expect(response.status).toBe(200)
+        const payload = await response.json() as { items: Array<{ id: string; domain?: string; tax_id?: string; parent_company_id: string | null }>; total: number }
+        expect(payload.total).toBe(total)
+        expect(payload.items.map((row) => row.id).sort()).toEqual([...expected].sort())
+        return payload.items
+      }
+      const exportCompanies = async (filters: Record<string, string>, exportScope: 'view' | 'full' = 'view') => {
+        em.clear()
+        const query = new URLSearchParams({ status, ...filters, format: 'csv', exportScope })
+        const response = await getCompanies(new Request(`http://localhost/api/customers/companies?${query}`))
+        expect(response.status).toBe(200)
+        return response.text()
+      }
+      const direct = { parentCompanyId: parent.id }
+      const parentRule = makeRuleTree({ field: 'company_hierarchy.parent_company_id', operator: 'equals', value: parent.id })
+      const domainRule = makeRuleTree({ field: 'company_profile.domain', operator: 'equals', value: 'match.example' })
+      const empty = makeRuleTree({ field: 'company_hierarchy.parent_company_id', operator: 'is_empty', value: null })
+      const visible = await matching(direct, [valid, other])
+      expect(visible.find((row) => row.id === valid)).toMatchObject({ domain: 'match.example', tax_id: 'DE001234567', parent_company_id: parent.id })
+      const visibleExport = await exportCompanies(direct)
+      expect(visibleExport).toContain('match.example')
+      expect(visibleExport).toContain('DE001234567')
+      expect(visibleExport).toContain(parent.id)
+      expect(visibleExport).not.toContain('Second valid')
+      expect(visibleExport.split(/\r?\n/, 1)[0]).toMatch(/Tax Id.*Parent Company Id/)
+      await matching({ ...direct, id: invalid.toUpperCase() }, [])
+      await matching(serializeTree(parentRule), [valid, other])
+      await matching(serializeTree(domainRule), [valid, second])
+      await matching({ ...serializeTree(domainRule), page: '2', pageSize: '1', sortField: 'name', sortDir: 'asc' }, [second], 2)
+      await matching(serializeTree(empty), [invalid])
+      await matching({ ...direct, ...serializeTree(empty) }, [])
+      domainRule.root.combinator = 'or'
+      domainRule.root.children.push(...makeRuleTree({ field: 'display_name', operator: 'equals', value: 'Mismatched' }).root.children)
+      await matching(serializeTree(domainRule), [valid, invalid, second])
+
+      const absent = serializeTree(makeRuleTree({ field: 'company_profile.domain', operator: 'is_empty', value: null }))
+      access.setDecision('customers:customer_company_profile', { kind: 'deny', reason: 'fixture' })
+      const emptyParent = serializeTree(empty)
+      const hidden = await matching(emptyParent, [valid, invalid, second, other])
+      for (const row of hidden) {
+        expect(row.parent_company_id).toBeNull()
+        expect(row.domain).toBeUndefined()
+        expect(row.tax_id).toBeUndefined()
+      }
+      const hiddenExport = await exportCompanies(emptyParent)
+      expect(hiddenExport).toContain('In scope')
+      expect(hiddenExport).not.toContain('match.example')
+      expect(hiddenExport).not.toContain('DE001234567')
+      expect(hiddenExport).not.toContain(parent.id)
+      await matching(absent, [valid, invalid, second, other])
+      await matching({ ...direct, ...serializeTree(empty) }, [])
+      await matching(direct, [])
+      await matching(serializeTree(parentRule), [])
+      access.setDecision('customers:customer_company_profile', {
+        kind: 'terms', terms: [{ op: 'eq', column: 'organization_id', value: otherOrg }], fingerprint: otherOrg,
+      })
+      access.setFieldLevels('customers:customer_company_profile', { id: 'hidden', entity_id: 'hidden', domain: 'masked', tax_id: 'hidden' })
+      const restricted = await matching({}, [valid, invalid, second, other])
+      const allowed = restricted.find((row) => row.id === second)
+      expect(allowed).toMatchObject({ domain: RECORD_ACCESS_FIXTURE_MASK, parent_company_id: secondParent.id })
+      expect(allowed).not.toHaveProperty('tax_id')
+      for (const row of restricted.filter((item) => item.id !== second)) {
+        expect(row.parent_company_id).toBeNull()
+        expect(row.domain).toBeUndefined()
+      }
+      const restrictedExport = await exportCompanies({}, 'full')
+      const childRow = restrictedExport.split(/\r?\n/).find((row) => row.includes(second))
+      expect(childRow).toContain(secondParent.id)
+      expect(childRow).toContain(RECORD_ACCESS_FIXTURE_MASK)
+      expect(restrictedExport).not.toContain(parent.id)
+      expect(restrictedExport).not.toContain('match.example')
+      expect(restrictedExport).not.toContain('DE001234567')
+      const expectDenied = async (filters: Record<string, string>) => {
+        const query = new URLSearchParams({ status, ...filters })
+        const response = await getCompanies(new Request(`http://localhost/api/customers/companies?${query}`))
+        expect(response.status).toBe(403)
+      }
+      await expectDenied(absent)
+      await expectDenied(serializeTree(domainRule))
+      access.setFieldLevels('customers:customer_company_profile', { parent_company_id: 'masked' })
+      const maskedParent = await matching({ id: second }, [second])
+      expect(maskedParent[0].parent_company_id).toBeNull()
+      access.setFieldLevels('customers:customer_company_profile', { parent_company_id: 'hidden' })
+      const hiddenParent = await matching({ id: second }, [second])
+      expect(hiddenParent[0]).not.toHaveProperty('parent_company_id')
+      await expectDenied(direct)
+      await expectDenied(emptyParent)
+      access.setFieldLevels('customers:customer_entity', { 'company_profile.domain': 'hidden' })
+      await expectDenied(absent)
+    } finally {
+      mockOrganizationIds.pop()
+    }
   })
 })

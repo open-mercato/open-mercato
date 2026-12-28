@@ -14,8 +14,10 @@ import { EmptyState } from '@open-mercato/ui/backend/EmptyState'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
 import { Button } from '@open-mercato/ui/primitives/button'
 import {
   Select,
@@ -30,7 +32,7 @@ import { extensionPoints } from '@open-mercato/core/modules/wms/extension-points
 import { CreateAsnDialog } from './CreateAsnDialog'
 import { asnStatusVariant } from './inboundStatusUi'
 import { useWmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
-import { loadWarehouseOptions, resolveWarehouseLabel } from './inventoryMutationLoaders'
+import { loadWarehouseOptions, resolveWarehouseLabels } from './inventoryMutationLoaders'
 
 type AsnRow = {
   id: string
@@ -69,8 +71,17 @@ export default function WmsAsnsListPage() {
   const [warehouseId, setWarehouseId] = React.useState('')
   const [warehouseOptions, setWarehouseOptions] = React.useState<Array<{ value: string; label: string }>>([])
   const [warehouseLabels, setWarehouseLabels] = React.useState<Record<string, string>>({})
+  const requestedWarehouseIdsRef = React.useRef<Set<string>>(new Set())
+  const mountedRef = React.useRef(true)
   const [sorting, setSorting] = React.useState<SortingState>([{ id: 'expectedAt', desc: false }])
   const [createOpen, setCreateOpen] = React.useState(false)
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   React.useEffect(() => {
     setStatusFilter(statusFromUrl)
@@ -85,16 +96,6 @@ export default function WmsAsnsListPage() {
       cancelled = true
     }
   }, [])
-
-  const dateFormatter = React.useMemo(
-    () =>
-      new Intl.DateTimeFormat(locale, {
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }),
-    [locale],
-  )
 
   const queryKey = React.useMemo(
     () => ['wms-asns-list', page, search, statusFilter, warehouseId, sorting, queueOpen],
@@ -125,31 +126,43 @@ export default function WmsAsnsListPage() {
   })
 
   React.useEffect(() => {
-    const ids = Array.from(
+    const missingIds = Array.from(
       new Set(
         (asnsQuery.data?.items ?? [])
           .map((row) => row.warehouse_id)
-          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+          .filter(
+            (id): id is string =>
+              typeof id === 'string' &&
+              id.length > 0 &&
+              !requestedWarehouseIdsRef.current.has(id),
+          ),
       ),
     )
-    if (ids.length === 0) return
-    let cancelled = false
-    void Promise.all(ids.map(async (id) => [id, await resolveWarehouseLabel(id)] as const)).then(
-      (entries) => {
-        if (cancelled) return
-        setWarehouseLabels((prev) => {
-          const next = { ...prev }
-          for (const [id, label] of entries) {
-            if (label) next[id] = label
+    if (missingIds.length === 0) return
+    for (const id of missingIds) requestedWarehouseIdsRef.current.add(id)
+    void resolveWarehouseLabels(missingIds)
+      .then((labels) => {
+        if (!mountedRef.current) return
+        const resolvedLabels: Record<string, string> = {}
+        let hasLabels = false
+        for (const id of missingIds) {
+          const label = labels[id] ?? labels[id.trim()]
+          if (label) {
+            resolvedLabels[id] = label
+            hasLabels = true
+          } else {
+            requestedWarehouseIdsRef.current.delete(id)
           }
-          return next
-        })
-      },
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [asnsQuery.data?.items])
+        }
+        if (!hasLabels) return
+        setWarehouseLabels((prev) => ({ ...prev, ...resolvedLabels }))
+      })
+      .catch((error) => {
+        if (!(error instanceof ForbiddenError)) {
+          for (const id of missingIds) requestedWarehouseIdsRef.current.delete(id)
+        }
+      })
+  }, [asnsQuery.data?.items, asnsQuery.dataUpdatedAt])
 
   const statusLabel = React.useCallback(
     (status: string) => t(`wms.backend.asns.status.${status}`, status),
@@ -207,15 +220,12 @@ export default function WmsAsnsListPage() {
         header: t('wms.backend.asns.columns.expectedAt', 'Expected'),
         enableSorting: true,
         cell: ({ row }) => {
-          const value = row.original.expected_at
-          if (!value) return '—'
-          const date = new Date(value)
-          if (Number.isNaN(date.getTime())) return '—'
-          return dateFormatter.format(date)
+          // A day picked in a date input, stored as UTC midnight: read it in UTC.
+          return formatDisplayDate(toUtcDateInputValue(row.original.expected_at), locale) ?? '—'
         },
       },
     ],
-    [dateFormatter, statusLabel, t, warehouseLabels],
+    [locale, statusLabel, t, warehouseLabels],
   )
 
   const rowActions = React.useCallback(
@@ -232,6 +242,12 @@ export default function WmsAsnsListPage() {
     ),
     [router, t],
   )
+
+  const createOpenerRef = React.useRef<HTMLButtonElement | null>(null)
+  const openCreateDialog = (event: React.MouseEvent<HTMLButtonElement>) => {
+    createOpenerRef.current = event.currentTarget
+    setCreateOpen(true)
+  }
 
   const title = queueOpen
     ? t('wms.backend.receiving.title', 'Receiving queue')
@@ -259,7 +275,7 @@ export default function WmsAsnsListPage() {
                 </Button>
               ) : null}
               {access.canManageAsn ? (
-                <Button type="button" onClick={() => setCreateOpen(true)}>
+                <Button type="button" onClick={openCreateDialog}>
                   <PackagePlus className="size-4" />
                   {t('wms.backend.asns.actions.create', 'Create ASN')}
                 </Button>
@@ -380,7 +396,7 @@ export default function WmsAsnsListPage() {
                   )}
                   actions={
                     access.canManageAsn ? (
-                      <Button type="button" size="sm" onClick={() => setCreateOpen(true)}>
+                      <Button type="button" size="sm" onClick={openCreateDialog}>
                         {t('wms.backend.asns.actions.create', 'Create ASN')}
                       </Button>
                     ) : null
@@ -396,6 +412,7 @@ export default function WmsAsnsListPage() {
         <CreateAsnDialog
           open={createOpen}
           onOpenChange={setCreateOpen}
+          openerRef={createOpenerRef}
           access={access}
           onCreated={(asnId) => router.push(`/backend/wms/asns/${encodeURIComponent(asnId)}`)}
         />

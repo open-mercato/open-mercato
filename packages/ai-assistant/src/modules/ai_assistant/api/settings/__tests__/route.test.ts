@@ -1,3 +1,8 @@
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
+}))
+
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,12 +28,14 @@ jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
 const authMock = jest.fn()
 const userHasAllFeaturesMock = jest.fn()
 const createRequestContainerMock = jest.fn()
+const getSnapshotMock = jest.fn().mockResolvedValue(null)
 const upsertDefaultMock = jest.fn()
 const clearDefaultMock = jest.fn()
 const getDefaultMock = jest.fn()
 const getExactMock = jest.fn()
 const resolveModelMock = jest.fn()
 const listAgentsMock = jest.fn()
+const resolveAllowRuntimeOverrideMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
@@ -45,6 +52,7 @@ jest.mock('../../../data/repositories/AiAgentRuntimeOverrideRepository', () => {
       clearDefault: clearDefaultMock,
       getDefault: getDefaultMock,
       getExact: getExactMock,
+      listForAgents: async (_ctx: unknown, ids: string[]) => new Map(await Promise.all(ids.map(async id => [id, await getExactMock()]))),
     })),
     AiAgentRuntimeOverrideValidationError: class AiAgentRuntimeOverrideValidationError extends Error {
       constructor(message: string) {
@@ -66,7 +74,7 @@ jest.mock('../../../lib/baseurl-allowlist', () => ({
 
 jest.mock('../../../data/repositories/AiTenantModelAllowlistRepository', () => ({
   AiTenantModelAllowlistRepository: jest.fn().mockImplementation(() => ({
-    getSnapshot: jest.fn().mockResolvedValue(null),
+    getSnapshot: getSnapshotMock,
   })),
 }))
 
@@ -99,9 +107,20 @@ jest.mock('../../../lib/model-factory', () => ({
   createModelFactory: jest.fn(() => ({
     resolveModel: (...args: unknown[]) => resolveModelMock(...args),
   })),
-  resolveAllowRuntimeOverride: jest.fn(() => true),
+  resolveAllowRuntimeOverride: (...args: unknown[]) => resolveAllowRuntimeOverrideMock(...args),
 }))
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/i18n/server'),
+  resolveTranslations: async () => {
+    const { createTranslator, createFallbackTranslator } = jest.requireActual('@open-mercato/shared/lib/i18n/translate')
+    const dict = jest.requireActual('../../../i18n/pl.json')
+    return { t: createTranslator(dict), translate: createFallbackTranslator(dict) }
+  },
+}))
+
+import { AiModelFactoryError } from '../../../lib/model-factory'
+import { NextRequest } from 'next/server'
 import { llmProviderRegistry } from '@open-mercato/shared/lib/ai/llm-provider-registry'
 import { GET, PUT, DELETE } from '../route'
 
@@ -111,6 +130,7 @@ const actualBaseurlAllowlist = jest.requireActual<typeof import('../../../lib/ba
 
 beforeEach(() => {
   listAgentsMock.mockReturnValue([])
+  resolveAllowRuntimeOverrideMock.mockImplementation((agent: { allowRuntimeOverride?: boolean }) => agent.allowRuntimeOverride !== false)
   resolveModelMock.mockImplementation(() => ({
     providerId: 'openai',
     modelId: 'gpt-4o-mini',
@@ -195,6 +215,26 @@ describe('PUT /api/ai_assistant/settings', () => {
     const response = await PUT(buildRequest('PUT', 'not-json') as any)
 
     expect(response.status).toBe(400)
+  })
+
+  it('returns a localized service error when the tenant allowlist is unavailable', async () => {
+    getSnapshotMock.mockRejectedValueOnce(new Error('Failed to read tenant allowlist'))
+    const response = await PUT(buildRequest('PUT', { modelId: 'gpt-5-mini' }) as NextRequest)
+
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: 'Wybór modelu jest niedostępny.' })
+    expect(upsertDefaultMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps the factory error code when localizing a rejected model selection', async () => {
+    upsertDefaultMock.mockRejectedValueOnce(new AiModelFactoryError('allowlist_no_allowed_model', 'Internal detail'))
+    const response = await PUT(buildRequest('PUT', { modelId: 'gpt-5-mini' }) as NextRequest)
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      code: 'allowlist_no_allowed_model',
+      error: 'Wybór modelu jest niedostępny.',
+    })
   })
 
   it('upserts the override and returns the saved row on success', async () => {
@@ -505,6 +545,7 @@ describe('GET /api/ai_assistant/settings', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     originalEnv = { ...process.env }
+    readBaseurlAllowlistMock.mockImplementation(actualBaseurlAllowlist.readBaseurlAllowlist)
     consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
     authMock.mockResolvedValue({ sub: 'user-1', tenantId: null, orgId: null })
     createRequestContainerMock.mockResolvedValue({ resolve: () => null })
@@ -620,14 +661,30 @@ describe('GET /api/ai_assistant/settings', () => {
     it('resolves without a stored baseURL the allowlist no longer permits, but still shows the saved value', async () => {
       process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'settings-proxy.example.invalid'
 
-      const response = await GET(new Request('http://localhost/api/ai_assistant/settings') as any)
+      const response = await GET(new NextRequest('http://localhost/api/ai_assistant/settings'))
       const json = await response.json()
 
       expect(response.status).toBe(200)
-      expect(json.resolvedDefault.baseURL).toBeNull()
-      expect(json.agents[0].baseURL).toBeNull()
+      expect(json.resolvedDefault).toMatchObject({ baseURL: null, baseURLBlocked: true })
+      expect(json.agents[0]).toMatchObject({ baseURL: null, baseURLBlocked: true })
       expect(json.tenantOverride.baseURL).toBe('http://settings-proxy.example.invalid/v1')
       expect(json.agents[0].override.baseURL).toBe('https://settings-proxy.example.invalid:8443/v1')
+    })
+
+    it('shows an inherited blocked endpoint only for agents that use runtime overrides', async () => {
+      process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'settings-proxy.example.invalid'
+      getExactMock.mockResolvedValue(null)
+      listAgentsMock.mockReturnValue([
+        { id: 'customers.assistant', moduleId: 'customers' },
+        { id: 'customers.fixed', moduleId: 'customers', allowRuntimeOverride: false },
+      ])
+
+      const response = await GET(new NextRequest('http://localhost/api/ai_assistant/settings'))
+      const { agents } = await response.json()
+
+      expect(agents[0]).toMatchObject({ baseURL: null, baseURLBlocked: true, override: null })
+      expect(agents[1]).toMatchObject({ allowRuntimeOverride: false, override: null })
+      expect(agents[1]).not.toHaveProperty('baseURLBlocked')
     })
 
     it('keeps a stored baseURL that still matches an explicit origin entry', async () => {
@@ -639,7 +696,8 @@ describe('GET /api/ai_assistant/settings', () => {
 
       expect(response.status).toBe(200)
       expect(json.resolvedDefault.baseURL).toBe('http://settings-proxy.example.invalid/v1')
-      expect(json.agents[0].baseURL).toBeNull()
+      expect(json.resolvedDefault).not.toHaveProperty('baseURLBlocked')
+      expect(json.agents[0]).toMatchObject({ baseURL: null, baseURLBlocked: true })
     })
   })
 })

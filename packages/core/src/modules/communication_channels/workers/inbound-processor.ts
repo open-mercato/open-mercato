@@ -36,6 +36,7 @@ export const metadata: WorkerMeta = {
 
 type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string) => T
+  container?: unknown
 }
 
 /**
@@ -81,7 +82,7 @@ export default async function handle(
   // shape CommandBus uses (`container.resolve(...)`). We cast to AwilixContainer because
   // CommandRuntimeContext requires that exact type; in practice CommandBus only touches
   // `.resolve`, mirroring the pattern in `inbox_ops/lib/messagesIntegration.ts:148`.
-  const containerProxy = { resolve: ctx.resolve.bind(ctx) }
+  const containerProxy = ctx.container ?? { resolve: ctx.resolve.bind(ctx) }
   const commandCtx = {
     container: containerProxy as never,
     auth: null,

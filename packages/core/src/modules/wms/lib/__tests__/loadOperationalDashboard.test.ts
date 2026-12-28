@@ -18,6 +18,7 @@ import {
 import {
   buildDailyBuckets,
   buildExpiryLotRows,
+  buildMonthlyMovementTrends,
   computeLowStockCounts,
   loadOperationalDashboard,
   mapDailyCountsToSparkline,
@@ -86,6 +87,91 @@ describe('loadOperationalDashboard helpers', () => {
     expect(
       computeLowStockCounts(profiles, balances, '11111111-1111-4111-8111-111111111111'),
     ).toEqual({
+      lowStockCount: 1,
+      reorderCriticalCount: 1,
+    })
+  })
+
+  it('computeLowStockCounts counts reorder critical at or below safety stock above the reorder point', () => {
+    const profiles = [makeProfile({ reorderPoint: '2', safetyStock: '5' })]
+    const balances = [
+      makeBalance({ quantityOnHand: '3' }),
+      makeBalance({ warehouseId: '22222222-2222-4222-8222-222222222222', quantityOnHand: '5' }),
+      makeBalance({ warehouseId: '33333333-3333-4333-8333-333333333333', quantityOnHand: '6' }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 0,
+      reorderCriticalCount: 2,
+    })
+  })
+
+  it('computeLowStockCounts does not count reorder critical without a safety stock', () => {
+    const profiles = [makeProfile({ reorderPoint: '5', safetyStock: '0' })]
+    const balances = [makeBalance({ quantityOnHand: '0' })]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 1,
+      reorderCriticalCount: 0,
+    })
+  })
+
+  it('computeLowStockCounts skips warehouses where a variant has no balance rows', () => {
+    const firstWarehouseId = '11111111-1111-4111-8111-111111111111'
+    const secondWarehouseId = '22222222-2222-4222-8222-222222222222'
+    const stockedVariantId = '44444444-4444-4444-8444-444444444444'
+    const otherVariantId = '66666666-6666-4666-8666-666666666666'
+    const profiles = [
+      makeProfile({ catalogVariantId: stockedVariantId }),
+      makeProfile({ catalogVariantId: otherVariantId }),
+    ]
+    const balances = [
+      makeBalance({ catalogVariantId: stockedVariantId, warehouseId: firstWarehouseId, quantityOnHand: '10' }),
+      makeBalance({ catalogVariantId: otherVariantId, warehouseId: secondWarehouseId, quantityOnHand: '10' }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 0,
+      reorderCriticalCount: 0,
+    })
+    expect(computeLowStockCounts(profiles, balances, secondWarehouseId)).toEqual({
+      lowStockCount: 0,
+      reorderCriticalCount: 0,
+    })
+  })
+
+  it('computeLowStockCounts still counts a depleted balance row in its warehouse', () => {
+    const warehouseId = '22222222-2222-4222-8222-222222222222'
+    const profiles = [makeProfile()]
+    const balances = [makeBalance({ warehouseId, quantityOnHand: '0' })]
+
+    expect(computeLowStockCounts(profiles, balances, warehouseId)).toEqual({
+      lowStockCount: 1,
+      reorderCriticalCount: 1,
+    })
+  })
+
+  it('computeLowStockCounts ignores staging and dock stock, like the low-stock balance filter', () => {
+    const profiles = [makeProfile({ reorderPoint: '5', safetyStock: '0' })]
+    const balances = [
+      makeBalance({ quantityOnHand: '2', location: { type: 'bin' } as InventoryBalance['location'] }),
+      makeBalance({ quantityOnHand: '30', location: { type: 'dock' } as InventoryBalance['location'] }),
+      makeBalance({ quantityOnHand: '20', location: { type: 'staging' } as InventoryBalance['location'] }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
+      lowStockCount: 1,
+      reorderCriticalCount: 0,
+    })
+  })
+
+  it('computeLowStockCounts counts a variant whose only stock is on a dock', () => {
+    const profiles = [makeProfile({ reorderPoint: '5', safetyStock: '1' })]
+    const balances = [
+      makeBalance({ quantityOnHand: '50', location: { type: 'dock' } as InventoryBalance['location'] }),
+    ]
+
+    expect(computeLowStockCounts(profiles, balances)).toEqual({
       lowStockCount: 1,
       reorderCriticalCount: 1,
     })
@@ -327,8 +413,6 @@ describe('loadOperationalDashboard helpers', () => {
     jest.useFakeTimers()
     jest.setSystemTime(now)
 
-    const profile = makeProfile()
-    const balance = makeBalance()
     const movement = {
       id: '99999999-9999-4999-8999-999999999999',
       type: 'receipt',
@@ -344,26 +428,30 @@ describe('loadOperationalDashboard helpers', () => {
     } as InventoryMovement
 
     findWithDecryptionMock.mockImplementation(async (_em, entity) => {
-      if (entity === ProductInventoryProfile) return [profile]
-      if (entity === InventoryBalance) return [balance]
-      if (entity === InventoryReservation) return [] as InventoryReservation[]
       if (entity === InventoryMovement) return [movement]
       return []
     })
 
-    const execute = jest
-      .fn()
-      .mockResolvedValueOnce([{ count: 2 }])
-      .mockResolvedValueOnce([{ count: 1 }])
-      .mockResolvedValueOnce([{ count: 0 }])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
-      .mockResolvedValue([])
+    const execute = jest.fn().mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (sql.includes('as low_stock_count')) {
+        return [{ low_stock_count: 1, reorder_critical_count: 1 }]
+      }
+      if (sql.includes('from wms_inventory_reservations') && !sql.includes('generate_series')) {
+        return [{ count: 3 }]
+      }
+      if (sql.includes('performed_at >= ? and performed_at < ?')) {
+        const start = params?.[2] as Date | undefined
+        if (start?.toISOString() === '2026-05-28T00:00:00.000Z') return [{ count: 2 }]
+        if (start?.toISOString() === '2026-05-27T00:00:00.000Z') return [{ count: 1 }]
+      }
+      if (sql.includes('count(distinct l.id)')) {
+        return [{ count: 0 }]
+      }
+      if (sql.includes('quantity < 0') && sql.includes('as day')) {
+        return [{ day: new Date('2026-05-28T00:00:00.000Z'), count: 4 }]
+      }
+      return []
+    })
 
     const em = {
       getConnection: () => ({ execute }),
@@ -376,7 +464,19 @@ describe('loadOperationalDashboard helpers', () => {
 
     expect(payload.kpis).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ id: 'lowStock', count: 1, deltaSinceYesterday: null }),
+        expect.objectContaining({
+          id: 'lowStock',
+          count: 1,
+          deltaSinceYesterday: null,
+          sparkline: [0, 0, 0, 0, 0, 0, 4],
+        }),
+        expect.objectContaining({
+          id: 'reorderCritical',
+          count: 1,
+          deltaSinceYesterday: null,
+          sparkline: [0, 0, 0, 0, 0, 0, 4],
+        }),
+        expect.objectContaining({ id: 'agingReservations', count: 3, deltaSinceYesterday: null }),
         expect.objectContaining({ id: 'pastDue', count: 0, deltaSinceYesterday: null }),
         expect.objectContaining({ id: 'todaysMoves', count: 2, deltaSinceYesterday: 1 }),
       ]),
@@ -389,19 +489,30 @@ describe('loadOperationalDashboard helpers', () => {
       source: null,
     })
     expect(payload.expiryLots).toEqual([])
-    expect(findWithDecryptionMock).toHaveBeenCalledWith(
-      expect.anything(),
-      ProductInventoryProfile,
-      expect.objectContaining({
-        organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-        tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-      }),
-      undefined,
-      expect.objectContaining({
-        organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-        tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-      }),
+    expect(payload.monthlyTrends).toHaveLength(6)
+    expect(payload.monthlyTrends[0]).toEqual({
+      month: 'Dec',
+      monthStart: '2025-12-01T00:00:00.000Z',
+      receive: 0,
+      allocate: 0,
+    })
+    expect(payload.monthlyTrends[5]).toEqual({
+      month: 'May',
+      monthStart: '2026-05-01T00:00:00.000Z',
+      receive: 0,
+      allocate: 0,
+    })
+
+    const queriedEntities = findWithDecryptionMock.mock.calls.map((call) => call[1])
+    expect(queriedEntities).toEqual([InventoryMovement])
+    expect(queriedEntities).not.toContain(ProductInventoryProfile)
+    expect(queriedEntities).not.toContain(InventoryBalance)
+    expect(queriedEntities).not.toContain(InventoryReservation)
+
+    const negativeAdjustDailyCalls = execute.mock.calls.filter(
+      (call) => String(call[0]).includes('as day') && String(call[0]).includes('quantity < 0'),
     )
+    expect(negativeAdjustDailyCalls).toHaveLength(1)
 
     jest.useRealTimers()
   })
@@ -469,26 +580,23 @@ describe('loadOperationalDashboard helpers', () => {
     jest.useRealTimers()
   })
 
-  it('loadOperationalDashboard counts low stock for variants covered by a product-level profile', async () => {
-    const productId = '55555555-5555-4555-8555-555555555555'
-    const variantId = '44444444-4444-4444-8444-444444444444'
-    const profile = makeProfile({
-      catalogProductId: productId,
-      catalogVariantId: null,
-      reorderPoint: '10',
-      safetyStock: '5',
-    })
-    const balance = makeBalance({ catalogVariantId: variantId, quantityOnHand: '2' })
+  it('loadOperationalDashboard aggregates low stock and aging reservations in SQL without hydrating balances, profiles, or reservations', async () => {
+    const now = new Date('2026-05-28T12:00:00.000Z')
+    jest.useFakeTimers()
+    jest.setSystemTime(now)
 
-    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
-      if (entity === ProductInventoryProfile) return [profile]
-      if (entity === InventoryBalance) return [balance]
-      return []
-    })
+    const warehouseId = '11111111-1111-4111-8111-111111111111'
+    const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const tenantId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    findOneWithDecryptionMock.mockResolvedValue({ id: warehouseId } as Warehouse)
+    findWithDecryptionMock.mockResolvedValue([])
 
     const execute = jest.fn().mockImplementation(async (sql: string) => {
-      if (sql.includes('select id, product_id from catalog_product_variants')) {
-        return [{ id: variantId, product_id: productId }]
+      if (sql.includes('as low_stock_count')) {
+        return [{ low_stock_count: 4, reorder_critical_count: 2 }]
+      }
+      if (sql.includes('from wms_inventory_reservations') && !sql.includes('generate_series')) {
+        return [{ count: 7 }]
       }
       return []
     })
@@ -497,24 +605,72 @@ describe('loadOperationalDashboard helpers', () => {
     } as never
 
     const payload = await loadOperationalDashboard(em, {
-      organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-      tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      organizationId: orgId,
+      tenantId,
+      warehouseId,
     })
 
     expect(payload.kpis).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ id: 'lowStock', count: 1 }),
-        expect.objectContaining({ id: 'reorderCritical', count: 1 }),
+        expect.objectContaining({ id: 'lowStock', count: 4 }),
+        expect.objectContaining({ id: 'reorderCritical', count: 2 }),
+        expect.objectContaining({ id: 'agingReservations', count: 7 }),
       ]),
     )
-    const variantLookup = execute.mock.calls.find((call) =>
-      String(call[0]).includes('select id, product_id from catalog_product_variants'),
-    )
-    expect(variantLookup?.[1]).toEqual([
-      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-      productId,
+
+    const lowStockCall = execute.mock.calls.find((call) => String(call[0]).includes('as low_stock_count'))
+    const lowStockSql = String(lowStockCall?.[0])
+    expect(lowStockSql).toContain('from wms_inventory_balances b')
+    expect(lowStockSql).toContain('left join wms_warehouse_locations l')
+    expect(lowStockSql).toContain('l.deleted_at is not null')
+    expect(lowStockSql).toContain('left join wms_warehouses w')
+    expect(lowStockSql).toContain('w.is_active is false')
+    expect(lowStockSql).toContain('w.deleted_at is not null')
+    expect(lowStockSql).toContain('left join wms_inventory_lots lot')
+    expect(lowStockSql).toContain("lot.status is distinct from 'available'")
+    expect(lowStockSql).toContain('lot.deleted_at is not null')
+    expect(lowStockSql).toContain('lot.expires_at <= ?')
+    expect(lowStockSql).toContain('left join wms_product_inventory_profiles vp')
+    expect(lowStockSql).toContain('left join catalog_product_variants v')
+    expect(lowStockSql).toContain('left join wms_product_inventory_profiles pp')
+    expect(lowStockSql).toContain('and b.warehouse_id = ?')
+    expect(lowStockCall?.[1]).toEqual([
+      'staging',
+      'dock',
+      now,
+      orgId,
+      tenantId,
+      warehouseId,
+      orgId,
+      tenantId,
+      orgId,
+      tenantId,
+      orgId,
+      tenantId,
     ])
+
+    const agingCall = execute.mock.calls.find(
+      (call) =>
+        String(call[0]).includes('from wms_inventory_reservations') &&
+        !String(call[0]).includes('generate_series'),
+    )
+    const agingSql = String(agingCall?.[0])
+    expect(agingSql).toContain("status = 'active'")
+    expect(agingSql).toContain('created_at <= ?')
+    expect(agingSql).toContain('and warehouse_id = ?')
+    expect(agingCall?.[1]).toEqual([
+      orgId,
+      tenantId,
+      new Date('2026-05-21T00:00:00.000Z'),
+      warehouseId,
+    ])
+
+    const queriedEntities = findWithDecryptionMock.mock.calls.map((call) => call[1])
+    expect(queriedEntities).not.toContain(ProductInventoryProfile)
+    expect(queriedEntities).not.toContain(InventoryBalance)
+    expect(queriedEntities).not.toContain(InventoryReservation)
+
+    jest.useRealTimers()
   })
 
   it('loadOperationalDashboard counts every expiring-soon lot with available stock beyond the 100-row lot fetch', async () => {
@@ -614,13 +770,170 @@ describe('loadOperationalDashboard helpers', () => {
     jest.useRealTimers()
   })
 
+  it('buildMonthlyMovementTrends keys buckets by UTC year-month across a year boundary and emits ISO monthStart', () => {
+    const now = new Date('2026-02-15T12:00:00.000Z')
+    const trends = buildMonthlyMovementTrends(
+      [
+        // Same calendar month name as 2026-02 but prior year: must not collide into 2026-02.
+        { month_start: new Date('2025-02-01T00:00:00.000Z'), type: 'receipt', count: 99 },
+        { month_start: '2025-11-01T00:00:00.000Z', type: 'receipt', count: 4 },
+        { month_start: '2025-11-01T00:00:00.000Z', type: 'return_receive', count: '2' },
+        { month_start: new Date('2025-12-01T00:00:00.000Z'), type: 'pick', count: 5 },
+        { month_start: new Date('2026-01-01T00:00:00.000Z'), type: 'pack', count: 3 },
+        { month_start: '2026-02-01T00:00:00.000Z', type: 'receipt', count: 7 },
+      ],
+      now,
+    )
+
+    expect(trends).toEqual([
+      { month: 'Sep', monthStart: '2025-09-01T00:00:00.000Z', receive: 0, allocate: 0 },
+      { month: 'Oct', monthStart: '2025-10-01T00:00:00.000Z', receive: 0, allocate: 0 },
+      { month: 'Nov', monthStart: '2025-11-01T00:00:00.000Z', receive: 6, allocate: 0 },
+      { month: 'Dec', monthStart: '2025-12-01T00:00:00.000Z', receive: 0, allocate: 5 },
+      { month: 'Jan', monthStart: '2026-01-01T00:00:00.000Z', receive: 0, allocate: 3 },
+      { month: 'Feb', monthStart: '2026-02-01T00:00:00.000Z', receive: 7, allocate: 0 },
+    ])
+  })
+
+  describe('loadOperationalDashboard expiry cards SQL queries', () => {
+    const now = new Date('2026-05-28T12:00:00.000Z')
+    const todayStart = new Date('2026-05-28T00:00:00.000Z')
+    const expiringCutoff = new Date('2026-06-27T00:00:00.000Z')
+    const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const tenantId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const warehouseA = '11111111-1111-4111-8111-111111111111'
+
+    beforeEach(() => {
+      jest.useFakeTimers()
+      jest.setSystemTime(now)
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    it('queries expiring-soon and past-due expiry card rows via SQL with positive summed availability, ordering, and limit', async () => {
+      findOneWithDecryptionMock.mockResolvedValue({ id: warehouseA } as Warehouse)
+      findWithDecryptionMock.mockResolvedValue([])
+
+      const execute = jest.fn().mockImplementation(async (sql: string) => {
+        if (sql.includes('as available_quantity') && sql.includes('l.expires_at >= ? and l.expires_at <= ?')) {
+          return [
+            {
+              id: 'stocked-soon',
+              lot_number: 'LOT-SOON',
+              sku: 'SKU-1',
+              catalog_variant_id: '44444444-4444-4444-8444-444444444444',
+              expires_at: new Date('2026-06-01T00:00:00.000Z'),
+              available_quantity: '4',
+              status: 'available',
+              updated_at: now,
+            },
+          ]
+        }
+        if (sql.includes('as available_quantity') && sql.includes('l.expires_at < ?')) {
+          return [
+            {
+              id: 'stocked-past',
+              lot_number: 'LOT-PAST',
+              sku: 'SKU-2',
+              catalog_variant_id: '55555555-5555-4555-8555-555555555555',
+              expires_at: '2026-05-01T00:00:00.000Z',
+              available_quantity: 2,
+              status: 'available',
+              updated_at: null,
+            },
+          ]
+        }
+        return []
+      })
+      const em = { getConnection: () => ({ execute }) } as never
+
+      const payload = await loadOperationalDashboard(em, {
+        organizationId: orgId,
+        tenantId,
+        warehouseId: warehouseA,
+      })
+
+      expect(payload.expiryLots).toEqual([
+        {
+          id: 'stocked-soon',
+          lotNumber: 'LOT-SOON',
+          sku: 'SKU-1',
+          catalogVariantId: '44444444-4444-4444-8444-444444444444',
+          expiresAt: '2026-06-01T00:00:00.000Z',
+          availableQuantity: 4,
+          status: 'available',
+          updatedAt: now.toISOString(),
+          category: 'expiringSoon',
+        },
+        {
+          id: 'stocked-past',
+          lotNumber: 'LOT-PAST',
+          sku: 'SKU-2',
+          catalogVariantId: '55555555-5555-4555-8555-555555555555',
+          expiresAt: '2026-05-01T00:00:00.000Z',
+          availableQuantity: 2,
+          status: 'available',
+          updatedAt: null,
+          category: 'pastDue',
+        },
+      ])
+
+      const expiringCall = execute.mock.calls.find(
+        (call) =>
+          String(call[0]).includes('as available_quantity') &&
+          String(call[0]).includes('l.expires_at >= ? and l.expires_at <= ?'),
+      )
+      const pastDueCall = execute.mock.calls.find(
+        (call) =>
+          String(call[0]).includes('as available_quantity') &&
+          String(call[0]).includes('l.expires_at < ?'),
+      )
+
+      for (const call of [expiringCall, pastDueCall]) {
+        const sql = String(call?.[0])
+        expect(sql).toContain('b.organization_id = l.organization_id')
+        expect(sql).toContain('b.tenant_id = l.tenant_id')
+        expect(sql).toContain("l.status = 'available'")
+        expect(sql).toContain('greatest(')
+        expect(sql).toContain('order by l.expires_at asc, l.id asc')
+        expect(sql).toContain('limit ?')
+        expect(sql).toContain('and b.warehouse_id = ?')
+      }
+      expect(expiringCall?.[1]).toEqual([orgId, tenantId, todayStart, expiringCutoff, warehouseA, 5])
+      expect(pastDueCall?.[1]).toEqual([orgId, tenantId, todayStart, warehouseA, 5])
+    })
+
+    it('omits warehouse filter on expiry card SQL queries when warehouseId is not set', async () => {
+      findWithDecryptionMock.mockResolvedValue([])
+      const execute = jest.fn().mockResolvedValue([])
+      const em = { getConnection: () => ({ execute }) } as never
+
+      await loadOperationalDashboard(em, {
+        organizationId: orgId,
+        tenantId,
+      })
+
+      const expiryCardCalls = execute.mock.calls.filter((call) =>
+        String(call[0]).includes('as available_quantity'),
+      )
+      expect(expiryCardCalls).toHaveLength(2)
+      for (const call of expiryCardCalls) {
+        expect(String(call[0])).not.toContain('b.warehouse_id = ?')
+      }
+      expect(expiryCardCalls[0]?.[1]).toEqual([orgId, tenantId, todayStart, expiringCutoff, 5])
+      expect(expiryCardCalls[1]?.[1]).toEqual([orgId, tenantId, todayStart, 5])
+    })
+  })
+
   it('startOfUtcDay normalizes timestamps to UTC midnight', () => {
     expect(startOfUtcDay(new Date('2026-05-28T23:59:59.000Z')).toISOString()).toBe(
       '2026-05-28T00:00:00.000Z',
     )
   })
 
-  it('loadPastDueDailyCounts joins balances with available stock without warehouse scope', async () => {
+  it('scopes both Past Due balance joins to the lot organization and tenant', async () => {
     const now = new Date('2026-05-28T12:00:00.000Z')
     jest.useFakeTimers()
     jest.setSystemTime(now)
@@ -643,14 +956,116 @@ describe('loadOperationalDashboard helpers', () => {
       tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
     })
 
-    const pastDueSparklineSql = execute.mock.calls
-      .map((call) => String(call[0]))
-      .find((sql) => sql.includes('expires_at < bucket.day') && sql.includes('generate_series'))
+    const queries = execute.mock.calls.map((call) => String(call[0]))
+    const pastDueKpiSql = queries.find((sql) =>
+      sql.includes('count(distinct l.id)') && sql.includes('l.expires_at < ?'),
+    )
+    expect(pastDueKpiSql).toContain('b.organization_id = l.organization_id')
+    expect(pastDueKpiSql).toContain('b.tenant_id = l.tenant_id')
+
+    const pastDueSparklineSql = queries.find((sql) =>
+      sql.includes('expires_at < bucket.day') && sql.includes('generate_series'),
+    )
 
     expect(pastDueSparklineSql).toBeDefined()
     expect(pastDueSparklineSql).toContain('join wms_inventory_balances b')
+    expect(pastDueSparklineSql).toContain('b.organization_id = l.organization_id')
+    expect(pastDueSparklineSql).toContain('b.tenant_id = l.tenant_id')
     expect(pastDueSparklineSql).toContain('quantity_allocated')
     expect(pastDueSparklineSql).not.toContain('b.warehouse_id = ?')
+
+    jest.useRealTimers()
+  })
+
+  it('loadExpiringSoonDailyCounts requires available stock like the expiring-soon KPI', async () => {
+    findWithDecryptionMock.mockResolvedValue([])
+    const execute = jest.fn().mockResolvedValue([])
+    const em = {
+      getConnection: () => ({ execute }),
+    } as never
+
+    await loadOperationalDashboard(em, {
+      organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    })
+
+    const expiringSoonSparklineSql = execute.mock.calls
+      .map((call) => String(call[0]))
+      .find((sql) => sql.includes('expires_at >= bucket.day') && sql.includes('generate_series'))
+
+    expect(expiringSoonSparklineSql).toBeDefined()
+    expect(expiringSoonSparklineSql).toContain('join wms_inventory_balances b')
+    expect(expiringSoonSparklineSql).toContain('quantity_allocated')
+    expect(expiringSoonSparklineSql).toContain('b.organization_id = l.organization_id')
+    expect(expiringSoonSparklineSql).toContain('b.tenant_id = l.tenant_id')
+    expect(expiringSoonSparklineSql).not.toContain('b.warehouse_id = ?')
+  })
+
+  it('loadExpiringSoonDailyCounts requires available stock in the selected warehouse', async () => {
+    const warehouseId = '11111111-1111-4111-8111-111111111111'
+    findOneWithDecryptionMock.mockResolvedValue({ id: warehouseId } as Warehouse)
+    findWithDecryptionMock.mockResolvedValue([])
+    const execute = jest.fn().mockResolvedValue([])
+    const em = {
+      getConnection: () => ({ execute }),
+    } as never
+
+    await loadOperationalDashboard(em, {
+      organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      warehouseId,
+    })
+
+    const expiringSoonSparklineCall = execute.mock.calls.find(
+      (call) => String(call[0]).includes('expires_at >= bucket.day') && String(call[0]).includes('generate_series'),
+    )
+
+    expect(String(expiringSoonSparklineCall?.[0])).toContain('quantity_allocated')
+    expect(String(expiringSoonSparklineCall?.[0])).toContain('b.organization_id = l.organization_id')
+    expect(String(expiringSoonSparklineCall?.[0])).toContain('b.tenant_id = l.tenant_id')
+    expect(String(expiringSoonSparklineCall?.[0])).toContain('b.warehouse_id = ?')
+    expect(expiringSoonSparklineCall?.[1]).toEqual([
+      expect.any(Date),
+      expect.any(Date),
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      warehouseId,
+    ])
+  })
+
+  it('uses explicit UTC truncation and fixed 24-hour intervals across all dashboard trend and sparkline queries', async () => {
+    const now = new Date('2026-05-28T12:00:00.000Z')
+    jest.useFakeTimers()
+    jest.setSystemTime(now)
+
+    findWithDecryptionMock.mockResolvedValue([])
+    const execute = jest.fn().mockResolvedValue([])
+    const em = {
+      getConnection: () => ({ execute }),
+    } as never
+
+    await loadOperationalDashboard(em, {
+      organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    })
+
+    const queries = execute.mock.calls.map((call) => String(call[0]))
+    const monthlySql = queries.find((sql) => sql.includes('as month_start'))
+    expect(monthlySql).toContain("date_trunc('month', performed_at, 'UTC')")
+
+    const movementDailySqls = queries.filter((sql) => sql.includes('as day') && sql.includes('wms_inventory_movements'))
+    expect(movementDailySqls).toHaveLength(2)
+    expect(movementDailySqls.filter((sql) => sql.includes('quantity < 0'))).toHaveLength(1)
+    for (const sql of movementDailySqls) {
+      expect(sql).toContain("date_trunc('day', performed_at, 'UTC')")
+    }
+
+    const seriesSqls = queries.filter((sql) => sql.includes('generate_series'))
+    expect(seriesSqls).toHaveLength(3)
+    for (const sql of seriesSqls) {
+      expect(sql).toContain("interval '24 hours'")
+      expect(sql).not.toMatch(/interval '\d+ days?'/i)
+    }
 
     jest.useRealTimers()
   })

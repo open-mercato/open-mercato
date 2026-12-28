@@ -5,7 +5,6 @@ import polish from '../../i18n/pl.json'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { getTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { SsoConfig } from '../../data/entities'
 import { emitSsoEvent } from '../../events'
 import type { SsoProviderRegistry } from '../../lib/registry'
@@ -45,20 +44,21 @@ function fixture(existing = true) {
     create: jest.fn((_entity: unknown, values: Record<string, unknown>) => Object.assign(config, values)),
     persist: jest.fn(), flush: jest.fn().mockResolvedValue(undefined),
     count: jest.fn().mockResolvedValue(0),
-    getConnection: jest.fn().mockReturnValue({ execute: jest.fn().mockResolvedValue([]) }),
+    execute: jest.fn().mockResolvedValue([]),
     transactional: jest.fn(),
   }
   em.persist.mockReturnValue(em)
   em.transactional.mockImplementation(async (callback: (transaction: EntityManager) => Promise<unknown>) => callback(em as unknown as EntityManager))
-  const authorization = { assertConfiguration: jest.fn().mockResolvedValue('tenant-1') }
-  const encryption = { encryptEntityPayload: jest.fn().mockResolvedValue({ clientSecretEnc: 'encrypted' }) }
+  const authorization = {
+    assertConfiguration: jest.fn().mockResolvedValue('tenant-1'),
+    assertFeature: jest.fn().mockResolvedValue('tenant-1'),
+  }
   const service = new SsoConfigService(
     em as unknown as EntityManager,
-    encryption as unknown as TenantDataEncryptionService,
     { resolve: jest.fn().mockReturnValue({ validateConfig: jest.fn().mockResolvedValue({ ok: true }) }) } as unknown as SsoProviderRegistry,
     authorization as unknown as SsoAuthorizationService,
   )
-  return { config, em, authorization, encryption, service }
+  return { config, em, authorization, service }
 }
 
 const createInput = {
@@ -109,10 +109,9 @@ describe('SSO configuration authority', () => {
     expect(emitSsoEvent).not.toHaveBeenCalled()
   })
   it('rejects a denied role mapping on create before persisting credentials or config', async () => {
-    const { service, authorization, encryption, em } = fixture(false)
+    const { service, authorization, em } = fixture(false)
     authorization.assertConfiguration.mockRejectedValue(forbidden('denied'))
     await expect(service.create(scope, createInput)).rejects.toMatchObject({ status: 403 })
-    expect(encryption.encryptEntityPayload).not.toHaveBeenCalled()
     expect(em.create).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
   })
@@ -123,8 +122,11 @@ describe('SSO configuration authority', () => {
     expect(authorization.assertConfiguration).toHaveBeenCalledWith(em, expect.objectContaining({
       tenantId: scope.tenantId, organizationId: scope.organizationId, appRoleMappings: createInput.appRoleMappings,
     }), scope.actorUserId)
-    expect(em.create).toHaveBeenCalledWith(SsoConfig, expect.objectContaining({ authorizationUserId: scope.actorUserId }))
-    expect(emitSsoEvent).toHaveBeenCalledWith('sso.config.created', expect.objectContaining({ id: 'config-1' }))
+    expect(em.create).toHaveBeenCalledWith(SsoConfig, expect.objectContaining({
+      authorizationUserId: scope.actorUserId,
+      clientSecretEnc: createInput.clientSecret,
+    }))
+    expect(emitSsoEvent).toHaveBeenCalledWith('sso.config.created', expect.objectContaining({ id: 'config-1' }), { tenantId: 'tenant-1', organizationId: 'org-1' })
   })
 
   it('rejects denied mappings on update without changing the managed config', async () => {
@@ -174,7 +176,7 @@ describe('SSO configuration authority', () => {
     ['remove domain', (service: SsoConfigService, id: string, expected: string) => service.removeDomain(scope, id, 'example.com', writeContext(expected))],
     ['delete config', (service: SsoConfigService, id: string, expected: string) => service.delete(scope, id, writeContext(expected))],
   ] as const)('rejects a stale %s write before mutating the configuration', async (_action, write) => {
-    const { service, config, em, encryption } = fixture()
+    const { service, config, em } = fixture()
     const before = { ...config }
     const expected = new Date(config.updatedAt.getTime() - 1).toISOString()
 
@@ -189,7 +191,6 @@ describe('SSO configuration authority', () => {
     })
     expect(config).toEqual(before)
     expect(em.flush).not.toHaveBeenCalled()
-    expect(encryption.encryptEntityPayload).not.toHaveBeenCalled()
     expect(emitSsoEvent).not.toHaveBeenCalled()
   })
 

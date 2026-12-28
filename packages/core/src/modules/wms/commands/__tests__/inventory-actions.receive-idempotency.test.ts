@@ -51,7 +51,10 @@ function createEm() {
     })),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
+    execute: jest.fn(async () => [{ id: VARIANT_ID }]),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
+    getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
+    getTransactionContext: jest.fn(() => undefined),
     fork: jest.fn(),
     transactional: jest.fn(),
   }
@@ -118,6 +121,7 @@ describe('wms inventory receive idempotent replay', () => {
       quantity: '3',
     }
 
+    findWithDecryption.mockImplementation(async (_em, entity) => entity === InventoryBalance && balance ? [balance] : [])
     findOneWithDecryption.mockImplementation(async (_em, entity) => {
       if (entity === Warehouse) {
         return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null }
@@ -132,7 +136,6 @@ describe('wms inventory receive idempotent replay', () => {
           isActive: true,
         }
       }
-      if (entity === InventoryBalance) return balance
       if (entity === InventoryMovement) return existingMovement
       return null
     })
@@ -183,6 +186,7 @@ describe('wms inventory receive idempotent replay', () => {
     }
     let movementLookups = 0
 
+    findWithDecryption.mockImplementation(async (_em, entity) => entity === InventoryBalance && balance ? [balance] : [])
     findOneWithDecryption.mockImplementation(async (_em, entity) => {
       if (entity === Warehouse) {
         return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null }
@@ -197,7 +201,6 @@ describe('wms inventory receive idempotent replay', () => {
           isActive: true,
         }
       }
-      if (entity === InventoryBalance) return balance
       if (entity === InventoryMovement) {
         movementLookups += 1
         // 1: applyInventoryReceive early find — miss

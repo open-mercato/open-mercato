@@ -31,7 +31,7 @@ An explicitly set `CACHE_PROVIDER_NAMESPACE` always wins. The derived namespace 
 
 ## Allowed values
 
-1–64 characters of letters, digits, `.`, `_`, `:` and `-`, plus at most one balanced `{…}` hash tag, starting and ending with a letter, digit or brace. One trailing `:` is stripped. The first segment must not be one of the unprefixed key roots `bull`, `cache`, `tag` or `rl`, otherwise the prefixed keys would fall inside another environment's unprefixed key space. An invalid value fails startup with an error naming the variable.
+1–64 characters of letters, digits, `.`, `_`, `:` and `-`, plus at most one balanced `{…}` hash tag, starting and ending with a letter, digit or brace. One trailing `:` is stripped. No `:`-separated segment may be one of the key roots `bull`, `cache`, `tag` or `rl`: a first segment would fall inside another environment's unprefixed key space, and a later one would overlap the subsystem keys of the parent prefix (`om-stg:bull` would collide with `om-stg`'s queues). An invalid value fails startup with an error naming the variable.
 
 ### Redis Cluster and ElastiCache Serverless
 
@@ -62,7 +62,7 @@ A worker started with a prefix logs a warning when the unprefixed `bull:<queue>:
 
 ## Reinstalling
 
-`mercato init --reinstall` (and greenfield setup) clears Redis. Without a prefix it runs `FLUSHALL`, which wipes **every** environment on a shared Redis — never run it unprefixed against a shared database. With `REDIS_KEY_PREFIX` set it deletes only the `<prefix>:*` keys and leaves everything else in place. On Redis Cluster that scan covers only the node the CLI connects to; clear the remaining masters yourself if needed.
+`mercato init --reinstall` (and greenfield setup) clears Redis. Without a prefix it runs `FLUSHDB`, which wipes every key in the logical database selected by `REDIS_URL` (DB 0 if omitted), including other environments sharing that logical database — never run it unprefixed against a shared database. With `REDIS_KEY_PREFIX` set, the CLI deletes every key under this deployment's subsystem roots: `<prefix>:bull:*`, `<prefix>:cache:*`, `<prefix>:tag:*`, the rate-limit root (`<prefix>:rl:*` or `RATE_LIMIT_KEY_PREFIX`), the documents collaboration root and `<prefix>:om:maintenance:*`. Other keys under `<prefix>:`, such as a nested deployment's `<prefix>:preview:*`, are left alone. A nested deployment must not be named after a custom `RATE_LIMIT_KEY_PREFIX` or collaboration root of its parent. On Redis Cluster that scan covers only the node the CLI connects to; clear the remaining masters yourself if needed.
 
 ## Queue dashboards and tools
 

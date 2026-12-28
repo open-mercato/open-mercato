@@ -7,6 +7,8 @@ import {
   MessageReaction,
 } from '../data/entities'
 import { createCommunicationChannelsPrivacyHandler } from '../lib/privacy'
+import { createCredentialsService } from '../../integrations/lib/credentials-service'
+import { IntegrationCredentials } from '../../integrations/data/entities'
 import privacy from '../privacy'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -68,6 +70,8 @@ describe('communication_channels privacy', () => {
       displayName: 'Staff Gmail',
       externalIdentifier: 'staff@acme.com',
       credentialsRef: '66666666-6666-4666-8666-666666666666',
+      inboundSources: ['Clients/Jane Doe'],
+      inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z'),
       status: 'connected',
       isActive: true,
       isPrimary: true,
@@ -108,8 +112,52 @@ describe('communication_channels privacy', () => {
     expect(channel.isActive).toBe(false)
     expect(channel.credentialsRef).toBeNull()
     expect(channel.externalIdentifier).toBeNull()
-    expect(deleteForUser).toHaveBeenCalledWith({ tenantId: TENANT_ID, userId: USER_ID })
+    expect(channel.inboundSources).toBeNull()
+    expect(channel.inboundSourcesUpdatedAt?.getTime()).toBeGreaterThan(new Date('2026-11-01T00:00:00.000Z').getTime())
+    expect(deleteForUser).toHaveBeenCalledWith({ tenantId: TENANT_ID, userId: USER_ID, organizationId: ORG_ID })
     expect(em.nativeDelete).toHaveBeenCalledWith(MessageReaction, { id: { $in: [REACT_ID] } })
+  })
+
+  it('omits organizationId when erasing tenant-wide and trims organizationId in credentialsService.deleteForUser', async () => {
+    const em = {
+      find: jest.fn(async () => []),
+      nativeDelete: jest.fn(async () => 2),
+      flush: jest.fn(async () => undefined),
+    }
+    const deleteForUser = jest.fn(async () => 1)
+    const handler = createCommunicationChannelsPrivacyHandler(em as never, { deleteForUser })
+
+    await handler.eraseSubject!(
+      {
+        scope: { tenantId: TENANT_ID },
+        subject: { kind: 'auth:user', id: USER_ID },
+        lookup: {},
+      },
+      { dryRun: false, mode: 'anonymize' },
+    )
+    expect(deleteForUser).toHaveBeenCalledWith({ tenantId: TENANT_ID, userId: USER_ID })
+
+    const credentialsService = createCredentialsService(em as never)
+    await credentialsService.deleteForUser({
+      tenantId: ` ${TENANT_ID} `,
+      userId: ` ${USER_ID} `,
+      organizationId: ` ${ORG_ID} `,
+    })
+    expect(em.nativeDelete).toHaveBeenCalledWith(IntegrationCredentials, {
+      tenantId: TENANT_ID,
+      userId: USER_ID,
+      organizationId: ORG_ID,
+    })
+
+    await credentialsService.deleteForUser({
+      tenantId: TENANT_ID,
+      userId: USER_ID,
+      organizationId: '   ',
+    })
+    expect(em.nativeDelete).toHaveBeenLastCalledWith(IntegrationCredentials, {
+      tenantId: TENANT_ID,
+      userId: USER_ID,
+    })
   })
 
   it('clears external conversation, message sender, inbound link payload/metadata, and external reactions for person', async () => {

@@ -3,6 +3,7 @@
  */
 import * as React from 'react'
 import { act, render, screen } from '@testing-library/react'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import LoginPage from '../frontend/login'
 
 jest.mock('next/navigation', () => ({
@@ -25,6 +26,10 @@ jest.mock('next/image', () => ({
 jest.mock('next/link', () => ({
   __esModule: true,
   default: ({ href, children, ...rest }: any) => <a href={typeof href === 'string' ? href : '#'} {...rest}>{children}</a>,
+}))
+
+jest.mock('@open-mercato/ui/frontend/LanguageSwitcher', () => ({
+  LanguageSwitcher: () => null,
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
@@ -67,7 +72,7 @@ describe('LoginPage branding prop', () => {
 
     const logo = screen.getByAltText('Open Mercato logo')
     expect(logo).toHaveAttribute('src', '/open-mercato.svg')
-    expect(screen.getByRole('heading', { name: 'Open Mercato' })).toBeInTheDocument()
+    expect(screen.getByText('Open Mercato')).toBeInTheDocument()
   })
 
   it('renders tenant productName and light/dark logos with unoptimized when branding is supplied', async () => {
@@ -85,7 +90,7 @@ describe('LoginPage branding prop', () => {
       )
     })
 
-    expect(screen.getByRole('heading', { name: 'Acme Commerce' })).toBeInTheDocument()
+    expect(screen.getByText('Acme Commerce')).toBeInTheDocument()
     const light = screen.getByAltText('Acme Light')
     const dark = screen.getByAltText('Acme Dark')
     expect(light).toHaveAttribute('src', '/api/branding_profiles/logo/t1/light?v=1')
@@ -113,5 +118,33 @@ describe('LoginPage branding prop', () => {
     const light = screen.getByAltText('Acme Commerce')
     expect(light).toHaveAttribute('src', '/api/branding_profiles/logo/t1/light?v=1')
     expect(light).not.toHaveClass('dark:hidden')
+  })
+
+  it('renders the demo notice synchronously on initial paint before /api/auth/demo-accounts resolves', () => {
+    const mockedApiCall = apiCall as jest.Mock
+    mockedApiCall.mockImplementationOnce(() => new Promise(() => {}))
+    mockedApiCall.mockImplementationOnce(() => new Promise(() => {}))
+    render(<LoginPage demoMode />)
+
+    expect(screen.getByTestId('login-demo-notice')).toBeInTheDocument()
+  })
+
+  it('omits the demo notice on initial paint when demoMode prop is false', async () => {
+    await act(async () => {
+      render(<LoginPage demoMode={false} />)
+    })
+
+    expect(screen.queryByTestId('login-demo-notice')).toBeNull()
+  })
+
+  it('retains initial demoMode=true when /api/auth/demo-accounts omits demoMode and updates when explicit boolean arrives', async () => {
+    const mockedApiCall = apiCall as jest.Mock
+    mockedApiCall.mockResolvedValueOnce({ result: {} })
+    mockedApiCall.mockResolvedValueOnce({ result: {} })
+    await act(async () => {
+      render(<LoginPage demoMode />)
+    })
+
+    expect(screen.getByTestId('login-demo-notice')).toBeInTheDocument()
   })
 })

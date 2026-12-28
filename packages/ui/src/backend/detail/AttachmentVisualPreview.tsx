@@ -132,7 +132,9 @@ export function AttachmentVisualPreview(props: AttachmentVisualPreviewProps) {
   }, [props.thumbnailUrl])
 
   const PlaceholderIcon = placeholder.icon
-  const showThumbnail = Boolean(props.thumbnailUrl) && !imageLoadFailed
+  const normalizedMimeType = typeof props.mimeType === 'string' ? props.mimeType.trim().toLowerCase() : ''
+  const isNonImageMimeType = normalizedMimeType.length > 0 && !normalizedMimeType.startsWith('image/')
+  const showThumbnail = Boolean(props.thumbnailUrl) && !isNonImageMimeType && !imageLoadFailed
 
   return (
     <div className={cn('relative bg-muted', props.className)}>

@@ -98,6 +98,13 @@ function createFakeEm() {
     async begin() {},
     async commit() {},
     async rollback() {},
+    async nativeUpdate(entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) {
+      const rows = storeFor(entity).filter((row) =>
+        Object.entries(where).every(([key, value]) => (row[key] ?? null) === value),
+      )
+      for (const row of rows) Object.assign(row, data)
+      return rows.length
+    },
     create(entity: unknown, data: Record<string, unknown>) {
       const row: Record<string, unknown> = { ...data }
       ;(row as { __entity?: unknown }).__entity = entity
@@ -136,7 +143,8 @@ function seed(storeFor: (entity: unknown) => Array<Record<string, unknown>>) {
     workflowInstanceId: null,
     stepId: null,
     disposition: 'pending',
-    dispositionBy: null,
+    dispositionByUserId: null,
+    dispositionRule: null,
     dispositionReason: null,
     selectedOptionId: null,
     confidence: 0.7,
@@ -245,6 +253,34 @@ describe('dispose command — the option must be one the agent offered', () => {
 
     expect(isCrudHttpError(error)).toBe(true)
     expect((error as { status: number }).status).toBe(400)
+  })
+
+  test.each([
+    ['a bare actions payload', { actions: [ACTION] }],
+    ['an envelope without the chosen option', { options: [{ id: 'other', label: 'Other', actions: [ACTION] }] }],
+  ])('an EDIT whose payload is %s is refused with 422 and nothing is written', async (_name, payload) => {
+    const { em, storeFor } = createFakeEm()
+    seed(storeFor)
+
+    const error = await captureError(() =>
+      disposeProposalCommand.execute(
+        {
+          proposalId: PROPOSAL_ID,
+          tenantId: TENANT,
+          organizationId: ORG,
+          userId: USER,
+          disposition: 'edited',
+          reason: 'wrong stage',
+          payload,
+          selectedOptionId: 'advance',
+        },
+        makeCtx(em),
+      ),
+    )
+
+    expect(isCrudHttpError(error)).toBe(true)
+    expect((error as { status: number }).status).toBe(422)
+    expect(storeFor(AgentProposal)[0].disposition).toBe('pending')
   })
 
   test('a reject carrying an option id is refused by the schema, before any write', async () => {

@@ -1,6 +1,6 @@
 import * as findMod from '@open-mercato/shared/lib/encryption/find'
 import { validatePrivacyDeclaration } from '@open-mercato/shared/modules/privacy'
-import { OnboardingRequest } from '../../data/entities'
+import { OnboardingExistingAccountNotice, OnboardingRequest } from '../../data/entities'
 import { privacy } from '../../privacy'
 import userDeletedCleanup, { metadata as subscriberMetadata } from '../../subscribers/user-deleted-cleanup'
 import { createOnboardingPrivacyHandler } from '../privacy'
@@ -47,11 +47,87 @@ describe('onboardingPrivacyHandler', () => {
     expect(em.nativeDelete).not.toHaveBeenCalled()
   })
 
-  it('declares a valid privacy module declaration', () => {
+  it('declares a valid privacy module declaration with existing-account notices exempt and operationally pruned', () => {
     const validated = validatePrivacyDeclaration('onboarding', privacy)
+    expect(validated.dataClasses).toHaveLength(1)
     expect(validated.dataClasses[0]?.id).toBe('onboarding.requests')
     expect(validated.dataClasses[0]?.tables).toEqual(['onboarding_requests'])
     expect(validated.dataClasses[0]?.identifierKinds).toEqual(['user_id', 'email'])
+    expect(validated.exemptTables?.onboarding_existing_account_notices?.reason).toMatch(/cross-tenant|operational retention/i)
+    expect(validated.operationalRetention?.[0]?.tables).toEqual([
+      'onboarding_requests',
+      'onboarding_existing_account_notices',
+    ])
+    expect(validated.tenantPurge?.onboarding_existing_account_notices).toEqual({
+      kind: 'global',
+      reason: expect.any(String),
+    })
+  })
+
+  it('never queries or deletes onboarding_existing_account_notices during erasure preview or apply', async () => {
+    findWithDecryptionMock.mockResolvedValue([])
+    const nativeDelete = jest.fn().mockResolvedValue(0)
+    const handler = createOnboardingPrivacyHandler({ nativeDelete } as any)
+    const registeredInOtherTenant = {
+      scope: { tenantId, organizationId: orgId },
+      lookup: { emails: ['registered-elsewhere@example.com'] },
+    }
+    const unregistered = {
+      scope: { tenantId, organizationId: orgId },
+      lookup: { emails: ['unregistered@example.com'] },
+    }
+
+    const dryRegistered = await handler.eraseSubject!(registeredInOtherTenant, { dryRun: true, mode: 'hard_delete' })
+    const dryUnregistered = await handler.eraseSubject!(unregistered, { dryRun: true, mode: 'hard_delete' })
+    expect(dryRegistered).toEqual(dryUnregistered)
+    expect(dryRegistered.deleted).toBe(0)
+    expect(dryRegistered.tableBreakdown).toEqual([])
+    expect(dryRegistered.deletedRefs).toEqual([])
+
+    const applied = await handler.eraseSubject!(registeredInOtherTenant, { dryRun: false, mode: 'hard_delete' })
+    expect(applied.deleted).toBe(0)
+    expect(applied.tableBreakdown).toEqual([])
+    expect(nativeDelete).not.toHaveBeenCalled()
+    for (const call of findWithDecryptionMock.mock.calls) {
+      expect(call[1]).toBe(OnboardingRequest)
+      expect(call[1]).not.toBe(OnboardingExistingAccountNotice)
+    }
+  })
+
+  it('erases tenant-scoped onboarding requests matched by email without querying or deleting notice rows', async () => {
+    findWithDecryptionMock
+      .mockResolvedValueOnce([
+        { id: 'req-email-1', email: 'tenant-user@example.com', tenantId, organizationId: orgId },
+      ])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: 'req-email-1', email: 'tenant-user@example.com', tenantId, organizationId: orgId },
+      ])
+      .mockResolvedValueOnce([])
+    const nativeDelete = jest.fn().mockResolvedValue(1)
+    const handler = createOnboardingPrivacyHandler({ nativeDelete } as any)
+    const request = {
+      scope: { tenantId, organizationId: orgId },
+      lookup: { emails: ['tenant-user@example.com'] },
+    }
+
+    const dry = await handler.eraseSubject!(request, { dryRun: true, mode: 'hard_delete' })
+    expect(nativeDelete).not.toHaveBeenCalled()
+    expect(dry.deleted).toBe(1)
+    expect(dry.tableBreakdown).toEqual([
+      { table: 'onboarding_requests', action: 'delete', count: 1 },
+    ])
+
+    const applied = await handler.eraseSubject!(request, { dryRun: false, mode: 'hard_delete' })
+    expect(applied.deleted).toBe(1)
+    expect(nativeDelete).toHaveBeenCalledTimes(1)
+    expect(nativeDelete).toHaveBeenCalledWith(OnboardingRequest, {
+      id: { $in: ['req-email-1'] },
+      tenantId,
+    })
+    for (const call of findWithDecryptionMock.mock.calls) {
+      expect(call[1]).toBe(OnboardingRequest)
+    }
   })
 
   it('finds auth:user subjects by email within tenant scope', async () => {

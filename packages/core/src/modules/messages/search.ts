@@ -68,10 +68,12 @@ export async function filterVisibleMessages(ctx: SearchResultVisibilityContext):
       resolveActorFeatures,
       resolveMessageChannelThreadAccess,
     },
+    { resolveTechnicalSenderMessageIds },
   ] = await Promise.all([
     import('./data/entities'),
     import('./lib/routeHelpers'),
     import('./lib/channelThreadAccess'),
+    import('./lib/technicalSender'),
   ])
 
   const em = container.resolve<EntityManager>('em')
@@ -90,6 +92,7 @@ export async function filterVisibleMessages(ctx: SearchResultVisibilityContext):
         'visibility',
         'threadId',
         'sourceEntityType',
+        'idempotencyKey',
       ],
     },
     decryptionScope,
@@ -102,8 +105,31 @@ export async function filterVisibleMessages(ctx: SearchResultVisibilityContext):
   )
   if (!scopedMessages.length) return []
 
+  const technicalSenderIds = new Set<string>()
+  const senderCandidatesByOrg = new Map<string | null, typeof scopedMessages>()
+  for (const message of scopedMessages) {
+    if (message.senderUserId !== userId) continue
+    const orgKey = message.organizationId ?? null
+    const bucket = senderCandidatesByOrg.get(orgKey) ?? []
+    bucket.push(message)
+    senderCandidatesByOrg.set(orgKey, bucket)
+  }
+  for (const [orgKey, bucket] of senderCandidatesByOrg.entries()) {
+    const resolved = await resolveTechnicalSenderMessageIds(
+      container,
+      em,
+      { tenantId: ctx.tenantId, organizationId: orgKey },
+      bucket,
+    )
+    for (const id of resolved) technicalSenderIds.add(id)
+  }
+
+  const isAuthor = (message: (typeof scopedMessages)[number]) => (
+    message.senderUserId === userId && !technicalSenderIds.has(message.id)
+  )
+
   const nonSenderNonDraftIds = scopedMessages
-    .filter((message) => message.senderUserId !== userId && message.isDraft !== true)
+    .filter((message) => !isAuthor(message) && message.isDraft !== true)
     .map((message) => message.id)
 
   const recipientRows = nonSenderNonDraftIds.length > 0
@@ -125,7 +151,7 @@ export async function filterVisibleMessages(ctx: SearchResultVisibilityContext):
   const channelCandidates: Array<{ id: string; organizationId: string | null; threadId: string }> = []
 
   for (const message of scopedMessages) {
-    if (message.senderUserId === userId) {
+    if (isAuthor(message)) {
       visibleIds.add(message.id)
       continue
     }
@@ -260,7 +286,6 @@ function buildMessagePresenter(translate: TranslateFn, record: Record<string, un
     title: String(title),
     subtitle,
     icon: 'mail',
-    badge: translate('messages.search.badge.message', 'Message'),
   }
 }
 

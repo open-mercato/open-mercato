@@ -9,6 +9,7 @@ import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { SwitchField } from '@open-mercato/ui/primitives/switch-field'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
+import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import {
   Select,
   SelectContent,
@@ -33,10 +34,16 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { resolvePartitionEnvKey } from '@open-mercato/core/modules/attachments/lib/partitionEnv'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { StorageProviderCatalogEntry } from '@open-mercato/shared/lib/storage/storage-host'
 import {
   AttachmentOcrDisclosure,
   type AttachmentOcrDeploymentSnapshot,
 } from './AttachmentOcrDisclosure'
+import {
+  PartitionStorageDriverSection,
+  getProviderStatusVariant,
+  type S3CredentialsSource,
+} from './PartitionStorageDriverSection'
 
 const logger = createLogger('attachments').child({ component: 'partitions' })
 
@@ -52,6 +59,7 @@ type Partition = {
   configJson: Record<string, unknown> | null
   extractDocumentStructure?: boolean
   indexDocumentSections?: boolean
+  hasAttachments?: boolean
   envKey: string
   createdAt: string | null
   updatedAt?: string | null
@@ -60,8 +68,6 @@ type Partition = {
 type DialogState =
   | { mode: 'create' }
   | { mode: 'edit'; entry: Partition }
-
-type S3CredentialsSource = 'integration' | 'env'
 
 const DEFAULT_FORM = {
   code: '',
@@ -72,19 +78,10 @@ const DEFAULT_FORM = {
   ocrModel: '',
   storageDriver: 'local',
   s3CredentialsSource: 'integration' as S3CredentialsSource,
-  s3CredentialsEnvPrefix: '',
-  s3Bucket: '',
-  s3Region: '',
-  s3Endpoint: '',
-  s3ForcePathStyle: false,
+  providerConfig: {} as Record<string, unknown>,
   extractDocumentStructure: false,
   indexDocumentSections: false,
 }
-
-const ALL_STORAGE_DRIVER_OPTIONS = [
-  { value: 'local', label: 'Local filesystem' },
-  { value: 's3', label: 'Amazon S3 / S3-compatible', requiresModule: 's3' },
-]
 
 const OCR_MODEL_DEFAULT_VALUE = '__default__'
 
@@ -94,16 +91,97 @@ const OCR_MODEL_OPTIONS = [
   { value: 'gpt-4o-mini', label: 'GPT-4o Mini (Faster, Lower Cost)' },
 ]
 
+function buildFallbackCatalog(s3Enabled: boolean): StorageProviderCatalogEntry[] {
+  return [
+    {
+      id: 'open-mercato/local',
+      driverKey: 'local',
+      labelKey: 'attachments.storageProviders.local.label',
+      defaultLabel: 'Local filesystem',
+      mode: 'local',
+      edition: 'oss',
+      status: 'ready',
+      capabilities: {
+        streamingUpload: true,
+        streamingDownload: true,
+        conditionalCreateOnly: true,
+        signedUrls: false,
+        listObjects: true,
+        pendingUploadCleanup: true,
+      },
+      credentialModes: ['none'],
+      configFields: [],
+      missingEnv: [],
+    },
+    {
+      id: 'open-mercato/s3',
+      driverKey: 's3',
+      labelKey: 'attachments.storageProviders.s3.label',
+      defaultLabel: 'Amazon S3 / S3-compatible',
+      mode: 'remote',
+      edition: 'oss',
+      status: s3Enabled ? 'ready' : 'disabled',
+      capabilities: {
+        streamingUpload: true,
+        streamingDownload: true,
+        conditionalCreateOnly: true,
+        signedUrls: true,
+        listObjects: true,
+        pendingUploadCleanup: true,
+      },
+      credentialModes: ['integration', 'env'],
+      configFields: [],
+      missingEnv: [],
+    },
+  ]
+}
+
+function sanitizeProviderConfig(
+  driverKey: string,
+  raw: Record<string, unknown>,
+  s3CredentialsSource: S3CredentialsSource,
+): Record<string, unknown> | null {
+  if (driverKey === 'local') return null
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (driverKey === 's3' && key === 'credentialsEnvPrefix' && s3CredentialsSource !== 'env') continue
+    if (typeof value === 'string') {
+      const trimmed = value.trim()
+      if (trimmed.length > 0) out[key] = trimmed
+    } else if (typeof value === 'boolean') {
+      if (value) out[key] = true
+    } else if (value !== undefined && value !== null) {
+      out[key] = value
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null
+}
+
 export type AttachmentPartitionSettingsProps = {
-  s3Enabled: boolean
+  s3Enabled?: boolean
+  storageProviders?: readonly StorageProviderCatalogEntry[]
   ocrDeployment?: AttachmentOcrDeploymentSnapshot | null
 }
 
-export function AttachmentPartitionSettings({ s3Enabled, ocrDeployment }: AttachmentPartitionSettingsProps) {
+export function AttachmentPartitionSettings({
+  s3Enabled = false,
+  storageProviders,
+  ocrDeployment,
+}: AttachmentPartitionSettingsProps) {
   const showOcrModelPicker = ocrDeployment ? ocrDeployment.acceptsPartitionModelOverride : true
-  const storageDriverOptions = ALL_STORAGE_DRIVER_OPTIONS.filter(
-    (opt) => !opt.requiresModule || (opt.requiresModule === 's3' && s3Enabled),
+  const providers = React.useMemo(
+    () => (storageProviders && storageProviders.length > 0 ? storageProviders : buildFallbackCatalog(s3Enabled)),
+    [storageProviders, s3Enabled],
   )
+  const providerByKey = React.useMemo(() => {
+    const map = new Map<string, StorageProviderCatalogEntry>()
+    for (const p of providers) {
+      map.set(p.driverKey, p)
+      map.set(p.id, p)
+    }
+    return map
+  }, [providers])
+
   const t = useT()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [items, setItems] = React.useState<Partition[]>([])
@@ -114,8 +192,9 @@ export function AttachmentPartitionSettings({ s3Enabled, ocrDeployment }: Attach
   const [submitting, setSubmitting] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
 
-  const s3Unavailable = !s3Enabled
-  const s3SelectedWhileUnavailable = s3Unavailable && form.storageDriver === 's3'
+  const selectedProvider = providerByKey.get(form.storageDriver) ?? null
+  const selectedProviderBlocked =
+    selectedProvider?.status === 'disabled' || selectedProvider?.status === 'enterprise_required'
 
   const loadErrorMessage = t('attachments.partitions.errors.load', 'Failed to load partitions.')
 
@@ -128,11 +207,12 @@ export function AttachmentPartitionSettings({ s3Enabled, ocrDeployment }: Attach
         { errorMessage: loadErrorMessage },
       )
       const normalized = Array.isArray(payload.items) ? payload.items : []
-      const withDefaults = normalized.map((entry) => ({
-        ...entry,
-        requiresOcr: typeof entry.requiresOcr === 'boolean' ? entry.requiresOcr : true,
-      }))
-      setItems(withDefaults)
+      setItems(
+        normalized.map((entry) => ({
+          ...entry,
+          requiresOcr: typeof entry.requiresOcr === 'boolean' ? entry.requiresOcr : true,
+        })),
+      )
     } catch (err) {
       logger.error('Partition list failed', { err })
       flash(loadErrorMessage, 'error')
@@ -158,7 +238,7 @@ export function AttachmentPartitionSettings({ s3Enabled, ocrDeployment }: Attach
 
   const openDialog = React.useCallback((state: DialogState) => {
     if (state.mode === 'edit') {
-      const cfg = state.entry.configJson ?? {}
+      const cfg = state.entry.configJson ? { ...state.entry.configJson } : {}
       const credsPrefix = typeof cfg.credentialsEnvPrefix === 'string' ? cfg.credentialsEnvPrefix : ''
       setForm({
         code: state.entry.code,
@@ -169,11 +249,7 @@ export function AttachmentPartitionSettings({ s3Enabled, ocrDeployment }: Attach
         ocrModel: state.entry.ocrModel ?? '',
         storageDriver: state.entry.storageDriver ?? 'local',
         s3CredentialsSource: credsPrefix ? 'env' : 'integration',
-        s3CredentialsEnvPrefix: credsPrefix,
-        s3Bucket: typeof cfg.bucket === 'string' ? cfg.bucket : '',
-        s3Region: typeof cfg.region === 'string' ? cfg.region : '',
-        s3Endpoint: typeof cfg.endpoint === 'string' ? cfg.endpoint : '',
-        s3ForcePathStyle: cfg.forcePathStyle === true,
+        providerConfig: cfg,
         extractDocumentStructure: state.entry.extractDocumentStructure === true,
         indexDocumentSections:
           state.entry.extractDocumentStructure === true && state.entry.indexDocumentSections === true,
@@ -201,41 +277,21 @@ export function AttachmentPartitionSettings({ s3Enabled, ocrDeployment }: Attach
       return
     }
     if (form.storageDriver === 's3' && form.s3CredentialsSource === 'env') {
-      if (!form.s3CredentialsEnvPrefix.trim()) {
-        setError(
-          t(
-            'attachments.partitions.errors.s3EnvPrefixRequired',
-            'Credentials env prefix is required when using a separate credentials source.',
-          ),
-        )
+      const prefix = typeof form.providerConfig.credentialsEnvPrefix === 'string' ? form.providerConfig.credentialsEnvPrefix.trim() : ''
+      const bucket = typeof form.providerConfig.bucket === 'string' ? form.providerConfig.bucket.trim() : ''
+      if (!prefix) {
+        setError(t('attachments.partitions.errors.s3EnvPrefixRequired', 'Credentials env prefix is required when using a separate credentials source.'))
         return
       }
-      if (!form.s3Bucket.trim()) {
-        setError(
-          t(
-            'attachments.partitions.errors.s3BucketRequired',
-            'Bucket is required when using a separate credentials source.',
-          ),
-        )
+      if (!bucket) {
+        setError(t('attachments.partitions.errors.s3BucketRequired', 'Bucket is required when using a separate credentials source.'))
         return
       }
     }
     setSubmitting(true)
     setError(null)
     try {
-      const s3ConfigJson =
-        form.storageDriver === 's3'
-          ? {
-              bucket: form.s3Bucket.trim() || undefined,
-              region: form.s3Region.trim() || undefined,
-              endpoint: form.s3Endpoint.trim() || undefined,
-              forcePathStyle: form.s3ForcePathStyle || undefined,
-              ...(form.s3CredentialsSource === 'env'
-                ? { credentialsEnvPrefix: form.s3CredentialsEnvPrefix.trim() || undefined }
-                : {}),
-            }
-          : null
-
+      const configJson = sanitizeProviderConfig(form.storageDriver, form.providerConfig, form.s3CredentialsSource)
       const payload = {
         code: trimmedCode,
         title: trimmedTitle,
@@ -244,7 +300,7 @@ export function AttachmentPartitionSettings({ s3Enabled, ocrDeployment }: Attach
         requiresOcr: form.requiresOcr,
         ocrModel: form.ocrModel.trim() || null,
         storageDriver: form.storageDriver,
-        configJson: s3ConfigJson,
+        configJson,
         extractDocumentStructure: form.extractDocumentStructure,
         indexDocumentSections: form.extractDocumentStructure && form.indexDocumentSections,
       }
@@ -367,11 +423,23 @@ export function AttachmentPartitionSettings({ s3Enabled, ocrDeployment }: Attach
       {
         header: t('attachments.partitions.table.storageDriver', 'Storage'),
         accessorKey: 'storageDriver',
-        cell: ({ row }) => (
-          <span className="text-sm capitalize">
-            {row.original.storageDriver === 's3' ? 'S3' : row.original.storageDriver ?? 'local'}
-          </span>
-        ),
+        cell: ({ row }) => {
+          const driverKey = row.original.storageDriver ?? 'local'
+          const meta = providerByKey.get(driverKey)
+          const label = meta
+            ? t(meta.labelKey, meta.defaultLabel)
+            : driverKey === 's3'
+              ? 'S3'
+              : driverKey
+          const variant = meta ? getProviderStatusVariant(meta.status) : 'warning'
+          return (
+            <div className="flex items-center gap-1.5">
+              <StatusBadge variant={variant} dot>
+                {label}
+              </StatusBadge>
+            </div>
+          )
+        },
       },
       {
         header: t('attachments.partitions.table.envKey', 'Env variable'),
@@ -379,7 +447,7 @@ export function AttachmentPartitionSettings({ s3Enabled, ocrDeployment }: Attach
         cell: ({ row }) => <code className="text-xs">{row.original.envKey}</code>,
       },
     ],
-    [t],
+    [providerByKey, t],
   )
 
   const tableLabels = React.useMemo(
@@ -552,7 +620,7 @@ export function AttachmentPartitionSettings({ s3Enabled, ocrDeployment }: Attach
                     <p className="text-xs text-muted-foreground">
                       {t(
                         'attachments.partitions.form.ocrModelHelp',
-                        'Choose the LLM model for OCR processing. Falls back to OCR_MODEL environment variable or gpt-4o.'
+                        'Choose the LLM model for OCR processing. Falls back to OCR_MODEL environment variable or gpt-4o.',
                       )}
                     </p>
                   </div>
@@ -596,175 +664,37 @@ export function AttachmentPartitionSettings({ s3Enabled, ocrDeployment }: Attach
                 </AlertDescription>
               </Alert>
             ) : null}
-            <div className="space-y-2">
-              <Label htmlFor="partition-storage-driver">
-                {t('attachments.partitions.form.storageDriverLabel', 'Storage Driver')}
-              </Label>
-              <select
-                id="partition-storage-driver"
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                value={form.storageDriver}
-                onChange={(event) => setForm((prev) => ({ ...prev, storageDriver: event.target.value }))}
-              >
-                {storageDriverOptions.map((option) => (
-                  <option
-                    key={option.value}
-                    value={option.value}
-                    disabled={option.value === 's3' && s3Unavailable}
-                  >
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              {s3Unavailable ? (
-                <p className="text-xs text-muted-foreground">
-                  {t(
-                    'attachments.partitions.form.storageDriverS3DisabledHelp',
-                    'S3 is disabled. Set OM_ENABLE_STORAGE_S3=true and restart to enable S3 partitions.',
-                  )}
-                </p>
-              ) : null}
-            </div>
-            {form.storageDriver === 's3' && (
-              <div className="space-y-3 rounded-md border bg-muted/30 p-3">
-                <p className="text-xs font-medium text-muted-foreground">
-                  {t('attachments.partitions.form.s3ConfigTitle', 'S3 Configuration')}
-                </p>
-                <div className="space-y-2">
-                  <Label htmlFor="partition-s3-creds-source">
-                    {t('attachments.partitions.form.s3CredsSourceLabel', 'Credentials source')}
-                  </Label>
-                  <select
-                    id="partition-s3-creds-source"
-                    className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    value={form.s3CredentialsSource}
-                    onChange={(event) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        s3CredentialsSource: event.target.value as S3CredentialsSource,
-                        ...(event.target.value === 'integration' ? { s3CredentialsEnvPrefix: '' } : {}),
-                      }))
-                    }
-                  >
-                    <option value="integration">
-                      {t(
-                        'attachments.partitions.form.s3CredsSourceIntegration',
-                        'Use Integration Marketplace credentials',
-                      )}
-                    </option>
-                    <option value="env">
-                      {t(
-                        'attachments.partitions.form.s3CredsSourceEnv',
-                        'Use separate env-based credentials',
-                      )}
-                    </option>
-                  </select>
-                  <p className="text-xs text-muted-foreground">
-                    {form.s3CredentialsSource === 'integration'
-                      ? t(
-                          'attachments.partitions.form.s3CredsSourceIntegrationHelp',
-                          'This partition reuses the credentials, bucket, region and endpoint configured in the S3 integration. Override individual fields below only when needed.',
-                        )
-                      : t(
-                          'attachments.partitions.form.s3CredsSourceEnvHelp',
-                          'This partition uses its own credentials read from environment variables. The integration credentials are ignored. Bucket and credentials prefix are required.',
-                        )}
-                  </p>
-                </div>
-                {form.s3CredentialsSource === 'env' && (
-                  <div className="space-y-2">
-                    <Label htmlFor="partition-s3-creds-prefix">
-                      {t('attachments.partitions.form.s3CredsPrefixLabel', 'Credentials Env Prefix')}
-                    </Label>
-                    <Input
-                      id="partition-s3-creds-prefix"
-                      value={form.s3CredentialsEnvPrefix}
-                      onChange={(event) => setForm((prev) => ({ ...prev, s3CredentialsEnvPrefix: event.target.value }))}
-                      placeholder="OM_INTEGRATION_STORAGE_S3"
-                      className="font-mono"
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      {t(
-                        'attachments.partitions.form.s3CredsPrefixHelp',
-                        'Reads {PREFIX}_ACCESS_KEY_ID and {PREFIX}_SECRET_ACCESS_KEY from environment variables.',
-                      )}
-                    </p>
-                  </div>
-                )}
-                <div className="space-y-2">
-                  <Label htmlFor="partition-s3-bucket">
-                    {form.s3CredentialsSource === 'integration'
-                      ? t('attachments.partitions.form.s3BucketOverrideLabel', 'Bucket override (optional)')
-                      : t('attachments.partitions.form.s3BucketLabel', 'Bucket')}
-                  </Label>
-                  <Input
-                    id="partition-s3-bucket"
-                    value={form.s3Bucket}
-                    onChange={(event) => setForm((prev) => ({ ...prev, s3Bucket: event.target.value }))}
-                    placeholder={
-                      form.s3CredentialsSource === 'integration'
-                        ? t(
-                            'attachments.partitions.form.s3BucketOverridePlaceholder',
-                            'Leave empty to use integration bucket',
-                          )
-                        : 'my-company-attachments'
-                    }
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="partition-s3-region">
-                    {form.s3CredentialsSource === 'integration'
-                      ? t('attachments.partitions.form.s3RegionOverrideLabel', 'Region override (optional)')
-                      : t('attachments.partitions.form.s3RegionLabel', 'Region')}
-                  </Label>
-                  <Input
-                    id="partition-s3-region"
-                    value={form.s3Region}
-                    onChange={(event) => setForm((prev) => ({ ...prev, s3Region: event.target.value }))}
-                    placeholder={
-                      form.s3CredentialsSource === 'integration'
-                        ? t(
-                            'attachments.partitions.form.s3RegionOverridePlaceholder',
-                            'Leave empty to use integration region',
-                          )
-                        : 'us-east-1'
-                    }
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="partition-s3-endpoint">
-                    {form.s3CredentialsSource === 'integration'
-                      ? t('attachments.partitions.form.s3EndpointOverrideLabel', 'Custom endpoint override (optional)')
-                      : t('attachments.partitions.form.s3EndpointLabel', 'Custom Endpoint')}
-                  </Label>
-                  <Input
-                    id="partition-s3-endpoint"
-                    value={form.s3Endpoint}
-                    onChange={(event) => setForm((prev) => ({ ...prev, s3Endpoint: event.target.value }))}
-                    placeholder={
-                      form.s3CredentialsSource === 'integration'
-                        ? t(
-                            'attachments.partitions.form.s3EndpointOverridePlaceholder',
-                            'Leave empty to use integration endpoint',
-                          )
-                        : 'https://fra1.digitaloceanspaces.com'
-                    }
-                  />
-                  <p className="text-xs text-muted-foreground">
-                    {t('attachments.partitions.form.s3EndpointHelp', 'Leave empty for AWS S3. Required for MinIO, DigitalOcean Spaces, etc.')}
-                  </p>
-                </div>
-                <label className="flex items-center gap-2 text-sm font-medium">
-                  <input
-                    type="checkbox"
-                    className="h-4 w-4 rounded border"
-                    checked={form.s3ForcePathStyle}
-                    onChange={(event) => setForm((prev) => ({ ...prev, s3ForcePathStyle: event.target.checked }))}
-                  />
-                  {t('attachments.partitions.form.s3ForcePathStyleLabel', 'Force Path Style (required for MinIO)')}
-                </label>
-              </div>
-            )}
+            <PartitionStorageDriverSection
+              providers={providers}
+              selectedDriver={form.storageDriver}
+              originalDriver={dialog?.mode === 'edit' ? dialog.entry.storageDriver : undefined}
+              hasAttachments={dialog?.mode === 'edit' ? dialog.entry.hasAttachments : false}
+              configValues={form.providerConfig}
+              s3CredentialsSource={form.s3CredentialsSource}
+              onDriverChange={(driverKey) =>
+                setForm((prev) => ({
+                  ...prev,
+                  storageDriver: driverKey,
+                  providerConfig: driverKey === prev.storageDriver ? prev.providerConfig : {},
+                }))
+              }
+              onConfigChange={(key, value) =>
+                setForm((prev) => ({
+                  ...prev,
+                  providerConfig: { ...prev.providerConfig, [key]: value },
+                }))
+              }
+              onS3CredentialsSourceChange={(source) =>
+                setForm((prev) => ({
+                  ...prev,
+                  s3CredentialsSource: source,
+                  providerConfig:
+                    source === 'integration'
+                      ? { ...prev.providerConfig, credentialsEnvPrefix: '' }
+                      : prev.providerConfig,
+                }))
+              }
+            />
             {dialog ? (
               <div className="rounded-md border bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
                 <div>
@@ -779,21 +709,13 @@ export function AttachmentPartitionSettings({ s3Enabled, ocrDeployment }: Attach
                 </code>
               </div>
             ) : null}
-            {s3SelectedWhileUnavailable ? (
-              <p className="text-sm text-status-error-text">
-                {t(
-                  'attachments.partitions.errors.s3Disabled',
-                  'This partition uses S3, but S3 is disabled. Set OM_ENABLE_STORAGE_S3=true and restart the app.',
-                )}
-              </p>
-            ) : null}
             {error ? <p className="text-sm text-status-error-text">{error}</p> : null}
           </form>
           <DialogFooter>
             <Button variant="ghost" onClick={closeDialog}>
               {t('attachments.partitions.actions.cancel', 'Cancel')}
             </Button>
-            <Button onClick={() => void handleSubmit()} disabled={submitting || s3SelectedWhileUnavailable}>
+            <Button onClick={() => void handleSubmit()} disabled={submitting || selectedProviderBlocked}>
               {dialog?.mode === 'edit'
                 ? t('attachments.partitions.actions.save', 'Save changes')
                 : t('attachments.partitions.actions.create', 'Create partition')}

@@ -50,10 +50,12 @@ export function buildOpenApiDocument(modules: any[], options: any) {
   for (const module of modules) {
     for (const api of module.apis ?? []) {
       const methods: Record<string, any> = {}
-      for (const [method, spec] of Object.entries(api.handlers.openApi ?? {})) {
-        methods[method.toLowerCase()] = spec
+      for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']) {
+        if (typeof api.handlers[method] !== 'function') continue
+        methods[method.toLowerCase()] = api.handlers.openApi?.[method] ?? {}
       }
-      paths[api.path.replace(/\\[([^\\]]+)\\]/g, '{$1}')] = methods
+      const key = api.path.replace(/\\[([^\\]]+)\\]/g, '{$1}')
+      paths[key] = { ...paths[key], ...methods }
     }
   }
   return {
@@ -182,6 +184,90 @@ export function buildOpenApiDocument(modules: any[], options: any) {
     expect(getOpenApiGeneratorDependencies(resolver)).toEqual([])
   })
 
+  it('documents plain api files and legacy per-method files served by the route manifest', async () => {
+    const pkgApi = path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'demo', 'api')
+    touchFile(path.join(pkgApi, 'records.ts'), [
+      "import { after } from 'next/server'",
+      "const deferredResponse = after(() => undefined)",
+      "export const metadata = { GET: { requireAuth: true }, POST: { requireAuth: true } }",
+      'export async function GET() { return new Response(String(deferredResponse)) }',
+      'export async function POST() { return new Response("created") }',
+      "export const openApi = { GET: { summary: 'list records' }, POST: { summary: 'create record' } }",
+      '',
+    ].join('\n'))
+    touchFile(path.join(pkgApi, 'definitions', 'index.ts'), [
+      "export const metadata = { path: '/demo/definitions', GET: { requireAuth: true } }",
+      'export const GET = async () => new Response("definitions")',
+      "export const openApi = { GET: { summary: 'list definitions' } }",
+      '',
+    ].join('\n'))
+    touchFile(path.join(pkgApi, 'helpers.ts'), 'export const buildFilter = () => ({})\n')
+    touchFile(path.join(pkgApi, 'get', 'locales.ts'), [
+      "export const metadata = { path: '/demo/locales', requireAuth: true }",
+      'const GET = async () => new Response("locales")',
+      "export const openApi = { GET: { summary: 'list locales' } }",
+      'export default GET',
+      '',
+    ].join('\n'))
+    touchFile(path.join(pkgApi, 'put', 'locales.ts'), [
+      "export const metadata = { path: '/demo/locales', requireAuth: true }",
+      'export async function PUT() { return new Response("saved") }',
+      "export const openApi = { PUT: { summary: 'save locales' } }",
+      'export default PUT',
+      '',
+    ].join('\n'))
+
+    const resolver = createMockResolver([{ id: 'demo', from: '@open-mercato/core' }])
+    const result = await generateOpenApi({ resolver, quiet: true })
+    expect(result.errors).toEqual([])
+
+    const openApiDoc = JSON.parse(
+      fs.readFileSync(path.join(resolver.getOutputDir(), 'openapi.generated.json'), 'utf8'),
+    ) as { paths: Record<string, Record<string, { summary?: string }>> }
+
+    expect(openApiDoc.paths['/api/demo/records']).toEqual({
+      get: { summary: 'list records' },
+      post: { summary: 'create record' },
+    })
+    expect(openApiDoc.paths['/api/demo/definitions']).toEqual({ get: { summary: 'list definitions' } })
+    expect(openApiDoc.paths['/api/demo/locales']).toEqual({
+      get: { summary: 'list locales' },
+      put: { summary: 'save locales' },
+    })
+    expect(openApiDoc.paths['/api/demo/helpers']).toBeUndefined()
+    expect(openApiDoc.paths['/api/demo/get/locales']).toBeUndefined()
+  })
+
+  it('keeps plain and legacy api files in the static fallback when bundling fails', async () => {
+    const pkgApi = path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'demo', 'api')
+    touchFile(path.join(pkgApi, 'records.ts'), [
+      "import { missing } from './does-not-exist'",
+      'export async function GET() { return new Response(String(missing)) }',
+      "export const openApi = { GET: { summary: 'list records' } }",
+      '',
+    ].join('\n'))
+    touchFile(path.join(pkgApi, 'get', 'locales.ts'), [
+      "export const metadata = { path: '/demo/locales' }",
+      'export default async function handler() { return new Response("locales") }',
+      '',
+    ].join('\n'))
+    touchFile(path.join(pkgApi, 'put', 'locales.ts'), [
+      "export const metadata = { path: '/demo/locales' }",
+      'export default async function handler() { return new Response("saved") }',
+      '',
+    ].join('\n'))
+
+    const resolver = createMockResolver([{ id: 'demo', from: '@open-mercato/core' }])
+    await generateOpenApi({ resolver, quiet: true })
+
+    const openApiDoc = JSON.parse(
+      fs.readFileSync(path.join(resolver.getOutputDir(), 'openapi.generated.json'), 'utf8'),
+    ) as { paths: Record<string, Record<string, { summary?: string }>> }
+
+    expect(openApiDoc.paths['/api/demo/records']?.get?.summary).toBe('list records')
+    expect(Object.keys(openApiDoc.paths['/api/demo/locales'] ?? {}).sort()).toEqual(['get', 'put'])
+  })
+
   it('lets app route files override package route files while preserving package-only routes', async () => {
     touchFile(
       path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'demo', 'api', 'health', 'route.ts'),
@@ -274,6 +360,30 @@ export function buildOpenApiDocument(modules: any[], options: any) {
     expect(openApiDoc.paths['/api/demo/health']?.get?.summary).toBe('package health')
     expect(fs.readFileSync(dependencyCache, 'utf8')).toBe('protected dependency cache')
     expect(fs.readdirSync(resolver.getOutputDir()).filter((name) => name.startsWith('.openapi-'))).toEqual([])
+  })
+
+  it('keeps import attributes on external JSON imports so the bundle loads natively', async () => {
+    const dependency = path.join(tmpDir, 'node_modules', 'openapi-json-fixture')
+    touchFile(path.join(dependency, 'package.json'), '{"type":"module"}')
+    touchFile(path.join(dependency, 'data.json'), '{"summary":"summary from json"}')
+    touchFile(
+      path.join(tmpDir, 'packages', 'core', 'src', 'modules', 'demo', 'api', 'health', 'route.ts'),
+      [
+        "import data from 'openapi-json-fixture/data.json' with { type: 'json' }",
+        'export async function GET() { return new Response("pkg-health") }',
+        'export const openApi = { GET: { summary: data.summary } }',
+        '',
+      ].join('\n'),
+    )
+    const resolver = createMockResolver([{ id: 'demo', from: '@open-mercato/core' }])
+
+    const result = await generateOpenApi({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    const openApiDoc = JSON.parse(
+      fs.readFileSync(path.join(resolver.getOutputDir(), 'openapi.generated.json'), 'utf8'),
+    ) as { paths: Record<string, { get?: { summary?: string } }> }
+    expect(openApiDoc.paths['/api/demo/health']?.get?.summary).toBe('summary from json')
   })
 
   it('skips route discovery and bundling when all tracked inputs are unchanged', async () => {

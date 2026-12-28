@@ -15,8 +15,9 @@ import { SearchInput } from '@open-mercato/ui/primitives/search-input'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { cn } from '@open-mercato/shared/lib/utils'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatCostMinor, formatRelativeAge } from '../../components/types'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { formatCost, formatRelativeAge } from '../../components/types'
 import { useCoalescedReload } from '../../components/useCoalescedReload'
 import {
   PROCESS_HEADER_SORT_FIELDS,
@@ -30,6 +31,7 @@ import {
   PROCESS_STATUS_TONE,
   type ProcessListRow,
 } from '../../components/processTypes'
+import { ProcessOutcomeLink } from '../../components/ProcessOutcomeLink'
 
 type Facet = 'all' | 'needs_decision' | 'stuck' | 'high_value' | 'fraud'
 
@@ -69,7 +71,11 @@ function listPath(
 
 export default function ProcessesListPage() {
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
+  const scopeVersion = useOrganizationScopeVersion()
+  const lastScopeVersionRef = React.useRef(scopeVersion)
+  const requestSeqRef = React.useRef(0)
   const [facet, setFacet] = React.useState<Facet>('all')
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(50)
@@ -92,9 +98,10 @@ export default function ProcessesListPage() {
     return () => clearTimeout(handle)
   }, [search])
 
-  React.useEffect(() => { setPage(1) }, [q, sort])
+  React.useEffect(() => { setPage(1) }, [q, sort, scopeVersion])
 
   const reload = React.useCallback(async () => {
+    const seq = ++requestSeqRef.current
     setError(null)
     const [listCall, ...countCalls] = await Promise.all([
       apiCall<ListResponse>(listPath(facet, page, pageSize, q, sort), undefined, { fallback: {} }),
@@ -104,7 +111,13 @@ export default function ProcessesListPage() {
         apiCall<ListResponse>(listPath(tab, 1, 1, q, null), undefined, { fallback: {} }),
       ),
     ])
+    if (seq !== requestSeqRef.current) return
     if (!listCall.ok) {
+      setRows([])
+      setTotal(0)
+      setTotalIsCapped(false)
+      setTotalPages(1)
+      setFacetCounts({})
       setError(t('agent_orchestrator.process.list.error'))
       setIsLoading(false)
       return
@@ -124,9 +137,27 @@ export default function ProcessesListPage() {
   }, [facet, page, pageSize, q, sort, t])
 
   React.useEffect(() => {
+    const scopeChanged = lastScopeVersionRef.current !== scopeVersion
+    lastScopeVersionRef.current = scopeVersion
+    if (scopeChanged) {
+      setRows([])
+      setTotal(0)
+      setTotalIsCapped(false)
+      setTotalPages(1)
+      setFacetCounts({})
+      if (page !== 1) {
+        setPage(1)
+        return () => {
+          requestSeqRef.current += 1
+        }
+      }
+    }
     setIsLoading(true)
     void reload()
-  }, [reload])
+    return () => {
+      requestSeqRef.current += 1
+    }
+  }, [reload, scopeVersion, page])
 
   const coalescedReload = useCoalescedReload(reload)
   useAppEvent('agent_orchestrator.process.updated', () => {
@@ -192,6 +223,17 @@ export default function ProcessesListPage() {
         ),
       },
       {
+        id: 'outcome',
+        header: t('agent_orchestrator.process.list.col.outcome'),
+        enableSorting: false,
+        cell: ({ row }) =>
+          row.original.outcome ? (
+            <ProcessOutcomeLink outcome={row.original.outcome} href={row.original.outcomeHref} t={t} />
+          ) : (
+            <span className="text-sm text-muted-foreground">—</span>
+          ),
+      },
+      {
         accessorKey: 'openedAt',
         header: t('agent_orchestrator.process.list.col.age'),
         cell: ({ row }) => (
@@ -203,7 +245,7 @@ export default function ProcessesListPage() {
         header: t('agent_orchestrator.process.list.col.cost'),
         cell: ({ row }) => (
           <span className="text-sm tabular-nums text-muted-foreground">
-            {formatCostMinor(row.original.costMinor, row.original.currency) ?? '—'}
+            {formatCost(row.original.costMicros, row.original.costMinor, row.original.currency, locale) ?? '—'}
           </span>
         ),
       },

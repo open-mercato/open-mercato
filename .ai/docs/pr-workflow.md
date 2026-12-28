@@ -91,8 +91,9 @@ conventional-commit type as the starting point:
 
 ## Release lines and backports
 
-Every PR targets `main`, the next minor; released minors live on `release/vX.Y.x` and take fixes
-only (CONTRIBUTING.md § Releasing). A fix users of a released line need gets
+PRs target `main`, the next minor, by default. Released minors live on `release/vX.Y.x` and take fixes
+only. See the [release guide](../../CONTRIBUTING.md#releasing) for backports and urgent hotfixes.
+A fix users of a released line need gets
 `backport release/vX.Y.x` — the default for `priority-high`/`priority-extreme` bugs, security
 fixes and regressions that exist on that line; never for features or refactors. Find the newest
 line with `git branch -r --list 'origin/release/v*'`.
@@ -101,11 +102,16 @@ line with `git branch -r --list 'origin/release/v*'`.
   workflow. Auto-skills copy a `backport …` label from the issue to the PR, and label
   normalization MUST NOT strip it.
 - A backport PR is reviewed as a real PR: CI green *and* the change still fits the line's code.
+  A conflicting cherry-pick still opens a normal (non-draft) backport PR with the conflict
+  committed; it is fixed during maintenance (`om-auto-merge-buddy` runs work on backport PRs).
   Backport copies category, priority, risk, `needs-qa` and `skip-qa`; it never copies
   `qa-approved`, so QA on the line is recorded afresh. It does not copy `needs-human-qa` either:
   the release-line QA pass before each release covers backports (§ Batch QA). When the
   cherry-pick conflicted and was resolved by hand, the reviewer adds `needs-human-qa` to the
   backport PR so a tester looks at it in that pass; it does not block the merge.
+- If a conflicted backport has already merged, review the documented maintainer decision and
+  the forward-port disposition in the repair PR.
+  [Repairing a merged backport](../../CONTRIBUTING.md#repairing-a-merged-backport)
 - Auto-skills never push to `release/v*`, never merge into it outside a reviewed PR, and never
   dispatch Release cut, Release or Release publish, and never create or delete `v*` tags (a tag
   starts a publish) — those are maintainer actions.
@@ -236,7 +242,9 @@ they have no capacity to test in time, any engineer may self-QA instead — but 
 describing what was exercised and the observed result. After that, apply BOTH `qa-approved` (the
 record that QA passed) and `qa-self-verified` (so it is auditable that a non-QA engineer signed off via
 this exception, not the QA team). Do not apply `qa-approved` via the self-QA path without the
-attached evidence. Refer to QA reviewers by role, never by GitHub handle — assignments change.
+attached evidence. Automated self-QA sign-off (`om-auto-qa-pr --self-qa-signoff`) applies to
+`needs-qa` regardless of `risk-*` (never on `needs-human-qa`), because `qa-approved` +
+`qa-self-verified` never counts as human QA in Batch QA (see below). Refer to QA reviewers by role, never by GitHub handle — assignments change.
 
 **Self-QA requires `triage` permission to finish.** Applying `qa-approved` + `qa-self-verified`
 is a label write, so a contributor with `read` permission (the usual case for fork-based

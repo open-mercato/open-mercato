@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   LinkEntityDialog,
   type LinkEntityAdapter,
@@ -47,6 +48,96 @@ function getSearchResultRow(label: string): HTMLElement {
 }
 
 describe('LinkEntityDialog', () => {
+  it.each(['Escape', 'Cancel'])('returns focus to an external controlled launcher after %s', async (action) => {
+    function ControlledDialog() {
+      const [open, setOpen] = React.useState(false)
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>Open controlled link dialog</button>
+          <LinkEntityDialog
+            open={open}
+            onOpenChange={setOpen}
+            adapter={buildAdapter()}
+            initialSelectedIds={[]}
+            onConfirm={async () => undefined}
+          />
+        </>
+      )
+    }
+
+    renderWithProviders(<ControlledDialog />)
+    const launcher = screen.getByRole('button', { name: 'Open controlled link dialog' })
+    launcher.focus()
+    fireEvent.click(launcher)
+    const dialog = await screen.findByRole('dialog', { name: 'Link company' })
+    expect(screen.getByRole('textbox', { name: 'Search…' })).toHaveFocus()
+
+    if (action === 'Escape') fireEvent.keyDown(dialog, { key: 'Escape' })
+    else fireEvent.click(screen.getByRole('button', { name: 'Cancel', exact: true }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(launcher).toHaveFocus())
+  })
+
+  it('preserves search and return focus for an explicit dialog trigger', async () => {
+    function TriggeredDialog() {
+      const [open, setOpen] = React.useState(false)
+      return (
+        <LinkEntityDialog
+          open={open}
+          onOpenChange={setOpen}
+          trigger={<button type="button">Open triggered link dialog</button>}
+          adapter={buildAdapter()}
+          initialSelectedIds={[]}
+          onConfirm={async () => undefined}
+        />
+      )
+    }
+
+    renderWithProviders(<TriggeredDialog />)
+    const launcher = screen.getByRole('button', { name: 'Open triggered link dialog' })
+    fireEvent.click(launcher)
+    const dialog = await screen.findByRole('dialog', { name: 'Link company' })
+    expect(screen.getByRole('textbox', { name: 'Search…' })).toHaveFocus()
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(launcher).toHaveFocus())
+  })
+
+  it.each([1, 2])('reports pluralization failures without exposing locale input and preserves the fallback for %i selections', async (count) => {
+    const reporter = jest.fn()
+    const unregisterReporter = registerTelemetryErrorReporter(reporter)
+    const pluralRules = jest.spyOn(Intl, 'PluralRules').mockImplementation(() => {
+      throw new RangeError('private-locale-input')
+    })
+
+    try {
+      renderWithProviders(
+        <LinkEntityDialog
+          open
+          onOpenChange={() => undefined}
+          adapter={buildAdapter()}
+          initialSelectedIds={Array.from({ length: count }, (_, index) => `id-${index}`)}
+          onConfirm={async () => undefined}
+        />,
+      )
+
+      expect(await screen.findByText(`${count} ${count === 1 ? 'company' : 'companies'} selected`)).toBeInTheDocument()
+      expect(reporter).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '[internal] Linking selection pluralization failed' }),
+        {
+          module: 'customers',
+          code: 'customers.link_count_pluralization_failed',
+          attributes: { failure: 'RangeError' },
+        },
+      )
+      expect(JSON.stringify(reporter.mock.calls)).not.toContain('private-locale-input')
+    } finally {
+      pluralRules.mockRestore()
+      unregisterReporter()
+    }
+  })
+
   it('renders dialog title and subtitle', async () => {
     const adapter = buildAdapter()
     renderWithProviders(
@@ -149,6 +240,31 @@ describe('LinkEntityDialog', () => {
     const classes = (await screen.findByRole('dialog')).className.split(/\s+/)
     expect(classes).toContain('lg:h-160')
     expect(classes).not.toContain('sm:h-160')
+  })
+
+  // Inline width/maxWidth beat DialogContent's mobile full-width bottom sheet (`w-full`,
+  // `inset-x-0`), leaving a 32px gap on the right at 375px (#9230).
+  it('applies viewport-gutter width only from sm so mobile renders a full-width sheet', async () => {
+    const adapter = buildAdapter()
+    renderWithProviders(
+      <LinkEntityDialog
+        open
+        onOpenChange={() => undefined}
+        adapter={adapter}
+        initialSelectedIds={[]}
+        onConfirm={async () => undefined}
+      />,
+    )
+    const dialog = await screen.findByRole('dialog')
+    const classes = dialog.className.split(/\s+/)
+    expect(classes).toContain('sm:max-w-xl')
+    expect(classes).toContain('md:max-w-2xl')
+    expect(classes).toContain('lg:max-w-4xl')
+    expect(classes).not.toContain('sm:max-w-lg')
+    expect(classes.some((cls) => /(?:^|:)(?:w|max-w)-\[/.test(cls))).toBe(false)
+    expect(dialog.style.width).toBe('')
+    expect(dialog.style.maxWidth).toBe('')
+    expect(dialog.style.maxHeight).toBe('min(640px, calc(100vh - 4rem))')
   })
 
   it('toggles selection when a row is clicked and reports diff on save', async () => {
@@ -522,5 +638,81 @@ describe('LinkEntityDialog', () => {
     expect(
       screen.getByText('Select an entry on the left to see details here.'),
     ).toBeInTheDocument()
+  })
+
+  it.each([
+    {
+      kind: 'person' as const,
+      expectedPl: {
+        0: 'Wybrano 0 osób',
+        1: 'Wybrano 1 osobę',
+        2: 'Wybrano 2 osoby',
+        5: 'Wybrano 5 osób',
+        12: 'Wybrano 12 osób',
+        22: 'Wybrano 22 osoby',
+      },
+      expectedEn: { 0: '0 people selected', 1: '1 person selected', 2: '2 people selected' },
+    },
+    {
+      kind: 'company' as const,
+      expectedPl: {
+        0: 'Wybrano 0 firm',
+        1: 'Wybrano 1 firmę',
+        2: 'Wybrano 2 firmy',
+        5: 'Wybrano 5 firm',
+        12: 'Wybrano 12 firm',
+        22: 'Wybrano 22 firmy',
+      },
+      expectedEn: { 0: '0 companies selected', 1: '1 company selected', 2: '2 companies selected' },
+    },
+    {
+      kind: 'deal' as const,
+      expectedPl: {
+        0: 'Wybrano 0 szans',
+        1: 'Wybrano 1 szansę',
+        2: 'Wybrano 2 szanse',
+        5: 'Wybrano 5 szans',
+        12: 'Wybrano 12 szans',
+        22: 'Wybrano 22 szanse',
+      },
+      expectedEn: { 0: '0 deals selected', 1: '1 deal selected', 2: '2 deals selected' },
+    },
+  ])('formats localized footer counts with Polish and English plurals for $kind (#8113)', async ({ kind, expectedPl, expectedEn }) => {
+    const plDict = require('../../../i18n/pl.json') as Record<string, string>
+    const adapter = buildAdapter({ kind })
+
+    for (const [countStr, expectedText] of Object.entries(expectedPl)) {
+      const count = Number(countStr)
+      const ids = Array.from({ length: count }, (_, idx) => `id-${idx}`)
+      const { unmount } = renderWithProviders(
+        <LinkEntityDialog
+          open
+          onOpenChange={() => undefined}
+          adapter={adapter}
+          initialSelectedIds={ids}
+          onConfirm={async () => undefined}
+        />,
+        { locale: 'pl', dict: plDict },
+      )
+      expect(await screen.findByText(expectedText)).toBeInTheDocument()
+      unmount()
+    }
+
+    for (const [countStr, expectedText] of Object.entries(expectedEn)) {
+      const count = Number(countStr)
+      const ids = Array.from({ length: count }, (_, idx) => `id-${idx}`)
+      const { unmount } = renderWithProviders(
+        <LinkEntityDialog
+          open
+          onOpenChange={() => undefined}
+          adapter={adapter}
+          initialSelectedIds={ids}
+          onConfirm={async () => undefined}
+        />,
+        { locale: 'en' },
+      )
+      expect(await screen.findByText(expectedText)).toBeInTheDocument()
+      unmount()
+    }
   })
 })

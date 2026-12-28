@@ -4,12 +4,12 @@ jest.mock('../modules/onboarding/lib/tenant-continuation', () => ({
 }))
 import { OnboardingRequest } from '../modules/onboarding/data/entities'
 
-const findLatestByTenantId = jest.fn()
+const findById = jest.fn()
+const findByToken = jest.fn()
 const sendWorkspaceReadyEmail = jest.fn()
 const assertAllowedAppOrigin = jest.fn()
 const markCompleted = jest.fn()
 const runDeferredProvisioning = jest.fn()
-const originalSelfServiceOnboardingEnabled = process.env.SELF_SERVICE_ONBOARDING_ENABLED
 
 jest.mock('next/server', () => {
   const actual = jest.requireActual('next/server')
@@ -43,8 +43,8 @@ jest.mock('@open-mercato/shared/lib/url', () => ({
 
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/service', () => ({
   OnboardingService: jest.fn().mockImplementation(() => ({
-    findLatestByTenantId,
-    findById: () => findLatestByTenantId(),
+    findById,
+    findByToken,
     markCompleted,
   })),
 }))
@@ -65,14 +65,31 @@ jest.mock('@open-mercato/onboarding/modules/onboarding/lib/deferred-provisioning
   runDeferredProvisioning: (...args: unknown[]) => runDeferredProvisioning(...args),
 }))
 
+jest.mock('../modules/onboarding/lib/verify-base-url', () => ({
+  resolveVerifyRedirectBaseUrl: () => ({ ok: true, baseUrl: 'https://app.example.com' }),
+}))
+
+jest.mock('@open-mercato/core/modules/auth/lib/setup-app', () => ({ setupInitialTenant: jest.fn() }))
+jest.mock('@open-mercato/onboarding/modules/onboarding/lib/consentClientIp', () => ({ resolveConsentClientIp: jest.fn() }))
+
 import { GET } from '../modules/onboarding/api/get/onboarding/status'
+import { GET as verify } from '../modules/onboarding/api/get/onboarding/verify'
+import { signAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { ONBOARDING_STATUS_COOKIE } from '../modules/onboarding/lib/status-authorization'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT_ID = '22222222-2222-4222-8222-222222222222'
+const REQUEST_ID = '33333333-3333-4333-8333-333333333333'
+const OTHER_REQUEST_ID = '44444444-4444-4444-8444-444444444444'
+
+function statusCookie(tenantId = TENANT_ID, requestId = REQUEST_ID, expiresIn = 3600) {
+  return `${ONBOARDING_STATUS_COOKIE}=${signAudienceJwt('onboarding-status', { tenantId, requestId }, expiresIn)}`
+}
 
 function makeRequest(overrides: Record<string, unknown> = {}) {
   return Object.assign(new OnboardingRequest(), {
-    id: 'req-1',
+    id: REQUEST_ID,
     status: 'completed',
     tenantId: TENANT_ID,
     organizationId: 'org-1',
@@ -92,8 +109,18 @@ function buildRequest(args: { tenantId: string; cookie?: string }) {
 
 describe('onboarding status endpoint authorization', () => {
   beforeEach(() => {
-    process.env.SELF_SERVICE_ONBOARDING_ENABLED = 'true'
-    findLatestByTenantId.mockReset()
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SELF_SERVICE_ONBOARDING_ENABLED: 'true',
+      JWT_SECRET: 'onboarding-unit-test-signing-secret',
+      JWT_ONBOARDING_STATUS_SECRET: '',
+    })
+    jest.mocked(createRequestContainer).mockClear()
+    findById.mockReset()
+    findByToken.mockReset().mockResolvedValue(makeRequest({
+      expiresAt: new Date(Date.now() + 60_000),
+      preparationCompletedAt: null,
+    }))
     sendWorkspaceReadyEmail.mockReset()
     assertAllowedAppOrigin.mockReset()
     markCompleted.mockReset()
@@ -110,58 +137,53 @@ describe('onboarding status endpoint authorization', () => {
       request.completedAt = new Date()
       request.processingStartedAt = null
     })
-    findLatestByTenantId.mockResolvedValue(makeRequest())
+    findById.mockResolvedValue(makeRequest())
   })
 
-  afterAll(() => {
-    if (originalSelfServiceOnboardingEnabled === undefined) {
-      delete process.env.SELF_SERVICE_ONBOARDING_ENABLED
-    } else {
-      process.env.SELF_SERVICE_ONBOARDING_ENABLED = originalSelfServiceOnboardingEnabled
-    }
+  afterEach(() => {
+    jest.restoreAllMocks()
   })
 
-  it('returns 403 and does not look up tenant state when no om_login_tenant cookie is present', async () => {
-    const res = await GET(buildRequest({ tenantId: TENANT_ID }))
+  it.each([
+    ['missing status cookie', () => undefined],
+    ['tenant routing cookie only', () => `om_login_tenant=${TENANT_ID}`],
+    ['malformed status cookie', () => `${ONBOARDING_STATUS_COOKIE}=invalid`],
+    ['different tenant', () => statusCookie(OTHER_TENANT_ID)],
+    ['expired status cookie', () => statusCookie(TENANT_ID, REQUEST_ID, -1)],
+    ['changed signature', () => `${statusCookie()}x`],
+    ['different JWT audience', () => `${ONBOARDING_STATUS_COOKIE}=${signAudienceJwt('staff', { tenantId: TENANT_ID, requestId: REQUEST_ID })}`],
+  ] as const)('rejects %s before looking up or advancing onboarding', async (_label, getCookie) => {
+    const res = await GET(buildRequest({ tenantId: TENANT_ID, cookie: getCookie() }))
     expect(res.status).toBe(403)
-    const body = await res.json()
-    expect(body).toEqual({ ok: false, error: 'Not authorized for this tenant.' })
-    expect(findLatestByTenantId).not.toHaveBeenCalled()
+    expect(await res.json()).toEqual({ ok: false, error: 'Not authorized for this tenant.' })
+    expect(createRequestContainer).not.toHaveBeenCalled()
+    expect(findById).not.toHaveBeenCalled()
+    expect(markCompleted).not.toHaveBeenCalled()
+    expect(runDeferredProvisioning).not.toHaveBeenCalled()
     expect(sendWorkspaceReadyEmail).not.toHaveBeenCalled()
   })
 
-  it('returns 403 when the om_login_tenant cookie is for a different tenant', async () => {
-    const res = await GET(
-      buildRequest({ tenantId: TENANT_ID, cookie: `om_login_tenant=${OTHER_TENANT_ID}` }),
-    )
-    expect(res.status).toBe(403)
-    expect(findLatestByTenantId).not.toHaveBeenCalled()
-    expect(sendWorkspaceReadyEmail).not.toHaveBeenCalled()
-  })
-
-  it('does not trigger the ready email side effect for an unauthorized caller', async () => {
-    findLatestByTenantId.mockResolvedValue(
-      makeRequest({ readyEmailSentAt: null }),
-    )
-    const res = await GET(
-      buildRequest({ tenantId: TENANT_ID, cookie: `om_login_tenant=${OTHER_TENANT_ID}` }),
-    )
-    expect(res.status).toBe(403)
-    expect(sendWorkspaceReadyEmail).not.toHaveBeenCalled()
-  })
-
-  it('returns the status when the om_login_tenant cookie matches the requested tenant', async () => {
-    const res = await GET(
-      buildRequest({ tenantId: TENANT_ID, cookie: `other=foo; om_login_tenant=${TENANT_ID}` }),
-    )
-    expect(res.status).toBe(200)
-    const body = await res.json()
-    expect(body.ok).toBe(true)
-    expect(body.tenantId).toBe(TENANT_ID)
-    expect(body.ready).toBe(true)
-    expect(body.loginUrl).toBe(`/login?tenant=${TENANT_ID}`)
-    expect(findLatestByTenantId).toHaveBeenCalledWith(TENANT_ID)
+  it('accepts the status cookie issued by the verify route and preserves the tenant routing cookie', async () => {
+    const res = await verify(new Request(`https://app.example.com/api/onboarding/onboarding/verify?token=${'a'.repeat(64)}`))
+    expect(res.status).toBe(307)
+    expect(res.headers.get('location')).toBe(`https://app.example.com/onboarding/preparing?tenant=${TENANT_ID}`)
+    expect(res.cookies.get('om_login_tenant')).toMatchObject({ value: TENANT_ID, path: '/', httpOnly: false })
+    const cookie = res.cookies.get(ONBOARDING_STATUS_COOKIE)
+    expect(cookie).toMatchObject({ path: '/api/onboarding/onboarding/status', httpOnly: true, sameSite: 'lax', maxAge: 3600 })
+    const status = await GET(buildRequest({ tenantId: TENANT_ID, cookie: `other=foo; ${cookie?.name}=${cookie?.value}` }))
+    expect(status.status).toBe(200)
+    expect(await status.json()).toMatchObject({ ok: true, tenantId: TENANT_ID, ready: true, loginUrl: `/login?tenant=${TENANT_ID}` })
+    expect(findById.mock.calls).toEqual([[REQUEST_ID], [REQUEST_ID]])
     expect(assertAllowedAppOrigin).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not use a different request for the same tenant when the signed request is missing', async () => {
+    findById.mockImplementation(async (id: string) => id === REQUEST_ID ? makeRequest() : null)
+    const res = await GET(buildRequest({ tenantId: TENANT_ID, cookie: statusCookie(TENANT_ID, OTHER_REQUEST_ID) }))
+    expect(res.status).toBe(404)
+    expect(findById.mock.calls).toEqual([[OTHER_REQUEST_ID]])
+    expect(runDeferredProvisioning).not.toHaveBeenCalled()
+    expect(sendWorkspaceReadyEmail).not.toHaveBeenCalled()
   })
 
   it('rejects a matched cookie when the request origin is not allowed', async () => {
@@ -170,18 +192,18 @@ describe('onboarding status endpoint authorization', () => {
     })
 
     const res = await GET(
-      buildRequest({ tenantId: TENANT_ID, cookie: `om_login_tenant=${TENANT_ID}` }),
+      buildRequest({ tenantId: TENANT_ID, cookie: statusCookie() }),
     )
 
     expect(res.status).toBe(400)
     expect(await res.json()).toEqual({ ok: false, error: 'Invalid request origin' })
-    expect(findLatestByTenantId).not.toHaveBeenCalled()
+    expect(findById).not.toHaveBeenCalled()
   })
 
   it('returns 404 for an authorized caller when no onboarding record exists', async () => {
-    findLatestByTenantId.mockResolvedValue(null)
+    findById.mockResolvedValue(null)
     const res = await GET(
-      buildRequest({ tenantId: TENANT_ID, cookie: `om_login_tenant=${TENANT_ID}` }),
+      buildRequest({ tenantId: TENANT_ID, cookie: statusCookie() }),
     )
     expect(res.status).toBe(404)
   })
@@ -191,7 +213,7 @@ describe('onboarding status endpoint authorization', () => {
     // scheduled another full deferred-provisioning chain until the completion
     // flag landed, exhausting the PG connection pool. While a fresh claim is
     // recorded the poll must not schedule another run.
-    findLatestByTenantId.mockResolvedValue(
+    findById.mockResolvedValue(
       makeRequest({
         userId: '55555555-5555-4555-8555-555555555555',
         preparationCompletedAt: null,
@@ -200,7 +222,7 @@ describe('onboarding status endpoint authorization', () => {
     )
 
     const res = await GET(
-      buildRequest({ tenantId: TENANT_ID, cookie: `om_login_tenant=${TENANT_ID}` }),
+      buildRequest({ tenantId: TENANT_ID, cookie: statusCookie() }),
     )
 
     expect(res.status).toBe(200)
@@ -208,7 +230,7 @@ describe('onboarding status endpoint authorization', () => {
   })
 
   it('schedules deferred provisioning again once the preparation claim is stale', async () => {
-    findLatestByTenantId.mockResolvedValue(
+    findById.mockResolvedValue(
       makeRequest({
         userId: '55555555-5555-4555-8555-555555555555',
         preparationCompletedAt: null,
@@ -217,7 +239,7 @@ describe('onboarding status endpoint authorization', () => {
     )
 
     const res = await GET(
-      buildRequest({ tenantId: TENANT_ID, cookie: `om_login_tenant=${TENANT_ID}` }),
+      buildRequest({ tenantId: TENANT_ID, cookie: statusCookie() }),
     )
 
     expect(res.status).toBe(200)
@@ -234,10 +256,10 @@ describe('onboarding status endpoint authorization', () => {
       preparationCompletedAt: null,
       processingStartedAt: new Date(Date.now() - 2 * 60 * 1000),
     })
-    findLatestByTenantId.mockResolvedValue(request)
+    findById.mockResolvedValue(request)
 
     const res = await GET(
-      buildRequest({ tenantId: TENANT_ID, cookie: `om_login_tenant=${TENANT_ID}` }),
+      buildRequest({ tenantId: TENANT_ID, cookie: statusCookie() }),
     )
 
     expect(res.status).toBe(200)
@@ -262,10 +284,10 @@ describe('onboarding status endpoint authorization', () => {
       preparationCompletedAt: null,
       processingStartedAt: new Date(),
     })
-    findLatestByTenantId.mockResolvedValue(request)
+    findById.mockResolvedValue(request)
 
     const res = await GET(
-      buildRequest({ tenantId: TENANT_ID, cookie: `om_login_tenant=${TENANT_ID}` }),
+      buildRequest({ tenantId: TENANT_ID, cookie: statusCookie() }),
     )
 
     expect(res.status).toBe(200)

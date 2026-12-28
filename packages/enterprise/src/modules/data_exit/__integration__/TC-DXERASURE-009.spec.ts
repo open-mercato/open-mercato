@@ -40,6 +40,9 @@ test('TC-DXERASURE-009: UI workspace resolves subject, previews impact, confirms
     await expect(page.getByTestId('subject-mode-anonymize')).toBeVisible()
     await page.getByTestId('subject-mode-anonymize').click()
 
+    await page.getByTestId('subject-organization-select').click()
+    await page.getByRole('option', { name: org.name, exact: true }).click()
+
     await page.getByTestId('subject-identifier-value').fill(email)
     await page.getByTestId('subject-dry-run-button').click()
 

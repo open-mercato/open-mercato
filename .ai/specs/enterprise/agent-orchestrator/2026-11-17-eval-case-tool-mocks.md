@@ -1,5 +1,7 @@
 # Eval Case Tool Mocks
 
+> **Migration policy note (2026-12-11):** The AO squash-only / zero-DDL policy cited in this spec is superseded — `agent_orchestrator` is Pre-GA and now uses standard stacked MikroORM migrations (`packages/enterprise/src/modules/agent_orchestrator/AGENTS.md`).
+
 > **Status:** Implemented · **Created:** 2026-11-17 · **Module:** `agent_orchestrator` (enterprise), with one additive seam in `ai-assistant`
 > **Extends (does not replace):** [`2026-10-21-eval-reports-and-reproducible-regression.md`](./2026-10-21-eval-reports-and-reproducible-regression.md). Its §(c) owns the file-based eval sets, the frozen manifest and the content hash. Its §(d) owns tool record/replay and the A-3 model replay.
 > **Roadmap item:** A-4 in the agent-platform gap audit (open-mercato/open-mercato#9648), feature 28: "Tool and API mocks per case, strict or name-only matching, mock usage report". See [Scope Decision: API mocks](#scope-decision-api-mocks) for why "API mocks" is delivered as tool mocks.
@@ -387,6 +389,7 @@ Approved for implementation, with one justified exception to integration coverag
 - **2026-11-17:** Skeleton; Q1–Q7 answered; Q8 dropped the `api.request` phase (no eval consumer); full draft.
 - **2026-11-17:** Implemented Phases 1–3 as specified (no design deviation).
 - **2026-11-18:** Corrected the CLI contract: a `required` unused trial fails `--min-pass-score`, not `--gate`. Errored trials under fixture replay that errors on a miss now fail `--gate true` with exit `1`.
+- **2026-12-15:** Suite-level mock usage moved from `agent_eval_suite_runs.summary.__evalRun.mocks` to the encrypted `mock_summary` column (eval-set snapshot table change, see [`2026-10-21-eval-reports-and-reproducible-regression.md`](./2026-10-21-eval-reports-and-reproducible-regression.md)). The usage shape and the report contract are unchanged.
 
 ### Review — 2026-11-17
 - **Reviewer**: Agent (author), plus a fresh-context subagent for scope cohesion (verdict: cohesive)

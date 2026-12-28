@@ -1,8 +1,8 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
-import { DEFAULT_CREDENTIALS, login } from '@open-mercato/core/helpers/integration/auth'
-import { getAuthToken, apiRequest } from '@open-mercato/core/helpers/integration/api'
-import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { apiRequest } from '@open-mercato/core/helpers/integration/api'
+import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createCompanyFixture, createPersonFixture, createDealFixture } from '@open-mercato/core/helpers/integration/crmFixtures'
+import { createFreshOrgActor, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { createExternalIdsFixture } from './helpers/externalIdsFixture'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'integrations'] }
@@ -35,28 +35,34 @@ async function expectSingleNativeForm(page: Page, hasZoneLayout: boolean) {
 
 for (const kind of ['person', 'company', 'deal'] as const) {
   test(`TC-CRM-UMES-SIDEBAR-001: ${kind} external IDs remain fresh and fit the responsive sidebar`, async ({ page, request }, testInfo) => {
-    DEFAULT_CREDENTIALS.admin.password = process.env.TEST_ADMIN_PASSWORD ?? DEFAULT_CREDENTIALS.admin.password
-    const token = await getAuthToken(request, 'admin', process.env.TEST_ADMIN_PASSWORD)
-    const scope = getTokenScope(token)
     const collection = kind === 'person' ? 'people' : kind === 'company' ? 'companies' : 'deals'
     const name = `External IDs sidebar ${kind} ${Date.now()}`
     const integrationId = `sidebar-${kind}-${Date.now()}`
     const firstExternalId = `EXT-${kind}-first`
+    let actor: ScopedActor | null = null
     let id: string | null = null
     let fixture: Awaited<ReturnType<typeof createExternalIdsFixture>> | null = null
     try {
+      actor = await createFreshOrgActor(request, {
+        label: `crm-sidebar-${kind}`,
+        features: ['customers.*', 'integrations.view'],
+      })
+      const token = actor.token
+      const scope = { tenantId: actor.tenantId, organizationId: actor.homeOrgId }
+
       id = kind === 'person'
         ? await createPersonFixture(request, token, { firstName: 'Sidebar', lastName: kind, displayName: name })
         : kind === 'company'
           ? await createCompanyFixture(request, token, name)
           : await createDealFixture(request, token, { title: name })
+      // Seed mapping in the fresh org before any GET read so presenceGuard never caches false first.
       fixture = await createExternalIdsFixture({ ...scope, entityType: `customers.${kind}`, entityId: id, integrationId, externalId: firstExternalId })
       const cold = await readOverview(request, token, collection, id)
       expectMapping(cold, kind, integrationId, firstExternalId)
       expectMapping(await readOverview(request, token, collection, id), kind, integrationId, firstExternalId)
       const nativeVersion = (cold[kind] as Record<string, unknown>).updatedAt
       expect(typeof nativeVersion).toBe('string')
-      await login(page, 'admin')
+      await actor.openSession(page)
       await page.setViewportSize({ width: 1440, height: 1000 })
       await page.goto(`/backend/customers/${kind === 'deal' ? 'deals' : `${collection}-v2`}/${id}`)
       const main = page.getByRole('main')
@@ -108,12 +114,16 @@ for (const kind of ['person', 'company', 'deal'] as const) {
         await fixture?.close()
       } finally {
         try {
-          if (id) {
-            const deletion = await apiRequest(request, 'DELETE', `/api/customers/${collection}`, { token, data: { id } })
+          if (id && actor) {
+            const deletion = await apiRequest(request, 'DELETE', `/api/customers/${collection}`, { token: actor.token, data: { id } })
             expect(deletion.ok(), `Clean up owned ${kind}: ${deletion.status()}`).toBeTruthy()
           }
         } finally {
-          await page.close()
+          try {
+            await page.close()
+          } finally {
+            await actor?.cleanup()
+          }
         }
       }
     }

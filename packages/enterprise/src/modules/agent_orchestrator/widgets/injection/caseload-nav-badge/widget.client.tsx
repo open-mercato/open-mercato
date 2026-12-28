@@ -5,6 +5,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useAppEvent } from '@open-mercato/ui/backend/injection/useAppEvent'
 import { setNavBadge, clearNavBadge } from '@open-mercato/ui/backend/nav/navBadges'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { OPTIONAL_REQUEST_INIT } from '../../../components/optionalRequest'
 import { useCoalescedReload } from '../../../components/useCoalescedReload'
 
@@ -33,11 +34,15 @@ const COUNT_PATH = '/api/agent_orchestrator/proposals?disposition=pending&pageSi
  */
 export default function CaseloadNavBadgeWidget() {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
   const labelRef = React.useRef(t)
   labelRef.current = t
+  const requestSeqRef = React.useRef(0)
 
   const refresh = React.useCallback(async () => {
+    const seq = ++requestSeqRef.current
     const call = await apiCall<{ total?: number }>(COUNT_PATH, OPTIONAL_REQUEST_INIT, { fallback: {} })
+    if (seq !== requestSeqRef.current) return
     // A failed probe clears rather than freezes: a stale "3 waiting" that no
     // longer exists is worse than no chip at all.
     if (!call.ok || typeof call.result?.total !== 'number') {
@@ -58,8 +63,11 @@ export default function CaseloadNavBadgeWidget() {
 
   React.useEffect(() => {
     void refresh()
-    return () => clearNavBadge(CASELOAD_HREF)
-  }, [refresh])
+    return () => {
+      requestSeqRef.current += 1
+      clearNavBadge(CASELOAD_HREF)
+    }
+  }, [refresh, scopeVersion])
 
   useAppEvent('agent_orchestrator.proposal.created', reload, [reload])
   useAppEvent('agent_orchestrator.proposal.disposed', reload, [reload])

@@ -4,6 +4,7 @@
 
 import * as React from 'react'
 import { render, screen, within } from '@testing-library/react'
+import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { ContentLayout } from '../modules/content/frontend/components/ContentLayout'
 
 jest.mock('next/link', () => {
@@ -27,6 +28,18 @@ describe('ContentLayout', () => {
     expect(logoLink).toHaveAttribute('href', '/')
     expect(document.querySelector('footer')?.textContent).toContain('Service')
     expect(document.body.textContent).not.toContain('Open Mercato')
+  })
+
+  it('translates omitted account menu and footer labels for signed-in visitors', () => {
+    render(
+      <I18nProvider locale="pl" dict={{ 'content.legal.account': 'Konto', 'content.legal.profile': 'Profil' }}>
+        <ContentLayout title="Strona" isAuthenticated>
+          <p>Treść</p>
+        </ContentLayout>
+      </I18nProvider>,
+    )
+    expect(screen.getByRole('button', { name: 'Konto' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Profil' })).toHaveAttribute('href', '/backend/profile')
   })
 
   it('uses the configured siteName in header and footer', () => {

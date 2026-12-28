@@ -31,7 +31,9 @@ type IntegrationStateServiceLike = {
   ) => Promise<unknown>
 }
 
-export function readResendEnvPreset(): { apiKey: string; fromAddress: string } | null {
+export type ResendEnvPreset = { apiKey: string; fromAddress: string; webhookSecret?: string }
+
+export function readResendEnvPreset(): ResendEnvPreset | null {
   const apiKey = normalizeEnvString(process.env.RESEND_API_KEY)
   const fromAddress = resolveDefaultEmailFromAddress()
   if (!apiKey || !fromAddress) {
@@ -45,7 +47,9 @@ export function readResendEnvPreset(): { apiKey: string; fromAddress: string } |
     }
     return null
   }
-  return { apiKey, fromAddress }
+  // Optional: lets the generic webhook route verify Resend delivery webhooks for this tenant's channel.
+  const webhookSecret = normalizeEnvString(process.env.RESEND_WEBHOOK_SECRET)
+  return webhookSecret ? { apiKey, fromAddress, webhookSecret } : { apiKey, fromAddress }
 }
 
 export async function applyResendEnvPreset(ctx: PresetScope): Promise<void> {

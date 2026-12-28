@@ -14,6 +14,17 @@ export type CustomerGroupApprovalPolicy = 'buyer' | 'merchant' | 'both'
 export type CustomerCreditLedgerEntryType = 'reserve' | 'release' | 'settle' | 'adjust'
 export type CustomerCreditLedgerSourceType = 'checkout' | 'order' | 'invoice' | 'payment' | 'manual'
 export type CustomerCreditLedgerActorType = 'staff_user' | 'system'
+export type CustomerPurchaseApprovalActorType = 'customer_user' | 'staff_user'
+export type CustomerPurchaseApprovalSubjectType = 'cart' | 'quote'
+export type CustomerPurchaseApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'withdrawn'
+export type CustomerPurchaseApprovalSlotDecision = 'pending' | 'approved' | 'rejected' | 'not_required'
+export type CustomerPurchaseApprovalEmailKind = 'requested' | 'approved' | 'rejected' | 'expired'
+export type CustomerPurchaseApprovalWithdrawnReason =
+  | 'requester'
+  | 'cart_merged'
+  | 'cart_expired'
+  | 'cart_purged'
+  | 'cart_converted_as_quote'
 
 type AuthorizedMembershipSource = Pick<CustomerGroupMembership, 'id' | 'groupId' | 'customerId'>
 const authorizedMembershipUpdates = new WeakMap<CustomerGroupMembership, AuthorizedMembershipSource>()
@@ -430,6 +441,152 @@ export class CustomerCreditLedgerEntry {
 
   @Property({ name: 'note', type: 'text', nullable: true })
   note?: string | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+}
+
+// Consent to spend up to `amountGross` (spec §5.6). Each side signs in its own slot; the
+// snapshotted `approvalPolicy` leaves the other slot `not_required`. Every transition is a
+// compare-and-set statement on `status = 'pending'` (§6.6), so there is no version column.
+// The partial unique index allows one pending request per subject.
+@Entity({ tableName: 'customer_purchase_approvals' })
+@Index({
+  name: 'customer_purchase_approvals_tenant_org_customer_status_idx',
+  properties: ['tenantId', 'organizationId', 'customerId', 'status'],
+})
+@Index({
+  name: 'customer_purchase_approvals_tenant_status_expires_idx',
+  properties: ['tenantId', 'status', 'expiresAt'],
+})
+@Index({
+  name: 'customer_purchase_approvals_pending_subject_unique',
+  expression:
+    'create unique index "customer_purchase_approvals_pending_subject_unique" on "customer_purchase_approvals" ("tenant_id", "subject_type", "subject_id") where "status" = \'pending\'',
+})
+@Check({
+  name: 'customer_purchase_approvals_buyer_decider_actor_type_chk',
+  expression: `"buyer_decided_by_actor_type" is null or "buyer_decided_by_actor_type" = 'customer_user'`,
+})
+@Check({
+  name: 'customer_purchase_approvals_merchant_decider_actor_type_chk',
+  expression: `"merchant_decided_by_actor_type" is null or "merchant_decided_by_actor_type" = 'staff_user'`,
+})
+export class CustomerPurchaseApproval {
+  [OptionalProps]?: 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'customer_id', type: 'uuid' })
+  customerId!: string
+
+  @Property({ name: 'requested_by_actor_type', type: 'text' })
+  requestedByActorType!: CustomerPurchaseApprovalActorType
+
+  @Property({ name: 'requested_by_actor_id', type: 'uuid' })
+  requestedByActorId!: string
+
+  @Property({ name: 'subject_type', type: 'text' })
+  subjectType!: CustomerPurchaseApprovalSubjectType
+
+  @Property({ name: 'subject_id', type: 'uuid' })
+  subjectId!: string
+
+  @Embedded(() => MoneyColumns, { prefix: 'amount_gross_' })
+  amountGross!: MoneyColumns
+
+  @Property({ name: 'approval_policy', type: 'text' })
+  approvalPolicy!: CustomerGroupApprovalPolicy
+
+  @Property({ type: 'text' })
+  status!: CustomerPurchaseApprovalStatus
+
+  @Property({ name: 'buyer_decision', type: 'text' })
+  buyerDecision!: CustomerPurchaseApprovalSlotDecision
+
+  @Property({ name: 'buyer_decided_by_actor_type', type: 'text', nullable: true })
+  buyerDecidedByActorType?: CustomerPurchaseApprovalActorType | null
+
+  @Property({ name: 'buyer_decided_by_actor_id', type: 'uuid', nullable: true })
+  buyerDecidedByActorId?: string | null
+
+  @Property({ name: 'buyer_decided_at', type: Date, nullable: true })
+  buyerDecidedAt?: Date | null
+
+  @Property({ name: 'buyer_decision_note', type: 'text', nullable: true })
+  buyerDecisionNote?: string | null
+
+  @Property({ name: 'merchant_decision', type: 'text' })
+  merchantDecision!: CustomerPurchaseApprovalSlotDecision
+
+  @Property({ name: 'merchant_decided_by_actor_type', type: 'text', nullable: true })
+  merchantDecidedByActorType?: CustomerPurchaseApprovalActorType | null
+
+  @Property({ name: 'merchant_decided_by_actor_id', type: 'uuid', nullable: true })
+  merchantDecidedByActorId?: string | null
+
+  @Property({ name: 'merchant_decided_at', type: Date, nullable: true })
+  merchantDecidedAt?: Date | null
+
+  @Property({ name: 'merchant_decision_note', type: 'text', nullable: true })
+  merchantDecisionNote?: string | null
+
+  @Property({ name: 'decided_at', type: Date, nullable: true })
+  decidedAt?: Date | null
+
+  @Property({ name: 'withdrawn_reason', type: 'text', nullable: true })
+  withdrawnReason?: CustomerPurchaseApprovalWithdrawnReason | null
+
+  @Property({ name: 'expires_at', type: Date })
+  expiresAt!: Date
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+// One row per approval e-mail sent to one recipient (spec §5.6a). Written only after
+// `sendEmail` resolves and read before sending, so it is the only redelivery gate.
+// Append-only: no `updated_at` or `deleted_at`.
+@Entity({ tableName: 'customer_purchase_approval_email_deliveries' })
+@Unique({
+  name: 'customer_purchase_approval_email_deliveries_recipient_unique',
+  properties: ['tenantId', 'approvalId', 'kind', 'recipientKey'],
+})
+@Index({ name: 'customer_purchase_approval_email_deliveries_approval_idx', properties: ['approvalId'] })
+@Check({
+  name: 'customer_purchase_approval_email_deliveries_kind_chk',
+  expression: `"kind" in ('requested', 'approved', 'rejected', 'expired')`,
+})
+export class CustomerPurchaseApprovalEmailDelivery {
+  [OptionalProps]?: 'createdAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @ManyToOne(() => CustomerPurchaseApproval, { fieldName: 'approval_id', deleteRule: 'cascade', mapToPk: true })
+  approvalId!: string
+
+  @Property({ type: 'text' })
+  kind!: CustomerPurchaseApprovalEmailKind
+
+  @Property({ name: 'recipient_key', type: 'text' })
+  recipientKey!: string
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()

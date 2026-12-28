@@ -11,6 +11,7 @@ import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
+import type { DealStatusVocabulary } from '../../../../../lib/dealStatus'
 import type { DealTimelineCellResponse, DealTimelineItem } from '../../../../../lib/dealsTimelineTypes'
 import {
   CLOSED_KIND_VARIANT,
@@ -35,6 +36,7 @@ export type TimelineCellPopoverProps = {
   columnLabel: string
   baseParams: string
   todayKey: string
+  vocabulary?: DealStatusVocabulary
   focusDealId?: string | null
   onOpenDeal: (item: DealTimelineItem, element: HTMLElement) => void
   children: React.ReactNode
@@ -49,6 +51,7 @@ export function TimelineCellPopover({
   columnLabel,
   baseParams,
   todayKey,
+  vocabulary,
   focusDealId,
   onOpenDeal,
   children,
@@ -59,7 +62,7 @@ export function TimelineCellPopover({
   const listRef = React.useRef<HTMLUListElement | null>(null)
   const errorRef = React.useRef<HTMLParagraphElement | null>(null)
   const query = useInfiniteQuery({
-    queryKey: [...timelineScopeQueryKey(scopeVersion), 'cell', baseParams, laneKey, column],
+    queryKey: [...timelineScopeQueryKey(scopeVersion), 'cell', baseParams, laneKey, column, vocabulary],
     enabled: open,
     initialPageParam: 1,
     queryFn: async ({ pageParam }) => {
@@ -141,8 +144,8 @@ export function TimelineCellPopover({
         ) : (
           <ul ref={listRef} tabIndex={-1} className="flex max-h-80 flex-col overflow-y-auto p-1">
             {items.map((item) => {
-              const overdue = isTimelineDealOverdue(item, todayKey)
-              const closed = timelineClosedKind(item.status)
+              const overdue = isTimelineDealOverdue(item, todayKey, vocabulary)
+              const closed = timelineClosedKind(item.status, vocabulary)
               const value = formatTimelineValue(item.valueAmount, item.valueCurrency, locale)
               return (
                 <li key={item.id}>

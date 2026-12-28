@@ -67,11 +67,13 @@ export function ShareDialog({
           />
           <ShareDialogList
             shares={dialog.shares}
+            truncated={dialog.truncated}
+            onLoadMore={dialog.loadMore}
             isLoading={dialog.isLoading}
             error={dialog.error}
             canManage={canManage}
             pendingShareIds={dialog.pendingShareIds}
-            onRetry={() => void dialog.reload()}
+            onRetry={() => void (dialog.loadMore ?? dialog.reload)()}
             onPermissionChange={dialog.changePermission}
             onRemove={dialog.removeShare}
           />

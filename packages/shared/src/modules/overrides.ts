@@ -103,6 +103,7 @@ export interface SetupOverridesShape {
   defaultCustomerRoleFeatures?: Record<string, readonly string[]>
   seedDefaults?: false
   seedExamples?: false
+  applyIntegrationPresets?: false
   onTenantCreated?: false
   onOrganizationCreated?: false
 }
@@ -1527,6 +1528,7 @@ function applySetupOverride(setup: ModuleSetupConfig | undefined, override: Setu
   }
   if (override.seedDefaults === false) delete next.seedDefaults
   if (override.seedExamples === false) delete next.seedExamples
+  if (override.applyIntegrationPresets === false) delete next.applyIntegrationPresets
   if (override.onTenantCreated === false) delete next.onTenantCreated
   if (override.onOrganizationCreated === false) delete next.onOrganizationCreated
   return next

@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoConfigService } from '../../services/ssoConfigService'
 import { ssoConfigAdminCreateSchema, ssoConfigListQuerySchema } from '../../data/validators'
 import { resolveSsoAdminContext } from '../admin-context'
@@ -13,7 +12,7 @@ export const metadata = {
 
 export async function GET(req: Request) {
   try {
-    const { scope } = await resolveSsoAdminContext(req)
+    const { scope, container } = await resolveSsoAdminContext(req)
 
     const url = new URL(req.url)
     const query = ssoConfigListQuerySchema.parse({
@@ -24,7 +23,6 @@ export async function GET(req: Request) {
       tenantId: url.searchParams.get('tenantId') ?? undefined,
     })
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const result = await service.list(scope, query)
 
@@ -36,7 +34,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const { scope } = await resolveSsoAdminContext(req)
+    const { scope, container } = await resolveSsoAdminContext(req)
 
     const body = await req.json()
     const parsed = ssoConfigAdminCreateSchema.safeParse(body)
@@ -44,7 +42,6 @@ export async function POST(req: Request) {
       return ssoErrorResponse('sso.errors.invalidRequest', 'Invalid request', 400, { details: parsed.error.flatten() })
     }
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const config = await service.create(scope, parsed.data)
 

@@ -1,12 +1,13 @@
 "use client"
 
 import * as React from 'react'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import Link from 'next/link'
 import { AtSign, Briefcase, Loader2, Pencil, X } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { MarkdownContent } from '@open-mercato/ui/backend/markdown'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useQueryClient } from '@tanstack/react-query'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -33,7 +34,7 @@ import {
 import { DictionarySelectField } from '../formConfig'
 import { AppearanceSelector } from '@open-mercato/core/modules/dictionaries/components/AppearanceSelector'
 import { createDictionarySelectLabels } from './utils'
-import { formatDateTime } from '@open-mercato/shared/lib/time'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import {
   invalidateCustomerDictionary,
   useCustomerDictionary,
@@ -354,9 +355,12 @@ export function InlineNextInteractionEditor({
   valueColor,
   emptyLabel,
   onSave,
-  activateOnClick = false,
+  activateOnClick: requestedActivation = false,
 }: NextInteractionEditorProps) {
   const t = useT()
+  const locale = useLocale()
+  const readOnly = useDetailReadOnly()
+  const activateOnClick = requestedActivation && !readOnly
   const [editing, setEditing] = React.useState(false)
   const [draftDate, setDraftDate] = React.useState<string>(() => (valueAt ? valueAt.slice(0, 16) : ''))
   const [draftName, setDraftName] = React.useState(valueName ?? '')
@@ -531,23 +535,25 @@ export function InlineNextInteractionEditor({
 
   return (
     <div className={containerClasses} onClick={handleInteractiveClick}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className={cn(
-          'absolute right-3 top-3 transition-opacity duration-150',
-          editing ? 'opacity-100' : INLINE_TRIGGER_HIDDEN_CLASSES,
-        )}
-        onClick={(event) => {
-          event.stopPropagation()
-          setEditing((state) => !state)
-        }}
-        aria-label={triggerLabel}
-        title={triggerLabel}
-      >
-        {editing ? <X className="h-4 w-4" aria-hidden /> : <Pencil className="h-4 w-4" aria-hidden />}
-      </Button>
+      {!readOnly ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className={cn(
+            'absolute right-3 top-3 transition-opacity duration-150',
+            editing ? 'opacity-100' : INLINE_TRIGGER_HIDDEN_CLASSES,
+          )}
+          onClick={(event) => {
+            event.stopPropagation()
+            setEditing((state) => !state)
+          }}
+          aria-label={triggerLabel}
+          title={triggerLabel}
+        >
+          {editing ? <X className="h-4 w-4" aria-hidden /> : <Pencil className="h-4 w-4" aria-hidden />}
+        </Button>
+      ) : null}
       <div className="flex items-start gap-2" {...interactiveProps}>
         <div className="flex-1">
           <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>
@@ -675,7 +681,7 @@ export function InlineNextInteractionEditor({
                     </span>
                   ) : null}
                   <div className="flex-1">
-                    <span className="block">{formatDateTime(valueAt)}</span>
+                    <span className="block">{formatDisplayDateTime(valueAt, locale)}</span>
                     {valueName ? <span className="text-xs text-muted-foreground">{valueName}</span> : null}
                   </div>
                   {valueColor ? renderDictionaryColor(valueColor, 'h-3 w-3 rounded-full border border-border') : null}

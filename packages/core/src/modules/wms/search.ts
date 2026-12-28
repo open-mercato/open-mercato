@@ -114,7 +114,7 @@ function buildAsnPresenter(
     record.warehouse_id ?? record.warehouseId,
     record.expected_at ?? record.expectedAt,
   )
-  return { title, subtitle, icon: 'truck', badge: label }
+  return { title, subtitle, icon: 'truck' }
 }
 
 function buildPutawayPresenter(
@@ -130,7 +130,7 @@ function buildPutawayPresenter(
     record.source_location_id ?? record.sourceLocationId,
     record.target_location_id ?? record.targetLocationId,
   )
-  return { title, subtitle, icon: 'package', badge: label }
+  return { title, subtitle, icon: 'package' }
 }
 
 export const searchConfig: SearchModuleConfig = {

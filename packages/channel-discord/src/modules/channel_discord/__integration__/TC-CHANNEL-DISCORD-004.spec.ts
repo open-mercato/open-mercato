@@ -4,20 +4,23 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
 import {
   deleteChannelIfExists,
   isChannelSeedingAvailable,
+  purgeSeededInboundMessage,
   seedConnectedChannel,
   seedInboundMessage,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
+
+export const integrationMeta = {
+  dependsOnModules: ['channel_discord', 'communication_channels', 'messages'],
+}
 
 /**
  * TC-CHANNEL-DISCORD-004 — reactions on a Discord-provider message.
  * Source: .ai/specs/2026-06-19-discord-communication-channel-integration.md
  *
- * `MESSAGE_REACTION_ADD` / `MESSAGE_REACTION_REMOVE` are bridged into the hub's
- * existing reaction routes, which resolve the owning channel through the
- * `ChannelThreadMapping` an inbound message leaves behind. This spec proves that
- * resolution works when the inbound traffic carries `providerKey: 'discord'` —
- * i.e. the provider needs no reaction storage of its own — by adding and then
- * removing a reaction on a seeded Discord message.
+ * The hub's reaction routes resolve the owning channel through the message's
+ * scoped `ChannelThreadMapping`. The chat fixture labels the channel, message
+ * link and mapping as Discord. It exercises local add/remove without a real
+ * Discord connection or outbound provider message.
  *
  * Driven via the env-gated test-seed fixture (`OM_ENABLE_TEST_CHANNEL_SEEDING`);
  * skips when the gate is off.
@@ -29,6 +32,7 @@ test.describe('TC-CHANNEL-DISCORD-004: reactions round-trip on a discord message
     test.slow()
     let token: string | null = null
     let channelId: string | null = null
+    let seeded: Awaited<ReturnType<typeof seedInboundMessage>> | null = null
     try {
       token = await getAuthToken(request, 'admin')
       const seedingAvailable = await isChannelSeedingAvailable(request, token)
@@ -40,10 +44,11 @@ test.describe('TC-CHANNEL-DISCORD-004: reactions round-trip on a discord message
       const stamp = Date.now()
       channelId = await seedConnectedChannel(request, token, {
         displayName: `TC-CHANNEL-DISCORD-004 ${stamp}`,
-        externalIdentifier: `discord-004-${stamp}@test-seed.local`,
+        providerFlavor: 'chat',
+        labelAsProviderKey: 'discord',
       })
 
-      const seeded = await seedInboundMessage(request, token, {
+      seeded = await seedInboundMessage(request, token, {
         channelId,
         providerKey: 'discord',
         from: `discord-user-${stamp}`,
@@ -60,8 +65,8 @@ test.describe('TC-CHANNEL-DISCORD-004: reactions round-trip on a discord message
         `/api/communication_channels/messages/${seeded.messageId}/reactions`,
         { token, data: { emoji: '👍' } },
       )
-      expect(added.status(), 'adding a reaction to a discord message should return 201').toBe(201)
-      const addedBody = await readJsonSafe<{ id?: string; emoji?: string; messageId?: string }>(added)
+      const addedBody = await readJsonSafe<{ id?: string; emoji?: string; messageId?: string; error?: string }>(added)
+      expect(added.status(), addedBody?.error ?? 'Adding a Discord reaction should return 201').toBe(201)
       expect(addedBody?.emoji, 'the reaction echoes the emoji').toBe('👍')
       expect(addedBody?.messageId, 'the reaction is bound to the seeded discord message').toBe(
         seeded.messageId,
@@ -75,8 +80,10 @@ test.describe('TC-CHANNEL-DISCORD-004: reactions round-trip on a discord message
         `/api/communication_channels/messages/${seeded.messageId}/reactions/${reactionId}`,
         { token },
       )
-      expect(removed.status(), 'removing the reaction should return 204').toBe(204)
+      const removalError = removed.status() === 204 ? null : await readJsonSafe<{ error?: string }>(removed)
+      expect(removed.status(), removalError?.error ?? 'Removing a Discord reaction should return 204').toBe(204)
     } finally {
+      await purgeSeededInboundMessage(request, token, channelId, seeded)
       await deleteChannelIfExists(request, token, channelId)
     }
   })

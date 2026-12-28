@@ -64,7 +64,6 @@ function buildRuleSetPresenter(
     title: String(title),
     subtitle: formatSubtitle(description, timezone),
     icon: 'calendar-check',
-    badge: t('planner.search.badge.availabilityRuleSet', 'Availability rule set'),
   }
 }
 

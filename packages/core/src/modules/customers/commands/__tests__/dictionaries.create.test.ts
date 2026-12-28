@@ -17,6 +17,11 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
 
+jest.mock('../shared', () => ({
+  ...jest.requireActual<typeof import('../shared')>('../shared'),
+  ensureOrganizationBelongsToTenant: jest.fn(async () => {}),
+}))
+
 import '../dictionaries'
 
 const tenantId = '22222222-2222-4222-8222-222222222222'
@@ -42,6 +47,7 @@ function setup(expectedVersion?: string) {
   const em = {
     create: jest.fn(() => row),
     persist: jest.fn(),
+    nativeDelete: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
     fork: jest.fn(() => freshEm),
   }
@@ -83,6 +89,24 @@ describe('create activity type dictionary entry', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
+  it('limits creation snapshots and fallback undo deletion to the original tenant and organization', async () => {
+    const { ctx, em, row } = setup()
+    const result = { ...scope, entryId: row.id }
+    const after = { ...row, behavior: null }
+    find.mockResolvedValue(null)
+
+    await expect(command.captureAfter?.(input, result, ctx)).resolves.toBeNull()
+    await command.undo?.({
+      input,
+      ctx,
+      logEntry: { commandPayload: { undo: { after } } } as never,
+    })
+
+    expect(find).toHaveBeenNthCalledWith(1, em, CustomerDictionaryEntry, { id: row.id, ...scope }, {}, scope)
+    expect(find).toHaveBeenNthCalledWith(2, em, CustomerDictionaryEntry, { id: row.id, ...scope }, {}, scope)
+    expect(em.nativeDelete).toHaveBeenCalledWith(CustomerDictionaryEntry, { id: row.id, ...scope })
+  })
+
   it('creates a local entry with no version when the scoped value is absent', async () => {
     const { ctx, em } = setup()
     find.mockResolvedValueOnce(null)
@@ -112,6 +136,41 @@ describe('create activity type dictionary entry', () => {
     em.flush.mockRejectedValueOnce(scopedUniqueViolation)
 
     await expect(command.execute(createOnlyInput, ctx)).rejects.toBe(scopedUniqueViolation)
+  })
+
+  it('rejects with 409 when an authorized create sees an entry appear before commit', async () => {
+    const { ctx, em, row } = setup()
+    find.mockResolvedValueOnce(row)
+
+    await expect(
+      command.execute({ ...input, expectedOperation: 'create', expectedEntryId: null }, ctx),
+    ).rejects.toMatchObject({ status: 409 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('rejects with 409 when an authorized create hits a concurrent unique violation on flush', async () => {
+    const { ctx, em } = setup()
+    find.mockResolvedValueOnce(null)
+    em.flush.mockRejectedValueOnce(scopedUniqueViolation)
+
+    await expect(
+      command.execute({ ...input, expectedOperation: 'create', expectedEntryId: null }, ctx),
+    ).rejects.toMatchObject({ status: 409 })
+  })
+
+  it('rejects with 409 when an authorized update targets a missing or different entry id', async () => {
+    const { ctx, em, row } = setup(savedVersion)
+    find.mockResolvedValueOnce(null)
+
+    await expect(
+      command.execute({ ...input, expectedOperation: 'update', expectedEntryId: row.id }, ctx),
+    ).rejects.toMatchObject({ status: 409 })
+
+    find.mockResolvedValueOnce({ ...row, id: '99999999-9999-4999-8999-999999999999' })
+    await expect(
+      command.execute({ ...input, expectedOperation: 'update', expectedEntryId: row.id }, ctx),
+    ).rejects.toMatchObject({ status: 409 })
+    expect(em.flush).not.toHaveBeenCalled()
   })
 
   it('does not retry the lookup on an unrelated unique violation', async () => {

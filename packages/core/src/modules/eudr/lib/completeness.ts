@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { EudrPlot } from '../data/entities'
-import { GEOJSON_TYPES } from '../data/validators'
+import { validatedGeolocations } from './geometry'
 
 export const COMPLETENESS_DIMENSIONS = ['origin_country', 'geolocation', 'quantity', 'harvest_period', 'producer', 'documents'] as const
 export const REQUIRED_DIMENSIONS = COMPLETENESS_DIMENSIONS
@@ -27,12 +27,6 @@ function isOriginCountryComplete(value: string | null | undefined): boolean {
   return typeof value === 'string' && /^[A-Za-z]{2}$/.test(value.trim())
 }
 
-function isGeolocationComplete(value: unknown): boolean {
-  if (value === null || typeof value !== 'object') return false
-  const candidate = value as { type?: unknown }
-  return typeof candidate.type === 'string' && GEOJSON_TYPES.includes(candidate.type as (typeof GEOJSON_TYPES)[number])
-}
-
 function isQuantityComplete(value: string | number | null | undefined): boolean {
   if (typeof value !== 'string' && typeof value !== 'number') return false
   const quantity = Number(value)
@@ -55,18 +49,14 @@ function isProducerComplete(value: string | null | undefined): boolean {
   return typeof value === 'string' && value.trim().length > 0
 }
 
-function isDocumentsComplete(value: string[] | null | undefined): boolean {
-  return Array.isArray(value) && value.length >= 1
-}
-
 export function computeCompleteness(input: CompletenessInput, context: CompletenessContext = {}): CompletenessResult {
   const completionByDimension: Record<CompletenessDimension, boolean> = {
     origin_country: isOriginCountryComplete(input.originCountry),
-    geolocation: isGeolocationComplete(input.geolocation) || (context.activePlotCount ?? 0) > 0,
+    geolocation: validatedGeolocations(input.geolocation).length > 0 || (context.activePlotCount ?? 0) > 0,
     quantity: isQuantityComplete(input.quantityKg),
     harvest_period: isHarvestPeriodComplete(input.harvestFrom, input.harvestTo),
     producer: isProducerComplete(input.producerName),
-    documents: isDocumentsComplete(input.attachmentIds) || (context.linkedAttachmentCount ?? 0) > 0,
+    documents: (context.linkedAttachmentCount ?? 0) > 0,
   }
 
   const missingFields = COMPLETENESS_DIMENSIONS.filter((dimension) => !completionByDimension[dimension])
@@ -82,17 +72,20 @@ export function computeSubmissionCompleteness(input: CompletenessInput, context?
 
 export async function countActivePlots(
   em: EntityManager,
-  submission: { plotIds?: string[] | null; tenantId: string; organizationId: string },
+  submission: { supplierEntityId?: string; originCountry?: string | null; plotIds?: string[] | null; tenantId: string; organizationId: string },
 ): Promise<number> {
   const plotIds = Array.from(new Set(Array.isArray(submission.plotIds) ? submission.plotIds : []))
   if (plotIds.length === 0) return 0
-  return em.count(EudrPlot, {
+  const active = await em.count(EudrPlot, {
+    supplierEntityId: submission.supplierEntityId,
+    originCountry: submission.originCountry ?? '',
     id: { $in: plotIds },
     tenantId: submission.tenantId,
     organizationId: submission.organizationId,
     deletedAt: null,
     isActive: true,
   })
+  return active === plotIds.length ? active : 0
 }
 
 export const HARVEST_CUTOFF_DATE = new Date('2020-12-31T23:59:59.999Z')

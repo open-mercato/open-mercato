@@ -3,13 +3,13 @@
  */
 
 import * as React from 'react'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { LastOperationBanner } from '../LastOperationBanner'
 import { apiCall } from '../../utils/apiCall'
 import { flash } from '../../FlashMessages'
 import { useBackendChrome } from '../../BackendChromeProvider'
-import { markUndoSuccess, dismissOperation, useLastOperation } from '../store'
+import { getOperationStorageKey, markUndoSuccess, markUndoRefused, dismissOperation, useLastOperation } from '../store'
 
 jest.setTimeout(20000)
 
@@ -27,7 +27,9 @@ jest.mock('../../FlashMessages', () => ({
 
 jest.mock('../store', () => ({
   useLastOperation: jest.fn(),
+  getOperationStorageKey: jest.fn(),
   markUndoSuccess: jest.fn(),
+  markUndoRefused: jest.fn(),
   dismissOperation: jest.fn(),
   operationStackConstants: {
     LAST_OPERATION_TTL_MS: 60_000,
@@ -61,6 +63,7 @@ const dict = {
 describe('LastOperationBanner', () => {
   beforeEach(() => {
     jest.resetAllMocks()
+    jest.mocked(getOperationStorageKey).mockReturnValue('operator-workspace')
     jest.mocked(useBackendChrome).mockReturnValue({
       payload: { groups: [], settingsSections: [], settingsPathPrefixes: [], profileSections: [], profilePathPrefixes: [], grantedFeatures: ['audit_logs.undo_self'], roles: [] },
       isReady: true,
@@ -88,6 +91,17 @@ describe('LastOperationBanner', () => {
     jest.mocked(useBackendChrome).mockReturnValue({ ...chrome, payload: { ...chrome.payload!, grantedFeatures: [feature] } })
     renderWithProviders(<LastOperationBanner />, { dict })
     expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+  })
+
+  it('announces the available undo action as a polite status (#8874)', () => {
+    renderWithProviders(<LastOperationBanner />, { dict })
+
+    const status = screen.getByRole('status')
+    expect(status).toHaveAttribute('aria-live', 'polite')
+    expect(status).toHaveAttribute('aria-atomic', 'true')
+    expect(status).toHaveTextContent('Last operation')
+    expect(status).toHaveTextContent('Created user')
+    expect(status).toHaveTextContent('Undo')
   })
 
   it('waits for permissions to be ready', () => {
@@ -191,6 +205,38 @@ describe('LastOperationBanner', () => {
     expect(markUndoSuccess).toHaveBeenCalledWith(['tk-3'])
   })
 
+  it.each([false, true])('preserves newer work before stale timer cleanup, coalesced=%s', (coalesced) => {
+    const store = jest.requireActual<typeof import('../store')>('../store')
+    jest.mocked(useLastOperation).mockImplementation(store.useLastOperation)
+    jest.mocked(dismissOperation).mockImplementation(store.dismissOperation)
+    jest.useFakeTimers()
+    store.setOperationOwner('user', { tenantId: 'tenant', organizationId: 'org' })
+    store.clearAllOperations()
+    const entry = { ...mockOperation, resourceKind: null, resourceId: null, executedAt: new Date().toISOString() }
+    store.pushOperation({ ...entry, id: 'displayed', undoToken: 'displayed-token' })
+    const view = renderWithProviders(<LastOperationBanner />, { dict })
+
+    try {
+      act(() => { jest.advanceTimersByTime(9_999) })
+      act(() => {
+        store.pushOperation({ ...entry, id: 'newer', undoToken: 'newer-token' })
+        if (coalesced) store.coalesceLastOperations(2)
+        jest.advanceTimersByTime(1)
+      })
+
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+      if (coalesced) {
+        expect(store.getLastOperation()?.bulkUndoTokens).toEqual(['displayed-token', 'newer-token'])
+      } else {
+        expect(store.getLastOperation()?.undoToken).toBe('newer-token')
+      }
+    } finally {
+      view.unmount()
+      store.clearAllOperations()
+      jest.useRealTimers()
+    }
+  })
+
   it('auto-dismisses the banner after the configured timeout when no undo is in flight', () => {
     jest.useFakeTimers()
     try {
@@ -200,8 +246,35 @@ describe('LastOperationBanner', () => {
       expect(dismissOperation).not.toHaveBeenCalled()
       jest.advanceTimersByTime(1)
       expect(dismissOperation).toHaveBeenCalledTimes(1)
-      expect(dismissOperation).toHaveBeenCalledWith('token-123')
+      expect(dismissOperation).toHaveBeenCalledWith('token-123', { includeEarlier: true })
     } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('does not offer older operations after the real banner timeout (#8865)', () => {
+    const store = jest.requireActual<typeof import('../store')>('../store')
+    jest.mocked(useLastOperation).mockImplementation(store.useLastOperation)
+    jest.mocked(dismissOperation).mockImplementation(store.dismissOperation)
+    jest.useFakeTimers()
+    store.setOperationOwner('user', { tenantId: 'tenant', organizationId: 'org' })
+    store.clearAllOperations()
+    const entry = { ...mockOperation, resourceKind: null, resourceId: null, executedAt: new Date().toISOString() }
+    store.pushOperation({ ...entry, id: 'older', undoToken: 'older-token' })
+    store.pushOperation({ ...entry, id: 'latest', undoToken: 'latest-token' })
+    const view = renderWithProviders(<LastOperationBanner />, { dict })
+
+    try {
+      expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+      act(() => { jest.advanceTimersByTime(10_000) })
+      expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+      expect(store.getLastOperation()).toBeNull()
+      act(() => { jest.advanceTimersByTime(30_000) })
+      expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+      expect(apiCall).not.toHaveBeenCalled()
+    } finally {
+      view.unmount()
+      store.clearAllOperations()
       jest.useRealTimers()
     }
   })
@@ -209,7 +282,7 @@ describe('LastOperationBanner', () => {
   it('does not auto-dismiss while an undo request is in flight', async () => {
     jest.useFakeTimers()
     try {
-      let resolveCall: ((value: unknown) => void) | null = null
+      let resolveCall!: (value: unknown) => void
       ;(apiCall as jest.Mock).mockImplementation(() => new Promise((resolve) => { resolveCall = resolve }))
 
       renderWithProviders(<LastOperationBanner />, { dict })
@@ -218,7 +291,7 @@ describe('LastOperationBanner', () => {
       jest.advanceTimersByTime(10_000)
       expect(dismissOperation).not.toHaveBeenCalled()
 
-      resolveCall?.({ ok: true, status: 200, result: {}, response: createMockResponse(200) })
+      resolveCall({ ok: true, status: 200, result: {}, response: createMockResponse(200) })
       await Promise.resolve()
     } finally {
       jest.useRealTimers()
@@ -228,13 +301,13 @@ describe('LastOperationBanner', () => {
   it('does not fire a spurious dismiss after a successful undo removes the operation', async () => {
     jest.useFakeTimers()
     try {
-      let resolveCall: ((value: unknown) => void) | null = null
+      let resolveCall!: (value: unknown) => void
       ;(apiCall as jest.Mock).mockImplementation(() => new Promise((resolve) => { resolveCall = resolve }))
 
       const { rerender } = renderWithProviders(<LastOperationBanner />, { dict })
       fireEvent.click(screen.getByRole('button', { name: /undo/i }))
 
-      resolveCall?.({ ok: true, status: 200, result: {}, response: createMockResponse(200) })
+      resolveCall({ ok: true, status: 200, result: {}, response: createMockResponse(200) })
       await Promise.resolve()
       await Promise.resolve()
       await Promise.resolve()
@@ -262,7 +335,7 @@ describe('LastOperationBanner', () => {
       expect(dismissOperation).not.toHaveBeenCalled()
       jest.advanceTimersByTime(1)
       expect(dismissOperation).toHaveBeenCalledTimes(1)
-      expect(dismissOperation).toHaveBeenCalledWith('token-456')
+      expect(dismissOperation).toHaveBeenCalledWith('token-456', { includeEarlier: true })
     } finally {
       jest.useRealTimers()
     }
@@ -284,4 +357,32 @@ describe('LastOperationBanner', () => {
     })
     expect(markUndoSuccess).not.toHaveBeenCalled()
   })
+  it('dismisses an EUDR conflict without recording a successful undo', async () => {
+    jest.mocked(apiCall).mockResolvedValue({
+      ok: false, status: 409, cacheStatus: null,
+      result: { code: 'eudr.errors.undoConflict', error: 'The later version was kept. Reopen the record and re-apply your change manually.' },
+      response: createMockResponse(409),
+    })
+    renderWithProviders(<LastOperationBanner />, { dict })
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(markUndoRefused).toHaveBeenCalledWith('token-123', 'operator-workspace'))
+    expect(markUndoSuccess).not.toHaveBeenCalled()
+    expect(flash).toHaveBeenCalledWith(expect.stringContaining('Reopen the record'), 'error')
+  })
+
+  it.each([
+    { status: 409, code: 'other.conflict' },
+    { status: 500, code: 'eudr.errors.undoConflict' },
+  ])('keeps retry available for $status $code', async ({ status, code }) => {
+    jest.mocked(apiCall).mockResolvedValue({
+      ok: false, status, cacheStatus: null,
+      result: { code, error: 'Try again' }, response: createMockResponse(status),
+    })
+    renderWithProviders(<LastOperationBanner />, { dict })
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Try again', 'error'))
+    expect(markUndoRefused).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+  })
+
 })

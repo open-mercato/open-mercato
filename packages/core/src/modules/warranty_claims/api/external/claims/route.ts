@@ -136,7 +136,7 @@ async function loadClaimByExternalRef(
       organizationId: context.organizationId,
       deletedAt: null,
     },
-    {},
+    { refresh: true },
     { tenantId: context.tenantId, organizationId: context.organizationId },
   )
 }
@@ -264,10 +264,14 @@ async function submitResponseForClaim(
   claim: WarrantyClaim,
   status: 200 | 201,
 ) {
+  if (claim.status === 'draft') {
+    throw new CrudHttpError(409, {
+      error: context.translate('warranty_claims.errors.conflict', 'This claim changed while you were editing it.'),
+    })
+  }
   const lines = await loadClaimLines(context, claim.id)
   return NextResponse.json(serializeSubmitResponse(claim, lines), { status })
 }
-
 
 function resolveEncryptionService(context: ActionRouteContext): TenantDataEncryptionService | null {
   try {
@@ -345,7 +349,7 @@ export async function POST(req: Request) {
     const input = externalClaimIntakeSchema.parse(payload)
 
     const existing = await loadClaimByExternalRef(context, input.externalRef)
-    if (existing) return submitResponseForClaim(context, existing, 200)
+    if (existing && existing.status !== 'draft') return await submitResponseForClaim(context, existing, 200)
 
     const guarded = await runCreateGuard(req, context, input)
     if (!guarded.ok) {
@@ -363,15 +367,14 @@ export async function POST(req: Request) {
       createInput,
       scope: { tenantId: context.tenantId, organizationId: context.organizationId },
       externalRef: guardedInput.externalRef,
-      loadExistingByExternalRef: async (externalRef) => {
-        const existingClaim = await loadClaimByExternalRef(context, externalRef)
-        return existingClaim ? { id: existingClaim.id, status: existingClaim.status } : null
-      },
+      existing: input.externalRef === guardedInput.externalRef ? existing : null,
+      loadDraftLines: (claimId) => loadClaimLines(context, claimId),
+      loadExistingByExternalRef: (externalRef) => loadClaimByExternalRef(context, externalRef),
       saveFailedError: () => new CrudHttpError(400, { error: context.translate('warranty_claims.errors.save_failed', 'Failed to save warranty claim') }),
     })
     if (execution.outcome === 'existing') {
       const winner = await loadClaimByExternalRef(context, guardedInput.externalRef)
-      if (winner) return submitResponseForClaim(context, winner, 200)
+      if (winner) return await submitResponseForClaim(context, winner, 200)
       throw new CrudHttpError(400, { error: context.translate('warranty_claims.errors.save_failed', 'Failed to save warranty claim') })
     }
     const claimId = execution.claimId
@@ -393,7 +396,7 @@ export async function POST(req: Request) {
     if (!claim) {
       throw new CrudHttpError(400, { error: context.translate('warranty_claims.errors.save_failed', 'Failed to save warranty claim') })
     }
-    return submitResponseForClaim(context, claim, 201)
+    return await submitResponseForClaim(context, claim, 201)
   } catch (err) {
     const { translate } = await resolveTranslations()
     if (isCrudHttpError(err)) return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
@@ -511,6 +514,11 @@ export const openApi: OpenApiRouteDoc = {
           status: 200,
           description: 'Existing idempotent claim',
           schema: submitResponseSchema,
+        },
+        {
+          status: 409,
+          description: 'The external reference belongs to a different draft or submission is still in progress',
+          schema: z.object({ error: z.string() }),
         },
       ],
     },

@@ -6,6 +6,7 @@ import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
 import type { DocumentEntityType } from '../../../lib/entityRegistry'
 import { DOCUMENTS_ENTITY_IDS } from '../../../lib/constants'
 import {
@@ -83,11 +84,6 @@ export function useTemplateInstantiation({ open, folderId, presetContext, onOpen
     resourceId: string
     retryLastMutation: () => Promise<boolean>
   }>({ contextId: mutationContextId, blockedMessage: t('ui.forms.flash.saveBlocked') })
-  const changeTemplateSearch = React.useCallback((value: string) => {
-    setIsLoading(true)
-    setLoadError(null)
-    setTemplateSearch(value)
-  }, [])
 
   React.useEffect(() => {
     if (!open) return
@@ -133,7 +129,7 @@ export function useTemplateInstantiation({ open, folderId, presetContext, onOpen
 
   React.useEffect(() => {
     if (!selectedTemplate) { setTitle(''); setSelections({}); setPreview(null); return }
-    setTitle(`${selectedTemplate.name} ${new Date().toLocaleDateString(locale)}`)
+    setTitle(`${selectedTemplate.name} ${formatDisplayDate(new Date(), locale) ?? ''}`)
     const presetSelection = presetContext ? selectionForPreset({
       ...presetContext,
       fallbackLabel: t('documents.relatedDocuments.recordFallback'),
@@ -244,7 +240,7 @@ export function useTemplateInstantiation({ open, folderId, presetContext, onOpen
   }, [effectiveDate, folderId, locale, missingRequired, mutationContextId, onOpenChange, preview, retryLastMutation, router, runMutation, selectedTemplate, slotsPayload, t, title])
 
   return {
-    templates: rankedTemplates, templateSearch, setTemplateSearch: changeTemplateSearch, selectedTemplate, selectedTemplateId,
+    templates: rankedTemplates, templateSearch, setTemplateSearch, selectedTemplate, selectedTemplateId,
     setSelectedTemplateId, title, setTitle, selections, setSelections, isLoading, loadError,
     preview, isPreviewLoading, previewError, isSubmitting, missingRequired, submit,
     retryTemplates, retryPreview,

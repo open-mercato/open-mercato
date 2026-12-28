@@ -19,6 +19,10 @@ jest.mock('../../events', () => ({
   emitMessagesEvent: jest.fn(async () => {}),
 }))
 
+import { emitMessagesEvent } from '../../events'
+
+const emitMessagesEventMock = emitMessagesEvent as jest.Mock
+
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 require('../tokens')
 
@@ -165,6 +169,16 @@ describe('messages.tokens.consume command', () => {
         used_at: expect.any(Date),
       })
       expect(result).toEqual({ messageId: 'msg-1', recipientUserId: 'user-1' })
+      expect(emitMessagesEventMock).toHaveBeenCalledWith(
+        'messages.message.read',
+        expect.objectContaining({
+          messageId: 'msg-1',
+          recipientUserId: 'user-1',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+        }),
+        { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
     })
 
     it('throws "This link has expired" when atomic UPDATE fails and token is expired', async () => {

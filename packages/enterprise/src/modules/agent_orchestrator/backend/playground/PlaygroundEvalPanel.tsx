@@ -11,6 +11,7 @@ import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { mapRunDetail, type EvalResultView, type RunDetailView } from '../../components/types'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
 
@@ -24,6 +25,7 @@ type PanelState = 'loading' | 'ready' | 'forbidden'
  */
 export function PlaygroundEvalPanel({ runId, agentId }: { runId: string; agentId: string }) {
   const t = useT()
+  const scopeVersion = useOrganizationScopeVersion()
   const [detail, setDetail] = React.useState<RunDetailView | null>(null)
   const [state, setState] = React.useState<PanelState>('loading')
   const [savedGolden, setSavedGolden] = React.useState(false)
@@ -55,7 +57,7 @@ export function PlaygroundEvalPanel({ runId, agentId }: { runId: string; agentId
     return () => {
       cancelled = true
     }
-  }, [runId])
+  }, [runId, scopeVersion])
 
   const online = (detail?.evalResults ?? []).filter((row) => !row.matchedEvalCaseId)
   const golden = (detail?.evalResults ?? []).filter((row) => row.matchedEvalCaseId)

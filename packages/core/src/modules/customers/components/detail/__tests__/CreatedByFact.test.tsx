@@ -8,6 +8,14 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { CreatedByFact } from '../CreatedByFact'
 
 const resolveAuthorUserNamesMock = jest.fn()
+let mockBackendChrome: { payload: { grantedFeatures?: string[] } | null; isReady: boolean } = {
+  payload: { grantedFeatures: ['auth.users.list'] },
+  isReady: true,
+}
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => mockBackendChrome,
+}))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: jest.fn(),
@@ -51,6 +59,76 @@ describe('CreatedByFact', () => {
     jest.mocked(reportTelemetryError).mockClear()
     resolveAuthorUserNamesMock.mockReset()
     resolveAuthorUserNamesMock.mockResolvedValue({ names: new Map(), resolvedIds: [] })
+    mockBackendChrome = {
+      payload: { grantedFeatures: ['auth.users.list'] },
+      isReady: true,
+    }
+  })
+
+  it('renders server-resolved createdByName immediately without calling /api/auth/users even without auth.users.list', () => {
+    mockBackendChrome = { payload: { grantedFeatures: ['customers.people.view'] }, isReady: true }
+
+    renderFact({ createdByName: '  Ada Lovelace  ' })
+
+    expect(screen.getByText('Ada Lovelace')).toBeInTheDocument()
+    expect(resolveAuthorUserNamesMock).not.toHaveBeenCalled()
+  })
+
+  it('renders server-resolved createdByName even while backend chrome is not ready', () => {
+    mockBackendChrome = { payload: null, isReady: false }
+
+    renderFact({ createdByName: 'Ada Lovelace' })
+
+    expect(screen.getByText('Ada Lovelace')).toBeInTheDocument()
+    expect(resolveAuthorUserNamesMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['explicit null (deleted or nameless creator)', null],
+    ['blank string', '   '],
+    ['raw UUID string', CREATOR_A],
+  ])('renders unknown creator with zero lookups for server-resolved %s', (_label, createdByName) => {
+    renderFact({
+      createdByName,
+      ownerUserId: CREATOR_A,
+      ownerName: 'owner@example.com',
+    })
+
+    expect(screen.getByText('Unknown creator')).toBeInTheDocument()
+    expect(screen.queryByText('owner@example.com')).not.toBeInTheDocument()
+    expect(screen.queryByText(CREATOR_A)).not.toBeInTheDocument()
+    expect(resolveAuthorUserNamesMock).not.toHaveBeenCalled()
+  })
+
+  it('skips the legacy fallback lookup when auth.users.list is not granted', () => {
+    mockBackendChrome = { payload: { grantedFeatures: ['customers.*'] }, isReady: true }
+
+    renderFact()
+
+    expect(screen.getByText('Unknown creator')).toBeInTheDocument()
+    expect(resolveAuthorUserNamesMock).not.toHaveBeenCalled()
+  })
+
+  it('waits without issuing a legacy lookup while backend chrome is not ready', () => {
+    mockBackendChrome = { payload: null, isReady: false }
+
+    renderFact()
+
+    expect(screen.getByText('—')).toBeInTheDocument()
+    expect(resolveAuthorUserNamesMock).not.toHaveBeenCalled()
+  })
+
+  it('allows the legacy fallback lookup when granted via an auth wildcard', async () => {
+    mockBackendChrome = { payload: { grantedFeatures: ['auth.*'] }, isReady: true }
+    resolveAuthorUserNamesMock.mockResolvedValueOnce({
+      names: new Map([[CREATOR_A, 'Ada Lovelace']]),
+      resolvedIds: [CREATOR_A],
+    })
+
+    renderFact()
+
+    expect(await screen.findByText('Ada Lovelace')).toBeInTheDocument()
+    expect(resolveAuthorUserNamesMock).toHaveBeenCalledTimes(1)
   })
 
   it('renders the resolved creator name', async () => {

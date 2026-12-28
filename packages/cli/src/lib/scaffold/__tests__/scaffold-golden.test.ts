@@ -47,6 +47,7 @@ describe('scaffold golden files', () => {
       'backend/inventory_items/page.tsx',
       'components/formConfig.ts',
       'components/statusMap.ts',
+      'data-exit.ts',
       'data/validators.ts',
       'i18n/de.json',
       'i18n/en.json',
@@ -54,6 +55,7 @@ describe('scaffold golden files', () => {
       'i18n/ko.json',
       'i18n/pl.json',
       'index.ts',
+      'privacy.ts',
       'setup.ts',
     ])
 
@@ -122,6 +124,8 @@ describe('scaffold golden files', () => {
       'acl.ts': '// user acl\n',
       'setup.ts': '// user setup\n',
       'index.ts': '// user index\n',
+      'privacy.ts': '// user privacy\n',
+      'data-exit.ts': '// user data exit\n',
     }
     for (const [name, contents] of Object.entries(preexisting)) {
       fs.writeFileSync(path.join(moduleDir, name), contents)
@@ -136,6 +140,38 @@ describe('scaffold golden files', () => {
     expect(run.output).toContain(
       'pages expect features: inventory_items.view, inventory_items.create, inventory_items.edit, inventory_items.delete',
     )
+  })
+
+  it.each([
+    { authoredFile: 'privacy.ts', missingFile: 'data-exit.ts' },
+    { authoredFile: 'privacy.mts', missingFile: 'data-exit.ts' },
+    { authoredFile: 'data-exit.ts', missingFile: 'privacy.ts' },
+  ])('adds $missingFile to a prepopulated module while preserving $authoredFile', async ({
+    authoredFile,
+    missingFile,
+  }) => {
+    const freshRoot = tmpRoot()
+    expect((await runScaffold(freshRoot, FULL_ARGS)).code).toBe(0)
+    const fresh = readTree(path.join(freshRoot, ...APP_MODULE_DIR))
+
+    const root = tmpRoot()
+    const moduleDir = path.join(root, ...APP_MODULE_DIR)
+    const migrationsDir = path.join(moduleDir, 'migrations')
+    fs.mkdirSync(migrationsDir, { recursive: true })
+    const snapshot = JSON.stringify({ tables: [{ name: 'inventory_items' }] })
+    fs.writeFileSync(path.join(migrationsDir, '.snapshot-open-mercato.json'), snapshot)
+    const authoredDeclaration = 'export default { /* authored declaration */ }\n'
+    fs.writeFileSync(path.join(moduleDir, authoredFile), authoredDeclaration)
+
+    const run = await runScaffold(root, FULL_ARGS)
+    expect(run.code).toBe(0)
+    expect(run.errors).toEqual([])
+    expect(fs.readFileSync(path.join(moduleDir, authoredFile), 'utf8')).toBe(authoredDeclaration)
+    expect(fs.readFileSync(path.join(moduleDir, missingFile), 'utf8')).toBe(fresh.get(missingFile))
+    expect(fs.readFileSync(path.join(migrationsDir, '.snapshot-open-mercato.json'), 'utf8')).toBe(snapshot)
+    if (authoredFile === 'privacy.mts') {
+      expect(fs.existsSync(path.join(moduleDir, 'privacy.ts'))).toBe(false)
+    }
   })
 
   it('never overwrites — re-running onto existing files aborts with the conflict list', async () => {

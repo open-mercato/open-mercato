@@ -73,7 +73,7 @@ describe('Business Rules API - /api/business_rules/logs', () => {
           entityId: validEntityId,
           entityType: 'WorkOrder',
           executionResult: 'SUCCESS',
-          inputContext: { status: 'ACTIVE' },
+          inputContext: { data: { status: 'ACTIVE' }, eventType: 'updated' },
           outputContext: { allowed: true },
           errorMessage: null,
           executionTimeMs: 150,
@@ -95,8 +95,51 @@ describe('Business Rules API - /api/business_rules/logs', () => {
       expect(body.total).toBe(1)
       expect(body.totalPages).toBe(1)
       expect(body.items[0].id).toBe('1')
+      expect(body.items[0].ruleId).toBe(validRuleId)
       expect(body.items[0].ruleName).toBe('Test Rule')
+      expect(body.items[0].ruleType).toBe('GUARD')
+      expect(body.items[0].rule).toEqual({
+        id: validRuleId,
+        ruleId: 'RULE-001',
+        ruleName: 'Test Rule',
+        ruleType: 'GUARD',
+        entityType: 'WorkOrder',
+      })
+      expect(body.items[0].eventType).toBe('updated')
       expect(body.items[0].executionResult).toBe('SUCCESS')
+    })
+
+    test('should handle missing rule and missing eventType safely', async () => {
+      const mockLogs = [
+        {
+          id: '2',
+          rule: null,
+          entityId: validEntityId,
+          entityType: 'WorkOrder',
+          executionResult: 'ERROR',
+          inputContext: { data: { status: 'DRAFT' } },
+          outputContext: null,
+          errorMessage: 'Boom',
+          executionTimeMs: 12,
+          executedAt: new Date('2024-01-02T10:00:00Z'),
+          tenantId: validTenantId,
+          organizationId: validOrgId,
+          executedBy: null,
+        },
+      ]
+
+      mockEm.findAndCount.mockResolvedValue([mockLogs, 1])
+
+      const request = new Request('http://localhost:3000/api/business_rules/logs')
+      const response = await GET(request)
+
+      expect(response.status).toBe(200)
+      const body = await response.json()
+      expect(body.items[0].rule).toBeNull()
+      expect(body.items[0].ruleId).toBe('')
+      expect(body.items[0].ruleName).toBe('')
+      expect(body.items[0].ruleType).toBe('')
+      expect(body.items[0].eventType).toBeNull()
     })
 
     test('should filter by ruleId', async () => {

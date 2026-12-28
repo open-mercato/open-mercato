@@ -1,16 +1,18 @@
+import { validateChatUploads } from '../../../lib/chat-attachment-access'
+import { checkAiChatRateLimit } from '../../../lib/rate-limit'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { NoObjectGeneratedError, NoOutputGeneratedError, type UIMessage } from 'ai'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getAgent, loadAgentRegistry } from '../../../lib/agent-registry'
 import { checkAgentPolicy, type AgentPolicyDenyCode } from '../../../lib/agent-policy'
 import { runAiAgentObject } from '../../../lib/agent-runtime'
 import { AgentPolicyError } from '../../../lib/agent-tools'
+import { StoredAiBaseUrlNotAllowlistedError } from '../../../lib/baseurl-allowlist'
 import { AiModelFactoryError } from '../../../lib/model-factory'
 import { aiAgentHttpCallSettingsSchema } from '../../../lib/agent-call-contract'
 import { CORRELATION_ID_HEADER, resolveCorrelationId } from '../../../lib/mcp-audit'
@@ -23,6 +25,7 @@ import {
   type AiAgentRunDispatcher,
 } from '../../../lib/agent-run-dispatcher'
 import { resolveToolPrincipalIds } from '../../../lib/api-key-principal'
+import { resolveAttachmentAllowedOrganizationIds } from '../../../lib/attachment-parts'
 
 const logger = createLogger('ai_assistant')
 
@@ -37,7 +40,7 @@ const agentIdSchema = z
   .regex(agentIdPattern, 'agent must match "<module>.<agent>" (lowercase, digits, underscores only)')
 
 const chatMessageSchema = z.object({
-  role: z.enum(['user', 'assistant', 'system']),
+  role: z.enum(['user', 'assistant']),
   content: z.string(),
 })
 
@@ -47,7 +50,7 @@ const pageContextSchema = z
     entityType: z.string().optional(),
     recordId: z.string().optional(),
   })
-  .passthrough()
+  .strip()
 
 const runObjectRequestSchema = z.object({
   agent: agentIdSchema,
@@ -55,7 +58,7 @@ const runObjectRequestSchema = z.object({
     .array(chatMessageSchema)
     .min(1, 'messages must contain at least one message')
     .max(MAX_MESSAGES, `messages must contain at most ${MAX_MESSAGES} entries`),
-  attachmentIds: z.array(z.string()).optional(),
+  attachmentIds: z.array(z.string().uuid()).max(20).optional(),
   pageContext: pageContextSchema.optional(),
   modelOverride: z.string().optional(),
   callSettings: aiAgentHttpCallSettingsSchema.optional(),
@@ -109,7 +112,12 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
-        { status: 400, description: 'Malformed payload or message cap exceeded, or `callSettings` sent to an agent declaring `allowRuntimeOverride: false` (`runtime_override_disabled`).' },
+        {
+          status: 400,
+          description: 'Malformed payload, message cap exceeded, `callSettings` sent to an agent declaring ' +
+            '`allowRuntimeOverride: false` (`runtime_override_disabled`), or a selected saved endpoint outside ' +
+            'the allowlist (`baseurl_not_allowlisted`).',
+        },
         { status: 401, description: 'Unauthenticated caller.' },
         { status: 403, description: 'Caller lacks agent-level or tool-level required features.' },
         { status: 404, description: 'Unknown agent id.' },
@@ -173,7 +181,7 @@ function findStructuredOutputFailure(error: unknown): StructuredOutputFailure | 
   return null
 }
 
-type RunObjectAuth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+type RunObjectAuth = NonNullable<Awaited<ReturnType<typeof getAiRequestAuth>>>
 
 type RunObjectMessage = z.infer<typeof chatMessageSchema>
 
@@ -220,8 +228,9 @@ async function dispatchRunObject(params: {
   acl: { features: string[]; isSuperAdmin: boolean }
   knownLocally: boolean
   correlationId: string
+  signal: AbortSignal
 }): Promise<NextResponse> {
-  const { dispatcher, agentId, body, auth, acl, knownLocally, correlationId } = params
+  const { dispatcher, agentId, body, auth, acl, knownLocally, correlationId, signal } = params
   if (knownLocally) {
     const decision = checkAgentPolicy({
       agentId,
@@ -251,6 +260,7 @@ async function dispatchRunObject(params: {
       correlationId,
       ...(body.callSettings ? { callSettings: body.callSettings } : {}),
       timeoutMs: DISPATCH_TIMEOUT_MS,
+      signal,
     })
     return NextResponse.json({
       runId: null,
@@ -270,7 +280,7 @@ async function dispatchRunObject(params: {
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
@@ -292,7 +302,9 @@ export async function POST(req: NextRequest): Promise<Response> {
   try {
     await loadAgentRegistry()
 
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
+    const limited = await checkAiChatRateLimit({ req, container, userId: auth.sub, tenantId: auth.tenantId })
+    if (limited) return limited
     const rbacService = container.resolve<RbacService>('rbacService')
     const acl = await rbacService.loadAcl(auth.sub, {
       tenantId: auth.tenantId,
@@ -312,7 +324,14 @@ export async function POST(req: NextRequest): Promise<Response> {
         acl,
         knownLocally,
         correlationId,
+        signal: req.signal,
       })
+    }
+
+    const attachmentMediaTypes = await validateChatUploads(container, auth, bodyResult.data.attachmentIds)
+    if (!attachmentMediaTypes) {
+      const { t } = await resolveTranslations()
+      return jsonError(403, t('ai_assistant.errors.attachmentAccessDenied'), 'attachment_access_denied')
     }
 
     const decision = checkAgentPolicy({
@@ -322,19 +341,31 @@ export async function POST(req: NextRequest): Promise<Response> {
         isSuperAdmin: acl.isSuperAdmin,
       },
       requestedExecutionMode: 'object',
-      attachmentMediaTypes: undefined,
+      attachmentMediaTypes,
     })
 
     if (!decision.ok) {
       return jsonError(statusForDenyCode(decision.code), decision.message, decision.code)
     }
 
+    const principalIds = await resolveToolPrincipalIds(container, auth)
+    const allowedOrganizationIds = await resolveAttachmentAllowedOrganizationIds({
+      container,
+      tenantId: auth.tenantId ?? null,
+      organizationId: auth.orgId ?? null,
+      userId: auth.sub,
+      principalApiKeyId: principalIds?.principalApiKeyId ?? null,
+      isSuperAdmin: acl.isSuperAdmin,
+      requiredFeatures: ['ai_assistant.view', ...(decision.agent.requiredFeatures ?? [])],
+    })
+
     const result = await runAiAgentObject({
+      abortSignal: req.signal,
       agentId: bodyResult.data.agent,
       input: bodyResult.data.messages as unknown as UIMessage[],
       attachmentIds: bodyResult.data.attachmentIds,
       pageContext: bodyResult.data.pageContext,
-      modelOverride: bodyResult.data.modelOverride,
+      requestOverride: bodyResult.data.modelOverride ? { modelId: bodyResult.data.modelOverride } : undefined,
       callSettings: bodyResult.data.callSettings,
       trace: {
         channel: 'run-object',
@@ -343,8 +374,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       authContext: {
         tenantId: auth.tenantId ?? null,
         organizationId: auth.orgId ?? null,
+        ...(allowedOrganizationIds !== undefined ? { allowedOrganizationIds } : {}),
         userId: auth.sub,
-        ...(await resolveToolPrincipalIds(container, auth)),
+        ...(principalIds ?? {}),
         features: acl.features,
         isSuperAdmin: acl.isSuperAdmin,
       },
@@ -368,6 +400,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   } catch (error) {
     if (error instanceof AgentPolicyError) {
       return jsonError(statusForDenyCode(error.code), error.message, error.code)
+    }
+    if (error instanceof StoredAiBaseUrlNotAllowlistedError) {
+      const { t } = await resolveTranslations()
+      return jsonError(400, t('ai_assistant.errors.savedBaseUrlNotAllowed'), error.code)
     }
     if (error instanceof AiModelFactoryError) {
       return jsonError(503, 'No LLM provider is configured for this deployment.', error.code)
@@ -394,10 +430,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       )
     }
     logger.error('AI Run Object — Dispatch failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Agent object dispatch failed.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.run_object_dispatch_failed')
+    return jsonError(500, 'Agent object dispatch failed.', 'internal_error')
   }
 }

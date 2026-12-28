@@ -63,6 +63,7 @@ jest.mock('@open-mercato/shared/lib/availability', () => {
 })
 
 import { buildCartResponseEnvelope } from '../cartView'
+import { createMoney, restoreMoney } from '@open-mercato/shared/lib/money'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const TENANT_ID = 'tenant-cart-1'
@@ -178,7 +179,7 @@ function makePromotionFixture(overrides: Row = {}): Row {
   }
 }
 
-function makeContainer(opts: { resolveLinePrice?: jest.Mock } = {}) {
+function makeContainer(opts: { resolveLinePrice?: jest.Mock; approvalService?: unknown } = {}) {
   const resolveLinePrice = opts.resolveLinePrice ?? jest.fn(async () => makeResolvedLinePrice())
   const em: any = { fork: jest.fn() }
   em.fork.mockReturnValue(em)
@@ -194,6 +195,7 @@ function makeContainer(opts: { resolveLinePrice?: jest.Mock } = {}) {
     resolve: (token: string): any => {
       if (token === 'em') return em
       if (token === 'catalogBuyerPricingService') return { resolveLinePrice }
+      if (token === 'customerPurchaseApprovalService') return opts.approvalService
       throw new Error(`Unexpected DI token: ${token}`)
     },
     resolveLinePrice,
@@ -257,12 +259,121 @@ describe('buildCartResponseEnvelope', () => {
     expect(envelope.cart.token).toBe('plaintext-token')
   })
 
-  it('maps approvalId to { id, status: "pending" } and omits it (null) when unset', async () => {
-    seededCarts = [makeCartFixture({ approvalId: 'approval-1', requiresApproval: true })]
-    const container = makeContainer()
-    const envelope = await buildCartResponseEnvelope({ container, cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
-    expect(envelope.cart.approval).toEqual({ id: 'approval-1', status: 'pending' })
-    expect(envelope.cart.requiresApproval).toBe(true)
+  describe('approval, approvalRequest and awaitingApprovalSince (§10.1 rev 10.19, §9a.4, RL-65)', () => {
+    const USD = restoreMoney({ amount: '0', currencyCode: 'USD', currencyDecimalPlaces: 2 }).currency
+    const EUR = restoreMoney({ amount: '0', currencyCode: 'EUR', currencyDecimalPlaces: 2 }).currency
+    const GROSS_TOTALS = { ...makeCartFixture().totals as Row, grandTotalGrossAmount: 100 }
+
+    function approvalRecord(overrides: Row = {}) {
+      return {
+        id: 'approval-1',
+        status: 'approved',
+        amountGross: createMoney('150.00', USD),
+        subjectType: 'cart',
+        subjectId: CART_ID,
+        ...overrides,
+      }
+    }
+
+    function makeService(options: { approval?: Row | null; eligibility?: Row | 'missing' | Error } = {}) {
+      const service: Row = {
+        getApproval: jest.fn(async () => (options.approval === undefined ? approvalRecord() : options.approval)),
+        requestApproval: jest.fn(),
+        withdrawApproval: jest.fn(),
+      }
+      if (options.eligibility !== 'missing') {
+        service.checkRequestEligibility = jest.fn(async () => {
+          if (options.eligibility instanceof Error) throw options.eligibility
+          return options.eligibility ?? { eligible: true }
+        })
+      }
+      return service as Row & { getApproval: jest.Mock; checkRequestEligibility?: jest.Mock }
+    }
+
+    async function envelopeFor(cart: Row, approvalService?: unknown) {
+      seededCarts = [makeCartFixture(cart)]
+      const container = makeContainer({ approvalService })
+      return (await buildCartResponseEnvelope({ container, cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID })).cart
+    }
+
+    it('reads nothing and reports nulls for a cart with no approval and no requirement', async () => {
+      const service = makeService()
+      const view = await envelopeFor({}, service)
+      expect(view.approval).toBeNull()
+      expect(view.approvalRequest).toBeNull()
+      expect(view.awaitingApprovalSince).toBeNull()
+      expect(service.getApproval).not.toHaveBeenCalled()
+    })
+
+    it('reads the approval live: qualifies when approved, in the cart currency, and covering the goods gross', async () => {
+      const service = makeService()
+      const since = new Date('2026-02-02T00:00:00.000Z')
+      const view = await envelopeFor(
+        { approvalId: 'approval-1', requiresApproval: true, totals: GROSS_TOTALS, awaitingApprovalSince: since },
+        service,
+      )
+      expect(view.approval).toEqual({ id: 'approval-1', status: 'approved', amountGross: '150', currencyCode: 'USD', qualifies: true })
+      expect(view.approvalRequest).toBeNull()
+      expect(view.awaitingApprovalSince).toEqual(since)
+      expect(service.getApproval).toHaveBeenCalledWith({ scope: { tenantId: TENANT_ID, organizationId: ORG_ID }, approvalId: 'approval-1' })
+    })
+
+    it.each([
+      ['pending', { status: 'pending' }],
+      ['too small', { amountGross: createMoney('99.99', USD) }],
+      ['in another currency', { amountGross: createMoney('150.00', EUR) }],
+    ])('does not qualify when the approval is %s, and offers the request', async (_label, overrides) => {
+      const view = await envelopeFor(
+        { approvalId: 'approval-1', requiresApproval: true, totals: GROSS_TOTALS, customerUserId: 'customer-user-1', customerIds: ['company-1'] },
+        makeService({ approval: approvalRecord(overrides) }),
+      )
+      expect(view.approval).toMatchObject({ id: 'approval-1', qualifies: false })
+      expect(view.approvalRequest).toEqual({ requestable: true, notRequestableReason: null })
+    })
+
+    it.each([
+      ['the approval service is absent', undefined],
+      ['the approval belongs to another subject', makeService({ approval: approvalRecord({ subjectId: 'other-cart' }) })],
+      ['the approval is missing', makeService({ approval: null })],
+      ['the approval read fails', { getApproval: jest.fn(async () => Promise.reject(new Error('down'))) }],
+    ])('answers approval null without an error when %s', async (_label, service) => {
+      const view = await envelopeFor({ approvalId: 'approval-1', requiresApproval: true, totals: GROSS_TOTALS }, service)
+      expect(view.approval).toBeNull()
+      expect(view.approvalRequest).toEqual({ requestable: true, notRequestableReason: null })
+    })
+
+    it('reports a person buyer as not requestable with company_required', async () => {
+      const service = makeService({ eligibility: { eligible: false, reason: 'company_required' } })
+      const view = await envelopeFor(
+        { requiresApproval: true, totals: GROSS_TOTALS, customerUserId: 'customer-user-1', customerIds: ['person-1'] },
+        service,
+      )
+      expect(view.approvalRequest).toEqual({ requestable: false, notRequestableReason: 'company_required' })
+      expect(service.checkRequestEligibility).toHaveBeenCalledWith({
+        scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+        buyer: { customerIds: ['person-1'] },
+        requestedBy: { actorType: 'customer_user', actorId: 'customer-user-1' },
+      })
+    })
+
+    it('reports a company buyer as requestable', async () => {
+      const view = await envelopeFor(
+        { requiresApproval: true, totals: GROSS_TOTALS, customerUserId: 'customer-user-1', customerIds: ['company-1'] },
+        makeService({ eligibility: { eligible: true } }),
+      )
+      expect(view.approvalRequest).toEqual({ requestable: true, notRequestableReason: null })
+    })
+
+    it.each([
+      ['the service has no checkRequestEligibility member', 'missing' as const],
+      ['the eligibility read fails', new Error('eligibility down')],
+    ])('treats the cart as requestable when %s', async (_label, eligibility) => {
+      const view = await envelopeFor(
+        { requiresApproval: true, totals: GROSS_TOTALS, customerUserId: 'customer-user-1', customerIds: ['person-1'] },
+        makeService({ eligibility }),
+      )
+      expect(view.approvalRequest).toEqual({ requestable: true, notRequestableReason: null })
+    })
   })
 
   it('computes lineCount as the row count and itemCount as the summed quantity across non-deleted lines', async () => {
@@ -334,6 +445,68 @@ describe('buildCartResponseEnvelope', () => {
     const envelope = await buildCartResponseEnvelope({ container, cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
     expect(envelope.cart.lines[0].nextTier).toBeNull()
     expect(resolveLinePrice).not.toHaveBeenCalled()
+  })
+
+  it('leaves nextTier null on a unitPriceOverride line and keeps the override out of the line view (§4.2, D-R5-19)', async () => {
+    seededCartLines = [makeLineFixture({
+      unitPriceOverride: { amount: '19.99', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+      unitPriceOverrideBasis: 'net',
+    })]
+    const resolveLinePrice = jest.fn(async () =>
+      makeResolvedLinePrice({ nextTier: { minQuantity: 10, maxQuantity: null, amountNet: 8, amountGross: 9.6 } }),
+    )
+    const container = makeContainer({ resolveLinePrice })
+    const envelope = await buildCartResponseEnvelope({ container, cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+    expect(envelope.cart.lines[0].nextTier).toBeNull()
+    expect(envelope.cart.lines[0]).not.toHaveProperty('unitPriceOverride')
+    expect(envelope.cart.lines[0]).not.toHaveProperty('unitPriceOverrideBasis')
+    expect(resolveLinePrice).not.toHaveBeenCalled()
+  })
+
+  it('carries unitPriceOverride on each line only with includeAdminLineFields (§10.2, D-CA4a-2)', async () => {
+    seededCartLines = [
+      makeLineFixture({
+        id: 'line-override',
+        unitPriceOverride: { amount: '49.90', currencyCode: 'USD', currencyDecimalPlaces: 2 },
+        unitPriceOverrideBasis: 'gross',
+      }),
+      makeLineFixture({ id: 'line-plain', productId: 'product-2' }),
+    ]
+    const container = makeContainer()
+    const envelope = await buildCartResponseEnvelope({
+      container,
+      cartId: CART_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      includeAdminLineFields: true,
+    })
+    const byId = new Map(envelope.cart.lines.map((line) => [line.id, line]))
+    expect(byId.get('line-override')?.unitPriceOverride).toEqual({ amount: '49.90', currencyCode: 'USD', basis: 'gross' })
+    expect(byId.get('line-plain')?.unitPriceOverride).toBeNull()
+    expect(byId.get('line-override')).toHaveProperty('addedByActorType')
+  })
+
+  it('reads only a basket by default, and a proposal when the caller names the kind', async () => {
+    seededCarts = [makeCartFixture({ kind: 'proposal', proposedToCartId: 'cart-target' })]
+    const container = makeContainer()
+
+    let captured: unknown
+    try {
+      await buildCartResponseEnvelope({ container, cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID })
+    } catch (err) {
+      captured = err
+    }
+    expect((captured as { status: number }).status).toBe(404)
+    expect(mockFindOneWithDecryption).toHaveBeenLastCalledWith(
+      expect.anything(),
+      Cart,
+      expect.objectContaining({ kind: 'basket' }),
+      expect.anything(),
+      expect.anything(),
+    )
+
+    const envelope = await buildCartResponseEnvelope({ container, cartId: CART_ID, tenantId: TENANT_ID, organizationId: ORG_ID, kind: 'proposal' })
+    expect(envelope.cart.status).toBe('active')
   })
 
   it('flattens a flagged line into a top-level warning and merges it with route-supplied warnings', async () => {

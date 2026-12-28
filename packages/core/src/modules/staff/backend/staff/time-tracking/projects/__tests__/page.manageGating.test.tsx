@@ -153,7 +153,7 @@ describe('projects portfolio management affordances', () => {
     await waitFor(() => {
       expect(readApiResultOrThrowMock).toHaveBeenCalledWith(
         expect.stringContaining('/projects/kpis'),
-        undefined,
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
         expect.anything(),
       )
     })

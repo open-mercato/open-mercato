@@ -71,6 +71,7 @@ import {
   readBaseurlAllowlist,
   resolveAllowlistedBaseurl,
   RuntimeBaseurlNotAllowlistedError,
+  StoredAiBaseUrlNotAllowlistedError,
 } from './baseurl-allowlist'
 import {
   intersectAllowlists,
@@ -159,6 +160,8 @@ export interface AiModelFactoryInput {
    * Phase 2 of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`.
    */
   baseUrlOverride?: string
+  /** Reject a selected stored endpoint before dispatch if it is no longer permitted. */
+  rejectDisallowedSavedBaseURL?: boolean
   /**
    * Per-tenant default loaded from `ai_agent_runtime_overrides` by the agent
    * runtime (best-effort, fail-open). Sits at step 3 of the resolution chain
@@ -274,6 +277,8 @@ export interface AiModelResolution {
    * test assertions; never exposed over HTTP (Phase 4a adds the allowlist).
    */
   baseURL?: string
+  /** A preview can report when a selected saved endpoint is blocked. */
+  baseURLBlocked?: true
   /**
    * Populated when the env-driven OM_AI_AVAILABLE_PROVIDERS /
    * OM_AI_AVAILABLE_MODELS_<PROVIDER> allowlist rejected the originally
@@ -323,6 +328,7 @@ export interface AiModelFactory {
 export type AiModelFactoryErrorCode =
   | 'no_provider_configured'
   | 'api_key_missing'
+  | 'allowlist_no_allowed_model'
 
 export class AiModelFactoryError extends Error {
   readonly code: AiModelFactoryErrorCode
@@ -761,6 +767,12 @@ function resolveModelSelection(input: AiModelFactoryInput, registry: AiModelFact
 }
 
 /** Validates a proposed URL against the effective provider without constructing a model. */
+export function resolveRequestedModel(input: AiModelFactoryInput) {
+  // Check the requested pair before any fallback, without constructing a model.
+  const { provider, modelId } = resolveModelSelection(input, llmProviderRegistry, process.env)
+  return { providerId: provider.id, modelId }
+}
+
 export function assertRuntimeBaseurlForModelInput(baseUrl: string, allowlist: string[], input: AiModelFactoryInput): void {
   try {
     const { allowlistResult, registeredProviderIds } = resolveModelSelection(input, llmProviderRegistry, process.env)
@@ -776,7 +788,7 @@ function resolveModelBaseURL(
   finalProvider: LlmProvider,
   knownProviderIds: readonly string[],
   env: EnvLookup,
-): string | undefined {
+): Pick<AiModelResolution, 'baseURL' | 'baseURLBlocked'> {
   const runtimeOverridesAllowed = resolveAllowRuntimeOverride(input)
   // --- BaseURL-axis resolution (highest to lowest priority) ---
   // 1. requestOverride.baseURL (HTTP dispatcher) — gated by allowRuntimeOverride
@@ -791,25 +803,30 @@ function resolveModelBaseURL(
     : null
   if (requestBaseUrl) {
     assertRuntimeBaseurlAllowed(requestBaseUrl, readBaseurlAllowlist(env), finalProvider.id, knownProviderIds)
-    return requestBaseUrl
+    return { baseURL: requestBaseUrl }
   }
   const callerBaseUrl = normalizeOverride(input.baseUrlOverride)
-  if (callerBaseUrl) return callerBaseUrl
+  if (callerBaseUrl) return { baseURL: callerBaseUrl }
 
   const tenantBaseUrl = runtimeOverridesAllowed
     ? normalizeOverride(input.tenantOverride?.baseURL ?? undefined)
     : null
   if (tenantBaseUrl) {
     const storedBaseUrl = resolveAllowlistedBaseurl(tenantBaseUrl, readBaseurlAllowlist(env), finalProvider.id, knownProviderIds)
-    if (storedBaseUrl) return storedBaseUrl
+    if (storedBaseUrl) return { baseURL: storedBaseUrl }
+    if (input.rejectDisallowedSavedBaseURL) throw new StoredAiBaseUrlNotAllowlistedError()
     logger.warn('Stored AI runtime baseURL is not allowed by AI_RUNTIME_BASEURL_ALLOWLIST; ignoring it', {
       providerId: finalProvider.id,
       moduleId: input.moduleId,
     })
   }
-  return (input.moduleId ? normalizeOverride(env[moduleBaseUrlEnvVarName(input.moduleId)]) : null)
+  const fallbackBaseURL = (input.moduleId ? normalizeOverride(env[moduleBaseUrlEnvVarName(input.moduleId)]) : null)
     ?? normalizeOverride(input.agentDefaultBaseUrl)
     ?? undefined
+  return {
+    ...(fallbackBaseURL !== undefined ? { baseURL: fallbackBaseURL } : {}),
+    ...(tenantBaseUrl ? { baseURLBlocked: true as const } : {}),
+  }
 }
 
 /**
@@ -866,7 +883,7 @@ function createBaseModelFactory(
       const model = finalProvider.createModel({
         modelId: finalModelId,
         apiKey: finalApiKey,
-        baseURL: resolvedBaseURL,
+        baseURL: resolvedBaseURL.baseURL,
         ...(endUserIdentifier ? { endUserIdentifier } : {}),
       })
       return {
@@ -875,7 +892,7 @@ function createBaseModelFactory(
         providerId: finalProvider.id,
         source: finalSource,
         supportsInputModeration: finalProvider.supportsInputModeration === true,
-        ...(resolvedBaseURL !== undefined ? { baseURL: resolvedBaseURL } : {}),
+        ...resolvedBaseURL,
         ...(providerOptions !== undefined ? { providerOptions } : {}),
         ...(allowlistResult.fallback
           ? {
@@ -907,50 +924,64 @@ interface EnforceAllowlistResult {
   fallback: string | null
 }
 
+function hasAnyAllowedModel(effective: EffectiveAllowlist, providerId: string): boolean {
+  const allowed = effective.modelsByProvider[providerId]
+  return allowed === undefined || allowed.length > 0
+}
+
 /**
  * Clips a resolved `(provider, model)` to what the effective allowlist
  * permits (env intersected with optional tenant allowlist).
  *
  * Order of fallback when the resolved provider is not allowed:
- *  1. The agent's `defaultProvider` (if allowed and configured).
- *  2. The first allowed provider that is also configured in the registry.
+ *  1. The agent's `defaultProvider` (if allowed, configured, and has at least one allowed model).
+ *  2. The first allowed provider that is also configured in the registry and has at least one allowed model.
  *
  * Order of fallback when the model is not allowed for the resolved provider:
  *  1. The agent's `defaultModel` (if allowed for that provider).
  *  2. The provider's `defaultModel` (if allowed).
  *  3. The first model from the effective allowlist for that provider.
  *
- * Both fall-back paths emit a logger warning so the operator can see why the
- * runtime did not honor the requested combination. The function never throws.
+ * Fails closed with {@link AiModelFactoryError} (`allowlist_no_allowed_model`)
+ * whenever no allowed configured provider or model exists (`AI-09`).
  */
 function enforceAllowlist(input: EnforceAllowlistInput): EnforceAllowlistResult {
-  const { registry, resolved, agentDefaultProvider, agentDefaultModel, effective } = input
+  const { env, registry, resolved, agentDefaultProvider, agentDefaultModel, effective } = input
   let provider = resolved.provider
   let modelId = resolved.modelId
   let fallback: string | null = null
 
   if (effective.providers !== null && !isProviderAllowedInEffective(effective, provider.id)) {
     const replacement = pickAllowedProvider({
+      env,
       registry,
       agentDefaultProvider,
       effective,
     })
-    if (replacement) {
-      const source = effective.tenantOverridesActive
-        ? 'the effective allowlist (env ∩ tenant)'
-        : 'OM_AI_AVAILABLE_PROVIDERS'
-      fallback = `Provider "${provider.id}" is not in ${source}; using "${replacement.id}" instead.`
-      logger.warn('Allowlist provider fallback', { reason: fallback })
-      provider = replacement
-      modelId = pickAllowedModel({
-        provider,
-        preferred: agentDefaultModel,
-        effective,
-      })
+    if (!replacement) {
+      throw new AiModelFactoryError(
+        'allowlist_no_allowed_model',
+        `Provider "${provider.id}" is not permitted by the effective AI allowlist and no allowed configured replacement provider is available.`,
+      )
     }
-    // If no replacement is configured we keep the resolved provider — the
-    // throw at the api-key gate will surface the misconfiguration to the
-    // operator instead of silently masking it.
+    const replacementModel = pickAllowedModel({
+      provider: replacement,
+      preferred: agentDefaultModel,
+      effective,
+    })
+    if (replacementModel === null) {
+      throw new AiModelFactoryError(
+        'allowlist_no_allowed_model',
+        `No models are permitted by the effective AI allowlist for provider "${replacement.id}".`,
+      )
+    }
+    const source = effective.tenantOverridesActive
+      ? 'the effective allowlist (env ∩ tenant)'
+      : 'OM_AI_AVAILABLE_PROVIDERS'
+    fallback = `Provider "${provider.id}" is not in ${source}; using "${replacement.id}" instead.`
+    logger.warn('Allowlist provider fallback', { reason: fallback })
+    provider = replacement
+    modelId = replacementModel
   }
 
   if (!isModelAllowedForProviderInEffective(effective, provider.id, modelId)) {
@@ -959,6 +990,12 @@ function enforceAllowlist(input: EnforceAllowlistInput): EnforceAllowlistResult 
       preferred: agentDefaultModel,
       effective,
     })
+    if (replacementModel === null) {
+      throw new AiModelFactoryError(
+        'allowlist_no_allowed_model',
+        `No models are permitted by the effective AI allowlist for provider "${provider.id}".`,
+      )
+    }
     if (replacementModel !== modelId) {
       const source = effective.tenantOverridesActive
         ? `the effective allowlist (env ∩ tenant) for "${provider.id}"`
@@ -974,22 +1011,27 @@ function enforceAllowlist(input: EnforceAllowlistInput): EnforceAllowlistResult 
 }
 
 function pickAllowedProvider(input: {
+  env: EnvLookup
   registry: AiModelFactoryRegistry
   agentDefaultProvider: string | null
   effective: EffectiveAllowlist
 }): LlmProvider | null {
-  const { registry, agentDefaultProvider, effective } = input
+  const { env, registry, agentDefaultProvider, effective } = input
   if (agentDefaultProvider) {
-    if (isProviderAllowedInEffective(effective, agentDefaultProvider)) {
+    if (
+      isProviderAllowedInEffective(effective, agentDefaultProvider)
+      && hasAnyAllowedModel(effective, agentDefaultProvider)
+    ) {
       const provider = registry.get?.(agentDefaultProvider)
-      if (provider && provider.isConfigured(process.env as EnvLookup)) return provider
+      if (provider && provider.isConfigured(env)) return provider
     }
   }
   const allowed = effective.providers
   if (!allowed) return null
   for (const id of allowed) {
+    if (!hasAnyAllowedModel(effective, id)) continue
     const provider = registry.get?.(id)
-    if (provider && provider.isConfigured(process.env as EnvLookup)) return provider
+    if (provider && provider.isConfigured(env)) return provider
   }
   return null
 }
@@ -998,15 +1040,18 @@ function pickAllowedModel(input: {
   provider: LlmProvider
   preferred: string | null
   effective: EffectiveAllowlist
-}): string {
+}): string | null {
   const { provider, preferred, effective } = input
   const allowed = effective.modelsByProvider[provider.id]
   if (allowed === undefined) {
     return preferred && preferred.length > 0 ? preferred : provider.defaultModel
   }
+  if (allowed.length === 0) {
+    return null
+  }
   if (preferred && allowed.includes(preferred)) return preferred
   if (allowed.includes(provider.defaultModel)) return provider.defaultModel
-  return allowed[0] ?? provider.defaultModel
+  return allowed[0] ?? null
 }
 
 export function createModelFactory(

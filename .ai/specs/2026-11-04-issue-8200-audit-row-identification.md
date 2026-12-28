@@ -14,7 +14,7 @@ Issue #8200 reports indistinguishable organization updates and off-screen undo c
 | Unknown or sensitive changes? | Show a localized field count without raw values. | Do not promote arbitrary JSON, secrets, nested objects or failed-decryption ciphertext into table previews. |
 
 ## Overview
-Scope is audit_logs only. Existing DataTable rowActions is the integration seam. No directory, shared UI, commands, registry or schema changes.
+Scope is audit_logs row feedback plus the existing shared LastOperationBanner/store dismissal path for follow-ups #8865 and #8874. Existing DataTable rowActions is the integration seam. No directory, commands, registry or schema changes.
 
 ## Proposed Solution
 Use the existing audit response and DataTable rowActions/stickyActionsColumn. Preserve all undo authorization, ordering and request payloads.
@@ -34,7 +34,7 @@ GET `/api/audit_logs/audit-logs/actions` is consumed unchanged. Existing POST un
 - Resource primary line identifies the historical snapshot name; retain kind and ID in a secondary line. Nameless/legacy/encrypted snapshots use the existing kind + ID representation.
 - Compact single-line change summary appears below the action, with bounded plain text and a title for the bounded summary.
 - Move controls from the custom controls column to DataTable `rowActions` with `stickyActionsColumn`. Keyboard buttons retain accessible labels and receive matching titles; row actions do not open the details dialog.
-- Row undo reads “Undo this action”; the toolbar keeps “Undo last action”.
+- Row undo/redo names include the action and safe snapshot-derived record name (kind and ID fallback); the toolbar keeps “Undo last action”. Successful actions show localized confirmation with the same context. Existing server-refusal callbacks remain authoritative.
 - Format Time with seconds. Translate done, undone, failed and redone in all five audit module locales. Unknown states retain their raw value for compatibility.
 - Use existing Button and DataTable, semantic muted text and standard scale widths. No new status colors or component variants.
 
@@ -53,7 +53,7 @@ Missing snapshots, unrecognized wrapper shapes or removed records use the ID. An
 | Sticky controls overlap scroll content | Low / layout | Reuse existing shared sticky surface/shadow | Verify laptop viewport |
 
 ## Migration & Backward Compatibility
-No public API, schema, ACL, event, command, import or write-contract changes. Existing translation keys retain meanings; add a row-specific undo key. Rollback is a client presentation revert, with no data repair.
+HTTP APIs, schema, ACL, events, commands and import paths remain unchanged. The shared dismissOperation helper gains an optional includeEarlier option; its existing one-argument token-only semantics remain the default. Only the banner timeout opts into retiring earlier history, preserving entries newer than the timed-out token and leaving redo history intact. Existing translation keys retain their meanings; record-specific control names and confirmation keys are additive. Rollback is a client presentation revert, with no data repair.
 
 ## Implementation Plan
 ### Phase 1: Identify audit rows
@@ -64,7 +64,7 @@ No public API, schema, ACL, event, command, import or write-contract changes. Ex
 2.2 Add self-contained integration coverage creating two organization records, renaming them, checking rows and undoing the intended action; run targeted and configured validation, independent review and UI evidence where available.
 
 ## Integration Coverage
-One issue-specific audit_logs Playwright test creates records through the existing directory API, uses audit GET to isolate their log IDs, loads `/backend/audit-logs`, verifies distinct names and name changes, seconds and localized states, and invokes undo/redo on the selected row. Cleanup deletes fixtures in finally. Unit coverage guards generic ID fallback, unknown changes, encrypted payloads, multiple fields and button eligibility. API handlers are unchanged; existing audit read-scope and undo/redo route tests remain the authorization evidence.
+The audit_logs Playwright scenario creates records through the existing directory API, uses audit GET to isolate their log IDs, loads `/backend/audit-logs`, verifies distinct names and name changes, seconds and localized states, and invokes undo/redo on the selected row with record-specific confirmation. A second regression restores a persisted stack from actual API-issued operation metadata and advances the browser clock through banner expiry, checking that older operations never resurface. Both clean up their fixtures in finally. Unit coverage guards generic ID fallback, unknown changes, encrypted payloads, multiple fields, button eligibility, newer operations, bulk groups and redo history. API handlers are unchanged; existing audit read-scope and undo/redo route tests remain the authorization evidence.
 
 ## Final Compliance Report
 Root/core/UI/backend/spec/QA guidance and BACKWARD_COMPATIBILITY were reviewed. Scope, tenant boundaries, encryption and public contracts are preserved because this is a projection of existing authorized responses. DataTable/Button, apiCallOrThrow, semantic tokens and localized copy are reused. No new CRUD, DI, cache, events or persistence contracts apply. Live validation remains an implementation gate, not a spec claim.
@@ -73,6 +73,8 @@ Root/core/UI/backend/spec/QA guidance and BACKWARD_COMPATIBILITY were reviewed. 
 The existing DataTable guidance explicitly recommends stickyActionsColumn for this exact overflow case. External comparison with GitLab audit-event documentation was attempted but access redirected to an unavailable authentication endpoint. No external product behavior is assumed. This worktree has no test-environment descriptor or running app; current-screen screenshots/mockups are deferred until an isolated app is available.
 
 ## Changelog
+- 2026-12-02: Expiry matches only the displayed entry token. An old timer whose token was absorbed into a newer bulk entry leaves that group intact; store and real-banner regressions cover the passive-effect cleanup race.
+- 2026-12-01: Follow-up #8874 adds record-specific accessible names and success feedback to undo/redo controls; browser coverage checks both. Follow-up #8865 makes banner timeout dismiss the displayed operation and earlier history without hiding newer actions, with legacy token-only dismissal preserved by default. The banner is a polite live status.
 - 2026-11-04: Initial autonomous specification for #8200. Security: bounded allowlisted previews; performance: no requests or dependencies; commands/cache unchanged; risks documented. Implementation and runtime evidence pending.
 
 ### Independent review — 2026-11-04

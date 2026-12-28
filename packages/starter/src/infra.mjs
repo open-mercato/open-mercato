@@ -18,7 +18,12 @@ const LOOPBACK_DATABASE_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]
 export function ensureMcpSharedDir(repoRoot) {
   // Pre-create the bind-mount source so dockerd never creates it root-owned
   // on native Linux (which would break host-side key provisioning).
-  fs.mkdirSync(path.join(repoRoot, '.mercato', 'mcp-shared'), { recursive: true })
+  fs.mkdirSync(path.join(repoRoot, '.mercato', 'mcp-shared'), { recursive: true, mode: 0o700 })
+}
+
+export function hybridComposeEnv(env, platform = process.platform, uid = process.getuid?.(), gid = process.getgid?.()) {
+  const user = platform === 'linux' && uid > 0 && gid > 0 ? `${uid}:${gid}` : 'opencode'
+  return { ...env, OM_HYBRID_OPENCODE_USER: user }
 }
 
 export function infraUp(repoRooot, { profiles = [] } = {}) {
@@ -35,7 +40,7 @@ export function infraUp(repoRooot, { profiles = [] } = {}) {
   // beforehand (base pull + thin local build, see steps.mjs
   // ensureOpencodeImage) — this file never builds.
   upArgs.push('up', '-d', '--wait')
-  return runCompose(repoRoot, upArgs).status ?? 1
+  return runCompose(repoRoot, upArgs, { env: hybridComposeEnv(process.env) }).status ?? 1
 }
 
 export const INFRA_SERVICE_PORT_KEYS = {
@@ -77,7 +82,7 @@ export async function startInfra(repoRoot, { profiles = [], env = process.env, l
     cwd: repoRoot,
     beforeUp,
     protectExistingServices,
-    ...(logs ? { runStreamingImpl: async (command, args, options) => ({ status: await runStreaming(command, args, { ...options, env, logs }) }) } : {}),
+    runStreamingImpl: async (command, args, options) => ({ status: await runStreaming(command, args, { ...options, env: hybridComposeEnv(env), logs }) }),
     log,
   })
 }

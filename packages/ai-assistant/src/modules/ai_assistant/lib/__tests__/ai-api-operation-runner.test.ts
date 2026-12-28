@@ -1,4 +1,8 @@
+import { asValue, createContainer } from 'awilix'
 import { z } from 'zod'
+import { register as registerDirectory } from '@open-mercato/core/modules/directory/di'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { createAiApiOperationRunner, normalizePath, type AiToolExecutionContext } from '../ai-api-operation-runner'
 import type { ApiRouteManifestEntry } from '@open-mercato/shared/modules/registry'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
@@ -31,11 +35,20 @@ function makeTool(
 }
 
 function makeCtx(tool: AiToolDefinition): AiToolExecutionContext {
+  const container = createContainer().register({
+    em: asValue({ find: async () => [{ id: 'org-1', descendantIds: [] }] }),
+    rbacService: asValue({
+      loadAcl: async () => ({ organizations: null, features: ['*'], isSuperAdmin: true }),
+      resolveFeatureOrganizationAccess: async () => ({ unrestricted: true }),
+      userHasAllFeatures: async () => true,
+    }),
+  })
+  registerDirectory(container)
   const baseTool: McpToolContext = {
     tenantId: 'tenant-1',
     organizationId: 'org-1',
     userId: 'user-1',
-    container: {} as McpToolContext['container'],
+    container,
     userFeatures: ['*'],
     isSuperAdmin: true,
   }
@@ -571,6 +584,197 @@ describe('createAiApiOperationRunner', () => {
 
     expect(result.success).toBe(true)
     expect(legacyHandler).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('feature scope for in-process reads', () => {
+  const feature = 'example.records.view'
+  const read = { method: 'GET', path: '/example/records' } as const
+  const organizationIds = ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']
+
+  function makeRead(
+    grantsByOrganization: Record<string, string[]>,
+    overrides: Partial<McpToolContext> = {},
+    options: {
+      routeMetadata?: Record<string, unknown>
+      toolRequiredFeatures?: string[]
+      resolveEffectiveOrganization?: jest.Mock
+    } = {},
+  ) {
+    const em = {
+      find: async (_entity: unknown, filter: { id?: { $in: string[] } }) => organizationIds
+        .filter((id) => !filter.id || filter.id.$in.includes(id))
+        .map((id) => ({ id, ancestorIds: [], descendantIds: [] })),
+    }
+    const rbac = {
+      loadAcl: async () => ({ organizations: organizationIds, features: ['example.*'], isSuperAdmin: false }),
+      resolveFeatureOrganizationAccess: jest.fn(async (_subject: string, required: string[]) => ({
+        unrestricted: false,
+        filterOrganizationIds: (candidates: { id: string }[]) => candidates
+          .filter(({ id }) => authorizeFeatures(required, { grantedFeatures: grantsByOrganization[id] ?? [] }))
+          .map(({ id }) => id),
+      })),
+      userHasAllFeatures: jest.fn(async (_subject: string, required: string[], scope: { organizationId: string }) =>
+        authorizeFeatures(required, { grantedFeatures: grantsByOrganization[scope.organizationId] ?? [] })),
+      ...(options.resolveEffectiveOrganization
+        ? { resolveEffectiveOrganization: options.resolveEffectiveOrganization }
+        : {}),
+    }
+    const container = createContainer().register({ em: asValue(em), rbacService: asValue(rbac) })
+    registerDirectory(container)
+    const ctx = {
+      ...makeCtx(makeTool({ name: 'example.list_records', requiredFeatures: options.toolRequiredFeatures ?? ['example.*'] })),
+      organizationId: null,
+      isSuperAdmin: false,
+      ...overrides,
+      container,
+    }
+    let capturedAuth: AuthContext = null
+    const handler = jest.fn(async (request: Request) => {
+      const { auth } = await resolveAuthFromRequestDetailed(request)
+      capturedAuth = auth
+      const scope = await resolveOrganizationScopeForRequest({ container: createContainer(), auth, request })
+      return Response.json({ organizations: scope.filterIds })
+    })
+    const runner = createAiApiOperationRunner(ctx, {
+      apiRoutes: [makeManifestEntry({
+        path: read.path,
+        methods: ['GET'],
+        load: async () => ({
+          GET: handler,
+          openApi: {},
+          metadata: { GET: { requireFeatures: [feature], ...options.routeMetadata } },
+        }),
+      })],
+    })
+    return { runner, rbac, handler, getCapturedAuth: () => capturedAuth }
+  }
+
+  it.each([
+    { channel: 'agent', userId: 'user-1', subject: 'user-1', grants: ['example.*'] },
+    { channel: 'mcp', userId: 'api_key:key-1', subject: 'api_key:key-1', grants: ['*'] },
+    { channel: 'tools-api', userId: 'user-1', principalApiKeyId: 'session-key', subject: 'api_key:session-key', grants: [feature] },
+  ] as const)('binds eligible organizations to the $channel route request', async ({ subject, grants, ...context }) => {
+    const organizationId = organizationIds[1]
+    const { runner, rbac } = makeRead({ [organizationId]: [...grants] }, context)
+
+    await expect(runner.run(read)).resolves.toMatchObject({ success: true, data: { organizations: [organizationId] } })
+    expect(rbac.resolveFeatureOrganizationAccess).toHaveBeenCalledWith(subject, [feature], { tenantId: 'tenant-1' })
+    expect(rbac.userHasAllFeatures).toHaveBeenCalledWith(subject, [feature], { tenantId: 'tenant-1', organizationId })
+  })
+
+  it('preserves API-key identity and verified session user on principalApiKeyId reads without leaking ctx.userId', async () => {
+    const organizationId = organizationIds[0]
+    const plainKey = makeRead({ [organizationId]: [feature] }, {
+      userId: 'creator-user',
+      principalApiKeyId: 'plain-key',
+    })
+    await expect(plainKey.runner.run(read)).resolves.toMatchObject({ success: true })
+    expect(plainKey.getCapturedAuth()).toEqual({
+      sub: 'api_key:plain-key',
+      tenantId: 'tenant-1',
+      orgId: null,
+      roles: [],
+      isSuperAdmin: false,
+      isApiKey: true,
+      keyId: 'plain-key',
+    })
+
+    const sessionKey = makeRead({ [organizationId]: [feature] }, {
+      userId: 'creator-user',
+      principalApiKeyId: 'session-key',
+      apiKeyUserId: 'verified-session-user',
+    })
+    await expect(sessionKey.runner.run(read)).resolves.toMatchObject({ success: true })
+    expect(sessionKey.getCapturedAuth()).toEqual({
+      sub: 'api_key:session-key',
+      tenantId: 'tenant-1',
+      orgId: null,
+      roles: [],
+      isSuperAdmin: false,
+      isApiKey: true,
+      keyId: 'session-key',
+      userId: 'verified-session-user',
+    })
+  })
+
+  it('honors legacyRequireFeatures during organization read scoping and authorization', async () => {
+    const legacySet = ['legacy.records.view', 'legacy.records.list']
+    const entitledOrg = organizationIds[1]
+    const allowed = makeRead(
+      {
+        [organizationIds[0]]: ['legacy.records.view'],
+        [entitledOrg]: legacySet,
+      },
+      {},
+      {
+        routeMetadata: { legacyRequireFeatures: [legacySet] },
+        toolRequiredFeatures: legacySet,
+      },
+    )
+
+    await expect(allowed.runner.run(read)).resolves.toMatchObject({
+      success: true,
+      data: { organizations: [entitledOrg] },
+    })
+    expect(allowed.rbac.resolveFeatureOrganizationAccess).toHaveBeenCalledWith('user-1', [feature], { tenantId: 'tenant-1' })
+    expect(allowed.rbac.resolveFeatureOrganizationAccess).toHaveBeenCalledWith('user-1', legacySet, { tenantId: 'tenant-1' })
+    expect(allowed.rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', legacySet, {
+      tenantId: 'tenant-1',
+      organizationId: entitledOrg,
+    })
+
+    const denied = makeRead(
+      { [organizationIds[0]]: ['legacy.records.view'] },
+      {},
+      {
+        routeMetadata: { legacyRequireFeatures: [legacySet] },
+        toolRequiredFeatures: legacySet,
+      },
+    )
+    await expect(denied.runner.run(read)).resolves.toMatchObject({ success: false, statusCode: 403 })
+    expect(denied.handler).not.toHaveBeenCalled()
+  })
+
+  it('denies a read with 403 when resolveFeatureCheckContext reports outsideScope', async () => {
+    const organizationId = organizationIds[0]
+    const resolveEffectiveOrganization = jest.fn(async () => ({
+      organizationId: null,
+      allowedOrganizationIds: [organizationId],
+      outsideScope: true,
+    }))
+    const { runner, handler, rbac } = makeRead(
+      { [organizationId]: [feature] },
+      { organizationId },
+      { resolveEffectiveOrganization },
+    )
+
+    await expect(runner.run(read)).resolves.toMatchObject({ success: false, statusCode: 403 })
+    expect(handler).not.toHaveBeenCalled()
+    expect(rbac.userHasAllFeatures).not.toHaveBeenCalled()
+  })
+
+  it('denies a read when the organization scope has no entitled organization', async () => {
+    const { runner, handler } = makeRead({})
+
+    await expect(runner.run(read)).resolves.toMatchObject({ success: false, statusCode: 403 })
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('checks the feature in the selected organization', async () => {
+    const organizationId = organizationIds[0]
+    const { runner, rbac } = makeRead({ [organizationId]: [feature] }, { organizationId })
+
+    await expect(runner.run(read)).resolves.toMatchObject({ success: true })
+    expect(rbac.userHasAllFeatures).toHaveBeenCalledWith('user-1', [feature], { tenantId: 'tenant-1', organizationId })
+  })
+
+  it('refuses to dispatch when feature scope cannot be resolved', async () => {
+    const { runner, rbac, handler } = makeRead({})
+    rbac.resolveFeatureOrganizationAccess.mockRejectedValueOnce(new Error('Synthetic scope lookup failure'))
+
+    await expect(runner.run(read)).resolves.toMatchObject({ success: false, statusCode: 503 })
+    expect(handler).not.toHaveBeenCalled()
   })
 })
 

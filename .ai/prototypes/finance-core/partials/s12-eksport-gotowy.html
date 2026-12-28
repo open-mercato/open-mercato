@@ -1,0 +1,16 @@
+<!--meta
+{
+  "id": "s12-eksport-gotowy", "order": 12.3, "label": "12c Dziennik audytu — eksport gotowy",
+  "task": "Audytor dostaje potwierdzenie wygenerowania pliku i może go pobrać.",
+  "base": "s12", "overlay": "modal", "refs": ["Figma 14:41665"],
+  "notes": ["Plik pobiera się automatycznie po wygenerowaniu; sam eksport jest także zapisywany jako zdarzenie w dzienniku."]
+}
+meta-->
+<div class="fin-modal w-600 s-registry">
+  <div class="fin-modal-head"><div><b>Eksport gotowy</b><small>Dziennik audytu</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s12"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="reg-summary"><b>dziennik-audytu-2026-09-25.csv</b><span>7 zdarzeń, kodowanie UTF-8</span></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s12">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s12">Zamknij</button></div>
+</div>

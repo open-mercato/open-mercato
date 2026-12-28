@@ -49,6 +49,8 @@ describe('REDIS_KEY_PREFIX helpers', () => {
     ['the reserved bull root', 'bull'],
     ['the reserved cache root', '{cache}:stg'],
     ['the reserved rl root', 'rl'],
+    ['a nested reserved bull segment', 'om-stg:bull'],
+    ['a nested reserved tag segment', 'om-stg:{tag}:preview'],
   ])('rejects %s without echoing other configuration', (_label, value) => {
     expect(() => getRedisKeyPrefix(envWith(value))).toThrow(/^\[internal\] REDIS_KEY_PREFIX must be/)
   })

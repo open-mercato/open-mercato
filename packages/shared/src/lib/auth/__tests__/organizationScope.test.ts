@@ -5,7 +5,9 @@ import {
   organizationScopeRequiredResponse,
   resolveActiveOrganizationId,
   resolveSingleOrganizationIdOrDeny,
+  resolveWriteOrganizationIdOrDeny,
 } from '../organizationScope'
+import { ALL_ORGANIZATIONS_COOKIE_VALUE } from '../../scope/cookies'
 
 const accountOrgId = '22222222-2222-4222-8222-222222222222'
 const selectedOrgId = '33333333-3333-4333-8333-333333333333'
@@ -123,6 +125,38 @@ describe('resolveSingleOrganizationIdOrDeny', () => {
   })
 
   it.each([
+    { selectedId: null, allowedIds: [selectedOrgId] },
+    { selectedId: null, filterIds: [selectedOrgId], allowedIds: [accountOrgId, selectedOrgId] },
+    { selectedId: selectedOrgId, allowedIds: [accountOrgId] },
+    { selectedId: selectedOrgId, filterIds: [accountOrgId] },
+    { selectedId: null, selectionRejected: true, allowedIds: [selectedOrgId] },
+    { selectedId: '   ', filterIds: [selectedOrgId], allowedIds: [selectedOrgId] },
+  ])('denies a selected or fallback organization outside the effective scope %p', (scope) => {
+    expect(() => resolveSingleOrganizationIdOrDeny(scope, auth)).toThrow(
+      expect.objectContaining({ status: 403, body: { error: 'Forbidden' } }),
+    )
+  })
+
+  it('normalizes blank selectedId and auth.orgId without bypassing restricted scope checks', () => {
+    expect(resolveSingleOrganizationIdOrDeny(
+      { selectedId: '   ', filterIds: null, allowedIds: null },
+      auth,
+    )).toBe(accountOrgId)
+    expect(resolveSingleOrganizationIdOrDeny(
+      { selectedId: ` ${selectedOrgId} `, filterIds: [selectedOrgId], allowedIds: [selectedOrgId] },
+      auth,
+    )).toBe(selectedOrgId)
+    expect(resolveSingleOrganizationIdOrDeny(
+      { selectedId: null, filterIds: [selectedOrgId], allowedIds: [selectedOrgId] },
+      { orgId: '   ' },
+    )).toBeNull()
+    expect(resolveSingleOrganizationIdOrDeny(
+      { selectedId: null, filterIds: [selectedOrgId], allowedIds: [selectedOrgId] },
+      { orgId: selectedOrgId },
+    )).toBe(selectedOrgId)
+  })
+
+  it.each([
     { selectedId: null, filterIds: [], allowedIds: [] },
     { selectedId: null, filterIds: [], allowedIds: null },
     { selectedId: null, filterIds: null, allowedIds: [] },
@@ -130,5 +164,49 @@ describe('resolveSingleOrganizationIdOrDeny', () => {
     expect(() => resolveSingleOrganizationIdOrDeny(scope, auth)).toThrow(
       expect.objectContaining({ status: 403, body: { error: 'Forbidden' } }),
     )
+  })
+})
+
+describe('resolveWriteOrganizationIdOrDeny', () => {
+  const auth = { orgId: accountOrgId }
+  const translate = (key: string) => key
+  const rejectedSelection = expect.objectContaining({
+    status: 422,
+    body: {
+      code: 'organization_selection_invalid',
+      error: 'api.errors.organizationSelectionInvalid',
+    },
+  })
+
+  it.each([selectedOrgId, null])('rejects a rejected selection before using %s or the home organization', (selectedId) => {
+    const scope = { selectedId, allowedIds: [selectedOrgId, accountOrgId], selectionRejected: true }
+
+    expect(() => resolveWriteOrganizationIdOrDeny(scope, auth, { translate })).toThrow(rejectedSelection)
+    expect(resolveSingleOrganizationIdOrDeny(scope, auth)).toBe(selectedId ?? accountOrgId)
+  })
+
+  it('requires the resolved scope to honor a concrete selection even without a rejection flag', () => {
+    const options = { translate, requestedOrganizationId: selectedOrgId }
+
+    expect(() => resolveWriteOrganizationIdOrDeny({ selectedId: accountOrgId }, auth, options))
+      .toThrow(rejectedSelection)
+    expect(() => resolveWriteOrganizationIdOrDeny({ selectedId: null }, auth, options))
+      .toThrow(rejectedSelection)
+    expect(resolveWriteOrganizationIdOrDeny({ selectedId: selectedOrgId }, auth, options))
+      .toBe(selectedOrgId)
+  })
+
+  it('preserves established defaults when there is no concrete selection', () => {
+    expect(resolveWriteOrganizationIdOrDeny(undefined, auth, { translate })).toBe(accountOrgId)
+    expect(resolveWriteOrganizationIdOrDeny({ selectedId: null }, auth, {
+      translate,
+      requestedOrganizationId: ALL_ORGANIZATIONS_COOKIE_VALUE,
+    })).toBe(accountOrgId)
+    expect(resolveWriteOrganizationIdOrDeny({ selectedId: null }, null, { translate })).toBeNull()
+  })
+
+  it('still denies an explicitly empty scope', () => {
+    expect(() => resolveWriteOrganizationIdOrDeny({ filterIds: [] }, auth, { translate }))
+      .toThrow(expect.objectContaining({ status: 403, body: { error: 'Forbidden' } }))
   })
 })

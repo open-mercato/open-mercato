@@ -59,7 +59,16 @@ type Ctx = {
   isSuperAdmin: boolean
 }
 
-function makeCtx(overrides: Partial<Ctx> = {}, organizations: string[] | null = null) {
+function makeCtx(
+  overrides: Partial<Ctx> = {},
+  organizations: string[] | null = null,
+  aclFeatures: string[] = [
+    'attachments.view',
+    'attachments.manage',
+    'customers.people.view',
+    'customers.people.manage',
+  ],
+) {
   const em = {
     find: jest.fn(async (_entity: unknown, where: { id: { $in: string[] } }) =>
       [ORG_A, ORG_B].filter((id) => where.id.$in.includes(id)).map((id) => ({ id, descendantIds: [] })),
@@ -72,13 +81,14 @@ function makeCtx(overrides: Partial<Ctx> = {}, organizations: string[] | null = 
   const reassignScopedAttachments = jest.fn().mockResolvedValue(true)
   const loadAcl = jest.fn().mockResolvedValue({
     organizations,
-    features: ['attachments.view', 'attachments.manage'],
-    isSuperAdmin: false,
+    features: aclFeatures,
+    isSuperAdmin: overrides.isSuperAdmin === true,
   })
+  const getEffectiveFeatures = jest.fn().mockResolvedValue(aclFeatures)
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return em
-      if (name === 'rbacService') return { loadAcl }
+      if (name === 'rbacService') return { loadAcl, getEffectiveFeatures }
       if (name === 'attachmentService') return { describeScoped, reassignScopedAttachments }
       throw new Error(`unexpected resolve ${name}`)
     }),
@@ -88,7 +98,7 @@ function makeCtx(overrides: Partial<Ctx> = {}, organizations: string[] | null = 
     organizationId: ORG_A,
     userId: 'user-1',
     container,
-    userFeatures: ['attachments.view', 'attachments.manage'],
+    userFeatures: aclFeatures,
     isSuperAdmin: false,
     ...overrides,
   }
@@ -178,6 +188,38 @@ describe('attachments.list_record_attachments', () => {
     expect(result).toMatchObject({ total: 1, items: [{ id: 'att-1' }] })
   })
 
+  it('denies listing attachments for a parent module the caller cannot access (sync_excel:upload)', async () => {
+    findWithDecryptionMock.mockResolvedValue([
+      makeRow({ id: 'att-excel', entityId: 'sync_excel:upload', recordId: 'upload-1', fileName: 'secret.csv' }),
+    ])
+    const { ctx, describeScoped } = makeCtx({}, [ORG_A], ['attachments.view'])
+    const result = (await tool.handler(
+      { entityType: 'sync_excel:upload', recordId: 'upload-1' },
+      ctx as any,
+    )) as Record<string, unknown>
+    expect(result).toEqual({
+      entityType: 'sync_excel:upload',
+      recordId: 'upload-1',
+      total: 0,
+      items: [],
+    })
+    expect(describeScoped).not.toHaveBeenCalled()
+  })
+
+  it('fails closed when listing attachments for an unregistered entity type', async () => {
+    findWithDecryptionMock.mockResolvedValue([
+      makeRow({ id: 'att-unknown', entityId: 'unregistered:secret', recordId: 'rec-1' }),
+    ])
+    const { ctx, describeScoped } = makeCtx({}, [ORG_A], ['attachments.view'])
+    const result = (await tool.handler(
+      { entityType: 'unregistered:secret', recordId: 'rec-1' },
+      ctx as any,
+    )) as Record<string, unknown>
+    expect(result.total).toBe(0)
+    expect(result.items).toEqual([])
+    expect(describeScoped).not.toHaveBeenCalled()
+  })
+
   it('throws when tenant context is missing', async () => {
     const { ctx } = makeCtx({ tenantId: null })
     await expect(
@@ -242,6 +284,42 @@ describe('attachments.read_attachment', () => {
     const result = await tool.handler({ attachmentId: ATTACHMENT_ID }, ctx as Parameters<typeof tool.handler>[1])
     expect(result).toEqual({ found: false, attachmentId: ATTACHMENT_ID })
     expect(findOneWithDecryptionMock.mock.calls[0][2]).toMatchObject({ organizationId: { $in: [ORG_A] } })
+  })
+
+  it('denies reading metadata and extracted text when caller lacks the parent module feature', async () => {
+    findOneWithDecryptionMock.mockResolvedValue(
+      makeRow({
+        id: ATTACHMENT_ID,
+        entityId: 'sync_excel:upload',
+        recordId: 'upload-1',
+        content: 'TOP-SECRET-CSV-MARKER',
+      }),
+    )
+    const { ctx, describeScoped } = makeCtx({}, [ORG_A], ['attachments.view'])
+    const result = await tool.handler(
+      { attachmentId: ATTACHMENT_ID, includeExtractedText: true },
+      ctx as Parameters<typeof tool.handler>[1],
+    )
+    expect(result).toEqual({ found: false, attachmentId: ATTACHMENT_ID })
+    expect(describeScoped).not.toHaveBeenCalled()
+  })
+
+  it('fails closed when reading an attachment owned by an unregistered entity type', async () => {
+    findOneWithDecryptionMock.mockResolvedValue(
+      makeRow({
+        id: ATTACHMENT_ID,
+        entityId: 'unregistered:secret',
+        recordId: 'rec-1',
+        content: 'SECRET-UNREGISTERED-TEXT',
+      }),
+    )
+    const { ctx, describeScoped } = makeCtx({}, [ORG_A], ['attachments.view', 'attachments.manage'])
+    const result = await tool.handler(
+      { attachmentId: ATTACHMENT_ID, includeExtractedText: true },
+      ctx as Parameters<typeof tool.handler>[1],
+    )
+    expect(result).toEqual({ found: false, attachmentId: ATTACHMENT_ID })
+    expect(describeScoped).not.toHaveBeenCalled()
   })
 })
 

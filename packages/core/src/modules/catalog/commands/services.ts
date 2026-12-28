@@ -312,6 +312,7 @@ async function writeServiceCustomFields(
   dataEngine: DataEngine,
   service: Pick<CatalogService, 'id' | 'organizationId' | 'tenantId'>,
   values: Record<string, unknown>,
+  transactionalEm?: EntityManager,
 ) {
   if (!Object.keys(values).length) return
   await setCustomFieldsIfAny({
@@ -321,6 +322,7 @@ async function writeServiceCustomFields(
     organizationId: service.organizationId,
     tenantId: service.tenantId,
     values,
+    ...(transactionalEm ? { transactionalEm } : {}),
   })
 }
 
@@ -442,6 +444,7 @@ const createServiceCommand: CommandHandler<ServiceCreateInput, { serviceId: stri
       action: 'created',
       scope: { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
       customFields: custom,
+      atomicCustomFields: true,
       events: serviceCrudEvents,
       indexer: serviceCrudIndexer,
       phases: [
@@ -510,7 +513,7 @@ const createServiceCommand: CommandHandler<ServiceCreateInput, { serviceId: stri
       await restoreServiceChildren(em, entity, snapshot)
       await em.flush()
       const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
-      await writeServiceCustomFields(dataEngine, snapshot, snapshot.custom ?? {})
+      await writeServiceCustomFields(dataEngine, snapshot, snapshot.custom ?? {}, em)
     },
     buildResult: (entity) => ({ serviceId: entity.id }),
     events: serviceCrudEvents,
@@ -532,7 +535,7 @@ const updateServiceCommand: CommandHandler<ServiceUpdateInput, { serviceId: stri
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findOneWithDecryption(em, CatalogService, { id: parsed.id, deletedAt: null })
     if (!record) throw notFound(await translateServiceNotFound())
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, await translateServiceNotFound())
     ensureOrganizationScope(ctx, record.organizationId)
     const nextCategory =
       parsed.categoryId !== undefined
@@ -563,6 +566,7 @@ const updateServiceCommand: CommandHandler<ServiceUpdateInput, { serviceId: stri
       action: 'updated',
       scope: { tenantId: record.tenantId, organizationId: record.organizationId },
       customFields: custom,
+      atomicCustomFields: true,
       events: serviceCrudEvents,
       indexer: serviceCrudIndexer,
       phases: [
@@ -639,7 +643,7 @@ const deleteServiceCommand: CommandHandler<{ id: string }, { serviceId: string }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findOneWithDecryption(em, CatalogService, { id, deletedAt: null })
     if (!record) throw notFound(await translateServiceNotFound())
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, await translateServiceNotFound())
     ensureOrganizationScope(ctx, record.organizationId)
     record.deletedAt = new Date()
     record.isActive = false

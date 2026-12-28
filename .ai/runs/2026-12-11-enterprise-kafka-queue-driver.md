@@ -1,15 +1,15 @@
-# Execution Plan: Enterprise Kafka Queue Driver (Phase 1)
+# Execution Plan: Enterprise Kafka Provider (Phases 1–4)
 
 Source doc: .ai/specs/enterprise/2026-12-11-enterprise-kafka-provider.md
 Refs: #12285
 Date: 2026-12-11
 Slug: enterprise-kafka-queue-driver
 Branch: feat/enterprise-kafka-queue-driver
-Engine: om-auto-create-pr (steps: 6, --loop: no)
+Engine: om-auto-continue-pr (Phases 1–4)
 
 ## Goal
 
-Implement Phase 1 of `.ai/specs/enterprise/2026-12-11-enterprise-kafka-provider.md`: ship `@open-mercato/enterprise-kafka-kit` and `@open-mercato/enterprise-queue-kafka` implementing `@open-mercato/queue/driver` v1 (`contractVersion: 1`, `edition: "enterprise"`), verified against a real Apache Kafka KRaft Testcontainer and standalone packaging checks, while keeping OSS packages untouched (Phases 2–4 ship on separate PRs per Q1).
+Implement all phases (Phases 1–4) of `.ai/specs/enterprise/2026-12-11-enterprise-kafka-provider.md` (along with the OSS browser event-transport host seam from `.ai/specs/2026-12-07-cross-process-event-transport-providers.md`): ship `@open-mercato/enterprise-kafka-kit`, `@open-mercato/enterprise-queue-kafka`, vendor-neutral OSS persistent `events` and Redis-free `scheduler-execution` Kafka qualification, and `@open-mercato/enterprise-event-transport-kafka`, verified against real Apache Kafka KRaft and PostgreSQL 17 containers, unit/integration tests, and `om-auto-qa-pr`.
 
 ## Scope
 
@@ -67,3 +67,16 @@ PR: #12297
 - [x] 1.4 Implement @open-mercato/enterprise-queue-kafka with unit tests — d29fa43c77
 - [x] 1.5 Verify conformance, KRaft container acceptance suite, standalone pack, and docs/template sync — a301a6de01
 - [x] 1.6 Archive Phase 1 Delta requirement into capability spec — f3cb4e687a
+
+### Phase 2: Persistent `events` Queue Qualification
+
+- [x] 2.1 Un-reserve `'events'` in queue driver runtime (`deadLetter: 'guaranteed'`), route persistent EventBus publishes via `createRoutedQueueProducer('events')`, fail-closed `clearQueue()`, signal-safe shutdown flush, and Kafka KRaft integration test — a2799170a9
+
+### Phase 3: Scheduler Execution & Target Queue Qualification
+
+- [x] 3.1 Un-reserve `'scheduler-execution'` for `routed-queue` trigger providers, add `trigger_source` / `triggered_by_user_id` migration & manual occurrence reservation (HTTP + CLI), update worker/nextRunSync/executions/queue-jobs routes without BullMQ, and verify Redis-free PostgreSQL 17 + Kafka KRaft integration test — 4b249cc8e2
+
+### Phase 4: Browser Event Transport Host Seam & Kafka Adapter
+
+- [x] 4.1 Implement vendor-neutral OSS `@open-mercato/events/transport` seam, `src/providers/event-transport.ts` generator/bootstrap, browser vs private lane isolation in `bridge.ts`, SSE `503` disconnect recovery, UI EventSource retry tests, and `@open-mercato/enterprise-event-transport-kafka` (group-less manual partition assignment, zero consumer groups) verified against real Kafka KRaft + PostgreSQL 17 — aba5d7b689
+- [x] 4.2 Update docs, capability archives, integration tests, full validation gates, and auto-QA verification

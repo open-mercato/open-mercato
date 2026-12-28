@@ -22,7 +22,7 @@ type ModuleConfigServiceLike = {
     moduleId: string,
     name: string,
     scope?: { tenantId?: string | null },
-  ): Promise<{ value: unknown } | null>
+  ): Promise<{ value: unknown; source?: string; updatedAt?: string } | null>
 }
 
 function resolveModuleConfig(container: AwilixContainer): ModuleConfigServiceLike | null {
@@ -67,34 +67,48 @@ export async function resolveTenantAutoApprovalPolicy(
  */
 export type TenantAutoApprovalPolicySource = 'tenant' | 'default'
 
+export type StoredTenantAutoApprovalPolicy = {
+  policy: TenantAutoApprovalPolicy
+  source: TenantAutoApprovalPolicySource
+  /**
+   * The tenant row's `updatedAt` — the optimistic-lock version a save must
+   * send back; `null` while the tenant has no row of its own.
+   */
+  updatedAt: string | null
+}
+
 export async function readTenantAutoApprovalPolicy(
   container: AwilixContainer,
   tenantId: string | null,
-): Promise<{ policy: TenantAutoApprovalPolicy; source: TenantAutoApprovalPolicySource }> {
-  const fallback = {
+): Promise<StoredTenantAutoApprovalPolicy> {
+  const fallback = (updatedAt: string | null = null): StoredTenantAutoApprovalPolicy => ({
     policy: DEFAULT_TENANT_AUTO_APPROVAL_POLICY,
-    source: 'default' as const,
-  }
+    source: 'default',
+    updatedAt,
+  })
   const service = resolveModuleConfig(container)
-  if (!service) return fallback
+  if (!service) return fallback()
   try {
     const record = await service.getRecord(AUTO_APPROVAL_CONFIG_MODULE, AUTO_APPROVAL_CONFIG_NAME, {
       tenantId,
     })
-    if (!record) return fallback
+    if (!record) return fallback()
+    const updatedAt =
+      record.source !== 'instance' && typeof record.updatedAt === 'string' ? record.updatedAt : null
+    if (record.value === null || record.value === undefined) return fallback(updatedAt)
     const parsed = tenantAutoApprovalPolicySchema.safeParse(record.value)
     if (!parsed.success) {
       logger.warn('stored auto-approval policy is malformed; using the conservative default', {
         tenantId,
       })
-      return fallback
+      return fallback(updatedAt)
     }
-    return { policy: parsed.data, source: 'tenant' }
+    return { policy: parsed.data, source: 'tenant', updatedAt }
   } catch (error) {
     logger.warn('auto-approval policy unreadable; using the conservative default', {
       tenantId,
       error: error instanceof Error ? error.message : String(error),
     })
-    return fallback
+    return fallback()
   }
 }

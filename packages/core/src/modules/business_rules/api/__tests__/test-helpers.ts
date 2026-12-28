@@ -1,5 +1,11 @@
 import { jest } from '@jest/globals'
+import type { CommandExecutionOptions } from '@open-mercato/shared/lib/commands/types'
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { registerAppDictionaryLoader } from '@open-mercato/shared/lib/i18n/app-dictionaries'
+import en from '../../i18n/en.json'
+
+registerAppDictionaryLoader(async () => en)
 
 type AsyncMock<T = unknown, Args extends any[] = any[]> = jest.MockedFunction<(...args: Args) => Promise<T>>
 type SyncMock<T = unknown, Args extends any[] = any[]> = jest.MockedFunction<(...args: Args) => T>
@@ -66,9 +72,23 @@ export function createMockCache(): MockCache {
   }
 }
 
-export function createMockContainer(em: MockEntityManager, cache?: MockCache) {
+export function createMockContainer(em: MockEntityManager, cache?: MockCache, rbacService?: unknown) {
+  const dataEngine = { markOrmEntityChange: jest.fn() }
+  const commandBus = {
+    async execute(id: string, { input, ctx }: CommandExecutionOptions<unknown>) {
+      await import('../../commands/rules')
+      await import('../../commands/sets')
+      await import('../../commands/members')
+      const handler = commandRegistry.get(id)
+      if (!handler) throw new Error(`[internal] Missing command ${id}`)
+      return { result: await handler.execute(input, ctx), logEntry: null }
+    },
+  }
   return {
     resolve: jest.fn((token: string) => {
+      if (token === 'commandBus') return commandBus
+      if (token === 'dataEngine') return dataEngine
+      if (token === 'rbacService') return rbacService
       if (token === 'em') return em
       if (token === 'cache') return cache
       return undefined

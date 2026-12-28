@@ -14,7 +14,7 @@
 import { createContainer, asValue, InjectionMode } from 'awilix'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { SalesOrder, SalesShipment, SalesShipmentItem } from '../../data/entities'
+import { SalesOrder, SalesOrderLine, SalesShipment, SalesShipmentItem } from '../../data/entities'
 import { createSalesDocumentLockKyselyFixture } from './salesDocumentLockFixture'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -47,7 +47,7 @@ const ORDERED_QUANTITY = 4
 type ShipmentItem = { shipment: { id: string }; orderLine: { id: string }; quantity: string }
 
 function setWorld(options: {
-  shipments: Array<{ id: string }>
+  shipments: Array<{ id: string; status?: string | null }>
   shipmentItems: ShipmentItem[]
   quantityUnit?: string | null
   references?: Record<string, string | null>
@@ -133,6 +133,9 @@ function makeEm() {
     create: jest.fn((_entity: unknown, data: unknown) => data),
     persist: jest.fn(),
     remove: jest.fn(),
+    nativeDelete: jest.fn(async () => 0),
+    nativeUpdate: jest.fn(async () => 0),
+    getUnitOfWork: () => ({ unsetIdentity: jest.fn() }),
     flush: jest.fn(async () => {}),
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
     getConnection: () => ({ execute: jest.fn(async () => [{ value: 1 }]) }),
@@ -399,6 +402,32 @@ describe('sales.orders.lines.upsert shipment guard (issue #3993)', () => {
     expect(isCrudHttpError(caught) && (caught as CrudHttpError).status === 409).toBe(false)
   })
 
+  it.each(['canceled', 'cancelled'])(
+    'allows lowering the quantity and editing prices when the only shipment is %s (issue #3530)',
+    async (status) => {
+      setWorld({
+        shipments: [{ id: SHIPMENT_ID, status }],
+        shipmentItems: [{ shipment: { id: SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '4' }],
+      })
+      const { caught } = await runUpsert(editInput({ quantity: 1, unitPriceNet: 50, unitPriceGross: 61.5 }))
+      expect(isCrudHttpError(caught) && (caught as CrudHttpError).status === 409).toBe(false)
+    },
+  )
+
+  it.each(['pending', 'packed'])(
+    'still rejects lowering quantity or changing price when a %s shipment exists (issue #3530)',
+    async (status) => {
+      setWorld({
+        shipments: [{ id: SHIPMENT_ID, status }],
+        shipmentItems: [{ shipment: { id: SHIPMENT_ID }, orderLine: { id: LINE_ID }, quantity: '2' }],
+      })
+      const { caught, em } = await runUpsert(editInput({ quantity: 1 }))
+      expect(isCrudHttpError(caught)).toBe(true)
+      expect((caught as CrudHttpError).status).toBe(409)
+      expect(em.flush).not.toHaveBeenCalled()
+    },
+  )
+
   it.each([
     ['service reference', { serviceId: SERVICE_ID }],
     ['line kind', { kind: 'service' }],
@@ -440,6 +469,59 @@ describe('sales.orders.lines.upsert shipment guard (issue #3993)', () => {
     shippedWorld(catalogReferences)
     const { caught } = await runOrderUpdateUndo({ ...catalogReferences, serviceId: null })
     expect(isCrudHttpError(caught) && (caught as CrudHttpError).status === 409).toBe(false)
+  })
+
+  it.each(['1.0000', 1])('restores a quantity-only line undo from a logged quantity %s (issue #11081)', async (quantity) => {
+    partiallyShippedWorld('USD', { quantity: '2.0000', totalNetAmount: '0.2000', totalGrossAmount: '0.2460', unitPriceNet: '0.1000', unitPriceGross: '0.1230' })
+    const em = makeEm()
+    const payload = undoInput({
+      quantity,
+      unitPriceNet: '0.1000',
+      unitPriceGross: '0.1230',
+      discountAmount: '0.0000',
+      discountPercent: '0.0000',
+      taxRate: '23.0000',
+      totalNetAmount: '0.1000',
+      totalGrossAmount: '0.1230',
+    })
+    const before = { ...payload.logEntry.commandPayload.undo.before, adjustments: [] }
+    await commandRegistry.get('sales.orders.lines.upsert')!.undo?.({
+      logEntry: { commandPayload: JSON.parse(JSON.stringify({ undo: { before } })) },
+      ctx: makeCtx(em),
+      input: {},
+    } as never)
+    expect(em.create).toHaveBeenCalledWith(SalesOrderLine, expect.objectContaining({
+      id: LINE_ID,
+      quantity,
+      unitPriceNet: '0.1000',
+      totalNetAmount: '0.1',
+      totalGrossAmount: '0.1230',
+    }))
+    expect(em.flush).toHaveBeenCalled()
+  })
+
+  it.each([
+    ['unit price', { unitPriceNet: '99.0000' }],
+    ['quantity unit', { quantityUnit: 'box' }],
+    ['quantity below shipped', { quantity: '0.5000' }],
+    ['inconsistent total', { totalNetAmount: '999.0000' }],
+    ['exact price invisible to floats', { unitPriceNet: '100.000000000000000001' }],
+  ])('rejects line undo that changes %s on a partially shipped line', async (_label, overrides) => {
+    partiallyShippedWorld('USD', { quantity: '4.0000' })
+    const em = makeEm()
+    const payload = undoInput({ quantity: '2.0000', totalNetAmount: '200.0000', totalGrossAmount: '246.0000', ...overrides })
+    let caught: unknown
+    try {
+      await commandRegistry.get('sales.orders.lines.upsert')!.undo?.({
+        ...payload, ctx: makeCtx(em), input: {},
+      } as never)
+    } catch (error) {
+      caught = error
+    }
+    expect(isCrudHttpError(caught)).toBe(true)
+    expect((caught as CrudHttpError).status).toBe(409)
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.nativeDelete).not.toHaveBeenCalled()
   })
 
   it('rejects undo when its snapshot would restore older prices onto a shipped line', async () => {

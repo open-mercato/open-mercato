@@ -165,7 +165,7 @@ describe('createMcpToolObservationBinder', () => {
 
   it('resolves the run from the session store and appends the span under the runtime audit scope', async () => {
     const store = new InMemoryAgentRunSessionStore()
-    await store.open({ sessionToken: 'sess_run_1', agentId: 'kb.agent', runId: 'run-1' })
+    await store.open({ sessionToken: 'sess_run_1', agentId: 'kb.agent', runId: 'run-1', tenantId: 't', organizationId: 'o' })
     mockFindOneWithDecryption.mockResolvedValue({
       id: 'run-1',
       tenantId: 'tenant-1',
@@ -219,7 +219,7 @@ describe('createMcpToolObservationBinder', () => {
 
   it('skips the append when the observation span already exists', async () => {
     const store = new InMemoryAgentRunSessionStore()
-    await store.open({ sessionToken: 'sess_run_1', agentId: 'kb.agent', runId: 'run-1' })
+    await store.open({ sessionToken: 'sess_run_1', agentId: 'kb.agent', runId: 'run-1', tenantId: 't', organizationId: 'o' })
     mockFindOneWithDecryption.mockResolvedValue({ id: 'run-1', tenantId: 'tenant-1', organizationId: 'org-1' })
     const forkedEm = { count: jest.fn(async () => 1), create: jest.fn(), persist: jest.fn(), flush: jest.fn() }
     const container = {

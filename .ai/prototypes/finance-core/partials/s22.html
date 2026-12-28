@@ -1,0 +1,77 @@
+<!--meta
+{
+  "id": "s22", "order": 22, "label": "22 Wniosek zakupowy ponad budżet",
+  "title": "Wniosek zakupowy",
+  "task": "Kierownik działu IT składa wniosek zakupowy, który przekracza miesięczny budżet działu, i widzi, że wymaga on dodatkowej akceptacji dyrektora finansowego.",
+  "nav": "budgets", "crumb": "Wniosek zakupowy", "url": "/backend/finance/budgets/requests/ZK-2026-221",
+  "refs": ["SPEC-024 §Budgets", "Figma 14:35451"],
+  "notes": [
+    "Kwota wniosku jest porównywana na bieżąco z dostępnymi środkami budżetu wybranego centrum kosztów i okresu; kafelek \"Brakujące środki\" oraz pasek \"Po zakupie\" przeliczają się po każdej zmianie kwoty, centrum lub okresu.",
+    "Gdy kwota mieści się w budżecie, karta \"Wymagana dodatkowa akceptacja\" znika, a stopka pokazuje zwykłą ścieżkę (kierownik działu). \"Zapisz szkic\" zachowuje wniosek bez wysyłki (ekran 22b); \"Wyślij do akceptacji\" przekazuje go dyrektorowi finansowemu (ekran 22a)."
+  ],
+  "height": 964
+}
+meta-->
+<div class="fin-head s22-head">
+  <div class="fin-head-text"><div><h1>Wniosek zakupowy</h1><p>ZK/2026/221, usługi IT</p></div></div>
+  <div class="fin-head-actions">
+    <span class="fin-pill"><svg><use href="#ic-pencil"/></svg>Szkic</span>
+  </div>
+</div>
+
+<div class="fin-grid-main-aside wide s22-request">
+  <section class="fin-section">
+    <div class="fin-section-head"><h2 class="fin-section-title"><svg><use href="#ic-file-text"/></svg>Dane zakupu</h2></div>
+    <div class="fin-form-grid s22-form">
+      <div class="fin-field"><label>Przedmiot zakupu *</label><div class="fin-input">Usługi IT</div></div>
+      <div class="fin-form-grid c2">
+        <div class="fin-field"><label>Kwota wniosku (PLN) *</label><div class="fin-input right num">24 600,00</div></div>
+        <div class="fin-field"><label>Centrum kosztów *</label><button class="fin-select" type="button"><span>IT</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+      </div>
+      <div class="fin-field"><label>Okres budżetowy *</label><button class="fin-select" type="button"><span>Wrzesień 2026</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+      <div class="fin-field">
+        <label>Dlaczego zakup wymaga dodatkowych środków? *</label>
+        <div class="fin-textarea">Dodatkowe prace wdrożeniowe</div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="fin-stack">
+    <section class="fin-section">
+      <h2 class="fin-section-title">Budżet działu IT</h2>
+      <span class="fin-note">Wrzesień 2026</span>
+      <div class="fin-kv s22-kv">
+        <div><span>Limit budżetu</span><span class="num">120 000,00 zł</span></div>
+        <div><span>Wykorzystano</span><span class="num">105 000,00 zł</span></div>
+      </div>
+      <hr class="fin-divider">
+      <div class="fin-kv s22-kv">
+        <div><span>Dostępne na zakup</span><span class="num">15 000,00 zł</span></div>
+        <div><span>Kwota tego wniosku</span><span class="num">24 600,00 zł</span></div>
+      </div>
+      <div class="fin-result info s22-result">
+        <b>Brakujące środki</b>
+        <span class="big num">9 600,00 zł</span>
+        <small>Zakup przekroczy limit budżetu o 8%.</small>
+      </div>
+      <div class="s22-after">
+        <span class="fin-note">Po zakupie: <span class="num">129 600 zł / 120 000 zł</span></span>
+        <div class="fin-bar lg s22-bar" role="img" aria-label="Wykorzystanie budżetu po zakupie: 108%"><i style="width:92%"></i><i class="over" style="width:8%"></i></div>
+      </div>
+    </section>
+
+    <section class="fin-section">
+      <h2 class="fin-section-title">Wymagana dodatkowa akceptacja</h2>
+      <p class="s22-copy">Dyrektor finansowy zdecyduje, czy można zrealizować zakup mimo przekroczenia budżetu.</p>
+      <div><a class="btn btn-outline btn-sm" href="#s17" data-goto="s17">Zasady akceptacji</a></div>
+    </section>
+  </aside>
+</div>
+
+<div class="fin-foot-card">
+  <div><b>Do akceptacji: dyrektor finansowy</b><small>Wniosek obejmuje cały zakup za 24 600,00 zł.</small></div>
+  <div class="fin-row">
+    <button class="btn btn-outline" type="button" data-goto="s22-szkic">Zapisz szkic</button>
+    <a class="btn btn-primary" href="#s22a" data-goto="s22a">Wyślij do akceptacji</a>
+  </div>
+</div>

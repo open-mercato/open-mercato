@@ -52,10 +52,13 @@ export {
   createKafkaAdmin,
   createKafkaProducer,
   createKafkaConsumer,
+  createKafkaBroadcastProducer,
+  createKafkaDirectFetchConsumer,
   closeKafkaClient,
   type KafkaSdkModule,
   type ClusterIdentityGuard,
   type KafkaClientBaseConfig,
+  type KafkaOptionalClusterBaseConfig,
   type KafkaProducerConfig,
   type KafkaConsumerConfig,
 } from './client'

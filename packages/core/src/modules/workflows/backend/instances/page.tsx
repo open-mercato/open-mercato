@@ -1,5 +1,7 @@
 "use client"
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { extensionPoints } from '@open-mercato/core/modules/workflows/extension-points'
 import Link from 'next/link'
@@ -15,7 +17,8 @@ import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { useLiveRunUpdates } from '../../components/run/useLiveRunUpdates'
@@ -70,12 +73,18 @@ type InstancesResponse = {
 }
 
 export default function WorkflowInstancesListPage() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedWorkflowInstancesListPage key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function ScopedWorkflowInstancesListPage({ scopeVersion }: { scopeVersion: number }) {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(50)
   const [total, setTotal] = React.useState(0)
   const { lastAccessiblePage, reachableTotal, totalPages } = getWorkflowListPageBounds(total, pageSize)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const t = useT()
+  const locale = useLocale()
   const router = useRouter()
   const queryClient = useQueryClient()
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
@@ -104,7 +113,7 @@ export default function WorkflowInstancesListPage() {
   }, [filterValues])
 
   const { data, isLoading, error } = useQuery({
-    queryKey: ['workflow-instances', 'list', filterValues, page, grouped],
+    queryKey: ['workflow-instances', 'list', filterValues, page, grouped, scopeVersion],
     queryFn: async () => {
       const params = buildListParams()
       const offset = (page - 1) * pageSize
@@ -148,7 +157,10 @@ export default function WorkflowInstancesListPage() {
     setChildrenByParent(new Map())
   }, [filterValues, page, grouped])
 
+  const loadingChildren = React.useRef(new Set<string>())
   const loadChildren = React.useCallback(async (parentId: string) => {
+    if (loadingChildren.current.has(parentId)) return
+    loadingChildren.current.add(parentId)
     setChildrenByParent((prev) => {
       const next = new Map(prev)
       next.set(parentId, [makePlaceholderRow(parentId, 'loading')])
@@ -159,8 +171,10 @@ export default function WorkflowInstancesListPage() {
     // not which sub-workflows a parent reveals when expanded. Carrying them here
     // would surprise users by hiding a parent's non-matching children.
     const params = new URLSearchParams({ parentInstanceId: parentId, limit: '100' })
-    const result = await apiCall<InstancesResponse>(`/api/workflows/instances?${params.toString()}`)
-    const children = (result.ok ? result.result?.data ?? [] : []) as InstanceRow[]
+    const children = await apiCall<InstancesResponse>(`/api/workflows/instances?${params.toString()}`)
+      .then((response) => response.ok ? response.result?.data ?? [] : [])
+      .catch(() => [])
+      .finally(() => loadingChildren.current.delete(parentId))
     setChildrenByParent((prev) => {
       const next = new Map(prev)
       next.set(parentId, children.length ? children : [makePlaceholderRow(parentId, 'empty')])
@@ -168,19 +182,12 @@ export default function WorkflowInstancesListPage() {
     })
   }, [])
 
-  const handleExpandedChange = React.useCallback((updater: ExpandedState | ((old: ExpandedState) => ExpandedState)) => {
-    setExpanded((prev) => {
-      const next = typeof updater === 'function' ? updater(prev) : updater
-      const prevRec = (prev === true ? {} : prev) as Record<string, boolean>
-      const nextRec = (next === true ? {} : next) as Record<string, boolean>
-      for (const rowId of Object.keys(nextRec)) {
-        if (nextRec[rowId] && !prevRec[rowId] && !childrenByParent.has(rowId)) {
-          void loadChildren(rowId)
-        }
-      }
-      return next
-    })
-  }, [childrenByParent, loadChildren])
+  React.useEffect(() => {
+    if (expanded === true) return
+    for (const [rowId, open] of Object.entries(expanded)) {
+      if (open && !childrenByParent.has(rowId)) void loadChildren(rowId)
+    }
+  }, [expanded, childrenByParent, loadChildren])
 
   // Build the nested row tree from the top-level result + lazily-loaded
   // children. A visited set guards against pathological cycles so expansion
@@ -407,7 +414,7 @@ export default function WorkflowInstancesListPage() {
 
         return (
           <div className="text-sm">
-            <div className="text-foreground">{started.toLocaleString()}</div>
+            <div className="text-foreground">{formatDisplayDateTime(started, locale)}</div>
             <div className="text-xs text-muted-foreground">
               {completed ? t('workflows.instances.duration') : t('workflows.instances.elapsed')}: {durationText}
             </div>
@@ -500,6 +507,7 @@ export default function WorkflowInstancesListPage() {
     <Page>
       <PageBody>
         <DataTable<InstanceRow>
+          tourAnchor={{ anchor: 'workflows.instances.row' }}
           title={t('workflows.instances.list.title')}
           titleHeadingLevel={1}
           actions={viewToggle}
@@ -525,7 +533,7 @@ export default function WorkflowInstancesListPage() {
             getSubRows: (row: InstanceRow) => row.children,
             expandable: (row: InstanceRow) => !row.__placeholder,
             expanded,
-            onExpandedChange: handleExpandedChange,
+            onExpandedChange: setExpanded,
           } : {})}
         />
       </PageBody>

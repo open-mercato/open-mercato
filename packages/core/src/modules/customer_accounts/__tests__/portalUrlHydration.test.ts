@@ -33,7 +33,7 @@ describe('customer_accounts portal address hydration (regression for issue #5457
   it.each(ROUTE_ENTRYPOINTS)('%s resolves the origin on the server before rendering', (entrypoint) => {
     const source = readSource(entrypoint)
     expect(source).not.toMatch(/^["']use client["']/m)
-    expect(source).toContain("import { headers } from 'next/headers'")
+    expect(source).toMatch(/import\s*\{[^}]*\bheaders\b[^}]*\}\s*from\s*['"]next\/headers['"]/)
     expect(source).toMatch(/resolvePortalRequestOrigin\(await headers\(\)\)/)
     expect(source).toMatch(/portalOrigin=\{portalOrigin\}/)
   })

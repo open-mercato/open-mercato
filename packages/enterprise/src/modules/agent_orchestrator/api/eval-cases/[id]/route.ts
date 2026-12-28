@@ -54,9 +54,11 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   return NextResponse.json({
     id: evalCase.id,
+    name: evalCase.name ?? null,
     status: evalCase.status,
     source_type: evalCase.sourceType,
-    source_id: evalCase.sourceId,
+    source_id: evalCase.sourceId ?? null,
+    external_key: evalCase.externalKey ?? null,
     agent_definition_id: evalCase.agentDefinitionId,
     process_type: evalCase.processType ?? null,
     input: evalCase.input ?? null,

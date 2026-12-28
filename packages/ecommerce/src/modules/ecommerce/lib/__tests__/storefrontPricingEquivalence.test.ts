@@ -525,34 +525,35 @@ describe('buyer price derivation characterization on both production paths (#111
     expect(ungrouped.storefront?.amount).toBe(120)
   })
 
-  it('keeps each caller contract for a non-positive factor and an out-of-range result', async () => {
+  it('refuses non-positive tax factors and out-of-range results consistently on both paths (#11352, #11353)', async () => {
     const nonPositive = await priceBothPaths(
       [buildRow({ id: 'minus-150', productId: 'product-1', net: '10', taxRate: '-150' })],
       'gross',
     )
     expect(nonPositive.storefront).toBeNull()
-    expect(nonPositive.line.amountGrossExact).toBe('-5')
+    expect(nonPositive.line.priceRow).toBeNull()
+    expect(nonPositive.line.amountNetExact).toBeNull()
+    expect(nonPositive.line.amountGrossExact).toBeNull()
+    expect(nonPositive.line.taxRatePercent).toBeNull()
 
-    const zeroFactorRows = [buildRow({ id: 'minus-100', productId: 'product-1', gross: '10', taxRate: '-100' })]
-    installPriceRows(zeroFactorRows)
-    const storefront = await resolveStorefrontPrices(makeContainer(), makeStoreContext({ taxMode: 'net' }), [
-      { productId: 'product-1', variantIds: [] },
-    ])
-    expect(storefront.get('product-1')?.price).toBeNull()
-    await expect(buyerPricingService().resolveLinePrice(em, zeroFactorRows, buyerContext(), scope)).rejects.toThrow(
-      'Division by zero',
+    const zeroFactor = await priceBothPaths(
+      [buildRow({ id: 'minus-100', productId: 'product-1', gross: '10', taxRate: '-100' })],
+      'net',
     )
+    expect(zeroFactor.storefront).toBeNull()
+    expect(zeroFactor.line.priceRow).toBeNull()
+    expect(zeroFactor.line.amountNetExact).toBeNull()
+    expect(zeroFactor.line.amountGrossExact).toBeNull()
+    expect(zeroFactor.line.taxRatePercent).toBeNull()
 
-    const overflowRows = [buildRow({ id: 'overflow', productId: 'product-1', net: '9'.repeat(300), taxRate: '23' })]
-    installPriceRows(overflowRows)
-    const overflowStorefront = await resolveStorefrontPrices(
-      makeContainer(),
-      makeStoreContext({ taxMode: 'gross' }),
-      [{ productId: 'product-1', variantIds: [] }],
+    const overflow = await priceBothPaths(
+      [buildRow({ id: 'overflow', productId: 'product-1', net: '9'.repeat(300), taxRate: '23' })],
+      'gross',
     )
-    expect(overflowStorefront.get('product-1')?.price).toBeNull()
-    await expect(buyerPricingService().resolveLinePrice(em, overflowRows, buyerContext(), scope)).rejects.toThrow(
-      'out of range',
-    )
+    expect(overflow.storefront).toBeNull()
+    expect(overflow.line.priceRow).toBeNull()
+    expect(overflow.line.amountNetExact).toBeNull()
+    expect(overflow.line.amountGrossExact).toBeNull()
+    expect(overflow.line.taxRatePercent).toBeNull()
   })
 })

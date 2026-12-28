@@ -73,7 +73,7 @@ describe('GET /api/workflows/instances/[id]/would-do', () => {
 
     expect(mockEm.findOne).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ id: testInstanceId, tenantId: testTenantId })
+      expect.objectContaining({ id: testInstanceId, tenantId: testTenantId }), undefined
     )
     const [entity, where] = mockEm.findAndCount.mock.calls[0]
     expect(entity).toBe(WorkflowEvent)

@@ -1,3 +1,5 @@
+import { mapRenamedFeatureId } from '../modules/renamed-modules'
+
 export type FeatureEntry = { id: string; title?: string; module?: string }
 
 export function featureString(entry: FeatureEntry | string): string {
@@ -22,7 +24,9 @@ export function extractFeatureStrings(entries: Array<FeatureEntry | string>): st
  *   and also the exact prefix itself
  * - Exact match: Feature must match exactly
  */
-export function matchFeature(required: string, granted: string): boolean {
+export function matchFeature(requiredFeature: string, grantedFeature: string): boolean {
+  const required = mapRenamedFeatureId(requiredFeature)
+  const granted = mapRenamedFeatureId(grantedFeature)
   if (granted === '*') return true
   if (granted.endsWith('.*')) {
     const prefix = granted.slice(0, -2)

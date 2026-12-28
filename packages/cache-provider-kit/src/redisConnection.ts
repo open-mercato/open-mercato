@@ -67,8 +67,7 @@ const RESERVED_REDIS_KEY_ROOTS = new Set(['bull', 'cache', 'tag', 'rl'])
 
 function isAcceptedRedisKeyPrefix(value: string): boolean {
   if (!REDIS_KEY_PREFIX_PATTERN.test(value) || !BALANCED_HASH_TAG_PATTERN.test(value)) return false
-  const firstSegment = value.split(':')[0].replace(/[{}]/g, '')
-  return !RESERVED_REDIS_KEY_ROOTS.has(firstSegment)
+  return value.split(':').every((segment) => !RESERVED_REDIS_KEY_ROOTS.has(segment.replace(/[{}]/g, '')))
 }
 
 type ResolvedRedisKeyPrefix = { raw: string | undefined; prefix: string | null }
@@ -81,7 +80,7 @@ function normalizeRedisKeyPrefix(raw: string | undefined): string | null {
   if (!trimmed) return null
   if (!isAcceptedRedisKeyPrefix(value)) {
     throw new Error(
-      `[internal] ${REDIS_KEY_PREFIX_ENV} must be 1-64 characters of letters, digits, ".", "_", ":", "-" and at most one balanced "{...}" hash tag, starting and ending with a letter, digit or brace, and must not start with the reserved roots bull, cache, tag or rl`,
+      `[internal] ${REDIS_KEY_PREFIX_ENV} must be 1-64 characters of letters, digits, ".", "_", ":", "-" and at most one balanced "{...}" hash tag, starting and ending with a letter, digit or brace, and must not contain the reserved roots bull, cache, tag or rl as a segment`,
     )
   }
   return value

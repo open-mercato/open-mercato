@@ -166,3 +166,16 @@ test('timer ticks create new finite invocations instead of retaining an expired 
     expect(dispose).toHaveBeenCalledTimes(4)
   } finally { await service.stop(); jest.useRealTimers() }
 })
+
+test('scoped re-read skips a schedule whose nextRunAt was already advanced into the future', async () => {
+  const future = new Date(Date.now() + 60_000)
+  runtimeFind.mockImplementation(async ({}, where: { id: string }) => {
+    const row = schedules.find((schedule) => schedule.id === where.id)!
+    return row.id === schedules[0].id ? { ...row, nextRunAt: future } : row
+  })
+  const service = controller()
+  try { await service.start() } finally { await service.stop() }
+  expect(enqueue).toHaveBeenCalledTimes(1)
+  expect(lockScopes).toEqual([tenantIds[1]])
+  expect(dispose).toHaveBeenCalledTimes(2)
+})
