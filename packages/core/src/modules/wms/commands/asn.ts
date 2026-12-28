@@ -1718,8 +1718,9 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           { lockMode: LockMode.PESSIMISTIC_WRITE },
           scope,
         )
-        if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-        await assertRecordCommandFeatures(ctx, asn, RECEIVE_FEATURES)
+        const asnNotFoundMsg = await translateAsnNotFound()
+        if (!asn) throw new CrudHttpError(404, { error: asnNotFoundMsg })
+        await assertRecordCommandFeatures(ctx, asn, RECEIVE_FEATURES, asnNotFoundMsg)
         assertAsnMutable(asn)
 
         const line = await findOneWithDecryption(
@@ -1729,8 +1730,9 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
           { lockMode: LockMode.PESSIMISTIC_WRITE },
           scope,
         )
-        if (!line) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-        await assertRecordCommandFeatures(ctx, line, RECEIVE_FEATURES)
+        const lineNotFoundMsg = await translateReceivingLineNotFound()
+        if (!line) throw new CrudHttpError(404, { error: lineNotFoundMsg })
+        await assertRecordCommandFeatures(ctx, line, RECEIVE_FEATURES, lineNotFoundMsg)
 
         const lineAsnId = typeof line.asn === 'string' ? line.asn : line.asn.id
         if (lineAsnId !== asn.id) {
