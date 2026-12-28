@@ -70,7 +70,7 @@ export async function POST(req: Request, context: RouteContext) {
 
     const container = await createRequestContainer()
     const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const selectedOrganizationId = organizationScope?.selectedId ?? auth.orgId ?? null
+    const selectedOrganizationId = organizationScope ? (organizationScope.selectedId ?? null) : (auth.orgId ?? null)
     const scope = creditAccountScopeFromContext({ auth, organizationScope, selectedOrganizationId })
     const ctx: CommandRuntimeContext = {
       container,

@@ -16,6 +16,7 @@ import { PlannerAvailabilityRule } from '@open-mercato/core/modules/planner/data
 import { zonedDayBounds } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
 import { StaffLeaveRequest, StaffTeamMember, type StaffLeaveRequestStatus } from '../data/entities'
 import {
+  exceedsStaffLeaveRequestMaxDays,
   staffLeaveRequestCreateSchema,
   staffLeaveRequestDecisionSchema,
   staffLeaveRequestUpdateSchema,
@@ -232,15 +233,26 @@ async function ensurePendingStatus(request: StaffLeaveRequest): Promise<void> {
   })
 }
 
-async function ensureValidDateRange(request: StaffLeaveRequest): Promise<void> {
-  if (request.endDate.getTime() >= request.startDate.getTime()) return
+async function throwDateRangeError(key: string, fallback: string): Promise<never> {
   const { translate } = await resolveTranslations()
-  const message = translate('staff.leaveRequests.errors.invalidDateRange', 'End date must be after start date.')
+  const message = translate(key, fallback)
   throw new CrudHttpError(400, {
     error: message,
     fieldErrors: { endDate: message },
     details: [{ path: ['endDate'], message, code: 'custom', origin: 'validation' }],
   })
+}
+
+async function ensureDateRangeWithinMaximum(request: StaffLeaveRequest): Promise<void> {
+  if (!exceedsStaffLeaveRequestMaxDays(request.startDate, request.endDate)) return
+  await throwDateRangeError('staff.leaveRequests.errors.dateRangeTooLong', 'Leave request cannot span more than 366 days.')
+}
+
+async function ensureValidDateRange(request: StaffLeaveRequest): Promise<void> {
+  if (request.endDate.getTime() < request.startDate.getTime()) {
+    await throwDateRangeError('staff.leaveRequests.errors.invalidDateRange', 'End date must be after start date.')
+  }
+  await ensureDateRangeWithinMaximum(request)
 }
 
 async function ensureUndoablePending(request: StaffLeaveRequest): Promise<void> {
@@ -698,6 +710,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)
     await ensurePendingStatus(request)
+    await ensureDateRangeWithinMaximum(request)
 
     const memberId = typeof request.member === 'string' ? request.member : request.member.id
     const decidedByUserId = parsed.decidedByUserId ?? resolveAuthUserId(ctx)

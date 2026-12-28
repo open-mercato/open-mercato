@@ -164,6 +164,92 @@ async function setThreadBuyer(threadId: string, customerUserId: string) {
   });
 }
 
+type FailOnceTriggerHandle = {
+  sequenceName: string;
+  functionName: string;
+  triggerName: string;
+};
+
+async function installFailOnceErasureTrigger(threadId: string, stamp: string): Promise<FailOnceTriggerHandle> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(threadId)) {
+    throw new Error(`Invalid thread UUID for fail-once trigger: ${threadId}`);
+  }
+  const suffix = stamp.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase().slice(0, 24);
+  const sequenceName = `qa_as4_seq_${suffix}`;
+  const functionName = `qa_as4_fn_${suffix}`;
+  const triggerName = `qa_as4_trg_${suffix}`;
+  await withClient(async (client) => {
+    await client.query(`drop trigger if exists "${triggerName}" on assisted_selling_threads`);
+    await client.query(`drop function if exists "${functionName}"()`);
+    await client.query(`drop sequence if exists "${sequenceName}"`);
+    await client.query(`create sequence "${sequenceName}" start 1`);
+    await client.query(`
+      create function "${functionName}"() returns trigger language plpgsql as $$
+      declare
+        attempt_num bigint;
+      begin
+        if NEW.id = TG_ARGV[0]::uuid then
+          attempt_num := nextval('"${sequenceName}"');
+          if attempt_num = 1 then
+            raise exception 'simulated first persistent buyer-deletion cleanup failure for %', NEW.id;
+          end if;
+        end if;
+        return NEW;
+      end;
+      $$;
+    `);
+    await client.query(
+      `create trigger "${triggerName}" before update on assisted_selling_threads for each row execute function "${functionName}"('${threadId}')`,
+    );
+  });
+  return { sequenceName, functionName, triggerName };
+}
+
+async function readFailOnceAttempts(handle: FailOnceTriggerHandle): Promise<{ isCalled: boolean; lastValue: number }> {
+  return withClient(async (client) => {
+    const { rows } = await client.query<{ is_called: boolean; last_value: string }>(
+      `select is_called, last_value from "${handle.sequenceName}"`,
+    );
+    return {
+      isCalled: Boolean(rows[0]?.is_called),
+      lastValue: Number(rows[0]?.last_value ?? 0),
+    };
+  });
+}
+
+async function removeFailOnceErasureTrigger(handle: FailOnceTriggerHandle | null) {
+  if (!handle) return;
+  await withClient(async (client) => {
+    await client.query(`drop trigger if exists "${handle.triggerName}" on assisted_selling_threads`);
+    await client.query(`drop function if exists "${handle.functionName}"()`);
+    await client.query(`drop sequence if exists "${handle.sequenceName}"`);
+  });
+}
+
+async function markDeletionCleanupPending(userId: string, deletedBy: string) {
+  await withClient(async (client) => {
+    await client.query(
+      `update customer_users
+          set deletion_cleanup_pending_at = now(),
+              deletion_cleanup_deleted_by = $2,
+              deletion_cleanup_next_attempt_at = now(),
+              deletion_cleanup_attempts = 1
+        where id = $1`,
+      [userId, deletedBy],
+    );
+  });
+}
+
+async function isDeletionCleanupPending(userId: string): Promise<boolean> {
+  return withClient(async (client) => {
+    const { rows } = await client.query<{ pending: boolean }>(
+      `select (deletion_cleanup_pending_at is not null) as pending from customer_users where id = $1`,
+      [userId],
+    );
+    return Boolean(rows[0]?.pending);
+  });
+}
+
 async function insertRejectedProposal(input: { threadId: string; tenantId: string; organizationId: string; targetCartId: string; authorId: string }) {
   return withClient(async (client) => {
     const { rows } = await client.query<{ id: string }>(
@@ -224,6 +310,8 @@ test('TC-ASSIST-004: staff and portal user deletion erase selling conversations'
   let rep: Actor | null = null;
   let repDeleted = false;
   let portalUserId: string | null = null;
+  let retryPortalUserId: string | null = null;
+  let failOnceTrigger: FailOnceTriggerHandle | null = null;
   let storeA: CartStorefrontFixture | null = null;
   let storeB: CartStorefrontFixture | null = null;
   let homeStore: CartStorefrontFixture | null = null;
@@ -286,6 +374,63 @@ test('TC-ASSIST-004: staff and portal user deletion erase selling conversations'
       expect(untouched).toMatchObject({ status: 'open', deleted: false, participants: 1, messages: 1 });
     });
 
+    await test.step('retried persistent delivery erases the buyer conversation after a first-attempt failure without touching another tenant', async () => {
+      const retryPortalUser = await createCustomerUserFixture(request, tenantActor!.token, {
+        email: `qa-assist-retry-portal-${stamp}@test.invalid`.toLowerCase(),
+      });
+      retryPortalUserId = retryPortalUser.id;
+      const retryBuyerBasket = await newBasket(storeA!);
+      const retryBuyerThread = await openThread(request, rep!.token, { cartId: retryBuyerBasket, message: 'QA buyer retry message' });
+      const foreignBuyerThread = await openThread(request, employeeToken, { cartId: await newBasket(homeStore!), message: 'QA second tenant buyer message' });
+      await setThreadBuyer(retryBuyerThread, retryPortalUser.id);
+      await setThreadBuyer(foreignBuyerThread, retryPortalUser.id);
+      const retryProposalId = await insertRejectedProposal({
+        threadId: retryBuyerThread,
+        tenantId,
+        organizationId,
+        targetCartId: retryBuyerBasket,
+        authorId: rep!.userId,
+      });
+
+      failOnceTrigger = await installFailOnceErasureTrigger(retryBuyerThread, stamp);
+
+      const deleted = await call(request, 'DELETE', `/api/customer_accounts/admin/users/${retryPortalUser.id}`, tenantActor!.token);
+      expect(deleted.status, deleted.text).toBeLessThan(300);
+
+      await expect.poll(async () => {
+        await drainEvents();
+        const attempts = await readFailOnceAttempts(failOnceTrigger!);
+        const state = await threadState(retryBuyerThread);
+        return { erased: state.deleted, attempts: attempts.isCalled ? attempts.lastValue : 0 };
+      }, POLL).toEqual({ erased: true, attempts: 2 });
+
+      const erased = await threadState(retryBuyerThread);
+      expect(erased).toMatchObject({ status: 'closed', deleted: true, closed: true, participants: 0, messages: 0 });
+      expect(erased.proposals).toEqual([{ id: retryProposalId, rejection_reason: null }]);
+      expect(await listIds(request, tenantActor!.token)).not.toContain(retryBuyerThread);
+
+      const secondTenantThread = await threadState(foreignBuyerThread);
+      expect(secondTenantThread, 'a second tenant conversation with the same buyer id must remain untouched').toMatchObject({
+        status: 'open',
+        deleted: false,
+        participants: 1,
+        messages: 1,
+      });
+      expect(await listIds(request, employeeToken)).toContain(foreignBuyerThread);
+
+      // Verify durable pending cleanup recovery via repeated DELETE and 404 once cleared.
+      expect(await isDeletionCleanupPending(retryPortalUser.id)).toBe(false);
+      await markDeletionCleanupPending(retryPortalUser.id, rep!.userId);
+      const retryDelete = await call(request, 'DELETE', `/api/customer_accounts/admin/users/${retryPortalUser.id}`, tenantActor!.token);
+      expect(retryDelete.status, retryDelete.text).toBe(200);
+      expect(await isDeletionCleanupPending(retryPortalUser.id)).toBe(false);
+      await drainEvents();
+      expect((await readFailOnceAttempts(failOnceTrigger!)).lastValue).toBe(2);
+
+      const repeatAfterCleared = await call(request, 'DELETE', `/api/customer_accounts/admin/users/${retryPortalUser.id}`, tenantActor!.token);
+      expect(repeatAfterCleared.status, repeatAfterCleared.text).toBe(404);
+    });
+
     await test.step('deleting a staff user clears the rep name in every organization and keeps the actor id', async () => {
       const foreignName = `QA Other Tenant Rep ${stamp}`;
       const foreignParticipantId = await insertForeignRepParticipant(homeThreadId!, rep!.userId, foreignName);
@@ -310,9 +455,11 @@ test('TC-ASSIST-004: staff and portal user deletion erase selling conversations'
       expect(await participantName(foreignParticipantId), 'a row with the same actor id in another tenant keeps its name').toBe(foreignName);
     });
   } finally {
+    await removeFailOnceErasureTrigger(failOnceTrigger);
     await deleteConversationRows({ tenantId: tenantActor?.tenantId ?? null, cartIds });
     await deleteSettingsFixtures([storeA?.storeId, storeB?.storeId, homeStore?.storeId]);
     for (const cartId of [...cartIds].reverse()) await deleteCartRowIfExists(cartId);
+    await deleteCustomerUserFixture(request, tenantActor?.token ?? null, retryPortalUserId);
     await deleteCustomerUserFixture(request, tenantActor?.token ?? null, portalUserId);
     await cleanupCartStorefrontFixture(request, adminToken, homeStore);
     await cleanupCartStorefrontFixture(request, builderB?.token ?? null, storeB);

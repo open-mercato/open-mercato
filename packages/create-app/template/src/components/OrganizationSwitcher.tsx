@@ -4,7 +4,13 @@ import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
-import { confirmOrganizationSwitch, emitOrganizationScopeChanged, type OrganizationScopeChangedDetail } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import {
+  confirmOrganizationSwitch,
+  emitOrganizationScopeChanged,
+  subscribeOrganizationScopeSync,
+  type OrganizationScopeChangedDetail,
+  type OrganizationScopeSyncResult,
+} from '@open-mercato/shared/lib/frontend/organizationEvents'
 import { OrganizationSelect, type OrganizationTreeNode } from '@open-mercato/core/modules/directory/components/OrganizationSelect'
 import { TenantSelect, type TenantRecord } from '@open-mercato/core/modules/directory/components/TenantSelect'
 import { Building2, Check, ChevronDown, Settings2 } from 'lucide-react'
@@ -138,6 +144,9 @@ export default function OrganizationSwitcher({ compact, initialOrganizationId, i
   const router = useRouter()
   const pathname = usePathname()
   const t = useT()
+  const translateRef = React.useRef(t)
+  translateRef.current = t
+  const activeLoadAbortRef = React.useRef<{ current: boolean } | null>(null)
   const [state, setState] = React.useState<SwitcherState>({ status: 'loading' })
   const [cookieState, setCookieState] = React.useState<SelectedCookieState>(() => readSelectedOrganizationCookie())
   const [tenantCookieState, setTenantCookieState] = React.useState<TenantCookieState>(() => readSelectedTenantCookie())
@@ -206,10 +215,21 @@ export default function OrganizationSwitcher({ compact, initialOrganizationId, i
     })
   }, [persistSelection, state, tenantValue, value])
 
-  type LoadOptions = { tenantId?: string | null; abortRef?: { current: boolean }; refreshAfter?: boolean }
+  type LoadOptions = {
+    tenantId?: string | null
+    abortRef?: { current: boolean }
+    refreshAfter?: boolean
+    onSettled?: (result: OrganizationScopeSyncResult) => void
+  }
 
   const load = React.useCallback(async (options?: LoadOptions) => {
     const abortRef = options?.abortRef
+    let settled = false
+    const settle = (result: OrganizationScopeSyncResult) => {
+      if (settled) return
+      settled = true
+      options?.onSettled?.(result)
+    }
     const targetTenant = typeof options?.tenantId === 'string' && options.tenantId.trim().length > 0 ? options.tenantId.trim() : null
     setState({ status: 'loading' })
     try {
@@ -224,16 +244,23 @@ export default function OrganizationSwitcher({ compact, initialOrganizationId, i
         const search = params.toString()
         const url = `/api/directory/organization-switcher${search ? `?${search}` : ''}`
         const call = await apiCall<OrganizationSwitcherPayload>(url)
-        if (abortRef?.current) return
+        if (abortRef?.current) {
+          settle({ ok: false, scope: null, aborted: true })
+          return
+        }
         if (call.status === 401 || call.status === 403) {
           setState({ status: 'hidden' })
+          settle({ ok: false, scope: null })
           return
         }
         if (!call.ok) {
-          await raiseCrudError(call.response, t('organizationSwitcher.error', 'Failed to load'))
+          await raiseCrudError(call.response, translateRef.current('organizationSwitcher.error', 'Failed to load'))
         }
         const json = (call.result ?? {}) as OrganizationSwitcherPayload
-        if (abortRef?.current) return
+        if (abortRef?.current) {
+          settle({ ok: false, scope: null, aborted: true })
+          return
+        }
         const liveOrgCookie = typeof document !== 'undefined' ? readSelectedOrganizationCookie() : cookieStateRef.current
         const liveTenantCookie = typeof document !== 'undefined' ? readSelectedTenantCookie() : tenantCookieRef.current
         const orgCookieChangedInFlight =
@@ -248,6 +275,8 @@ export default function OrganizationSwitcher({ compact, initialOrganizationId, i
           setCookieState(liveOrgCookie)
           setTenantCookieState(liveTenantCookie)
           if (attempt === 0) continue
+          setState({ status: 'error' })
+          settle({ ok: false, scope: null })
           return
         }
         if (
@@ -294,6 +323,7 @@ export default function OrganizationSwitcher({ compact, initialOrganizationId, i
           if (fallbackSelected) {
             persistSelection(resolvedTenantId, fallbackSelected, { refresh: false })
           }
+          settle({ ok: true, scope: { organizationId: fallbackSelected, tenantId: resolvedTenantId ?? null } })
           if (options?.refreshAfter) {
             try { router.refresh() } catch {}
           }
@@ -353,16 +383,32 @@ export default function OrganizationSwitcher({ compact, initialOrganizationId, i
             emitOrganizationScopeChanged({ organizationId: null, tenantId: resolvedTenantId ?? null })
           }
         }
+        settle({ ok: true, scope: { organizationId: fallbackSelected, tenantId: resolvedTenantId ?? null } })
         if (options?.refreshAfter) {
           try { router.refresh() } catch {}
         }
         return
       }
+      settle({ ok: false, scope: null })
     } catch {
-      if (abortRef?.current) return
+      if (abortRef?.current) {
+        settle({ ok: false, scope: null, aborted: true })
+        return
+      }
       setState({ status: 'error' })
+      settle({ ok: false, scope: null })
     }
-  }, [initialOrganizationId, initialTenantId, persistSelection, persistTenant, router, t])
+  }, [initialOrganizationId, initialTenantId, persistSelection, persistTenant, router])
+
+  const startLoad = React.useCallback((options?: Omit<LoadOptions, 'abortRef'>) => {
+    if (activeLoadAbortRef.current) {
+      activeLoadAbortRef.current.current = true
+    }
+    const abortRef = { current: false }
+    activeLoadAbortRef.current = abortRef
+    void load({ ...options, abortRef })
+    return abortRef
+  }, [load])
 
   const handleTenantChange = React.useCallback((nextTenantId: string | null) => {
     const normalized = typeof nextTenantId === 'string' && nextTenantId.trim().length > 0 ? nextTenantId.trim() : null
@@ -371,15 +417,32 @@ export default function OrganizationSwitcher({ compact, initialOrganizationId, i
     void confirmOrganizationSwitch().then((allowed) => {
       if (!allowed) return
       persistTenant(normalized, { refresh: false })
-      load({ tenantId: normalized ?? undefined, refreshAfter: true })
+      startLoad({ tenantId: normalized ?? undefined, refreshAfter: true })
     })
-  }, [load, persistTenant, state, tenantValue])
+  }, [persistTenant, startLoad, state, tenantValue])
 
   React.useEffect(() => {
-    const abortRef = { current: false }
-    load({ abortRef })
-    return () => { abortRef.current = true }
-  }, [load, pathname])
+    const abortRef = startLoad()
+    return () => {
+      abortRef.current = true
+      if (activeLoadAbortRef.current === abortRef) {
+        activeLoadAbortRef.current = null
+      }
+    }
+  }, [pathname, startLoad])
+
+  React.useEffect(() => {
+    return subscribeOrganizationScopeSync((detail) => {
+      startLoad({ refreshAfter: true, onSettled: detail.onSettled })
+    })
+  }, [startLoad])
+
+  React.useEffect(() => () => {
+    if (activeLoadAbortRef.current) {
+      activeLoadAbortRef.current.current = true
+      activeLoadAbortRef.current = null
+    }
+  }, [])
 
   const nodes = React.useMemo<OrganizationTreeNode[]>(() => {
     if (state.status !== 'ready') return []

@@ -16,7 +16,11 @@ const companyId = 'c7700000-0000-4000-8000-000000000004'
 const organizations = [parentOrgId, childOrgId]
 const mockEm = {}
 const mockQuery = jest.fn()
-const mockContainer = createContainer().register({ em: asValue(mockEm), queryEngine: asValue({ query: mockQuery }) })
+const mockContainer = createContainer().register({
+  em: asValue(mockEm),
+  queryEngine: asValue({ query: mockQuery }),
+  rbacService: asValue({ userHasAllFeatures: async () => false }),
+})
 let mockOrganizationIds: string[] | null
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({

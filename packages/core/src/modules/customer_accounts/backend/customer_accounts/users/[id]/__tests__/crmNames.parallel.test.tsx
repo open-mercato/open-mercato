@@ -25,6 +25,15 @@ const userDetail = {
   sessions: [],
 }
 
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({
+    isReady: true,
+    payload: {
+      grantedFeatures: ['customer_accounts.manage', 'customers.people.view', 'customers.companies.view'],
+    },
+  }),
+}))
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), refresh: jest.fn() }),
 }))

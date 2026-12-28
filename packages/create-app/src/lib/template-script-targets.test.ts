@@ -129,6 +129,32 @@ test('lint does not use `next lint` (removed in Next 16) and a flat config ships
   )
 })
 
+// #12449: `core-web-vitals` omits `eslint:recommended`, so a duplicated `case`
+// or a self-comparison passed `yarn lint` and `yarn typecheck` in a scaffolded app.
+test('the app lint config enables ESLint core correctness rules as errors', () => {
+  const eslintConfig = fs.readFileSync(new URL('eslint.config.mjs', TEMPLATE_DIR), 'utf8')
+  const correctnessRules = [
+    'no-duplicate-case',
+    'no-dupe-else-if',
+    'no-self-assign',
+    'no-self-compare',
+    'no-unsafe-finally',
+  ]
+
+  for (const rule of correctnessRules) {
+    assert.match(
+      eslintConfig,
+      new RegExp(`['"]${rule}['"]\\s*:\\s*['"]error['"]`),
+      `template eslint.config.mjs must set ${rule} to "error"`,
+    )
+  }
+  assert.match(
+    eslintConfig,
+    /rules:\s*correctnessRules\b/,
+    'the correctness rule block must be registered in the exported flat config',
+  )
+})
+
 test('Jest ships the environment required by jsdom-annotated template tests', () => {
   const devDependencies = readDevDependencies()
   assert.ok(

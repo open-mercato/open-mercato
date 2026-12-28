@@ -27,8 +27,20 @@ const ruleOverrides = {
   'react-hooks/static-components': 'off',
 }
 
+// `core-web-vitals` does not include `eslint:recommended`, so ESLint's core
+// correctness rules are off by default. These catch real logic slips that
+// TypeScript does not report, without clashing with it (unlike `no-undef`).
+const correctnessRules = {
+  'no-duplicate-case': 'error',
+  'no-dupe-else-if': 'error',
+  'no-self-assign': 'error',
+  'no-self-compare': 'error',
+  'no-unsafe-finally': 'error',
+}
+
 export default [
   ...nextCoreWebVitals,
   { ignores },
+  { name: 'app/correctness-rules', rules: correctnessRules },
   { name: 'app/rule-overrides', rules: ruleOverrides },
 ]

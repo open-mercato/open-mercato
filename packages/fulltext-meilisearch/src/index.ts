@@ -30,8 +30,15 @@ export const fulltextProvider = defineFulltextProvider({
     apiKey: z.string().optional(),
     indexPrefix: z.string().optional(),
     timeoutMs: z.coerce.number().int().positive().optional(),
+    taskTimeoutMs: z.coerce.number().int().positive().optional(),
   }),
-  fields: ['MEILISEARCH_HOST', 'MEILISEARCH_API_KEY', 'MEILISEARCH_INDEX_PREFIX', 'MEILISEARCH_REQUEST_TIMEOUT_MS'],
+  fields: [
+    'MEILISEARCH_HOST',
+    'MEILISEARCH_API_KEY',
+    'MEILISEARCH_INDEX_PREFIX',
+    'MEILISEARCH_REQUEST_TIMEOUT_MS',
+    'MEILISEARCH_TASK_TIMEOUT_MS',
+  ],
   capabilities: {
     supportsPurge: true,
     supportsClearIndex: true,

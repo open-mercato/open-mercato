@@ -304,7 +304,6 @@ async function buildPresenter(section: SectionRecord, fileName: string | null): 
     title: citation || translate('attachments.search.fallback.title', 'Document section'),
     subtitle: fileName ?? undefined,
     icon: SECTION_ICON,
-    badge: translate('attachments.search.badge.section', 'Section'),
   }
 }
 

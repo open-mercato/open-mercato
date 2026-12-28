@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import ts from 'typescript-js'
 import type { WmsModuleRegistration } from '../legacy-wms-integrations'
 
@@ -238,6 +240,35 @@ function resolveTestAppRoot(): string | null {
 }
 
 /**
+ * In a CJS Playwright config, `require('../resolver')` runs through Playwright's
+ * pirates CJS hook, which also transforms symlinked `"type": "module"` workspace
+ * packages (`packages/shared/dist/lib/modules/renamed-modules.js`) into CJS and
+ * poisons subsequent ESM imports from `.spec.ts` files inside `"type": "module"`
+ * packages (e.g. `TC-CRM-8802`). Resolve `modules.ts` in a clean ESM subprocess
+ * so Playwright never transforms those workspace packages as CommonJS.
+ */
+function readEnabledModulesFromConfigInSubprocess(configPath: string, projectRoot: string): WmsModuleRegistration[] {
+  const resolverPath = require.resolve('../resolver')
+  const distResolverPath = resolverPath.endsWith('.js')
+    ? resolverPath
+    : path.resolve(path.dirname(resolverPath), '../../dist/lib/resolver.js')
+  const script = [
+    "import { pathToFileURL } from 'node:url'",
+    'const { readEnabledModulesFromConfig } = await import(pathToFileURL(process.argv[1]).href)',
+    'process.stdout.write(JSON.stringify(readEnabledModulesFromConfig(process.argv[2])))',
+  ].join('\n')
+  const args = existsSync(distResolverPath)
+    ? ['--input-type=module', '-e', script, distResolverPath, configPath]
+    : ['--import', pathToFileURL(require.resolve('tsx')).href, '--input-type=module', '-e', script, resolverPath, configPath]
+  const output = execFileSync(process.execPath, args, {
+    cwd: projectRoot,
+    env: process.env,
+    encoding: 'utf8',
+  })
+  return JSON.parse(output) as WmsModuleRegistration[]
+}
+
+/**
  * The active app registrations drive dependency filtering. The declarations also
  * include inactive branches and official modules for filtering spec ownership.
  */
@@ -245,10 +276,11 @@ function resolveTestAppModuleSelection(projectRoot: string, testAppRoot: string)
   const isCommonJs = typeof require === 'function'
   const loadModule = isCommonJs ? require : createRequire(path.join(projectRoot, 'package.json'))
   const moduleRoot = isCommonJs ? '..' : '@open-mercato/cli/lib'
-  const { readEnabledModulesFromConfig }: typeof import('../resolver') = loadModule(`${moduleRoot}/resolver`)
   const { inferLegacyWmsIntegrations }: typeof import('../legacy-wms-integrations') = loadModule(`${moduleRoot}/legacy-wms-integrations`)
   const configPath = path.join(testAppRoot, 'src', 'modules.ts')
-  const enabled = readEnabledModulesFromConfig(configPath)
+  const enabled = isCommonJs && !process.env.JEST_WORKER_ID
+    ? readEnabledModulesFromConfigInSubprocess(configPath, projectRoot)
+    : (loadModule(`${moduleRoot}/resolver`) as typeof import('../resolver')).readEnabledModulesFromConfig(configPath)
   const declared = new Set([
     ...readDeclaredModulesFromConfig(configPath, { includePushes: true }),
     ...readDeclaredModulesFromConfig(path.join(testAppRoot, 'src', 'official-modules.generated.ts'), {

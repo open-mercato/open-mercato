@@ -146,7 +146,7 @@ Responses include option values, dimensions, metadata, and flattened custom fiel
 
 ### `/api/catalog/prices`
 
-**Permissions** — `GET` requires `catalog.products.view`; mutations require `catalog.pricing.manage`.
+**Permissions** — `GET` requires `catalog.pricing.view` (deprecated bridge accepts `catalog.pricing.manage` until `0.13.0`); mutations require `catalog.pricing.manage`.
 
 **Filters**
 
@@ -454,7 +454,7 @@ RBAC gates for REST/UX surfaces are declared in `packages/core/src/modules/catal
 
 - `catalog.products.view` / `catalog.products.manage`
 - `catalog.variants.manage`
-- `catalog.pricing.manage`
+- `catalog.pricing.view` / `catalog.pricing.manage`
 - `catalog.settings.manage`
 
 Grant these to API keys or roles you intend to use with wrapper endpoints so future upgrades continue to respect access boundaries.

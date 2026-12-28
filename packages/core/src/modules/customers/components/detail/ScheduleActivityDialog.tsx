@@ -38,6 +38,7 @@ import type { ActivityType, ScheduleActivityEditData } from './schedule'
 import { scheduleOffsetMinutes, scheduleWallTimeToInstant } from './schedule/scheduleWallTime'
 import { parseRecurrenceCount } from './schedule/recurrenceCount'
 import { isRecurrenceEndBeforeStart } from './schedule/recurrenceEndDate'
+import { runGuardedActivityWrite } from './activityRefresh'
 import { PRIORITY_NUMBER, priorityFromNumber, type EditorPriority } from '../../lib/calendar/editorPayload'
 import { selectedEventType, useEventTypeCatalog } from '../calendar/editor/useEventTypeCatalog'
 
@@ -297,6 +298,10 @@ export function ScheduleActivityDialog({
     if (initialSnapshotRef.current == null) return false
     return initialSnapshotRef.current !== formSnapshot
   }, [formSnapshot])
+  const latestFormRef = React.useRef({ openKey, formSnapshot, callDirection, callPhoneNumber, taskPriority })
+  React.useEffect(() => {
+    latestFormRef.current = { openKey, formSnapshot, callDirection, callPhoneNumber, taskPriority }
+  }, [openKey, formSnapshot, callDirection, callPhoneNumber, taskPriority])
 
   const guardedClose = React.useCallback(async () => {
     if (closeConfirmPendingRef.current) return
@@ -352,11 +357,16 @@ export function ScheduleActivityDialog({
     [entityId, entityType, mutationContextId, retryLastMutation],
   )
   const runGuardedMutation = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload: Record<string, unknown>) =>
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ) =>
       runMutation({
         operation,
         isCurrent: isCurrentScope,
         mutationPayload,
+        onSuccess,
         context: mutationContext,
       }),
     [isCurrentScope, mutationContext, runMutation],
@@ -468,6 +478,7 @@ export function ScheduleActivityDialog({
     }
     saveInFlightRef.current = true
     state.setSaving(true)
+    const submittedForm = { ...latestFormRef.current, callPhoneNumber: phoneNumberForPayload ?? callPhoneNumber }
     try {
       // An undated activity (a backlog task) has no moment to compute — sending
       // an explicit null clears `scheduled_at` instead of posting an
@@ -553,7 +564,8 @@ export function ScheduleActivityDialog({
         reminderMinutes: preserveNullableField('reminderMinutes') ? undefined : visibleFields.has('reminder') ? state.reminderMinutes : hiddenFieldValue,
         ...(Object.keys(customValues).length > 0 ? { customValues } : {}),
       }
-      await runGuardedMutation(
+      await runGuardedActivityWrite(
+        runGuardedMutation,
         () => {
           const call = () =>
             apiCallOrThrow('/api/customers/interactions', {
@@ -572,6 +584,22 @@ export function ScheduleActivityDialog({
           interactionId: editData?.id ?? null,
           interactionType: payload.interactionType,
         },
+        () => {
+          if (!isCurrentScope()) return
+          const latestForm = latestFormRef.current
+          if (
+            latestForm.openKey !== null
+            && latestForm.openKey === submittedForm.openKey
+            && latestForm.formSnapshot === submittedForm.formSnapshot
+            && latestForm.callDirection === submittedForm.callDirection
+            && latestForm.callPhoneNumber === submittedForm.callPhoneNumber
+            && latestForm.taskPriority === submittedForm.taskPriority
+          ) {
+            onClose()
+          }
+          return onActivityCreated?.()
+        },
+        'ScheduleActivityDialog',
       )
       if (!isCurrentScope()) return
       flash(t('customers.schedule.saved', 'Activity scheduled'), 'success')

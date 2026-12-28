@@ -71,6 +71,39 @@ describe('eudr product mapping suggestions route — access subject', () => {
     expect(body.items.map((item) => item.productId)).toEqual([PRODUCT_ID])
   })
 
+  it('continues past 500 non-matches using the last scanned id, even on empty pages', async () => {
+    const products = Array.from({ length: 501 }, (_, i) => ({
+      id: `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`, hs_code: i === 500 ? '1801' : '210120',
+    }))
+    mockQuery.mockImplementation(async (_entity: unknown, options: QueryOptions) => {
+      expect(options.sort).toEqual([{ field: 'id', dir: 'asc' }])
+      const filters = options.filters as Array<{ field: string; op: string; value: string }>
+      const cursor = filters.find((filter) => filter.field === 'id' && filter.op === 'gt')?.value ?? ''
+      return { items: products.filter(({ id }) => id > cursor).slice(0, 100) }
+    })
+    let after = ''
+    for (let i = 0; i < 6; i++) {
+      const res = await getHandler(new Request(`http://localhost/api/eudr/product-mappings/suggestions${after}`))
+      const body = await res.json()
+      if (i < 5) {
+        expect(body.items).toEqual([])
+        expect(body.nextCursor).toBe(products[i * 100 + 99].id)
+        after = `?after=${body.nextCursor}`
+      } else {
+        expect(body.items[0].productId).toBe(products[500].id)
+        expect(body.nextCursor).toBeNull()
+      }
+    }
+  })
+
+  it('rejects invalid cursors and distinguishes a failed catalog query from no matches', async () => {
+    const url = 'http://localhost/api/eudr/product-mappings/suggestions'
+    expect((await getHandler(new Request(url + '?after=bad'))).status).toBe(400)
+    expect(mockQuery).not.toHaveBeenCalled()
+    mockQuery.mockRejectedValueOnce(new Error('catalog unavailable'))
+    expect((await getHandler(new Request(url))).status).toBe(500)
+  })
+
   it('prefers the dispatcher-bound route feature context', async () => {
     const request = new Request('http://localhost/api/eudr/product-mappings/suggestions')
     bindRouteFeatureContext(request, { requireFeatures: ['eudr.mappings.view'], effectiveOrganizationId: 'org-effective' })

@@ -45,6 +45,12 @@ export function buildEvalCaseListFilters(
   return filters
 }
 
+function normalizeEvalCaseName(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
 /**
  * A hand-authored case: `manual`, with no source row to point at. Its golden-match
  * key is computed now, so a live run reproducing the input is recognized from the
@@ -59,6 +65,7 @@ export function buildManualEvalCase(
     organizationId: scope.organizationId,
     sourceType: 'manual' as const,
     sourceId: null,
+    name: normalizeEvalCaseName(input.name),
     agentDefinitionId: input.agentDefinitionId,
     processType: input.processType ?? null,
     input: input.input ?? null,
@@ -77,6 +84,7 @@ export function applyEvalCaseUpdate(row: AgentEvalCase, input: EvalCaseUpdateInp
     (input.expected !== undefined && JSON.stringify(input.expected ?? null) !== JSON.stringify(row.expected ?? null)) ||
     (input.assertions !== undefined && JSON.stringify(input.assertions ?? null) !== JSON.stringify(row.assertions ?? null))
 
+  if (input.name !== undefined) row.name = normalizeEvalCaseName(input.name)
   if (input.agentDefinitionId !== undefined) row.agentDefinitionId = input.agentDefinitionId
   if (input.processType !== undefined) row.processType = input.processType ?? null
   if (input.input !== undefined) {

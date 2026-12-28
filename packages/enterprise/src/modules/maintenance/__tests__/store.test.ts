@@ -2,10 +2,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createFileMaintenanceStore } from '../lib/store/file'
 import { createRedisMaintenanceStore, parseRedisDurability } from '../lib/store/redis'
-import { waitForRedisReady } from '../lib/store'
+import { extractRedisConstructor, waitForRedisReady } from '../lib/store'
 import { createInitialState } from '../lib/state'
 import { mutateState, MaintenanceStateConflictError, MaintenanceStateUnsupportedError } from '../lib/transitions'
-import { makeTempDir } from './helpers'
+import { makeConfig, makeTempDir } from './helpers'
 
 describe('file maintenance store', () => {
   it('reports a missing document, then writes with compare-and-set', async () => {
@@ -216,5 +216,201 @@ describe('default state directory', () => {
     fs.writeFileSync(path.join(appDir, 'next.config.ts'), 'export default {}')
     expect(resolveDefaultStateDir(root)).toBe(path.join(appDir, '.mercato', 'maintenance'))
     expect(resolveDefaultStateDir(appDir)).toBe(path.join(appDir, '.mercato', 'maintenance'))
+  })
+})
+
+describe('extractRedisConstructor', () => {
+  class RealRedis {
+    options: Record<string, unknown>
+    constructor(options: Record<string, unknown>) {
+      this.options = options
+      Object.assign(this, createWatchingRedisFake())
+    }
+  }
+
+  function createNonConstructableWrapper() {
+    // Mirrors Turbopack's CJS-in-ESM interop wrapper: callable, but throws
+    // "Class constructor RealRedis cannot be invoked without 'new'" under `new`.
+    return function (this: unknown, ...args: unknown[]) {
+      return (RealRedis as unknown as (...callArgs: unknown[]) => unknown).apply(this, args)
+    }
+  }
+
+  it('prefers named Redis over default when both are functions, avoiding a non-constructable default wrapper', () => {
+    const nonConstructableDefault = createNonConstructableWrapper()
+    const ctor = extractRedisConstructor({
+      __esModule: true,
+      default: nonConstructableDefault,
+      Redis: RealRedis,
+    })
+
+    expect(ctor).toBe(RealRedis)
+    expect(new ctor!({ host: '127.0.0.1' })).toBeInstanceOf(RealRedis)
+    expect(() => new (nonConstructableDefault as unknown as new () => unknown)()).toThrow(TypeError)
+  })
+
+  it('prefers named Redis on a callable namespace wrapper over the wrapper itself', () => {
+    const wrapper = createNonConstructableWrapper() as unknown as {
+      default?: unknown
+      Redis?: unknown
+    }
+    wrapper.default = wrapper
+    wrapper.Redis = RealRedis
+
+    const ctor = extractRedisConstructor(wrapper)
+    expect(ctor).toBe(RealRedis)
+    expect(new ctor!({ host: '127.0.0.1' })).toBeInstanceOf(RealRedis)
+  })
+
+  it('unwraps nested default.Redis when top-level Redis is absent', () => {
+    const nestedWrapper = createNonConstructableWrapper() as unknown as { Redis?: unknown }
+    nestedWrapper.Redis = RealRedis
+
+    const ctor = extractRedisConstructor({ __esModule: true, default: nestedWrapper })
+    expect(ctor).toBe(RealRedis)
+  })
+
+  it('falls back to default export and bare class constructors, returning null for non-constructors', () => {
+    expect(extractRedisConstructor({ __esModule: true, default: RealRedis })).toBe(RealRedis)
+    expect(extractRedisConstructor(RealRedis)).toBe(RealRedis)
+    expect(extractRedisConstructor(null)).toBeNull()
+    expect(extractRedisConstructor(undefined)).toBeNull()
+    expect(extractRedisConstructor({})).toBeNull()
+    expect(extractRedisConstructor({ default: 'not-a-constructor' })).toBeNull()
+  })
+})
+
+describe('createMaintenanceStore ioredis resolution', () => {
+  const redisConfig = makeConfig('/tmp/unused', { storeKind: 'redis' })
+
+  const redisEnv: NodeJS.ProcessEnv = {
+    MAINTENANCE_REDIS_URL: 'redis://127.0.0.1:6379/0',
+  }
+
+  afterEach(() => {
+    jest.resetModules()
+    jest.dontMock('ioredis')
+    jest.dontMock('node:module')
+  })
+
+  async function runCreateMaintenanceStore(setup: {
+    importFactory?: () => unknown
+    createRequireMock?: jest.Mock
+  }) {
+    const importFactory = setup.importFactory ?? jest.fn(() => {
+      throw new Error('dynamic import should not have been called')
+    })
+    const createRequireMock = setup.createRequireMock ?? jest.fn(() => () => {
+      throw new Error("Cannot find module 'ioredis'")
+    })
+
+    let store: Awaited<ReturnType<typeof import('../lib/store').createMaintenanceStore>> | undefined
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('ioredis', importFactory)
+      jest.doMock('node:module', () => ({
+        ...jest.requireActual('node:module'),
+        createRequire: createRequireMock,
+      }))
+      const { createMaintenanceStore } = await import('../lib/store')
+      store = await createMaintenanceStore(redisConfig, redisEnv)
+    })
+
+    return { store: store!, createRequireMock, importFactory }
+  }
+
+  it('resolves ioredis via cwd-anchored createRequire first without invoking dynamic import', async () => {
+    const receivedOptions: Array<Record<string, unknown>> = []
+    class RequiredRedis {
+      constructor(options: Record<string, unknown>) {
+        receivedOptions.push(options)
+        Object.assign(this, createWatchingRedisFake())
+      }
+    }
+    const requireFn = jest.fn((specifier: string) => {
+      if (specifier === 'ioredis') return RequiredRedis
+      throw new Error(`Unexpected require: ${specifier}`)
+    })
+    const createRequireMock = jest.fn(() => requireFn)
+    const importFactory = jest.fn(() => {
+      throw new Error('dynamic import should not have been called')
+    })
+
+    const { store } = await runCreateMaintenanceStore({
+      createRequireMock,
+      importFactory,
+    })
+
+    expect(createRequireMock).toHaveBeenCalledWith(`${process.cwd()}/package.json`)
+    expect(requireFn).toHaveBeenCalledWith('ioredis')
+    expect(importFactory).not.toHaveBeenCalled()
+    expect(receivedOptions).toHaveLength(1)
+    expect(receivedOptions[0]).toMatchObject({ host: '127.0.0.1', port: 6379, enableOfflineQueue: false })
+    expect((await store.readState()).kind).toBe('missing')
+  })
+
+  it('falls back to dynamic import named Redis export over a non-constructable default when createRequire fails', async () => {
+    const receivedOptions: Array<Record<string, unknown>> = []
+    class FallbackNamedRedis {
+      constructor(options: Record<string, unknown>) {
+        receivedOptions.push(options)
+        Object.assign(this, createWatchingRedisFake())
+      }
+    }
+    const brokenDefault = function (this: unknown, ...args: unknown[]) {
+      return (FallbackNamedRedis as unknown as (...callArgs: unknown[]) => unknown).apply(this, args)
+    }
+
+    const { store, createRequireMock } = await runCreateMaintenanceStore({
+      importFactory: () => ({ __esModule: true, default: brokenDefault, Redis: FallbackNamedRedis }),
+    })
+
+    expect(createRequireMock).toHaveBeenCalledWith(`${process.cwd()}/package.json`)
+    expect(receivedOptions).toHaveLength(1)
+    expect(receivedOptions[0]).toMatchObject({ host: '127.0.0.1', port: 6379, enableOfflineQueue: false })
+    expect((await store.readState()).kind).toBe('missing')
+  })
+
+  it('falls back to dynamic import default export when createRequire yields no constructor', async () => {
+    const receivedOptions: Array<Record<string, unknown>> = []
+    class FallbackDefaultRedis {
+      constructor(options: Record<string, unknown>) {
+        receivedOptions.push(options)
+        Object.assign(this, createWatchingRedisFake())
+      }
+    }
+    const createRequireMock = jest.fn(() => () => ({ default: null, Redis: null }))
+
+    const { store } = await runCreateMaintenanceStore({
+      createRequireMock,
+      importFactory: () => ({ __esModule: true, default: FallbackDefaultRedis }),
+    })
+
+    expect(createRequireMock).toHaveBeenCalledWith(`${process.cwd()}/package.json`)
+    expect(receivedOptions).toHaveLength(1)
+    expect((await store.readState()).kind).toBe('missing')
+  })
+
+  it('throws the clear missing-dependency error when neither createRequire nor dynamic import resolves a constructor', async () => {
+    const createRequireMock = jest.fn(() => () => {
+      throw new Error("Cannot find module 'ioredis'")
+    })
+
+    await expect(runCreateMaintenanceStore({
+      importFactory: () => {
+        throw new Error("Cannot find module 'ioredis'")
+      },
+      createRequireMock,
+    })).rejects.toThrow('[internal] ioredis is not installed; it is required for OM_MAINTENANCE_STORE=redis')
+
+    const nonConstructorRequire = jest.fn(() => () => ({ default: 'not-a-constructor' }))
+    await expect(runCreateMaintenanceStore({
+      importFactory: () => ({ __esModule: true, default: null, Redis: null }),
+      createRequireMock: nonConstructorRequire,
+    })).rejects.toThrow('[internal] ioredis is not installed; it is required for OM_MAINTENANCE_STORE=redis')
+  })
+
+  it('retains a static import(\'ioredis\') literal in store/index.ts for Next.js NFT tracing', () => {
+    const source = fs.readFileSync(path.resolve(__dirname, '../lib/store/index.ts'), 'utf8')
+    expect(source).toMatch(/\bimport\s*\(\s*['"]ioredis['"]\s*\)/)
   })
 })

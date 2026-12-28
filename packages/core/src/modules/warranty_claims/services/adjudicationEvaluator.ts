@@ -150,7 +150,9 @@ function evaluateLightEligibility(
   // (WQA-009). Require a positive claimed amount so undetermined value routes to manual review.
   const claimedAmount = parseDecimal(args.claim.totalClaimedAmount)
   const maxAmount = parseDecimal(args.settings.autoApproveMaxAmountExact ?? args.settings.autoApproveMaxAmount)
-  const amountWithinLimit = maxAmount !== null
+  const fullyValued = args.lines.every((line) => parseDecimal(line.creditAmount)?.gte(0) === true)
+  const amountWithinLimit = fullyValued
+    && maxAmount !== null
     && claimedAmount !== null
     && claimedAmount.gt(0)
     && claimedAmount.lte(maxAmount)
@@ -179,6 +181,7 @@ function evaluateLightEligibility(
       hasLimit,
       lineCount: args.lines.length,
       currencyMatches,
+      fullyValued,
       amountWithinLimit,
       warrantyRequirementSatisfied,
       evaluatedAt: assessedAt.toISOString(),
@@ -234,50 +237,32 @@ function businessRulesDecision(
 function parseBusinessRulesDecision(value: unknown, risk: ClaimRiskAssessment): WarrantyAdjudicationDecision | null {
   if (!isRecord(value)) return null
 
-  const directDecision = readDecision(value.decision)
-  if (directDecision) {
-    return businessRulesDecision(directDecision, risk, {})
-  }
-
   const nestedResult = isRecord(value.result) ? value.result : null
-  const nestedDecision = nestedResult ? readDecision(nestedResult.decision) : null
-  if (nestedDecision) {
-    return businessRulesDecision(nestedDecision, risk, {})
-  }
+  const results = nestedResult ? [value, nestedResult] : [value]
+  if (results.some((result) =>
+    (result.decision != null && !readDecision(result.decision))
+    || (result.allowed != null && typeof result.allowed !== 'boolean')
+    || (result.errors != null && !Array.isArray(result.errors))
+    || (result.executedRules != null && !Array.isArray(result.executedRules))
+  )) return null
+  const decisions = results.map((result) => readDecision(result.decision))
+  const rules = results.flatMap((result) => Array.isArray(result.executedRules) ? result.executedRules : [])
+  const errors = results.flatMap((result) => Array.isArray(result.errors) ? result.errors : [])
+  const guards = rules.filter(isRecord).filter((entry) => isRecord(entry.rule) && entry.rule.ruleType === 'GUARD')
+  const allowed = value.allowed ?? nestedResult?.allowed
+  const errorCount = errors.length || results.concat(rules.filter(isRecord)).filter((entry) => entry.error).length
+  if (!errorCount && !decisions.some(Boolean) && typeof allowed !== 'boolean') return null
 
-  const allowed = typeof value.allowed === 'boolean'
-    ? value.allowed
-    : nestedResult && typeof nestedResult.allowed === 'boolean'
-      ? nestedResult.allowed
-      : null
-  if (allowed === null) return null
-
-  const executedRules = Array.isArray(value.executedRules)
-    ? value.executedRules
-    : nestedResult && Array.isArray(nestedResult.executedRules)
-      ? nestedResult.executedRules
-      : null
-  if (executedRules && executedRules.length === 0) return null
-
-  const errors = Array.isArray(value.errors)
-    ? value.errors
-    : nestedResult && Array.isArray(nestedResult.errors)
-      ? nestedResult.errors
-      : []
-
-  if (errors.length > 0) {
-    return businessRulesDecision('manual_review', risk, {
-      allowed,
-      executedRuleCount: executedRules?.length ?? null,
-      errorCount: errors.length,
-      failureReason: 'rule_errors',
-    })
-  }
-
-  return businessRulesDecision(allowed ? 'auto_approve' : 'manual_review', risk, {
-    allowed,
-    executedRuleCount: executedRules?.length ?? null,
-    errorCount: errors.length,
+  const approved = !errorCount
+    && !decisions.includes('manual_review')
+    && !results.some((result) => result.allowed === false)
+    && guards.every((entry) => entry.conditionResult === true)
+    && (decisions.includes('auto_approve') || (allowed === true && guards.length > 0))
+  return businessRulesDecision(approved ? 'auto_approve' : 'manual_review', risk, {
+    allowed: allowed ?? null,
+    executedRuleCount: rules.length,
+    errorCount,
+    ...(errorCount ? { failureReason: 'rule_errors' } : {}),
   })
 }
 

@@ -109,4 +109,32 @@ describe('organization scope bootstrap', () => {
     document.cookie = 'om_selected_org=; path=/'
     expect(events.readRequestOrganizationScope()).toEqual({ organizationId: null, tenantId: 'tenant-one' })
   })
+
+  it('reads the persisted tenant cookie even when the organization cookie is absent', () => {
+    const events = loadEvents()
+    expect(events.readPersistedTenantId()).toBeNull()
+    document.cookie = 'om_selected_tenant=tenant%2Done; path=/'
+    expect(events.readPersistedTenantId()).toBe('tenant-one')
+    document.cookie = 'om_selected_tenant=; path=/'
+    expect(events.readPersistedTenantId()).toBeNull()
+  })
+
+  it('dispatches cancelable organization scope sync requests only while subscribed', () => {
+    const events = loadEvents()
+    expect(events.requestOrganizationScopeSync()).toBe(false)
+    const onSettled = jest.fn()
+    const handler = jest.fn((detail: { onSettled?: (result: { ok: boolean; scope: null }) => void }) => {
+      detail.onSettled?.({ ok: true, scope: null })
+    })
+    const unsubscribe = events.subscribeOrganizationScopeSync(handler)
+    try {
+      expect(events.requestOrganizationScopeSync({ onSettled })).toBe(true)
+      expect(handler).toHaveBeenCalledTimes(1)
+      expect(onSettled).toHaveBeenCalledWith({ ok: true, scope: null })
+    } finally {
+      unsubscribe()
+    }
+    expect(events.requestOrganizationScopeSync({ onSettled })).toBe(false)
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
 })

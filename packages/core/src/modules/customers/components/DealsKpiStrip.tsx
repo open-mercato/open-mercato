@@ -261,15 +261,16 @@ export function DealsKpiStrip({
   }, [])
 
   React.useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     const scopeChanged = previousScopeVersionRef.current !== scopeVersion
     previousScopeVersionRef.current = scopeVersion
     if (scopeChanged) setData(null)
     setLoading(true)
     setError(null)
-    apiCall<DealsSummaryResponse>(`/api/customers/deals/summary?range=${encodeURIComponent(range)}`)
+    apiCall<DealsSummaryResponse>(`/api/customers/deals/summary?range=${encodeURIComponent(range)}`, { signal })
       .then((call) => {
-        if (cancelled) return
+        if (signal.aborted) return
         if (!call.ok || !isDealsSummaryResponse(call.result)) {
           setError(t('customers.deals.list.kpi.error'))
           return
@@ -277,14 +278,14 @@ export function DealsKpiStrip({
         setData(call.result)
       })
       .catch(() => {
-        if (cancelled) return
+        if (signal.aborted) return
         setError(t('customers.deals.list.kpi.error'))
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!signal.aborted) setLoading(false)
       })
     return () => {
-      cancelled = true
+      controller.abort()
     }
   }, [t, scopeVersion, reloadToken, retryToken, range])
 

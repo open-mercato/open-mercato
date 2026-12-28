@@ -22,7 +22,7 @@ export const privacy: PrivacyModuleDeclaration = {
       id: 'customer_groups.memberships',
       retentionPolicy: {
         mode: 'controller_managed',
-        reason: 'Membership records follow the controller’s eligibility and customer relationship needs.',
+        reason: 'Membership records follow the controller’s eligibility and customer relationship needs. The audit log retains command replay data under its own retention policy.',
       },
       subjectKinds: ['customers:person', 'auth:user'],
       identifierKinds: ['person_id', 'user_id'],

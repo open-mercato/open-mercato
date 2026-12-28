@@ -12,8 +12,18 @@ import { AuthService } from '@open-mercato/core/modules/auth/services/authServic
 
 const FAST_ARGON2 = { memoryCost: 1024, timeCost: 1, parallelism: 1 }
 
-function useHasher(algorithm: 'bcrypt' | 'argon2id'): PasswordHasher {
-  const hasher = createPasswordHasher({ algorithm, bcryptCost: 4, argon2id: { ...FAST_ARGON2 } })
+function useHasher(algorithm: 'bcrypt' | 'argon2id', scheduled = false): PasswordHasher {
+  const hasher = createPasswordHasher({ algorithm, bcryptCost: 4, argon2id: { ...FAST_ARGON2 },
+    ...(scheduled ? { verificationSchedule: {
+      profiles: [
+        { algorithm: 'bcrypt' as const, cost: 4 },
+        { algorithm: 'argon2id' as const, version: 19 as const, ...FAST_ARGON2, saltLength: 16, outputLength: 32 },
+      ],
+      budgets: { maxProfileCount: 2, maxMemoryKiB: 1024, maxWorkKiBPasses: 3072,
+        maxBcryptWork: 48, maxSaltLength: 16, maxOutputLength: 32,
+        maxConcurrency: 1, maxQueue: 1, maxConcurrentMemoryKiB: 1024 },
+    } } : {}),
+  })
   setPasswordHasher(hasher)
   return hasher
 }
@@ -22,7 +32,7 @@ function makeEm(affected = 1) {
   return { nativeUpdate: jest.fn(async () => affected) }
 }
 
-describe('AuthService.rehashPasswordIfNeeded', () => {
+describe.each([false, true])('AuthService.rehashPasswordIfNeeded (schedule=%s)', (scheduled) => {
   afterEach(() => setPasswordHasher(null))
 
   it('keeps bcrypt hashes untouched under the default bcrypt configuration', async () => {
@@ -42,7 +52,7 @@ describe('AuthService.rehashPasswordIfNeeded', () => {
   })
 
   it('upgrades a bcrypt hash to Argon2id after login with a compare-and-swap update', async () => {
-    const hasher = useHasher('argon2id')
+    const hasher = useHasher('argon2id', scheduled)
     const oldHash = await bcryptHash('Secret#1', 4)
     const em = makeEm()
     const user = Object.assign(new User(), { id: 'u1', tenantId: 't1', organizationId: 'o1', passwordHash: oldHash })
@@ -67,7 +77,7 @@ describe('AuthService.rehashPasswordIfNeeded', () => {
   })
 
   it('does not let a later managed-entity flush overwrite a concurrent password reset', async () => {
-    useHasher('argon2id')
+    useHasher('argon2id', scheduled)
     const oldHash = await bcryptHash('Secret#1', 4)
     const user = Object.assign(new User(), { id: 'u1', tenantId: null, organizationId: null, passwordHash: oldHash })
     let persistedHash = oldHash
@@ -104,7 +114,7 @@ describe('AuthService.rehashPasswordIfNeeded', () => {
   })
 
   it('does not overwrite a password changed concurrently', async () => {
-    useHasher('argon2id')
+    useHasher('argon2id', scheduled)
     const oldHash = await bcryptHash('Secret#1', 4)
     const em = makeEm(0)
     const user = Object.assign(new User(), { id: 'u1', tenantId: 't1', organizationId: 'o1', passwordHash: oldHash })
@@ -114,7 +124,7 @@ describe('AuthService.rehashPasswordIfNeeded', () => {
   })
 
   it('never throws when the rehash fails', async () => {
-    useHasher('argon2id')
+    useHasher('argon2id', scheduled)
     const em = { nativeUpdate: jest.fn(async () => { throw new Error('db down') }) }
     const user = Object.assign(new User(), {
       id: 'u1',
@@ -127,7 +137,7 @@ describe('AuthService.rehashPasswordIfNeeded', () => {
   })
 
   it('does nothing for a user without a password', async () => {
-    useHasher('argon2id')
+    useHasher('argon2id', scheduled)
     const em = makeEm()
     const svc = new AuthService(em as unknown as EntityManager)
     await expect(svc.rehashPasswordIfNeeded(Object.assign(new User(), {

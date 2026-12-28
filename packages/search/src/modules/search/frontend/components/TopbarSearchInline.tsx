@@ -557,12 +557,19 @@ export function TopbarSearchInline({
                           {presenter?.title ?? result.recordId}
                         </span>
                       </span>
-                      <span className="flex items-center gap-2 text-overline text-muted-foreground">
-                        <span className="truncate">{resolveEntityTypeLabel(t, result.entityId)}</span>
+                      <span className="flex min-w-0 items-center gap-2 text-overline text-muted-foreground">
+                        <span
+                          className={cn(
+                            'truncate',
+                            presenter?.subtitle ? 'max-w-[45%] shrink-0' : 'min-w-0',
+                          )}
+                        >
+                          {resolveEntityTypeLabel(t, result.entityId)}
+                        </span>
                         {presenter?.subtitle ? (
                           <>
-                            <span aria-hidden="true">·</span>
-                            <span className="truncate">{presenter.subtitle}</span>
+                            <span aria-hidden="true" className="shrink-0">·</span>
+                            <span className="min-w-0 flex-1 truncate">{presenter.subtitle}</span>
                           </>
                         ) : null}
                       </span>

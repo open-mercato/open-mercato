@@ -1,3 +1,4 @@
+import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { checkRateLimit } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -5,6 +6,11 @@ import { verifyCheckoutPassword } from '../../../../../lib/utils'
 import { POST } from '../route'
 
 const LINK_ID = '11111111-1111-4111-8111-111111111111'
+
+jest.mock('@open-mercato/shared/lib/webhooks/body', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/webhooks/body'),
+  readBoundedRequestBytes: jest.fn(jest.requireActual('@open-mercato/shared/lib/webhooks/body').readBoundedRequestBytes),
+}))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(),
@@ -63,6 +69,16 @@ describe('POST /api/checkout/pay/[slug]/verify-password', () => {
 
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ ok: true })
+  })
+
+  it('returns 413 after rate limiting and before password verification', async () => {
+    jest.mocked(readBoundedRequestBytes).mockRejectedValueOnce(new WebhookBodyTooLargeError(16))
+
+    expect((await verifyRequest()).status).toBe(413)
+    expect(jest.mocked(checkRateLimit).mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(readBoundedRequestBytes).mock.invocationCallOrder[0],
+    )
+    expect(verifyCheckoutPassword).not.toHaveBeenCalled()
   })
 
   it('asks the limiter to fail closed', async () => {

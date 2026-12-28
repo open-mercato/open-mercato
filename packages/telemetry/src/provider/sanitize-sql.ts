@@ -27,11 +27,6 @@ export interface SanitizeSqlOptions {
    */
   collapseLists?: boolean
   /**
-   * @deprecated Use `collapseLists` instead (`earliest-removal=0.12.0`).
-   * Retained as an IN-only fallback when `collapseLists` is omitted.
-   */
-  collapseInLists?: boolean
-  /**
    * Maximum number of input bytes (UTF-8) to scan before stopping at the last
    * complete token boundary and appending ` /* truncated *\/`. When omitted or
    * non-finite, scanning is unbounded. Truncating a valid long statement never
@@ -208,7 +203,6 @@ function findDollarTagEnd(
 }
 
 export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions): string | undefined {
-  const collapseInLists = options?.collapseLists ?? options?.collapseInLists ?? false
   const collapseLists = options?.collapseLists === true
   const hasMaxScanBytes = typeof options?.maxScanBytes === 'number' && Number.isFinite(options.maxScanBytes)
   const maxScanBytes = hasMaxScanBytes ? Math.max(0, Math.floor(options.maxScanBytes!)) : undefined
@@ -601,7 +595,7 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
         output += word
         const notAfterDot = index === 0 || scanText[index - 1] !== '.'
         if (notAfterDot) {
-          if (collapseInLists && lowered === 'in') {
+          if (collapseLists && lowered === 'in') {
             lastKeyword = 'in'
           } else if (collapseLists && lowered === 'array') {
             lastKeyword = 'array'
@@ -640,7 +634,7 @@ export function sanitizeSqlStatement(text: string, options?: SanitizeSqlOptions)
       continue
     }
 
-    if (collapseLists || collapseInLists) {
+    if (collapseLists) {
       if (char === '(' && values.state === 'expect_first_row_open') {
         flushLiteralList()
         output += '('

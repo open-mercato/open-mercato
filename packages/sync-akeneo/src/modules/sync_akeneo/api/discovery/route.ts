@@ -8,6 +8,7 @@ import { CatalogPriceKind } from '@open-mercato/core/modules/catalog/data/entiti
 import { SalesChannel } from '@open-mercato/core/modules/sales/data/entities'
 import { areSalesChannelsAvailable } from '../../lib/salesChannelsAvailability'
 import { createAkeneoClient } from '../../lib/client'
+import { resolveAkeneoRouteOrganizationId } from '../../lib/request-scope'
 import { akeneoDiscoveryQuerySchema, akeneoDiscoveryResponseSchema } from '../../data/validators'
 
 export const metadata = {
@@ -21,7 +22,7 @@ export const openApi = {
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  if (!auth?.tenantId) {
     return NextResponse.json({ ok: false, message: 'Unauthorized' }, { status: 401 })
   }
 
@@ -33,8 +34,16 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
+  const orgResolution = await resolveAkeneoRouteOrganizationId({ container, auth, request: req })
+  if (!orgResolution.ok) return orgResolution.response
+  const { organizationId } = orgResolution
+
   const credentialsService = container.resolve('integrationCredentialsService') as CredentialsService
   const em = container.resolve('em') as EntityManager
+  const scope = {
+    organizationId,
+    tenantId: auth.tenantId,
+  }
   // Audited for #3386 rollout (P3): both orderBy fields are non-encrypted.
   // SalesChannel.name is absent from the sales:sales_channel encryption map
   // (only address/contact fields are encrypted). CatalogPriceKind has no
@@ -45,17 +54,14 @@ export async function GET(req: Request) {
   const [localChannels, priceKinds] = await Promise.all([
     salesChannelsAvailable
       ? findWithDecryption(em, SalesChannel, {
-        organizationId: auth.orgId,
+        organizationId,
         tenantId: auth.tenantId,
         deletedAt: null,
         isActive: true,
       }, {
         fields: ['code', 'name'],
         orderBy: { name: 'asc' },
-      }, {
-        organizationId: auth.orgId as string,
-        tenantId: auth.tenantId,
-      })
+      }, scope)
       : Promise.resolve<SalesChannel[]>([]),
     findWithDecryption(em, CatalogPriceKind, {
       tenantId: auth.tenantId,
@@ -64,15 +70,9 @@ export async function GET(req: Request) {
     }, {
       fields: ['code', 'title', 'displayMode'],
       orderBy: { title: 'asc' },
-    }, {
-      organizationId: auth.orgId as string,
-      tenantId: auth.tenantId,
-    }),
+    }, scope),
   ])
-  const credentials = await credentialsService.resolve('sync_akeneo', {
-    organizationId: auth.orgId as string,
-    tenantId: auth.tenantId,
-  })
+  const credentials = await credentialsService.resolve('sync_akeneo', scope)
 
   if (!credentials) {
     const payload = akeneoDiscoveryResponseSchema.parse({

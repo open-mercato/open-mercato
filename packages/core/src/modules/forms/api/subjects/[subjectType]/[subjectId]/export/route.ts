@@ -21,6 +21,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthorizedFormsScope } from '../../../../authorized-scope'
 import { logDataExport } from '@open-mercato/shared/lib/crud/export-audit'
 import { buildJsonExportDisposition } from '../../../../../lib/export-filename'
 import { ExportService } from '../../../../../services/export-service'
@@ -53,7 +54,7 @@ export async function GET(
   if (!auth) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
   }
-  if (!auth.tenantId || !auth.orgId) {
+  if (!auth.tenantId) {
     return NextResponse.json({ error: 'Tenant scope required' }, { status: 403 })
   }
   const params = await Promise.resolve(context.params)
@@ -76,21 +77,23 @@ export async function GET(
   const locale = localeParam && /^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(localeParam) ? localeParam : undefined
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
   const service = container.resolve('formsExportService') as ExportService
   const auditor = container.resolve('formsAccessAuditLogger') as AccessAuditLogger
   const em = container.resolve('em') as EntityManager
 
   try {
     const { document, submissionIds } = await service.exportSubject({
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
+      organizationId: resolvedScope.organizationId,
+      tenantId: resolvedScope.tenantId,
       subjectType,
       subjectId,
       locale,
     })
     for (const submissionId of submissionIds) {
       await auditor.log(em, {
-        organizationId: auth.orgId,
+        organizationId: resolvedScope.organizationId,
         submissionId,
         accessedBy: resolveAccessAuditActorId(auth),
         accessPurpose: 'export',
@@ -104,8 +107,8 @@ export async function GET(
     await logDataExport({
       container,
       auth,
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      tenantId: resolvedScope.tenantId,
+      organizationId: resolvedScope.organizationId,
       resourceKind: 'forms:form_submission',
       format: 'json',
       scope: 'full',

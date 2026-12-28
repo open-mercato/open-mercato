@@ -9,6 +9,7 @@ Use `@open-mercato/events` for all event-driven communication between modules. M
 3. **MUST export `metadata`** from every subscriber with `{ event, persistent?, id? }`
 4. **MUST keep subscribers focused** — one side effect per subscriber file
 5. **MUST make persistent subscribers idempotent** — they may be retried on failure
+6. **MUST pass trusted `tenantId` and `organizationId` in `emit(..., options)`** — read scope from the persisted record or verified runtime context (e.g. `organizationEventScope(entity)`, or `matchingOrganizationEventScope(ctx, payload)` when re-emitting from a subscriber). Both inline and worker delivery build subscriber context from emit options alone, so omitting them leaves wildcard trigger subscribers (`workflows`, `business_rules`) with `null` scope and silently drops the event. Keep scope in the payload as well for payload-reading subscribers and SSE audience filtering.
 
 ## Ask First
 

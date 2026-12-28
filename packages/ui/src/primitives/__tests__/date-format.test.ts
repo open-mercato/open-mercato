@@ -226,3 +226,25 @@ describe('rendering a stored date-only column', () => {
     expect(formatDisplayDate(toUtcDateInputValue(null))).toBeNull()
   })
 })
+
+describe('toDateInputValue with explicit display time zone', () => {
+  it('uses the display time zone instead of the runtime zone for instants', () => {
+    // Jest runs in America/New_York (UTC-5 in Nov). 2026-11-14T21:00:00Z is:
+    // - 2026-11-14 16:00 in America/New_York
+    // - 2026-11-14 22:00 in Europe/Warsaw
+    // - 2026-11-15 10:00 in Pacific/Auckland
+    const instant = '2026-11-14T21:00:00.000Z'
+    expect(toDateInputValue(instant, 'Europe/Warsaw')).toBe('2026-11-14')
+    expect(toDateInputValue(instant, 'Pacific/Auckland')).toBe('2026-11-15')
+  })
+
+  it('keeps floating date-only values unchanged even when a time zone is passed', () => {
+    expect(toDateInputValue('2026-11-14', 'Pacific/Auckland')).toBe('2026-11-14')
+    expect(toDateInputValue('2026-11-14', 'America/New_York')).toBe('2026-11-14')
+  })
+
+  it('returns null for empty or invalid values', () => {
+    expect(toDateInputValue(null, 'Europe/Warsaw')).toBeNull()
+    expect(toDateInputValue('not-a-date', 'Europe/Warsaw')).toBeNull()
+  })
+})

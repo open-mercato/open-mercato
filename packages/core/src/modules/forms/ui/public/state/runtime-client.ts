@@ -242,7 +242,7 @@ export function createAuthRuntimeClient(args: CreateAuthRuntimeClientArgs): Runt
 
     async downloadPdf(submissionId) {
       await triggerPdfDownload(
-        `/api/forms/submissions/${encodeURIComponent(submissionId)}/pdf`,
+        `/api/forms/public/submissions/${encodeURIComponent(submissionId)}/pdf`,
       )
     },
   }

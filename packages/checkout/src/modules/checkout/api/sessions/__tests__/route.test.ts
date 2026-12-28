@@ -26,6 +26,11 @@ jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
   runRouteMutationGuards: (...args: unknown[]) => mockRunRouteMutationGuards(...args),
 }))
 
+const mockResolveSessionDeliveryOptions = jest.fn()
+jest.mock('../../../lib/sessionDeliveryOptions', () => ({
+  resolveSessionDeliveryOptions: (...args: unknown[]) => mockResolveSessionDeliveryOptions(...args),
+}))
+
 type Row = Record<string, unknown>
 let sessions: Row[] = []
 
@@ -34,12 +39,16 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
     sessions.find((row) => Object.entries(where).every(([key, value]) => (key === 'deletedAt' ? row.deletedAt == null : row[key] === value))) ?? null,
 }))
 
+import { DefaultSalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import { hashCheckoutSessionToken } from '../../../lib/sessionToken'
 import { POST as createSession } from '../route'
 import { GET as getCurrent, PATCH as patchCurrent } from '../current/route'
 import { POST as stepCurrent } from '../current/step/route'
 import { POST as cancelCurrent } from '../current/cancel/route'
+import { POST as deliveryCurrent } from '../current/delivery/route'
+import { POST as paymentCurrent } from '../current/payment/route'
 
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
 const ORG_ID = '33333333-3333-4333-8333-333333333333'
@@ -59,6 +68,8 @@ let cartView: Row | null
 let runAfterSuccess: jest.Mock
 let trustProxyDepth: number
 let storeContextService: Record<string, unknown> | undefined
+let sqlExecute: jest.Mock
+const mockGetCurrency = jest.fn()
 
 function sessionRow(overrides: Row = {}): Row {
   return {
@@ -92,6 +103,7 @@ function sessionRow(overrides: Row = {}): Row {
 function makeContainer() {
   const em = {
     fork: (): unknown => em,
+    execute: sqlExecute,
     findOne: jest.fn(async (_entity: unknown, where: Row) => {
       const row = sessions.find((entry) => entry.tokenHash === where.tokenHash && entry.deletedAt == null)
       return row ? { id: row.id, tenantId: row.tenantId, organizationId: row.organizationId, cartId: row.cartId } : null
@@ -101,7 +113,12 @@ function makeContainer() {
     em,
     cartService,
     commandBus: { execute },
+    salesCalculationService: new DefaultSalesCalculationService(),
+    paymentGatewayDescriptorService: {
+      listResolved: jest.fn(async () => [{ providerKey: 'stripe', label: 'Stripe', isConfigured: true, sessionConfig: { supportedCurrencies: '*' } }]),
+    },
     rateLimiterService: { trustProxyDepth, consume },
+    currencyPrecisionService: { getCurrency: mockGetCurrency },
     ...(storeContextService ? { storeContextService } : {}),
   })
   return {
@@ -131,16 +148,20 @@ const writeRoutes: WriteRoute[] = [
   { name: 'PATCH /current', body: { email: 'new@example.com' }, call: (headers = withToken(), body = { email: 'new@example.com' }) => patchCurrent(request('/current', { method: 'PATCH', headers, body })) },
   { name: 'POST /current/step', body: { to: 'contact' }, call: (headers = withToken(), body = { to: 'contact' }) => stepCurrent(request('/current/step', { method: 'POST', headers, body })) },
   { name: 'POST /current/cancel', body: {}, call: (headers = withToken(), body = {}) => cancelCurrent(request('/current/cancel', { method: 'POST', headers, body })) },
+  { name: 'POST /current/payment', body: { paymentMethodCode: 'stripe' }, call: (headers = withToken(), body = { paymentMethodCode: 'stripe' }) => paymentCurrent(request('/current/payment', { method: 'POST', headers, body })) },
+  { name: 'POST /current/delivery', body: { deliveryMethodCode: 'flat_rate' }, call: (headers = withToken(), body = { deliveryMethodCode: 'flat_rate' }) => deliveryCurrent(request('/current/delivery', { method: 'POST', headers, body })) },
 ]
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockGetCurrency.mockResolvedValue({ code: 'EUR', decimalPlaces: 2, symbol: null })
   sessions = [sessionRow()]
   consume = jest.fn(async () => allowed)
   limiterRegistered = true
   trustProxyDepth = 1
   storeContextService = undefined
-  cartView = { customerUserId: null, status: 'active' }
+  sqlExecute = jest.fn(async () => ({ affectedRows: 1 }))
+  cartView = { customerUserId: null, status: 'active', updatedAt: '2026-12-18T09:00:00.000Z' }
   cartService = {
     getCheckoutView: jest.fn(async () => cartView),
     resolveCheckoutCartByToken: jest.fn(async ({ token }: { token: string }) =>
@@ -155,6 +176,17 @@ beforeEach(() => {
   mockRunRouteMutationGuards.mockResolvedValue({ ok: true, runAfterSuccess })
   mockGetCustomerAuthFromRequest.mockResolvedValue(null)
   mockCreateRequestContainer.mockImplementation(async () => makeContainer())
+  mockResolveSessionDeliveryOptions.mockResolvedValue([{
+    deliveryMethodCode: 'flat_rate',
+    providerKey: null,
+    serviceCode: null,
+    label: 'checkout.delivery.flatRateLabel',
+    labelKey: 'checkout.delivery.flatRateLabel',
+    cost: restoreMoney({ amount: '9.90', currencyCode: 'EUR', currencyDecimalPlaces: 2 }),
+    estimatedDays: null,
+    source: 'flat_rate',
+    taxRate: null,
+  }])
 })
 
 describe('POST /api/checkout/sessions', () => {
@@ -300,6 +332,39 @@ describe('GET /api/checkout/sessions/current', () => {
   it('answers 503 without cartService.getCheckoutView', async () => {
     cartService = { resolveCheckoutCartByToken: jest.fn() }
     expect((await get()).status).toBe(503)
+  })
+
+  const eur = (amount: string) => ({ amount, currencyCode: 'EUR', currencyDecimalPlaces: 2 })
+  const storedTotals = (cartUpdatedAt: string) => ({
+    goodsGross: eur('123'), deliveryCost: eur('10'), deliveryDiscount: eur('0'), payableGross: eur('133'),
+    currencyCode: 'EUR', appliedPromotionIds: [], cartUpdatedAt, evaluatedAt: '2026-12-18T09:10:00.000Z',
+  })
+
+  it('clears totals priced against an older cart version in one conditional update and shows the cleared state', async () => {
+    sessions = [sessionRow({ quotedTotals: storedTotals('2026-12-18T08:00:00.000Z') })]
+
+    const body = await (await get()).json()
+
+    expect(body.session.quotedTotals).toBeNull()
+    expect(body.session.invalidation).toEqual({ reason: 'cart_changed' })
+    expect(body.session.updatedAt).toBe('2026-12-18T09:30:00.000Z')
+    expect(sqlExecute).toHaveBeenCalledTimes(1)
+    const [sql, params, method] = sqlExecute.mock.calls[0] as [string, unknown[], string]
+    expect(sql).toMatch(/set quoted_totals = null, invalidation_reason = 'cart_changed'/)
+    expect(sql).toMatch(/quoted_totals->>'cartUpdatedAt' = \?/)
+    expect(sql).not.toMatch(/updated_at/)
+    expect(params).toEqual([SESSION_ID, TENANT_ID, ORG_ID, '2026-12-18T08:00:00.000Z'])
+    expect(method).toBe('run')
+  })
+
+  it('leaves totals of the live cart version alone', async () => {
+    sessions = [sessionRow({ quotedTotals: storedTotals('2026-12-18T09:00:00.000Z') })]
+
+    const body = await (await get()).json()
+
+    expect(body.session.quotedTotals).toEqual(expect.objectContaining({ payableGross: '133', payableGrossMoney: { amount: '133', currencyCode: 'EUR' } }))
+    expect(body.session.invalidation).toBeNull()
+    expect(sqlExecute).not.toHaveBeenCalled()
   })
 
   it('is limited at 120/min per session by the token hash, and fails open without a limiter', async () => {
@@ -450,6 +515,90 @@ describe('POST /api/checkout/sessions/current/step', () => {
       message: 't(checkout.sessions.errors.steps_incomplete)',
       details: { steps: ['contact', 'addresses'] },
     })
+  })
+})
+
+describe('POST /api/checkout/sessions/current/step to review (§5.2 review entry)', () => {
+  const address = { addressLine1: 'Main St 1', city: 'Warsaw', postalCode: '00-001', country: 'PL' }
+  const shippingMethod = {
+    deliveryMethodCode: 'flat_rate', providerKey: null, serviceCode: null, label: 'Standard delivery',
+    cost: { amount: '10', currencyCode: 'EUR', currencyDecimalPlaces: 2 }, estimatedDays: null,
+    quotedAt: '2026-12-18T09:10:00.000Z', source: 'flat_rate', taxRate: null,
+  }
+  const pricingInput = {
+    lines: [{ cartLineId: 'line-1', snapshot: { kind: 'product', productId: 'product-1', productVariantId: null, name: 'Widget', quantity: 1, currencyCode: 'EUR', unitPriceNet: 100, unitPriceGross: 123, taxRate: 23 } }],
+    adjustments: [],
+    totals: { grandTotalGrossAmount: 123, grandTotalGrossAmountExact: '123.00' },
+    currencyCode: 'EUR',
+    updatedAt: '2026-12-18T09:00:00.000Z',
+    promotion: { items: [], buyer: { customerId: null, customerIds: [], customerGroupIds: [] }, codes: [] },
+  }
+  const toReview = () => stepCurrent(request('/current/step', { method: 'POST', headers: withToken(), body: { to: 'review' } }))
+
+  it('re-prices from the stored method and sends the totals with the session version', async () => {
+    sessions = [sessionRow({ step: 'payment', shippingAddress: address, billingSameAsShipping: true, shippingMethod, paymentMethodCode: 'stripe' })]
+    cartService = { ...cartService, getCheckoutPricingInput: jest.fn(async () => pricingInput) }
+
+    expect((await toReview()).status).toBe(200)
+
+    const input = (execute.mock.calls[0][1] as { input: Record<string, unknown> }).input
+    expect(input).toMatchObject({ step: 'review', patch: {} })
+    expect(input.quotedTotals).toEqual({
+      value: expect.objectContaining({
+        goodsGross: { amount: '123', currencyCode: 'EUR', currencyDecimalPlaces: 2 },
+        deliveryCost: { amount: '10', currencyCode: 'EUR', currencyDecimalPlaces: 2 },
+        payableGross: { amount: '133', currencyCode: 'EUR', currencyDecimalPlaces: 2 },
+        cartUpdatedAt: '2026-12-18T09:00:00.000Z',
+      }),
+      pricedAgainstUpdatedAt: '2026-12-18T09:30:00.000Z',
+    })
+  })
+
+  it('re-prices a legacy method with currency precision resolved in the session scope', async () => {
+    sessions = [sessionRow({
+      step: 'payment', shippingAddress: address, billingSameAsShipping: true,
+      shippingMethod: { ...shippingMethod, cost: '10.00', currencyCode: 'EUR' }, paymentMethodCode: 'stripe',
+    })]
+    cartService = { ...cartService, getCheckoutPricingInput: jest.fn(async () => pricingInput) }
+
+    expect((await toReview()).status).toBe(200)
+    expect(mockGetCurrency).toHaveBeenCalledWith({ code: 'EUR', tenantId: TENANT_ID, organizationId: ORG_ID })
+    const input = (execute.mock.calls[0][1] as { input: Record<string, unknown> }).input
+    expect(input.quotedTotals).toMatchObject({ value: { deliveryCost: { amount: '10', currencyCode: 'EUR', currencyDecimalPlaces: 2 } } })
+  })
+
+  it('sends no totals without a stored method, so the command answers 422', async () => {
+    sessions = [sessionRow({ step: 'delivery', shippingAddress: address, billingSameAsShipping: true })]
+
+    await toReview()
+
+    expect((execute.mock.calls[0][1] as { input: Record<string, unknown> }).input).not.toHaveProperty('quotedTotals')
+  })
+})
+
+describe('POST /api/checkout/sessions/current/payment (§5.5)', () => {
+  const pay = (paymentMethodCode: string) => paymentCurrent(request('/current/payment', { method: 'POST', headers: withToken(), body: { paymentMethodCode } }))
+
+  it('sends a listed gateway code to the command', async () => {
+    expect((await pay('stripe')).status).toBe(200)
+    expect(execute).toHaveBeenCalledWith('checkout.session.update', expect.objectContaining({
+      input: { sessionId: SESSION_ID, tenantId: TENANT_ID, organizationId: ORG_ID, patch: {}, paymentMethodCode: 'stripe' },
+    }))
+  })
+
+  it.each(['on_account', 'request_quote', 'tpay'])('refuses %s with 422 payment_method_unavailable before the command', async (code) => {
+    const response = await pay(code)
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual({
+      error: 'payment_method_unavailable',
+      message: 't(checkout.sessions.errors.payment_method_unavailable)',
+    })
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('rejects a purchase order number until CH6a', async () => {
+    const response = await paymentCurrent(request('/current/payment', { method: 'POST', headers: withToken(), body: { paymentMethodCode: 'stripe', purchaseOrderNumber: 'PO-1' } }))
+    expect(response.status).toBe(400)
   })
 })
 

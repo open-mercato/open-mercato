@@ -41,7 +41,9 @@ jest.mock('../useWmsInventoryMutationAccess', () => ({
 
 jest.mock('../inventoryMutationLoaders', () => ({
   resolveCatalogVariantLabel: jest.fn(async () => ''),
+  resolveCatalogVariantLabels: jest.fn(async () => ({})),
   resolveLocationLabel: jest.fn(async () => ''),
+  resolveLocationLabels: jest.fn(async () => ({})),
 }))
 
 jest.mock('../MoveInventoryDialog', () => ({ MoveInventoryDialog: () => null }))

@@ -3,6 +3,7 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { isDecimalInput, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -13,6 +14,7 @@ import { CrudForm, type CrudField } from '@open-mercato/ui/backend/CrudForm'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -29,6 +31,44 @@ export function normalizeReconciliationAmountInput(value: unknown): unknown {
     return compact.replace(',', '.')
   }
   return compact
+}
+
+const RECONCILIATION_SERVER_FIELD_MAP: Record<string, string> = {
+  'refund.amount': 'refundAmount',
+  'refund.currencyCode': 'currencyCode',
+  refundReference: 'refundReference',
+  confirmedAt: 'confirmedAt',
+  confirmed: 'confirmed',
+}
+
+function mapReconciliationSubmitError(err: unknown): unknown {
+  if (!err || typeof err !== 'object') return err
+  const record = err as {
+    fieldErrors?: Record<string, unknown>
+    status?: unknown
+    code?: unknown
+  }
+  if (record.code === 'optimistic_lock_conflict') return err
+  const rawFieldErrors = record.fieldErrors
+  if (!rawFieldErrors || typeof rawFieldErrors !== 'object') return err
+  const mappedFieldErrors: Record<string, string> = {}
+  for (const [key, value] of Object.entries(rawFieldErrors)) {
+    const firstMessage = typeof value === 'string'
+      ? value
+      : Array.isArray(value) && typeof value[0] === 'string'
+        ? value[0]
+        : null
+    if (!firstMessage?.trim()) continue
+    const formFieldId = RECONCILIATION_SERVER_FIELD_MAP[key] ?? key
+    mappedFieldErrors[formFieldId] = firstMessage
+  }
+  if (!Object.keys(mappedFieldErrors).length) return err
+  const message = err instanceof Error && err.message.trim()
+    ? err.message
+    : Object.values(mappedFieldErrors)[0]
+  return createCrudFormError(message, mappedFieldErrors, {
+    status: typeof record.status === 'number' ? record.status : undefined,
+  })
 }
 
 export default function ReconciliationsPage() {
@@ -161,14 +201,27 @@ export default function ReconciliationsPage() {
         cancelHref="/backend/payment-gateways/reconciliations"
         onSubmit={async (values) => {
           const { refundAmount, currencyCode, ...evidence } = values
+          const normalizedAmount = normalizeReconciliationAmountInput(refundAmount)
+          if (typeof normalizedAmount !== 'string' || !isDecimalInput(normalizedAmount)) {
+            const message = t('payment_gateways.errors.amountInvalid')
+            throw createCrudFormError(message, { refundAmount: message })
+          }
+          if (!toDecimal(normalizedAmount).gt(0)) {
+            const message = t('payment_gateways.errors.amountMustBePositive')
+            throw createCrudFormError(message, { refundAmount: message })
+          }
           const payload = {
             ...evidence,
-            refund: { amount: normalizeReconciliationAmountInput(refundAmount), currencyCode },
+            refund: { amount: normalizedAmount, currencyCode },
           }
-          await withScopedApiRequestHeaders(buildOptimisticLockHeader(selected.updatedAt), () => createCrud(
-            `payment_gateways/reconciliations/${selected.id}/resolve`, payload,
-            { errorMessage: t('payment_gateways.reconciliation.resolveError') },
-          ))
+          try {
+            await withScopedApiRequestHeaders(buildOptimisticLockHeader(selected.updatedAt), () => createCrud(
+              `payment_gateways/reconciliations/${selected.id}/resolve`, payload,
+              { errorMessage: t('payment_gateways.reconciliation.resolveError') },
+            ))
+          } catch (submitErr) {
+            throw mapReconciliationSubmitError(submitErr)
+          }
           flash(t('payment_gateways.reconciliation.resolved'), 'success')
           setSelected(null)
           await load()

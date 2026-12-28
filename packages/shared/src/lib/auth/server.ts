@@ -1,10 +1,11 @@
-import { cookies } from 'next/headers.js'
+import { cookies, headers } from 'next/headers.js'
 import type { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '../di/container'
 import { isMfaPendingJwtPayload, verifyJwt } from './jwt'
 import { isMfaPendingAccessAllowed } from './mfaPendingAccess'
 import { getSharedApiKeyAuthCache } from './apiKeyAuthCache'
+import { isSessionOwnerEligibleByCheckers } from './sessionOwnerEligibility'
 import { ApiKeyVerificationRateLimitError } from './apiKeyVerificationRateLimit'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
@@ -19,6 +20,11 @@ import {
   decodeScopeCookieValue,
   readScopeCookieRaw,
 } from '@open-mercato/shared/lib/scope/cookies'
+import {
+  STAFF_AUTH_COOKIE_NAME,
+  readUniqueSessionCookieFromHeader,
+  readUniqueSessionCookieFromStore,
+} from './cookies'
 import { isSuperAdminAuth } from './superAdmin'
 import { stripBasePath } from '@open-mercato/shared/lib/url/basePath'
 
@@ -271,7 +277,19 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
     }
 
     const isSessionBoundKey = isSessionBoundApiKey(record) || Boolean(record.sessionToken)
-    const roleIds = await resolveApiKeyRoleIds(em, record)
+    const hasActingUser = record.actingUserId !== null && record.actingUserId !== undefined
+    const actingUserId = typeof record.actingUserId === 'string' ? record.actingUserId.trim() : ''
+    if (hasActingUser && (!actingUserId || !record.tenantId)) {
+      cache.setMiss(secret)
+      return null
+    }
+    if (isSessionBoundKey && hasActingUser && (record.sessionUserId?.trim() || '') !== actingUserId) {
+      cache.setMiss(secret)
+      return null
+    }
+    // Owner eligibility (including SSO deactivation checkers) is enforced once unconditionally
+    // below for every session-bound key regardless of whether rolesJson is empty.
+    const roleIds = await resolveApiKeyRoleIds(em, record, record.tenantId ?? null, { skipOwnerEligibilityCheck: true })
     const roles = roleIds.length
       ? await em.find(Role, { id: { $in: roleIds }, deletedAt: null })
       : []
@@ -288,12 +306,15 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
     const keyOrganizationId = typeof record.organizationId === 'string' && record.organizationId.trim().length > 0
       ? record.organizationId.trim()
       : null
-    if (liveRoleIds.length && !keyOrganizationId && !record.sessionUserId) {
+    const keyTenantId = typeof record.tenantId === 'string' && record.tenantId.trim().length > 0
+      ? record.tenantId.trim()
+      : null
+    if (keyTenantId && liveRoleIds.length && !keyOrganizationId && !record.sessionUserId && !hasActingUser) {
       const superAcls = await em.find(
         RoleAcl,
         {
-          role: { id: { $in: liveRoleIds }, deletedAt: null },
-          tenantId: record.tenantId ?? null,
+          role: { id: { $in: liveRoleIds }, tenantId: keyTenantId, deletedAt: null },
+          tenantId: keyTenantId,
           isSuperAdmin: true,
           deletedAt: null,
         },
@@ -305,19 +326,6 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
         // An empty list means "inherit the key's own binding"; with no binding that is tenant-wide.
         return !organizations || organizations.length === 0 || organizations.includes('__all__')
       })
-    }
-
-    if (cache.shouldWriteLastUsed(record.id)) {
-      try {
-        await em.nativeUpdate(ApiKey, {
-          id: record.id,
-          tenantId: record.tenantId ?? null,
-          organizationId: record.organizationId ?? null,
-          deletedAt: null,
-        }, { lastUsedAt: new Date() })
-      } catch {
-        // best-effort update; ignore write failures
-      }
     }
 
     // Ephemeral session keys are always user-bound. Regular keys retain their
@@ -357,6 +365,17 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
         cache.setMiss(secret)
         return null
       }
+      if (
+        isSessionBoundKey
+        && !(await isSessionOwnerEligibleByCheckers(em, {
+          userId: actualUserId,
+          tenantId: user.tenantId ?? null,
+          organizationId: user.organizationId ?? null,
+        }))
+      ) {
+        cache.setMiss(secret)
+        return null
+      }
     } else {
       if (record.organizationId) {
         const organization = await em.findOne(Organization, { id: record.organizationId, deletedAt: null, isActive: true })
@@ -371,6 +390,31 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
       }
     }
 
+    if (hasActingUser && !isSessionBoundKey) {
+      const actingUser = await findOneWithDecryption(em, User, {
+        id: actingUserId,
+        tenantId: record.tenantId,
+        deletedAt: null,
+      }, { refresh: true }, { tenantId: record.tenantId ?? null, organizationId: record.organizationId ?? null })
+      if (!actingUser || (actingUser.tenantId ?? null) !== (record.tenantId ?? null)) {
+        cache.setMiss(secret)
+        return null
+      }
+    }
+
+    if (cache.shouldWriteLastUsed(record.id)) {
+      try {
+        await em.nativeUpdate(ApiKey, {
+          id: record.id,
+          tenantId: record.tenantId ?? null,
+          organizationId: record.organizationId ?? null,
+          deletedAt: null,
+        }, { lastUsedAt: new Date() })
+      } catch {
+        // best-effort update; ignore write failures
+      }
+    }
+
     const auth: Exclude<AuthContext, null> = {
       sub: `api_key:${record.id}`,
       tenantId: record.tenantId ?? null,
@@ -382,10 +426,10 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
       keyName: record.name,
       ...(actualUserId ? { userId: actualUserId } : {}),
     }
-    if (!isSessionBoundKey) {
+    if (!isSessionBoundKey && !hasActingUser) {
       regularApiKeyAuthContexts.add(auth)
       cache.setSuccess(secret, auth, record.expiresAt ? record.expiresAt.getTime() : null)
-    } else if (!verifiedSessionKeyId) {
+    } else if (isSessionBoundKey && !verifiedSessionKeyId) {
       cache.setSuccess(secret, { keyId: record.id, sessionBound: true }, record.expiresAt ? record.expiresAt.getTime() : null)
     }
     return auth
@@ -414,6 +458,7 @@ function extractApiKey(req: Request): string | null {
 
 async function resolveCanonicalInteractiveAuthContext(
   auth: AuthContext,
+  verifiedToken: string,
   existingContainer?: AppContainer,
 ): Promise<AuthContext> {
   if (!auth || auth.isApiKey) return auth
@@ -430,7 +475,7 @@ async function resolveCanonicalInteractiveAuthContext(
         ])
         const container = existingContainer ?? await createRequestContainer()
         const em = container.resolve('em') as EntityManager
-        return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'))
+        return await resolveCanonicalStaffAuthContext(em, auth, () => container.resolve<AuthService>('authService'), verifiedToken)
       } catch (err) {
         // A thrown error here means we could not check the token against the
         // database (DB down, pool exhausted, timeout). This is NOT the same as the
@@ -443,9 +488,15 @@ async function resolveCanonicalInteractiveAuthContext(
 }
 
 export async function resolveAuthFromCookiesDetailed(container?: AppContainer): Promise<AuthResolution> {
+  const rawCookieHeader = (await headers()).get('cookie')
+  if (readUniqueSessionCookieFromHeader(rawCookieHeader, STAFF_AUTH_COOKIE_NAME).status === 'duplicate') {
+    return { auth: null, status: 'invalid' }
+  }
   const cookieStore = await cookies()
-  const token = cookieStore.get('auth_token')?.value
-  if (!token) return { auth: null, status: 'missing' }
+  const tokenCookie = readUniqueSessionCookieFromStore(cookieStore, STAFF_AUTH_COOKIE_NAME)
+  if (tokenCookie.status === 'missing') return { auth: null, status: 'missing' }
+  if (tokenCookie.status === 'duplicate') return { auth: null, status: 'invalid' }
+  const token = tokenCookie.value
   try {
     const payload = verifyJwt(token) as AuthContext
     if (!payload) return { auth: null, status: 'invalid' }
@@ -453,7 +504,7 @@ export async function resolveAuthFromCookiesDetailed(container?: AppContainer): 
     // MFA-pending tokens are provisional: pages never complete the second factor, so they
     // must not resolve to an authenticated context anywhere in the RSC/page flow.
     if (isMfaPendingJwtPayload(payload)) return { auth: null, status: 'invalid' }
-    const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, container)
+    const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, token, container)
     if (!canonicalAuth) return { auth: null, status: 'invalid' }
     const tenantCookie = cookieStore.get(SELECTED_TENANT_COOKIE)?.value
     const orgCookie = cookieStore.get(SELECTED_ORGANIZATION_COOKIE)?.value
@@ -490,8 +541,12 @@ export async function resolveAuthFromRequestDetailed(req: Request): Promise<Auth
   let hadUnavailableResolution = false
   if (authHeader.toLowerCase().startsWith('bearer ')) token = authHeader.slice(7).trim()
   if (!token) {
-    const match = cookieHeader.match(/(?:^|;\s*)auth_token=([^;]+)/)
-    if (match) token = decodeScopeCookieValue(match[1]) ?? undefined
+    const cookieRead = readUniqueSessionCookieFromHeader(cookieHeader, STAFF_AUTH_COOKIE_NAME)
+    if (cookieRead.status === 'duplicate') {
+      hadInvalidInteractiveToken = true
+    } else if (cookieRead.status === 'present') {
+      token = cookieRead.value
+    }
   }
   if (token) {
     try {
@@ -506,7 +561,7 @@ export async function resolveAuthFromRequestDetailed(req: Request): Promise<Auth
         }
       }
       if (payload) {
-        const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload)
+        const canonicalAuth = await resolveCanonicalInteractiveAuthContext(payload, token)
         if (canonicalAuth) {
           return {
             auth: applySuperAdminScope(canonicalAuth, tenantCookie, orgCookie),

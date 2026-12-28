@@ -2,7 +2,7 @@ import { isOfflineModelReplay, ModelReplayError } from '../eval/modelReplay'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
-import { getAgentEntry, ensureAgentsLoaded } from '../sdk/defineAgent'
+import { resolveAgentRegistry } from '../sdk/agentRegistry'
 import { type AgentResult } from '../../data/validators'
 import { OpenCodeAgentRunner } from './openCodeAgentRunner'
 import { NativeAgentRunner } from './nativeAgentRunner'
@@ -10,12 +10,37 @@ import { getCurrentRunId } from './runContext'
 import { acquireAgentRunSlot, type AgentRunSlotRelease } from './admission'
 import { withAgentActor } from '../identity/agentWriteScope'
 import { registerAgentKindNoBypassSubscriber } from '../identity/agentNoBypassSubscriber'
-import { AgentCallSettingsUnsupportedError, AgentNotFoundError, AgentRunCancelledError } from './errors'
+import {
+  AgentCallSettingsUnsupportedError,
+  AgentNotFoundError,
+  AgentRunCancelledError,
+  ExternalRunnerUnavailableError,
+  ExternalRuntimeNotDeferrableError,
+} from './errors'
+import { ExternalAgentRunDispatcher } from './externalAgentRunner'
+import { getAgentRuntimeRunner } from './runnerRegistry'
 import { enforceAgentInvocable } from '../access/agentInvokeAccess'
 import { resolveRunAsForAgent } from '../identity/resolveRunAsForAgent'
 import type { AgentRunCtx } from './persistence'
 
 export type { AgentRunCtx } from './persistence'
+
+/**
+ * Refusals for an external-runtime agent, all raised BEFORE any run row or
+ * provider call: an eval replay (no simulation hook until Phase 8), per-call
+ * model settings (the hosted runtime owns its model), a nested delegation or a
+ * workflow caller that cannot wait for a deferred outcome, and a runner no
+ * package registered.
+ */
+function assertExternalRunAllowed(agentId: string, externalRunner: string | undefined, ctx: AgentRunCtx): void {
+  if (isOfflineModelReplay() || ctx.source === 'eval') throw new ModelReplayError('model_replay_unsupported_runtime')
+  if (ctx.callSettings && Object.keys(ctx.callSettings).length > 0) throw new AgentCallSettingsUnsupportedError(agentId)
+  if (ctx.parentRunId || getCurrentRunId()) throw new ExternalRuntimeNotDeferrableError(agentId)
+  if (ctx.workflowInstanceId && ctx.deferrable !== true) throw new ExternalRuntimeNotDeferrableError(agentId)
+  if (!externalRunner || !getAgentRuntimeRunner(externalRunner)) {
+    throw new ExternalRunnerUnavailableError(agentId, externalRunner ?? null)
+  }
+}
 
 export type AgentRuntimeDeps = {
   container: AwilixContainer
@@ -43,14 +68,19 @@ export class AgentRuntimeService {
   }
 
   async run(agentId: string, input: unknown, ctx: AgentRunCtx): Promise<AgentResult> {
-    await ensureAgentsLoaded()
-    const entry = getAgentEntry(agentId)
+    const agentRegistry = resolveAgentRegistry(this.container)
+    const entry = await agentRegistry.get(
+      agentId,
+      { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
+      { includeSensitive: true },
+    )
     if (!entry) throw new AgentNotFoundError(agentId)
     await enforceAgentInvocable(this.container, entry, ctx)
     if (entry.runtime === 'opencode' && isOfflineModelReplay()) throw new ModelReplayError('model_replay_unsupported_runtime')
     if (entry.runtime === 'opencode' && ctx.callSettings && Object.keys(ctx.callSettings).length > 0) {
       throw new AgentCallSettingsUnsupportedError(agentId)
     }
+    if (entry.runtime === 'external') assertExternalRunAllowed(agentId, entry.externalRunner, ctx)
     const runAs = ctx.runAs ?? (await resolveRunAsForAgent(this.container, { agentId, entry, ctx }))
     const runCtx: AgentRunCtx = runAs && !ctx.runAs ? { ...ctx, runAs } : ctx
 
@@ -63,6 +93,9 @@ export class AgentRuntimeService {
     // `em.flush()` bypass impossible at runtime. Unprincipalled (legacy/playground)
     // runs keep their prior behavior (no actor scope, guard never fires).
     const dispatch = (): Promise<AgentResult> => {
+      if (entry.runtime === 'external') {
+        return new ExternalAgentRunDispatcher({ container: this.container, commandBus: this.commandBus }).run(entry, input, runCtx)
+      }
       if (entry.runtime === 'opencode') {
         const runner = new OpenCodeAgentRunner({
           container: this.container,

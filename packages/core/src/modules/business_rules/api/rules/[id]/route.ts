@@ -1,11 +1,17 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { BusinessRule } from '../../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { ruleTypeSchema } from '../../../data/validators'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  resolveBusinessRulesDetailScope,
+  resolveRequestAuth,
+  type BusinessRulesRouteContext,
+} from '../../scope'
 
 const paramsSchema = z.object({
   id: z.string().uuid(),
@@ -40,8 +46,8 @@ const errorResponseSchema = z.object({
   error: z.string(),
 })
 
-export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
-  const auth = await getAuthFromRequest(_req)
+export async function GET(req: Request, ctx: BusinessRulesRouteContext<{ id?: string }>) {
+  const auth = await resolveRequestAuth(req, ctx)
   if (!auth) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -52,17 +58,34 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   }
 
   const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-
-  const rule = await em.findOne(BusinessRule, {
-    id: parse.data.id,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
-    deletedAt: null,
+  const resolvedScope = await resolveBusinessRulesDetailScope({
+    container,
+    auth,
+    request: req,
+    baseWhere: {
+      id: parse.data.id,
+      deletedAt: null,
+    },
+    notFoundKey: 'business_rules.errors.notFound',
+    notFoundFallback: 'Rule not found',
   })
+  if (!resolvedScope.ok) return resolvedScope.response
+
+  const em = container.resolve('em') as EntityManager
+  const rule = await findOneWithDecryption(
+    em,
+    BusinessRule,
+    resolvedScope.where,
+    undefined,
+    { tenantId: resolvedScope.tenantId, organizationId: resolvedScope.decryptOrganizationId },
+  )
 
   if (!rule) {
-    return NextResponse.json({ error: 'Rule not found' }, { status: 404 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('business_rules.errors.notFound', 'Rule not found') },
+      { status: 404 },
+    )
   }
 
   return NextResponse.json({

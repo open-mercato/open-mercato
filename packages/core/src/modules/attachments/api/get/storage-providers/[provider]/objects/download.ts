@@ -16,6 +16,8 @@ import {
 } from '../../../../../lib/security'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
+  createReservedPartitionDeniedResponse,
+  hasReservedStoragePartitionTarget,
   mapStorageProviderHttpError,
   resolveStorageProviderRequest,
 } from '../../../../../lib/storage-provider-http'
@@ -53,6 +55,9 @@ export async function GET(req: Request, ctx: RouteContext) {
   if (!parsed.success) {
     return NextResponse.json({ error: t('attachments.storageProviders.errors.invalidRequest', 'Object key is required.') }, { status: 400 })
   }
+  if (hasReservedStoragePartitionTarget({ namespace: parsed.data.namespace, key: parsed.data.key })) {
+    return createReservedPartitionDeniedResponse(t)
+  }
 
   const forceDownload = parseBooleanWithDefault(parsed.data.download, true)
   const fileName = path.posix.basename(parsed.data.key)
@@ -74,6 +79,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       return new NextResponse(webStream, {
         status: 200,
         headers: {
+          'Content-Security-Policy': "default-src 'none'; sandbox",
           'Content-Type': 'application/octet-stream',
           'Content-Disposition': buildAttachmentContentDisposition(fileName, 'attachment'),
           'X-Content-Type-Options': 'nosniff',
@@ -87,13 +93,15 @@ export async function GET(req: Request, ctx: RouteContext) {
       namespace: parsed.data.namespace,
     })
     const safeMimeType = detectAttachmentMimeType(buffer, fileName, contentType ?? null)
-    const disposition: 'attachment' | 'inline' =
-      !forceDownload && canRenderInlineAttachment(safeMimeType) ? 'inline' : 'attachment'
+    const renderInline = !forceDownload && canRenderInlineAttachment(safeMimeType)
+    const disposition: 'attachment' | 'inline' = renderInline ? 'inline' : 'attachment'
+    const responseContentType = renderInline ? safeMimeType : 'application/octet-stream'
 
     return new NextResponse(new Uint8Array(buffer), {
       status: 200,
       headers: {
-        'Content-Type': safeMimeType,
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Content-Type': responseContentType,
         'Content-Length': String(buffer.length),
         'Content-Disposition': buildAttachmentContentDisposition(fileName, disposition),
         'X-Content-Type-Options': 'nosniff',

@@ -216,6 +216,25 @@ describe('ingestTrace — forensic completed_at (null-only)', () => {
     const second = storeFor(AgentRun).find((row) => row.externalRunId === 'run-ext-2')!
     expect(second.completedAt ?? null).toBeNull()
   })
+
+  it('leaves completed_at null for a run still waiting on an external runtime', async () => {
+    const { em, storeFor } = createFakeEm()
+    await ingestTrace(em, SCOPE, { ...basePayload(), status: 'running' as const })
+    const run = storeFor(AgentRun)[0]
+    run.status = 'waiting_external'
+    const { status: _status, ...withoutStatus } = basePayload()
+    withoutStatus.spans.push({
+      externalSpanId: 'span-voice-turn',
+      sequence: 2,
+      name: 'turn',
+      kind: 'tool' as const,
+      startedAt: '2026-06-23T00:00:04.000Z',
+      endedAt: '2026-06-23T00:00:05.500Z',
+    })
+    await ingestTrace(em, SCOPE, withoutStatus)
+    expect(run.status).toBe('waiting_external')
+    expect(run.completedAt ?? null).toBeNull()
+  })
 })
 
 describe('ingestTrace — artifact offload (F1)', () => {

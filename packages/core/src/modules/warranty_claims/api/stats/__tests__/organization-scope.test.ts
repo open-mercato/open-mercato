@@ -54,10 +54,6 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
-jest.mock('../../../lib/settings', () => ({
-  resolveEffectiveWarrantyClaimSettings: jest.fn(async () => ({ slaAtRiskThresholdPct: 75 })),
-}))
-
 import { GET } from '../route'
 
 describe('warranty claims stats organization scope', () => {
@@ -76,7 +72,8 @@ describe('warranty claims stats organization scope', () => {
         typeof (value as { toOperationNode?: unknown })?.toOperationNode === 'function')
       .map((value) => JSON.stringify(value.toOperationNode()))
       .filter((node) => node.includes('false'))
-    expect(falsePredicates.length).toBeGreaterThan(0)
+    expect(db.selectFrom).toHaveBeenCalledTimes(5)
+    expect(falsePredicates).toHaveLength(db.selectFrom.mock.calls.length)
     expect(JSON.stringify(await response.json())).not.toContain(organizationId)
   })
 })

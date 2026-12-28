@@ -810,6 +810,7 @@ describe('attachments API', () => {
         organizationId: 'org',
         tenantId: 't1',
         fileName: ' doc.pdf ',
+        mimeType: 'application/pdf',
         url: 'http://cdn.local/doc.pdf',
         fileSize: 10,
         createdAt: '2024-01-01T00:00:00.000Z',
@@ -825,15 +826,129 @@ describe('attachments API', () => {
     expect(payload.items[0]).toEqual(
       expect.objectContaining({
         id: 'att-1',
+        mimeType: 'application/pdf',
         tags: ['primary'],
         assignments: [{ type: 'catalog.products', id: 'prod-1' }],
-        thumbnailUrl: expect.stringContaining('att-1'),
       }),
     )
+    expect(payload.items[0].thumbnailUrl).toBeUndefined()
     expect(mockEm.find).toHaveBeenCalledWith(
       expect.any(Function),
       expect.objectContaining({ entityId: 'example:todo', recordId: 'r1' }),
       expect.any(Object),
+    )
+  })
+
+  it('returns thumbnailUrl only for inline-renderable image attachments via GET', async () => {
+    const { GET: list } = await loadHandlers()
+    mockEm.find.mockResolvedValue([
+      {
+        id: 'att-pdf',
+        entityId: 'example:todo',
+        recordId: 'r1',
+        organizationId: 'org',
+        tenantId: 't1',
+        fileName: 'base-sample.pdf',
+        mimeType: 'application/pdf',
+        url: '/api/attachments/file/att-pdf',
+        fileSize: 120,
+        createdAt: '2024-01-01T00:00:00.000Z',
+        partitionCode: 'privateAttachments',
+        storageMetadata: {},
+      },
+      {
+        id: 'att-svg',
+        entityId: 'example:todo',
+        recordId: 'r1',
+        organizationId: 'org',
+        tenantId: 't1',
+        fileName: 'vector.svg',
+        mimeType: 'image/svg+xml',
+        url: '/api/attachments/file/att-svg',
+        fileSize: 80,
+        createdAt: '2024-01-01T00:00:00.000Z',
+        partitionCode: 'privateAttachments',
+        storageMetadata: {},
+      },
+      {
+        id: 'att-unknown',
+        entityId: 'example:todo',
+        recordId: 'r1',
+        organizationId: 'org',
+        tenantId: 't1',
+        fileName: 'notes.bin',
+        mimeType: null,
+        url: '/api/attachments/file/att-unknown',
+        fileSize: 40,
+        createdAt: '2024-01-01T00:00:00.000Z',
+        partitionCode: 'privateAttachments',
+        storageMetadata: {},
+      },
+      {
+        id: 'att-png',
+        entityId: 'example:todo',
+        recordId: 'r1',
+        organizationId: 'org',
+        tenantId: 't1',
+        fileName: 'photo.png',
+        mimeType: 'image/png',
+        url: '/api/attachments/file/att-png',
+        fileSize: 240,
+        createdAt: '2024-01-01T00:00:00.000Z',
+        partitionCode: 'privateAttachments',
+        storageMetadata: {},
+      },
+      {
+        id: 'att-webp',
+        entityId: 'example:todo',
+        recordId: 'r1',
+        organizationId: 'org',
+        tenantId: 't1',
+        fileName: 'banner.webp',
+        mimeType: 'IMAGE/WEBP',
+        url: '/api/attachments/file/att-webp',
+        fileSize: 300,
+        createdAt: '2024-01-01T00:00:00.000Z',
+        partitionCode: 'privateAttachments',
+        storageMetadata: {},
+      },
+    ])
+
+    const req = new Request('http://x/api/attachments?entityId=example:todo&recordId=r1')
+    const res = await list(req)
+    expect(res.status).toBe(200)
+    const payload = await res.json()
+    const byId = new Map(payload.items.map((item: { id: string; thumbnailUrl?: string }) => [item.id, item]))
+    expect(byId.get('att-pdf')?.thumbnailUrl).toBeUndefined()
+    expect(byId.get('att-svg')?.thumbnailUrl).toBeUndefined()
+    expect(byId.get('att-unknown')?.thumbnailUrl).toBeUndefined()
+    expect(byId.get('att-png')?.thumbnailUrl).toBe('/api/attachments/image/att-png/photo.png?width=320&height=320')
+    expect(byId.get('att-webp')?.thumbnailUrl).toBe('/api/attachments/image/att-webp/banner.webp?width=320&height=320')
+  })
+
+  it('returns thumbnailUrl only for inline-renderable image uploads via POST', async () => {
+    const { POST: upload } = await loadHandlers()
+
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34])
+    const pdfFile = new File([pdfBytes], 'base-sample.pdf', { type: 'application/pdf' })
+    const pdfRes = await upload(new Request('http://x/api/attachments', {
+      method: 'POST',
+      body: fdWith(pdfFile, { fieldKey: '' }) as any,
+    }))
+    expect(pdfRes.status).toBe(200)
+    const pdfPayload = await pdfRes.json()
+    expect(pdfPayload.item.thumbnailUrl).toBeUndefined()
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const pngFile = new File([pngBytes], 'photo.png', { type: 'image/png' })
+    const pngRes = await upload(new Request('http://x/api/attachments', {
+      method: 'POST',
+      body: fdWith(pngFile, { fieldKey: '' }) as any,
+    }))
+    expect(pngRes.status).toBe(200)
+    const pngPayload = await pngRes.json()
+    expect(pngPayload.item.thumbnailUrl).toBe(
+      `/api/attachments/image/${pngPayload.item.id}/photo.png?width=320&height=320`,
     )
   })
 

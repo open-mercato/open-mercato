@@ -33,6 +33,7 @@ function setup(requireWriteDek: (tenantId: string) => Promise<unknown>) {
   }
   const container = {
     resolve: (name: string) => {
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: true }) }
       if (name === 'dataEngine') return dataEngine
       if (name === 'tenantEncryptionService') return service
       throw new Error(`[internal] Unexpected DI key: ${name}`)
@@ -100,6 +101,7 @@ describe('directory.tenants.create provisions the DEK before the tenant row (D10
     const actionLog = jest.fn(async () => null)
     const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
     container.register({
+      rbacService: asValue({ loadAcl: async () => ({ isSuperAdmin: true }) }),
       tenantEncryptionService: asValue(new TenantDataEncryptionService({ execute: async () => [] } as never, { kms, isolatedKeyCache: true })),
       dataEngine: asValue({ createOrmEntity, flushOrmEntityChanges: jest.fn(async () => {}) }),
       actionLogService: asValue({ log: actionLog }),
@@ -157,6 +159,7 @@ describe('directory.tenants.create with a replacement service that implements on
     }
     const container = {
       resolve: (name: string) => {
+        if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: true }) }
         if (name === 'dataEngine') return dataEngine
         if (name === 'tenantEncryptionService') return replacement
         throw new Error(`[internal] Unexpected DI key: ${name}`)

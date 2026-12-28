@@ -231,8 +231,10 @@ export async function GET(req: Request) {
   if (!effectiveTenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
-  const resolvedVocabulary = await resolveDealStatusVocabulary(container, effectiveTenantId)
+  const [orgFilterIds, resolvedVocabulary] = await Promise.all([
+    resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId }),
+    resolveDealStatusVocabulary(container, effectiveTenantId),
+  ])
 
   const rangeParam = summaryRangeSchema.safeParse(new URL(req.url).searchParams.get('range'))
   const range = rangeParam.success ? rangeParam.data : DEFAULT_SUMMARY_RANGE
@@ -242,14 +244,9 @@ export async function GET(req: Request) {
   const { current: currentQuarter, previous: previousQuarter, trailingMonths } = resolveSummaryWindows(range, today)
   const seriesStart = trailingMonths[0]?.start ?? currentQuarter.start
 
-  const baseCurrencyCode = await resolveOptionalBaseCurrencyCode(
-    container,
-    effectiveTenantId,
-    orgFilterIds,
-  )
-
-  const { openRows, inflowRows: allInflowRows, wonRows: allWonRows, winLossRows, seriesRows, inflowSeriesRows, wonSeriesRows, attentionCount } =
-    await loadDealsSummaryQueryRows({
+  const [baseCurrencyCode, rows] = await Promise.all([
+    resolveOptionalBaseCurrencyCode(container, effectiveTenantId, orgFilterIds),
+    loadDealsSummaryQueryRows({
       em,
       tenantId: effectiveTenantId,
       organizationIds: orgFilterIds,
@@ -257,7 +254,9 @@ export async function GET(req: Request) {
       previousQuarter,
       seriesStart,
       vocabulary: resolvedVocabulary.vocabulary,
-    })
+    }),
+  ])
+  const { openRows, inflowRows: allInflowRows, wonRows: allWonRows, winLossRows, seriesRows, inflowSeriesRows, wonSeriesRows, attentionCount } = rows
 
   const inflowRows = allInflowRows.filter(hasWindowActivity)
   const wonRows = allWonRows.filter(hasWindowActivity)

@@ -5,10 +5,12 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   STORAGE_NAMESPACE_PATTERN,
   STORAGE_PROVIDER_SERVICE_DI_KEY,
+  sanitizeStorageFileName,
   type StorageObjectVisibility,
   type StorageProviderService,
 } from '@open-mercato/shared/lib/storage/storage-service'
 import {
+  canRenderInlineAttachment,
   detectAttachmentMimeType,
   hasDangerousExecutableExtension,
   isActiveContentAttachment,
@@ -21,6 +23,8 @@ import {
 } from '../../../../lib/upload-limits'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
+  createReservedPartitionDeniedResponse,
+  isReservedSystemPartitionCode,
   mapStorageProviderHttpError,
   resolveStorageProviderRequest,
 } from '../../../../lib/storage-provider-http'
@@ -97,6 +101,9 @@ export async function POST(req: Request, ctx: RouteContext) {
 
   const namespaceRaw = form.get('namespace')
   const namespace = typeof namespaceRaw === 'string' ? namespaceRaw.trim() : ''
+  if (isReservedSystemPartitionCode(namespace)) {
+    return createReservedPartitionDeniedResponse(t)
+  }
   if (!STORAGE_NAMESPACE_PATTERN.test(namespace) || namespace === 'public') {
     return NextResponse.json(
       { error: t('attachments.storageProviders.errors.invalidNamespace', 'Invalid storage namespace.') },
@@ -119,8 +126,9 @@ export async function POST(req: Request, ctx: RouteContext) {
     typeof fileNameOverride === 'string' && fileNameOverride.trim().length > 0
       ? fileNameOverride.trim()
       : file.name || 'upload'
+  const safeFileName = sanitizeStorageFileName(fileName)
 
-  if (hasDangerousExecutableExtension(fileName)) {
+  if (hasDangerousExecutableExtension(fileName) || hasDangerousExecutableExtension(safeFileName)) {
     return NextResponse.json(
       { error: t('attachments.errors.dangerousExecutable', 'Executable file types are not allowed.') },
       { status: 400 },
@@ -143,13 +151,19 @@ export async function POST(req: Request, ctx: RouteContext) {
     )
   }
 
-  const trustedMimeType = detectAttachmentMimeType(buffer, fileName, file.type || null)
-  if (isActiveContentAttachment(buffer, fileName, trustedMimeType)) {
+  const detectedMimeType = detectAttachmentMimeType(buffer, safeFileName, file.type || null)
+  if (
+    isActiveContentAttachment(buffer, fileName, detectedMimeType) ||
+    isActiveContentAttachment(buffer, safeFileName, detectedMimeType)
+  ) {
     return NextResponse.json(
       { error: t('attachments.errors.activeContentBlocked', 'Active content uploads are not allowed.') },
       { status: 400 },
     )
   }
+  const storedContentType = canRenderInlineAttachment(detectedMimeType)
+    ? detectedMimeType
+    : 'application/octet-stream'
 
   try {
     const storage = resolved.ctx.container.resolve<StorageProviderService>(STORAGE_PROVIDER_SERVICE_DI_KEY)
@@ -160,9 +174,9 @@ export async function POST(req: Request, ctx: RouteContext) {
     })
     const stored = await client.putObject({
       namespace,
-      fileName,
+      fileName: safeFileName,
       buffer,
-      contentType: trustedMimeType,
+      contentType: storedContentType,
       visibility,
     })
     return NextResponse.json(stored, { status: 201 })

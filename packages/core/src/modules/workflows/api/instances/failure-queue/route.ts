@@ -9,13 +9,15 @@
  * filters are ANDed, and this is a union.
  */
 
+import { reportErrorSafely } from '../../../lib/report-error-safely'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NextRequest, NextResponse } from 'next/server'
 import { WORKFLOW_LIST_MAX_OFFSET, WORKFLOW_LIST_OFFSET_ERROR } from '../../../data/pagination'
 import { z } from 'zod'
 import { raw } from '@mikro-orm/core'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth } from '../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { WorkflowInstance } from '../../../data/entities'
@@ -67,11 +69,11 @@ function toTriageInput(instance: WorkflowInstance, translate?: IssueMessageTrans
   }
 }
 
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -103,6 +105,7 @@ export async function GET(request: NextRequest) {
       // an operator must triage — and replaying one from here would start a
       // REAL instance from a dry-run's context. The run list has excluded dry
       // runs by default since spec §8.2; this union missed the same filter.
+      deletedAt: null,
       isDryRun: false,
       // A `partial_failure` reached END and was written COMPLETED, so neither
       // the status arm nor the attention arm reaches it — and a run nobody
@@ -118,10 +121,10 @@ export async function GET(request: NextRequest) {
 
     // Grouping first, over a bounded scan, so the group counts describe the
     // same set the caller is paging through.
-    const scanned = (await em.find(WorkflowInstance, where, {
+    const scanned = (await findWithDecryption(em, WorkflowInstance, where, {
       orderBy: { createdAt: 'DESC', id: 'DESC' },
       limit: FAILURE_GROUP_SCAN_LIMIT,
-    })) as WorkflowInstance[]
+    }, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })) as WorkflowInstance[]
     const { translate } = await resolveTranslations()
     const scannedInputs = scanned.map((instance) => toTriageInput(instance, translate))
     const groups = groupFailures(scannedInputs)
@@ -135,8 +138,17 @@ export async function GET(request: NextRequest) {
       ? rows.length
       : await em.count(WorkflowInstance, where)
 
+    const data = !errorGroup && offset + limit > FAILURE_GROUP_SCAN_LIMIT
+      ? await findWithDecryption(
+        em,
+        WorkflowInstance,
+        where,
+        { orderBy: { createdAt: 'DESC', id: 'DESC' }, limit, offset },
+        { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null },
+      )
+      : rows.slice(offset, offset + limit)
     return NextResponse.json({
-      data: rows.slice(offset, offset + limit),
+      data,
       groups,
       grouping: {
         scannedCount: scanned.length,
@@ -152,6 +164,7 @@ export async function GET(request: NextRequest) {
     })
   } catch (error) {
     logger.error('Error listing the workflow failure queue', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.instances_failure_queue.get' })
     return NextResponse.json({ error: 'Failed to list the workflow failure queue' }, { status: 500 })
   }
 }

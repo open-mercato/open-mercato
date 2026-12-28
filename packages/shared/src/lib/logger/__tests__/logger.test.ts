@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import pino from 'pino'
 import {
   createLogger,
@@ -612,6 +614,22 @@ describe('structured logging facade', () => {
         expect(chunks[0]).toContain('\x1b[2m')
       } finally {
         stdoutStream.isTTY = originalIsTty
+      }
+    })
+
+    it('avoids direct process.stdout/process.stderr member expressions for Edge Runtime compatibility', () => {
+      const source = fs.readFileSync(path.join(__dirname, '../transport.pretty.ts'), 'utf8')
+      expect(source).not.toMatch(/\bprocess\.(stdout|stderr)\b/)
+    })
+
+    it('no-ops safely when the destination stream is unavailable', () => {
+      const descriptor = Object.getOwnPropertyDescriptor(process, 'stdout')
+      expect(descriptor?.configurable).toBe(true)
+      Object.defineProperty(process, 'stdout', { value: undefined, configurable: true })
+      try {
+        expect(() => createPrettyLogger('missing-stream-ns').info('ignored')).not.toThrow()
+      } finally {
+        if (descriptor) Object.defineProperty(process, 'stdout', descriptor)
       }
     })
   })

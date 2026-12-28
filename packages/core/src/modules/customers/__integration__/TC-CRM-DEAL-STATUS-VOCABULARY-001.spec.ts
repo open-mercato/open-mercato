@@ -359,7 +359,7 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
       await expectIds('/api/customers/deals/map', wonQuery, wonIds)
       await expectAggregateCount(wonIds.length)
       await expectCompanyMetrics(1, 3)
-      await expectSummaryMetrics(3, 75)
+      await expectSummaryMetrics(1, 50)
       await expectEnrichedCompanyMetrics(300, 'open')
       const advancedQuery = new URLSearchParams(baseQuery)
       advancedQuery.set('filter[v]', '2')
@@ -427,7 +427,7 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
       const dealId = await createDealFixture(request, managerToken, { title: `Signed ${randomUUID()}`, companyIds: [companyId], status: 'acquired' })
       fixtures.push({ path: '/api/customers/deals', id: dealId })
       const originalDeal = await readDealSnapshot(request, managerToken, dealId)
-      expect(originalDeal).toMatchObject({ status: 'acquired', closureOutcome: null })
+      expect(originalDeal).toMatchObject({ status: 'acquired', closureOutcome: 'won' })
       await expectStatusFilter(request, managerToken, companyId, 'win', [dealId])
       await expectCompanyClassification(request, managerToken, companyId, 0, 1)
       const deletedId = await createDealFixture(request, managerToken, { title: `Deleted ${randomUUID()}`, companyIds: [companyId], status: 'acquired' })
@@ -475,8 +475,8 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
         expect(await readDealSnapshot(request, managerToken, dealId)).toEqual(originalDeal)
         expect(await readDealSnapshot(request, secondToken, secondDealId)).toEqual(originalSecondDeal)
         await expectStatusFilter(request, managerToken, companyId, 'win', [])
-        await expectCompanyClassification(request, managerToken, companyId, 1, 0)
-        await expectCompanyClassification(request, secondToken, secondCompanyId, 1, 0)
+        await expectCompanyClassification(request, managerToken, companyId, 0, 1)
+        await expectCompanyClassification(request, secondToken, secondCompanyId, 0, 1)
       } finally {
         await setViewerFeatures(request, ['customers.deals.view'])
       }
@@ -538,10 +538,10 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
       expect(await Promise.all(dealIds.map((id) => readDealSnapshot(request, managerToken, id)))).toEqual(originalDeals)
       await expectStatusFilter(request, managerToken, companyId, 'win', [dealIds[0]])
       await expectStatusFilter(request, managerToken, companyId, 'lost', [dealIds[1]])
-      await expectCompanyClassification(request, managerToken, companyId, 0, 1)
+      await expectCompanyClassification(request, managerToken, companyId, 0, 2)
       const summary = await apiRequest(request, 'GET', '/api/customers/deals/summary', { token: managerToken })
       expect(summary.status()).toBe(200)
-      expect(await readJsonSafe(summary)).toMatchObject({ wonThisQuarter: { dealsClosed: 2 }, winRate: { value: 67 } })
+      expect(await readJsonSafe(summary)).toMatchObject({ wonThisQuarter: { dealsClosed: 1 }, winRate: { value: 100 } })
       const staleVersion = await apiRequest(request, 'PUT', SETTINGS_PATH, {
         token: managerToken, data: { vocabulary: null }, headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: current.updatedAt! },
       })
@@ -561,7 +561,7 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
       expect(appliedReset.status()).toBe(200)
       expect(await Promise.all(dealIds.map((id) => readDealSnapshot(request, managerToken, id)))).toEqual(originalDeals)
       await expectStatusFilter(request, managerToken, companyId, 'win', [])
-      await expectCompanyClassification(request, managerToken, companyId, 3, 0)
+      await expectCompanyClassification(request, managerToken, companyId, 2, 1)
       const resetSummary = await apiRequest(request, 'GET', '/api/customers/deals/summary', { token: managerToken })
       expect(resetSummary.status()).toBe(200)
       expect(await readJsonSafe(resetSummary)).toMatchObject({ wonThisQuarter: { dealsClosed: 1 }, winRate: { value: 100 } })
@@ -579,7 +579,7 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
       const dealId = await createDealFixture(request, managerToken, { title: `Undo signed ${randomUUID()}`, companyIds: [companyId], status: 'acquired' })
       fixtures.push({ path: '/api/customers/deals', id: dealId })
       const originalDeal = await readDealSnapshot(request, managerToken, dealId)
-      expect(originalDeal).toMatchObject({ status: 'acquired', closureOutcome: null })
+      expect(originalDeal).toMatchObject({ status: 'acquired', closureOutcome: 'won' })
       await expectStatusFilter(request, managerToken, companyId, 'win', [dealId])
       await expectCompanyClassification(request, managerToken, companyId, 0, 1)
       const logs = await apiRequest(request, 'GET', `/api/audit_logs/audit-logs/actions?resourceKind=customers.deal_status_vocabulary&resourceId=${tenantId}&undoableOnly=true`, { token: managerToken, headers: { Cookie: 'om_selected_org=__all__' } })
@@ -599,7 +599,7 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
       expect((await readSettings(request, managerToken)).source).not.toBe('tenant')
       expect(await readDealSnapshot(request, managerToken, dealId)).toEqual(originalDeal)
       await expectStatusFilter(request, managerToken, companyId, 'win', [])
-      await expectCompanyClassification(request, managerToken, companyId, 1, 0)
+      await expectCompanyClassification(request, managerToken, companyId, 0, 1)
     } finally {
       await cleanupFixtures(request, managerToken, fixtures)
     }
@@ -618,7 +618,7 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
       fixtures.push({ path: '/api/customers/addresses', id: expectId((await readJsonSafe<{ id: string }>(address))?.id, 'Address fixture has an id') })
       const ids: string[] = []
       for (const status of ['  sIgNeD  ', '\t\u00a0sIgNeD\n', 'Custom Review', ' CUSTOM REVIEW ', 'open']) {
-        const id = await createDealFixture(request, managerToken, { title: `Historical ${status} ${randomUUID()}`, companyIds: [companyId], status, closureOutcome: status === 'open' ? 'won' : undefined })
+        const id = await createDealFixture(request, managerToken, { title: `Historical ${status} ${randomUUID()}`, companyIds: [companyId], status: status === 'open' ? undefined : status, closureOutcome: status === 'open' ? 'won' : undefined })
         ids.push(id)
         fixtures.push({ path: '/api/customers/deals', id })
       }
@@ -647,10 +647,10 @@ test.describe('TC-CRM-DEAL-STATUS-VOCABULARY-001: tenant vocabulary', () => {
         const body = await readJsonSafe<{ perStage: Array<{ count: number }> }>(aggregate)
         expect(body?.perStage.reduce((count, stage) => count + stage.count, 0)).toBe(expectedCount)
       }
-      await expectCompanyClassification(request, managerToken, companyId, 3, 2)
+      await expectCompanyClassification(request, managerToken, companyId, 2, 3)
       const summary = await apiRequest(request, 'GET', '/api/customers/deals/summary', { token: managerToken })
       expect(summary.status()).toBe(200)
-      expect(await readJsonSafe(summary)).toMatchObject({ wonThisQuarter: { dealsClosed: 3 } })
+      expect(await readJsonSafe(summary)).toMatchObject({ wonThisQuarter: { dealsClosed: 1 } })
       for (const [statusScope, expected] of [['open', 2], ['all', 5]] as const) {
         const data = buildPipelineDataRequest({ dateRange: 'last_30_days', statusScope }, vocabulary)
         const response = await apiRequest(request, 'POST', '/api/dashboards/widgets/data', { token: managerToken, data: { ...data, metric: { field: 'id', aggregate: 'count' } } })

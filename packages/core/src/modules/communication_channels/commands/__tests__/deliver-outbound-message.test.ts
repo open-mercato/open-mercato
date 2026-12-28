@@ -17,7 +17,7 @@ jest.mock('../../lib/outbound-routing', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
-  findWithDecryption: jest.fn(),
+  findWithDecryption: jest.fn(async () => []),
 }))
 
 jest.mock('../../events', () => ({
@@ -40,7 +40,7 @@ jest.mock('../../lib/thread-token', () => ({
 import deliverOutboundMessageCommand, {
   COMMUNICATION_CHANNELS_DELIVER_OUTBOUND_COMMAND_ID,
 } from '../deliver-outbound-message'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitCommunicationChannelsEvent } from '../../events'
 import { ExternalMessage } from '../../data/entities'
 import { AcceptedOutboundPersistenceError } from '../../lib/accepted-outbound-delivery'
@@ -53,6 +53,7 @@ import {
 } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const mockFindOne = findOneWithDecryption as jest.MockedFunction<typeof findOneWithDecryption>
+const mockFind = findWithDecryption as jest.MockedFunction<typeof findWithDecryption>
 const mockEmit = emitCommunicationChannelsEvent as jest.MockedFunction<typeof emitCommunicationChannelsEvent>
 const mockBuildBodyFooter = buildBodyFooter as jest.MockedFunction<typeof buildBodyFooter>
 
@@ -138,6 +139,8 @@ describe('deliverOutboundMessageCommand — idempotency (no double-send)', () =>
       execute: jest.fn(async (sql: string) =>
         sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
       ),
+      nativeUpdate: jest.fn(async () => 0),
+      count: jest.fn(async () => 0),
     }
     em.fork = () => em
     return {
@@ -202,6 +205,8 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
       execute: jest.fn(async (sql: string) =>
         sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
       ),
+      nativeUpdate: jest.fn(async () => 0),
+      count: jest.fn(async () => 0),
     }
     em.fork = () => em
     em.transactional = jest.fn((callback: (tx: unknown) => Promise<unknown>) => callback(em))
@@ -279,7 +284,8 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
         deliveryStatus: 'failed',
         channelMetadata: { to: ['qa@example.test'], lastError: 'email_delivery_disabled', transient: false },
       })
-      expect(em.flush).toHaveBeenCalledTimes(1)
+      expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('delivery_outcome_unknown'), expect.any(Array))
+      expect(em.flush).not.toHaveBeenCalled()
       expect(mockEmit).toHaveBeenCalledTimes(1)
       expect(mockEmit).toHaveBeenCalledWith(
         'communication_channels.message.delivery_failed',
@@ -292,6 +298,44 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     } finally {
       originalEnv.restore()
     }
+  })
+
+  it('records a permanent provider_is_tenant_scoped failure for a legacy personal channel on a tenant-scoped adapter', async () => {
+    const { ctx, em, channel, adapter } = makeCtx({})
+    channel.providerKey = 'ses'
+    channel.userId = 'u-1'
+    ;(adapter as Record<string, unknown>).channelScope = 'tenant'
+    const link = { id: 'link-1', deliveryStatus: 'pending', channelMetadata: { to: ['qa@example.test'] } }
+    primeFinds(channel, link)
+    jest.mocked(refreshCredentialsIfNeeded).mockClear()
+
+    const result = await deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } },
+      ctx,
+    )
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      channelLinkId: 'link-1',
+      error: 'provider_is_tenant_scoped',
+      transient: false,
+      requiresReauth: false,
+    })
+    expect(link).toMatchObject({
+      deliveryStatus: 'failed',
+      channelMetadata: { to: ['qa@example.test'], lastError: 'provider_is_tenant_scoped', transient: false },
+    })
+    expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('delivery_outcome_unknown'), expect.any(Array))
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(mockEmit).toHaveBeenCalledTimes(1)
+    expect(mockEmit).toHaveBeenCalledWith(
+      'communication_channels.message.delivery_failed',
+      expect.objectContaining({ error: 'provider_is_tenant_scoped', transient: false, tenantId: TENANT, organizationId: ORG }),
+      { persistent: true },
+    )
+    expect(refreshCredentialsIfNeeded).not.toHaveBeenCalled()
+    expect(adapter.convertOutbound).not.toHaveBeenCalled()
+    expect(adapter.sendMessage).not.toHaveBeenCalled()
   })
 
   it('persists a non-null external_message_id on the outbound link (H1)', async () => {
@@ -920,6 +964,8 @@ describe('deliverOutboundMessageCommand — outbound reply threading', () => {
       execute: jest.fn(async (sql: string) =>
         sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
       ),
+      nativeUpdate: jest.fn(async () => 0),
+      count: jest.fn(async () => 0),
     }
     em.fork = () => em
     const adapter = {
@@ -989,12 +1035,14 @@ describe('deliverOutboundMessageCommand — outbound reply threading', () => {
 
   it('hands a threading adapter the parent message external id', async () => {
     primeFinds(PARENT_MSG)
-    mockFindOne
-      .mockResolvedValueOnce({
+    mockFind
+      .mockResolvedValueOnce([] as never) // participants of the delivered message
+      .mockResolvedValueOnce([{
         id: 'link-parent',
         externalMessageId: PARENT_EXTERNAL_ROW,
         externalConversationId: 'conv-1',
-      } as never) // parent link
+      }] as never) // parent links
+    mockFindOne
       .mockResolvedValueOnce({
         id: PARENT_EXTERNAL_ROW,
         externalMessageId: PARENT_SNOWFLAKE,
@@ -1088,6 +1136,13 @@ describe('deliverOutboundMessageCommand — outbound reply threading', () => {
 
   it('does not let caller-supplied link metadata override the hub-resolved parent', async () => {
     mockFindOne.mockReset()
+    mockFind
+      .mockResolvedValueOnce([] as never) // participants of the delivered message
+      .mockResolvedValueOnce([{
+        id: 'link-parent',
+        externalMessageId: PARENT_EXTERNAL_ROW,
+        externalConversationId: 'conv-1',
+      }] as never) // parent links
     mockFindOne
       .mockResolvedValueOnce({
         id: 'msg-1',
@@ -1117,11 +1172,6 @@ describe('deliverOutboundMessageCommand — outbound reply threading', () => {
         userId: 'u-1',
         credentialsRef: null,
         status: 'connected',
-      } as never)
-      .mockResolvedValueOnce({
-        id: 'link-parent',
-        externalMessageId: PARENT_EXTERNAL_ROW,
-        externalConversationId: 'conv-1',
       } as never)
       .mockResolvedValueOnce({
         id: PARENT_EXTERNAL_ROW,
@@ -1221,6 +1271,8 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
     rollback?: jest.Mock
     execute?: jest.Mock
     getConnection?: () => { execute: jest.Mock }
+    nativeUpdate: jest.Mock
+    count: jest.Mock
     fork?: () => unknown
     transactional?: (callback: (tx: unknown) => Promise<unknown>) => Promise<unknown>
   }
@@ -1245,6 +1297,8 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
       execute: jest.fn(async (sql: string) =>
         sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
       ),
+      nativeUpdate: jest.fn(async () => 0),
+      count: jest.fn(async () => 0),
     }
     em.fork = () => em
     em.transactional = (callback) => callback(em)
@@ -1453,6 +1507,8 @@ describe('deliverOutboundMessageCommand: provider ids of the sent message', () =
       execute: jest.fn(async (sql: string) =>
         sql.includes('SELECT delivery_status') ? [{ delivery_status: 'pending' }] : [{ id: 'link-1' }],
       ),
+      nativeUpdate: jest.fn(async () => 0),
+      count: jest.fn(async () => 0),
     }
     const adoptionFork: Pick<TestEm, 'flush' | 'transactional'> = {
       flush: jest.fn(async () => {
@@ -1669,10 +1725,14 @@ describe('deliverOutboundMessageCommand — redelivery claim and providerMessage
             if (item.entity === ExternalMessage) createdExternalMessages.push(item.data)
           }
         }),
+        nativeUpdate: jest.fn(async () => 0),
+        count: jest.fn(async () => 0),
         execute: jest.fn(async (sql: string, params: unknown[] = []) => {
           if (sql.includes('SELECT delivery_status')) {
             return [{ delivery_status: row.deliveryStatus }]
           }
+          if (sql.includes("channel_metadata->>'lastError' IS DISTINCT FROM 'delivery_outcome_unknown'") &&
+            row.deliveryStatus === 'failed' && row.channelMetadata?.lastError === 'delivery_outcome_unknown') return []
           if (sql.includes("SET delivery_status = 'pending'")) {
             const [claimToken, expiresAtIso, , , , , nowIso] = params as string[]
             const meta = row.channelMetadata ?? {}
@@ -1691,8 +1751,11 @@ describe('deliverOutboundMessageCommand — redelivery claim and providerMessage
             }
             return [{ id: row.id }]
           }
-          if (sql.includes("SET delivery_status = 'failed'")) {
-            const [metadataJson, , , , , claimToken, , nullClaimCheck, nowIso] = params as Array<string | null>
+          if (sql.includes("SET delivery_status = ?::text") || sql.includes("SET delivery_status = 'failed'")) {
+            const hasStatusParam = sql.includes('SET delivery_status = ?::text')
+            const targetStatus = hasStatusParam ? ((params[0] as string) ?? 'failed') : 'failed'
+            const offset = hasStatusParam ? 1 : 0
+            const [metadataJson, , , , , claimToken, , nullClaimCheck, nowIso] = params.slice(offset) as Array<string | null>
             if (lockDeliveredStatuses.includes(row.deliveryStatus)) return []
             const meta = row.channelMetadata ?? {}
             const storedToken = typeof meta.deliveryClaimToken === 'string' ? meta.deliveryClaimToken : null
@@ -1703,7 +1766,7 @@ describe('deliverOutboundMessageCommand — redelivery claim and providerMessage
               (claimToken !== null && storedToken === claimToken) ||
               (nullClaimCheck === null && (currentExpiry === null || currentExpiry <= (nowIso ?? '')))
             if (!matches) return []
-            row.deliveryStatus = 'failed'
+            row.deliveryStatus = targetStatus
             row.channelMetadata = JSON.parse(metadataJson ?? '{}') as Record<string, unknown>
             return [{ id: row.id }]
           }
@@ -1847,6 +1910,37 @@ describe('deliverOutboundMessageCommand — redelivery claim and providerMessage
     })
     expect(fixture.row.channelMetadata).not.toHaveProperty('deliveryClaimToken')
     expect(fixture.row.channelMetadata).not.toHaveProperty('deliveryClaimExpiresAt')
+  })
+
+  it('keeps an ambiguous outcome when an overlapping conversion fails before claiming the link', async () => {
+    const fixture = createAtomicFixture({
+      initialLink: {
+        id: 'link-1',
+        deliveryStatus: 'pending',
+        externalMessageId: null,
+        channelPayload: { text: 'hello' },
+        channelMetadata: { to: ['bob@example.com'] },
+      },
+      sendMessage: async () => ({ status: 'failed', error: 'delivery_outcome_unknown', transient: false }),
+    })
+    const conversionStarted = deferred()
+    const finishConversion = deferred()
+    fixture.adapter.convertOutbound.mockImplementationOnce(async () => {
+      conversionStarted.resolve()
+      await finishConversion.promise
+      throw new Error('connection timed out')
+    })
+    const deliver = () => deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } }, fixture.makeCtx(),
+    )
+    const pending = deliver()
+    await conversionStarted.promise
+    await expect(deliver()).resolves.toMatchObject({ status: 'failed', error: 'delivery_outcome_unknown' })
+    finishConversion.resolve()
+    await expect(pending).resolves.toMatchObject({ status: 'already_delivered' })
+    await expect(deliver()).resolves.toMatchObject({ status: 'not_due' })
+    expect(fixture.row.channelMetadata?.lastError).toBe('delivery_outcome_unknown')
+    expect(fixture.adapter.sendMessage).toHaveBeenCalledTimes(1)
   })
 
   it('does not let a failing loser overwrite a winner that already marked the link sent', async () => {

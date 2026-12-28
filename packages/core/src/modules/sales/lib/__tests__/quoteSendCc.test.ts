@@ -28,6 +28,16 @@ describe('commitPendingCc', () => {
     const full = Array.from({ length: QUOTE_SEND_CC_LIMIT }, (_, index) => `cc-${index}@example.com`)
     expect(commitPendingCc(full, 'one-more@example.com')).toEqual({ ok: false, reason: 'limit' })
   })
+
+  it('rejects multi-address overflow text at the limit as limit instead of invalid (#9554)', () => {
+    const full = Array.from({ length: QUOTE_SEND_CC_LIMIT }, (_, index) => `cc-${index}@example.com`)
+    expect(commitPendingCc(full, 'extra3@example.com, extra4@example.com')).toEqual({ ok: false, reason: 'limit' })
+  })
+
+  it('still deduplicates an already-confirmed pending address at the limit', () => {
+    const full = Array.from({ length: QUOTE_SEND_CC_LIMIT }, (_, index) => `cc-${index}@example.com`)
+    expect(commitPendingCc(full, 'cc-0@example.com')).toEqual({ ok: true, cc: full })
+  })
 })
 
 describe('isQuoteCcAddress', () => {

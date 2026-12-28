@@ -65,6 +65,23 @@ describe('forms public rate limiting', () => {
     expect(getPublicClientIp(request)).toBe('203.0.113.8')
   })
 
+  it('groups IPv6 rate-limit keys by /64 while preserving full host IP in getPublicClientIp', async () => {
+    const service = limiter({ trustProxyDepth: 1 })
+    ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(service)
+    const request = new Request('http://test/api/forms/public/start', {
+      headers: { 'x-forwarded-for': '2001:db8:1:2::cafe:1234' },
+    })
+    const resourceKey = buildPublicRateLimitKey('start', 'public-slug')
+
+    await enforcePublicRateLimit(request, resourceKey)
+
+    expect(service.consume).toHaveBeenCalledWith(
+      `${resourceKey}:client:2001:db8:1:2::`,
+      expect.any(Object),
+    )
+    expect(getPublicClientIp(request)).toBe('2001:db8:1:2::cafe:1234')
+  })
+
   it('hashes resource identifiers so capability tokens are not stored in limiter keys', () => {
     const token = 'secret-invitation-token'
     const first = buildPublicRateLimitKey('invitation-read', token)

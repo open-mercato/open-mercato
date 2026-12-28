@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -14,8 +19,9 @@ export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth:
 export async function POST(req: Request) {
   let body: unknown
   try {
-    body = await req.json()
-  } catch {
+    body = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid request body' }, { status: 400 })
   }
 
@@ -45,17 +51,20 @@ export async function POST(req: Request) {
 
     if (result.newlyVerified) await emitCustomerEmailVerified(result.user)
 
-    return NextResponse.json({ ok: true })
+    return NextResponse.json({ ok: true, passwordSet: result.passwordSet })
   })
   return response ?? NextResponse.json({ ok: false, error: 'Invalid or expired token' }, { status: 400 })
 }
 
-const successSchema = z.object({ ok: z.literal(true) })
+const successSchema = z.object({
+  ok: z.literal(true),
+  passwordSet: z.boolean().optional().describe('Whether verification set the submitted password.'),
+})
 const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Verify customer email address',
-  description: 'Verifies the email and optionally sets a password chosen by the email recipient.',
+  description: 'Verifies the email and reports whether it set the submitted password.',
   tags: ['Customer Authentication'],
   requestBody: {
     schema: emailVerifySchema,
@@ -65,6 +74,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Email verified', schema: successSchema },
   ],
   errors: [
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 403, description: 'Customer portal is disabled', schema: errorSchema },
     { status: 400, description: 'Invalid or expired token', schema: errorSchema },
   ],

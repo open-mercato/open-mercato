@@ -1,7 +1,11 @@
 import { EntityManager, LockMode, type FilterQuery, type RequiredEntityData } from '@mikro-orm/postgresql'
 import { User, Session } from '@open-mercato/core/modules/auth/data/entities'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
-import { lockAuthorizationUserRows } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
+import { isReservedInternalEmail } from '@open-mercato/core/modules/auth/lib/reservedEmails'
+import {
+  lockAuthorizationUserRows,
+  lockLateAuthorizationApiKeyRows,
+} from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SsoConfig, SsoIdentity, SsoUserDeactivation, ScimProvisioningLog } from '../data/entities'
 import { toScimUserResource, fromScimUserPayload, type ScimUserResource, type ScimUserPayload } from '../lib/scim-mapper'
@@ -11,9 +15,20 @@ import { buildListResponse } from '../lib/scim-response'
 import type { ScimScope } from '../api/scim/context'
 import type { ScimPatchOperation } from '../lib/scim-patch'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { getSharedApiKeyAuthCache } from '@open-mercato/shared/lib/auth/apiKeyAuthCache'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { SsoAuthorizationService } from './ssoAuthorizationService'
 import { isBrandedSsoHttpError } from '../lib/errors'
+
+async function isApiKeysModuleAvailable(em: EntityManager): Promise<boolean> {
+  if (hasEnabledModulesRegistry()) return isModuleEnabled('api_keys')
+  if (typeof em.getMetadata !== 'function') return true
+  const metadata = em.getMetadata()
+  if (typeof metadata?.find !== 'function') return true
+  const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
+  return Boolean(metadata.find(ApiKey))
+}
 
 export class ScimService {
   constructor(
@@ -31,8 +46,14 @@ export class ScimService {
     if (!email) {
       throw new ScimServiceError(400, 'userName or emails[0].value is required')
     }
+    const emailCandidates = [parsed.email, parsed.userName].filter(
+      (value): value is string => typeof value === 'string' && value.trim().length > 0,
+    )
+    if (emailCandidates.some((candidate) => isReservedInternalEmail(candidate, scope.tenantId ?? null))) {
+      throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+    }
 
-    return this.withConfigTransaction(scope, async (txEm, scope, authorization) => {
+    return this.withConfigTransaction(scope, async (txEm, scope, authorization, onCommit) => {
       if (parsed.externalId) {
         const existingIdentity = await txEm.findOne(SsoIdentity, {
           ssoConfigId: scope.ssoConfigId,
@@ -49,6 +70,16 @@ export class ScimService {
             { tenantId: scope.tenantId ?? '', organizationId: scope.organizationId },
           )
           if (existingUser) {
+            const effectiveTenantId = existingUser.tenantId ?? scope.tenantId ?? null
+            if (existingUser.kind && existingUser.kind !== 'human') {
+              throw new ScimServiceError(400, 'Cannot provision or link a non-human system account via SCIM')
+            }
+            if (
+              isReservedInternalEmail(existingUser.email, effectiveTenantId)
+              || emailCandidates.some((candidate) => isReservedInternalEmail(candidate, effectiveTenantId))
+            ) {
+              throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+            }
             await authorization.assertAccount(txEm, scope.config, existingUser, scope.actorUserId ?? null)
             const deactivation = await txEm.findOne(SsoUserDeactivation, {
               userId: existingUser.id, ssoConfigId: scope.ssoConfigId,
@@ -75,7 +106,17 @@ export class ScimService {
       )
 
       if (existingUser) {
-        await authorization.assertAccount(txEm, scope.config, existingUser, scope.actorUserId ?? null)
+        const effectiveTenantId = existingUser.tenantId ?? scope.tenantId ?? null
+        if (existingUser.kind && existingUser.kind !== 'human') {
+          throw new ScimServiceError(400, 'Cannot provision or link a non-human system account via SCIM')
+        }
+        if (
+          isReservedInternalEmail(existingUser.email, effectiveTenantId)
+          || emailCandidates.some((candidate) => isReservedInternalEmail(candidate, effectiveTenantId))
+        ) {
+          throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+        }
+        const resolvedTenantId = await authorization.assertAccount(txEm, scope.config, existingUser, scope.actorUserId ?? null)
         const existingLink = await txEm.findOne(SsoIdentity, {
           ssoConfigId: scope.ssoConfigId,
           organizationId: scope.organizationId,
@@ -105,7 +146,7 @@ export class ScimService {
         await txEm.persist(identity).flush()
 
         const deactivation = parsed.active === false
-          ? await this.createDeactivationTx(txEm, existingUser.id, scope)
+          ? await this.createDeactivationTx(txEm, existingUser.id, scope, resolvedTenantId, onCommit)
           : null
 
         await this.logTx(txEm, scope, 'CREATE', identity.id, parsed.externalId, 201)
@@ -116,6 +157,9 @@ export class ScimService {
       }
 
       const tenantId = await authorization.assertConfiguration(txEm, scope.config, undefined, scope.actorUserId ?? null)
+      if (emailCandidates.some((candidate) => isReservedInternalEmail(candidate, tenantId))) {
+        throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+      }
       const user = txEm.create(User, {
         tenantId,
         organizationId: scope.organizationId,
@@ -146,7 +190,7 @@ export class ScimService {
       await txEm.persist(identity).flush()
 
       const deactivation = parsed.active === false
-        ? await this.createDeactivationTx(txEm, user.id, scope)
+        ? await this.createDeactivationTx(txEm, user.id, scope, tenantId, onCommit)
         : null
 
       await this.logTx(txEm, scope, 'CREATE', identity.id, parsed.externalId, 201)
@@ -241,7 +285,7 @@ export class ScimService {
     scope: ScimScope,
     baseUrl: string,
   ): Promise<ScimUserResource> {
-    return this.withConfigTransaction(scope, async (txEm, scope, authorization) => {
+    return this.withConfigTransaction(scope, async (txEm, scope, authorization, onCommit) => {
       const identity = await txEm.findOne(SsoIdentity, {
         id: scimId,
         ssoConfigId: scope.ssoConfigId,
@@ -258,15 +302,22 @@ export class ScimService {
       )
       if (!user) throw new ScimServiceError(404, 'User not found')
 
-      await authorization.assertAccount(txEm, scope.config, user, scope.actorUserId ?? null)
+      const resolvedTenantId = await authorization.assertAccount(txEm, scope.config, user, scope.actorUserId ?? null)
+      const effectiveTenantId = scope.tenantId ?? user.tenantId ?? null
+      if (user.kind && user.kind !== 'human') {
+        throw new ScimServiceError(400, 'Cannot provision or link a non-human system account via SCIM')
+      }
+      if (isReservedInternalEmail(user.email, effectiveTenantId)) {
+        throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+      }
 
       for (const op of operations) {
         const normalizedOp = op.op.toLowerCase()
         if (normalizedOp === 'replace' || normalizedOp === 'add') {
-          this.applyPatchValue(user, identity, op.path, op.value)
+          this.applyPatchValue(user, identity, op.path, op.value, effectiveTenantId)
         }
         if (normalizedOp === 'remove' && op.path) {
-          this.applyPatchValue(user, identity, op.path, null)
+          this.applyPatchValue(user, identity, op.path, null, effectiveTenantId)
         }
       }
 
@@ -283,7 +334,7 @@ export class ScimService {
           : coerceBoolean((activeOp.value as Record<string, unknown>).active)
 
         if (activeValue === false) {
-          await this.deactivateUserInTransaction(txEm, user.id, scope)
+          await this.deactivateUserInTransaction(txEm, user.id, scope, resolvedTenantId, onCommit)
         } else if (activeValue === true) {
           await this.reactivateUserInTransaction(txEm, user.id, scope)
         }
@@ -301,7 +352,7 @@ export class ScimService {
   }
 
   async deleteUser(scimId: string, scope: ScimScope): Promise<void> {
-    return this.withConfigTransaction(scope, async (txEm, scope, authorization) => {
+    return this.withConfigTransaction(scope, async (txEm, scope, authorization, onCommit) => {
       const identity = await txEm.findOne(SsoIdentity, {
         id: scimId,
         ssoConfigId: scope.ssoConfigId,
@@ -317,22 +368,28 @@ export class ScimService {
         { tenantId: scope.tenantId, organizationId: scope.organizationId },
       )
       if (!user) throw new ScimServiceError(404, 'User not found')
-      await authorization.assertAccount(txEm, scope.config, user, scope.actorUserId ?? null)
-      await this.deactivateUserInTransaction(txEm, identity.userId, scope)
+      const resolvedTenantId = await authorization.assertAccount(txEm, scope.config, user, scope.actorUserId ?? null)
+      await this.deactivateUserInTransaction(txEm, identity.userId, scope, resolvedTenantId, onCommit)
       await this.logTx(txEm, scope, 'DELETE', identity.id, identity.externalId, 204)
     })
   }
 
   private async withConfigTransaction<Result>(
     scope: ScimScope,
-    operation: (em: EntityManager, scope: ScimScope, authorization: SsoAuthorizationService) => Promise<Result>,
+    operation: (
+      em: EntityManager,
+      scope: ScimScope,
+      authorization: SsoAuthorizationService,
+      onCommit: (callback: () => void) => void,
+    ) => Promise<Result>,
   ): Promise<Result> {
     const authorization = this.ssoAuthorizationService
     if (!authorization || !scope.actorUserId) {
       const { translate } = await resolveTranslations()
       throw forbidden(translate('sso.errors.authorizationDenied'))
     }
-    return this.em.transactional(async (txEm) => {
+    const afterCommitCallbacks: Array<() => void> = []
+    const result = await this.em.transactional(async (txEm) => {
       const config = await findOneWithDecryption(
         txEm, SsoConfig,
         {
@@ -349,8 +406,14 @@ export class ScimService {
         const { translate } = await resolveTranslations()
         throw forbidden(translate('sso.errors.authorizationDenied'))
       }
-      return operation(txEm, { ...scope, config }, authorization)
+      return operation(txEm, { ...scope, config }, authorization, (callback) => {
+        afterCommitCallbacks.push(callback)
+      })
     })
+    for (const callback of afterCommitCallbacks) {
+      callback()
+    }
+    return result
   }
 
   private applyPatchValue(
@@ -358,19 +421,40 @@ export class ScimService {
     identity: SsoIdentity,
     path: string | undefined,
     value: unknown,
+    tenantId: string | null,
   ): void {
     if (!path) {
       // No path means value is an object with attribute keys
       if (value && typeof value === 'object') {
         const obj = value as Record<string, unknown>
         for (const [key, val] of Object.entries(obj)) {
-          this.applyPatchValue(user, identity, key, val)
+          this.applyPatchValue(user, identity, key, val, tenantId)
         }
       }
       return
     }
 
     const normalizedPath = path.toLowerCase()
+    if (normalizedPath === 'emails' || normalizedPath.startsWith('emails[') || normalizedPath.startsWith('emails.')) {
+      const emailValues: string[] = []
+      if (typeof value === 'string') {
+        emailValues.push(value)
+      } else if (Array.isArray(value)) {
+        for (const entry of value) {
+          if (typeof entry === 'string') emailValues.push(entry)
+          else if (entry && typeof entry === 'object' && typeof (entry as { value?: unknown }).value === 'string') {
+            emailValues.push((entry as { value: string }).value)
+          }
+        }
+      } else if (value && typeof value === 'object' && typeof (value as { value?: unknown }).value === 'string') {
+        emailValues.push((value as { value: string }).value)
+      }
+      if (emailValues.some((addr) => isReservedInternalEmail(addr, tenantId))) {
+        throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+      }
+      return
+    }
+
     switch (normalizedPath) {
       case 'displayname':
         user.name = (value as string) || undefined
@@ -389,6 +473,9 @@ export class ScimService {
         break
       }
       case 'username':
+        if (typeof value === 'string' && isReservedInternalEmail(value, tenantId)) {
+          throw new ScimServiceError(400, 'This email address is reserved for internal system use')
+        }
         identity.idpEmail = (value as string) ?? identity.idpEmail
         break
       case 'externalid':
@@ -404,6 +491,8 @@ export class ScimService {
     txEm: EntityManager,
     userId: string,
     scope: ScimScope,
+    resolvedTenantId: string | null,
+    onCommit: (callback: () => void) => void,
   ): Promise<SsoUserDeactivation> {
     await lockAuthorizationUserRows(txEm, [userId])
     let deactivation = await findOneWithDecryption(
@@ -425,8 +514,30 @@ export class ScimService {
       } as RequiredEntityData<SsoUserDeactivation>)
       txEm.persist(deactivation)
     }
+    await this.setUserActiveInTransaction(txEm, userId, scope, false)
     const sessionWhere: FilterQuery<Session> = { user: userId }
     await txEm.nativeDelete(Session, sessionWhere)
+    const apiKeyTenantId = resolvedTenantId ?? scope.tenantId ?? null
+    if (apiKeyTenantId && await isApiKeysModuleAvailable(txEm)) {
+      const { deleteSessionApiKeysForUser } = await import('@open-mercato/core/modules/api_keys/lib/privacy')
+      const erased = await deleteSessionApiKeysForUser(
+        txEm,
+        { tenantId: apiKeyTenantId },
+        userId,
+        {
+          lockIdsBeforeDelete: (ids) => lockLateAuthorizationApiKeyRows(txEm, ids),
+        },
+      )
+      const deletedKeyIds = (erased.deletedRefs ?? []).map((ref) => ref.recordId)
+      if (deletedKeyIds.length > 0) {
+        onCommit(() => {
+          const apiKeyCache = getSharedApiKeyAuthCache()
+          for (const keyId of deletedKeyIds) {
+            apiKeyCache.invalidateByKeyId(keyId)
+          }
+        })
+      }
+    }
     return deactivation
   }
 
@@ -440,11 +551,54 @@ export class ScimService {
     )
     if (deactivation && !deactivation.reactivatedAt) {
       deactivation.reactivatedAt = new Date()
+      // Only restore the account flag when this SCIM deactivation was the last open one, so a
+      // reactivation never re-enables a user another identity provider still keeps deactivated.
+      const otherOpenDeactivations = await txEm.count(SsoUserDeactivation, {
+        userId,
+        reactivatedAt: null,
+        id: { $ne: deactivation.id },
+      })
+      if (otherOpenDeactivations === 0) {
+        await this.setUserActiveInTransaction(txEm, userId, scope, true)
+      }
     }
   }
 
-  private async createDeactivationTx(txEm: EntityManager, userId: string, scope: ScimScope): Promise<SsoUserDeactivation> {
-    return this.deactivateUserInTransaction(txEm, userId, scope)
+  /**
+   * Mirror SCIM `active` onto the user's account flag (`isConfirmed`, the "Active" switch on the
+   * user form) so every platform check that honours it — notification recipients, e-mail and push
+   * delivery, session eligibility — treats an IdP-deactivated user like a manually deactivated one.
+   */
+  private async setUserActiveInTransaction(
+    txEm: EntityManager,
+    userId: string,
+    scope: ScimScope,
+    active: boolean,
+  ): Promise<void> {
+    const user = await findOneWithDecryption(
+      txEm, User,
+      {
+        id: userId,
+        organizationId: scope.organizationId,
+        ...(scope.tenantId ? { tenantId: scope.tenantId } : {}),
+        deletedAt: null,
+      },
+      {},
+      { tenantId: scope.tenantId ?? null, organizationId: scope.organizationId },
+    )
+    if (user && user.isConfirmed !== active) {
+      user.isConfirmed = active
+    }
+  }
+
+  private async createDeactivationTx(
+    txEm: EntityManager,
+    userId: string,
+    scope: ScimScope,
+    resolvedTenantId: string | null,
+    onCommit: (callback: () => void) => void,
+  ): Promise<SsoUserDeactivation> {
+    return this.deactivateUserInTransaction(txEm, userId, scope, resolvedTenantId, onCommit)
   }
 
   private async logTx(
