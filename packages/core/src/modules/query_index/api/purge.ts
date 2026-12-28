@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { queryIndexTag, queryIndexErrorSchema, queryIndexOkSchema, queryIndexPurgeRequestSchema } from './openapi'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
@@ -15,12 +18,26 @@ export const metadata = {
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth || !auth.tenantId || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth || !auth.tenantId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const body = await req.json().catch(() => ({})) as any
   const entityType = String(body?.entityType || '')
   if (!entityType) return NextResponse.json({ error: 'Missing entityType' }, { status: 400 })
 
   const container = await createRequestContainer()
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(
+        error.body,
+        { status: error.status, ...(error.headers ? { headers: error.headers } : {}) },
+      )
+    }
+    throw error
+  }
+  if (!organizationId) return organizationScopeRequiredResponse()
+
   let em: any | null = null
   try {
     em = container.resolve('em')
@@ -30,7 +47,7 @@ export async function POST(req: Request) {
   const guardUserId = typeof auth.sub === 'string' ? auth.sub : ''
   const guardResult = await validateCrudMutationGuard(container, {
     tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    organizationId,
     userId: guardUserId,
     resourceKind: 'query_index',
     resourceId: entityType,
@@ -51,14 +68,14 @@ export async function POST(req: Request) {
       message: `Purge requested for ${entityType}`,
       entityType,
       tenantId: auth.tenantId ?? null,
-      organizationId: auth.orgId ?? null,
+      organizationId,
     },
   ).catch(() => undefined)
   try {
     await bus.emitEvent(
       'query_index.purge',
-      { entityType, organizationId: auth.orgId, tenantId: auth.tenantId },
-      { persistent: true, deliverInline: false, tenantId: auth.tenantId, organizationId: auth.orgId },
+      { entityType, organizationId, tenantId: auth.tenantId },
+      { persistent: true, deliverInline: false, tenantId: auth.tenantId, organizationId },
     )
     await recordIndexerLog(
       { em: em ?? undefined },
@@ -68,7 +85,7 @@ export async function POST(req: Request) {
         message: `Purge queued for ${entityType}`,
         entityType,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId,
       },
     ).catch(() => undefined)
     if (guardResult?.ok && guardResult.shouldRunAfterSuccess) {
@@ -94,7 +111,7 @@ export async function POST(req: Request) {
         message: `Failed to queue purge for ${entityType}`,
         entityType,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         details: { error: error instanceof Error ? error.message : String(error) },
       },
     ).catch(() => undefined)

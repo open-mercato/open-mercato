@@ -7,6 +7,13 @@
   "query_index.banner.partial_entity": "Entität: {{entity}}",
   "query_index.banner.partial_global_note": "Einige Datensätze in anderen Organisationen fehlen weiterhin im Index.",
   "query_index.banner.partial_title": "Ergebnisse sind möglicherweise unvollständig",
+<<<<<<< HEAD
+=======
+  "query_index.errors.guardTargetChanged": "Eine Schutzprüfung für Änderungen kann das Ziel der Indexbereinigung nicht ändern.",
+  "query_index.errors.invalidEntityType": "Der Parameter entityType ist ungültig.",
+  "query_index.errors.missingEntityType": "Der Parameter entityType fehlt.",
+  "query_index.errors.organizationAccessDenied": "Zugriff auf Organisation verweigert.",
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
   "query_index.nav.queryIndexes": "Abfrageindizes",
   "query_index.table.actions.fulltextPurge": "Volltextsuche bereinigen",
   "query_index.table.actions.fulltextReindex": "Volltextsuche neu indizieren",

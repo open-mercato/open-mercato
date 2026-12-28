@@ -22,7 +22,34 @@ function isSsoHttpError(err: unknown): err is SsoHttpError {
   )
 }
 
+<<<<<<< HEAD
 export function handleSsoAdminApiError(err: unknown, label: string): NextResponse {
+=======
+async function resolveSsoHttpErrorMessage(err: SsoHttpError): Promise<string> {
+  const translation = readSsoErrorTranslation(err)
+  if (!translation) return err.message
+  const { translate } = await resolveTranslations()
+  return translate(translation.key, err.message, translation.params)
+}
+
+export async function ssoErrorResponse(
+  key: string,
+  fallback: string,
+  status: number,
+  extra?: Record<string, unknown>,
+): Promise<NextResponse> {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json({ ...extra, error: translate(key, fallback) }, { status })
+}
+
+export async function handleSsoAdminApiError(err: unknown, label: string): Promise<NextResponse> {
+  if (isCrudHttpError(err)) {
+    return NextResponse.json(
+      err.body,
+      { status: err.status, ...(err.headers ? { headers: err.headers } : {}) },
+    )
+  }
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
   if (isSsoHttpError(err)) {
     return NextResponse.json({ error: err.message }, { status: err.statusCode })
   }

@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { queryIndexTag, queryIndexErrorSchema, queryIndexOkSchema, queryIndexReindexRequestSchema } from './openapi'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
@@ -16,7 +19,7 @@ export const metadata = {
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth || !auth.tenantId || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth || !auth.tenantId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const body = await req.json().catch(() => ({})) as any
   const entityType = String(body?.entityType || '')
   if (!entityType) return NextResponse.json({ error: 'Missing entityType' }, { status: 400 })
@@ -36,11 +39,74 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(
+        error.body,
+        { status: error.status, ...(error.headers ? { headers: error.headers } : {}) },
+      )
+    }
+    throw error
+  }
+  if (!organizationId) return organizationScopeRequiredResponse()
+
   let em: any | null = null
   try {
     em = container.resolve('em')
   } catch {}
   const bus = container.resolve('eventBus') as any
+<<<<<<< HEAD
+=======
+  const guardUserId = typeof auth.sub === 'string' ? auth.sub : ''
+  const guardResult = await runRouteMutationGuards({
+    container,
+    req,
+    auth: {
+      tenantId: auth.tenantId,
+      organizationId,
+      userId: guardUserId,
+    },
+    input: {
+      resourceKind: 'query_index',
+      resourceId: entityType,
+      operation: 'custom',
+      mutationPayload: {
+        entityType,
+        force,
+        batchSize: batchSize ?? null,
+        partitionCount,
+        partitionIndex: partitionIndex ?? null,
+      },
+    },
+    legacyOperation: 'custom',
+  })
+  if (!guardResult.ok) {
+    return guardResult.response
+  }
+
+  if (guardResult.modifiedPayload) {
+    const updated = queryIndexReindexRequestSchema.safeParse({
+      ...guardResult.modifiedPayload,
+      entityType,
+      batchSize: guardResult.modifiedPayload.batchSize ?? undefined,
+      partitionIndex: guardResult.modifiedPayload.partitionIndex ?? undefined,
+    })
+    if (!updated.success) {
+      return NextResponse.json({ error: updated.error.message }, { status: 400 })
+    }
+    force = updated.data.force ?? false
+    batchSize = updated.data.batchSize
+    partitionCount = updated.data.partitionCount ?? 1
+    partitionIndex = updated.data.partitionIndex
+    if (partitionIndex !== undefined && partitionIndex >= partitionCount) {
+      return invalidPartitionResponse()
+    }
+  }
+
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
   const partitions = partitionIndex !== undefined
     ? [partitionIndex]
     : Array.from({ length: partitionCount }, (_, idx) => idx)
@@ -76,7 +142,7 @@ export async function POST(req: Request) {
       message: `Reindex requested for ${entityType}`,
       entityType,
       tenantId: auth.tenantId ?? null,
-      organizationId: auth.orgId ?? null,
+      organizationId,
       details: {
         force,
         batchSize: batchSize ?? null,
@@ -92,8 +158,18 @@ export async function POST(req: Request) {
     try {
       await bus.emitEvent(
         'query_index.vectorize_purge',
+<<<<<<< HEAD
         { entityType, tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
         { persistent: true, deliverInline: false },
+=======
+        { entityType, tenantId: auth.tenantId ?? null, organizationId },
+        {
+          persistent: true,
+          deliverInline: false,
+          tenantId: auth.tenantId ?? null,
+          organizationId,
+        },
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
       )
     } catch {
       // Best effort: a failed purge leaves stale vectors, which the orphan sweep still prunes.
@@ -114,16 +190,14 @@ export async function POST(req: Request) {
         if (auth.tenantId !== undefined) {
           payload.tenantId = auth.tenantId ?? null
         }
-        if (auth.orgId !== undefined) {
-          payload.organizationId = auth.orgId ?? null
-        }
+        payload.organizationId = organizationId
         if (typeof auth.sub === 'string' && auth.sub.length > 0) {
           payload.requestedByUserId = auth.sub
         }
         return bus.emitEvent(
           'query_index.reindex',
           payload,
-          { persistent: true, deliverInline: false, tenantId: auth.tenantId, organizationId: auth.orgId },
+          { persistent: true, deliverInline: false, tenantId: auth.tenantId, organizationId },
         )
       }),
     )
@@ -135,7 +209,7 @@ export async function POST(req: Request) {
         message: `Reindex queued for ${entityType}`,
         entityType,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         details: {
           force,
           batchSize: batchSize ?? null,
@@ -167,7 +241,7 @@ export async function POST(req: Request) {
         message: `Failed to queue reindex for ${entityType}`,
         entityType,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         details: {
           error: error instanceof Error ? error.message : String(error),
         },

@@ -47,6 +47,10 @@ function wire(progressService: ReturnType<typeof createProgressService>) {
     resolve: (name: string) => {
       if (name === 'progressService') return progressService
       if (name === 'em') return createEm()
+      if (name === 'rbacService' || name === 'cache' || name === 'effectiveOrganizationResolver') {
+        if (options?.allowUnregistered) return undefined
+        throw new Error(`Unregistered service: ${name}`)
+      }
       return {}
     },
   })

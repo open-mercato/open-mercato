@@ -120,6 +120,29 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/design_system/gallery/__tests__/inventory-parity.test.ts',
         scans: 'packages/create-app/scripts/design-system-sources.mjs and its derived inventory asset — the only guard that compares the runtime gallery registry against the statically derived inventory, so a reader change that silently under-reports a family is caught here and nowhere else. It lives in core while the reader lives in create-app, and core is a dependency of create-app rather than a dependent, so the turbo filter never selects it for a reader-only PR (#4991).',
       },
+<<<<<<< HEAD
+=======
+      {
+        path: 'src/__tests__/privacy-table-coverage.test.ts',
+        scans: 'every packages/*/src/modules and create-app template migration snapshot — every database table must be claimed in privacy.ts, exempt with a reason, or baselined within MAX_BASELINE_TABLES (#10673)',
+      },
+      {
+        path: 'src/modules/query_index/__tests__/pg-schema-isolation.test.ts',
+        scans: 'every packages/* PostgreSQL integration test — unsafe drops of production-named tables without ephemeral schema isolation (#12038)',
+      },
+      {
+        path: 'src/__tests__/search-token-sql-boundary.test.ts',
+        scans: 'every packages/*/src and apps/mercato/src — operational search_tokens SQL stays in @open-mercato/search-token-provider-postgres, config.ts stays browser-safe, and provider package has zero Mercato runtime back-edges',
+      },
+      {
+        path: 'src/__tests__/gdpr-enterprise-inert.test.ts',
+        scans: 'OSS and Enterprise modules across packages/* and apps/* — Enterprise GDPR features stay inert when Enterprise modules are disabled (#11961)',
+      },
+      {
+        path: 'src/__tests__/route-auth-org-id-coverage.test.ts',
+        scans: 'every packages/*/src/modules/*/api tree and hardened scope helpers — direct auth.orgId, resolveActiveOrganizationId(auth), and resolveOrganizationScopeFilter(scope, auth) bypasses (#13899)',
+      },
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
     ],
   },
   {

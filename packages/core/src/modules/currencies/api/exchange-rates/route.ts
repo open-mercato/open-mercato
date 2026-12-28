@@ -6,6 +6,13 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { FilterQuery } from '@mikro-orm/core'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+<<<<<<< HEAD
+=======
+import type { OrganizationScopeService } from '@open-mercato/shared/lib/auth/principal-service'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
+import { resolveScopedOrganizationIds } from '../../lib/organizationScope'
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
 import { exchangeRateCreateSchema, exchangeRateUpdateSchema } from '../../data/validators'
 import {
   createCurrenciesCrudOpenApi,
@@ -63,7 +70,7 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
         const candidate = body?.id ?? query?.id
         return {
           id: typeof candidate === 'string' ? candidate : undefined,
-          organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined,
+          organizationId: ctx.selectedOrganizationId ?? (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 1 ? ctx.organizationIds[0] : undefined),
           tenantId: ctx.auth?.tenantId ?? undefined,
         }
       },
@@ -119,7 +126,7 @@ const toRow = (rate: ExchangeRate): ExchangeRateRow => ({
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth || !auth.tenantId || (!auth.orgId && !auth.isSuperAdmin)) {
+  if (!auth || !auth.tenantId) {
     return NextResponse.json({ items: [], total: 0, page: 1, pageSize: 50, totalPages: 1 }, { status: 401 })
   }
 
@@ -144,6 +151,39 @@ export async function GET(req: Request) {
   const em = container.resolve('em') as EntityManager
 
   const { id, page, pageSize, sortField, sortDir, fromCurrencyCode, toCurrencyCode, isActive, source, type } = parsed.data
+<<<<<<< HEAD
+=======
+  const organizationScopeService = container.resolve('organizationScopeService') as OrganizationScopeService
+  const scope = await organizationScopeService.resolveForRequest({ auth, request: req })
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+  if (scope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        error: translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      {
+        status: 422,
+        headers: { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` },
+      },
+    )
+  }
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
+  const organizationIds = resolveScopedOrganizationIds(scope, auth)
+  if (organizationIds && organizationIds.length === 0) {
+    return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 1 })
+  }
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
   const where: FilterQuery<ExchangeRate> = {
     tenantId: auth.tenantId,
     deletedAt: null,

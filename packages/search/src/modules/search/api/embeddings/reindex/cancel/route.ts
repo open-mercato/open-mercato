@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { Queue } from '@open-mercato/queue'
 
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -30,11 +34,34 @@ export const metadata = {
 export async function POST(req: Request) {
   const { t } = await resolveTranslations()
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
+  if (!auth?.sub || !auth.tenantId) {
     return NextResponse.json({ error: t('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
   const container = await createRequestContainer()
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+  } catch (error) {
+    await disposeContainer(container)
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(
+        error.body,
+        { status: error.status, ...(error.headers ? { headers: error.headers } : {}) },
+      )
+    }
+    throw error
+  }
+  if (!organizationId && !isSuperAdminAuth(auth)) {
+    await disposeContainer(container)
+    return organizationScopeRequiredResponse()
+  }
+
   const em = container.resolve('em') as EntityManager
   const progressService = container.resolve('progressService') as ProgressService
   const db = (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
@@ -56,8 +83,8 @@ export async function POST(req: Request) {
     }
 
     try {
-      const scope = typeof auth.orgId === 'string'
-        ? { tenantId: auth.tenantId, organizationId: auth.orgId, jobTypes: ['batch-index'] }
+      const scope = typeof organizationId === 'string'
+        ? { tenantId: auth.tenantId, organizationId, jobTypes: ['batch-index'] }
         : { tenantId: auth.tenantId, jobTypes: ['batch-index'] }
       const result = await queue.removeQueuedJobsByScope(scope)
       jobsRemoved = result.removed
@@ -69,13 +96,13 @@ export async function POST(req: Request) {
     }
   }
 
-  await clearReindexLock(db, auth.tenantId, 'vector', auth.orgId ?? null)
+  await clearReindexLock(db, auth.tenantId, 'vector', organizationId)
   await cancelReindexProgress({
     em,
     progressService,
     type: 'vector',
     tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
+    organizationId,
     userId: auth.sub ?? null,
   })
 
@@ -89,7 +116,7 @@ export async function POST(req: Request) {
         handler: 'api:search.embeddings.reindex.cancel',
         message: `Cancelled vector reindex operation (${jobsRemoved} jobs removed)`,
         tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         details: { jobsRemoved },
       },
     )

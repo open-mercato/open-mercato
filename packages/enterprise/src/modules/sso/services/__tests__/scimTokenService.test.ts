@@ -153,17 +153,24 @@ describe('verified SCIM admission cache', () => {
   })
 
   function setup() {
+<<<<<<< HEAD
     const token = { id: 'token-1', ssoConfigId: 'config-1', organizationId: 'org-1', tenantId: 'tenant-1', tokenHash: 'stored-hash', isActive: true }
     const em = {
+=======
+    const token = { createdBy: 'actor-1', id: 'token-1', ssoConfigId: 'config-1', organizationId: 'org-1', tenantId: 'tenant-1', tokenHash: 'stored-hash', isActive: true }
+    const em: Record<string, jest.Mock> = {
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
       find: jest.fn(async () => token.isActive ? [token] : []),
       findOne: jest.fn(async () => token),
       flush: jest.fn(async () => undefined),
       nativeUpdate: jest.fn(async () => 1),
     }
+    em.transactional = jest.fn(async (cb: (txEm: unknown) => unknown) => cb(em))
     const cache = createCacheService({ strategy: 'memory' })
-    const service = new ScimTokenService(em as unknown as EntityManager, cache)
+    const ssoAuthorizationService = { assertFeature: jest.fn(async () => undefined) }
+    const service = new ScimTokenService(em as unknown as EntityManager, cache, ssoAuthorizationService as never)
     jest.mocked(compare).mockImplementation(async (raw) => raw === rawToken)
-    return { token, em, cache, service }
+    return { token, em, cache, service, ssoAuthorizationService }
   }
 
   it('records only fully verified bearers, shares entries across request scopes, and expires them', async () => {

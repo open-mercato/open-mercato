@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { ScimProvisioningLog } from '../../../data/entities'
@@ -14,7 +13,7 @@ export const metadata = {
 
 export async function GET(req: Request) {
   try {
-    const { scope } = await resolveSsoAdminContext(req)
+    const { scope, container } = await resolveSsoAdminContext(req)
 
     const url = new URL(req.url)
     const ssoConfigId = url.searchParams.get('ssoConfigId')
@@ -28,7 +27,6 @@ export async function GET(req: Request) {
       where.organizationId = scope.organizationId
     }
 
-    const container = await createRequestContainer()
     const em = container.resolve<EntityManager>('em')
 
     const logs = await findWithDecryption(

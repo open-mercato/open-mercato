@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { ScimTokenService } from '../../../services/scimTokenService'
 import { createScimTokenSchema, scimTokenListSchema } from '../../../data/validators'
 import { resolveSsoAdminContext } from '../../admin-context'
@@ -13,7 +12,7 @@ export const metadata = {
 
 export async function GET(req: Request) {
   try {
-    const { scope } = await resolveSsoAdminContext(req)
+    const { scope, container } = await resolveSsoAdminContext(req)
 
     const url = new URL(req.url)
     const parsed = scimTokenListSchema.safeParse({
@@ -23,7 +22,6 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: 'Invalid request', details: parsed.error.flatten() }, { status: 400 })
     }
 
-    const container = await createRequestContainer()
     const service = container.resolve<ScimTokenService>('scimTokenService')
     const tokens = await service.listTokens(parsed.data.ssoConfigId, scope)
 
@@ -35,7 +33,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const { scope } = await resolveSsoAdminContext(req)
+    const { scope, container } = await resolveSsoAdminContext(req)
 
     const body = await req.json()
     const parsed = createScimTokenSchema.safeParse(body)
@@ -43,7 +41,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Invalid request', details: parsed.error.flatten() }, { status: 400 })
     }
 
-    const container = await createRequestContainer()
     const service = container.resolve<ScimTokenService>('scimTokenService')
     const result = await service.generateToken(parsed.data.ssoConfigId, parsed.data.name, scope)
 

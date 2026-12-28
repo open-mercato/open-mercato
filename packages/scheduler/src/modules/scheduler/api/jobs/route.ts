@@ -11,6 +11,7 @@ import {
   scheduleListQuerySchema,
 } from '../../data/validators.js'
 import { buildSchedulerJobsFilters } from './buildFilters.js'
+import { resolveScopedSchedulerOrganizationId } from '../../lib/scheduleAccess.js'
 import {
   createSchedulerCrudOpenApi,
   createPagedListResponseSchema,
@@ -119,9 +120,21 @@ const crud = makeCrudRoute({
           organizationId = null
           tenantId = null
         } else if (scopeType === 'organization') {
+<<<<<<< HEAD
           // Organization scope: use auth context (orgId and tenantId)
           organizationId = ctx.auth?.orgId ?? null
           tenantId = ctx.auth?.tenantId ?? null
+=======
+          // Organization scope: use resolved authorized organization (never an excluded home orgId)
+          organizationId = resolveScopedSchedulerOrganizationId(ctx)
+          tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
+          if (!organizationId) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(400, {
+              error: translate('scheduler.error.organization_scope_required', 'Organization scope is required to create an organization-scoped schedule'),
+            })
+          }
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
         } else if (scopeType === 'tenant') {
           // Tenant scope: use auth context tenantId only
           organizationId = null

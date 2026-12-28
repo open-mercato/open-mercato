@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoConfigService } from '../../../../services/ssoConfigService'
 import { ssoDomainAddSchema } from '../../../../data/validators'
 import { resolveSsoAdminContext } from '../../../admin-context'
@@ -16,10 +15,13 @@ export const metadata = {
 
 export async function GET(req: Request, ctx: RouteContext) {
   try {
+<<<<<<< HEAD
     const { id } = await ctx.params
     const { scope } = await resolveSsoAdminContext(req)
+=======
+    const { id, scope, container } = await resolveSsoAdminConfigContext(req, ctx.params)
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const config = await service.getById(scope, id)
 
@@ -35,8 +37,12 @@ export async function GET(req: Request, ctx: RouteContext) {
 
 export async function POST(req: Request, ctx: RouteContext) {
   try {
+<<<<<<< HEAD
     const { id } = await ctx.params
     const { scope } = await resolveSsoAdminContext(req)
+=======
+    const { id, scope, container } = await resolveSsoAdminConfigContext(req, ctx.params)
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
 
     const body = await req.json()
     const parsed = ssoDomainAddSchema.safeParse(body)
@@ -44,7 +50,6 @@ export async function POST(req: Request, ctx: RouteContext) {
       return NextResponse.json({ error: 'Invalid request', details: parsed.error.flatten() }, { status: 400 })
     }
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const config = await service.addDomain(scope, id, parsed.data.domain)
 
@@ -56,8 +61,12 @@ export async function POST(req: Request, ctx: RouteContext) {
 
 export async function DELETE(req: Request, ctx: RouteContext) {
   try {
+<<<<<<< HEAD
     const { id } = await ctx.params
     const { scope } = await resolveSsoAdminContext(req)
+=======
+    const { id, scope, container } = await resolveSsoAdminConfigContext(req, ctx.params)
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
 
     const url = new URL(req.url)
     const domain = url.searchParams.get('domain')
@@ -65,7 +74,6 @@ export async function DELETE(req: Request, ctx: RouteContext) {
       return NextResponse.json({ error: 'Missing domain query parameter' }, { status: 400 })
     }
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const config = await service.removeDomain(scope, id, domain)
 

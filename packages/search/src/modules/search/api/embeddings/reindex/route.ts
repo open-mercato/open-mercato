@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { SearchIndexer } from '../../../../../indexer/search-indexer'
 import type { EmbeddingService } from '../../../../../vector'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
@@ -27,7 +31,7 @@ export const metadata = {
 export async function POST(req: Request) {
   const { t } = await resolveTranslations()
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
+  if (!auth?.sub || !auth.tenantId) {
     return NextResponse.json({ error: t('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
@@ -42,6 +46,60 @@ export async function POST(req: Request) {
   const purgeFirst = payload?.purgeFirst === true
 
   const container = await createRequestContainer()
+<<<<<<< HEAD
+=======
+  const disposeContainer = async () => {
+    const disposable = container as unknown as { dispose?: () => Promise<void> }
+    if (typeof disposable.dispose === 'function') {
+      await disposable.dispose()
+    }
+  }
+
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+  } catch (error) {
+    await disposeContainer()
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(
+        error.body,
+        { status: error.status, ...(error.headers ? { headers: error.headers } : {}) },
+      )
+    }
+    throw error
+  }
+  if (!organizationId && !isSuperAdminAuth(auth)) {
+    await disposeContainer()
+    return organizationScopeRequiredResponse()
+  }
+
+  // Validate active vector store readiness and required capabilities BEFORE acquiring
+  // any lock or queueing background work.
+  const vectorStoreResolver = tryResolve<VectorStoreResolver>(container, 'vectorStoreResolver')
+  if (vectorStoreResolver) {
+    if (purgeFirst && !vectorStoreResolver.hasCapability('purge')) {
+      await disposeContainer()
+      return NextResponse.json(
+        { error: t('search.api.errors.vectorPurgeUnsupported', 'The active vector store does not support purging index entries.') },
+        { status: 409 },
+      )
+    }
+    const storeDescriptor = await vectorStoreResolver.getActiveStoreDescriptor()
+    if (storeDescriptor.status === 'unavailable') {
+      await disposeContainer()
+      return NextResponse.json(
+        { error: t('search.api.errors.vectorStoreUnavailable', 'The active vector store is currently unavailable.') },
+        { status: 503 },
+      )
+    }
+  }
+
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
   const em = container.resolve('em') as EntityManager
   const progressService = container.resolve('progressService') as ProgressService
   const db = (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
@@ -71,7 +129,7 @@ export async function POST(req: Request) {
     type: 'vector',
     action: entityId ? `reindex:${entityId}` : 'reindex:all',
     tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
+    organizationId,
   })
 
   if (!lockAcquired) {
@@ -128,7 +186,7 @@ export async function POST(req: Request) {
           : 'Vector reindex requested for all entities',
         entityType: entityId ?? null,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         details: { purgeFirst },
       },
     ).catch(() => undefined)
@@ -140,14 +198,14 @@ export async function POST(req: Request) {
       result = await searchIndexer.reindexEntityToVector({
         entityId: entityId as EntityId,
         tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         purgeFirst,
         useQueue: true,
       })
     } else {
       result = await searchIndexer.reindexAllToVector({
         tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         purgeFirst,
         useQueue: true,
       })
@@ -158,7 +216,7 @@ export async function POST(req: Request) {
       progressService,
       type: 'vector',
       tenantId: auth.tenantId,
-      organizationId: auth.orgId ?? null,
+      organizationId,
       userId: auth.sub ?? null,
       totalCount: result.recordsIndexed,
       description: entityId
@@ -173,7 +231,7 @@ export async function POST(req: Request) {
           progressService,
           type: 'vector',
           tenantId: auth.tenantId,
-          organizationId: auth.orgId ?? null,
+          organizationId,
           resultSummary: {
             entitiesProcessed: result.entitiesProcessed,
             recordsIndexed: result.recordsIndexed,
@@ -187,11 +245,11 @@ export async function POST(req: Request) {
           progressService,
           type: 'vector',
           tenantId: auth.tenantId,
-          organizationId: auth.orgId ?? null,
+          organizationId,
           errorMessage: result.errors[0]?.error ?? 'Vector reindex failed before queueing work',
         })
       }
-      await clearReindexLock(db, auth.tenantId, 'vector', auth.orgId ?? null)
+      await clearReindexLock(db, auth.tenantId, 'vector', organizationId)
     }
 
     await recordIndexerLog(
@@ -204,7 +262,7 @@ export async function POST(req: Request) {
           : `Vector reindex completed for ${entityId ?? 'all entities'}`,
         entityType: entityId ?? null,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         details: {
           purgeFirst,
           recordsIndexed: result.recordsIndexed,
@@ -236,7 +294,7 @@ export async function POST(req: Request) {
       progressService,
       type: 'vector',
       tenantId: auth.tenantId,
-      organizationId: auth.orgId ?? null,
+      organizationId,
       errorMessage: error instanceof Error ? error.message : 'Vector reindex failed',
     })
     return NextResponse.json(
