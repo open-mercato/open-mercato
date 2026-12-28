@@ -33,8 +33,9 @@ jobs:
           PR_NUMBER: ${{ github.event.inputs.pr_number }}
         with:
           script: |
+            const rawPrNumber = String(process.env.PR_NUMBER ?? '');
             const prNumber = Number(process.env.PR_NUMBER);
-            if (!Number.isSafeInteger(prNumber) || prNumber <= 0) {
+            if (!/^[1-9]\d*$/.test(rawPrNumber) || !Number.isSafeInteger(prNumber) || prNumber <= 0) {
               core.setFailed('pr_number must be a positive integer');
               return;
             }

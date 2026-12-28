@@ -35,7 +35,7 @@ const DEFAULT_BRANCH_CACHE_WRITE_TRIGGERS = new Set([
 // one-word swap slip the guard.
 const CACHE_WRITING_ACTIONS = [/^[\w.-]+\/cache@/, /^[\w.-]+\/cache\/save@/]
 const PR_CHECKOUT_REF_PATTERN =
-  /\b(?:head_sha|head_ref|pr_head_sha|pr_head_ref|merge_sha|merge_ref|pr_number|pr_id|pull_request\.head|head\.sha|head\.ref|inputs\.(?:head|sha|commit|branch|ref|pr))\b/i
+  /refs\/pull\/|\b(?:head_sha|head_ref|pr_head_sha|pr_head_ref|merge_sha|merge_ref|pr_number|pr_id|pull_request\.head|head\.sha|head\.ref|inputs\.(?:head|sha|commit|branch|ref|pr))\b/i
 const POISONABLE_COMMAND_PATTERN =
   /\b(?:yarn|npm|npx|pnpm|bun|node|tsx|bash|sh|python3?|make)\b|\.\//
 const SECRET_EXPRESSION_PATTERN = /\$\{\{[^}]*\bsecrets\.(?!GITHUB_TOKEN\b)/
@@ -68,7 +68,11 @@ function hasDefaultBranchCacheWriteTrigger(workflow) {
   if (triggers.includes('push')) {
     const onBlock = workflow?.on ?? workflow?.true
     const branches = onBlock?.push?.branches
-    if (!branches || (Array.isArray(branches) && branches.some((branch) => branch === 'main' || branch === 'master'))) {
+    if (
+      !branches ||
+      (Array.isArray(branches) &&
+        branches.some((branch) => branch === 'main' || branch === 'master' || branch === '*' || branch === '**'))
+    ) {
       return true
     }
   }
@@ -90,18 +94,29 @@ function isJobPrivileged(workflow, job) {
   return SECRET_EXPRESSION_PATTERN.test(JSON.stringify(job ?? {}))
 }
 
-function isPrHeadCheckoutStep(step) {
+function isPrHeadCheckoutStep(step, workflowEnv = {}, jobEnv = {}) {
   if (typeof step?.uses === 'string' && step.uses.startsWith('actions/checkout@')) {
     const ref = step?.with?.ref
     return typeof ref === 'string' && PR_CHECKOUT_REF_PATTERN.test(ref)
   }
   if (typeof step?.run === 'string') {
-    const combined = `${step.run}\n${JSON.stringify(step.env ?? {})}`
-    const checksOutCode =
-      /\bgit\s+checkout\b/.test(step.run) ||
-      /\bgit\s+pull\b/.test(step.run) ||
-      /\bgh\s+pr\s+checkout\b/.test(step.run)
-    return checksOutCode && PR_CHECKOUT_REF_PATTERN.test(combined)
+    const mergedEnv = { ...workflowEnv, ...jobEnv, ...(step.env ?? {}) }
+    for (const line of step.run.split('\n')) {
+      const trimmed = line.trim()
+      if (trimmed.startsWith('#')) continue
+      if (/\bgit\s+checkout\s+--\s/.test(trimmed)) continue
+      const isCheckoutCmd =
+        /\bgit\s+(?:checkout|switch|pull)\b/.test(trimmed) ||
+        /\bgh\s+pr\s+checkout\b/.test(trimmed)
+      if (!isCheckoutCmd) continue
+      if (PR_CHECKOUT_REF_PATTERN.test(trimmed)) return true
+      for (const [envName, envValue] of Object.entries(mergedEnv)) {
+        const referencesVar = new RegExp(`\\$\\{?${envName}\\}?\\b`).test(trimmed)
+        if (referencesVar && PR_CHECKOUT_REF_PATTERN.test(`${envName}=${String(envValue ?? '')}`)) {
+          return true
+        }
+      }
+    }
   }
   return false
 }
@@ -110,7 +125,12 @@ function isPoisonableStep(step) {
   if (typeof step?.run === 'string' && POISONABLE_COMMAND_PATTERN.test(step.run)) return true
   if (typeof step?.uses === 'string') {
     if (step.uses.startsWith('./')) return true
-    if (step.uses.startsWith('actions/setup-node@') && step?.with?.cache === 'yarn') return true
+    if (
+      step.uses.startsWith('actions/setup-node@') &&
+      (Boolean(step?.with?.cache) || step?.with?.['package-manager-cache'] !== false)
+    ) {
+      return true
+    }
   }
   return false
 }
@@ -136,14 +156,17 @@ function findPoisonablePrCheckoutOffenders(workflowName, workflow) {
     inspected += 1
     const steps = job?.steps ?? []
     const checkoutIndex = steps.findIndex((step) => {
-      if (!isPrHeadCheckoutStep(step)) return false
+      if (!isPrHeadCheckoutStep(step, workflow?.env, job?.env)) return false
       if (acceptsPullRequest && isPullRequestOnlyRefExpression(step)) return false
       return true
     })
     if (checkoutIndex === -1) continue
 
-    const poisonableSteps = steps
-      .slice(checkoutIndex + 1)
+    const candidateSteps =
+      typeof steps[checkoutIndex]?.run === 'string'
+        ? steps.slice(checkoutIndex)
+        : steps.slice(checkoutIndex + 1)
+    const poisonableSteps = candidateSteps
       .filter((step) => isPoisonableStep(step))
       .map((step) => step.name ?? step.uses ?? 'run')
     if (poisonableSteps.length === 0) continue
@@ -218,6 +241,45 @@ test('poisonable-step detector catches unprivileged workflow_dispatch PR head ch
   assert.equal(inspected, 1)
   assert.equal(offenders.length, 1)
   assert.match(offenders[0], /fixture\.yml › preview/)
+
+  const setupNodeDefaultCache = {
+    on: { workflow_dispatch: {} },
+    permissions: { contents: 'read' },
+    jobs: {
+      preview: {
+        steps: [
+          {
+            name: 'Checkout PR ref',
+            uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+            with: { ref: 'refs/pull/${{ inputs.num }}/head' },
+          },
+          {
+            name: 'Setup Node',
+            uses: 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
+            with: { 'node-version': '24.19.0' },
+          },
+        ],
+      },
+    },
+  }
+  assert.equal(findPoisonablePrCheckoutOffenders('setup-node.yml', setupNodeDefaultCache).offenders.length, 1)
+
+  const singleStepRunCheckout = {
+    on: { push: { branches: ['*'] } },
+    permissions: { contents: 'read' },
+    jobs: {
+      preview: {
+        env: { PR_HEAD_SHA: '${{ inputs.sha }}' },
+        steps: [
+          {
+            name: 'Checkout and install in one step',
+            run: 'git switch --detach "$PR_HEAD_SHA" && yarn install --immutable',
+          },
+        ],
+      },
+    },
+  }
+  assert.equal(findPoisonablePrCheckoutOffenders('single-step.yml', singleStepRunCheckout).offenders.length, 1)
 })
 
 test('unprivileged default-branch cache-write jobs never execute code from a PR head checkout', () => {
@@ -340,8 +402,53 @@ test('package previews require a verified same-repo PR branch dispatch and refus
       expectFailure: /does not match PR #42 head SHA/,
     },
     {
+      name: 'PR whose head branch is the default branch rejected',
+      prNumber: '42',
+      ref: 'refs/heads/main',
+      sha: prSha,
+      defaultBranch: 'main',
+      pr: { head: { sha: prSha, ref: 'main', repo: { full_name: 'open-mercato/open-mercato' } } },
+      expectFailure: /not the default branch/,
+    },
+    {
       name: 'invalid PR number rejected',
       prNumber: '0',
+      ref: 'refs/heads/feat/my-preview',
+      sha: prSha,
+      defaultBranch: 'main',
+      pr: basePr,
+      expectFailure: /positive integer/,
+    },
+    {
+      name: 'leading-zero PR number rejected',
+      prNumber: '042',
+      ref: 'refs/heads/feat/my-preview',
+      sha: prSha,
+      defaultBranch: 'main',
+      pr: basePr,
+      expectFailure: /positive integer/,
+    },
+    {
+      name: 'whitespace-padded PR number rejected',
+      prNumber: ' 42 ',
+      ref: 'refs/heads/feat/my-preview',
+      sha: prSha,
+      defaultBranch: 'main',
+      pr: basePr,
+      expectFailure: /positive integer/,
+    },
+    {
+      name: 'float PR number rejected',
+      prNumber: '1.5',
+      ref: 'refs/heads/feat/my-preview',
+      sha: prSha,
+      defaultBranch: 'main',
+      pr: basePr,
+      expectFailure: /positive integer/,
+    },
+    {
+      name: 'empty PR number rejected',
+      prNumber: '',
       ref: 'refs/heads/feat/my-preview',
       sha: prSha,
       defaultBranch: 'main',
@@ -389,6 +496,36 @@ test('package previews require a verified same-repo PR branch dispatch and refus
       assert.notEqual(outputs.get('verified_pr_ref'), 'true', scenario.name)
     }
   }
+
+  await assert.rejects(
+    vm.runInNewContext(
+      `(async () => {${resolveStep.with.script}\n})()`,
+      {
+        process: { env: { PR_NUMBER: '42' } },
+        context: {
+          repo: { owner: 'open-mercato', repo: 'open-mercato' },
+          ref: 'refs/heads/feat/my-preview',
+          sha: prSha,
+          payload: { repository: { default_branch: 'main' } },
+        },
+        github: {
+          rest: {
+            pulls: {
+              get: async () => {
+                throw new Error('GitHub API unavailable')
+              },
+            },
+          },
+        },
+        core: {
+          setOutput: () => assert.fail('API errors must not emit outputs'),
+          setFailed: () => assert.fail('API errors must abort the step'),
+        },
+      },
+      { timeout: 1000 },
+    ),
+    /GitHub API unavailable/,
+  )
 })
 
 test('npm snapshot preview standalone integration checks out trusted base ref without package-manager cache', () => {

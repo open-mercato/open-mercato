@@ -21,12 +21,12 @@ The old PR snapshot workflow published real npm canary packages for every truste
 
 ### 1. pkg.pr.new Preview Workflow
 
-`.github/workflows/package-previews.yml` runs on `workflow_dispatch` with a required `pr_number` input.
+`.github/workflows/package-previews.yml` runs on `workflow_dispatch` with a required `pr_number` input and MUST be dispatched against the PR's own head branch (`--ref <pr-branch>`), never the default branch (`main`).
 
 The workflow:
 
-1. resolves the PR and rejects fork branches,
-2. checks out the PR head SHA,
+1. resolves the PR, rejects fork branches and deleted forks, rejects default-branch dispatches, and requires `context.ref === refs/heads/${pr.head.ref}` and `context.sha === pr.head.sha`,
+2. checks out the dispatched PR branch commit directly (`actions/checkout` without a cross-ref override) with `package-manager-cache: false` so the runner's Actions cache token stays scoped to the PR branch,
 3. installs with Yarn 4 from the committed lockfile,
 4. runs the package build sequence used by snapshot publishing (`build:packages`, `generate`, `build:packages`),
 5. runs `yarn pkg-pr-new publish --comment=update --no-template --yarn --packageManager=yarn` once for all public package directories.
@@ -43,7 +43,7 @@ The workflow:
 2. gates the credentialed job on the protected `npm-preview` environment and verifies independent deployment approval before checking out the pinned PR head SHA,
 3. publishes lockstep npm canary snapshots via `scripts/release-snapshot.sh`,
 4. comments the exact npm snapshot versions on the PR,
-5. runs standalone app integration against the exact published snapshot.
+5. runs standalone app integration from the trusted base ref (`main`) with `package-manager-cache: false` against the exact published snapshot packages (`create-mercato-app@${snapshot_version}` and `@open-mercato/enterprise@${snapshot_version}`), so the unprivileged integration job never checks out unmerged PR workspace scripts in the default-branch cache scope.
 
 This path is intentionally separate from pkg.pr.new so maintainers can test whether npm canaries are still needed.
 
@@ -81,10 +81,10 @@ Pushes to `develop` still:
 
 | Dispatch path | Effect |
 | --- | --- |
-| manual `Package Previews` dispatch with `pr_number` | Publish pkg.pr.new package previews for the selected PR head. |
-| `gh workflow run package-previews.yml --ref develop -f pr_number=<PR>` | Publish pkg.pr.new package previews for the selected PR head. |
-| `om-auto-publish-pr <PR>` | Publish pkg.pr.new package previews for the selected PR head via GitHub CLI. |
-| manual `NPM Snapshot Preview` dispatch with `pr_number` | Publish the old npm canary snapshot preview and run standalone integration for the selected PR head. |
+| manual `Package Previews` dispatch on `<pr-branch>` with `pr_number` | Publish pkg.pr.new package previews for the selected PR head inside the PR branch cache scope. |
+| `gh workflow run package-previews.yml --ref <pr-branch> -f pr_number=<PR>` | Publish pkg.pr.new package previews for the selected PR head (default-branch dispatches are rejected). |
+| `om-auto-publish-pr <PR>` | Resolve the PR head branch and dispatch `package-previews.yml` against it via GitHub CLI. |
+| manual `NPM Snapshot Preview` dispatch on `main` with `pr_number` | Publish the old npm canary snapshot preview (after independent `npm-preview` approval) and run standalone integration against the published snapshot. |
 
 Dispatches are action triggers, not persistent pipeline states. To publish a fresh preview for a newer commit, re-run the workflow or skill with the same PR number.
 
@@ -118,12 +118,16 @@ Affected key UI paths:
 Validation:
 
 - YAML parse check for edited workflows.
-- `node --test scripts/__tests__/preview-workflows.test.mjs scripts/__tests__/npm-provenance-runners.test.mjs` verifies job approval/credential isolation, independent versus self/missing/unrelated/rejected approvals, API errors, fresh-dispatch retries, pinned SHA, same-repository dispatch, and provenance runner requirements.
+- `node --test scripts/__tests__/workflow-cache-poisoning.test.mjs scripts/__tests__/preview-workflows.test.mjs scripts/__tests__/npm-provenance-runners.test.mjs` verifies default-branch cache-poisoning isolation, PR-branch ref/SHA pinning, job approval/credential isolation, independent versus self/missing/unrelated/rejected approvals, API errors, fresh-dispatch retries, pinned SHA, same-repository dispatch, and provenance runner requirements.
 - Operator acceptance: confirm unapproved/self-approved runs do not reach PR checkout, then approve an intended pinned same-repository SHA and verify canary publication, provenance, and exact-version standalone integration. This live publish check requires maintainer authorization and is not run locally.
 - `yarn install --immutable` after adding `pkg-pr-new`.
 - No local npm publish or pkg.pr.new publish should run during implementation.
 
 ## Changelog
+
+### 2026-12-28
+
+- Eliminated default-branch Actions cache poisoning (`actions/cache-poisoning/poisonable-step`, issue #14618, CodeQL alerts #313–#329): `package-previews.yml` now requires dispatch against the PR's own head branch and exact head SHA (refusing default-branch dispatches) with `package-manager-cache: false`; `npm-snapshot-preview.yml`'s `standalone-integration` job checks out the trusted base ref (`main`) with `package-manager-cache: false` and tests the exact published snapshot packages.
 
 ### 2026-12-27
 
