@@ -161,4 +161,26 @@ describe('htmlToPlainText', () => {
       expect(elapsedMs).toBeLessThan(500)
     }
   })
+
+  it('triggers linear fallback for htmlparser2 declaration and special-tag edge cases', () => {
+    const payloads = [
+      `<!><script>${'<b>'.repeat(130_000)}after empty declaration`,
+      `<!-><script>${'<b>'.repeat(130_000)}after dash declaration`,
+      `<tmp><script></xmp>${'<b>'.repeat(130_000)}after tmp special tag`,
+      `<xitle><script></title>${'<b>'.repeat(130_000)}after xitle special tag`,
+      `<xextarea><script></textarea>${'<b>'.repeat(130_000)}after xextarea special tag`,
+      `<script><\x0fscript>${'<b>'.repeat(130_000)}after control-slash script close`,
+      `<script>\x1c\x0fscript>${'<b>'.repeat(130_000)}after control-lt script close`,
+      `<title>head\x1c/title>${'<b>'.repeat(130_000)}after control-lt title close`,
+    ]
+
+    for (const html of payloads) {
+      const startMs = performance.now()
+      const text = htmlToPlainText(html)
+      const elapsedMs = performance.now() - startMs
+
+      expect(text).toContain('after ')
+      expect(elapsedMs).toBeLessThan(500)
+    }
+  })
 })

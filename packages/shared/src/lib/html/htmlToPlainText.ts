@@ -24,12 +24,18 @@ const VOID_HTML_TAGS = new Set([
   'wbr',
 ])
 
-const SPECIAL_RAW_TEXT_TAGS = new Set([
-  'script',
-  'style',
-  'title',
-  'textarea',
-  'xmp',
+// Mirrors htmlparser2 Tokenizer.stateBeforeSpecialS/stateBeforeSpecialT, where
+// `<tmp>`, `<xitle>`, and `<xextarea>` also enter raw-text mode for `</xmp>`,
+// `</title>`, and `</textarea>` respectively.
+const SPECIAL_RAW_TEXT_CLOSE_TAG = new Map<string, string>([
+  ['script', 'script'],
+  ['style', 'style'],
+  ['title', 'title'],
+  ['textarea', 'textarea'],
+  ['xmp', 'xmp'],
+  ['tmp', 'xmp'],
+  ['xitle', 'title'],
+  ['xextarea', 'textarea'],
 ])
 
 const FOREIGN_CONTEXT_ELEMENTS = new Set(['math', 'svg'])
@@ -183,16 +189,6 @@ function isClosingTagNameEnd(code: number): boolean {
   return code === 62 || isHtmlWhitespace(code)
 }
 
-function matchesAsciiIgnoreCase(source: string, index: number, lowerNeedle: string): boolean {
-  if (index + lowerNeedle.length > source.length) return false
-  for (let offset = 0; offset < lowerNeedle.length; offset++) {
-    let code = source.charCodeAt(index + offset)
-    if (code >= 65 && code <= 90) code += 32
-    if (code !== lowerNeedle.charCodeAt(offset)) return false
-  }
-  return true
-}
-
 function findCommentEnd(html: string, commentStart: number): number {
   const bodyStart = commentStart + 4
   if (bodyStart < html.length && html.charCodeAt(bodyStart) === 62) {
@@ -212,6 +208,28 @@ function findCommentEnd(html: string, commentStart: number): number {
 function findCdataEnd(html: string, cdataStart: number): number {
   const end = html.indexOf(']]>', cdataStart + 9)
   return end === -1 ? html.length : end + 3
+}
+
+function findBangMarkupEnd(html: string, lt: number): number {
+  if (lt + 2 >= html.length) return html.length
+  const afterBang = html.charCodeAt(lt + 2)
+  if (afterBang === 45) {
+    if (lt + 3 >= html.length) return html.length
+    if (html.charCodeAt(lt + 3) === 45) {
+      return findCommentEnd(html, lt)
+    }
+    // Matches htmlparser2 Tokenizer.stateBeforeComment: consumes the character
+    // after `<!-` and enters InDeclaration without terminating on `>` at `lt + 3`.
+    const end = html.indexOf('>', lt + 4)
+    return end === -1 ? html.length : end + 1
+  }
+  if (afterBang === 91 && html.startsWith('<![CDATA[', lt)) {
+    return findCdataEnd(html, lt)
+  }
+  // Matches htmlparser2 Tokenizer.stateBeforeDeclaration: consumes the character
+  // after `<!` (unless `[` enters CDATASequence, where mismatch reconsumes `>` at `lt + 3`).
+  const end = html.indexOf('>', lt + 3)
+  return end === -1 ? html.length : end + 1
 }
 
 function scanOpeningTagEnd(
@@ -300,24 +318,41 @@ function findSpecialCloseTagEnd(
   html: string,
   start: number,
   lowerTagName: string,
-): { found: boolean; nextIndex: number } {
+): { found: boolean; closeStart: number; nextIndex: number } {
   const closeNeedle = `</${lowerTagName}`
-  let scan = start
-  while (scan < html.length) {
-    const candidate = html.indexOf('<', scan)
-    if (candidate === -1) return { found: false, nextIndex: html.length }
-    const afterName = candidate + closeNeedle.length
-    if (
-      matchesAsciiIgnoreCase(html, candidate, closeNeedle) &&
-      afterName < html.length &&
-      isClosingTagNameEnd(html.charCodeAt(afterName))
-    ) {
-      const closeEnd = html.charCodeAt(afterName) === 62 ? afterName : html.indexOf('>', afterName)
-      return { found: true, nextIndex: closeEnd === -1 ? html.length : closeEnd + 1 }
+  const needleLength = closeNeedle.length
+  const isTitle = lowerTagName === 'title'
+  let seqIdx = 0
+
+  for (let index = start; index < html.length; index++) {
+    const code = html.charCodeAt(index)
+    if (seqIdx === needleLength) {
+      if (isClosingTagNameEnd(code)) {
+        const closeEnd = code === 62 ? index : html.indexOf('>', index)
+        return {
+          found: true,
+          closeStart: index - needleLength,
+          nextIndex: closeEnd === -1 ? html.length : closeEnd + 1,
+        }
+      }
+      seqIdx = 0
     }
-    scan = candidate + 1
+
+    if ((code | 0x20) === closeNeedle.charCodeAt(seqIdx)) {
+      seqIdx++
+    } else if (seqIdx === 0) {
+      if (!isTitle) {
+        const nextLt = html.indexOf('<', index + 1)
+        if (nextLt === -1) return { found: false, closeStart: html.length, nextIndex: html.length }
+        index = nextLt
+        seqIdx = 1
+      }
+    } else {
+      seqIdx = code === 60 ? 1 : 0
+    }
   }
-  return { found: false, nextIndex: html.length }
+
+  return { found: false, closeStart: html.length, nextIndex: html.length }
 }
 
 function popMatchingTag(stack: string[], tagName: string): boolean {
@@ -350,17 +385,7 @@ function exceedsMaxHtmlNestingDepth(html: string, maxDepth: number): boolean {
     const next = html.charCodeAt(lt + 1)
 
     if (next === 33) {
-      if (html.startsWith('<!--', lt)) {
-        scan = findCommentEnd(html, lt)
-        continue
-      }
-      if (html.startsWith('<![CDATA[', lt)) {
-        scan = findCdataEnd(html, lt)
-        continue
-      }
-      const end = html.indexOf('>', lt + 2)
-      if (end === -1) return false
-      scan = end + 1
+      scan = findBangMarkupEnd(html, lt)
       continue
     }
 
@@ -447,13 +472,14 @@ function exceedsMaxHtmlNestingDepth(html: string, maxDepth: number): boolean {
         continue
       }
 
-      if (SPECIAL_RAW_TEXT_TAGS.has(tagName)) {
-        const closeResult = findSpecialCloseTagEnd(html, tagEnd + 1, tagName)
+      const specialCloseTag = SPECIAL_RAW_TEXT_CLOSE_TAG.get(tagName)
+      if (specialCloseTag) {
+        const closeResult = findSpecialCloseTagEnd(html, tagEnd + 1, specialCloseTag)
         if (closeResult.found) {
-          if (FOREIGN_CONTEXT_ELEMENTS.has(tagName) || HTML_INTEGRATION_ELEMENTS.has(tagName)) {
+          if (FOREIGN_CONTEXT_ELEMENTS.has(specialCloseTag) || HTML_INTEGRATION_ELEMENTS.has(specialCloseTag)) {
             foreignContext.pop()
           }
-          popMatchingTag(stack, tagName)
+          popMatchingTag(stack, specialCloseTag)
         }
         scan = closeResult.nextIndex
         continue
@@ -525,16 +551,7 @@ function extractPlainTextLinear(html: string): string {
     const next = html.charCodeAt(lt + 1)
 
     if (next === 33) {
-      if (html.startsWith('<!--', lt)) {
-        cursor = findCommentEnd(html, lt)
-        continue
-      }
-      if (html.startsWith('<![CDATA[', lt)) {
-        cursor = findCdataEnd(html, lt)
-        continue
-      }
-      const end = html.indexOf('>', lt + 2)
-      cursor = end === -1 ? html.length : end + 1
+      cursor = findBangMarkupEnd(html, lt)
       continue
     }
 
@@ -594,8 +611,13 @@ function extractPlainTextLinear(html: string): string {
         break
       }
 
-      if (!isSelfClosing && (tagName === 'script' || tagName === 'style')) {
-        cursor = findSpecialCloseTagEnd(html, tagEnd + 1, tagName).nextIndex
+      const specialCloseTag = !isSelfClosing ? SPECIAL_RAW_TEXT_CLOSE_TAG.get(tagName) : undefined
+      if (specialCloseTag) {
+        const closeResult = findSpecialCloseTagEnd(html, tagEnd + 1, specialCloseTag)
+        if (tagName !== 'script' && tagName !== 'style' && closeResult.closeStart > tagEnd + 1) {
+          chunks.push(html.slice(tagEnd + 1, closeResult.closeStart))
+        }
+        cursor = closeResult.nextIndex
         continue
       }
 
