@@ -30,15 +30,9 @@ const logger = createLogger('agent_orchestrator').child({ component: 'native-att
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-export type PersistedRunInputAttachment = {
-  attachmentId: string
-  as?: string | null
-  fileName: string
-  mimeType: string
-  fileSize: number
-  sha256: string
-  delivery: 'bytes' | 'text'
-}
+import type { PersistedRunInputAttachment } from '../../data/entities'
+
+export type { PersistedRunInputAttachment }
 
 export type EffectiveAttachmentLimits = {
   maxCount: number

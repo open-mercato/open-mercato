@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { canonicalJsonStringify } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-definition-hash'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type {
   AiAgentCallSettings,
@@ -106,6 +107,20 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null
 }
 
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/
+const URL_SCHEME_RE = /^(https?|file|blob|s3|gs):\/\//i
+const RAW_FILE_SOURCE_KEYS = [
+  'data',
+  'image',
+  'uint8Array',
+  'uint8ArrayData',
+  'base64',
+  'base64Data',
+  'url',
+  'text',
+  'reference',
+] as const
+
 function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
@@ -114,28 +129,76 @@ function binarySummary(bytes: Uint8Array, mediaType: string | null): FilePartSum
   return { type: 'file', mediaType, bytes: bytes.byteLength, sha256: sha256Hex(bytes) }
 }
 
-function toBytes(value: unknown): { bytes: Uint8Array; mediaType: string | null } | null {
-  if (value instanceof Uint8Array) return { bytes: value, mediaType: null }
-  if (value instanceof ArrayBuffer) return { bytes: new Uint8Array(value), mediaType: null }
-  if (value instanceof URL) return { bytes: Buffer.from(value.href, 'utf8'), mediaType: null }
-  if (typeof value !== 'string') return null
-  const dataUrl = DATA_URL_RE.exec(value)
-  if (dataUrl) {
-    const mediaType = dataUrl[1] ? dataUrl[1] : null
-    const payload = dataUrl[2] ? Buffer.from(dataUrl[3], 'base64') : Buffer.from(decodeURIComponent(dataUrl[3]), 'utf8')
-    return { bytes: payload, mediaType }
+function isAlreadySummarizedFilePart(part: Record<string, unknown>): part is FilePartSummary & Record<string, unknown> {
+  if (part.type !== 'file') return false
+  if (typeof part.bytes !== 'number' || !Number.isFinite(part.bytes) || part.bytes < 0) return false
+  if (typeof part.sha256 !== 'string' || !SHA256_HEX_RE.test(part.sha256)) return false
+  if (part.mediaType !== null && typeof part.mediaType !== 'string') return false
+  for (const key of RAW_FILE_SOURCE_KEYS) {
+    if (key in part) return false
   }
-  const compact = value.replace(/\s+/g, '')
-  if (compact.length > 0 && compact.length % 4 === 0 && BASE64_RE.test(compact)) {
-    return { bytes: Buffer.from(compact, 'base64'), mediaType: null }
-  }
-  return { bytes: Buffer.from(value, 'utf8'), mediaType: null }
+  if ('file' in part) return false
+  return true
 }
 
-function readFileSource(part: Record<string, unknown>): unknown {
-  for (const key of ['data', 'image', 'uint8Array', 'uint8ArrayData', 'base64', 'base64Data']) {
-    if (part[key] !== undefined && part[key] !== null) return part[key]
+function summarizeSourceValue(
+  value: unknown,
+  mediaTypeHint: string | null,
+): FilePartSummary {
+  if (value instanceof Uint8Array) return binarySummary(value, mediaTypeHint)
+  if (value instanceof ArrayBuffer) return binarySummary(new Uint8Array(value), mediaTypeHint)
+  if (value instanceof URL) {
+    return binarySummary(Buffer.from(value.href, 'utf8'), mediaTypeHint)
   }
+  if (typeof value === 'string') {
+    const dataUrl = DATA_URL_RE.exec(value)
+    if (dataUrl) {
+      const mediaType = mediaTypeHint ?? (dataUrl[1] ? dataUrl[1] : null)
+      const payload = dataUrl[2] ? Buffer.from(dataUrl[3], 'base64') : Buffer.from(decodeURIComponent(dataUrl[3]), 'utf8')
+      return binarySummary(payload, mediaType)
+    }
+    if (URL_SCHEME_RE.test(value)) {
+      return binarySummary(Buffer.from(value, 'utf8'), mediaTypeHint)
+    }
+    const compact = value.replace(/\s+/g, '')
+    if (compact.length > 0 && compact.length % 4 === 0 && BASE64_RE.test(compact)) {
+      return binarySummary(Buffer.from(compact, 'base64'), mediaTypeHint)
+    }
+    return binarySummary(Buffer.from(value, 'utf8'), mediaTypeHint)
+  }
+  if (value !== null && typeof value === 'object') {
+    const obj = value as Record<string, unknown>
+    if (obj.type === 'data' && 'data' in obj) {
+      return summarizeSourceValue(obj.data, mediaTypeHint)
+    }
+    if (obj.type === 'url' && 'url' in obj) {
+      const href = obj.url instanceof URL ? obj.url.href : typeof obj.url === 'string' ? obj.url : String(obj.url ?? '')
+      return binarySummary(Buffer.from(href, 'utf8'), mediaTypeHint)
+    }
+    if (obj.type === 'text' && 'text' in obj) {
+      const text = typeof obj.text === 'string' ? obj.text : String(obj.text ?? '')
+      return binarySummary(Buffer.from(text, 'utf8'), mediaTypeHint)
+    }
+    if (obj.type === 'reference' && 'reference' in obj) {
+      const canonical = canonicalJsonStringify(obj.reference)
+      return { type: 'file', mediaType: mediaTypeHint, bytes: 0, sha256: sha256Hex(Buffer.from(canonical, 'utf8')) }
+    }
+    // Bare ProviderReference or structured reference object
+    const canonical = canonicalJsonStringify(obj)
+    return { type: 'file', mediaType: mediaTypeHint, bytes: 0, sha256: sha256Hex(Buffer.from(canonical, 'utf8')) }
+  }
+  return binarySummary(new Uint8Array(0), mediaTypeHint)
+}
+
+function readFileSource(part: Record<string, unknown>): { kind: 'data' | 'url' | 'text' | 'reference'; value: unknown } | undefined {
+  for (const key of ['data', 'image', 'uint8Array', 'uint8ArrayData', 'base64', 'base64Data'] as const) {
+    if (part[key] !== undefined && part[key] !== null) return { kind: 'data', value: part[key] }
+  }
+  if (part.url !== undefined && part.url !== null) return { kind: 'url', value: part.url }
+  if (part.text !== undefined && part.text !== null && (part.type === 'file' || part.type === 'image')) {
+    return { kind: 'text', value: part.text }
+  }
+  if (part.reference !== undefined && part.reference !== null) return { kind: 'reference', value: part.reference }
   const nested = part.file
   if (nested !== null && typeof nested === 'object') return readFileSource(nested as Record<string, unknown>)
   return undefined
@@ -155,8 +218,71 @@ function isFilePart(value: Record<string, unknown>): boolean {
 }
 
 export function summarizeFilePart(part: Record<string, unknown>): FilePartSummary {
-  const decoded = toBytes(readFileSource(part)) ?? { bytes: new Uint8Array(0), mediaType: null }
-  return binarySummary(decoded.bytes, readMediaType(part) ?? decoded.mediaType)
+  if (isAlreadySummarizedFilePart(part)) {
+    return {
+      type: 'file',
+      mediaType: part.mediaType,
+      bytes: part.bytes,
+      sha256: part.sha256,
+    }
+  }
+  const mediaType = readMediaType(part)
+  const source = readFileSource(part)
+  if (!source) return binarySummary(new Uint8Array(0), mediaType)
+  if (source.kind === 'url') {
+    const href = source.value instanceof URL ? source.value.href : typeof source.value === 'string' ? source.value : String(source.value)
+    return binarySummary(Buffer.from(href, 'utf8'), mediaType)
+  }
+  if (source.kind === 'text') {
+    const text = typeof source.value === 'string' ? source.value : String(source.value)
+    return binarySummary(Buffer.from(text, 'utf8'), mediaType)
+  }
+  if (source.kind === 'reference') {
+    const canonical = canonicalJsonStringify(source.value)
+    return { type: 'file', mediaType, bytes: 0, sha256: sha256Hex(Buffer.from(canonical, 'utf8')) }
+  }
+  return summarizeSourceValue(source.value, mediaType)
+}
+
+/**
+ * Pure file/binary summarizer for `nativeModelCallRecorder` BEFORE `hashCanonical`
+ * and content retention so `canonicalJsonStringify` never drops `Uint8Array`/`URL`
+ * and raw binary buffers are never retained in memory.
+ */
+export function sanitizeFilePartsForRecorder<T>(value: T): T {
+  const seen = new WeakSet<object>()
+  const walk = (node: unknown, depth: number): unknown => {
+    if (node === null || typeof node !== 'object') return node
+    if (node instanceof Uint8Array) return binarySummary(node, null)
+    if (node instanceof ArrayBuffer) return binarySummary(new Uint8Array(node), null)
+    if (node instanceof URL) return node.href
+    if (node instanceof Date) return Number.isNaN(node.getTime()) ? null : node.toISOString()
+    if (depth >= MAX_DEPTH || seen.has(node)) return node
+    if (Array.isArray(node)) {
+      seen.add(node)
+      const mapped = node.map((entry) => walk(entry, depth + 1))
+      seen.delete(node)
+      return mapped
+    }
+    if (!isPlainObject(node)) return node
+    if (isAlreadySummarizedFilePart(node)) {
+      return {
+        type: 'file',
+        mediaType: node.mediaType,
+        bytes: node.bytes,
+        sha256: node.sha256,
+      }
+    }
+    if (isFilePart(node)) return summarizeFilePart(node)
+    seen.add(node)
+    const out: Record<string, unknown> = {}
+    for (const [key, entry] of Object.entries(node)) {
+      out[key] = walk(entry, depth + 1)
+    }
+    seen.delete(node)
+    return out
+  }
+  return walk(value, 0) as T
 }
 
 type SanitizeState = {
@@ -184,7 +310,7 @@ function sanitizeValue(value: unknown, state: SanitizeState, redactKeys: boolean
   if (typeof value === 'bigint') return value.toString()
   if (typeof value !== 'object') return undefined
   if (value instanceof Uint8Array || value instanceof ArrayBuffer) {
-    return binarySummary(toBytes(value)?.bytes ?? new Uint8Array(0), null)
+    return binarySummary(value instanceof Uint8Array ? value : new Uint8Array(value), null)
   }
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString()
   if (value instanceof URL) return sanitizeString(value.href, state)
@@ -199,6 +325,17 @@ function sanitizeValue(value: unknown, state: SanitizeState, redactKeys: boolean
     return result
   }
   if (!isPlainObject(value)) return REDACTED_PLACEHOLDER
+  if (isAlreadySummarizedFilePart(value)) {
+    // Pass already-summarized FilePartSummary through unchanged (sanitizing only
+    // non-null mediaType) so redactPiiStrings (CARD_RE) cannot corrupt 16-digit
+    // Luhn-matching substrings inside the 64-hex sha256 digest.
+    return {
+      type: 'file',
+      mediaType: value.mediaType !== null ? sanitizeString(value.mediaType, state) : null,
+      bytes: value.bytes,
+      sha256: value.sha256,
+    }
+  }
   if (isFilePart(value)) return summarizeFilePart(value)
   state.seen.add(value)
   const result: Record<string, unknown> = {}

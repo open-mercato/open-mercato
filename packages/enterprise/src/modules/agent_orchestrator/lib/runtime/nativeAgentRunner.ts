@@ -223,6 +223,7 @@ export class NativeAgentRunner {
       organizationId: ctx.organizationId,
       agentId,
       input,
+      inputAttachments: resolvedAttachments?.persistedAttachments ?? null,
       parentRunId: ctx.parentRunId ?? null,
       // `(runtime='native', externalRunId=runId)` is the trace-ingestion
       // idempotency key: the post-run span ingest upserts onto THIS row instead
@@ -576,6 +577,22 @@ export class NativeAgentRunner {
           : {}),
       }
     }
+    const persistedAttachments = resolvedAttachments?.persistedAttachments ?? null
+    const attachmentManifestSummary =
+      persistedAttachments && persistedAttachments.length > 0
+        ? {
+            count: persistedAttachments.length,
+            totalBytes: persistedAttachments.reduce((sum, item) => sum + item.fileSize, 0),
+            mediaTypes: persistedAttachments.map((item) => item.mimeType),
+          }
+        : null
+    const attachmentTraceSummary =
+      attachmentManifestSummary && persistedAttachments
+        ? {
+            ...attachmentManifestSummary,
+            digests: persistedAttachments.map((item) => item.sha256),
+          }
+        : null
     const buildManifest = (): RunManifestInput | null => {
       try {
         return buildAgentRunManifestInput({
@@ -586,6 +603,7 @@ export class NativeAgentRunner {
           traceparent,
           capture: runCapture,
           toolAcl: toolAclRecord,
+          ...(attachmentManifestSummary ? { inputAttachments: attachmentManifestSummary } : {}),
         })
       } catch (err) {
         logger.warn('native run manifest build failed', {
@@ -629,6 +647,7 @@ export class NativeAgentRunner {
           ...(fallbackIgnoredSettings.length > 0 ? { fallbackIgnoredSettings } : {}),
           manifest: buildManifest(),
           priceSchedule: runPriceSchedule,
+          ...(attachmentTraceSummary ? { inputAttachments: attachmentTraceSummary } : {}),
           ...(runCapture ? { captureLevel: runCapture.level, redactPii: runCapture.redactPii } : {}),
         },
       ).catch((err: unknown) => {

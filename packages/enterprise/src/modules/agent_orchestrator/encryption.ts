@@ -9,6 +9,7 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     entityId: 'agent_orchestrator:agent_run',
     fields: [
       { field: 'input' },
+      { field: 'input_attachments' },
       { field: 'output' },
       { field: 'error_message' },
     ],

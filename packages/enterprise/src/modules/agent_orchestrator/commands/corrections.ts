@@ -15,6 +15,7 @@ import { AgentRun, AgentEvalCase } from '../data/entities'
 import { correctionAction } from '../data/validators'
 import { draftEvalCase, recordCorrection } from '../lib/trace/correctionService'
 import { canonicalInputKey } from '../lib/eval/canonicalInputKey'
+import { reconstructRunInputWithFiles } from '../lib/runtime/fileInput'
 import { emitAgentOrchestratorEvent } from '../events'
 import {
   AGENT_CORRELATION_KEY,
@@ -87,7 +88,7 @@ const createCorrectionCommand: CommandHandler<CreateCorrectionCommandInput, Crea
         undefined,
         { tenantId: input.tenantId, organizationId: input.organizationId },
       )
-      evalInput = run?.input ?? null
+      evalInput = run ? reconstructRunInputWithFiles(run.input, run.inputAttachments) : null
     }
 
     const result = await recordCorrection(em, {
@@ -192,7 +193,7 @@ const createEvalCaseFromRunCommand: CommandHandler<
       sourceType: 'golden_run',
       sourceId: run.id,
       agentDefinitionId: run.agentId,
-      input: run.input ?? {},
+      input: reconstructRunInputWithFiles(run.input ?? {}, run.inputAttachments),
       expected: run.output ?? null,
     })
 

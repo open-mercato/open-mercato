@@ -676,4 +676,54 @@ describe('agent_orchestrator privacy handlers', () => {
     expect(erased.deleted).toBe(1)
     expect(nativeDelete).toHaveBeenCalledTimes(1)
   })
+
+  it('projects decrypted AgentRun.inputAttachments in exportSubject', async () => {
+    const { em } = createMockEm()
+    const scope = { tenantId: TENANT_1, organizationId: ORG_1 }
+    const sampleAttachment = {
+      attachmentId: '66666666-6666-4666-8666-666666666661',
+      as: 'invoice.pdf',
+      fileName: 'invoice.pdf',
+      mimeType: 'application/pdf',
+      fileSize: 512,
+      sha256: 'a'.repeat(64),
+      delivery: 'bytes' as const,
+    }
+    mockedFind.mockImplementation(async (_manager, entity, where) => {
+      if (entity === ProcessInstance) {
+        return [{ ...scope, id: 'proc-1', status: 'completed', workflowInstanceId: 'wf-1', openedAt: new Date('2026-01-01T00:00:00Z') }]
+      }
+      if (entity === AgentRun && where.workflowInstanceId) {
+        return [
+          {
+            ...scope,
+            id: 'run-1',
+            agentId: 'support.doc_reader',
+            status: 'ok',
+            input: { question: 'summarize' },
+            inputAttachments: [sampleAttachment],
+            output: { summary: 'done' },
+            createdAt: new Date('2026-01-01T00:00:01Z'),
+            completedAt: new Date('2026-01-01T00:00:02Z'),
+          },
+        ]
+      }
+      return []
+    })
+
+    const handler = createAgentOrchestratorPrivacyHandler(em)
+    const exported = await handler.exportSubject!({
+      scope,
+      subject: { kind: 'customers:person', id: 'p1' },
+      lookup: {},
+    })
+
+    const runsSection = exported.sections.find((section) => section.key === 'agent_runs')
+    expect(runsSection?.records).toEqual([
+      expect.objectContaining({
+        id: 'run-1',
+        inputAttachments: [sampleAttachment],
+      }),
+    ])
+  })
 })

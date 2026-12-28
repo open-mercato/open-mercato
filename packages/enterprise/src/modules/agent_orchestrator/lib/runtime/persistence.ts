@@ -16,7 +16,7 @@ import { resolveRunAgentVersion } from '../trace/definitionHash'
 import type { RunManifestEntryPoint } from '../trace/runManifest'
 import type { DispositionOnResult } from '../disposition/autoApprovalPolicy'
 import type { AgentDispositionReview } from '@open-mercato/core/modules/workflows/lib/agent-disposition-task'
-import type { AgentRunInvokerKind } from '../../data/entities'
+import type { AgentRunInvokerKind, PersistedRunInputAttachment } from '../../data/entities'
 import type { IntegrityOutcome } from '../guardrails/integrity/summary'
 import type {
   AiAgentCallSettings,
@@ -308,6 +308,8 @@ export async function createRun(
     organizationId: string
     agentId: string
     input: unknown
+    /** Verified attachment provenance for native `__files` runs (encrypted at rest; never raw bytes). */
+    inputAttachments?: PersistedRunInputAttachment[] | null
     /** Nested sub-agent run trace (Phase 4); omit/null for top-level runs. */
     parentRunId?: string | null
     /**

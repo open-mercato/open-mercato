@@ -14,6 +14,7 @@ import {
   type RunManifestAgentSource,
   type RunManifestCapture,
   type RunManifestInput,
+  type RunManifestInputAttachments,
   type RunManifestRuntime,
   type RunManifestSkill,
   type RunManifestToolAclInput,
@@ -27,6 +28,7 @@ export type AgentRunManifestOptions = {
   traceparent?: string | null
   capture?: RunManifestCapture | null
   toolAcl?: RunManifestToolAclInput | null
+  inputAttachments?: RunManifestInputAttachments | null
 }
 
 function compareCodePoints(left: string, right: string): number {
@@ -107,6 +109,7 @@ export function buildAgentRunManifestInput(options: AgentRunManifestOptions): Ru
     traceparent: options.traceparent ?? null,
     ...(options.capture ? { capture: options.capture } : {}),
     ...(options.toolAcl ? { toolAcl: options.toolAcl } : {}),
+    ...(options.inputAttachments ? { inputAttachments: options.inputAttachments } : {}),
   }
 }
 

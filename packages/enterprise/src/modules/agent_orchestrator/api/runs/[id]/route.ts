@@ -2,14 +2,19 @@ import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import type { AttachmentService } from '@open-mercato/core/modules/attachments'
 import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { AgentRun, AgentRunReview, AgentSpan, AgentToolCall, AgentEvalResult, AgentEvalCase, AgentContextBundle, AgentGuardrailCheck, AgentProposal } from '../../../data/entities'
+import { AgentRun, AgentRunReview, AgentSpan, AgentToolCall, AgentEvalResult, AgentEvalCase, AgentContextBundle, AgentGuardrailCheck, AgentProposal, type PersistedRunInputAttachment } from '../../../data/entities'
 import { resolveRunOtelLink } from '../../../lib/trace/otel/traceLink'
 import { buildIntegritySummary } from '../../../lib/guardrails/integrity/summary'
 import { displayNameOf, loadUserDisplayNames, resolveUserDisplayNameAccess } from '../../../lib/identity/userDisplayNames'
+import { loadInvokerAcl } from '../../../lib/access/agentInvokeAccess'
+import { invokerFromAuth } from '../../../lib/access/invokeDenial'
+import { resolveVerifiedApiKeySessionUserId } from '../../../lib/runtime/nativeAttachmentResolver'
 
 /**
  * Full run detail for the trace inspector: the run plus its ordered spans and
@@ -25,6 +30,97 @@ const idSchema = z.string().uuid()
 type RouteContext = { params: Promise<{ id: string }> }
 
 const errorSchema = z.object({ error: z.string() })
+
+async function filterRunInputAttachmentsForViewer(params: {
+  container: Awaited<ReturnType<typeof createRequestContainer>>
+  auth: NonNullable<AuthContext>
+  run: Pick<AgentRun, 'tenantId' | 'organizationId' | 'inputAttachments'>
+}): Promise<PersistedRunInputAttachment[] | null> {
+  const { container, auth, run } = params
+  if (!Array.isArray(run.inputAttachments)) {
+    return run.inputAttachments ?? null
+  }
+  if (run.inputAttachments.length === 0) {
+    return []
+  }
+  if (!run.tenantId || !run.organizationId) {
+    return []
+  }
+
+  try {
+    const viewerInvoker = invokerFromAuth(auth)
+    const viewerAcl = await loadInvokerAcl(container, viewerInvoker, {
+      tenantId: run.tenantId,
+      organizationId: run.organizationId,
+    })
+    if (
+      !authorizeFeatures(['attachments.view'], {
+        grantedFeatures: viewerAcl.features,
+        unrestricted: viewerAcl.isSuperAdmin,
+      })
+    ) {
+      return []
+    }
+
+    let attachmentService: AttachmentService | null = null
+    try {
+      attachmentService = container.resolve<AttachmentService>('attachmentService')
+    } catch {
+      attachmentService = null
+    }
+    if (!attachmentService || typeof attachmentService.describeManyAuthorized !== 'function') {
+      return []
+    }
+
+    let viewerAuth: NonNullable<AuthContext>
+    if (auth.isApiKey === true) {
+      const keyId =
+        typeof auth.keyId === 'string' && auth.keyId.length > 0
+          ? auth.keyId
+          : auth.sub.startsWith('api_key:')
+            ? auth.sub.slice('api_key:'.length)
+            : ''
+      if (!keyId) return []
+      const verifiedSessionUserId = await resolveVerifiedApiKeySessionUserId(
+        container,
+        keyId,
+        run.tenantId,
+        run.organizationId,
+      )
+      const { userId: _discardUnverifiedUserId, ...restAuth } = auth
+      viewerAuth = {
+        ...restAuth,
+        sub: `api_key:${keyId}`,
+        isApiKey: true,
+        keyId,
+        ...(verifiedSessionUserId ? { userId: verifiedSessionUserId } : {}),
+        tenantId: run.tenantId,
+        orgId: run.organizationId,
+      }
+    } else {
+      const userId = typeof auth.userId === 'string' && auth.userId.length > 0 ? auth.userId : auth.sub
+      viewerAuth = {
+        ...auth,
+        sub: userId,
+        userId,
+        tenantId: run.tenantId,
+        orgId: run.organizationId,
+      }
+    }
+
+    const authorized = await attachmentService.describeManyAuthorized({
+      attachmentIds: run.inputAttachments.map((entry) => entry.attachmentId),
+      auth: viewerAuth,
+      requirePrivateReadFeature: true,
+      onDenied: 'omit',
+    })
+    const allowedIds = new Set(authorized.map((item) => item.id))
+    return run.inputAttachments.filter((entry) => allowedIds.has(entry.attachmentId))
+  } catch {
+    // Fail closed: never leak raw attachment provenance when authorization or lookup fails.
+    return []
+  }
+}
 
 export async function GET(req: Request, ctx: RouteContext) {
   const auth = await getAuthFromRequest(req)
@@ -104,8 +200,18 @@ export async function GET(req: Request, ctx: RouteContext) {
     }),
   )
 
-  return NextResponse.json({
+  const filteredInputAttachments = await filterRunInputAttachmentsForViewer({
+    container,
+    auth,
     run,
+  })
+  const serializedRun = {
+    ...run,
+    inputAttachments: filteredInputAttachments,
+  }
+
+  return NextResponse.json({
+    run: serializedRun,
     spans,
     toolCalls,
     evalResults,
@@ -142,7 +248,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Get a full agent run with its spans and tool calls',
       description:
-        'Returns the run plus its ordered spans, tool-calls, eval results, the assembled context bundle (TDCR), guardrail check verdicts, `integrity` (the output-integrity summary derived from those checks — `outcome` plus one `{ ruleId, kind, result, dropped, repaired }` entry per integrity rule — or null when the run recorded no integrity rule check), `rawOutputKey` (the run\'s `raw_output_key` — the artifact key of the pre-repair model output, fetchable via GET /runs/{id}/artifact?kind=raw_output, or null when integrity left the output unchanged; never inline content), `review` (the persisted human review acknowledgement `{ id, agentRunId, disposition, note, reviewedByUserId, reviewedByName, reviewedAt }` or null when unreviewed), its proposals (decrypted payloads carrying the persisted rationale, each with `dispositionByName` — the display name of the user in `dispositionByUserId`, or null for a rule verdict (`dispositionRule`) or an unresolvable id), `manifestUserNames` (display names keyed by the run\'s `invoker_user_id`, `invoker_owner_user_id`, `principal_user_id` and `on_behalf_of_user_id` columns; ids without a resolvable name are absent), and `otel` — the exported OTel trace id and its tracing-backend link, or null unless the deployment and the tenant export traces and a trace URL template is configured — for the trace inspector. Org-scoped; gated by agent_orchestrator.trace.view.',
+        'Returns the run (with `inputAttachments` live-filtered against the viewer\'s `attachments.view` and per-attachment owner/parent policies, failing closed to `[]` when denied, revoked, deleted, or unavailable; `null` when the run had no attachments) plus its ordered spans, tool-calls, eval results, the assembled context bundle (TDCR), guardrail check verdicts, `integrity` (the output-integrity summary derived from those checks — `outcome` plus one `{ ruleId, kind, result, dropped, repaired }` entry per integrity rule — or null when the run recorded no integrity rule check), `rawOutputKey` (the run\'s `raw_output_key` — the artifact key of the pre-repair model output, fetchable via GET /runs/{id}/artifact?kind=raw_output, or null when integrity left the output unchanged; never inline content), `review` (the persisted human review acknowledgement `{ id, agentRunId, disposition, note, reviewedByUserId, reviewedByName, reviewedAt }` or null when unreviewed), its proposals (decrypted payloads carrying the persisted rationale, each with `dispositionByName` — the display name of the user in `dispositionByUserId`, or null for a rule verdict (`dispositionRule`) or an unresolvable id), `manifestUserNames` (display names keyed by the run\'s `invoker_user_id`, `invoker_owner_user_id`, `principal_user_id` and `on_behalf_of_user_id` columns; ids without a resolvable name are absent), and `otel` — the exported OTel trace id and its tracing-backend link, or null unless the deployment and the tenant export traces and a trace URL template is configured — for the trace inspector. Org-scoped; gated by agent_orchestrator.trace.view.',
       responses: [{ status: 200, description: 'Run trace detail' }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },
