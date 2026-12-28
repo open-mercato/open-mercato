@@ -10,7 +10,13 @@ import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { CustomerGroup, CustomerGroupMembership, CustomerGroupTerms } from '../data/entities'
 import { CUSTOMER_GROUP_MAX_ANCESTOR_DEPTH, customerGroupCreateSchema, customerGroupUpdateSchema, type CustomerGroupCreateInput, type CustomerGroupUpdateInput } from '../data/validators'
 import { announceCustomerGroupTermsUpdated, emitCustomerGroupLifecycleEvent } from '../lib/groupEvents'
-import { countGroupMembershipsOutsideScope, isCustomerInScope } from '../lib/customerScope'
+import {
+  assertAllOrganizationsAccess,
+  assertGroupMembershipsInScope,
+  isCustomerInScope,
+  isDefaultGroupOrAncestor,
+  resolvePermittedOrganizationIdsForFeature,
+} from '../lib/customerScope'
 import { lockCustomerGroups } from '../lib/groupLock'
 import { publishMembershipChange } from './groupMemberships'
 import { afterCustomerGroupCommit, assertCustomerGroupReplayFeature, assertReplayVersion, indexCustomerGroupChange, writeManager } from './writeSupport'
@@ -102,31 +108,7 @@ export function toCustomerGroupUniqueConflict(err: unknown, translate: Translate
   return toDefaultGroupConflict(err, translate)
 }
 
-function permittedOrganizationIds(ctx: CommandRuntimeContext): string[] | null {
-  if (!ctx.organizationScope) return ctx.organizationIds
-  const allowedIds = ctx.organizationScope.allowedIds
-  return Array.isArray(allowedIds) ? Array.from(new Set(allowedIds)) : null
-}
-
-// A caller restricted to some organizations may only delete a group whose live
-// members are all customers of those organizations: the cascade retires every
-// membership of the group, and the membership routes refuse that same caller each
-// out-of-scope membership one by one (see `lib/customerScope.ts`).
-export async function assertGroupMembershipsInScope(
-  em: EntityManager,
-  tenantId: string,
-  groupId: string,
-  organizationIds: string[] | null,
-  translate: Translate,
-): Promise<void> {
-  if ((await countGroupMembershipsOutsideScope(em, groupId, { tenantId, organizationIds })) === 0) return
-  throw conflict(
-    translate(
-      'customer_groups.errors.deleteMembersOutsideScope',
-      'This group has members in organizations you cannot access, so you cannot delete it.',
-    ),
-  )
-}
+export { assertGroupMembershipsInScope }
 
 export type CustomerGroupNode = { id: string; parentId?: string | null }
 export type CustomerGroupParentIssue = 'notFound' | 'self' | 'cycle' | 'tooDeep'
@@ -337,8 +319,10 @@ function groupCommand(operation: Operation): Omit<CommandHandler<Record<string, 
       let memberships: CustomerGroupMembership[] = []
       let terms: CustomerGroupTerms[] = []
       try {
+        const organizationIds = await resolvePermittedOrganizationIdsForFeature(ctx, em, 'customer_groups.groups.manage')
         if (operation === 'create') {
           const parsed = parseCreateInput(raw, ctx)
+          if (parsed.isDefault) assertAllOrganizationsAccess(organizationIds, translate, 'defaultGroup')
           await assertCustomerGroupWriteAllowed(em, { ...parsed, groupId: null }, translate)
           if (parsed.isDefault) previousDefault = await clearPreviousDefault(em, tenantId)
           group = em.create(CustomerGroup, toCustomerGroupEntityData(parsed))
@@ -352,6 +336,17 @@ function groupCommand(operation: Operation): Omit<CommandHandler<Record<string, 
           if (!existing) {
             enforceRecordGoneIsConflict({ resourceKind: GROUP_RESOURCE_KIND, resourceId: id, request: ctx.request })
             throw notFound(translate('customer_groups.errors.notFound', 'Not found'))
+          }
+          if (organizationIds !== null) {
+            await assertGroupMembershipsInScope(em, tenantId, id, organizationIds, translate, parsed ? 'update' : 'delete')
+            const touchesDefault =
+              existing.isDefault
+              || parsed?.isDefault === true
+              || await isDefaultGroupOrAncestor(em, tenantId, id)
+            if (touchesDefault) assertAllOrganizationsAccess(organizationIds, translate, 'defaultGroup')
+            if (parsed && parsed.priority !== undefined && parsed.priority !== existing.priority) {
+              assertAllOrganizationsAccess(organizationIds, translate, 'priority')
+            }
           }
           await enforceCommandOptimisticLockWithGuards(ctx.container, {
             resourceKind: GROUP_RESOURCE_KIND, resourceId: id, current: existing.updatedAt, request: ctx.request,
@@ -370,7 +365,6 @@ function groupCommand(operation: Operation): Omit<CommandHandler<Record<string, 
             applyCustomerGroupUpdate(group, parsed)
             redoInput = parsed
           } else {
-            await assertGroupMembershipsInScope(em, tenantId, id, permittedOrganizationIds(ctx), translate)
             memberships = await em.find(CustomerGroupMembership, { tenantId, groupId: id, deletedAt: null })
             terms = await em.find(CustomerGroupTerms, { tenantId, groupId: id, deletedAt: null })
             const deletedAt = new Date()
@@ -428,7 +422,32 @@ function groupCommand(operation: Operation): Omit<CommandHandler<Record<string, 
         ? await em.findOne(CustomerGroup, { tenantId, isDefault: true, deletedAt: null, id: { $ne: id } })
         : null
       if (competingDefault) throw changedGroup(translate)
-      const scope = { tenantId, organizationIds: permittedOrganizationIds(ctx) }
+      const organizationIds = await resolvePermittedOrganizationIdsForFeature(ctx, em, 'customer_groups.groups.manage')
+      if (organizationIds !== null) {
+        if (operation === 'update') {
+          await assertGroupMembershipsInScope(em, tenantId, id, organizationIds, translate, 'update')
+          const touchesDefault =
+            group.isDefault
+            || undo.before?.fields.isDefault === true
+            || Boolean(undo.previousDefault)
+            || await isDefaultGroupOrAncestor(em, tenantId, id)
+          if (touchesDefault) assertAllOrganizationsAccess(organizationIds, translate, 'defaultGroup')
+          if (undo.before && undo.before.fields.priority !== group.priority) {
+            assertAllOrganizationsAccess(organizationIds, translate, 'priority')
+          }
+        } else if (operation === 'create') {
+          await assertGroupMembershipsInScope(em, tenantId, id, organizationIds, translate, 'delete')
+          if (group.isDefault || Boolean(undo.previousDefault) || await isDefaultGroupOrAncestor(em, tenantId, id)) {
+            assertAllOrganizationsAccess(organizationIds, translate, 'defaultGroup')
+          }
+        } else {
+          await assertGroupMembershipsInScope(em, tenantId, id, organizationIds, translate, 'update')
+          if (undo.before?.fields.isDefault || await isDefaultGroupOrAncestor(em, tenantId, id)) {
+            assertAllOrganizationsAccess(organizationIds, translate, 'defaultGroup')
+          }
+        }
+      }
+      const scope = { tenantId, organizationIds }
       let memberships: CustomerGroupMembership[] = []
       let terms: CustomerGroupTerms[] = []
       if (undo.cascade) {

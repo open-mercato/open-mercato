@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { normalizeReferencedStatements } from '../references'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -190,20 +191,6 @@ function optionalSupplementaryNumber(value: unknown, translate: ReturnType<typeo
 
 function isOrderSnapshot(value: unknown): value is OrderSnapshot {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-function normalizeReferencedStatements(value: unknown): ReferencedStatementValue[] {
-  if (!Array.isArray(value)) return []
-  return value
-    .map((entry) => {
-      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null
-      const record = entry as Record<string, unknown>
-      const referenceNumber = optionalText(record.referenceNumber)
-      if (!referenceNumber) return null
-      const verificationNumber = optionalText(record.verificationNumber)
-      return verificationNumber ? { referenceNumber, verificationNumber } : { referenceNumber }
-    })
-    .filter((entry): entry is ReferencedStatementValue => entry !== null)
 }
 
 export default function CreateEudrStatementPage() {
@@ -476,6 +463,7 @@ export default function CreateEudrStatementPage() {
           fields={fields}
           groups={groups}
           initialValues={initialValues}
+          collapsibleGroups={{ pageType: 'eudr.statements.create' }}
           onSubmit={async (values) => {
             const title = optionalText(values.title)
             if (!title) {
@@ -500,7 +488,7 @@ export default function CreateEudrStatementPage() {
               supplementaryQuantity: optionalSupplementaryNumber(values.supplementaryQuantity, translate, locale),
               orderId: optionalText(values.orderId),
               orderSnapshot: isOrderSnapshot(values.orderSnapshot) ? values.orderSnapshot : null,
-              referencedStatements: normalizeReferencedStatements(values.referencedStatements),
+              referencedStatements: normalizeReferencedStatements(values.referencedStatements, translate('eudr.statements.form.referencedStatementsValidation')),
               notes: optionalText(values.notes),
             }, {
               errorMessage: translate('eudr.statements.form.createError'),

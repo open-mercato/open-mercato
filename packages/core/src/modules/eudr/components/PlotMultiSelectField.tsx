@@ -1,7 +1,10 @@
 "use client"
 
 import * as React from 'react'
-import { useRouter } from 'next/navigation'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@open-mercato/ui/primitives/dialog'
+import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { Plus, X } from 'lucide-react'
 import { resolveCountryName } from '@open-mercato/shared/lib/location/countries'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
@@ -10,9 +13,11 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { LookupSelect, type LookupSelectItem } from '@open-mercato/ui/backend/inputs'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
-import { PICKER_PAGE_SIZE } from './formConfig'
+import { PICKER_PAGE_SIZE, type CompanySnapshot } from './formConfig'
 import { translatePlural } from '../lib/plural'
 import { loadLinkedRecords } from '../lib/linked-records'
+
+const PlotCreateForm = React.lazy(async () => ({ default: (await import('./PlotCreateForm')).PlotCreateForm }))
 
 type PlotOption = {
   id: string
@@ -31,6 +36,8 @@ export type PlotMultiSelectFieldProps = {
   value: string[]
   onChange: (value: string[]) => void
   supplierEntityId?: string | null
+  supplierSnapshot?: CompanySnapshot | null
+  originCountry?: string
   disabled?: boolean
 }
 
@@ -70,11 +77,15 @@ export function PlotMultiSelectField({
   value,
   onChange,
   supplierEntityId,
+  supplierSnapshot,
+  originCountry,
   disabled,
 }: PlotMultiSelectFieldProps) {
   const translate = useT()
   const locale = useLocale()
-  const router = useRouter()
+  const { isReady, payload } = useBackendChrome()
+  const canCreate = !disabled && isReady && hasFeature(payload?.grantedFeatures, 'eudr.plots.manage')
+  const [creating, setCreating] = React.useState(false)
   const [plotNames, setPlotNames] = React.useState<Record<string, string | null>>({})
   const selectedPlotIds = React.useMemo(() => (Array.isArray(value) ? value : []), [value])
   const selectedIds = React.useMemo(() => new Set(selectedPlotIds), [selectedPlotIds])
@@ -178,15 +189,33 @@ export function PlotMultiSelectField({
             <p className="text-sm text-muted-foreground">
               {translatePlural(translate, locale, 'eudr.evidenceSubmissions.form.plotsSelectedCount', selectedPlotIds.length)}
             </p>
-            <Button
-              type="button"
-              variant="link"
-              size="sm"
-              onClick={() => router.push('/backend/eudr/plots/create')}
-            >
-              <Plus className="size-4" aria-hidden="true" />
-              {translate('eudr.plots.list.actions.create')}
-            </Button>
+            {canCreate ? (
+              <Dialog open={creating} onOpenChange={setCreating}>
+                <DialogTrigger asChild>
+                  <Button type="button" variant="link" size="sm">
+                    <Plus className="size-4" aria-hidden="true" />
+                    {translate('eudr.plots.list.actions.create')}
+                  </Button>
+                </DialogTrigger>
+                <DialogContent size="xl" onSubmit={(event) => event.stopPropagation()}>
+                  <DialogHeader>
+                    <DialogTitle>{translate('eudr.plots.create.title')}</DialogTitle>
+                  </DialogHeader>
+                  <React.Suspense fallback={<LoadingMessage label={translate('eudr.plots.form.loading')} />}>
+                    <PlotCreateForm
+                      supplier={{ id: normalizedSupplierId, snapshot: supplierSnapshot ?? null }}
+                      originCountry={originCountry}
+                      onCancel={() => setCreating(false)}
+                      onCreated={(plotId, name) => {
+                        setPlotNames((current) => ({ ...current, [plotId]: name }))
+                        addPlot(plotId)
+                        setCreating(false)
+                      }}
+                    />
+                  </React.Suspense>
+                </DialogContent>
+              </Dialog>
+            ) : null}
           </div>
           {selectedPlotIds.length > 0 ? (
             <div className="flex flex-wrap gap-2">

@@ -8,6 +8,23 @@
       "name": "api_keys",
       "schema": "public",
       "columns": {
+        "acting_user_id": {
+          "name": "acting_user_id",
+          "type": "uuid",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "uuid"
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamptz(6)",
@@ -178,23 +195,6 @@
           "enumItems": [],
           "mappedType": "text"
         },
-        "opencode_session_id": {
-          "name": "opencode_session_id",
-          "type": "text",
-          "unsigned": false,
-          "autoincrement": false,
-          "primary": false,
-          "nullable": true,
-          "unique": false,
-          "length": null,
-          "precision": null,
-          "scale": null,
-          "default": null,
-          "comment": null,
-          "collation": null,
-          "enumItems": [],
-          "mappedType": "text"
-        },
         "organization_id": {
           "name": "organization_id",
           "type": "uuid",
@@ -342,15 +342,6 @@
           "keyName": "api_keys_key_prefix_unique",
           "primary": false,
           "unique": true
-        },
-        {
-          "columnNames": [],
-          "composite": false,
-          "constraint": false,
-          "keyName": "api_keys_opencode_session_id_uq",
-          "primary": false,
-          "unique": false,
-          "expression": "create unique index \"api_keys_opencode_session_id_uq\" on \"api_keys\" (\"opencode_session_id\") where \"opencode_session_id\" is not null and \"deleted_at\" is null"
         },
         {
           "columnNames": [

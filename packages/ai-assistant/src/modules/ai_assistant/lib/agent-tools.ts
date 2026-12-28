@@ -1,3 +1,4 @@
+import { serializeExecutionResult } from './pending-action-client'
 import { shouldIsolateModelFactoryTools, withModelFactoryToolScope } from './model-factory-context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { dynamicTool, type Tool } from 'ai'
@@ -22,7 +23,12 @@ import { toSafeZodSchema } from './schema-utils'
 import { createToolUiPartBuffer, mergeUiPartsIntoToolResult } from './tool-ui-parts'
 import { prepareMutation } from './prepare-mutation'
 import { resolveAgentRunMutationPolicyOverride } from './agent-channel-policy'
-import type { McpMutationMode } from './mcp-exposure'
+import {
+  resolveMcpExposureConfig,
+  resolveToolMutationMode,
+  type McpMutationMode,
+} from './mcp-exposure'
+import { loadEffectiveMcpPolicyContext } from './mcp-tool-policies'
 import type { AiPendingActionChannel } from './pending-action-types'
 import type { ToolCallTiming, ToolCallTimings } from './loop-step-extraction'
 import {
@@ -86,7 +92,7 @@ export interface ResolveAiAgentToolsInput {
   /**
    * Optional chat-turn correlation id used when hashing the
    * `AiPendingAction.idempotencyKey` so retries of the same mutation collapse
-   * to a single row. The chat dispatcher supplies the OpenCode / AI SDK turn
+   * to a single row. The chat dispatcher supplies the AI SDK turn
    * id here; when omitted the hash falls back to `null` which still preserves
    * per-tenant/org uniqueness within the TTL window.
    */
@@ -278,7 +284,7 @@ function formatPendingActionToolResult(
       alreadyApplied: resultStatus === 'already-executed',
       approvalCardShown: false,
       awaitingConfirmation: false,
-      executionResult: executionResult ?? null,
+      executionResult: serializeExecutionResult(executionResult),
       message:
         resultStatus === 'executing'
           ? `Mutation "${tool.name}" is ALREADY executing from a prior confirmed call. No approval card was shown and nothing awaits confirmation. Tell the user the change is already running — do NOT submit it again or say it awaits approval.`
@@ -302,6 +308,11 @@ function formatPendingActionToolResult(
  * `customers.manage_deal_comment` with `operation: 'create' | 'update'
  * | 'delete'`) can gate only its destructive branches without being
  * split into multiple tools.
+ *
+ * Fail-safe: mutating tools that omit `isDestructive` are treated as
+ * destructive and require confirmation. Only tools that explicitly opt
+ * into `isDestructive: false` (or a predicate returning `false`) run
+ * directly under `destructive-confirm-required`.
  */
 function resolveIsDestructive(
   isDestructive: boolean | ((input: unknown) => boolean) | undefined,
@@ -316,7 +327,7 @@ function resolveIsDestructive(
       return true
     }
   }
-  return isDestructive === true
+  return isDestructive !== false
 }
 
 function readExecuteToolCallId(options: { toolCallId?: unknown } | undefined): string | null {
@@ -442,6 +453,8 @@ function adaptToolToAiSdk(
       } catch (error) {
         citationStage?.discard()
         throw error
+      } finally {
+        await freshContainer.dispose?.()
       }
       if (!execResult.success) {
         citationStage?.discard()
@@ -544,6 +557,15 @@ export async function resolveAiAgentTools(
   )
   const canInterceptMutations =
     effectiveMutationPolicy !== 'read-only' && typeof input.container !== 'undefined'
+  const externalChannelLivePolicy =
+    channel !== 'agent' && canInterceptMutations && input.container
+      ? await loadEffectiveMcpPolicyContext(input.container, {
+          tenantId: input.authContext.tenantId,
+          organizationId: input.authContext.organizationId,
+          envConfig: resolveMcpExposureConfig(process.env, {}),
+          bypassCache: true,
+        })
+      : null
 
   for (const toolName of agent.allowedTools) {
     const toolDecision = checkAgentPolicy({
@@ -567,6 +589,23 @@ export async function resolveAiAgentTools(
     if (toolName === CITE_SOURCES_TOOL_NAME) {
       deferredCiteTool = record
       continue
+    }
+
+    if (
+      channel !== 'agent' &&
+      record.isMutation === true &&
+      canInterceptMutations &&
+      externalChannelLivePolicy
+    ) {
+      const resolved = resolveToolMutationMode(record, externalChannelLivePolicy.policy)
+      if (!externalChannelLivePolicy.ok || resolved?.effective === 'deny') {
+        logger.warn('Skipping inner mutation tool denied by MCP per-tool policy', {
+          toolName,
+          agentId: agent.id,
+          channel,
+        })
+        continue
+      }
     }
 
     try {

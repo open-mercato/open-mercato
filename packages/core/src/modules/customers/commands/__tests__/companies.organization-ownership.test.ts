@@ -99,7 +99,7 @@ describe('customers.companies.create organization ownership (#8675)', () => {
 
   it('rejects a foreign tenant input even when the organization belongs to that tenant', async () => {
     const state = harness()
-    await expect(create({ tenantId: ids.otherTenant, organizationId: ids.foreign }, state.ctx)).rejects.toMatchObject({ status: 403 })
+    await expect(create({ tenantId: ids.otherTenant, organizationId: ids.foreign }, state.ctx)).rejects.toMatchObject({ status: 404 })
     expectNoWrites(state)
   })
 

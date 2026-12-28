@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { getNotificationType } from '@open-mercato/core/modules/notifications/lib/notification-type-registry'
 import type { PushOptions } from '@open-mercato/core/modules/communication_channels/lib/push-envelope'
 import { ADMIN_CUSTOM_MESSAGE_TYPE, ADMIN_CUSTOM_SILENT_TYPE } from '../notifications'
-import { fanOutPushDeliveries } from './push-fanout'
+import { fanOutPushDeliveries, type PushFanoutResult } from './push-fanout'
 
 type Resolve = <T = unknown>(name: string) => T
 
@@ -50,7 +50,7 @@ export interface SendCustomPushArgs {
  * only if that type is ever routed through the normal preference-gated `notificationService.create()`
  * strategy).
  */
-export async function sendCustomPush(args: SendCustomPushArgs): Promise<{ enqueued: number }> {
+export async function sendCustomPush(args: SendCustomPushArgs): Promise<PushFanoutResult> {
   const {
     resolve,
     tenantId,
@@ -94,7 +94,7 @@ export async function sendCustomPush(args: SendCustomPushArgs): Promise<{ enqueu
 }
 
 export interface PushNotificationService {
-  sendCustomPush(args: SendCustomPushArgs): Promise<{ enqueued: number }>
+  sendCustomPush(args: SendCustomPushArgs): Promise<PushFanoutResult>
 }
 
 export const pushNotificationService: PushNotificationService = { sendCustomPush }

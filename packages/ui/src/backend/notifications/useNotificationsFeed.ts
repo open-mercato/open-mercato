@@ -28,12 +28,13 @@ export type UseNotificationsFeedResult = {
 
 export type UseNotificationsFeedOptions = {
   refreshNotificationsOnDispatch?: boolean
+  liveItemsRef?: React.MutableRefObject<NotificationDto[]>
 }
 
 export type UseNotificationsFeedInternal = {
   result: UseNotificationsFeedResult
   fetchNotifications: () => Promise<void>
-  recordOptimisticNotification: (notification: NotificationDto) => void
+  recordOptimisticNotification: (notification: NotificationDto, previous?: NotificationDto) => void
   lastIdRef: React.MutableRefObject<string | null>
   seenIdsRef: React.MutableRefObject<Set<string>>
   setNotifications: React.Dispatch<React.SetStateAction<NotificationDto[]>>
@@ -45,6 +46,15 @@ export const MAX_NOTIFICATIONS = 50
 const PULSE_DURATION_MS = 3000
 const MAX_SEEN_NOTIFICATION_IDS = 200
 
+export function shouldKeepCurrentNotification(current: NotificationDto | undefined, incoming: NotificationDto): boolean {
+  if (!current) return false
+  const currentTime = Date.parse(current.createdAt)
+  const incomingTime = Date.parse(incoming.createdAt)
+  if (incomingTime !== currentTime) return incomingTime < currentTime
+  if (incoming.status === 'unread') return current.status !== 'unread'
+  return incoming.status === 'read' && current.status === 'actioned'
+}
+
 function requestUnreadCount() {
   return apiCall<{ unreadCount: number }>('/api/notifications/unread-count')
 }
@@ -52,7 +62,7 @@ function requestUnreadCount() {
 export function useNotificationsFeed(
   options: UseNotificationsFeedOptions = {},
 ): UseNotificationsFeedInternal {
-  const { refreshNotificationsOnDispatch = false } = options
+  const { refreshNotificationsOnDispatch = false, liveItemsRef } = options
   const [notifications, setNotifications] = React.useState<NotificationDto[]>([])
   const [unreadCount, setUnreadCount] = React.useState(0)
   const [hasNew, setHasNew] = React.useState(false)
@@ -65,7 +75,6 @@ export function useNotificationsFeed(
   const lastIdRef = React.useRef<string | null>(null)
   const seenIdsRef = React.useRef<Set<string>>(new Set())
   const optimisticEntriesRef = React.useRef<Array<{ notification: NotificationDto; atSeq: number }>>([])
-  const optimisticUnreadRevisionRef = React.useRef(0)
   const localUnreadRevisionRef = React.useRef(0)
   const initialFetchDoneRef = React.useRef(false)
   const prevUnreadRef = React.useRef(0)
@@ -83,10 +92,10 @@ export function useNotificationsFeed(
     dismiss,
     dismissUndo,
     undoDismiss,
-    markAllRead,
+    markAllRead: markCurrentItemsRead,
     markAsReadRef,
     dismissRef,
-  } = useNotificationActions(notifications, setNotifications, setLocalUnreadCount)
+  } = useNotificationActions(notifications, setNotifications, setLocalUnreadCount, liveItemsRef)
 
   const recordSeenId = React.useCallback((id: string) => {
     const seen = seenIdsRef.current
@@ -104,15 +113,15 @@ export function useNotificationsFeed(
     seen.add(id)
   }, [])
 
-  const recordOptimisticNotification = React.useCallback((notification: NotificationDto) => {
+  const recordOptimisticNotification = React.useCallback((notification: NotificationDto, previous?: NotificationDto) => {
     const atSeq = fetchSeqRef.current
     const remaining = optimisticEntriesRef.current.filter((entry) => entry.notification.id !== notification.id)
     remaining.unshift({ notification, atSeq })
     optimisticEntriesRef.current = remaining.slice(0, MAX_NOTIFICATIONS)
     recordSeenId(notification.id)
-    if (notification.status === 'unread') {
-      optimisticUnreadRevisionRef.current += 1
-      setLocalUnreadCount((prev) => prev + 1)
+    const delta = Number(notification.status === 'unread') - Number(previous?.status === 'unread')
+    if (delta !== 0) {
+      setLocalUnreadCount((prev) => Math.max(0, prev + delta))
     }
     setIsLoading(false)
   }, [recordSeenId, setLocalUnreadCount])
@@ -161,7 +170,8 @@ export function useNotificationsFeed(
   const fetchNotifications = React.useCallback(async () => {
     const seq = ++fetchSeqRef.current
     const isCurrentFetch = () => mountedRef.current && seq === fetchSeqRef.current
-    const optimisticUnreadRevision = optimisticUnreadRevisionRef.current
+    const unreadRevision = localUnreadRevisionRef.current
+    const itemsAtStart = new Set(liveItemsRef?.current)
     try {
       const [notifResult, initialCountResult] = await Promise.all([
         apiCall<{ items: NotificationDto[] }>('/api/notifications?pageSize=50'),
@@ -173,12 +183,28 @@ export function useNotificationsFeed(
       const pendingOptimistic = optimisticEntriesRef.current.filter((entry) => entry.atSeq >= seq)
 
       if (notifResult.ok && notifResult.result) {
-        const fetched = Array.isArray(notifResult.result.items) ? notifResult.result.items : []
-        const fetchedIds = new Set(fetched.map((item) => item.id))
-        const missingOptimistic = pendingOptimistic
-          .map((entry) => entry.notification)
-          .filter((item) => !fetchedIds.has(item.id))
-        const merged = [...missingOptimistic, ...fetched].slice(0, MAX_NOTIFICATIONS)
+        const items = Array.isArray(notifResult.result.items) ? notifResult.result.items : []
+        const live = new Map(liveItemsRef?.current.map((item) => [item.id, item]))
+        const fetched = items.map((item) => {
+          const current = live.get(item.id)
+          if (!current || itemsAtStart.has(current)) return item
+          return shouldKeepCurrentNotification(current, item) ? current : item
+        })
+        const fetchedById = new Map(fetched.map((item) => [item.id, item]))
+        const pending = new Map<string, NotificationDto>()
+        for (const { notification } of pendingOptimistic) {
+          if (!shouldKeepCurrentNotification(fetchedById.get(notification.id), notification)) {
+            pending.set(notification.id, notification)
+          }
+        }
+        const merged = [
+          ...Array.from(pending.values()).filter((item) => item.status !== 'read' || !fetchedById.has(item.id)),
+          ...fetched.flatMap((item) => {
+            const update = pending.get(item.id)
+            if (!update) return [item]
+            return update.status === 'read' ? [update] : []
+          }),
+        ].slice(0, MAX_NOTIFICATIONS)
 
         if (
           initialFetchDoneRef.current
@@ -198,13 +224,13 @@ export function useNotificationsFeed(
         }
 
         // Only retain entries from fetches at least as new as this one that were not yet returned.
-        optimisticEntriesRef.current = pendingOptimistic.filter((entry) => !fetchedIds.has(entry.notification.id))
+        optimisticEntriesRef.current = pendingOptimistic.filter((entry) => !fetchedById.has(entry.notification.id))
         setNotifications(merged)
         dispatchNotifications(fetched)
       }
 
       let countResult = initialCountResult
-      if (optimisticUnreadRevision !== optimisticUnreadRevisionRef.current) {
+      if (unreadRevision !== localUnreadRevisionRef.current) {
         let localUnreadRevision: number
         do {
           localUnreadRevision = localUnreadRevisionRef.current
@@ -228,7 +254,7 @@ export function useNotificationsFeed(
         setIsLoading(false)
       }
     }
-  }, [dispatchNotifications, recordSeenId, triggerPulse])
+  }, [dispatchNotifications, liveItemsRef, recordSeenId, triggerPulse])
 
   React.useEffect(() => {
     mountedRef.current = true
@@ -241,6 +267,14 @@ export function useNotificationsFeed(
   React.useEffect(() => {
     fetchNotificationsRef.current = fetchNotifications
   }, [fetchNotifications])
+
+  const markAllRead = React.useCallback(async () => {
+    await markCurrentItemsRead()
+    const visible = liveItemsRef?.current
+    if (visible?.length === MAX_NOTIFICATIONS && visible.some((item) => item.status === 'unread')) {
+      await fetchNotifications()
+    }
+  }, [markCurrentItemsRead, liveItemsRef, fetchNotifications])
 
   const refresh = React.useCallback(() => {
     void fetchNotifications()

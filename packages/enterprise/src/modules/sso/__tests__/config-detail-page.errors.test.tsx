@@ -303,4 +303,60 @@ describe('SSO config detail page error surfacing', () => {
     resolveAdd(respond({ domains: ['example.com', 'other.example.com'] }))
     await waitFor(() => expect(getRecordConflictForTest()).toBeNull())
   })
+
+  it('requires re-entering client secret when issuer or clientId changes and preserves secret on unrelated edits', async () => {
+    apiCallOrThrowMock.mockResolvedValue(respond({
+      ...CONFIG,
+      issuer: 'https://idp.replacement.example',
+      updatedAt: '2026-11-01T00:00:00.010Z',
+    }))
+    renderPage()
+
+    const issuerInput = await screen.findByLabelText('Issuer URL')
+    expect(screen.getByTestId('sso-client-secret-hint')).toBeTruthy()
+    expect(screen.queryByTestId('sso-client-secret-reentry-notice')).toBeNull()
+
+    fireEvent.change(issuerInput, { target: { value: 'https://idp.replacement.example' } })
+    expect(screen.getByTestId('sso-client-secret-reentry-notice')).toBeTruthy()
+    const secretInput = screen.getByLabelText('Client Secret') as HTMLInputElement
+    expect(secretInput.required).toBe(true)
+    expect(secretInput.getAttribute('autocomplete')).toBe('new-password')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(screen.getByTestId('sso-general-save-error').textContent).toBe(
+      'Re-enter the client secret when changing the issuer URL or client ID.',
+    )
+    expect(secretInput.getAttribute('aria-invalid')).toBe('true')
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+
+    // Reverting back to the normalized original issuer clears the re-entry requirement
+    fireEvent.change(issuerInput, { target: { value: 'https://IDP.EXAMPLE.COM/' } })
+    expect(screen.queryByTestId('sso-client-secret-reentry-notice')).toBeNull()
+    expect(screen.getByTestId('sso-client-secret-hint')).toBeTruthy()
+
+    // Changing Client ID also expands the secret field and requires a new secret
+    fireEvent.change(screen.getByLabelText('Client ID'), { target: { value: 'client-2' } })
+    expect(screen.getByTestId('sso-client-secret-reentry-notice')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Client Secret'), { target: { value: 'new-client-secret' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(apiCallOrThrowMock).toHaveBeenCalledTimes(1))
+    const [, init] = apiCallOrThrowMock.mock.calls[0] as [string, { body: string }]
+    expect(JSON.parse(init.body)).toMatchObject({
+      clientId: 'client-2',
+      clientSecret: 'new-client-secret',
+    })
+  })
+
+  it('surfaces server 422 secret re-entry error when returned by the API', async () => {
+    const secretRequiredMessage = 'Re-enter the client secret when changing the issuer URL or client ID.'
+    apiCallOrThrowMock.mockRejectedValueOnce(refusal(secretRequiredMessage, 422))
+    renderPage()
+
+    fireEvent.change(await screen.findByDisplayValue(CONFIG.name), { target: { value: 'Renamed IdP' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(flashMock).toHaveBeenCalledWith(secretRequiredMessage, 'error'))
+    expect(screen.getByTestId('sso-general-save-error').textContent).toBe(secretRequiredMessage)
+  })
 })

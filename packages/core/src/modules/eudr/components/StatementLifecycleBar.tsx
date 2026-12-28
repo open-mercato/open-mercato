@@ -28,11 +28,13 @@ import {
   EUDR_AMEND_WINDOW_MS,
   EUDR_STATEMENT_TRANSITIONS,
 } from '../lib/statement-lifecycle'
+import { StatementReadinessChecklist } from './StatementReadinessChecklist'
 import { statusBadgeVariant } from './formConfig'
 
 type StatementLifecycleRecord = {
   id: string
   status: EudrStatementStatus
+  quantityKg?: string | null
   referenceNumber: string | null
   verificationNumber: string | null
   referenceIssuedAt: string | null
@@ -56,6 +58,7 @@ type MutationContext = {
 export type StatementLifecycleBarProps = {
   statement: StatementLifecycleRecord
   speciesMissing?: boolean
+  hasUnsavedChanges?: boolean
   onChanged: () => void
 }
 
@@ -123,6 +126,7 @@ const confirmBodyKeys: Record<EudrStatementStatus, string> = {
 export function StatementLifecycleBar({
   statement,
   speciesMissing = false,
+  hasUnsavedChanges = false,
   onChanged,
 }: StatementLifecycleBarProps) {
   const translate = useT()
@@ -200,14 +204,17 @@ export function StatementLifecycleBar({
       setReferenceDialogOpen(true)
       return
     }
+    const description = translate(confirmBodyKeys[nextStatus])
     const confirmed = await confirm({
       title: translate(confirmTitleKeys[nextStatus]),
-      text: translate(confirmBodyKeys[nextStatus]),
+      text: nextStatus === 'submitted' && statement.quantityKg
+        ? `${description} ${translate('eudr.statements.form.quantityKg')} · ${statement.quantityKg}`
+        : description,
       variant: nextStatus === 'archived' || nextStatus === 'withdrawn' ? 'destructive' : 'default',
     })
     if (!confirmed) return
     await performTransition(nextStatus)
-  }, [confirm, performTransition, statement.status, translate])
+  }, [confirm, performTransition, statement.quantityKg, statement.status, translate])
 
   const referenceFields = React.useMemo<CrudField[]>(() => [
     {
@@ -276,6 +283,7 @@ export function StatementLifecycleBar({
             <Button
               key={nextStatus}
               type="button"
+              disabled={hasUnsavedChanges}
               variant={nextStatus === 'archived' || nextStatus === 'withdrawn' ? 'outline' : 'default'}
               onClick={() => void handleTransitionClick(nextStatus)}
             >
@@ -286,7 +294,18 @@ export function StatementLifecycleBar({
         </div>
       </div>
 
-      {gateReasons.length > 0 ? (
+      {hasUnsavedChanges ? (
+        <Alert status="warning" style="lighter">
+          {translate('eudr.lifecycle.saveChangesFirst')}
+        </Alert>
+      ) : statement.status === 'draft' ? (
+        <StatementReadinessChecklist
+          statementId={statement.id}
+          status={statement.status}
+          updatedAt={statement.updatedAt}
+          gateReasons={gateReasons}
+        />
+      ) : gateReasons.length > 0 ? (
         <Alert status="warning" style="lighter">
           <AlertTitle>{translate('eudr.lifecycle.gateFailureTitle')}</AlertTitle>
           <div className="text-sm leading-5">

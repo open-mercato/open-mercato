@@ -12,8 +12,6 @@ import {
  * - All 20 non-credential entities are explicitly projected under `gdprReturn.entities`
  *   using narrow scalar allowlists and nested leaf allowlists (`agent_run.output.{kind,summary}`,
  *   `agent_proposal.payload.rationale`, `process_instance.triggered_by.{kind,ref}`).
- * - `agent_run_sessions` remains policy-exempt in Data Exit's `DENIED_TABLES`
- *   (`credential_table` in `manifest.policyExemptions`).
  *
  * External object & S3 derived-store policy (lockstep with `privacy.ts` `derivedStores`):
  * - `agent-run-artifacts` (`AGENT_ARTIFACT_FILE_NAMESPACE`): **RETURNED** via

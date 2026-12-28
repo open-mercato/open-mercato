@@ -166,4 +166,21 @@ describe('POST /api/wms/scan/putaway RBAC floor', () => {
     expect(response.status).toBe(403)
     expect(resolveScanPutawayCommandInputMock).not.toHaveBeenCalled()
   })
+
+  it('rejects home org A when role is limited to org B and no org is selected', async () => {
+    const allowedOrgId = '99999999-9999-4999-8999-999999999999'
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId,
+      selectedId: null,
+      filterIds: [allowedOrgId],
+      allowedIds: [allowedOrgId],
+    })
+    userHasAllFeaturesMock.mockResolvedValue(true)
+
+    const response = await POST(buildRequest(validBody))
+
+    expect(response.status).toBe(403)
+    expect(resolveScanPutawayCommandInputMock).not.toHaveBeenCalled()
+    expect(executeWmsCustomPostRouteMock).not.toHaveBeenCalled()
+  })
 })

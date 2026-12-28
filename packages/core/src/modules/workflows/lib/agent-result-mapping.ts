@@ -5,7 +5,7 @@
  * SUB_WORKFLOW). When present, the agent's result is routed into the chosen
  * context keys instead of the legacy fixed keys. The mapping reads from a
  * normalized envelope so authors address a stable contract regardless of the
- * runtime (in-process vs OpenCode) or the resolution path (inline branch vs
+ * runtime (native vs external) or the resolution path (inline branch vs
  * parked-and-resumed worker).
  *
  * Returns the mapped patch when a non-empty mapping is provided, otherwise

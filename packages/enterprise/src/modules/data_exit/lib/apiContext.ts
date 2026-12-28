@@ -72,6 +72,8 @@ export const DATA_EXIT_ERROR_MESSAGES: Record<string, string> = {
   already_in_progress: 'An active erasure run already covers one or more of the selected subjects.',
   blocked: 'This erasure request is blocked by retention rules or protected records.',
   confirmation_mismatch: 'The confirmation phrase does not match.',
+  api_key_approval_forbidden: 'API keys cannot approve or reject erasure requests. Sign in as a second administrator.',
+  approval_requester_unknown: 'This erasure request has no recorded requester and cannot be approved. Reject or cancel it and submit a new request.',
   self_approval_forbidden: 'You cannot approve or reject your own erasure request.',
   approval_expired: 'The 72-hour approval window for this erasure request has expired.',
   not_pending_approval: 'This erasure run is no longer awaiting approval.',
@@ -80,10 +82,35 @@ export const DATA_EXIT_ERROR_MESSAGES: Record<string, string> = {
   certificate_expired: 'The erasure certificate has expired and its payload was purged.',
 }
 
+export function isApiKeyAuth(auth: NonNullable<AuthContext>): boolean {
+  return auth.isApiKey === true || Boolean(auth.keyId) || auth.sub.trim().toLowerCase().startsWith('api_key:')
+}
+
+export function resolveApiKeyOwnerUserId(auth: NonNullable<AuthContext>): string | null {
+  const candidate = typeof auth.userId === 'string' ? auth.userId.trim() : ''
+  return candidate.length > 0 && !candidate.toLowerCase().startsWith('api_key:') ? candidate : null
+}
+
 export async function apiError(code: string, status: number, extra: Record<string, unknown> = {}) {
   const { translate } = await resolveTranslations()
   const message = translate(`data_exit.errors.${code}`, DATA_EXIT_ERROR_MESSAGES[code] ?? code)
   return NextResponse.json({ error: message, code, ...extra }, { status })
+}
+
+export async function handleErasureTargetAuthError(error: unknown): Promise<NextResponse | null> {
+  if (error instanceof DataExitError && error.code === 'erasure_forbidden') {
+    if (error.message && error.message !== 'erasure_forbidden') {
+      return NextResponse.json({ error: error.message, code: 'erasure_forbidden' }, { status: 403 })
+    }
+    return apiError('erasure_forbidden', 403)
+  }
+  if (error instanceof DataExitError && error.code === 'not_found') {
+    if (error.message && error.message !== 'not_found') {
+      return NextResponse.json({ error: error.message, code: 'not_found' }, { status: 404 })
+    }
+    return apiError('not_found', 404)
+  }
+  return null
 }
 
 export async function resolveDataExitRequest(

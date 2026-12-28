@@ -257,6 +257,7 @@
   "attachments.storageProviders.errors.providerRequired": "Storage provider is required.",
   "attachments.storageProviders.errors.providerUnavailable": "Storage provider configuration is unavailable.",
   "attachments.storageProviders.errors.publicLinkExpired": "Public link has expired.",
+  "attachments.storageProviders.errors.reservedPartitionDenied": "Access denied: this storage partition is reserved for system use.",
   "attachments.storageProviders.errors.uploadTokenInvalid": "Upload token is invalid or expired.",
   "attachments.storageProviders.gcs.description": "Store files in Google Cloud Storage buckets.",
   "attachments.storageProviders.gcs.label": "Google Cloud Storage",

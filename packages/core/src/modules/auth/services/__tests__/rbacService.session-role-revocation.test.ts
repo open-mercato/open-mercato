@@ -278,7 +278,6 @@ describe('RbacService session API-key role revocation', () => {
     { marker: 'session token', binding: { sessionTokenHash: 'session-1', sessionUserId: null } },
     { marker: 'session owner', binding: { sessionTokenHash: null, sessionUserId: '   ' } },
     { marker: 'encrypted session secret', binding: { sessionTokenHash: null, sessionUserId: null, sessionSecretEncrypted: 'encrypted' } },
-    { marker: 'OpenCode session', binding: { sessionTokenHash: null, sessionUserId: null, opencodeSessionId: 'opencode-1' } },
   ])('fails closed for a $marker binding with no valid session owner', async ({ binding }) => {
     const state = createFixture()
     Object.assign(state.key, binding)

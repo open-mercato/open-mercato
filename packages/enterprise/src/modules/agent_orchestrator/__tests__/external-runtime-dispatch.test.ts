@@ -7,7 +7,6 @@ import type { AgentRunnerStartCtx, AgentRunnerStartResult } from '../lib/runtime
 
 const registeredEntries = new Map<string, AgentRegistryEntry>()
 const nativeRun = jest.fn(async () => ({ kind: 'research', data: { via: 'native' } }))
-const openCodeRun = jest.fn(async () => ({ kind: 'research', data: { via: 'opencode' } }))
 const settleExternalRunOutput = jest.fn()
 const commands: Array<{ id: string; input: Record<string, unknown> }> = []
 
@@ -18,9 +17,6 @@ jest.mock('../lib/sdk/defineAgent', () => ({
 jest.mock('../lib/runtime/nativeAgentRunner', () => ({
   NativeAgentRunner: jest.fn().mockImplementation(() => ({ run: nativeRun })),
   DEFAULT_CONTEXT_TOKEN_BUDGET: 0,
-}))
-jest.mock('../lib/runtime/openCodeAgentRunner', () => ({
-  OpenCodeAgentRunner: jest.fn().mockImplementation(() => ({ run: openCodeRun })),
 }))
 jest.mock('../lib/access/agentInvokeAccess', () => ({
   enforceAgentInvocable: jest.fn(async () => undefined),
@@ -271,5 +267,20 @@ describe('agentRuntime.run — external runtime dispatch', () => {
   it('keeps native agents on the native runner', async () => {
     await expect(service().run('test.native', {}, ctx)).resolves.toEqual({ kind: 'research', data: { via: 'native' } })
     expect(start).not.toHaveBeenCalled()
+  })
+
+  it('dispatches runtime "external" agents with resultKind "artifact" without tripping native artifact guards', async () => {
+    registeredEntries.set('test.external_artifact', entry('test.external_artifact', { resultKind: 'artifact' }))
+    const expiresAt = new Date('2026-12-25T12:00:00.000Z')
+    start.mockResolvedValue({ kind: 'pending', externalRunId: 'ext-artifact-1', expiresAt })
+
+    const result = await service().run('test.external_artifact', { topic: 'quarterly' }, ctx)
+    expect(result).toMatchObject({ kind: 'pending', runId: RUN_ID, externalRunId: 'ext-artifact-1' })
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'test.external_artifact', runtime: 'external', resultKind: 'artifact' }),
+      { topic: 'quarterly' },
+      expect.objectContaining({ runId: RUN_ID }),
+    )
+    expect(nativeRun).not.toHaveBeenCalled()
   })
 })

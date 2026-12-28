@@ -12,6 +12,7 @@ import {
   hasDangerousExecutableExtension,
   isActiveContentAttachment,
 } from '@open-mercato/core/modules/attachments/lib/security'
+import { hasReservedStoragePartitionTarget } from '@open-mercato/core/modules/attachments/lib/storage-provider-http'
 import type { AttachmentQuotaService } from '@open-mercato/core/modules/attachments/lib/quota-service'
 import { credentialsErrorResponse } from '../../../../../lib/credentials-errors'
 import { S3StorageDriver } from '../../../../../lib/s3-driver'
@@ -76,6 +77,19 @@ export async function PUT(req: Request, ctx: RouteContext) {
       attributes: { tenantId: reservation.tenantId, reservationId: reservation.id },
     })
   })
+
+  if (
+    hasReservedStoragePartitionTarget({
+      namespace: reservation.partitionCode,
+      key: reservation.storagePath,
+    })
+  ) {
+    await releaseReservation()
+    return NextResponse.json(
+      { error: t('storage_s3.errors.reservedPartitionDenied', 'Access denied: this storage partition is reserved for system use.') },
+      { status: 403 },
+    )
+  }
 
   const declaredLengthHeader = req.headers.get('content-length')
   const declaredLength = declaredLengthHeader == null ? null : Number(declaredLengthHeader)
@@ -178,6 +192,7 @@ export const openApi: OpenApiRouteDoc = {
       responses: [{ status: 200, description: 'Upload completed', schema: z.any() }],
       errors: [
         { status: 400, description: 'Invalid upload', schema: z.object({ error: z.string() }) },
+        { status: 403, description: 'Reserved storage partition denied', schema: z.object({ error: z.string() }) },
         { status: 409, description: 'Stored storage credentials cannot be opened (code CREDENTIALS_UNDECRYPTABLE or CREDENTIALS_SEALED_WHILE_DISABLED); the reservation is released', schema: z.object({ error: z.string(), code: z.string() }) },
         { status: 410, description: 'Token invalid or expired', schema: z.object({ error: z.string() }) },
         { status: 413, description: 'Upload exceeds reserved size', schema: z.object({ error: z.string() }) },
