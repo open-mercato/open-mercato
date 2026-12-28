@@ -388,9 +388,9 @@ describe('workflowDeferredAgentCompletion', () => {
     ['research', { kind: 'research', data: { verdict: 'ok' } }, { verdict: 'data.verdict' }, { verdict: 'ok' }, 'researcher'],
     [
       'auto_approved',
-      { kind: 'auto_approved', proposalId: 'prop-1', payload: { amount: 5 } },
-      { amount: 'proposalPayload.amount' },
-      { amount: 5 },
+      { kind: 'auto_approved', proposalId: 'prop-1', selectedOptionId: 'opt_2', payload: { amount: 5 } },
+      { amount: 'proposalPayload.amount', chosenOption: 'selectedOptionId' },
+      { amount: 5, chosenOption: 'opt_2' },
       'approved',
     ],
     [

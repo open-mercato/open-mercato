@@ -627,6 +627,7 @@ function invokeAgentContributions(
     // merges these regardless of any declared outputMapping.
     entries.push(makeEntry('disposition', 'text', 'maybe', source))
     entries.push(makeEntry('proposalId', 'text', 'maybe', source))
+    entries.push(makeEntry('selectedOptionId', 'text', 'maybe', source))
     entries.push(makeEntry('stepId', 'text', 'maybe', source))
     entries.push(makeEntry('proposalPayload', 'unknown', 'maybe', source))
 

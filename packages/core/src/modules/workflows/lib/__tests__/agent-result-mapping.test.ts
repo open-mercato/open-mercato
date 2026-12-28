@@ -26,12 +26,23 @@ describe('mapAgentResultToContext', () => {
   })
 
   describe('mapping declared', () => {
-    test('routes proposal payload paths and disposition into chosen keys', () => {
+    test('routes proposal payload paths, selectedOptionId, and disposition into chosen keys', () => {
       const result = mapAgentResultToContext(
-        { kind: 'auto_approved', agentId: 'a1', proposalId: 'p1', proposalPayload: { riskScore: 7 } },
-        { dealRisk: 'proposalPayload.riskScore', decision: 'disposition', pid: 'proposalId' },
+        {
+          kind: 'auto_approved',
+          agentId: 'a1',
+          proposalId: 'p1',
+          selectedOptionId: 'primary_2',
+          proposalPayload: { riskScore: 7 },
+        },
+        {
+          dealRisk: 'proposalPayload.riskScore',
+          decision: 'disposition',
+          pid: 'proposalId',
+          optionId: 'selectedOptionId',
+        },
       )
-      expect(result).toEqual({ dealRisk: 7, decision: 'auto_approved', pid: 'p1' })
+      expect(result).toEqual({ dealRisk: 7, decision: 'auto_approved', pid: 'p1', optionId: 'primary_2' })
     })
 
     test('maps research data and normalizes disposition to "researcher"', () => {

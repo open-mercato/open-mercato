@@ -484,16 +484,17 @@ describe('handleInvokeAgentJob (run agent off-transaction + resume)', () => {
     expect(args.ctx.organizationId).toBe(organizationId)
   })
 
-  it('resumes via signal with the proposal payload for an auto_approved outcome', async () => {
+  it('resumes via signal with the proposal payload and selectedOptionId for an auto_approved outcome', async () => {
     const { em, container } = makeDeps(
       { id: 'instance-1', currentStepId: stepId, status: 'PAUSED', tenantId, organizationId },
-      { kind: 'auto_approved', proposalId: 'prop-1', payload: { liabilityFlag: true } },
+      { kind: 'auto_approved', proposalId: 'prop-1', selectedOptionId: 'opt_2', payload: { liabilityFlag: true } },
     )
     await handleInvokeAgentJob(em, container, makeJob())
     expect(sendSignalMock).toHaveBeenCalledTimes(1)
     const [, , options] = sendSignalMock.mock.calls[0] as [unknown, unknown, { payload: Record<string, unknown> }]
     expect(options.payload.disposition).toBe('auto_approved')
     expect(options.payload.agentProposalId).toBe('prop-1')
+    expect(options.payload.selectedOptionId).toBe('opt_2')
     expect(options.payload.proposalPayload).toEqual({ liabilityFlag: true })
   })
 

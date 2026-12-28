@@ -34,7 +34,7 @@ export const WORKFLOW_DEFERRED_AGENT_COMPLETION_DI_KEY = 'workflowDeferredAgentC
 
 export type DeferredInvokeAgentResult =
   | { kind: 'research'; data: unknown }
-  | { kind: 'auto_approved'; proposalId: string; payload: unknown }
+  | { kind: 'auto_approved'; proposalId: string; payload: unknown; selectedOptionId?: string }
   | { kind: 'none_proposed'; proposalId: string; payload: unknown }
   | { kind: 'artifact'; artifacts: unknown[]; summary?: string }
   | { kind: 'user_task'; proposalId: string }
@@ -167,7 +167,15 @@ export function toInvokeAgentOutcomeOrError(result: DeferredInvokeAgentResult): 
     case 'research':
       return { ok: true, outcome: { kind: 'research', data: result.data } }
     case 'auto_approved':
-      return { ok: true, outcome: { kind: 'auto_approved', proposalId: result.proposalId, payload: result.payload } }
+      return {
+        ok: true,
+        outcome: {
+          kind: 'auto_approved',
+          proposalId: result.proposalId,
+          ...(result.selectedOptionId ? { selectedOptionId: result.selectedOptionId } : {}),
+          payload: result.payload,
+        },
+      }
     case 'none_proposed':
       return { ok: true, outcome: { kind: 'none_proposed', proposalId: result.proposalId, payload: result.payload } }
     case 'artifact':

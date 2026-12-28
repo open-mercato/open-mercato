@@ -22,6 +22,7 @@ export type AgentResultEnvelope = {
   kind: 'auto_approved' | 'research' | 'user_task' | 'none_proposed' | 'artifact'
   agentId?: string
   proposalId?: string
+  selectedOptionId?: string
   proposalPayload?: unknown
   data?: unknown
   /** Set for an `artifact` result: the files the run produced, by reference. */
@@ -58,6 +59,7 @@ export function mapAgentResultToContext(
       envelope.kind === 'research' || envelope.kind === 'artifact' ? 'researcher' : envelope.kind,
     agentId: envelope.agentId,
     proposalId: envelope.proposalId,
+    selectedOptionId: envelope.selectedOptionId,
     proposalPayload: envelope.proposalPayload,
     data: envelope.data,
     artifacts: envelope.artifacts,

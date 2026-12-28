@@ -29,6 +29,7 @@ describe('buildAgentSourcePaths', () => {
       'disposition',
       'agentId',
       'proposalId',
+      'selectedOptionId',
       'proposalPayload',
       'proposalPayload.score',
     ])

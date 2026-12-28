@@ -46,6 +46,7 @@ const ENVELOPE_PATHS: ReadonlyArray<AgentSourcePath> = [
   { path: 'disposition', type: 'text', container: false },
   { path: 'agentId', type: 'text', container: false },
   { path: 'proposalId', type: 'text', container: false },
+  { path: 'selectedOptionId', type: 'text', container: false },
 ]
 
 const JSON_TYPE_LABELS: Record<string, string> = {

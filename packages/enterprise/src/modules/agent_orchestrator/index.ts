@@ -97,6 +97,7 @@ export {
   deriveEnvelopeConfidence,
   readProposalActions,
   replaceOptionActions,
+  selectProposalPayloadOption,
   isProposalEnvelope,
 } from './data/proposalEnvelope'
 export { autoApprovable, evaluateAutoApproval } from './lib/disposition/dispositionService'

@@ -19,7 +19,11 @@ import {
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { AgentProposal, type AgentProposalDisposition } from '../data/entities'
 import { PROPOSAL_OPTION_ID_MAX, disposeProposalSchema } from '../data/validators'
-import { deriveEnvelopeConfidence, listProposalOptionIds } from '../data/proposalEnvelope'
+import {
+  deriveEnvelopeConfidence,
+  listProposalOptionIds,
+  selectProposalPayloadOption,
+} from '../data/proposalEnvelope'
 import { emitAgentOrchestratorEvent } from '../events'
 import { resumeWorkflowForProposal } from '../lib/disposition/resume'
 import {
@@ -711,12 +715,18 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
     // and no `proposal.ready` emitted. Human verdicts on a workflow-originated
     // proposal emit `proposal.ready` and deliver the resume signal.
     if (!isAuto && !input.skipResume && proposal.workflowInstanceId) {
+      const selectedOptionId = proposal.selectedOptionId ?? null
       await resumeWorkflowForProposal(container, em, {
         proposalId: proposal.id,
         workflowInstanceId: proposal.workflowInstanceId,
         stepId: proposal.stepId ?? null,
         disposition: proposal.disposition,
-        proposalPayload: proposal.payload,
+        selectedOptionId,
+        proposalPayload: selectProposalPayloadOption(
+          proposal.payload,
+          selectedOptionId,
+          proposal.agentId,
+        ),
         tenantId: proposal.tenantId,
         organizationId: proposal.organizationId,
         userId: actorUserId,
