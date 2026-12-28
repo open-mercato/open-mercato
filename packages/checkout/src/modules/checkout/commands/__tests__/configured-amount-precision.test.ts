@@ -111,6 +111,12 @@ async function run(commandId: string, input: Record<string, unknown>, ctx: Comma
   await expect(handler.execute(input, ctx)).rejects.toThrow(FLUSH_SENTINEL)
 }
 
+async function runAndReturn(commandId: string, input: Record<string, unknown>, ctx: CommandRuntimeContext) {
+  const handler = commandRegistry.get(commandId)
+  if (!handler) throw new Error(`[internal] command ${commandId} not registered`)
+  return handler.execute(input, ctx)
+}
+
 const customAmountInput = {
   name: 'Donation',
   pricingMode: 'custom_amount',
@@ -176,5 +182,32 @@ describe('configured checkout amounts are rounded to the currency decimals', () 
     expect(template.priceListItems).toEqual([
       { id: 'a', description: 'A', amount: 10.01, amountExact: '10.01', currencyCode: 'USD' },
     ])
+  })
+
+  it('returns roundedAmounts when a link fixed price is rounded and omits it when exact', async () => {
+    const { ctx } = makeContext()
+    ;(ctx.container.resolve('em') as { flush: jest.Mock }).flush.mockResolvedValue(undefined)
+
+    const roundedResult = await runAndReturn('checkout.link.create', {
+      name: 'Yen rounded',
+      pricingMode: 'fixed',
+      fixedPriceAmount: '1500.5',
+      fixedPriceCurrencyCode: 'JPY',
+      gatewayProviderKey: 'mock',
+    }, ctx)
+    expect(roundedResult).toMatchObject({
+      roundedAmounts: [
+        { field: 'fixedPriceAmount', from: '1500.5', to: '1501', currencyCode: 'JPY', decimalPlaces: 0 },
+      ],
+    })
+
+    const exactResult = await runAndReturn('checkout.link.create', {
+      name: 'Yen exact',
+      pricingMode: 'fixed',
+      fixedPriceAmount: '1501',
+      fixedPriceCurrencyCode: 'JPY',
+      gatewayProviderKey: 'mock',
+    }, ctx)
+    expect(exactResult).not.toHaveProperty('roundedAmounts')
   })
 })

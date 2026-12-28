@@ -110,4 +110,15 @@ describe('ActivityTimelineFilters', () => {
     fireEvent.click(screen.getByRole('button', { name: /^call/i }))
     expect(onTypesChange).toHaveBeenLastCalledWith([])
   })
+
+  it('skips canonical interaction counts when canViewInteractions is false (#12690)', async () => {
+    renderWithProviders(
+      <ActivityTimelineFilters {...baseProps} canViewInteractions={false} activeTypes={[]} onTypesChange={jest.fn()} />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /all activities/i })).toBeInTheDocument()
+    })
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalled()
+  })
 })

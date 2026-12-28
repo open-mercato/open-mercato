@@ -313,13 +313,21 @@ export class ContextResolverImpl implements ContextResolver {
     // Derive the citable sources (grounding cite target) from the routed set:
     // every routed source with a locator, carrying its score (a routed entity read
     // has a certain score of 1; retrieval/document carry their ranked score).
-    const citableSources: CitableSource[] = packed.routedSources
-      .filter((source) => typeof source.locator === 'string' && source.locator.length > 0)
-      .map((source) => ({
-        sourceKind: source.kind,
-        sourceRef: source.ref,
-        locator: source.locator as string,
-        score: typeof source.score === 'number' ? source.score : 1,
+    // Attach the already-redacted candidate text in memory only (never persisted
+    // to `agent_context_bundles`) so `evidence_quote` (`fromCitableSources`) can
+    // verify quotes without re-reading tenant data. Reading directly from
+    // `packed.routedCandidates` keeps 1:1 order and excludes pruned candidates.
+    const citableSources: CitableSource[] = packed.routedCandidates
+      .filter((candidate) => typeof candidate.hit.locator === 'string' && candidate.hit.locator.length > 0)
+      .map((candidate) => ({
+        sourceKind: candidate.kind,
+        sourceRef: candidate.hit.ref,
+        locator: candidate.hit.locator as string,
+        score: typeof candidate.hit.score === 'number' ? candidate.hit.score : 1,
+        text:
+          typeof candidate.hit.record.snippet === 'string'
+            ? candidate.hit.record.snippet
+            : JSON.stringify(candidate.hit.record),
       }))
 
     // Validate the jsonb shapes at the Zod boundary before persisting.

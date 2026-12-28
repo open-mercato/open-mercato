@@ -15,7 +15,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
-import { SubmissionService } from '../../../../services/submission-service'
+import { executeSubmissionCommand, submissionContext } from '../../../../lib/submission-commands'
 import { submissionSubmitInputSchema } from '../../../../data/validators'
 import {
   buildSubmitMetadata,
@@ -59,13 +59,13 @@ export async function POST(
   }
 
   const container = await createRequestContainer()
-  const service = container.resolve('formsSubmissionService') as SubmissionService
 
   try {
-    const submission = await service.submit({
+    const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+    const ctx = submissionContext(container, req, { ...scope, source: 'customer', principal: auth.sub })
+    const submission = await executeSubmissionCommand(ctx, 'submit', {
       submissionId,
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
+      ...scope,
       baseRevisionId: parsed.data.base_revision_id,
       submittedBy: auth.sub,
       submitMetadata: buildSubmitMetadata(req, parsed.data.submit_metadata),

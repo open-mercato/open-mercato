@@ -11,13 +11,21 @@ import {
 
 const HASH_PATTERN = /^sha256:[0-9a-f]{64}$/
 
+const RUN_COLUMN_KEYS = [
+  'om.agent.definition_hash',
+  'om.invoker',
+  'om.entry_point',
+  'om.channel',
+  'om.correlation_id',
+  'om.principal',
+  'om.integrity.raw_output_key',
+] as const
+
 function codeAgentInput(overrides: Partial<RunManifestInput> = {}): RunManifestInput {
   return {
     runtime: 'native',
     agentId: 'deals.health_check',
-    definitionHash: computeManifestSha256('definition'),
     agentSource: 'code',
-    ctx: { userId: 'user-1' },
     promptOverride: { id: 'override-1', version: 4 },
     systemPromptSha256: computeManifestSha256('system prompt'),
     skills: [
@@ -30,11 +38,6 @@ function codeAgentInput(overrides: Partial<RunManifestInput> = {}): RunManifestI
     modelResolved: 'model-resolved',
     provider: 'provider-a',
     observation: { knowledge: { 'rules.rule_set': { version: '2026-10-20.3' } } },
-    invoker: { kind: 'api_key', userId: null, apiKeyId: 'key-1', ownerUserId: 'owner-1' },
-    entryPoint: 'ai_assistant',
-    channel: 'chat',
-    correlationId: 'corr-1',
-    runAs: { agentPrincipalId: 'principal-1', agentUserId: 'agent-user-1', onBehalfOfUserId: 'user-1' },
     traceparent: '00-trace-span-01',
     ...overrides,
   }
@@ -50,19 +53,13 @@ describe('run manifest builder', () => {
     const attributes = buildRunManifestAttributes(codeAgentInput())
     expect(Object.keys(attributes).sort((left, right) => left.localeCompare(right))).toEqual(
       [
-        'om.agent.definition_hash',
         'om.agent.id',
         'om.agent.source',
-        'om.channel',
-        'om.correlation_id',
-        'om.entry_point',
-        'om.invoker',
         'om.knowledge',
         'om.manifest.version',
         'om.model.declared',
         'om.model.resolved',
         'om.platform_trace',
-        'om.principal',
         'om.prompt.override',
         'om.prompt.system.sha256',
         'om.provider',
@@ -73,18 +70,11 @@ describe('run manifest builder', () => {
       ].sort((left, right) => left.localeCompare(right)),
     )
     expect(attributes['om.manifest.version']).toBe(1)
-    expect(attributes['om.agent.definition_hash']).toMatch(HASH_PATTERN)
     expect(attributes['om.prompt.system.sha256']).toMatch(HASH_PATTERN)
     expect(attributes['om.tools.sha256']).toMatch(HASH_PATTERN)
     expect(attributes['om.skills'].map((skill) => skill.id)).toEqual(['pricing_rules', 'stage_playbook'])
     expect(attributes['om.tools.names']).toEqual(['catalog.get_product', 'customers.get_deal'])
     expect(attributes['om.knowledge']).toEqual({ 'rules.rule_set': '2026-10-20.3' })
-    expect(attributes['om.invoker']).toEqual({ kind: 'api_key', userId: null, apiKeyId: 'key-1', ownerUserId: 'owner-1' })
-    expect(attributes['om.principal']).toEqual({
-      agentPrincipalId: 'principal-1',
-      agentUserId: 'agent-user-1',
-      onBehalfOfUserId: 'user-1',
-    })
     expect(attributes['om.capture']).toBeUndefined()
     expect(attributes['om.platform_trace']).toEqual({ traceparent: '00-trace-span-01' })
     expect(attributes['om.manifest.truncated']).toBeUndefined()
@@ -96,40 +86,27 @@ describe('run manifest builder', () => {
     expect(attributes['om.prompt.system.sha256']).toBe(`sha256:${plainHex}`)
   })
 
-  it('falls back to a user invoker derived from ctx.userId', () => {
-    const attributes = buildRunManifestAttributes(codeAgentInput({ invoker: undefined }))
-    expect(attributes['om.invoker']).toEqual({ kind: 'user', userId: 'user-1', apiKeyId: null, ownerUserId: null })
+  it('omits the prompt override and trace carrier when absent', () => {
+    const attributes = buildRunManifestAttributes(codeAgentInput({ promptOverride: null, traceparent: null }))
+    expect(attributes).not.toHaveProperty(['om.prompt.override'])
+    expect(attributes).not.toHaveProperty(['om.platform_trace'])
   })
 
-  it('omits entry point, channel, principal, override and trace carrier when absent', () => {
+  it('leaves run-level facts to the agent_runs columns and keeps the capture level off the manifest', () => {
     const attributes = buildRunManifestAttributes(
       codeAgentInput({
-        entryPoint: undefined,
-        channel: 'chat',
-        runAs: null,
-        promptOverride: null,
-        traceparent: null,
-        correlationId: undefined,
+        capture: { level: 'full', source: 'tenant', retentionDays: 7, redactPii: true },
+        toolAcl: { mode: 'intersect', deniedByPrincipal: ['sales.update_order'] },
       }),
     )
-    expect(attributes).not.toHaveProperty('om.entry_point')
-    expect(attributes).not.toHaveProperty('om.channel')
-    expect(attributes).not.toHaveProperty('om.principal')
-    expect(attributes).not.toHaveProperty('om.prompt.override')
-    expect(attributes).not.toHaveProperty('om.platform_trace')
-    expect(attributes['om.correlation_id']).toBeNull()
-  })
-
-  it('records the channel only for ai_assistant and tool entry points', () => {
-    expect(buildRunManifestAttributes(codeAgentInput({ entryPoint: 'tool', channel: 'mcp' }))['om.channel']).toBe('mcp')
-    const workflowRun = buildRunManifestAttributes(codeAgentInput({ entryPoint: 'workflow', channel: 'internal' }))
-    expect(workflowRun['om.entry_point']).toBe('workflow')
-    expect(workflowRun).not.toHaveProperty('om.channel')
+    for (const key of RUN_COLUMN_KEYS) expect(attributes).not.toHaveProperty([key])
+    expect(attributes['om.capture']).toEqual({ source: 'tenant', retentionDays: 7, redactPii: true })
+    expect(attributes['om.capture']).not.toHaveProperty('level')
   })
 
   it('applies provided capture settings over the defaults', () => {
     const attributes = buildRunManifestAttributes(codeAgentInput({ capture: { level: 'full', source: 'agent', redactPii: true } }))
-    expect(attributes['om.capture']).toEqual({ level: 'full', source: 'agent', retentionDays: 30, redactPii: true })
+    expect(attributes['om.capture']).toEqual({ source: 'agent', retentionDays: 30, redactPii: true })
   })
 
   it('trims tool names, then knowledge, then skills to stay within the size cap', () => {
@@ -161,27 +138,6 @@ describe('run manifest builder', () => {
     expect(keptKeys.length).toBeLessThan(200)
     expect(keptKeys[0]).toBe('rules.knowledge_key_000')
     expect(attributes['om.skills']).toHaveLength(2)
-  })
-
-  it('records the integrity raw output key only when one is provided', () => {
-    const withKey = buildRunManifestAttributes(
-      codeAgentInput({ integrityRawOutputKey: 'agent-trace-artifacts/raw-output.json' }),
-    )
-    expect(withKey['om.integrity.raw_output_key']).toBe('agent-trace-artifacts/raw-output.json')
-    expect(buildRunManifestAttributes(codeAgentInput())).not.toHaveProperty('om.integrity.raw_output_key')
-    expect(buildRunManifestAttributes(codeAgentInput({ integrityRawOutputKey: null }))).not.toHaveProperty(
-      'om.integrity.raw_output_key',
-    )
-  })
-
-  it('keeps the integrity raw output key while trimming to the size cap', () => {
-    const toolNames = Array.from({ length: 300 }, (_entry, index) => `module_${index}.tool_with_a_long_name_${index}`)
-    const attributes = buildRunManifestAttributes(
-      codeAgentInput({ toolNames, integrityRawOutputKey: 'agent-trace-artifacts/raw-output.json' }),
-    )
-    expect(measureRunManifest(attributes)).toBeLessThanOrEqual(RUN_MANIFEST_MAX_CHARS)
-    expect(attributes['om.manifest.truncated']).toBe(true)
-    expect(attributes['om.integrity.raw_output_key']).toBe('agent-trace-artifacts/raw-output.json')
   })
 
   it('records principal-denied tools and explicit fallback metadata in intersect mode', () => {
@@ -217,8 +173,8 @@ describe('run manifest builder', () => {
       denied_by_principal: [],
       denied_count: 0,
     })
-    expect(buildRunManifestAttributes(codeAgentInput())).not.toHaveProperty('om.tool_acl')
-    expect(buildRunManifestAttributes(codeAgentInput({ toolAcl: null }))).not.toHaveProperty('om.tool_acl')
+    expect(buildRunManifestAttributes(codeAgentInput())).not.toHaveProperty(['om.tool_acl'])
+    expect(buildRunManifestAttributes(codeAgentInput({ toolAcl: null }))).not.toHaveProperty(['om.tool_acl'])
   })
 
   it('caps the principal-denied tool list and keeps the full count', () => {

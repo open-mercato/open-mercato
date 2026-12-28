@@ -1,5 +1,4 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { invalidateDictionaryCache } from '@open-mercato/shared/lib/i18n/server'
 import en from '../../i18n/en.json'
 import pl from '../../i18n/pl.json'
@@ -31,7 +30,12 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: async () => ({ sub: 'admin-1', tenantId: 'tenant-1', orgId: 'org-1' }),
 }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({ resolve: () => mockService }),
+  createRequestContainer: async () => ({
+    resolve: (name: string) => {
+      if (name === 'ssoConfigService') return mockService
+      throw new Error(`Unexpected dependency: ${name}`)
+    },
+  }),
 }))
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({ getTelemetryRuntime: () => null }))
 jest.mock('../../events', () => ({ emitSsoEvent: jest.fn().mockResolvedValue(undefined) }))
@@ -43,15 +47,14 @@ function buildService(existingConfig: SsoConfig | null): SsoConfigService {
   const em = {
     findOne: jest.fn().mockResolvedValue(existingConfig),
     flush: jest.fn().mockResolvedValue(undefined),
-    getConnection: jest.fn().mockReturnValue({ execute: jest.fn().mockResolvedValue([]) }),
+    execute: jest.fn().mockResolvedValue([]),
     transactional: jest.fn(),
   }
   em.transactional.mockImplementation(async (callback: (tx: EntityManager) => Promise<unknown>) => callback(em as unknown as EntityManager))
   return new SsoConfigService(
     em as unknown as EntityManager,
-    { encryptEntityPayload: jest.fn() } as unknown as TenantDataEncryptionService,
     { resolve: jest.fn() } as unknown as SsoProviderRegistry,
-    { assertConfiguration: jest.fn() } as unknown as SsoAuthorizationService,
+    { assertConfiguration: jest.fn(), assertFeature: jest.fn() } as unknown as SsoAuthorizationService,
   )
 }
 

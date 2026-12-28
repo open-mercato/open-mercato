@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { dirname } from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -11,9 +12,12 @@ import {
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { readHybridMcpFile, writeHybridMcpFile } from './hybrid-mcp-file'
 import { getUserRoleIds } from './user-role-ids'
+import { DEFAULT_MCP_KEY_NAME, isRolelessMcpTransportKey } from './mcp-transport-key'
 
-export const DEFAULT_MCP_KEY_NAME = '__mcp_server__'
+export { DEFAULT_MCP_KEY_NAME } from './mcp-transport-key'
 export const DEFAULT_MCP_KEY_OWNER_EMAIL = 'superadmin@acme.com'
 
 export type EnsureMcpApiKeyOptions = {
@@ -43,14 +47,10 @@ async function readSecretFile(filePath: string): Promise<string | null> {
 
 async function writeSecretFile(filePath: string, secret: string): Promise<void> {
   await fs.mkdir(dirname(filePath), { recursive: true })
-  const tmpPath = `${filePath}.tmp`
-  // World-readable on purpose: the file lives in a dedicated named volume
-  // mounted only into this stack's containers, and the consumer (the OpenCode
-  // container) runs as a non-root user that cannot read a root-owned 0600
-  // file. The volume boundary, not the file mode, is the security boundary.
-  await fs.writeFile(tmpPath, `${secret}\n`, { mode: 0o644 })
+  const tmpPath = `${filePath}.${randomUUID()}.tmp`
+  await fs.writeFile(tmpPath, `${secret}\n`, { mode: 0o600, flag: 'wx' })
   await fs.rename(tmpPath, filePath)
-  await fs.chmod(filePath, 0o644)
+  await fs.chmod(filePath, 0o600)
 }
 
 /**
@@ -58,23 +58,27 @@ async function writeSecretFile(filePath: string, secret: string): Promise<void> 
  * in `filePath`. The DB only holds a bcrypt hash, so the secret file is the
  * idempotency anchor: when it still resolves to a live key of the expected
  * name, nothing changes. Otherwise stale keys with that name are soft-deleted
- * and a fresh key is created, owned by the superadmin user so header-only MCP
- * calls resolve an ACL context via `createdBy`.
+ * and a fresh key is created. The transport key carries no feature roles.
+ * Only a verified session supplies access to business tools.
  */
 export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<EnsureMcpApiKeyResult> {
   const keyName = options.keyName?.trim() || DEFAULT_MCP_KEY_NAME
-  const existingSecret = await readSecretFile(options.filePath)
+  const hybrid = parseBooleanWithDefault(process.env.OM_DEV_HYBRID_MCP, false)
+  const existingSecret = await (hybrid ? readHybridMcpFile : readSecretFile)(options.filePath)
 
-  if (existingSecret && existingSecret.startsWith('omk_') && !options.rotate) {
-    const existingKey = await findApiKeyBySecret(options.em, existingSecret)
-    if (existingKey && existingKey.name === keyName) {
-      return { status: 'valid', keyId: existingKey.id, keyPrefix: existingKey.keyPrefix }
-    }
+  const existingKey = existingSecret?.startsWith('omk_') && !options.rotate
+    ? await findApiKeyBySecret(options.em, existingSecret)
+    : null
+  if (!hybrid && existingKey && isRolelessMcpTransportKey(existingKey, keyName)) {
+    await fs.chmod(options.filePath, 0o600)
+    return { status: 'valid', keyId: existingKey.id, keyPrefix: existingKey.keyPrefix }
   }
 
+  const isProduction = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
   const ownerEmail =
     options.ownerEmail?.trim() ||
     process.env.OM_INIT_SUPERADMIN_EMAIL?.trim() ||
+    (!isProduction ? process.env.OM_INIT_DEV_FALLBACK_EMAIL?.trim() : undefined) ||
     DEFAULT_MCP_KEY_OWNER_EMAIL
   // User.email is encrypted at rest with an email_hash lookup column, and
   // findOneWithDecryption does not rewrite filters — a plaintext { email }
@@ -100,7 +104,16 @@ export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<
     )
   }
 
-  const roleIds = await getUserRoleIds(options.em, owner.id, owner.tenantId ?? null)
+  if (!owner.tenantId || !owner.organizationId) throw new Error('[internal] MCP key owner must belong to a tenant and organization.')
+  const roleIds = hybrid ? await getUserRoleIds(options.em, owner.id, owner.tenantId) : []
+  if (hybrid && existingKey?.name === keyName
+    && existingKey.createdBy === owner.id && existingKey.sessionUserId === owner.id
+    && existingKey.tenantId === owner.tenantId
+    && (existingKey.organizationId ?? null) === (owner.organizationId ?? null)
+    && existingKey.rolesJson?.length === roleIds.length
+    && existingKey.rolesJson.every((roleId) => roleIds.includes(roleId))) {
+    return { status: 'valid', keyId: existingKey.id, keyPrefix: existingKey.keyPrefix }
+  }
 
   // Scope the cleanup to the owner's tenant: keys with the same name in other
   // tenants belong to other stacks/tenants and must never be revoked here.
@@ -119,14 +132,15 @@ export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<
       name: keyName,
       description: 'MCP server key provisioned by mcp:ensure-api-key',
       tenantId: owner.tenantId ?? null,
-      organizationId: null,
+      organizationId: owner.organizationId,
+      sessionUserId: owner.id,
       roles: roleIds,
       createdBy: owner.id,
     },
     { rbac: options.rbac },
   )
 
-  await writeSecretFile(options.filePath, secret)
+  await (hybrid ? writeHybridMcpFile : writeSecretFile)(options.filePath, secret)
 
   return { status: 'created', keyId: record.id, keyPrefix: record.keyPrefix }
 }

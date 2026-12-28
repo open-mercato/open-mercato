@@ -78,6 +78,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 import { POST as createRun, GET as listRuns } from '../api/runs/route'
+import { POST as estimateRun } from '../api/estimate/route'
 import { GET as getRun } from '../api/runs/[id]/route'
 import { POST as cancelRun } from '../api/runs/[id]/cancel/route'
 import { POST as resumeRun } from '../api/runs/[id]/resume/route'
@@ -238,6 +239,44 @@ describe('POST /api/data_exit/runs', () => {
   it('rejects a part size below the minimum', async () => {
     const response = await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_A, partSizeBytes: 1024 }))
     expect(response.status).toBe(400)
+  })
+
+  it('requires export_plain for gdpr_return profile on estimate and create, and defaults mode to plain', async () => {
+    const deniedEstimate = await estimateRun(postRequest('http://x/api/data_exit/estimate', { organizationId: ORG_A, profile: 'gdpr_return' }))
+    expect(deniedEstimate.status).toBe(403)
+    await expect(deniedEstimate.json()).resolves.toEqual(expect.objectContaining({ code: 'plain_forbidden' }))
+
+    const deniedCreate = await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_A, profile: 'gdpr_return' }))
+    expect(deniedCreate.status).toBe(403)
+    await expect(deniedCreate.json()).resolves.toEqual(expect.objectContaining({ code: 'plain_forbidden' }))
+    expect(mockCreateRunRecord).not.toHaveBeenCalled()
+
+    const invalidEncrypted = await createRun(
+      postRequest('http://x/api/data_exit/runs', { organizationId: ORG_A, profile: 'gdpr_return', mode: 'encrypted' }),
+    )
+    expect(invalidEncrypted.status).toBe(400)
+
+    acl = { isSuperAdmin: false, features: ['data_exit.view', 'data_exit.export_organization', 'data_exit.export_plain'], organizations: [ORG_A] }
+    mockCreateRunRecord.mockResolvedValue(makeRun({ mode: 'plain', checkpoint: { failedFiles: [], profile: 'gdpr_return' } }))
+    const allowedCreate = await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_A, profile: 'gdpr_return' }))
+    expect(allowedCreate.status).toBe(202)
+    expect(mockCreateRunRecord).toHaveBeenCalledWith(
+      em,
+      expect.objectContaining({ tenantId: TENANT, organizationId: ORG_A, profile: 'gdpr_return', mode: 'plain' }),
+    )
+  })
+
+  it('checks export_plain when a mutation guard changes the profile to gdpr_return', async () => {
+    mockGuards.push({
+      id: 'test.profile',
+      targetEntity: 'data_exit.*',
+      operations: ['create'],
+      validate: async () => ({ ok: true, modifiedPayload: { profile: 'gdpr_return', mode: 'plain' } }),
+    })
+    const response = await createRun(postRequest('http://x/api/data_exit/runs', { organizationId: ORG_A }))
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toEqual(expect.objectContaining({ code: 'plain_forbidden' }))
+    expect(mockCreateRunRecord).not.toHaveBeenCalled()
   })
 })
 

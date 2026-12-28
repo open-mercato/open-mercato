@@ -14,7 +14,7 @@ import { metadata as companiesMetadata } from '../customers/backend/customers/co
 import { metadata as dealsMetadata } from '../customers/backend/customers/deals/page.meta'
 import { metadata as peopleMetadata } from '../customers/backend/customers/people/page.meta'
 import { metadata as customerTasksMetadata } from '../customers/backend/customer-tasks/page.meta'
-import { metadata as inboxOpsMetadata } from '../inbox_ops/backend/inbox-ops/page.meta'
+import { metadata as inboxOpsMetadata } from '@open-mercato/inbox-ops/modules/inbox_ops/backend/inbox-ops/page.meta'
 import { metadata as messagesMetadata } from '../messages/backend/page.meta'
 import { metadata as resourceTypesMetadata } from '../resources/backend/resources/resource-types/page.meta'
 import { metadata as resourcesMetadata } from '../resources/backend/resources/resources/page.meta'

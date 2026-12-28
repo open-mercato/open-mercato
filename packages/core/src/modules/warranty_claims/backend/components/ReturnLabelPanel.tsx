@@ -78,6 +78,7 @@ export function ReturnLabelPanel({ claim, canManage, onRefresh }: ReturnLabelPan
   const [carrier, setCarrier] = React.useState(claim.returnCarrier ?? '')
   const [busy, setBusy] = React.useState<'generate' | 'manual' | null>(null)
   const [error, setError] = React.useState<string | null>(null)
+  const generateAttemptKeyRef = React.useRef<{ key: string; claimId: string; updatedAt: string | null } | null>(null)
   const { runMutation, retryLastMutation } = useGuardedMutation<MutationContext>({
     contextId: `warranty-claim-return-label:${claim.id}`,
     blockedMessage: t('warranty_claims.common.saveBlocked', 'Save blocked by a mutation guard.'),
@@ -139,8 +140,22 @@ export function ReturnLabelPanel({ claim, canManage, onRefresh }: ReturnLabelPan
   }
 
   const generateLabel = async () => {
-    const result = await runReturnLabelMutation({ claimId: claim.id }, 'generate')
+    const existing = generateAttemptKeyRef.current
+    const matchesCurrentAttempt = existing
+      && existing.claimId === claim.id
+      && existing.updatedAt === (claim.updatedAt ?? null)
+    const attemptKey = matchesCurrentAttempt
+      ? existing.key
+      : (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : null)
+    generateAttemptKeyRef.current = attemptKey
+      ? { key: attemptKey, claimId: claim.id, updatedAt: claim.updatedAt ?? null }
+      : null
+    const result = await runReturnLabelMutation(
+      { claimId: claim.id, ...(attemptKey ? { idempotencyKey: attemptKey } : {}) },
+      'generate',
+    )
     if (!result) return
+    generateAttemptKeyRef.current = null
     if (result.status === 'notConfigured') {
       setAutoHidden(true)
       setManualVisible(true)

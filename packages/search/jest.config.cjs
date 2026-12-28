@@ -8,11 +8,13 @@ module.exports = {
   rootDir: '.',
   moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json'],
   moduleNameMapper: {
+    '^@open-mercato/fulltext-meilisearch$': '<rootDir>/../fulltext-meilisearch/src/index.ts',
     '^@open-mercato/shared$': '<rootDir>/../shared/src/index.ts',
     '^@open-mercato/shared/(.*)$': '<rootDir>/../shared/src/$1',
     '^@open-mercato/core$': '<rootDir>/../core/src/index.ts',
     '^@open-mercato/core/(.*)$': '<rootDir>/../core/src/$1',
     '^@open-mercato/queue$': '<rootDir>/../queue/src/index.ts',
+    '^@open-mercato/queue/worker$': '<rootDir>/../queue/src/worker/runner.ts',
     '^@open-mercato/queue/(.*)$': '<rootDir>/../queue/src/$1',
   },
   transform: {
@@ -28,7 +30,7 @@ module.exports = {
     ],
   },
   transformIgnorePatterns: [
-    'node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|dom-serializer|domelementtype|entities|@mikro-orm|kysely|ai|@ai-sdk|ai-sdk-ollama|@workflow|@standard-schema|@tanstack/react-table|@tanstack/table-core|@tanstack/react-store|@tanstack/store)/)',
+    'node_modules/(?!(meilisearch|sanitize-html|htmlparser2|domhandler|domutils|css-what|dom-serializer|domelementtype|entities|@mikro-orm|kysely|ai|@ai-sdk|ai-sdk-ollama|@workflow|@standard-schema|@tanstack/react-table|@tanstack/table-core|@tanstack/react-store|@tanstack/store)/)',
   ],
   testMatch: ['<rootDir>/src/**/__tests__/**/*.test.(ts|tsx)'],
   passWithNoTests: true,

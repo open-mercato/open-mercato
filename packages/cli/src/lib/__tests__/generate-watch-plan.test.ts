@@ -23,11 +23,11 @@ describe('planGenerateWatchChanges', () => {
 
   it('preserves suite order while selecting independent entity, DI and extension work', () => {
     const changes = [
-      change('di', '/customers/di.ts'), change('search', '/customers/search.ts'),
-      change('entities', '/customers/data/entities.ts'),
+      change('di', '/customers/di.ts'), change('instrumentation', '/maintenance/instrumentation.ts'),
+      change('search', '/customers/search.ts'), change('entities', '/customers/data/entities.ts'),
     ]
     const plan = planGenerateWatchChanges(changes)
-    expect(plan.groups).toEqual(['entity-ids', 'registry', 'entities', 'di'])
+    expect(plan.groups).toEqual(['entity-ids', 'registry', 'entities', 'di', 'instrumentation'])
     expect(plan.registryOutputs).toEqual(['registry.search'])
     expect(planGenerateWatchChanges([...changes].reverse())).toEqual(plan)
   })
@@ -73,11 +73,17 @@ describe('planGenerateWatchChanges', () => {
       change('cache-providers', '/app/src/providers/cache.ts'),
       change('queue-providers', '/app/src/providers/queue.ts'),
       change('backup-storage-providers', '/app/src/providers/backup-storage.ts'),
+      change('storage-providers', '/app/src/providers/storage.ts'),
       change('search-token-providers', '/app/src/providers/search-token.ts'),
+      change('fulltext-providers', '/app/src/providers/fulltext.ts'),
       change('scheduler-providers', '/app/src/providers/scheduler.ts'),
+      change('rate-limit-admission-providers', '/app/src/providers/rate-limit-admission.ts'),
+      change('rate-limit-providers', '/app/src/providers/rate-limit.ts'),
+      change('event-transport-providers', '/app/src/providers/event-transport.ts'),
+      change('vector-providers', '/app/src/providers/vector.ts'),
     ])
     expect(plan.mode).toBe('incremental')
-    expect(plan.groups).toEqual(['web-research-adapters', 'cache-providers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'scheduler-providers', 'openapi'])
+    expect(plan.groups).toEqual(['web-research-adapters', 'cache-providers', 'queue-providers', 'backup-storage-providers', 'storage-providers', 'search-token-providers', 'fulltext-providers', 'scheduler-providers', 'rate-limit-admission-providers', 'rate-limit-providers', 'event-transport-providers', 'vector-providers', 'openapi'])
     expect(plan.registryOutputs).toEqual([])
     expect(plan.reasons).toEqual([])
   })
@@ -86,7 +92,7 @@ describe('planGenerateWatchChanges', () => {
     const path = '/customers/dependency.ts'
     const plan = planGenerateWatchChanges([change('api-route', '/customers/api/route.ts'), change(category, path)])
     expect(plan.mode).toBe('full')
-    expect(plan.groups).toEqual(['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'scheduler-providers', 'openapi'])
+    expect(plan.groups).toEqual(['entity-ids', 'registry', 'entities', 'di', 'instrumentation', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'storage-providers', 'search-token-providers', 'fulltext-providers', 'scheduler-providers', 'rate-limit-admission-providers', 'rate-limit-providers', 'event-transport-providers', 'vector-providers', 'openapi'])
     expect(plan.reasons).toEqual([expect.stringContaining(path)])
   })
 

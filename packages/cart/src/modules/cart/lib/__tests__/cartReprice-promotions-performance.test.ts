@@ -217,6 +217,7 @@ function makeContainer(appliedPromotions: Row[]) {
       if (token === 'catalogBuyerPricingService') return { resolveLinePrice }
       if (token === 'salesCalculationService') return { calculateLine, calculateDocumentTotals }
       if (token === 'promotionsService') return { evaluate, extendReservation }
+      if (token === 'customerGroupsService') return undefined
       throw new Error(`[internal] Unexpected DI token in performance benchmark: ${token}`)
     },
   }

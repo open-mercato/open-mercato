@@ -1,0 +1,19 @@
+{
+  "calendar_sync.setupErrors.google_calendar_api_disabled": "Interfejs Google Calendar API jest wyłączony w projekcie Google Cloud tego klienta OAuth. Włącz go w Google Cloud i ponów konfigurację.",
+  "calendar_sync.setupErrors.google_calendar_forbidden": "Google odmówił dostępu do kalendarza głównego. Sprawdź, czy w projekcie Google Cloud klienta OAuth włączono Google Calendar API i czy konto ma dostęp do kalendarza głównego. Następnie ponów konfigurację.",
+  "channel_google_calendar.conference.googleMeet": "Spotkanie Google Meet",
+  "channel_google_calendar.connect.connecting": "Łączenie…",
+  "channel_google_calendar.consent.cancel": "Anuluj",
+  "channel_google_calendar.consent.continue": "Kontynuuj z Google",
+  "channel_google_calendar.consent.continueReconnect": "Kontynuuj z Google",
+  "channel_google_calendar.consent.effects": "Open Mercato może odczytywać wydarzenia z głównego kalendarza i zapisywać wybrane spotkania do synchronizacji. Współpracownicy domyślnie widzą status Zajęty dla wydarzeń spoza CRM.",
+  "channel_google_calendar.consent.forbidden": "Nie masz uprawnień do łączenia kont osobistych. Poproś administratora o uprawnienie do łączenia kanałów.",
+  "channel_google_calendar.consent.openIntegrationSetup": "Otwórz konfigurację integracji Kalendarza Google",
+  "channel_google_calendar.consent.reconnectAccount": "Ponowne łączenie konta: {account}",
+  "channel_google_calendar.consent.separateEmail": "Dostęp do Gmaila jest oddzielny i nie jest wymagany ani zmieniany podczas łączenia Kalendarza Google.",
+  "channel_google_calendar.consent.setupRequired": "OAuth Kalendarza Google nie jest jeszcze skonfigurowany dla tej przestrzeni roboczej. Skontaktuj się z administratorem, aby dokończyć konfigurację.",
+  "channel_google_calendar.consent.subtitle": "Kalendarz Google · Główny kalendarz",
+  "channel_google_calendar.credentials.clientId.helpText": "Włącz Google Calendar API w projekcie Google Cloud, do którego należy klient OAuth. W kliencie OAuth typu „Aplikacja internetowa” dodaj w sekcji „Autoryzowane identyfikatory URI przekierowania” adres bazowy aplikacji ze ścieżką /api/communication_channels/oauth/google_calendar/callback. Te same kroki dotyczą klienta OAuth Gmaila. Pozostaw oba pola puste, aby go użyć.",
+  "channel_google_calendar.label": "Kalendarz Google",
+  "channel_google_calendar.suiteLabel": "Google Workspace"
+}

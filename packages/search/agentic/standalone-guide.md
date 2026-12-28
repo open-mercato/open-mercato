@@ -27,14 +27,14 @@ export const searchConfig: SearchModuleConfig = {
     // Fulltext: control field indexing
     fieldPolicy: {
       searchable: ['name', 'description'],
-      hashOnly: ['email', 'phone'],      // exact match only
-      excluded: ['password', 'api_key'],  // never indexed
+      hashOnly: ['email', 'phone'],      // omit from plaintext search fields
+      excluded: ['password', 'api_key'], // omit from fulltext and vector field selection
     },
 
     // Vector: generate text for embeddings
     buildSource: async (ctx: SearchBuildContext) => ({
       text: [`Name: ${ctx.record.name}`, `Description: ${ctx.record.description}`],
-      presenter: { title: ctx.record.name, subtitle: ctx.record.status, icon: 'lucide:file', badge: 'Item' },
+      presenter: { title: ctx.record.name, subtitle: ctx.record.status, icon: 'lucide:file' },
       links: [{ href: `/backend/my-module/${ctx.record.id}`, label: 'View', kind: 'primary' }],
       checksumSource: { record: ctx.record, customFields: ctx.customFields },
     }),
@@ -44,7 +44,6 @@ export const searchConfig: SearchModuleConfig = {
       title: ctx.record.name ?? 'Unknown',
       subtitle: ctx.record.status,
       icon: 'lucide:file',
-      badge: 'Item',
     }),
 
     resolveUrl: async (ctx) => `/backend/my-module/${ctx.record.id}`,
@@ -58,7 +57,7 @@ Run `yarn generate` after creating the file.
 ## MUST Rules
 
 1. **MUST create `search.ts`** for every module with searchable entities
-2. **MUST define `fieldPolicy.excluded`** for sensitive fields (passwords, tokens, SSNs)
+2. **MUST define `fieldPolicy.excluded`** for sensitive fields in fulltext and vector field selection. To exclude token rows too, add a field-name substring or `entityType@pattern` to `OM_SEARCH_FIELD_BLOCKLIST` and run `yarn mercato query_index reindex --entity <entityType>` for the affected entity.
 3. **MUST define `formatResult`** for every entity using the tokens strategy
 4. **MUST include `checksumSource`** in every `buildSource` return value
 5. **MUST NOT** include encrypted/sensitive fields in `buildSource` text

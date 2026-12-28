@@ -16,7 +16,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { AttachmentLibrary } from '../AttachmentLibrary'
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (key: string, fallback?: string) => fallback ?? key,
+  useT: () => (key: string, fallback?: string, params?: Record<string, string | number>) =>
+    (fallback ?? key).replace(/\{(\w+)\}/g, (match, name: string) => (params && name in params ? String(params[name]) : match)),
+  useLocale: () => 'en',
 }))
 
 jest.mock('next/navigation', () => ({
@@ -55,9 +57,12 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => {
   function CrudFormStub({ fields, initialValues, submitLabel, onSubmit }: StubProps) {
     const [values, setValues] = ReactModule.useState<Record<string, unknown>>({ ...initialValues, ...presetFormValues })
     return (
-      <div>
+      <form onSubmit={(event) => {
+        event.preventDefault()
+        void onSubmit(values).catch(() => undefined)
+      }}>
         {fields
-          .filter((field) => field.id === 'files' && typeof field.component === 'function')
+          .filter((field) => ['files', 'tags'].includes(field.id) && typeof field.component === 'function')
           .map((field) => (
             <div key={field.id}>
               {field.component!({
@@ -68,10 +73,10 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => {
               })}
             </div>
           ))}
-        <button type="button" onClick={() => { void onSubmit(values).catch(() => undefined) }}>
+        <button type="submit">
           {submitLabel}
         </button>
-      </div>
+      </form>
     )
   }
   return { CrudForm: CrudFormStub }
@@ -165,6 +170,25 @@ describe('AttachmentLibrary multi-file upload (#6397)', () => {
     flashMock.mockReset()
   })
 
+  it.each(['ctrlKey', 'metaKey'] as const)('submits once with %s and Enter from the real Tags field', async (modifier) => {
+    const dialog = await openUploadDialog(['keyboard.pdf'])
+    const tagsInput = screen.getByPlaceholderText('Add tags')
+    await act(async () => {
+      fireEvent.keyDown(tagsInput, { key: 'Enter', [modifier]: true })
+    })
+    await waitFor(() => expect(postedNames()).toEqual(['keyboard.pdf']))
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  })
+
+  it('keeps plain Enter in the Tags field for adding a tag', async () => {
+    await openUploadDialog(['keyboard.pdf'])
+    const tagsInput = screen.getByPlaceholderText('Add tags')
+    fireEvent.change(tagsInput, { target: { value: 'review' } })
+    fireEvent.keyDown(tagsInput, { key: 'Enter' })
+    expect(await screen.findByText('review')).toBeInTheDocument()
+    expect(postedNames()).toEqual([])
+  })
+
   it('uploads every file, refreshes the library and closes the dialog when all succeed', async () => {
     const dialog = await openUploadDialog(['ok-a.txt', 'ok-b.txt', 'ok-c.txt'])
     const listCallsBefore = server.libraryListCalls()
@@ -244,5 +268,26 @@ describe('AttachmentLibrary multi-file upload (#6397)', () => {
     await submitAndSettle(dialog)
 
     expect(postedNames()).toEqual(['last-a.txt', 'last-b.txt', 'last-blocked.exe', 'last-blocked.exe'])
+  })
+})
+
+describe('AttachmentLibrary selected file remove button (#12434)', () => {
+  beforeEach(() => {
+    server = createServer()
+    presetFormValues = {}
+    flashMock.mockReset()
+  })
+
+  it('gives each queued file remove button an accessible name and removes only that file', async () => {
+    await openUploadDialog(['offer.shop.com.pdf', 'notes.txt'])
+
+    const removeOffer = screen.getByRole('button', { name: 'Remove offer.shop.com.pdf' })
+    expect(screen.getByRole('button', { name: 'Remove notes.txt' })).toBeInTheDocument()
+
+    fireEvent.click(removeOffer)
+
+    await waitFor(() => expect(screen.queryByText('offer.shop.com.pdf')).toBeNull())
+    expect(screen.getByText('notes.txt')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove offer.shop.com.pdf' })).toBeNull()
   })
 })

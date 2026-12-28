@@ -1,5 +1,7 @@
 import { z } from 'zod'
-import { withDecimalCaps } from '@open-mercato/shared/lib/decimal'
+import { isDecimalInput, isNegativeDecimal, withDecimalCaps } from '@open-mercato/shared/lib/decimal'
+import { moneyInputSchema as sharedMoneyInputSchema } from '@open-mercato/shared/lib/money'
+import { isUuidListParam, splitIdListParam } from '@open-mercato/shared/lib/crud/ids'
 
 const uuid = () => z.string().uuid()
 
@@ -62,6 +64,15 @@ export const customerGroupMembershipSourceSchema = z.enum(customerGroupMembershi
 // Release 5 (D-R5-1): no `either` value — see `CustomerGroupTerms.approvalPolicy`.
 export const customerGroupApprovalPolicyValues = ['buyer', 'merchant', 'both'] as const
 export const customerGroupApprovalPolicySchema = z.enum(customerGroupApprovalPolicyValues)
+
+export const customerCreditLedgerEntryTypeValues = ['reserve', 'release', 'settle', 'adjust'] as const
+export const customerCreditLedgerEntryTypeSchema = z.enum(customerCreditLedgerEntryTypeValues)
+
+export const customerCreditLedgerSourceTypeValues = ['checkout', 'order', 'invoice', 'payment', 'manual'] as const
+export const customerCreditLedgerSourceTypeSchema = z.enum(customerCreditLedgerSourceTypeValues)
+
+export const customerCreditLedgerActorTypeValues = ['staff_user', 'system'] as const
+export const customerCreditLedgerActorTypeSchema = z.enum(customerCreditLedgerActorTypeValues)
 
 // Default-free field set shared by the create and update schemas. Zod v4's `.partial()`
 // keeps an inner `.default()`, so deriving the update schema from the create schema
@@ -262,3 +273,230 @@ export const customerGroupTermsDeleteSchema = z.object({
 })
 
 export type CustomerGroupTermsDeleteInput = z.infer<typeof customerGroupTermsDeleteSchema>
+
+// Entity-shape validators for `CustomerCreditAccount` (spec §5.4). The credit limit is a
+// `MoneyInput` (decimal-string amount, never a JSON number) and the account currency is
+// an ISO 4217 code that the limit's currency must match. The account currency and the
+// customer are the account's identity and fixed at create, so the update schema omits them;
+// the update command compares a new limit against the stored account currency.
+const ISO_CURRENCY_CODE = /^[A-Z]{3}$/
+const creditAccountCurrencyCodeSchema = z.string().trim().toUpperCase().regex(ISO_CURRENCY_CODE)
+
+const nonNegativeCreditLimitSchema = sharedMoneyInputSchema.refine(
+  (value) => !isDecimalInput(value.amount) || !isNegativeDecimal(value.amount),
+  { message: 'creditLimit must not be negative', path: ['amount'] },
+)
+
+export const creditAccountHoldReasonRequiredWhenOnHold = (payload: {
+  isOnHold?: boolean
+  holdReason?: string | null
+}) => !payload.isOnHold || !!payload.holdReason
+
+const creditAccountLimitMatchesCurrency = (payload: {
+  currencyCode?: string
+  creditLimit?: { currencyCode: string }
+}) =>
+  !payload.currencyCode ||
+  !payload.creditLimit ||
+  !ISO_CURRENCY_CODE.test(payload.currencyCode) ||
+  !ISO_CURRENCY_CODE.test(payload.creditLimit.currencyCode) ||
+  payload.creditLimit.currencyCode === payload.currencyCode
+
+export const customerCreditAccountCreateBaseSchema = z.object({
+  organizationId: uuid(),
+  tenantId: uuid(),
+  customerId: uuid(),
+  currencyCode: creditAccountCurrencyCodeSchema,
+  creditLimit: nonNegativeCreditLimitSchema,
+  isOnHold: z.boolean().optional().default(false),
+  holdReason: clearableStringSchema(2000),
+  updatedByUserId: clearableUuidSchema,
+})
+
+export const customerCreditAccountCreateSchema = customerCreditAccountCreateBaseSchema
+  .refine(creditAccountHoldReasonRequiredWhenOnHold, {
+    message: 'holdReason is required when isOnHold is true',
+    path: ['holdReason'],
+  })
+  .refine(creditAccountLimitMatchesCurrency, {
+    message: 'creditLimit currency must match the account currency',
+    path: ['creditLimit', 'currencyCode'],
+  })
+
+export type CustomerCreditAccountCreateInput = z.infer<typeof customerCreditAccountCreateSchema>
+
+export const customerCreditAccountUpdateBaseSchema = z
+  .object({
+    id: uuid(),
+  })
+  .merge(
+    z.object({
+      organizationId: uuid().optional(),
+      tenantId: uuid().optional(),
+      creditLimit: nonNegativeCreditLimitSchema.optional(),
+      isOnHold: z.boolean().optional(),
+      holdReason: clearableStringSchema(2000),
+      updatedByUserId: clearableUuidSchema,
+    }),
+  )
+
+export const customerCreditAccountUpdateSchema = customerCreditAccountUpdateBaseSchema
+  .refine(creditAccountHoldReasonRequiredWhenOnHold, {
+    message: 'holdReason is required when isOnHold is true',
+    path: ['holdReason'],
+  })
+
+export type CustomerCreditAccountUpdateInput = z.infer<typeof customerCreditAccountUpdateSchema>
+
+// Staff request schemas for the credit-account routes (spec §9). The account currency is
+// `creditLimit.currencyCode` on create and the stored account currency on update; scope,
+// customer and currency fields are never taken from a request body.
+export const creditLimitInputSchema = nonNegativeCreditLimitSchema
+
+const creditAccountRequestHoldShape = {
+  isOnHold: z.boolean().optional(),
+  holdReason: clearableStringSchema(2000),
+}
+
+export const customerCreditAccountCreateRequestBaseSchema = z
+  .object({
+    customerId: uuid(),
+    creditLimit: creditLimitInputSchema,
+    ...creditAccountRequestHoldShape,
+  })
+  .strict()
+
+export const customerCreditAccountCreateRequestSchema = customerCreditAccountCreateRequestBaseSchema.refine(
+  creditAccountHoldReasonRequiredWhenOnHold,
+  { message: 'holdReason is required when isOnHold is true', path: ['holdReason'] },
+)
+
+export type CustomerCreditAccountCreateRequest = z.infer<typeof customerCreditAccountCreateRequestSchema>
+
+export const customerCreditAccountUpdateRequestSchema = z.object({
+  id: uuid(),
+  creditLimit: creditLimitInputSchema.optional(),
+  ...creditAccountRequestHoldShape,
+})
+
+export type CustomerCreditAccountUpdateRequest = z.infer<typeof customerCreditAccountUpdateRequestSchema>
+
+const CREDIT_ACCOUNT_IDS_FILTER_MAX = 100
+
+const creditAccountIdsFilterSchema = z
+  .string()
+  .refine(isUuidListParam, { message: 'ids must be a comma-separated list of UUIDs' })
+  .refine((value) => splitIdListParam(value).length <= CREDIT_ACCOUNT_IDS_FILTER_MAX, {
+    message: `ids accepts at most ${CREDIT_ACCOUNT_IDS_FILTER_MAX} values`,
+  })
+
+export const customerCreditAccountListQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(50),
+    id: uuid().optional(),
+    customerId: uuid().optional(),
+    currencyCode: creditAccountCurrencyCodeSchema.optional(),
+    isOnHold: z.string().optional(),
+    ids: creditAccountIdsFilterSchema.optional(),
+    sortField: z.string().optional(),
+    sortDir: z.enum(['asc', 'desc']).optional(),
+  })
+  .passthrough()
+
+export type CustomerCreditAccountListQuery = z.infer<typeof customerCreditAccountListQuerySchema>
+
+export const customerCreditLedgerListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+})
+
+export type CustomerCreditLedgerListQuery = z.infer<typeof customerCreditLedgerListQuerySchema>
+
+// `POST …/credit-accounts/:id/adjust` (spec §9). The amount is signed; the command checks
+// the account currency, its precision and zero, so the schema never does money arithmetic.
+const customerCreditAdjustBaseSchema = z.object({
+  amount: sharedMoneyInputSchema,
+  note: z.string().trim().min(1).max(2000),
+  idempotencyKey: z.string().trim().min(1).max(200).optional(),
+})
+
+export const customerCreditAdjustRequestSchema = customerCreditAdjustBaseSchema.strict()
+
+export type CustomerCreditAdjustRequest = z.infer<typeof customerCreditAdjustRequestSchema>
+
+export const customerCreditAdjustCommandSchema = customerCreditAdjustBaseSchema.extend({
+  creditAccountId: uuid(),
+  amount: z.unknown(),
+})
+
+export type CustomerCreditAdjustCommandInput = z.infer<typeof customerCreditAdjustCommandSchema>
+
+export const customerCreditAccountDeleteSchema = z.object({
+  id: uuid(),
+})
+
+export type CustomerCreditAccountDeleteInput = z.infer<typeof customerCreditAccountDeleteSchema>
+
+// Purchase approvals (spec §5.6): entity-shape enums. Requests and decisions arrive through
+// the service (§6), never through a public create route.
+export const customerPurchaseApprovalActorTypeValues = ['customer_user', 'staff_user'] as const
+export const customerPurchaseApprovalActorTypeSchema = z.enum(customerPurchaseApprovalActorTypeValues)
+
+export const customerPurchaseApprovalSubjectTypeValues = ['cart', 'quote'] as const
+export const customerPurchaseApprovalSubjectTypeSchema = z.enum(customerPurchaseApprovalSubjectTypeValues)
+
+export const customerPurchaseApprovalStatusValues = ['pending', 'approved', 'rejected', 'expired', 'withdrawn'] as const
+export const customerPurchaseApprovalStatusSchema = z.enum(customerPurchaseApprovalStatusValues)
+
+export const customerPurchaseApprovalSlotDecisionValues = ['pending', 'approved', 'rejected', 'not_required'] as const
+export const customerPurchaseApprovalSlotDecisionSchema = z.enum(customerPurchaseApprovalSlotDecisionValues)
+
+export const customerPurchaseApprovalWithdrawnReasonValues = [
+  'requester',
+  'cart_merged',
+  'cart_expired',
+  'cart_purged',
+  'cart_converted_as_quote',
+] as const
+export const customerPurchaseApprovalWithdrawnReasonSchema = z.enum(customerPurchaseApprovalWithdrawnReasonValues)
+
+
+// Purchase-approval routes (spec §9, §9.2). The decide body is shared by the staff and portal
+// routes and is `.strict()`: the deciding actor, tenant, organization and company always come
+// from the authenticated session, never from the body.
+export const customerPurchaseApprovalDecideRequestSchema = z
+  .object({
+    decision: z.enum(['approved', 'rejected']),
+    note: z.string().trim().min(1).max(2000).optional(),
+  })
+  .strict()
+
+export type CustomerPurchaseApprovalDecideRequest = z.infer<typeof customerPurchaseApprovalDecideRequestSchema>
+
+const PURCHASE_APPROVAL_IDS_FILTER_MAX = 100
+
+const purchaseApprovalIdsFilterSchema = z
+  .string()
+  .refine(isUuidListParam, { message: 'ids must be a comma-separated list of UUIDs' })
+  .refine((value) => splitIdListParam(value).length <= PURCHASE_APPROVAL_IDS_FILTER_MAX, {
+    message: `ids accepts at most ${PURCHASE_APPROVAL_IDS_FILTER_MAX} values`,
+  })
+
+export const customerPurchaseApprovalListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  status: customerPurchaseApprovalStatusSchema.optional(),
+  customerId: uuid().optional(),
+  subjectType: customerPurchaseApprovalSubjectTypeSchema.optional(),
+  ids: purchaseApprovalIdsFilterSchema.optional(),
+})
+
+export type CustomerPurchaseApprovalListQuery = z.infer<typeof customerPurchaseApprovalListQuerySchema>
+
+export const customerPurchaseApprovalPortalListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+})
+
+export type CustomerPurchaseApprovalPortalListQuery = z.infer<typeof customerPurchaseApprovalPortalListQuerySchema>

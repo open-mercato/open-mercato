@@ -62,4 +62,20 @@ describe('ensureDefaultCustomerRoleAcls', () => {
       expect.objectContaining({ tenantId: 'tenant-1', slug: 'constructor' }),
     )
   })
+
+  it('uses precomputedFeaturesByRole and skips em.flush() when no customer role ACLs change', async () => {
+    const { em, findOne, flush, persist } = createEntityManager(true)
+    findOne.mockImplementation(async (Entity: { name?: string }) => {
+      if (Entity?.name === 'CustomerRole') return { id: 'cr-1', slug: 'buyer', tenantId: 'tenant-1' } as never
+      return { role: { id: 'cr-1' }, tenantId: 'tenant-1', featuresJson: ['portal.precomputed.view'] } as never
+    })
+
+    const result = await ensureDefaultCustomerRoleAcls(em, 'tenant-1', [], {
+      precomputedFeaturesByRole: { buyer: ['portal.precomputed.view'] },
+    })
+
+    expect(result).toEqual({ updatedRoleSlugs: [], addedFeatures: [] })
+    expect(persist).not.toHaveBeenCalled()
+    expect(flush).not.toHaveBeenCalled()
+  })
 })

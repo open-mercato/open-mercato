@@ -80,6 +80,10 @@ async function selectTypes(page: Page, options: Option[]) {
   for (const option of options) {
     const choice = page.getByRole('option', { name: option.label, exact: true })
     await choice.click()
+    if (await choice.isHidden()) {
+      await expect(removeType(page, option)).toBeVisible()
+      await typeField(page).click()
+    }
     await expect(choice).toHaveAttribute('aria-checked', 'true')
   }
   await page.keyboard.press('Escape')

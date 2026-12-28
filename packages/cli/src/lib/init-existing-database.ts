@@ -106,10 +106,17 @@ export async function completeInitialization(client: InitializationClient, initi
   }
 }
 
-export function describeDatabaseTarget(databaseUrl: string): string {
+export function describeDatabaseTarget(databaseUrl: string, databaseName?: string): string {
   try {
     const url = new URL(databaseUrl)
-    const database = decodeURIComponent(url.pathname.replace(/^\/+/, '')) || '(default database)'
+    const database = databaseName ?? (decodeURIComponent(url.pathname.replace(/^\/+/, '')) || '(default database)')
+    if (databaseName !== undefined) {
+      const host = (url.protocol === 'socket:' ? decodeURI(url.pathname) : url.searchParams.get('host') || decodeURIComponent(url.hostname))
+        || process.env.PGHOST || 'localhost'
+      const port = Number.parseInt(url.searchParams.get('port') || url.port || process.env.PGPORT || '5432', 10)
+      const endpoint = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
+      return `${endpoint}:${port}/${database}`
+    }
     const host = url.hostname || 'localhost'
     return `${host}${url.port ? `:${url.port}` : ''}/${database}`
   } catch {

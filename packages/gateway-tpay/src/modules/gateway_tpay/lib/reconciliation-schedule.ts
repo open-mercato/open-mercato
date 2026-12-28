@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { stableScheduleUuidV5 } from '@open-mercato/shared/lib/retention/schedule'
 
 export const TPAY_RECONCILIATION_QUEUE = 'gateway-tpay-status-poller'
 export const TPAY_RECONCILIATION_INTERVAL = '5m'
@@ -38,15 +38,10 @@ export type ScheduleContainer = {
   resolve: <T = unknown>(name: string) => T
 }
 
-export function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  const version = `5${hex.slice(13, 16)}`
-  const variant = `${((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16)}${hex.slice(17, 20)}`
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${version}-${variant}-${hex.slice(20, 32)}`
-}
+export { stableScheduleUuidV5 as stableScheduleUuid }
 
 export function tpayReconciliationScheduleId(scope: TpayScheduleScope): string {
-  return stableScheduleUuid(`gateway_tpay:status-poller:${scope.tenantId}:${scope.organizationId}`)
+  return stableScheduleUuidV5(`gateway_tpay:status-poller:${scope.tenantId}:${scope.organizationId}`)
 }
 
 export function buildTpayReconciliationSchedule(
@@ -91,11 +86,13 @@ export async function syncTpayReconciliationSchedule(params: {
   scope: TpayScheduleScope
   enabled: boolean
   onlyIfMissing?: boolean
+  onlyIfExists?: boolean
 }): Promise<boolean> {
-  const { container, scope, enabled, onlyIfMissing = false } = params
+  const { container, scope, enabled, onlyIfMissing = false, onlyIfExists = false } = params
   const schedulerService = resolveSchedulerService(container)
   if (!schedulerService) return false
   if (onlyIfMissing && (await schedulerService.exists?.(tpayReconciliationScheduleId(scope)))) return false
+  if (onlyIfExists && (await schedulerService.exists?.(tpayReconciliationScheduleId(scope))) !== true) return false
   await schedulerService.register(buildTpayReconciliationSchedule(scope, enabled))
   return true
 }

@@ -14,7 +14,7 @@ const mockTranslate = (_key: string, fallback: string) => fallback
 let capturedForm: { schema: z.ZodType; onSubmit: (values: Record<string, unknown>) => Promise<void> } | null = null
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ replace: mockReplace, refresh: mockRefresh }) }))
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate }))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => mockTranslate, useOptionalLocale: () => undefined }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => mockApiCall(...args),
   readApiResultOrThrow: (...args: unknown[]) => mockReadApiResult(...args),

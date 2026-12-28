@@ -12,7 +12,8 @@ const ALLOWED: Array<{ file: string; contains: string; reason: string }> = [
   { file: 'backend/filters/AdvancedFilterBuilder.tsx', contains: 'disabled:text-muted-foreground/50', reason: 'disabled control' },
   { file: 'backend/inputs/TagsInput.tsx', contains: "disabled ? 'bg-muted text-muted-foreground/80", reason: 'disabled control' },
   { file: 'primitives/time-picker.tsx', contains: 'cursor-not-allowed', reason: 'disabled control' },
-  { file: 'primitives/step-indicator.tsx', contains: 'size-4 shrink-0 text-muted-foreground/50', reason: 'decorative separator between steps' },
+  { file: 'blocks/stage-path/StagePath.tsx', contains: "BLOCKED_FILL_CLASS = 'bg-muted/60 text-muted-foreground/70'", reason: 'disabled stage' },
+  { file: 'blocks/stage-path/StagePath.tsx', contains: "if (blocked) return 'text-muted-foreground/70'", reason: 'disabled stage' },
   { file: 'primitives/rating-bar.tsx', contains: 'fill-transparent text-muted-foreground/30', reason: 'empty rating mark; the value is exposed as text' },
   { file: 'primitives/rating.tsx', contains: 'fill-transparent text-muted-foreground/30', reason: 'empty rating mark; the value is exposed as text' },
 ]

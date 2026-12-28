@@ -490,8 +490,8 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
         token,
       })
       expect(detailRes.status(), await detailRes.text()).toBe(200)
-      const detail = await readJsonSafe<{ run?: { summary?: { __evalRun?: { callSettings?: unknown } } | null } }>(detailRes)
-      expect(detail?.run?.summary?.__evalRun?.callSettings).toEqual(callSettings)
+      const detail = await readJsonSafe<{ run?: { call_settings?: unknown } }>(detailRes)
+      expect(detail?.run?.call_settings).toEqual(callSettings)
 
       const reportRes = await apiRequest(
         request,

@@ -171,7 +171,7 @@ describe('factCoverage ledger — enum derivation', () => {
     ])
   })
 
-  it('locks the ten ModuleOwnedContractKind values the spec enumerates', () => {
+  it('locks the ModuleOwnedContractKind values the spec enumerates', () => {
     expect([...MODULE_OWNED_CONTRACT_KINDS]).toEqual([
       'module-metadata',
       'command',
@@ -179,12 +179,13 @@ describe('factCoverage ledger — enum derivation', () => {
       'page-middleware',
       'setup',
       'encryption',
+      'privacy',
       'di-registration',
       'custom-entity',
       'ai-extension',
       'generator-plugin',
     ])
-    expect(familyOf(ledger, 'ModuleOwnedContractKind').rows).toHaveLength(10)
+    expect(familyOf(ledger, 'ModuleOwnedContractKind').rows).toHaveLength(11)
   })
 
   it('uses only the six closed statuses and keeps status self-sufficient', () => {

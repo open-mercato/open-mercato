@@ -267,3 +267,47 @@ export async function attachReservationSourceLabelsToListItems(
     decorateOnce(item, 'source_label', labels.get(id))
   }
 }
+
+// ---------------------------------------------------------------------------
+// Reservation allocation state
+// ---------------------------------------------------------------------------
+
+export type ReservationAllocationState = 'reserved' | 'allocated'
+
+function readReservationMetadata(value: unknown): Record<string, unknown> | null {
+  if (typeof value === 'string') {
+    try {
+      return readReservationMetadata(JSON.parse(value))
+    } catch {
+      return null
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+export function resolveReservationAllocationState(metadata: unknown): ReservationAllocationState {
+  return readReservationMetadata(metadata)?.allocationState === 'allocated' ? 'allocated' : 'reserved'
+}
+
+export async function attachReservationAllocationStateToListItems(
+  payload: AnyListPayload,
+  ctx: CrudCtx,
+): Promise<void> {
+  const items = Array.isArray(payload?.items) ? payload.items : []
+  const ids = uniqueIdsFromKeys(items, ['id'])
+  if (ids.length === 0) return
+  const reservations = await batchLoadById(
+    ctx,
+    E.wms.inventory_reservation,
+    ids,
+    ['id', 'metadata'],
+    'reservation-allocation',
+  )
+  for (const item of items) {
+    const id = item?.id
+    if (typeof id !== 'string') continue
+    const reservation = reservations.get(id)
+    if (reservation) decorateOnce(item, 'allocation_state', resolveReservationAllocationState(reservation.metadata))
+  }
+}

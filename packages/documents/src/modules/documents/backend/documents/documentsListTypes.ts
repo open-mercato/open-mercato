@@ -9,6 +9,7 @@ export type DocumentRow = {
   ownerLabel: string
   sharedWithCount: number
   updatedAt: string | null
+  lastActivityAt?: string | null
   archivedAt: string | null
   isFavorite: boolean
   capabilities: DocumentCapabilities
@@ -103,6 +104,7 @@ export function normalizeDocuments(payload: unknown, folders: FolderRow[], unkno
         'share_count',
       ) ?? 0,
       updatedAt: readString(record, 'updatedAt', 'updated_at'),
+      lastActivityAt: readString(record, 'lastActivityAt', 'last_activity_at'),
       archivedAt: readString(record, 'archivedAt', 'archived_at'),
       isFavorite: readBoolean(record, 'isFavorite', 'is_favorite') ?? false,
       capabilities: readCapabilities(record),

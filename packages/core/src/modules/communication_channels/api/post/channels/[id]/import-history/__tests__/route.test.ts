@@ -35,6 +35,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: createFallbackTranslator(pl) }),
+  detectLocale: async () => 'pl',
 }))
 
 jest.mock('../../../../../../lib/adapter-registry-singleton', () => ({
@@ -88,6 +89,7 @@ describe('POST /communication_channels/channels/[id]/import-history — document
     findOneWithDecryptionMock.mockResolvedValue({
       id: channelId,
       userId,
+      organizationId,
       providerKey: 'imap',
       isActive: true,
       status: 'connected',

@@ -54,9 +54,14 @@ function progressResult(overrides: Partial<UseProgressPollResult> = {}): UseProg
 
 describe('ProgressTopBar progress.view gating', () => {
   beforeEach(() => {
+    localStorage.clear()
     mockUseProgress.mockReset()
     mockUseBackendChrome.mockReset()
     mockUseProgress.mockReturnValue(progressResult())
+  })
+
+  afterEach(() => {
+    localStorage.clear()
   })
 
   it('renders nothing and never subscribes to progress reads when progress.view is not granted', () => {
@@ -112,14 +117,30 @@ describe('ProgressTopBar progress.view gating', () => {
     expect(queryByRole('button', { name: '{count} operations completed' })).toBeNull()
   })
 
-  it('keeps cancellation distinct from successful completion', () => {
+  it('keeps cancellation distinct from successful completion and shows processed progress when expanded', () => {
     mockUseBackendChrome.mockReturnValue({ payload: { grantedFeatures: ['progress.view'] } })
     mockUseProgress.mockReturnValue(progressResult({
       activeJobs: [],
       recentlyCompleted: [{ ...activeJob, status: 'cancelled' }],
     }))
-    const { getByRole } = render(<ProgressTopBar t={translate} />)
-    expect(getByRole('button', { name: '{count} operations cancelled' })).toBeVisible()
+    const { getByRole, getByTestId } = render(<ProgressTopBar t={translate} />)
+    const trigger = getByRole('button', { name: '{count} operations cancelled' })
+    expect(trigger).toBeVisible()
+    fireEvent.click(trigger)
+    const panel = getByTestId('progress-top-bar-panel')
+    expect(panel.textContent).toContain('Bulk update')
+    expect(panel.textContent).toContain('3 / 10')
+  })
+
+  it('shows processed count without total for cancelled jobs with unknown totalCount', () => {
+    mockUseBackendChrome.mockReturnValue({ payload: { grantedFeatures: ['progress.view'] } })
+    mockUseProgress.mockReturnValue(progressResult({
+      activeJobs: [],
+      recentlyCompleted: [{ ...activeJob, status: 'cancelled', processedCount: 4, totalCount: null }],
+    }))
+    const { getByRole, getByTestId } = render(<ProgressTopBar t={translate} />)
+    fireEvent.click(getByRole('button', { name: '{count} operations cancelled' }))
+    expect(getByTestId('progress-top-bar-panel').textContent).toContain('4 processed')
   })
 })
 

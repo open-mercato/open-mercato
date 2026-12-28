@@ -3,7 +3,7 @@ import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { accountSnapshot, expectRecordPreserved, invitationSnapshot } from './fixtures/invitationCompany'
-import { expectGenericRefusal, fillInvitation, inviteThroughPersonCard, openInvitation, submitInvitation, test } from './fixtures/invitationCompanyBrowser'
+import { expectGenericRefusal, fillInvitation, inviteThroughPersonCard, openInvitation, submitInvitation, test, waitForPortalDashboard } from './fixtures/invitationCompanyBrowser'
 
 export const integrationMeta = { dependsOnModules: ['customers', 'portal', 'customer_accounts'] }
 
@@ -13,6 +13,7 @@ test('a valid company invitation retains all scope and roles through workers, an
   await openInvitation(page, fixture)
   await fillInvitation(page, fixture)
   expect((await submitInvitation(page)).status()).toBe(201)
+  await waitForPortalDashboard(page)
   await drainIntegrationQueue('events')
   const accepted = await accountSnapshot(fixture)
   expect(accepted.users).toHaveLength(1)

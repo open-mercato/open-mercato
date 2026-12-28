@@ -15,6 +15,7 @@ import {
 } from './bulkCreateCheckpoint'
 
 export const CATALOG_PRODUCT_BULK_CREATE_QUEUE = 'catalog-product-bulk-create'
+export const CATALOG_PRODUCT_BULK_CREATE_JOB_TYPE = 'catalog:product-bulk-create'
 
 export { getCatalogQueue } from './catalogQueue'
 

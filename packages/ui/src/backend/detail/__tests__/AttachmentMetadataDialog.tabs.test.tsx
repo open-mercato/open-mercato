@@ -15,19 +15,30 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
-  CrudForm: ({ entityId, hideFooterActions, submitLabel }: {
+  CrudForm: ({ entityId, hideFooterActions, submitLabel, customFieldsManageMode }: {
     entityId: string
     hideFooterActions?: boolean
     submitLabel?: string
+    customFieldsManageMode?: string
   }) =>
-    hideFooterActions ? <div data-testid="crud-form" /> : (
-      <div data-testid="crud-form" data-entity-id={entityId}>
+    hideFooterActions ? (
+      <div
+        data-testid="crud-form"
+        data-custom-fields-manage-mode={customFieldsManageMode ?? ''}
+      />
+    ) : (
+      <div
+        data-testid="crud-form"
+        data-entity-id={entityId}
+        data-custom-fields-manage-mode={customFieldsManageMode ?? ''}
+      >
         <button type="submit">{submitLabel}</button>
       </div>
     ),
 }))
 
 import { AttachmentMetadataDialog, type AttachmentItem } from '../AttachmentMetadataDialog'
+import { DetailReadOnly } from '../DetailReadOnly'
 
 const item: AttachmentItem = {
   id: 'att-1',
@@ -84,5 +95,31 @@ describe('AttachmentMetadataDialog tabs', () => {
     const panel = await screen.findByTestId('structure-panel')
     fireEvent.keyDown(panel, { key: 'Escape' })
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('hides Save and tag suggestions while preserving tabs and download in DetailReadOnly mode', async () => {
+    const onSave = jest.fn(async () => undefined)
+    renderWithProviders(
+      <DetailReadOnly readOnly>
+        <AttachmentMetadataDialog
+          open
+          onOpenChange={jest.fn()}
+          item={item}
+          availableTags={['urgent', 'reviewed']}
+          onSave={onSave}
+        />
+      </DetailReadOnly>,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
+    expect(screen.getByTestId('crud-form')).toHaveAttribute('data-custom-fields-manage-mode', 'hidden')
+    expect(screen.queryByRole('button', { name: 'urgent' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'reviewed' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Download/ })).toBeInTheDocument()
+
+    selectTab(/Structure/)
+    await waitFor(() => expect(screen.getByTestId('structure-panel')).toBeInTheDocument())
+    expect(onSave).not.toHaveBeenCalled()
   })
 })

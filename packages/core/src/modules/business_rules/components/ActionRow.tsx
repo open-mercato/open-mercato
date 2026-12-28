@@ -14,7 +14,7 @@ import {
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
 import type { Action } from './utils/actionValidation'
-import { getActionTypeOptions, getRequiredConfigFields, getOptionalConfigFields } from './utils/actionValidation'
+import { getActionTypeOptions, getRequiredConfigFields, getOptionalConfigFields, parseNotificationRecipients } from './utils/actionValidation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type {
   OpenMercatoApiKeyOption,
@@ -57,6 +57,25 @@ export function ActionRow({
   const actionTypes = getActionTypeOptions(t)
   const requiredFields = getRequiredConfigFields(action.type)
   const optionalFields = getOptionalConfigFields(action.type)
+
+  const formatRecipientsValue = React.useCallback((raw: unknown): string => {
+    if (Array.isArray(raw)) {
+      return raw.map((item) => String(item ?? '').trim()).filter(Boolean).join(', ')
+    }
+    return typeof raw === 'string' ? raw : ''
+  }, [])
+
+  const [recipientsInput, setRecipientsInput] = React.useState<string>(() =>
+    formatRecipientsValue(action.config?.recipients),
+  )
+
+  React.useEffect(() => {
+    const formatted = formatRecipientsValue(action.config?.recipients)
+    setRecipientsInput((current) => {
+      const currentParsed = parseNotificationRecipients(current).join(', ')
+      return currentParsed === formatted ? current : formatted
+    })
+  }, [action.config?.recipients, formatRecipientsValue])
 
   const handleTypeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     onChange(index, {
@@ -186,7 +205,8 @@ export function ActionRow({
   }
 
   const renderConfigField = (field: string, required: boolean) => {
-    const value = action.config?.[field] || ''
+    const rawValue = action.config?.[field]
+    const value = rawValue === undefined || rawValue === null ? '' : rawValue
 
     // Special handling for different field types
     if (field === 'recipients' && action.type === 'NOTIFY') {
@@ -197,8 +217,12 @@ export function ActionRow({
           </label>
           <Input
             type="text"
-            value={value}
-            onChange={(e) => handleConfigChange(field, e.target.value.split(',').map((s) => s.trim()))}
+            value={recipientsInput}
+            onChange={(e) => {
+              const nextRaw = e.target.value
+              setRecipientsInput(nextRaw)
+              handleConfigChange(field, parseNotificationRecipients(nextRaw))
+            }}
             placeholder={t('business_rules.components.actionRow.config.recipients.placeholder')}
             className="col-span-3"
           />
@@ -319,6 +343,9 @@ export function ActionRow({
         {/* Config Fields */}
         {action.type && (
           <>
+            {['NOTIFY', 'SET_FIELD', 'CALL_WEBHOOK', 'EMIT_EVENT', 'LOG'].includes(action.type) && (
+              <p className="text-xs text-muted-foreground">{t('business_rules.components.actionRow.resultOnly')}</p>
+            )}
             {action.type === 'CALL_OPEN_MERCATO'
               ? renderOpenMercatoConfig()
               : (

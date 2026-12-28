@@ -9,7 +9,9 @@ export type GlobalSearchSectionProps = {
   saving: boolean
   strategies: Set<string>
   fulltextConfigured: boolean
+  fulltextAvailable?: boolean
   vectorConfigured: boolean
+  vectorAvailable?: boolean
   onToggleStrategy: (strategyId: string) => void
 }
 
@@ -18,7 +20,9 @@ export function GlobalSearchSection({
   saving,
   strategies,
   fulltextConfigured,
+  fulltextAvailable,
   vectorConfigured,
+  vectorAvailable,
   onToggleStrategy,
 }: GlobalSearchSectionProps) {
   const t = useT()
@@ -55,11 +59,15 @@ export function GlobalSearchSection({
                 <span className="font-medium">
                   {t('search.settings.globalSearch.fulltext', 'Full-Text Search')}
                 </span>
-                {!fulltextConfigured && (
-                  <span className="text-xs text-amber-600 dark:text-amber-400">
+                {!fulltextConfigured ? (
+                  <span className="text-xs text-status-warning-text">
                     {t('search.settings.globalSearch.notConfigured', '(Not configured)')}
                   </span>
-                )}
+                ) : fulltextAvailable === false ? (
+                  <span className="text-xs text-status-warning-text">
+                    {t('search.settings.fulltext.providerUnavailable', 'Provider unavailable')}
+                  </span>
+                ) : null}
               </div>
               <p className="text-sm text-muted-foreground">
                 {t('search.settings.globalSearch.fulltextDescription', 'Fast, typo-tolerant search across all text fields.')}
@@ -83,11 +91,15 @@ export function GlobalSearchSection({
                 <span className="font-medium">
                   {t('search.settings.globalSearch.vector', 'Semantic Search (AI)')}
                 </span>
-                {!vectorConfigured && (
-                  <span className="text-xs text-amber-600 dark:text-amber-400">
+                {!vectorConfigured ? (
+                  <span className="text-xs text-status-warning-text">
                     {t('search.settings.globalSearch.notConfigured', '(Not configured)')}
                   </span>
-                )}
+                ) : vectorAvailable === false ? (
+                  <span className="text-xs text-status-warning-text">
+                    {t('search.settings.globalSearch.storeUnavailable', '(Store unavailable)')}
+                  </span>
+                ) : null}
               </div>
               <p className="text-sm text-muted-foreground">
                 {t('search.settings.globalSearch.vectorDescription', 'AI-powered search that understands meaning and finds related content.')}

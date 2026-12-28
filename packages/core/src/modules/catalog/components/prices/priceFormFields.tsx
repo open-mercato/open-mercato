@@ -26,7 +26,7 @@ export type PriceFormValues = {
   startsAt?: string
   endsAt?: string
   customerId?: string
-  customerGroupId?: string
+  customerGroupId?: string | null
   channelId?: string
   offerId?: string
   userId?: string

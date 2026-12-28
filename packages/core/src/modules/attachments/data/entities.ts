@@ -39,6 +39,14 @@ export class AttachmentPartition {
   @Property({ name: 'access_resolver_requirements', type: 'jsonb', nullable: true })
   accessResolverRequirements?: AttachmentAccessRequirement[] | null
 
+  /**
+   * Primary owner entity ids kept out of the shared attachments library. Written
+   * as a union wherever access requirements are written and never pruned, so the
+   * exclusion survives disabling the declaring module.
+   */
+  @Property({ name: 'library_excluded_entities', type: 'jsonb', nullable: true })
+  libraryExcludedEntities?: string[] | null
+
   @Property({ name: 'is_public', type: 'boolean', default: false })
   isPublic: boolean = false
 
@@ -70,6 +78,18 @@ export class AttachmentPartition {
 
 @Entity({ tableName: 'attachments' })
 @Index({ name: 'attachments_storage_reference_idx', properties: ['partitionCode', 'storagePath'] })
+// Serves `storage_metadata @> '{"assignments":[{"type":…,"id":…}]}'`, the containment probe
+// `releaseOwnedScoped` uses to find rows assigned to an owner. `jsonb_path_ops` supports
+// exactly `@>` and is the smaller opclass. Built concurrently by its migration.
+@Index({
+  name: 'attachments_storage_metadata_gin_idx',
+  expression: 'create index "attachments_storage_metadata_gin_idx" on "attachments" using gin ("storage_metadata" jsonb_path_ops)',
+})
+@Index({
+  name: 'attachments_ai_chat_draft_created_at_idx',
+  expression:
+    `create index "attachments_ai_chat_draft_created_at_idx" on "attachments" ("created_at", "id") where "entity_id" = 'ai-chat-draft'`,
+})
 export class Attachment {
   [OptionalProps]?: 'createdAt'
 
@@ -119,6 +139,27 @@ export class Attachment {
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
+}
+
+@Entity({ tableName: 'attachment_privacy_cleanups' })
+export class AttachmentPrivacyCleanup {
+  @PrimaryKey({ name: 'id', type: 'uuid' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId!: string | null
+
+  @Property({ name: 'partition_code', type: 'text' })
+  partitionCode!: string
+
+  @Property({ name: 'storage_path', type: 'text', nullable: true })
+  storagePath!: string | null
+
+  @Property({ name: 'indexed_section_ids', type: 'jsonb' })
+  indexedSectionIds!: string[]
 }
 
 @Entity({ tableName: 'attachment_quota_reservations' })

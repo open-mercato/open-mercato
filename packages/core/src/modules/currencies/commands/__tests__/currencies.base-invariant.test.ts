@@ -231,6 +231,35 @@ describe('currencies base-currency invariant (exactly one live base per tenant/o
     jest.resetModules()
   })
 
+  it('guards currency identity and retirement, including undo, under the exclusive lock', async () => {
+    const rows = [makeCurrency(EUR_ID, 'EUR', true), makeCurrency(USD_ID, 'USD', false)]
+    const { ctx, em } = buildEnv(rows)
+    const { create, update, delete: remove } = loadCommands()
+    const rename = await run(update, { id: EUR_ID, code: 'PLN' }, ctx)
+    const created = await run(create, { organizationId: ORG, tenantId: TENANT, code: 'GBP', name: 'Pound' }, ctx)
+    const { registerBaseCurrencyChangeGuard, unregisterBaseCurrencyChangeGuard } = await import('../../lib/baseCurrencyFence')
+    const checkReference = jest.fn(async () => {
+      expect((em.isInTransaction as jest.Mock)()).toBe(true)
+      return { status: 409, code: 'in_use', messageKey: 'test', messageFallback: 'In use' }
+    })
+    registerBaseCurrencyChangeGuard({ id: 'test', check: async () => null, checkReference })
+    try {
+      await expectStatus(run(update, { id: EUR_ID, code: 'CAD' }, ctx), 409)
+      await expectStatus(run(update, { id: EUR_ID, decimalPlaces: 4 }, ctx), 409)
+      await expectStatus(undo(update, rename, ctx), 409)
+      await expectStatus(run(remove, { id: USD_ID, organizationId: ORG, tenantId: TENANT }, ctx), 409)
+      await expectStatus(undo(create, created, ctx), 409)
+      await run(update, { id: EUR_ID, name: 'New name', code: 'PLN', decimalPlaces: 2 }, ctx)
+      expect(checkReference).toHaveBeenCalledTimes(5)
+      expect(checkReference).toHaveBeenCalledWith(em, { id: EUR_ID, isBase: true, organizationId: ORG, tenantId: TENANT })
+      expect(checkReference).toHaveBeenCalledWith(em, { id: USD_ID, isBase: false, organizationId: ORG, tenantId: TENANT })
+      expect(rows[0]).toMatchObject({ code: 'PLN', decimalPlaces: 2, name: 'New name' })
+      expect(rows.every((row) => !row.deletedAt)).toBe(true)
+    } finally {
+      unregisterBaseCurrencyChangeGuard('test')
+    }
+  })
+
   it('create-as-base: undo restores the demoted base, redo re-demotes it, undo again restores it', async () => {
     const rows = [makeCurrency(EUR_ID, 'EUR', true)]
     const { ctx } = buildEnv(rows)
@@ -620,5 +649,83 @@ describe('currencies base-currency invariant (exactly one live base per tenant/o
       }
     }
     expect(liveBases(rows)).toEqual(['EUR'])
+  })
+})
+
+describe('currency code change while active exchange rates use the code', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    jest.resetModules()
+  })
+
+  it('refuses changing the code while an active exchange rate uses it on either leg', async () => {
+    for (const rate of [makeRate('EUR', 'USD'), makeRate('USD', 'EUR')]) {
+      const rows = [makeCurrency(EUR_ID, 'EUR', true), makeCurrency(USD_ID, 'USD', false)]
+      const { ctx } = buildEnv(rows, [rate])
+      const { update } = loadCommands()
+
+      await expectStatus(run(update, { id: USD_ID, code: 'ZZZ', name: 'Renamed' }, ctx), 400)
+      expect(rows.find((row) => row.id === USD_ID)).toMatchObject({ code: 'USD', name: 'USD' })
+    }
+  })
+
+  it('answers the code conflict first when the new code is taken and active exchange rates use the old one', async () => {
+    const rows = [makeCurrency(EUR_ID, 'EUR', true), makeCurrency(USD_ID, 'USD', false)]
+    const { ctx } = buildEnv(rows, [makeRate('EUR', 'USD')])
+    const { update } = loadCommands()
+
+    await expectStatus(run(update, { id: USD_ID, code: 'EUR' }, ctx), 409)
+    expect(rows.find((row) => row.id === USD_ID)?.code).toBe('USD')
+  })
+
+  it('allows changing the code when only inactive or deleted exchange rates use it', async () => {
+    const rows = [makeCurrency(EUR_ID, 'EUR', true), makeCurrency(USD_ID, 'USD', false)]
+    const inactive = { ...makeRate('EUR', 'USD'), isActive: false }
+    const deleted = { ...makeRate('USD', 'EUR'), deletedAt: new Date('2026-01-02T00:00:00Z') }
+    const { ctx } = buildEnv(rows, [inactive, deleted])
+    const { update } = loadCommands()
+
+    await run(update, { id: USD_ID, code: 'ZZZ' }, ctx)
+    expect(rows.find((row) => row.id === USD_ID)?.code).toBe('ZZZ')
+  })
+
+  it('still allows other changes to a currency that active exchange rates use', async () => {
+    const rows = [makeCurrency(EUR_ID, 'EUR', true), makeCurrency(USD_ID, 'USD', false)]
+    const { ctx } = buildEnv(rows, [makeRate('EUR', 'USD')])
+    const { update } = loadCommands()
+
+    await run(update, { id: USD_ID, code: 'usd', name: 'US Dollar' }, ctx)
+    expect(rows.find((row) => row.id === USD_ID)).toMatchObject({ code: 'USD', name: 'US Dollar' })
+  })
+
+  it('refuses to undo a code change once active exchange rates use the new code', async () => {
+    const rows = [makeCurrency(EUR_ID, 'EUR', true), makeCurrency(USD_ID, 'USS', false)]
+    const rates: Row[] = []
+    const { ctx } = buildEnv(rows, rates)
+    const { update } = loadCommands()
+
+    const renameLog = await run(update, { id: USD_ID, code: 'USD' }, ctx)
+    rates.push(makeRate('EUR', 'USD'))
+
+    await expectStatus(undo(update, renameLog, ctx), 409)
+    expect(rows.find((row) => row.id === USD_ID)?.code).toBe('USD')
+
+    rates[0].isActive = false
+    await undo(update, renameLog, ctx)
+    expect(rows.find((row) => row.id === USD_ID)?.code).toBe('USS')
+  })
+
+  it('refuses to redo a code change once active exchange rates use the restored code', async () => {
+    const rows = [makeCurrency(EUR_ID, 'EUR', true), makeCurrency(USD_ID, 'USS', false)]
+    const rates: Row[] = []
+    const { ctx } = buildEnv(rows, rates)
+    const { update } = loadCommands()
+
+    const renameLog = await run(update, { id: USD_ID, code: 'USD' }, ctx)
+    await undo(update, renameLog, ctx)
+    rates.push(makeRate('USS', 'EUR'))
+
+    await expectStatus(redoUpdate(update, renameLog, ctx), 400)
+    expect(rows.find((row) => row.id === USD_ID)?.code).toBe('USS')
   })
 })

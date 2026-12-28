@@ -1,7 +1,8 @@
 /** @jest-environment node */
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { SalesTaxRate } from '../../data/entities'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -21,6 +22,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/crud/custom-fields', () => ({
+  splitCustomFieldPayload: jest.requireActual('@open-mercato/shared/lib/crud/custom-fields').splitCustomFieldPayload,
   loadCustomFieldValues: jest.fn().mockResolvedValue({}),
 }))
 
@@ -31,6 +33,7 @@ jest.mock('@open-mercato/core/modules/entities/lib/helpers', () => ({
 const TENANT_ID = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
 const ORG_ID = 'bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb'
 const RATE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+const ALTERNATE_RATE_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 
 function taxRateSnapshot(overrides: Record<string, unknown> = {}) {
   return {
@@ -71,6 +74,7 @@ function buildEm(existing: Record<string, unknown> | null) {
       managed = committed.record ? { ...committed.record } : null
       return managed
     }),
+    execute: jest.fn(async () => undefined),
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
     persist: jest.fn((record: Record<string, unknown>) => {
       managed = record
@@ -99,12 +103,13 @@ function buildEm(existing: Record<string, unknown> | null) {
   return em
 }
 
-function buildCtx(em: ReturnType<typeof buildEm>) {
+function buildCtx(em: ReturnType<typeof buildEm>, audit?: { log: jest.Mock; updateTransactionalContext: jest.Mock }) {
   return {
     container: {
       resolve: jest.fn((name: string) => {
         if (name === 'em') return { fork: () => em }
-        if (name === 'dataEngine') return { setCustomFields: jest.fn().mockResolvedValue(undefined) }
+        if (name === 'dataEngine') return { markOrmEntityChange: jest.fn(), setCustomFields: jest.fn().mockResolvedValue(undefined) }
+        if (name === 'actionLogService') return audit
         return {}
       }),
     },
@@ -130,6 +135,92 @@ async function runUndo(commandId: string, payload: Record<string, unknown>, em: 
 describe('sales tax-rate undo keeps a single default tax rate per scope', () => {
   beforeAll(async () => {
     await import('../configuration')
+  })
+
+  it('records the changed sibling in audit history and the source operation for redo', async () => {
+    const em = buildEm(taxRateSnapshot({ isDefault: false }))
+    const audit = { log: jest.fn(), updateTransactionalContext: jest.fn().mockResolvedValue(true) }
+    jest.mocked(findWithDecryption).mockResolvedValueOnce([
+      { id: ALTERNATE_RATE_ID, tenantId: TENANT_ID, organizationId: ORG_ID, updatedAt: new Date('2026-01-01T00:00:00.000Z') } as SalesTaxRate,
+    ])
+    const handler = commandRegistry.get('sales.tax-rates.update')
+    await handler!.undo!({
+      logEntry: {
+        id: 'source-log',
+        contextJson: { preserved: true },
+        snapshotBefore: taxRateSnapshot(),
+        snapshotAfter: taxRateSnapshot({ isDefault: false }),
+      },
+      ctx: buildCtx(em, audit),
+    } as never)
+
+    expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      resourceId: ALTERNATE_RATE_ID,
+      relatedResourceId: RATE_ID,
+      changes: { isDefault: { from: true, to: false } },
+    }), em)
+    expect(audit.updateTransactionalContext).toHaveBeenCalledWith({
+      id: 'source-log',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      context: { preserved: true, displacedTaxRateDefaults: [{ id: ALTERNATE_RATE_ID, updatedAt: expect.any(String) }] },
+    }, em)
+  })
+
+  it('clears displacement metadata when undo finds no other default', async () => {
+    const em = buildEm(taxRateSnapshot({ isDefault: false }))
+    const audit = { log: jest.fn(), updateTransactionalContext: jest.fn().mockResolvedValue(true) }
+    const handler = commandRegistry.get('sales.tax-rates.update')
+    await handler!.undo!({
+      logEntry: {
+        id: 'source-log',
+        contextJson: { preserved: true, displacedTaxRateDefaults: [{ id: ALTERNATE_RATE_ID, updatedAt: '2026-01-01T00:00:00.000Z' }] },
+        snapshotBefore: taxRateSnapshot(),
+        snapshotAfter: taxRateSnapshot({ isDefault: false }),
+      },
+      ctx: buildCtx(em, audit),
+    } as never)
+
+    expect(audit.updateTransactionalContext).toHaveBeenCalledWith({
+      id: 'source-log', tenantId: TENANT_ID, organizationId: ORG_ID, context: { preserved: true },
+    }, em)
+  })
+
+  it('replays a rename without its incidental default flag', async () => {
+    const em = buildEm(taxRateSnapshot({ isDefault: false }))
+    const handler = commandRegistry.get('sales.tax-rates.update')
+    await em.transactional(() => handler!.redo!({
+      input: { id: RATE_ID, name: 'Renamed VAT', isDefault: true },
+      logEntry: { snapshotBefore: taxRateSnapshot(), snapshotAfter: taxRateSnapshot({ name: 'Renamed VAT' }) },
+      ctx: { ...buildCtx(em), transactionalEm: em },
+    } as never))
+
+    expect(em.committed.record).toMatchObject({ name: 'Renamed VAT', isDefault: false })
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it.each([['update', 'PUT'], ['delete', 'DELETE']])('checks the refreshed version under the lock before %s', async (action, method) => {
+    const expected = new Date('2026-01-01T00:00:00.000Z')
+    const demotedAt = new Date('2026-01-01T00:00:00.001Z')
+    const em = buildEm(taxRateSnapshot({ isDefault: false, updatedAt: demotedAt }))
+    em.findOne.mockResolvedValueOnce(taxRateSnapshot({ isDefault: true, updatedAt: expected }))
+    const request = new Request('https://example.test/api/sales/tax-rates', {
+      method,
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: expected.toISOString() },
+    })
+    const handler = commandRegistry.get(`sales.tax-rates.${action}`)
+
+    await expect(em.transactional(() => handler!.execute(
+      { id: RATE_ID, name: 'Stale rename', isDefault: true },
+      { ...buildCtx(em), transactionalEm: em, request } as never,
+    ))).rejects.toMatchObject({ status: 409, body: { code: OPTIMISTIC_LOCK_CONFLICT_CODE } })
+
+    expect(em.execute.mock.invocationCallOrder[0]).toBeLessThan(em.findOne.mock.invocationCallOrder[1])
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(em.remove).not.toHaveBeenCalled()
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
   })
 
   it('demotes other defaults when update undo restores isDefault=true', async () => {

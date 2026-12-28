@@ -31,6 +31,7 @@ it.each([
   ['domain-tls-retry', 'customer_accounts:domain-tls-retry'],
   ['customer-accounts-cleanup-sessions', 'customer_accounts:cleanup-expired-sessions'],
   ['customer-accounts-cleanup-tokens', 'customer_accounts:cleanup-expired-tokens'],
+  ['customer-accounts-deletion-cleanup', 'customer_accounts:reconcile-deletion-cleanups'],
 ])('classifies only the exact owner worker for %s', async (queue, id) => {
   const provider = databaseDeclarations.jobProviders![0]
   const input = { queue, workerIds: [id], payload: { maintenance: false } }

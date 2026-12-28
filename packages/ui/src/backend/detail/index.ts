@@ -1,3 +1,4 @@
+export * from './DetailReadOnly'
 export * from './InlineEditors'
 export * from './DetailFieldsSection'
 export * from './LoadingMessage'

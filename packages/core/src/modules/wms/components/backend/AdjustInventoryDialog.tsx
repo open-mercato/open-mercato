@@ -35,7 +35,7 @@ import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { formatLocaleNumberInput, parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { buildInventoryMutationReferenceId } from '../../lib/inventoryMutationUi'
+import { useInventoryMutationReference } from './useInventoryMutationReference'
 import {
   BalanceLookupError,
   ensureLotIdForInventoryMutation,
@@ -111,6 +111,7 @@ export function AdjustInventoryDialog({
   const locale = useLocale()
   const queryClient = useQueryClient()
   const formRef = React.useRef<HTMLFormElement>(null)
+  const { referenceFor, clearRejected } = useInventoryMutationReference(open)
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     retryLastMutation: () => Promise<boolean>
   }>({
@@ -123,9 +124,15 @@ export function AdjustInventoryDialog({
   const adjustFormSchema = React.useMemo(
     () =>
       z.object({
-        catalogVariantId: z.string().uuid(),
-        warehouseId: z.string().uuid(),
-        locationId: z.string().uuid(),
+        catalogVariantId: z.string().uuid({
+          error: t('wms.backend.inventory.adjust.errors.variantRequired', 'Variant is required.'),
+        }),
+        warehouseId: z.string().uuid({
+          error: t('wms.backend.inventory.adjust.errors.warehouseRequired', 'Warehouse is required.'),
+        }),
+        locationId: z.string().uuid({
+          error: t('wms.backend.inventory.adjust.errors.locationRequired', 'Location is required.'),
+        }),
         lotNumber: z.string().trim().max(120).optional(),
         delta: z.coerce.number().refine((value) => value !== 0, {
           message: t(
@@ -133,7 +140,9 @@ export function AdjustInventoryDialog({
             'Inventory delta must be non-zero.',
           ),
         }),
-        reasonCode: z.enum(ADJUST_REASON_CODES),
+        reasonCode: z.enum(ADJUST_REASON_CODES, {
+          error: t('wms.backend.inventory.adjust.errors.reasonRequired', 'Reason is required.'),
+        }),
         notes: z.string().trim().max(500).optional(),
         serialNumber: z.string().trim().max(120).optional(),
       }),
@@ -442,7 +451,6 @@ export function AdjustInventoryDialog({
         reason,
         reasonCode: parsed.data.reasonCode,
         referenceType: 'manual',
-        referenceId: buildInventoryMutationReferenceId(),
         performedBy: access.userId,
       }
         if (lotId) payload.lotId = lotId
@@ -450,6 +458,8 @@ export function AdjustInventoryDialog({
         if (serial) payload.serialNumber = serial
         if (notes) payload.metadata = { notes }
 
+        const referenceId = referenceFor(payload)
+        payload.referenceId = referenceId
         await runMutation({
           operation: async () => {
             const call = await apiCall<{ ok?: boolean; movementId?: string }>(
@@ -461,6 +471,7 @@ export function AdjustInventoryDialog({
               },
             )
             if (!call.ok) {
+              clearRejected(referenceId, call.status)
               const errorBody = await readJsonSafe<{ error?: string }>(call.response.clone(), null)
               if (errorBody?.error === 'insufficient_stock') {
                 throw new Error(
@@ -468,6 +479,16 @@ export function AdjustInventoryDialog({
                     'wms.backend.inventory.adjust.errors.insufficientStock',
                     'The adjustment is larger than the available quantity in this location.',
                   ),
+                )
+              }
+              if (errorBody?.error === 'lot_required') {
+                throw new Error(
+                  t('wms.backend.inventory.receive.errors.lotRequired', 'Lot number is required for this variant.'),
+                )
+              }
+              if (errorBody?.error === 'serial_required') {
+                throw new Error(
+                  t('wms.backend.inventory.receive.errors.serialRequired', 'Serial number is required for this variant.'),
                 )
               }
               await raiseCrudError(
@@ -482,8 +503,12 @@ export function AdjustInventoryDialog({
         })
 
         flash(t('wms.backend.inventory.adjust.flash.success', 'Inventory adjusted'), 'success')
-        await queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] })
-        await queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] })
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['wms-inventory-console'] }),
+          queryClient.invalidateQueries({ queryKey: ['wms-sku-detail'] }),
+          queryClient.invalidateQueries({ queryKey: ['wms-location-detail'] }),
+          queryClient.invalidateQueries({ queryKey: ['wms-lot-detail'] }),
+        ])
         closeDialog()
       } catch (error) {
         flashMutationError(error, t('wms.backend.inventory.adjust.errors.submit', 'Failed to adjust inventory.'), t)
@@ -498,6 +523,8 @@ export function AdjustInventoryDialog({
       form,
       mutationContext,
       queryClient,
+      referenceFor,
+      clearRejected,
       runMutation,
       t,
     ],
@@ -627,7 +654,9 @@ export function AdjustInventoryDialog({
                   value={form.locationId}
                   onChange={(next) => patchForm({ locationId: next.trim() })}
                   loadSuggestions={async (query) => {
-                    const options = await loadLocationOptions(form.warehouseId, query)
+                    const options = await loadLocationOptions(form.warehouseId, query, {
+                      inactiveLabel: t('wms.common.inactive', 'Inactive'),
+                    })
                     registerOptionLabels(options)
                     return options.map((option) => ({
                       value: option.value,

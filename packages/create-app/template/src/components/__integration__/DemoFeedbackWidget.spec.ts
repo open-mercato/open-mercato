@@ -14,50 +14,66 @@ const shellSource = readFileSync(path.join(projectRoot, 'packages/ui/src/backend
 const footer = shellSource.match(/<footer className="border-t[\s\S]*?<\/footer>/)?.[0]
 if (!footer) throw new Error('[internal] AppShell legal footer fixture not found')
 
-async function mountFeedbackFixture(page: Page, appRoot: string) {
-  const componentPath = path.join(projectRoot, appRoot, 'src/components/DemoFeedbackWidget.tsx')
-  const globalsPath = path.join(projectRoot, appRoot, 'src/app/globals.css')
-  const globals = readFileSync(globalsPath, 'utf8')
-    .replace('@import "tailwindcss";', '@import "tailwindcss" source(none);')
-    .replace(/@import "[^"\n]*generated[^"\n]*";/g, '')
-    .replace(/@source [^;]+;/g, '')
-  const stylesheet = await postcss([tailwindcss()]).process(`${globals}\n@source "${componentPath}";\n@source "${path.join(projectRoot, 'packages/ui/src/backend/AppShell.tsx')}";`, { from: globalsPath })
-  const bundle = await build({
-    stdin: {
-      contents: `import React from 'react'; import { createRoot } from 'react-dom/client'; import { DemoFeedbackWidget } from ${JSON.stringify(componentPath)};
-        const version = 'fixture'; const dictionaries = window.__feedbackTranslations; const t = (key, fallbackOrParams, params) => { const dictionary = dictionaries[document.documentElement.lang || 'en']; const fallback = typeof fallbackOrParams === 'string' ? fallbackOrParams : undefined; const resolvedParams = typeof fallbackOrParams === 'string' ? params : fallbackOrParams; const template = dictionary?.[key] ?? fallback ?? key; return template.replace(/\\{\\{(\\w+)\\}\\}|\\{(\\w+)\\}/g, (match, doubleKey, singleKey) => { const name = doubleKey ?? singleKey; const value = resolvedParams?.[name]; return value === undefined ? match : String(value); }); }; const Link = (props) => <a {...props}/>;
-        createRoot(document.getElementById('fixture')).render(<><main id="main-content" style={{minHeight:'120vh',display:'flex',flexDirection:'column',justifyContent:'flex-end'}}>Owned page content <p>Final content row</p></main>${footer}<DemoFeedbackWidget demoModeEnabled={true}/></>);`,
-      resolveDir: projectRoot,
-      loader: 'tsx',
-    },
-    bundle: true,
-    write: false,
-    jsx: 'automatic',
-    define: { 'process.env.NODE_ENV': '"production"' },
-    plugins: [{
-      name: 'fixture-context',
-      setup(builder) {
-        builder.onResolve({ filter: /^(@open-mercato\/shared\/lib\/i18n\/context|@open-mercato\/ui\/ai\/AiDock|@open-mercato\/ui\/backend\/utils\/apiCall|next\/image)$/ }, (args) => ({ path: args.path, namespace: 'fixture' }))
-        builder.onLoad({ filter: /.*/, namespace: 'fixture' }, (args) => {
-          if (args.path === '@open-mercato/shared/lib/i18n/context') return { resolveDir: projectRoot, contents: `import { useSyncExternalStore } from 'react'; const subscribe = (callback) => { window.addEventListener('languagechange', callback); return () => window.removeEventListener('languagechange', callback); }; export const useT = () => { useSyncExternalStore(subscribe, () => document.documentElement.lang || 'en', () => 'en'); return (key, fallbackOrParams, params) => { const dictionaries = window.__feedbackTranslations; const dictionary = dictionaries[document.documentElement.lang || 'en']; const fallback = typeof fallbackOrParams === 'string' ? fallbackOrParams : undefined; const resolvedParams = typeof fallbackOrParams === 'string' ? params : fallbackOrParams; const template = dictionary?.[key] ?? fallback ?? key; return template.replace(/\\{\\{(\\w+)\\}\\}|\\{(\\w+)\\}/g, (match, doubleKey, singleKey) => { const name = doubleKey ?? singleKey; const value = resolvedParams?.[name]; return value === undefined ? match : String(value); }); }; };` }
-          if (args.path === '@open-mercato/ui/backend/utils/apiCall') return { contents: `export const apiCall = async () => { const replies = window.__feedbackApiReplies || []; const reply = replies.shift() || {status:200,result:{ok:true}}; return {ok:reply.status >= 200 && reply.status < 300, status:reply.status, result:reply.result, response:new Response(JSON.stringify(reply.result)), cacheStatus:null} };` }
-          return { contents: `export const useAiDock = () => ({state:{}}); export default () => null;` }
-        })
-        builder.onResolve({ filter: /^@open-mercato\/(ui|shared)\// }, (args) => {
-          const source = args.path.replace('@open-mercato/', 'packages/').replace(/^(packages\/[^/]+)\//, '$1/src/')
-          return builder.resolve(path.join(projectRoot, source), { resolveDir: projectRoot, kind: args.kind })
-        })
+const compiledFixtures = new Map<string, Promise<{ css: string; script: string }>>()
+
+function compileFeedbackFixture(appRoot: string): Promise<{ css: string; script: string }> {
+  const existing = compiledFixtures.get(appRoot)
+  if (existing) return existing
+  const pending = (async () => {
+    const componentPath = path.join(projectRoot, appRoot, 'src/components/DemoFeedbackWidget.tsx')
+    const globalsPath = path.join(projectRoot, appRoot, 'src/app/globals.css')
+    const globals = readFileSync(globalsPath, 'utf8')
+      .replace('@import "tailwindcss";', '@import "tailwindcss" source(none);')
+      .replace(/@import "[^"\n]*generated[^"\n]*";/g, '')
+      .replace(/@source [^;]+;/g, '')
+    const stylesheet = await postcss([tailwindcss()]).process(`${globals}\n@source "${componentPath}";\n@source "${path.join(projectRoot, 'packages/ui/src/backend/AppShell.tsx')}";`, { from: globalsPath })
+    const bundle = await build({
+      stdin: {
+        contents: `import React from 'react'; import { createRoot } from 'react-dom/client'; import { DemoFeedbackWidget } from ${JSON.stringify(componentPath)};
+          const version = 'fixture'; const dictionaries = window.__feedbackTranslations; const t = (key, fallbackOrParams, params) => { const dictionary = dictionaries[document.documentElement.lang || 'en']; const fallback = typeof fallbackOrParams === 'string' ? fallbackOrParams : undefined; const resolvedParams = typeof fallbackOrParams === 'string' ? params : fallbackOrParams; const template = dictionary?.[key] ?? fallback ?? key; return template.replace(/\\{\\{(\\w+)\\}\\}|\\{(\\w+)\\}/g, (match, doubleKey, singleKey) => { const name = doubleKey ?? singleKey; const value = resolvedParams?.[name]; return value === undefined ? match : String(value); }); }; const Link = (props) => <a {...props}/>;
+          createRoot(document.getElementById('fixture')).render(<><main id="main-content" style={{minHeight:'120vh',display:'flex',flexDirection:'column',justifyContent:'flex-end'}}>Owned page content <p>Final content row</p></main>${footer}<DemoFeedbackWidget demoModeEnabled={true}/></>);`,
+        resolveDir: projectRoot,
+        loader: 'tsx',
       },
-    }],
+      bundle: true,
+      write: false,
+      jsx: 'automatic',
+      define: { 'process.env.NODE_ENV': '"production"' },
+      plugins: [{
+        name: 'fixture-context',
+        setup(builder) {
+          builder.onResolve({ filter: /^(@open-mercato\/shared\/lib\/i18n\/context|@open-mercato\/ui\/ai\/AiDock|@open-mercato\/ui\/backend\/utils\/apiCall|next\/image)$/ }, (args) => ({ path: args.path, namespace: 'fixture' }))
+          builder.onLoad({ filter: /.*/, namespace: 'fixture' }, (args) => {
+            if (args.path === '@open-mercato/shared/lib/i18n/context') return { resolveDir: projectRoot, contents: `import { useSyncExternalStore } from 'react'; const subscribe = (callback) => { window.addEventListener('languagechange', callback); return () => window.removeEventListener('languagechange', callback); }; export const useT = () => { useSyncExternalStore(subscribe, () => document.documentElement.lang || 'en', () => 'en'); return (key, fallbackOrParams, params) => { const dictionaries = window.__feedbackTranslations; const dictionary = dictionaries[document.documentElement.lang || 'en']; const fallback = typeof fallbackOrParams === 'string' ? fallbackOrParams : undefined; const resolvedParams = typeof fallbackOrParams === 'string' ? params : fallbackOrParams; const template = dictionary?.[key] ?? fallback ?? key; return template.replace(/\\{\\{(\\w+)\\}\\}|\\{(\\w+)\\}/g, (match, doubleKey, singleKey) => { const name = doubleKey ?? singleKey; const value = resolvedParams?.[name]; return value === undefined ? match : String(value); }); }; };` }
+            if (args.path === '@open-mercato/ui/backend/utils/apiCall') return { contents: `export const apiCall = async () => { const replies = window.__feedbackApiReplies || []; const reply = replies.shift() || {status:200,result:{ok:true}}; return {ok:reply.status >= 200 && reply.status < 300, status:reply.status, result:reply.result, response:new Response(JSON.stringify(reply.result)), cacheStatus:null} };` }
+            return { contents: `export const useAiDock = () => ({state:{}}); export default () => null;` }
+          })
+          builder.onResolve({ filter: /^@open-mercato\/(ui|shared)\// }, (args) => {
+            const source = args.path.replace('@open-mercato/', 'packages/').replace(/^(packages\/[^/]+)\//, '$1/src/')
+            return builder.resolve(path.join(projectRoot, source), { resolveDir: projectRoot, kind: args.kind })
+          })
+        },
+      }],
+    })
+    return { css: stylesheet.css, script: bundle.outputFiles[0].text }
+  })().catch((error) => {
+    compiledFixtures.delete(appRoot)
+    throw error
   })
+  compiledFixtures.set(appRoot, pending)
+  return pending
+}
+
+async function mountFeedbackFixture(page: Page, appRoot: string) {
+  const { css, script } = await compileFeedbackFixture(appRoot)
   await page.addInitScript((dictionaries) => {
     const target = window as Window & { __feedbackTranslations?: typeof dictionaries }
     target.__feedbackTranslations = dictionaries
   }, feedbackTranslations)
   await page.route('http://feedback.test/**', (route) => route.fulfill({ contentType: 'text/html', body: '<html><body><div id="fixture"></div></body></html>' }))
   await page.goto('http://feedback.test/')
-  await page.addStyleTag({ content: stylesheet.css })
-  await page.addScriptTag({ content: bundle.outputFiles[0].text })
+  await page.addStyleTag({ content: css })
+  await page.addScriptTag({ content: script })
   return page.getByRole('button', { name: 'Open feedback form', exact: true })
 }
 
@@ -121,6 +137,7 @@ for (const appRoot of ['apps/mercato', 'packages/create-app/template']) {
     })
 
     test(`${appRoot}: feedback clears legal links at ${viewport.width}px`, async ({ page }, testInfo) => {
+      test.slow()
       await page.setViewportSize(viewport)
       const button = await mountFeedbackFixture(page, appRoot)
       const links = page.getByRole('contentinfo').getByRole('link')

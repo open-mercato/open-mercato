@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { Role, User, UserConsent } from '@open-mercato/core/modules/auth/data/entities'
 
 const mockGetAuthFromRequest = jest.fn()
@@ -51,7 +52,13 @@ type MockCrudAction = {
   mapInput?: (args: {
     parsed: Record<string, unknown>
     raw: Record<string, unknown>
-    ctx: { request: Request; container: typeof mockContainer; auth: unknown }
+    ctx: {
+      request: Request
+      container: typeof mockContainer
+      auth: unknown
+      selectedOrganizationId: string | null
+      organizationScope: Awaited<ReturnType<typeof resolveOrganizationScopeForRequest>>
+    }
   }) => Promise<unknown> | unknown
   status?: number
 }
@@ -68,7 +75,13 @@ async function runMockAction(
     const raw = { body, query: Object.fromEntries(url.searchParams.entries()) }
     const parsed = action?.schema ? action.schema.parse(method === 'DELETE' ? raw : body) : (method === 'DELETE' ? raw : body)
     if (action?.mapInput) {
-      await action.mapInput({ parsed: parsed as Record<string, unknown>, raw, ctx: { request, container: mockContainer, auth } })
+      const organizationScope = await resolveOrganizationScopeForRequest({
+        container: mockContainer, auth, request,
+      })
+      await action.mapInput({
+        parsed: parsed as Record<string, unknown>, raw,
+        ctx: { request, container: mockContainer, auth, selectedOrganizationId: organizationScope.selectedId, organizationScope },
+      })
     }
     return new Response(JSON.stringify({ ok: true, id: 'result-id' }), {
       status: action?.status ?? 200,
@@ -133,14 +146,16 @@ const nullTenantRoleId = '99999999-9999-4999-8999-999999999999'
 
 function setActor(opts: { isSuperAdmin?: boolean; tenantId?: string | null; organizations?: string[] | null } = {}) {
   const isSuperAdmin = opts.isSuperAdmin ?? false
-  mockGetAuthFromRequest.mockResolvedValue({
+  const auth = {
     sub: actorId,
     tenantId: opts.tenantId === undefined ? tenantA : opts.tenantId,
     orgId,
     isSuperAdmin,
     roles: isSuperAdmin ? ['superadmin'] : ['admin'],
-  })
+  }
+  mockGetAuthFromRequest.mockResolvedValue(auth)
   mockLoadAcl.mockResolvedValue({ isSuperAdmin, features: isSuperAdmin ? ['*'] : ['auth.users.edit'], organizations: opts.organizations ?? null })
+  return { auth }
 }
 
 function jsonRequest(url: string, method: string, body?: Record<string, unknown>): Request {
@@ -226,10 +241,34 @@ describe('auth user target-ownership guards', () => {
     expect(res.status).toBe(404)
   })
 
-  test('tenant A admin cannot read a tenant B user consents (404)', async () => {
+  test('tenant A admin gets 404 when PUTting an unknown user ACL (#13964)', async () => {
     setActor()
     mockUserTargets()
-    const res = await consentsGet(jsonRequest(`http://localhost/api/auth/users/consents?userId=${foreignUserId}`, 'GET'))
+    const res = await usersAclPut(jsonRequest('http://localhost/api/auth/users/acl', 'PUT', { userId: unknownUserId, features: [] }))
+    expect(res.status).toBe(404)
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
+
+  test('tenant A admin can PUT a same-tenant user ACL (200)', async () => {
+    setActor()
+    mockUserTargets()
+    const res = await usersAclPut(jsonRequest('http://localhost/api/auth/users/acl', 'PUT', { userId: sameTenantUserId, features: [] }))
+    expect(res.status).toBe(200)
+    expect(mockCommandExecute).toHaveBeenCalledTimes(1)
+  })
+
+  test('superadmin gets 404 when PUTting an unknown user ACL (#13964)', async () => {
+    setActor({ isSuperAdmin: true, tenantId: tenantA })
+    mockUserTargets()
+    const res = await usersAclPut(jsonRequest('http://localhost/api/auth/users/acl', 'PUT', { userId: unknownUserId, features: [] }))
+    expect(res.status).toBe(404)
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
+
+  test('tenant A admin cannot read a tenant B user consents (404)', async () => {
+    const context = setActor()
+    mockUserTargets()
+    const res = await consentsGet(jsonRequest(`http://localhost/api/auth/users/consents?userId=${foreignUserId}`, 'GET'), context)
     expect(res.status).toBe(404)
   })
 })
@@ -241,34 +280,34 @@ describe('auth user consents tenant scoping', () => {
   }
 
   test('tenant A admin consent read is scoped to the actor tenant', async () => {
-    setActor()
+    const context = setActor()
     mockUserTargets()
-    const res = await consentsGet(jsonRequest(`http://localhost/api/auth/users/consents?userId=${sameTenantUserId}`, 'GET'))
+    const res = await consentsGet(jsonRequest(`http://localhost/api/auth/users/consents?userId=${sameTenantUserId}`, 'GET'), context)
     expect(res.status).toBe(200)
     expect(consentQuery()).toMatchObject({ userId: sameTenantUserId, tenantId: tenantA })
   })
 
   test('null-tenant superadmin consent read is scoped to the target user tenant', async () => {
-    setActor({ isSuperAdmin: true, tenantId: null })
+    const context = setActor({ isSuperAdmin: true, tenantId: null })
     mockUserTargets()
-    const res = await consentsGet(jsonRequest(`http://localhost/api/auth/users/consents?userId=${foreignUserId}`, 'GET'))
+    const res = await consentsGet(jsonRequest(`http://localhost/api/auth/users/consents?userId=${foreignUserId}`, 'GET'), context)
     expect(res.status).toBe(200)
     expect(consentQuery()).toMatchObject({ userId: foreignUserId, tenantId: tenantB })
   })
 
   test('null-tenant superadmin gets an empty list for an unknown target user', async () => {
-    setActor({ isSuperAdmin: true, tenantId: null })
+    const context = setActor({ isSuperAdmin: true, tenantId: null })
     mockUserTargets()
-    const res = await consentsGet(jsonRequest(`http://localhost/api/auth/users/consents?userId=${unknownUserId}`, 'GET'))
+    const res = await consentsGet(jsonRequest(`http://localhost/api/auth/users/consents?userId=${unknownUserId}`, 'GET'), context)
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toEqual({ ok: true, items: [] })
     expect(consentQuery()).toBeUndefined()
   })
 
   test('non-superadmin without a tenant scope gets a localized rejection (403)', async () => {
-    setActor({ tenantId: null })
+    const context = setActor({ tenantId: null })
     mockUserTargets()
-    const res = await consentsGet(jsonRequest(`http://localhost/api/auth/users/consents?userId=${foreignUserId}`, 'GET'))
+    const res = await consentsGet(jsonRequest(`http://localhost/api/auth/users/consents?userId=${foreignUserId}`, 'GET'), context)
     expect(res.status).toBe(403)
     await expect(res.json()).resolves.toEqual({ ok: false, error: 'Wymagany jest kontekst najemcy' })
     expect(mockResolveTranslations).toHaveBeenCalledTimes(1)

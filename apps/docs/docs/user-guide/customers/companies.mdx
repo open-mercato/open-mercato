@@ -25,6 +25,19 @@ Company records capture the account-level picture: metadata, linked contacts, as
 - **Activities and notes** display the shared timeline for the entire account. Logging an interaction automatically attributes it to the company and any selected contacts or deals.
 - **Addresses tab** mirrors the person view. Dictionary-driven address types and primary flags help operators manage billing versus shipping info cleanly.
 
+## Tax and registration identifiers
+
+When creating a company, choose **Add identifier** for each number. On an existing company, open **Identifiers**. On a narrow screen, look under **More**. Save or discard any pending company edits before changing an identifier.
+
+1. Choose **Tax** or **Registration** and a type. The form fills the country when the type applies to just one country. Choose **Other** to supply a type code.
+2. Enter the number as printed, including leading zeros. The list preserves that spelling. For example, `HRB 0042` and `hrb0042` match for the German commercial register.
+3. Review any companies shown in the duplicate warning. You can still save a shared number for another company. A second copy of the same identifier on this company is blocked. A limited or unavailable check means other matches may exist.
+4. Save the identifier. In the editor, press Ctrl+Enter or Cmd+Enter to save and Escape to cancel. If another user has saved a newer version, refresh and review it before trying again.
+
+**Primary tax ID** marks the entry that supplies the company's **VAT ID**. An explicit VAT ID on creation takes priority. Otherwise, the first tax number whose normalized value fits the 64-character field becomes primary. Use the **Identifiers** tab to retain a country and type when editing. Replacing the number in **VAT ID** records a generic tax number without a country. Clearing the field, deleting the primary entry, or changing it to a registration number clears VAT ID. Other entries stay in place.
+
+Manual changes clear any previous verification. The form checks format locally and does not contact a registry.
+
 ## Configuration and automation hooks
 
 - **Dictionaries** such as lifecycle stage, status, source, and geography live under **Customers → Configuration**. Changes cascade to both company and person forms so picklists stay in sync.

@@ -136,6 +136,11 @@ export class DefaultAnalyticsRegistry implements AnalyticsRegistry {
     normalized.table = table
     normalized.idColumn = idColumn
     normalized.labelColumn = labelColumn
+    const fallbackLabelColumn = readOwnProperty(resolver, 'fallbackLabelColumn')
+    if (fallbackLabelColumn !== undefined) {
+      normalized.fallbackLabelColumn = assertSafeIdentifier(fallbackLabelColumn, 'fallback label column')
+    }
+    if (readOwnProperty(resolver, 'tenantScoped') === true) normalized.tenantScoped = true
     return normalized
   }
 

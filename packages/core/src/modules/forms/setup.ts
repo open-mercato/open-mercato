@@ -1,4 +1,5 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
+import { registerFormsRetentionSchedule } from './lib/retention'
 
 export const setup: ModuleSetupConfig = {
   defaultRoleFeatures: {
@@ -10,6 +11,10 @@ export const setup: ModuleSetupConfig = {
       'forms.submissions.anonymize',
       'forms.distribute',
     ],
+  },
+
+  async seedDefaults({ container }) {
+    await registerFormsRetentionSchedule(container)
   },
 }
 

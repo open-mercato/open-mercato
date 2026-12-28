@@ -10,6 +10,7 @@ import {
   type PlannerAvailabilityRuleCreateInput,
   type PlannerAvailabilityRuleUpdateInput,
 } from '../data/validators'
+import { warnOnUnresolvableTimeZone } from '../lib/availabilityTimezone'
 import {
   applyScopeToWhere,
   commandActorScope,
@@ -113,6 +114,8 @@ const createAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleCreat
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
 
+    warnOnUnresolvableTimeZone(parsed.timezone, 'planner.availability.create')
+
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const now = new Date()
     const kind = parsed.kind ?? 'availability'
@@ -208,7 +211,10 @@ const updateAvailabilityRuleCommand: CommandHandler<PlannerAvailabilityRuleUpdat
 
     if (parsed.subjectType !== undefined) record.subjectType = parsed.subjectType
     if (parsed.subjectId !== undefined) record.subjectId = parsed.subjectId
-    if (parsed.timezone !== undefined) record.timezone = parsed.timezone
+    if (parsed.timezone !== undefined) {
+      warnOnUnresolvableTimeZone(parsed.timezone, 'planner.availability.update')
+      record.timezone = parsed.timezone
+    }
     if (parsed.rrule !== undefined) record.rrule = parsed.rrule
     if (parsed.exdates !== undefined) record.exdates = parsed.exdates
     if (parsed.kind !== undefined) record.kind = parsed.kind

@@ -52,8 +52,9 @@ type Waiter = {
   maxGlobal: number
   maxPerTenant: number
   admit: (release: AgentRunSlotRelease) => void
-  reject: (err: AgentCapacityError) => void
+  reject: (err: Error) => void
   timer: ReturnType<typeof setTimeout>
+  cleanup?: () => void
 }
 
 const NO_TENANT_KEY = '__no_tenant__'
@@ -113,6 +114,7 @@ function admitNextWaiters(): void {
     if (isAdmissible(waiter.tenantKey, waiter.maxGlobal, waiter.maxPerTenant)) {
       waitQueue.splice(index, 1)
       clearTimeout(waiter.timer)
+      waiter.cleanup?.()
       waiter.admit(takeSlot(waiter.tenantKey))
     } else {
       index += 1
@@ -125,13 +127,30 @@ function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
   if (typeof maybeUnref.unref === 'function') maybeUnref.unref()
 }
 
+function toAbortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason
+  const err = new Error(
+    typeof signal.reason === 'string' && signal.reason.trim().length > 0
+      ? signal.reason.trim()
+      : '[internal] agent run admission aborted',
+  )
+  err.name = 'AbortError'
+  return err
+}
+
 /**
  * Acquire one top-level agent-run slot for `tenantId`. Resolves with an
  * idempotent release function (double-release safe) that MUST be called in a
  * `finally`. Rejects with `AgentCapacityError` when the wait queue is full or
- * the bounded wait expires.
+ * the bounded wait expires, or with the abort reason when `abortSignal` fires.
  */
-export function acquireAgentRunSlot(tenantId: string | null | undefined): Promise<AgentRunSlotRelease> {
+export function acquireAgentRunSlot(
+  tenantId: string | null | undefined,
+  abortSignal?: AbortSignal,
+): Promise<AgentRunSlotRelease> {
+  if (abortSignal?.aborted) {
+    return Promise.reject(toAbortError(abortSignal))
+  }
   const config = resolveAdmissionConfig()
   const tenantKey = tenantId ?? NO_TENANT_KEY
 
@@ -154,12 +173,27 @@ export function acquireAgentRunSlot(tenantId: string | null | undefined): Promis
       timer: setTimeout(() => {
         const position = waitQueue.indexOf(waiter)
         if (position >= 0) waitQueue.splice(position, 1)
+        waiter.cleanup?.()
         reject(
           new AgentCapacityError(
             `no slot became available within ${config.maxWaitMs}ms (global cap ${config.maxGlobal}, tenant cap ${config.maxPerTenant})`,
           ),
         )
       }, config.maxWaitMs),
+    }
+    if (abortSignal) {
+      const onAbort = () => {
+        const position = waitQueue.indexOf(waiter)
+        if (position >= 0) waitQueue.splice(position, 1)
+        clearTimeout(waiter.timer)
+        waiter.cleanup = undefined
+        reject(toAbortError(abortSignal))
+      }
+      waiter.cleanup = () => {
+        abortSignal.removeEventListener('abort', onAbort)
+        waiter.cleanup = undefined
+      }
+      abortSignal.addEventListener('abort', onAbort, { once: true })
     }
     unrefTimer(waiter.timer)
     waitQueue.push(waiter)
@@ -170,6 +204,7 @@ export function acquireAgentRunSlot(tenantId: string | null | undefined): Promis
 export function resetAgentAdmissionForTests(): void {
   for (const waiter of waitQueue.splice(0)) {
     clearTimeout(waiter.timer)
+    waiter.cleanup?.()
     waiter.reject(new AgentCapacityError('admission state reset'))
   }
   globalCount = 0

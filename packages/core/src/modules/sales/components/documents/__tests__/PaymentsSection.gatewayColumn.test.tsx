@@ -12,6 +12,13 @@ import englishDictionary from '../../../../payment_gateways/i18n/en.json'
 import { SalesDocumentPaymentsSection } from '../PaymentsSection'
 
 const mockApiCall = jest.fn()
+let mockGrantedFeatures = ['sales.payments.manage']
+let mockChromeReady = true
+
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/BackendChromeProvider'),
+  useBackendChromePolicy: () => ({ features: mockGrantedFeatures, state: mockChromeReady ? 'ready' : 'pending' }),
+}))
 const useInjectionDataWidgetsMock = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({

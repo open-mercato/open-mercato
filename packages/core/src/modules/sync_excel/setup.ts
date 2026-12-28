@@ -1,6 +1,7 @@
 import type { ModuleSetupConfig } from '@open-mercato/shared/modules/setup'
 import type { CredentialsService } from '../integrations/lib/credentials-service'
 import type { IntegrationStateService } from '../integrations/lib/state-service'
+import { registerSyncExcelRetentionSchedule } from './lib/retention'
 
 export const setup: ModuleSetupConfig = {
   defaultRoleFeatures: {
@@ -14,6 +15,7 @@ export const setup: ModuleSetupConfig = {
 
     await credentialsService.save('sync_excel', {}, scope)
     await integrationStateService.upsert('sync_excel', { isEnabled: true }, scope)
+    await registerSyncExcelRetentionSchedule(container)
   },
 }
 

@@ -9,6 +9,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 import { CatalogProduct, CatalogProductVariant } from '@open-mercato/core/modules/catalog/data/entities'
 import { Cart, CartLine, CartPromotionApplication } from '../../data/entities'
 import { buildPromotionsEffectsPhase, toPromotionCartLine } from '../promotionContext'
+import { applyUnitPriceOverrideSnapshot } from '../unitPriceOverride'
 
 const TENANT_ID = 'tenant-1'
 const ORG_ID = 'org-1'
@@ -131,6 +132,18 @@ describe('toPromotionCartLine', () => {
       unitPriceGross: '0',
       priceIsPromotional: false,
     })
+  })
+})
+
+describe('toPromotionCartLine — unitPriceOverride lines (slice CA2b, §4.2)', () => {
+  it.each([
+    ['gross', '49.00', '20', { unitPriceNet: '40.83', unitPriceGross: '49.00' }],
+    ['net', '10.005', '23', { unitPriceNet: '10.005', unitPriceGross: '12.306' }],
+    ['gross', '12.00', null, { unitPriceNet: '12', unitPriceGross: '12.00' }],
+  ] as const)('gives promotions both unit sides of a %s-basis override of %s at tax %s', (basis, amount, taxRate, expected) => {
+    const line = makeLine({ unitPriceNet: null, unitPriceGross: null })
+    applyUnitPriceOverrideSnapshot(line, { amount, basis, currencyDecimalPlaces: 2 }, taxRate, new Date('2026-02-01T00:00:00.000Z'))
+    expect(toPromotionCartLine(line)).toMatchObject(expected)
   })
 })
 
@@ -636,8 +649,12 @@ describe('buildPromotionsEffectsPhase', () => {
       origin: 'promotion',
       promotionId: 'promo-7',
       productId: 'gift-product-7',
+      quantity: '1',
       unitPriceNet: '0',
       unitPriceGross: '0',
+      taxRate: null,
+      discountTotalNet: null,
+      lineTotals: { line: { quantity: 1, currencyCode: 'USD' }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0, adjustments: [] },
     })
     const lines = [giftLine]
 
@@ -688,10 +705,347 @@ describe('buildPromotionsEffectsPhase', () => {
     expect(removedGiftLines).toHaveLength(0)
     expect(lines).toEqual([giftLine])
     expect(giftLine.deletedAt).toBeNull()
+    expect(container.calculateLine).not.toHaveBeenCalled()
     // No application row existed and the kept gift line produces no monetary amount to
     // sync — nothing is persisted or removed.
     expect(persisted).toHaveLength(0)
     expect(removed).toHaveLength(0)
+  })
+
+  describe('kept gift line quantity reconciliation (#13920)', () => {
+    const initialNow = new Date('2026-02-01T00:00:00.000Z')
+    const laterNow = new Date('2026-02-01T01:00:00.000Z')
+
+    function makeGiftEffect(quantity: number, promotionId = 'promo-gift') {
+      return {
+        type: 'ADD_FREE_ITEM' as const,
+        appliesTo: 'order' as const,
+        currency: 'USD',
+        label: { en: 'Buy 1 get 1 free' },
+        productId: 'gift-product-1',
+        variantId: null,
+        quantity,
+        reason: 'BUY_X_GET_Y' as const,
+        promotionId,
+      }
+    }
+
+    function runGiftPhase(params: {
+      lines: CartLine[]
+      effectQuantity: number | null
+      existingApplications?: Row[]
+      reservedCodeIds?: string[]
+      now?: Date
+    }) {
+      const evaluate = jest.fn(async () => ({
+        appliedPromotions:
+          params.effectQuantity === null
+            ? []
+            : [
+                {
+                  promotionId: 'promo-gift',
+                  promotionName: 'Buy 1 get 1 free',
+                  effects: [makeGiftEffect(params.effectQuantity)],
+                },
+              ],
+      }))
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === CartPromotionApplication) return params.existingApplications ?? []
+        if (entity === CatalogProduct) return [{ id: 'gift-product-1', sku: 'GIFT-1', title: 'Free Gift' }]
+        return []
+      })
+      const { em, persisted, removed } = makeEm({ allLines: params.lines, reservedCodeIds: params.reservedCodeIds })
+      const container = makeContainer({ evaluate })
+      const createdGiftLines: CartLine[] = []
+      const removedGiftLines: CartLine[] = []
+      return buildPromotionsEffectsPhase({
+        em,
+        container,
+        cart: makeCart(),
+        lines: params.lines,
+        assortmentScope: undefined,
+        tenantScope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+        now: params.now ?? initialNow,
+        adjustments: [],
+        warnings: [],
+        createdGiftLines,
+        removedGiftLines,
+      })().then(() => ({ container, persisted, removed, createdGiftLines, removedGiftLines }))
+    }
+
+    it('shrinks a kept gift line from 100 to 1 and recalculates lineTotals without recreating it', async () => {
+      const giftLine = makeLine({
+        id: 'gift-line-1',
+        origin: 'promotion',
+        promotionId: 'promo-gift',
+        productId: 'gift-product-1',
+        name: 'Free Gift',
+        quantity: '100',
+        unitPriceNet: '0',
+        unitPriceGross: '0',
+        taxRate: null,
+        discountTotalNet: null,
+        pricedAt: initialNow,
+        lineTotals: { line: { quantity: 100, currencyCode: 'USD' }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0, adjustments: [] },
+      })
+      const lines = [makeLine({ id: 'line-1', quantity: '1' }), giftLine]
+
+      const { container, createdGiftLines, removedGiftLines, persisted, removed } = await runGiftPhase({
+        lines,
+        effectQuantity: 1,
+        now: laterNow,
+      })
+
+      expect(createdGiftLines).toHaveLength(0)
+      expect(removedGiftLines).toHaveLength(0)
+      expect(persisted).toHaveLength(0)
+      expect(removed).toHaveLength(0)
+      expect(giftLine.quantity).toBe('1')
+      expect(giftLine.unitPriceNet).toBe('0')
+      expect(giftLine.unitPriceGross).toBe('0')
+      expect(giftLine.pricedAt).toEqual(laterNow)
+      expect(giftLine.lineTotals).toMatchObject({ line: { quantity: 1, unitPriceNet: 0, unitPriceGross: 0 }, netAmount: 0, grossAmount: 0 })
+      expect(container.calculateLine).toHaveBeenCalledTimes(1)
+      expect(container.calculateLine).toHaveBeenCalledWith(expect.objectContaining({ line: expect.objectContaining({ quantity: 1, unitPriceNet: 0, unitPriceGross: 0 }) }))
+    })
+
+    it('grows a kept gift line when the promotion effect quantity increases', async () => {
+      const giftLine = makeLine({
+        id: 'gift-line-1',
+        origin: 'promotion',
+        promotionId: 'promo-gift',
+        productId: 'gift-product-1',
+        name: 'Free Gift',
+        quantity: '1',
+        unitPriceNet: '0',
+        unitPriceGross: '0',
+        taxRate: null,
+        discountTotalNet: null,
+        pricedAt: initialNow,
+        lineTotals: { line: { quantity: 1, currencyCode: 'USD' }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0, adjustments: [] },
+      })
+      const lines = [makeLine({ id: 'line-1', quantity: '5' }), giftLine]
+
+      const { container, createdGiftLines, removedGiftLines } = await runGiftPhase({
+        lines,
+        effectQuantity: 3,
+        now: laterNow,
+      })
+
+      expect(createdGiftLines).toHaveLength(0)
+      expect(removedGiftLines).toHaveLength(0)
+      expect(giftLine.quantity).toBe('3')
+      expect(giftLine.pricedAt).toEqual(laterNow)
+      expect(giftLine.lineTotals).toMatchObject({ line: { quantity: 3 }, netAmount: 0, grossAmount: 0 })
+      expect(container.calculateLine).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ['stale lineTotals quantity', { quantity: '1', lineTotals: { line: { quantity: 100, currencyCode: 'USD' }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0 } }],
+      ['missing lineTotals', { quantity: '1', lineTotals: {} }],
+      ['non-zero gift unitPriceNet', { quantity: '1', unitPriceNet: '10', unitPriceGross: '0', lineTotals: { line: { quantity: 1, currencyCode: 'USD' }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0 } }],
+      ['non-zero lineTotals netAmount', { quantity: '1', lineTotals: { line: { quantity: 1, currencyCode: 'USD' }, netAmount: 10, grossAmount: 12, taxAmount: 2, discountAmount: 0 } }],
+      ['non-zero lineTotals taxAmount', { quantity: '1', lineTotals: { line: { quantity: 1, currencyCode: 'USD' }, netAmount: 0, grossAmount: 0, taxAmount: 5, discountAmount: 0 } }],
+      ['stale lineTotals currencyCode', { quantity: '1', lineTotals: { line: { quantity: 1, currencyCode: 'EUR' }, netAmount: 0, grossAmount: 0, taxAmount: 0, discountAmount: 0 } }],
+    ])('repairs an already-open stale gift line with %s even when quantity matches', async (_label, overrides) => {
+      const giftLine = makeLine({
+        id: 'gift-line-1',
+        origin: 'promotion',
+        promotionId: 'promo-gift',
+        productId: 'gift-product-1',
+        name: 'Free Gift',
+        unitPriceNet: '0',
+        unitPriceGross: '0',
+        taxRate: null,
+        discountTotalNet: null,
+        pricedAt: initialNow,
+        ...overrides,
+      })
+      const { container } = await runGiftPhase({ lines: [makeLine({ id: 'line-1', quantity: '1' }), giftLine], effectQuantity: 1, now: laterNow })
+
+      expect(container.calculateLine).toHaveBeenCalledTimes(1)
+      expect(giftLine.quantity).toBe('1')
+      expect(giftLine.unitPriceNet).toBe('0')
+      expect(giftLine.unitPriceGross).toBe('0')
+      expect(giftLine.taxRate).toBeNull()
+      expect(giftLine.discountTotalNet).toBeNull()
+      expect(giftLine.pricedAt).toEqual(laterNow)
+      expect(giftLine.lineTotals).toMatchObject({ line: { quantity: 1 }, netAmount: 0, grossAmount: 0 })
+    })
+
+    it('treats equivalent decimal scale (100.0000 vs 100) as unchanged and skips calculateLine', async () => {
+      const giftLine = makeLine({
+        id: 'gift-line-1',
+        origin: 'promotion',
+        promotionId: 'promo-gift',
+        productId: 'gift-product-1',
+        name: 'Free Gift',
+        quantity: '100.0000',
+        unitPriceNet: '0.0000',
+        unitPriceGross: '0.0000',
+        taxRate: null,
+        discountTotalNet: null,
+        pricedAt: initialNow,
+        lineTotals: { line: { quantity: 100, currencyCode: 'USD' }, netAmount: '0.0000', grossAmount: '0.0000', taxAmount: '0.0000', discountAmount: '0.0000' },
+      })
+      const { container } = await runGiftPhase({ lines: [makeLine({ id: 'line-1', quantity: '100' }), giftLine], effectQuantity: 100, now: laterNow })
+
+      expect(container.calculateLine).not.toHaveBeenCalled()
+      expect(giftLine.pricedAt).toEqual(initialNow)
+    })
+
+    it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])('removes an existing gift line and skips creation when effect quantity is %s', async (badQuantity) => {
+      const giftLine = makeLine({
+        id: 'gift-line-1',
+        origin: 'promotion',
+        promotionId: 'promo-gift',
+        productId: 'gift-product-1',
+        quantity: '5',
+        unitPriceNet: '0',
+        unitPriceGross: '0',
+      })
+      const appRow: Row = {
+        id: 'app-gift-1',
+        promotionId: 'promo-gift',
+        cartLineId: 'gift-line-1',
+        scope: 'line',
+        effect: makeGiftEffect(5),
+        amountNet: null,
+        amountGross: null,
+      }
+      const paidLine = makeLine({ id: 'line-1', quantity: '1' })
+      const lines = [paidLine, giftLine]
+
+      const { createdGiftLines, removedGiftLines, removed } = await runGiftPhase({
+        lines,
+        effectQuantity: badQuantity,
+        existingApplications: [appRow],
+        now: laterNow,
+      })
+
+      expect(createdGiftLines).toHaveLength(0)
+      expect(removedGiftLines).toEqual([giftLine])
+      expect(giftLine.deletedAt).toEqual(laterNow)
+      expect(lines).toEqual([paidLine])
+      expect(removed).toEqual([appRow])
+    })
+
+    it('preserves a code-bearing gift promotion row (zeroed) when its only ADD_FREE_ITEM effect has quantity 0', async () => {
+      const giftLine = makeLine({
+        id: 'gift-line-1',
+        origin: 'promotion',
+        promotionId: 'promo-gift',
+        productId: 'gift-product-1',
+        quantity: '2',
+        unitPriceNet: '0',
+        unitPriceGross: '0',
+      })
+      const appRow: Row = {
+        id: 'app-code-gift',
+        promotionId: 'promo-gift',
+        cartLineId: 'gift-line-1',
+        scope: 'line',
+        codeId: 'code-gift',
+        codeType: 'static',
+        code: 'FREEGIFT',
+        effect: makeGiftEffect(2),
+        amountNet: null,
+        amountGross: null,
+      }
+      const paidLine = makeLine({ id: 'line-1', quantity: '1' })
+      const { createdGiftLines, removedGiftLines, removed } = await runGiftPhase({
+        lines: [paidLine, giftLine],
+        effectQuantity: 0,
+        existingApplications: [appRow],
+        reservedCodeIds: ['code-gift'],
+        now: laterNow,
+      })
+
+      expect(createdGiftLines).toHaveLength(0)
+      expect(removedGiftLines).toEqual([giftLine])
+      expect(removed).toHaveLength(0)
+      expect(appRow).toMatchObject({
+        codeId: 'code-gift',
+        cartLineId: null,
+        effect: {},
+        amountNet: null,
+        amountGross: null,
+      })
+    })
+  })
+
+  describe('gift-code rows name their gift line and survive a re-price (TC-CART-LOCK-06 finding)', () => {
+    const giftEffect = {
+      type: 'ADD_FREE_ITEM',
+      appliesTo: 'order',
+      currency: 'USD',
+      label: { en: 'Free gift' },
+      productId: 'gift-product-9',
+      variantId: null,
+      quantity: 1,
+      reason: 'FREE_PRODUCT',
+      promotionId: 'promo-9',
+    }
+    const evaluateGift = () => jest.fn(async () => ({ appliedPromotions: [{ promotionId: 'promo-9', promotionName: 'Gift', effects: [giftEffect] }] }))
+    const codeLinkage = { codeId: 'code-g', codeType: 'static', code: 'FREEGIFT', codeReservationId: 'reservation-g' }
+
+    function runPhase(lines: CartLine[], em: unknown, container: ReturnType<typeof makeContainer>) {
+      return buildPromotionsEffectsPhase({
+        em: em as never,
+        container,
+        cart: makeCart(),
+        lines,
+        assortmentScope: undefined,
+        tenantScope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+        now: new Date('2026-02-01T00:00:00.000Z'),
+        adjustments: [],
+        warnings: [],
+        createdGiftLines: [],
+        removedGiftLines: [],
+      })()
+    }
+
+    it('creates the gift line with its id set before flush, so its application row names it', async () => {
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === CatalogProduct) return [{ id: 'gift-product-9', sku: 'GIFT-9', title: 'Gift' }]
+        return []
+      })
+      const { em } = makeEm()
+      await runPhase([makeLine({ id: 'line-1' })], em, makeContainer({ evaluate: evaluateGift() }))
+      const giftCreate = em.create.mock.calls.find(([, data]: [unknown, Row]) => data.origin === 'promotion')
+      expect(giftCreate[1].id).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/))
+      const applicationCreate = em.create.mock.calls.find(([, data]: [unknown, Row]) => data.promotionId === 'promo-9' && 'effect' in data)
+      expect(applicationCreate[1]).toMatchObject({ cartLineId: giftCreate[1].id, scope: 'line' })
+    })
+
+    it('keeps the code row of a kept gift line, pointed at the line, instead of deleting it', async () => {
+      const giftLine = makeLine({ id: 'gift-line-9', origin: 'promotion', promotionId: 'promo-9', productId: 'gift-product-9', unitPriceNet: '0', unitPriceGross: '0' })
+      const placeholder = { id: 'app-placeholder', promotionId: 'promo-9', cartLineId: null, scope: 'order', effect: {}, amountNet: null, amountGross: null, ...codeLinkage }
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (entity === CartPromotionApplication ? [placeholder] : []))
+      const { em, persisted, removed } = makeEm({ reservedCodeIds: ['code-g'] })
+      const container = makeContainer({ evaluate: evaluateGift() })
+
+      await runPhase([makeLine({ id: 'line-1' }), giftLine], em, container)
+
+      expect(container.evaluate.mock.calls[0][0].codes).toEqual([{ id: 'code-g', type: 'static' }])
+      expect(removed.map((row) => row.id)).toEqual(['app-placeholder'])
+      expect(persisted.filter((row) => row.promotionId === 'promo-9')).toEqual([
+        expect.objectContaining({ cartLineId: 'gift-line-9', scope: 'line', ...codeLinkage, amountNet: null, amountGross: null }),
+      ])
+    })
+
+    it('refreshes a code row that already names the kept gift line in place', async () => {
+      const giftLine = makeLine({ id: 'gift-line-9', origin: 'promotion', promotionId: 'promo-9', productId: 'gift-product-9', unitPriceNet: '0', unitPriceGross: '0' })
+      const row = { id: 'app-gift', promotionId: 'promo-9', cartLineId: 'gift-line-9', scope: 'line', effect: giftEffect, amountNet: null, amountGross: null, ...codeLinkage }
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => (entity === CartPromotionApplication ? [row] : []))
+      const { em, persisted, removed } = makeEm({ reservedCodeIds: ['code-g'] })
+
+      await runPhase([makeLine({ id: 'line-1' }), giftLine], em, makeContainer({ evaluate: evaluateGift() }))
+
+      expect(removed).toHaveLength(0)
+      expect(persisted.filter((entity) => entity.promotionId === 'promo-9')).toHaveLength(0)
+      expect(row).toMatchObject({ codeId: 'code-g', cartLineId: 'gift-line-9', effect: giftEffect })
+    })
   })
 
   // ---------------------------------------------------------------------------

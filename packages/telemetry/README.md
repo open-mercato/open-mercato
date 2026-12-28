@@ -334,6 +334,7 @@ clamped to at most the export interval so startup never fails.
 | `om.command.duration` | histogram | `s` | `command.id`, `command.mode=execute\|redo\|undo`, `outcome=ok\|error` |
 | `om.encryption.dek_cache` | counter | `{lookup}` | `cache=service\|derived`, `outcome=hit\|miss\|coalesced` |
 | `om.encryption.decrypt.duration` | histogram | `s` | none |
+| `om.ratelimit.overruns` | counter | `{overrun}` | `outcome=limited_429\|fail_closed_503\|fail_open_degraded`, `source=store\|admission\|api_key_verify\|http_fallback` |
 
 Access-log gauges join the process sampler only while a stage has accepted
 pending work and emit a final zero before unregistering. Capacity rejections
@@ -365,6 +366,16 @@ BullMQ (`async`) or Local strategies, alongside the existing `om.errors`
 because `driver-runtime.ts` always returns `retry` and the broker owns
 dead-lettering.
 
+`om.ratelimit.overruns` increments once per rate-limit overrun or degradation
+decision (`limited_429`, `fail_closed_503`, `fail_open_degraded`) across
+counter-store limiters, regional admission guards, API-key verification
+throttling, and unattributed custom `429` responses. Its labels are restricted
+to the closed `{outcome, source}` enum (at most 12 series; never carrying
+routes, policies, tenant/organization IDs, or client identifiers), and both
+metric emission and in-process observer dispatch are isolated in separate
+`try/catch` blocks so sink failures never throw into rate-limit callers or
+re-enter `reportTelemetryError`.
+
 Pool acquisition wait is recorded per `pool.connect` call, including failed
 promise and callback acquisitions, and includes opening a new connection when
 the pool grows. Connection-state values are sampled; sum `idle` and `used` for
@@ -393,11 +404,14 @@ Under an OTLP backend, every histogram recorded in seconds
 7.5 s, 10 s, 30 s, 60 s and 300 s, so backends can compute percentiles. The SDK
 default is millisecond-scaled and would put every realistic latency in its
 first bucket. These boundaries cover fast HTTP and database operations as well
-as multi-minute background jobs. For
-`om.encryption.decrypt.duration` (pure synchronous AES-GCM field decryption
-inside `decryptEntityPayload`), the 1 ms floor surfaces `>= 1 ms` tail spikes
-while normal sub-millisecond per-call averages and total decrypt CPU time derive
-from `_sum` and `_count`.
+as multi-minute background jobs. For `om.encryption.decrypt.duration` (pure synchronous AES-GCM field decryption
+inside `decryptEntityPayload`, deterministically sampled at 1 in 16 decrypted
+rows to keep hot-path overhead minimal), the 1 ms floor surfaces `>= 1 ms` tail
+spikes while normal sub-millisecond per-call averages derive from `_sum / _count`
+(multiply `_sum` by 16 for estimated total decrypt CPU time).
+`om.encryption.dek_cache` coalesces increments locally per `(cache, outcome)`
+and flushes every 256 lookups, on periodic runtime collection, and on telemetry
+shutdown so exported totals remain exact.
 
 ### Long-lived jobs: root spans
 

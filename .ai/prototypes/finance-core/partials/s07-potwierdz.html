@@ -1,0 +1,21 @@
+<!--meta
+{
+  "id": "s07-potwierdz", "order": 7.1, "label": "07a Kontrola faktury — potwierdź zgodność",
+  "task": "Księgowa potwierdza zgodność faktury z dokumentami i od razu przekazuje ją do akceptacji; może dodać uwagę dla akceptującego.",
+  "base": "s07", "overlay": "modal center",
+  "refs": ["Figma 14:40286"],
+  "notes": ["Uwaga jest opcjonalna i trafia do komentarza w obiegu. Po potwierdzeniu wracamy na fakturę (ekran 03), gdzie kontrole pokazują Zgodne, a faktura czeka na akceptację."]
+}
+meta-->
+<div class="fin-modal s07-dialog" role="dialog" aria-labelledby="s07-potwierdz-title">
+  <div class="fin-modal-head"><div><b id="s07-potwierdz-title">Potwierdź zgodność</b><small>FV/88/09/2026</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s07"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Uwaga dla akceptującego</label><div class="fin-input">Cena i ilość zgodne z dokumentami</div></div>
+    <div class="fin-info-tile"><b>3 dokumenty powiązane</b><small>Faktura, zamówienie i odbiór</small></div>
+  </div>
+  <div class="fin-modal-foot">
+    <button class="btn btn-outline" type="button" data-goto="s07">Anuluj</button>
+    <a class="btn btn-primary" href="#s03" data-goto="s03">Potwierdź i przekaż</a>
+  </div>
+</div>

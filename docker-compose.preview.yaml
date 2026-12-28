@@ -3,6 +3,21 @@
 # enforces byte equality with the source.
 
 services:
+  postgres:
+    image: pgvector/pgvector:pg17-trixie
+    restart: "no"
+    environment:
+      POSTGRES_USER: ${PREVIEW_POSTGRES_USER:-mercato}
+      POSTGRES_PASSWORD: "${PREVIEW_POSTGRES_PASSWORD:?set PREVIEW_POSTGRES_PASSWORD in .env.preview - generate with: openssl rand -hex 24}"
+      POSTGRES_DB: ${PREVIEW_POSTGRES_DB:-mercato_preview}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PREVIEW_POSTGRES_USER:-mercato} -d ${PREVIEW_POSTGRES_DB:-mercato_preview}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - preview-internal
+
   preview-app:
     build:
       context: .
@@ -10,12 +25,34 @@ services:
     image: open-mercato/preview:local
     restart: "no"
     ports:
-      - "5000:5001"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - "${PREVIEW_BIND_HOST:-127.0.0.1}:${PREVIEW_PORT:-5000}:5001"
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
-      DOCKER_HOST: unix:///var/run/docker.sock
-      TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE: /var/run/docker.sock
-      TESTCONTAINERS_HOST_OVERRIDE: host.docker.internal
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      OM_PREVIEW_DEPLOYMENT: "1"
+      NODE_ENV: production
+      PORT: "5001"
+      HOSTNAME: "0.0.0.0"
+      DATABASE_URL: postgres://${PREVIEW_POSTGRES_USER:-mercato}:${PREVIEW_POSTGRES_PASSWORD:?set PREVIEW_POSTGRES_PASSWORD in .env.preview}@postgres:5432/${PREVIEW_POSTGRES_DB:-mercato_preview}
+      APP_URL: ${APP_URL:-http://127.0.0.1:${PREVIEW_PORT:-5000}}
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://127.0.0.1:${PREVIEW_PORT:-5000}}
+      PLATFORM_PORTAL_BASE_URL: ${PLATFORM_PORTAL_BASE_URL:-http://127.0.0.1:${PREVIEW_PORT:-5000}}
+      JWT_SECRET: "${JWT_SECRET:?set JWT_SECRET in .env.preview - generate with: openssl rand -hex 32}"
+      OM_INIT_SUPERADMIN_PASSWORD: "${OM_INIT_SUPERADMIN_PASSWORD:?set OM_INIT_SUPERADMIN_PASSWORD in .env.preview}"
+      OM_INIT_ADMIN_PASSWORD: "${OM_INIT_ADMIN_PASSWORD:?set OM_INIT_ADMIN_PASSWORD in .env.preview}"
+      OM_INIT_EMPLOYEE_PASSWORD: "${OM_INIT_EMPLOYEE_PASSWORD:?set OM_INIT_EMPLOYEE_PASSWORD in .env.preview}"
+      OM_WEBHOOKS_ALLOW_PRIVATE_URLS: "0"
+      OM_TEST_MODE: "0"
+      OM_LOGIN_DEMO_ACCOUNTS: "false"
+      SELF_SERVICE_ONBOARDING_ENABLED: "${SELF_SERVICE_ONBOARDING_ENABLED:-false}"
+      OM_SECURITY_MFA_SETUP_SECRET: "${OM_SECURITY_MFA_SETUP_SECRET:-}"
+      FORMS_ENCRYPTION_MASTER_KEY: "${FORMS_ENCRYPTION_MASTER_KEY:?set FORMS_ENCRYPTION_MASTER_KEY in .env.preview and retain it with the database}"
+      TENANT_DATA_ENCRYPTION_FALLBACK_KEY: "${TENANT_DATA_ENCRYPTION_FALLBACK_KEY:?set TENANT_DATA_ENCRYPTION_FALLBACK_KEY in .env.preview and retain it with the database}"
+      OM_HUB_OAUTH_STATE_KEY: "${OM_HUB_OAUTH_STATE_KEY:-}"
+    networks:
+      - preview-internal
+
+networks:
+  preview-internal:
+    driver: bridge

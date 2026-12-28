@@ -4,18 +4,22 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { getCustomerAuthFromRequest, type CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveEffectiveWarrantyClaimSettings } from '../../../../lib/settings'
 import { computeWarrantyEntitlementPreview } from '../../../../lib/warrantyPreview'
 import type { WarrantyClaimWarrantyStatus } from '../../../../data/validators'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveAuthorizedLinkedCustomerAuth } from '../../../../lib/portalAuthGuard'
 
 const logger = createLogger('warranty_claims')
+
+const PAGE_SIZE = 100
 
 const querySchema = z
   .object({
     orderId: z.string().uuid(),
+    page: z.coerce.number().int().positive().default(1),
   })
   .strict()
 
@@ -41,6 +45,9 @@ const responseSchema = z.object({
   ok: z.literal(true),
   order: orderSchema,
   items: z.array(orderLineSchema),
+  page: z.number().int().positive().optional(),
+  pageSize: z.number().int().positive().optional(),
+  hasMore: z.boolean().optional(),
 })
 
 type PortalOrderLinesContext = {
@@ -97,15 +104,9 @@ function estimateWarrantyStatus(placedAt: string | null, defaultWarrantyMonths: 
 }
 
 async function resolvePortalContext(req: Request): Promise<PortalOrderLinesContext | Response> {
-  const auth = await getCustomerAuthFromRequest(req)
-  const { translate } = await resolveTranslations()
-  if (!auth) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.unauthorized', 'Unauthorized') }, { status: 401 })
-  }
-  if (!auth.customerEntityId) {
-    return NextResponse.json({ ok: false, error: translate('warranty_claims.errors.customerAccountNotLinked', 'Customer account is not linked to a customer record') }, { status: 403 })
-  }
   const container = await createRequestContainer()
+  const auth = await resolveAuthorizedLinkedCustomerAuth(req, 'portal.orders.view', container)
+  if (auth instanceof Response) return auth
   const em = (container.resolve('em') as EntityManager).fork()
   return {
     auth,
@@ -129,6 +130,7 @@ type PortalOrderLinesDb = {
   sales_order_lines: {
     id: string
     order_id: string
+    line_number: number
     kind: string | null
     product_id: string | null
     product_variant_id: string | null
@@ -218,7 +220,11 @@ export async function GET(req: Request) {
           .where('tenant_id', '=', context.tenantId)
           .where('organization_id', '=', context.organizationId)
           .where('deleted_at', 'is', null)
-          .limit(100)
+          .where('kind', '=', 'product')
+          .orderBy('line_number', 'asc')
+          .orderBy('id', 'asc')
+          .limit(PAGE_SIZE + 1)
+          .offset((query.page - 1) * PAGE_SIZE)
           .execute() as Array<Record<string, unknown>>
       } catch (err) {
         if (!isMissingTableError(err)) throw err
@@ -227,7 +233,10 @@ export async function GET(req: Request) {
       return NextResponse.json({
         ok: true,
         order,
-        items: rows
+        page: query.page,
+        pageSize: PAGE_SIZE,
+        hasMore: rows.length > PAGE_SIZE,
+        items: rows.slice(0, PAGE_SIZE)
           .map((row) => serializeOrderLine(row, estimatedWarrantyStatus, order.placedAt, settings.defaultWarrantyMonths))
           .filter((item): item is PortalOrderLineItem => item !== null),
       })

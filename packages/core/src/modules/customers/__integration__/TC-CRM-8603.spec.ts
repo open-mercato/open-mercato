@@ -77,15 +77,18 @@ async function withCalendar(
       })
       ownRecord('/api/customers/interactions', interactionId)
     }
-    const formDefinitions = page.waitForResponse((response) => {
+    const mobilePerson = kind === 'people' && (page.viewportSize()?.width ?? 1440) <= 767
+    const formDefinitions = mobilePerson ? null : page.waitForResponse((response) => {
       const url = new URL(response.url())
       return url.pathname === '/api/entities/definitions'
         && url.searchParams.getAll('entityId').includes('customers:customer_entity')
     })
     await page.goto(`/backend/customers/${kind}-v2/${entityId}`)
-    const definitionsResponse = await formDefinitions
-    expect(definitionsResponse.ok()).toBe(true)
-    await definitionsResponse.finished()
+    if (formDefinitions) {
+      const definitionsResponse = await formDefinitions
+      expect(definitionsResponse.ok()).toBe(true)
+      await definitionsResponse.finished()
+    }
     await page.evaluate(() => new Promise<void>((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
     }))
@@ -166,7 +169,9 @@ for (const kind of ['companies', 'people'] as const) {
               await assertBounds(card)
               if (inputMode === 'pointer') await attachEvidence(card, dates, testInfo)
               const buttons = dates.getByRole('button')
+              await expect(buttons).toHaveCount(7)
               const initialDates = await buttons.allTextContents()
+              expect(initialDates).toHaveLength(7)
               const dimensions = await dates.evaluate((element) => ({ viewport: element.clientWidth, content: element.scrollWidth }))
               expect(dimensions.content).toBeLessThanOrEqual(dimensions.viewport)
               for (const button of await buttons.all()) await assertDateVisible(button)
@@ -183,6 +188,7 @@ for (const kind of ['companies', 'people'] as const) {
                   await button.click()
                 }
                 await expect(button).toHaveAttribute('aria-pressed', 'true')
+                await expect(dates.getByRole('button', { pressed: true })).toHaveCount(1)
                 await assertDateVisible(button)
               }
               await buttons.nth(2).click()

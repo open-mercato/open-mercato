@@ -21,7 +21,7 @@ set -e
 MARKER_FILE="${INIT_MARKER_FILE:-/tmp/init-marker/.seeded}"
 INIT_COMMAND="${INIT_COMMAND:-yarn initialize}"
 MIGRATE_COMMAND="${MIGRATE_COMMAND:-yarn db:migrate}"
-SYNC_ROLE_ACLS_COMMAND="${SYNC_ROLE_ACLS_COMMAND:-yarn mercato auth sync-role-acls}"
+SYNC_ROLE_ACLS_COMMAND="${SYNC_ROLE_ACLS_COMMAND:-yarn mercato auth sync-role-acls --if-changed}"
 ALREADY_INITIALIZED_PATTERN='Initialization aborted: found [0-9][0-9]* existing user\(s\) in the database\.'
 CLI_NOT_FOUND_PATTERN='command not found: mercato'
 

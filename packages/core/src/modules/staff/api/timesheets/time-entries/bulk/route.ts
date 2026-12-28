@@ -1,12 +1,14 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { findCurrentTimesheetStaffMember } from '../../../../lib/staffMemberResolver'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { withExactAmounts, type WithExactAmounts } from '@open-mercato/shared/lib/decimal'
 import { emitCrudSideEffects, flushCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
@@ -14,13 +16,15 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { StaffTimeEntry, StaffTeamMember, StaffTimeProject, StaffTimeTask } from '../../../../data/entities'
+import { StaffTimeEntry, StaffTimeProject, StaffTimeTask } from '../../../../data/entities'
 import {
   staffTimeEntryBulkSaveSchema,
   type StaffTimeEntryBulkSaveInput,
 } from '../../../../data/validators'
 import {
   buildTimeEntryLockedError,
+  callerHasTimeEntryRatesView,
+  hasTimeEntryRateOverrideInput,
   rebaseTimeEntryIntervalToDate,
   reconcileTimeEntryInterval,
   resolveTimeEntryBillable,
@@ -151,16 +155,40 @@ export async function POST(req: Request) {
       return bulkValidationError(taggedRows.map(() => ({ path: 'entries[].tagIds', message })))
     }
 
+    // Setting or clearing `rateOverrideAmount` (or its exact sibling) requires
+    // `staff.timesheets.rates.view` in the entry's organization, matching the
+    // single-entry create/update commands. `isBillable` remains editable without
+    // rate visibility.
+    const rateOverrideRows = entries
+      .map((entry, index) => ({ entry, index, raw: rawEntries[index] }))
+      .filter(({ entry, raw }) => hasTimeEntryRateOverrideInput(entry, raw))
+    if (rateOverrideRows.length > 0) {
+      const canSetRates = await callerHasTimeEntryRatesView(
+        { auth, container },
+        { tenantId, organizationId },
+      )
+      if (!canSetRates) {
+        const message = translate('staff.errors.forbidden', 'Forbidden')
+        return NextResponse.json(
+          {
+            ok: false,
+            error: message,
+            errors: rateOverrideRows.map(({ entry, index }) => ({
+              path: 'entries[].rateOverrideAmount',
+              message,
+              index,
+              date: cellDateKey(entry.date),
+            })),
+          },
+          { status: 403 },
+        )
+      }
+    }
+
     const em = (container.resolve('em') as EntityManager).fork()
     const scopeCtx = { tenantId, organizationId }
 
-    const staffMember = await findOneWithDecryption(
-      em,
-      StaffTeamMember,
-      { userId: auth.sub, tenantId, organizationId, deletedAt: null },
-      {},
-      scopeCtx,
-    )
+    const staffMember = await findCurrentTimesheetStaffMember(em, auth, scopeCtx)
     if (!staffMember) {
       throw new CrudHttpError(403, { error: translate('staff.timesheets.errors.noStaffMember', 'No staff member linked to your account.') })
     }
@@ -672,7 +700,7 @@ export async function POST(req: Request) {
       staffMemberId,
       ...counts,
       entryIds: pendingChanges.map((change) => change.entity.id),
-    }, { persistent: true }).catch((err) => {
+    }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
       logger.error('staff.timesheets emit time_entry.bulk_updated failed', { err })
     })
 
@@ -736,7 +764,7 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 403,
           description:
-            'Forbidden. Also returned for the whole batch when a row targets, or moves an entry off, a project the caller is not assigned to today or whose assignment does not cover the row date. Each errors[] item names the payload row (index) and the day (date) it refers to',
+            'Forbidden. Also returned for the whole batch when a row sets or clears `rateOverrideAmount` without `staff.timesheets.rates.view`, or targets/moves an entry off a project the caller is not assigned to today or whose assignment does not cover the row date. Each errors[] item names the payload row (index) and the day (date) it refers to',
           schema: z.object({
             error: z.string(),
             ok: z.literal(false).optional(),

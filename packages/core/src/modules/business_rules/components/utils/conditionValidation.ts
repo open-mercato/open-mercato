@@ -34,10 +34,13 @@ const VALID_COMPARISON_OPERATORS: ComparisonOperator[] = [
  */
 const VALID_LOGICAL_OPERATORS: LogicalOperator[] = ['AND', 'OR', 'NOT']
 
+const UNARY_COMPARISON_OPERATORS = new Set<ComparisonOperator>(['IS_EMPTY', 'IS_NOT_EMPTY'])
+const MAX_VALIDATION_NODES = 500
+
 export type SimpleCondition = {
   field: string
   operator: ComparisonOperator
-  value: any
+  value?: any
   valueField?: string
 }
 
@@ -52,20 +55,26 @@ export type ConditionExpression = SimpleCondition | GroupCondition
  * Check if expression is a group condition
  */
 export function isGroupCondition(expr: any): expr is GroupCondition {
-  return expr && typeof expr === 'object' && 'operator' in expr && 'rules' in expr && Array.isArray(expr.rules)
+  return Boolean(expr && typeof expr === 'object' && 'operator' in expr && 'rules' in expr && Array.isArray(expr.rules))
 }
 
 /**
  * Check if expression is a simple condition
  */
 export function isSimpleCondition(expr: any): expr is SimpleCondition {
-  return expr && typeof expr === 'object' && 'field' in expr && 'operator' in expr && 'value' in expr
+  return Boolean(expr && typeof expr === 'object' && 'field' in expr && 'operator' in expr && !('rules' in expr))
 }
 
 /**
  * Validate condition expression recursively
  */
-export function validateConditionExpression(expr: any, depth = 0, maxDepth = 5, t?: TranslatorFn): ValidationResult {
+export function validateConditionExpression(
+  expr: any,
+  depth = 0,
+  maxDepth = 5,
+  t?: TranslatorFn,
+  budget: { nodes: number } = { nodes: 0 },
+): ValidationResult {
   const errors: string[] = []
   const translate = t || ((key: string) => key)
 
@@ -75,6 +84,12 @@ export function validateConditionExpression(expr: any, depth = 0, maxDepth = 5, 
 
   if (depth > maxDepth) {
     errors.push(translate('business_rules.validation.condition.maxDepthExceeded', { maxDepth }))
+    return { valid: false, errors }
+  }
+
+  budget.nodes += 1
+  if (budget.nodes > MAX_VALIDATION_NODES) {
+    errors.push(translate('business_rules.validation.condition.maxNodesExceeded', { maxNodes: MAX_VALIDATION_NODES }))
     return { valid: false, errors }
   }
 
@@ -89,7 +104,7 @@ export function validateConditionExpression(expr: any, depth = 0, maxDepth = 5, 
     } else {
       // Recursively validate nested rules
       expr.rules.forEach((rule, index) => {
-        const result = validateConditionExpression(rule, depth + 1, maxDepth, t)
+        const result = validateConditionExpression(rule, depth + 1, maxDepth, t, budget)
         if (!result.valid) {
           errors.push(translate('business_rules.validation.condition.ruleError', { index: index + 1, errors: result.errors.join(', ') }))
         }
@@ -109,12 +124,17 @@ export function validateConditionExpression(expr: any, depth = 0, maxDepth = 5, 
       errors.push(translate('business_rules.validation.condition.invalidComparisonOperator', { operator: expr.operator, validOperators: VALID_COMPARISON_OPERATORS.join(', ') }))
     }
 
-    if (expr.value === undefined && !expr.valueField) {
+    const isUnaryOperator = UNARY_COMPARISON_OPERATORS.has(expr.operator)
+    if (!isUnaryOperator && expr.value === undefined && !expr.valueField) {
       errors.push(translate('business_rules.validation.condition.valueRequired'))
     }
 
-    if (expr.valueField && typeof expr.valueField !== 'string') {
-      errors.push(translate('business_rules.validation.condition.valueFieldMustBeString'))
+    if (expr.valueField !== undefined && expr.valueField !== null && expr.valueField !== '') {
+      if (typeof expr.valueField !== 'string') {
+        errors.push(translate('business_rules.validation.condition.valueFieldMustBeString'))
+      } else if (!isValidFieldPath(expr.valueField)) {
+        errors.push(translate('business_rules.validation.condition.invalidFieldPath', { field: expr.valueField }))
+      }
     }
   } else {
     errors.push(translate('business_rules.validation.condition.invalidStructure'))

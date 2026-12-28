@@ -90,6 +90,22 @@ describe('calculateGenerateWatchStructureChecksum', () => {
     expect(currentChecksum()).not.toBe(before)
   })
 
+  it('changes when a page starts or stops exporting generateMetadata, but not when its body changes', () => {
+    const page = path.join(pkgModule, 'frontend', 'customers', 'page.tsx')
+    write(page, 'export default function Page() { return null }\n')
+    const withoutGenerateMetadata = currentChecksum()
+
+    write(page, 'export async function generateMetadata() { return { title: "A" } }\nexport default function Page() { return null }\n')
+    const withGenerateMetadata = currentChecksum()
+    expect(withGenerateMetadata).not.toBe(withoutGenerateMetadata)
+
+    write(page, 'export async function generateMetadata() { return { title: "B" } }\nexport default function Page() { return null }\n')
+    expect(currentChecksum()).toBe(withGenerateMetadata)
+
+    write(page, 'export default function Page() { return null }\n')
+    expect(currentChecksum()).toBe(withoutGenerateMetadata)
+  })
+
   it('changes when inline page metadata changes', () => {
     write(path.join(pkgModule, 'backend', 'customers', 'people', 'page.tsx'), 'export const metadata = { nav: { label: "People" } }\nexport default function Page() { return null }\n')
     const before = currentChecksum()
@@ -563,7 +579,7 @@ describe('structured generator inputs', () => {
     expect([...result.next.records.values()].filter((record) => record.category === 'api-route')).toEqual([])
   })
 
-  it.each(['cli', 'di', 'search', 'events'] as const)(
+  it.each(['cli', 'di', 'instrumentation', 'search', 'events'] as const)(
     'retains cached standalone %s runtime inputs after source-mirror convention deletion',
     (category) => {
       const source = path.join(root, 'node_modules/pkg/src/modules/customers')

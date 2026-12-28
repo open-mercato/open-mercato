@@ -269,7 +269,7 @@ describe('a portal admin gains nothing', () => {
     expect(findWithDecryption).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
-      { customerEntityId: CUSTOMER_ENTITY_ID, tenantId: TENANT_ID, deletedAt: null },
+      { customerEntityId: CUSTOMER_ENTITY_ID, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
       expect.anything(),
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )

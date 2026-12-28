@@ -67,5 +67,34 @@ describe('bounded scoped maintenance', () => {
     await expect((async()=>{for await(const _batch of readMaintenanceBatches({execute},'"records"',['value'],['shard','id'],scope,8,['only-one'])){}})()).rejects.toThrow('resume cursor')
     expect(execute).toHaveBeenCalledTimes(1)
   })
+  test('omits organization predicate for tenant-only tables and rejects organization-scoped requests', async () => {
+    const tenantOnlyScope = { tenantId: 'tenant-a', organizationId: null, withoutOrganizationColumn: true as const }
+    const execute = jest.fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 1, value: 'before' }])
+      .mockResolvedValueOnce([{ id: 1 }])
+      .mockResolvedValueOnce([{ id: 1 }])
+      .mockResolvedValueOnce([{ verified: '1' }])
+    for await (const _batch of readMaintenanceBatches({ execute }, '"consent_subjects"', ['value'], ['id'], tenantOnlyScope)) {}
+    expect(execute.mock.calls[0][0]).not.toContain('organization_id')
+    expect(execute.mock.calls[0][1]).toEqual(['tenant-a', 1024 * 1024])
+    expect(execute.mock.calls[1][0]).not.toContain('organization_id')
+    expect(execute.mock.calls[1][1]).toEqual(['tenant-a'])
+
+    await writeMaintenanceRow({ execute }, '"consent_subjects"', ['id'], { id: 1, value: 'before' }, { value: 'after' }, tenantOnlyScope, true)
+    expect(execute.mock.calls[2][0]).not.toContain('organization_id')
+    expect(execute.mock.calls[2][1]).toEqual(['after', 1, 'tenant-a', 'before'])
+    expect(execute.mock.calls[3][0]).not.toContain('organization_id')
+    expect(execute.mock.calls[3][1]).toEqual([1, 'tenant-a', 'after'])
+
+    await verifyMaintenanceBatch({ execute }, '"consent_subjects"', ['id'], [{ row: { id: 1 }, updates: { value: 'after' } }], tenantOnlyScope)
+    expect(execute.mock.calls[4][0]).not.toContain('organization_id')
+    expect(execute.mock.calls[4][1]).toEqual(['tenant-a', 1, 1, 'after'])
+
+    const badScope = { tenantId: 'tenant-a', organizationId: 'org-a', withoutOrganizationColumn: true as const }
+    await expect((async () => { for await (const _batch of readMaintenanceBatches({ execute }, '"consent_subjects"', ['value'], ['id'], badScope)) {} })()).rejects.toThrow('without an organization column')
+    await expect(writeMaintenanceRow({ execute }, '"consent_subjects"', ['id'], { id: 1, value: 'before' }, { value: 'after' }, badScope)).rejects.toThrow('without an organization column')
+    await expect(verifyMaintenanceBatch({ execute }, '"consent_subjects"', ['id'], [{ row: { id: 1 }, updates: { value: 'after' } }], badScope)).rejects.toThrow('without an organization column')
+  })
 
 })

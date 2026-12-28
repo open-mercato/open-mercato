@@ -1,6 +1,7 @@
+import type { SubscriberContext } from '@open-mercato/events/types'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
-import { resolveOwnedCompanyForPerson } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
+import { resolveOwnedCompanyForPerson, resolveUniqueCrmPersonForUser } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
 import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -16,14 +17,15 @@ export const metadata = {
 
 export default async function handle(
   payload: unknown,
-  ctx: { resolve: <T = unknown>(name: string) => T; eventName?: string },
+  ctx: SubscriberContext,
 ): Promise<void> {
   if (!payload || typeof payload !== 'object') return
   const data = payload as Record<string, unknown>
   const eventId = typeof data.id === 'string' ? data.id : undefined
   const tenantId = typeof data.tenantId === 'string' ? data.tenantId : undefined
-  const organizationId = typeof data.organizationId === 'string' ? data.organizationId : undefined
+  const organizationId = typeof data.organizationId === 'string' ? data.organizationId : ctx.organizationId
   if (!eventId || !tenantId) return
+  if ((ctx.tenantId && ctx.tenantId !== tenantId) || (ctx.organizationId && ctx.organizationId !== organizationId)) return
 
   const em = ctx.resolve<EntityManager>('em')
 
@@ -79,6 +81,8 @@ export default async function handle(
     const customerUser = await findOneWithDecryption(em, CustomerUser, userWhere, undefined, ownScope)
 
     if (customerUser?.emailVerifiedAt && customerUser.isActive) {
+      if (customerUser.email.trim().toLowerCase() !== email.trim().toLowerCase()) return
+      if (await resolveUniqueCrmPersonForUser(em, customerUser) !== entity.id) return
       const updates: Partial<CustomerUser> = { personEntityId: entity.id, updatedAt: new Date() }
       if (!customerUser.customerEntityId) {
         const companyEntityId = await resolveOwnedCompanyForPerson(em, entity.id, ownScope)

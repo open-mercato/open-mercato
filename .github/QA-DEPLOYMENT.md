@@ -14,10 +14,11 @@ QA is not a merge gate for PRs into `main`. A PR merges when required CI is gree
 
 ## Overview
 
-There are two ways to get a QA environment:
+There are three ways to get a QA environment:
 
 1. **Dynamic preview deployments** — automatic, per-PR environments for core contributors (described below).
-2. **Slot-based deployments** — manual, shared `qa1`/`qa2`/`qa3`/`qa4` environments available to anyone (described further down).
+2. **On-demand sandbox previews** — disposable sandboxes a maintainer starts for one branch (described below).
+3. **Slot-based deployments** — manual, shared `qa1`/`qa2`/`qa3`/`qa4` environments available to anyone (described further down).
 
 ---
 
@@ -47,8 +48,34 @@ The URL is posted as a comment on the PR once the environment is ready.
 ### Notes
 
 - Preview environments use a fresh database seeded with demo data, identical to slot-based deployments.
+- Every QA slot (`qa1`–`qa4`) and dynamic preview environment MUST configure unique per-environment secrets in Dokploy: `JWT_SECRET` (32+ high-entropy bytes), `OM_INIT_SUPERADMIN_PASSWORD`, `OM_INIT_ADMIN_PASSWORD`, and `OM_INIT_EMPLOYEE_PASSWORD` (each >= 12 characters with uppercase, lowercase, digit, and symbol; never published defaults). The preview container refuses to boot when any required secret is missing, weak, or equal to a repository constant (`NEXTAUTH_SECRET` alone is not sufficient).
+- Rotate credentials across existing QA slots whenever migrating from older preview images, and do not enable `OM_WEBHOOKS_ALLOW_PRIVATE_URLS` on hosted QA or preview environments.
 - Only PRs from the main repository qualify — forks do not trigger preview deployments. Use a slot-based deployment instead (see below).
 - The preview compose file moved to `starters/docker/compose.preview.yml` (previously the repo-root `docker-compose.preview.yaml`) — the Dokploy application configuration must be updated to point at the new path when this change merges.
+
+---
+
+## On-Demand Sandbox Previews
+
+The **Deploy Preview Environment** workflow (`.github/workflows/preview-deploy.yml`) builds one branch in a disposable sandbox. The sandbox is deleted after 24 hours by default and after 168 hours (7 days) at most.
+
+Workflow logs and summaries are public, so the run shows only the sandbox name. The share link contains an access token, and it is treated as a credential together with the superadmin login.
+
+### Get the address and sign-in details
+
+A maintainer with access to the sandbox reads them on their own machine. Sign in with `npx --yes mercato-sandbox@0.1.7 login`, or load a `MERCATO_API_TOKEN` with the `sandbox:read` and `sandbox:write` scopes from your secret store. Take the sandbox name from the run summary:
+
+```bash
+npx --yes mercato-sandbox@0.1.7 sandbox exec "<sandbox name>" -- cat /workspace/.preview-access
+```
+
+The output has the share link, the superadmin email and the password. Pass them to a reviewer in a private channel. Never paste them into an issue, a pull request, a commit or a workflow, and do not run this command in a workflow.
+
+If a login or share link becomes public, delete the sandbox and start a new preview. Every preview gets its own password, link and signing secrets:
+
+```bash
+npx --yes mercato-sandbox@0.1.7 sandbox delete "<sandbox name>" --yes
+```
 
 ---
 
@@ -71,7 +98,7 @@ Each deployment spins up a **fresh database** seeded with demo data. There is no
 
 1. Go to the repository on GitHub → **Actions** tab.
 2. Select **Deploy to Dokploy QA** from the workflow list on the left.
-3. Click **Run workflow** (top right of the workflow runs table).
+3. Click **Run workflow** (top right of the workflow runs table). Leave **Use workflow from** on `main`: runs from any other branch are skipped.
 4. Fill in the inputs:
 
    | Field | Required | What to enter |
@@ -150,16 +177,24 @@ You can build and run the same image used on QA slots on your own machine using 
 
 ### Prerequisites
 
-- Docker Desktop running (required — the container spawns a PostgreSQL container via the Docker socket)
+- Docker Desktop (or Colima / Docker Engine with Compose v2) running. `starters/docker/compose.preview.yml` starts an internal PostgreSQL sidecar without mounting `/var/run/docker.sock`.
 - Access to the repository
 
 ### 1. Create a `.env.preview` file
 
-Create `.env.preview` in the repo root with at minimum:
+Create `.env.preview` in the repo root with unique per-environment values (never reuse production or shared QA credentials):
 
+```dotenv
+PREVIEW_POSTGRES_PASSWORD=<generate with: openssl rand -hex 24>
+JWT_SECRET=<generate with: openssl rand -hex 32>
+FORMS_ENCRYPTION_MASTER_KEY=<generate with: openssl rand -hex 32; retain with database>
+TENANT_DATA_ENCRYPTION_FALLBACK_KEY=<generate with: openssl rand -hex 32; retain with database>
+OM_INIT_SUPERADMIN_PASSWORD=<unique strong password, >=12 chars, upper/lower/digit/symbol>
+OM_INIT_ADMIN_PASSWORD=<unique strong password, >=12 chars, upper/lower/digit/symbol>
+OM_INIT_EMPLOYEE_PASSWORD=<unique strong password, >=12 chars, upper/lower/digit/symbol>
 ```
-NEXTAUTH_SECRET=any-random-string-at-least-32-chars
-```
+
+Setting only `NEXTAUTH_SECRET` is not enough — the preview entrypoint fails closed unless `JWT_SECRET` and all three `OM_INIT_*_PASSWORD` variables are supplied and pass policy checks. `FORMS_ENCRYPTION_MASTER_KEY` and `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` must also be supplied whenever `DATABASE_URL` is configured, including Compose. Retain both keys across app restarts and redeployments for the lifetime of that database; changing them without a key migration makes stored encrypted data unreadable. Other optional signing secrets (`OM_SECURITY_MFA_SETUP_SECRET`, `OM_HUB_OAUTH_STATE_KEY`) are generated freshly per container boot when left unset. Per-boot encryption keys are generated only for disposable databases started by the integration harness. `OM_WEBHOOKS_ALLOW_PRIVATE_URLS` and `OM_TEST_MODE` stay disabled in preview deployments.
 
 Any other app-specific secrets your tenant configuration requires can be added here too (see `apps/mercato/.env.example`).
 
@@ -173,25 +208,27 @@ The first run builds the image from scratch — expect **10–30 minutes** befor
 
 ### 3. Open the app
 
-Once you see `ready` in the logs, open:
+The preview port binds to loopback (`127.0.0.1:5000`) by default. Once you see `ready` in the logs, open:
 
 ```
-http://localhost:5000/backend
+http://127.0.0.1:5000/backend
 ```
+
+Sign in with the email/password you configured in `.env.preview` (for example `admin@acme.com` with `OM_INIT_ADMIN_PASSWORD`).
 
 ### 4. Stop and clean up
 
 ```bash
-docker compose --project-directory . -f starters/docker/compose.preview.yml down
+docker compose --project-directory . -f starters/docker/compose.preview.yml down -v
 ```
 
-> The container manages its own PostgreSQL instance internally — there are no external volumes to clean up.
+> The compose stack runs an internal PostgreSQL service on an isolated bridge network with no host port exposure and no Docker socket mount.
 
 ### Notes
 
 - The `.env.preview` file is gitignored by default and should **never be committed**.
-- On Linux, the `host.docker.internal` hostname resolves automatically via `extra_hosts`. On macOS and Windows, Docker Desktop handles it natively.
-- If the container exits immediately, run with `docker compose logs preview-app` to see the startup error.
+- To bind a different local port, set `PREVIEW_PORT` in `.env.preview`. Keep `PREVIEW_BIND_HOST=127.0.0.1` for local use.
+- If the container exits immediately, run with `docker compose --project-directory . -f starters/docker/compose.preview.yml logs preview-app` to see the preflight or startup error.
 
 ---
 

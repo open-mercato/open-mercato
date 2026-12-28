@@ -4,6 +4,7 @@ import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CommunicationChannel } from '../data/entities'
+import { bumpChannelLifecycleGeneration } from './lifecycle-generation'
 
 /**
  * What a delete records about the owner's other channels so its undo can tell a
@@ -72,6 +73,7 @@ function holdsSameConnection(
     )
   }
   return (
+    (candidate.channelType === undefined || restored.channelType === undefined || candidate.channelType === restored.channelType) &&
     restoredIdentifier !== null &&
     candidateIdentifier !== null &&
     restoredIdentifier.toLowerCase() === candidateIdentifier.toLowerCase()
@@ -172,16 +174,17 @@ export async function assertChannelRestorable(
 export async function restoreDeletedChannel(
   em: EntityManager,
   target: { channelId: string; tenantId: string } & ChannelRestoreRecord,
-): Promise<void> {
+): Promise<CommunicationChannel | null> {
   const where = { id: target.channelId, tenantId: target.tenantId }
   const decryptionScope = { tenantId: target.tenantId, organizationId: null }
   const located = await findOneWithDecryption(em, CommunicationChannel, where, undefined, decryptionScope)
-  if (!located) return
-  await withAdvisoryXactLock(em, channelConnectionLockKey(target.tenantId, located.userId ?? null), async (txEm) => {
+  if (!located) return null
+  return withAdvisoryXactLock(em, channelConnectionLockKey(target.tenantId, located.userId ?? null), async (txEm) => {
     const channel = await findOneWithDecryption(txEm, CommunicationChannel, where, undefined, decryptionScope)
-    if (!channel || !channel.deletedAt) return
+    if (!channel || !channel.deletedAt) return null
     await assertChannelRestorable(txEm, channel, target)
-    channel.deletedAt = null
+    bumpChannelLifecycleGeneration(channel, { deletedAt: null })
     await txEm.flush()
+    return channel
   })
 }

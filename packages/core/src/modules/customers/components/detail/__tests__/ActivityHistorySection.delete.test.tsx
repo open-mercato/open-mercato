@@ -4,7 +4,7 @@
 import * as React from 'react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { act, waitFor } from '@testing-library/react'
-import { clearAllOperations, markUndoSuccess, pushOperation } from '@open-mercato/ui/backend/operations/store'
+import { clearAllOperations, markUndoSuccess, pushOperation, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 import { ActivityHistorySection } from '../ActivityHistorySection'
 import type { InteractionSummary } from '../types'
 
@@ -94,6 +94,7 @@ describe('ActivityHistorySection delete flow', () => {
     confirmMock.mockClear()
     confirmMock.mockResolvedValue(true)
     act(() => {
+      setOperationOwner('user', { tenantId: 'tenant', organizationId: 'organization' })
       clearAllOperations()
     })
   })

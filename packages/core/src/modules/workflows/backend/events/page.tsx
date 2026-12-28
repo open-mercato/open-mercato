@@ -1,5 +1,6 @@
 "use client"
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import * as React from 'react'
 import Link from 'next/link'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
@@ -7,10 +8,11 @@ import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useQuery } from '@tanstack/react-query'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { getWorkflowListPageBounds } from '../../data/pagination'
 
 type WorkflowEvent = {
@@ -39,16 +41,22 @@ type EventsResponse = {
 }
 
 export default function WorkflowEventsPage() {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedWorkflowEventsPage key={scopeVersion} scopeVersion={scopeVersion} />
+}
+
+function ScopedWorkflowEventsPage({ scopeVersion }: { scopeVersion: number }) {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(50)
   const [total, setTotal] = React.useState(0)
   const { lastAccessiblePage, reachableTotal, totalPages } = getWorkflowListPageBounds(total, pageSize)
   const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const t = useT()
+  const locale = useLocale()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['workflows', 'events', filterValues, page],
+    queryKey: ['workflows', 'events', filterValues, page, scopeVersion],
     queryFn: async () => {
       const params = new URLSearchParams()
       params.set('page', page.toString())
@@ -144,7 +152,7 @@ export default function WorkflowEventsPage() {
       accessorKey: 'occurredAt',
       cell: ({ row }) => (
         <div className="text-sm">
-          {new Date(row.original.occurredAt).toLocaleString()}
+          {formatDisplayDateTime(row.original.occurredAt, locale)}
         </div>
       ),
     },
@@ -239,7 +247,7 @@ export default function WorkflowEventsPage() {
       header: t('workflows.events.fields.eventData'),
       cell: ({ row }) => (
         <div className="text-xs text-muted-foreground max-w-xs truncate">
-          {JSON.stringify(row.original.eventData).substring(0, 50)}...
+          {(JSON.stringify(row.original.eventData) ?? '').substring(0, 50)}...
         </div>
       ),
     },

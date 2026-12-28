@@ -1,16 +1,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { Module } from '@open-mercato/shared/modules/registry'
 import { hasFeature } from '@open-mercato/shared/security/features'
-import { z } from 'zod'
 import {
   CustomerRoleAcl,
 } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { findCustomerRolesForGrant } from './customerRoleSlugs'
-
-const declaredCustomerRoleFeaturesSchema = z.record(
-  z.string().trim().min(1),
-  z.array(z.string().trim().min(1)),
-)
+import { parseDeclaredCustomerRoleFeatures } from '@open-mercato/shared/modules/customerRoleFeatureDeclarations'
 
 export type CustomerRoleAclSyncEntry = {
   roleSlug: string
@@ -29,9 +24,9 @@ export function collectDefaultCustomerRoleFeatures(modules: Module[]): Record<st
   for (const mod of modules) {
     const declared = mod.setup?.defaultCustomerRoleFeatures
     if (!declared) continue
-    const parsed = declaredCustomerRoleFeaturesSchema.safeParse(declared)
-    if (!parsed.success) continue
-    for (const [roleSlug, features] of Object.entries(parsed.data)) {
+    const parsed = parseDeclaredCustomerRoleFeatures(declared)
+    if (!parsed) continue
+    for (const [roleSlug, features] of Object.entries(parsed)) {
       if (!features.length) continue
       const bucket = featuresByRole.get(roleSlug) ?? new Set<string>()
       for (const feature of features) bucket.add(feature)

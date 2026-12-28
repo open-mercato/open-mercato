@@ -25,6 +25,7 @@ import {
   type PromotionFormValues,
 } from '../../../components/promotionFormFields'
 import { RuleTreeBuilder } from '../../../components/RuleTreeBuilder'
+import { PromotionSummaryMetrics, usePromotionSummaries } from '../../../components/PromotionSummary'
 import { promotionCalendarDate } from '../../../components/promotionDates'
 
 type PromotionDetailResponse = {
@@ -60,6 +61,8 @@ export default function PromotionDetailPage({ params }: { params?: { id?: string
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [notFound, setNotFound] = React.useState(false)
   const [reloadToken, setReloadToken] = React.useState(0)
+  const [treeRevision, setTreeRevision] = React.useState(0)
+  const summaries = usePromotionSummaries(record?.id ?? '', reloadToken + treeRevision)
 
   const schema = React.useMemo(() => createPromotionFormSchema(t), [t])
   const fields = React.useMemo(() => createPromotionFormFields(t), [t])
@@ -142,6 +145,11 @@ export default function PromotionDetailPage({ params }: { params?: { id?: string
         description={t('promotions.detail.description', 'Edit promotion details and its rule tree.')}
       />
       <PageBody className="space-y-8">
+        <section className="space-y-3">
+          <h2 className="text-lg font-semibold text-foreground">{t('promotions.summary.title', 'Usage and details')}</h2>
+          <PromotionSummaryMetrics summary={summaries?.get(record.id)} pending={summaries === null} showCodeUsage />
+        </section>
+
         <CrudForm<PromotionFormValues>
           fields={fields}
           groups={groups}
@@ -180,7 +188,10 @@ export default function PromotionDetailPage({ params }: { params?: { id?: string
           <RuleTreeBuilder
             promotionId={record.id}
             refreshSignal={reloadToken}
-            onSaved={refreshRecord}
+            onSaved={async () => {
+              await refreshRecord()
+              setTreeRevision((value) => value + 1)
+            }}
           />
         </section>
       </PageBody>

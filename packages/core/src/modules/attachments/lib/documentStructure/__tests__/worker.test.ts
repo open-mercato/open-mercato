@@ -109,6 +109,7 @@ function seed(
     requiresOcr?: boolean
     tenantId?: string | null
     organizationId?: string | null
+    storageMetadata?: Record<string, unknown> | null
   },
 ) {
   fake.table(AttachmentPartition).push({
@@ -126,6 +127,7 @@ function seed(
     fileName: options.fileName,
     mimeType: options.mimeType,
     storagePath: options.fileName,
+    storageMetadata: options.storageMetadata ?? null,
   })
 }
 
@@ -283,6 +285,19 @@ describe('document structure worker', () => {
 
     expect(outcome.kind).toBe('persisted')
     expect(liveExtractions(fake)).toHaveLength(1)
+  })
+
+  it.each(['return', 'none'])('never extracts a file stored with textExtraction %p, on demand included', async (mode) => {
+    const fake = createFakeEm()
+    seed(fake, { fileName: 'offer.txt', mimeType: 'text/plain', requiresOcr: true, storageMetadata: { textExtraction: mode } })
+    const filePath = await writeFile(`offer-${mode}.txt`, 'mail attachment text')
+    const deps = buildDeps(fake, filePath, [textEngine()])
+
+    await expect(runDocumentStructureExtraction(job, deps)).resolves.toEqual({ kind: 'disabled' })
+    await expect(runDocumentStructureExtraction({ ...job, onDemand: true, force: true }, deps)).resolves.toEqual({ kind: 'disabled' })
+
+    expect(fake.table(AttachmentDocumentExtraction)).toHaveLength(0)
+    expect(deps.resolveForPartition).not.toHaveBeenCalled()
   })
 
   it('marks unsupported types as skipped', async () => {

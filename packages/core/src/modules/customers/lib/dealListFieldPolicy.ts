@@ -22,8 +22,10 @@ export const dealListFields = [
   'pipeline_stage_id',
   'value_amount',
   'value_currency',
+  'value_mode',
   'probability',
   'expected_close_at',
+  'closed_at',
   'owner_user_id',
   'created_by_user_id',
   'source',
@@ -35,6 +37,8 @@ export const dealListFields = [
   'created_at',
   'updated_at',
 ]
+
+export const dealCalculatedValueFields = ['calculated_value_amount', 'calculated_value_currency_code']
 
 export async function prepareDealListFieldPolicy(
   query: Record<string, unknown>,

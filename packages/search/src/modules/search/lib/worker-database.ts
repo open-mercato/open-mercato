@@ -4,6 +4,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runInOwnedRequestScope, runWithRequestScopeContainer } from '@open-mercato/shared/lib/di/request-scope'
 import { resolveDeclaredDatabaseJobContext, validateDeclaredDatabaseBinding } from '@open-mercato/shared/lib/db/declarations'
 import { isDatabaseRuntimeEnabled, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { runWithWorkerCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
 
 type WorkerContainer = Awaited<ReturnType<typeof createRequestContainer>>
 type SearchWorker<T> = (job: QueuedJob<T>, context: JobContext, container: Pick<WorkerContainer, 'resolve'>) => Promise<void>
@@ -20,12 +21,14 @@ export function createSearchWorkerHandler<T>(handler: SearchWorker<T>): JobHandl
         await container.dispose()
       }
     })
-    if (!isDatabaseRuntimeEnabled()) return execute()
+    if (!isDatabaseRuntimeEnabled()) {
+      return runWithWorkerCacheTenant({ payload: job.payload, metadata: job.metadata }, execute)
+    }
     const execution = await resolveDeclaredDatabaseJobContext({ queue: context.queueName, workerIds: [], payload: job.payload, metadata: job.metadata })
     if (execution.kind === 'tenant') {
       const valid = await runWithFreshDatabaseExecutionContext({ kind: 'identity', tenantId: execution.tenantId, source: 'identity', operation: context.queueName }, () => validateDeclaredDatabaseBinding({ context: execution }, { requireValidator: true }))
       if (!valid) throw new Error('[internal] Search job tenant binding is unavailable')
     }
-    return runWithFreshDatabaseExecutionContext(execution, execute)
+    return runWithFreshDatabaseExecutionContext(execution, () => runWithWorkerCacheTenant({ databaseContext: execution }, execute))
   }
 }

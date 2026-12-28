@@ -181,6 +181,35 @@ describe('advanced filter', () => {
     ).toEqual([])
   })
 
+  it('skips incomplete conditions without dropping later conditions such as interceptor-appended scope filters', () => {
+    expect(
+      deserializeAdvancedFilter({
+        'filter[conditions][0][field]': 'status',
+        'filter[conditions][1][field]': 'owner_user_id',
+        'filter[conditions][1][op]': 'is',
+        'filter[conditions][1][value]': 'user-1',
+        'filter[conditions][1][join]': 'or',
+      }),
+    ).toEqual({
+      logic: 'and',
+      conditions: [{ id: '1', field: 'owner_user_id', operator: 'is', value: 'user-1', join: 'and' }],
+    })
+
+    expect(
+      deserializeTree({
+        'filter[v]': '2',
+        'filter[root][combinator]': 'and',
+        'filter[root][children][0][field]': 'status',
+        'filter[root][children][1][type]': 'rule',
+        'filter[root][children][1][field]': 'owner_user_id',
+        'filter[root][children][1][op]': 'is',
+        'filter[root][children][1][value]': 'user-1',
+      })?.root.children,
+    ).toEqual([
+      expect.objectContaining({ type: 'rule', field: 'owner_user_id', operator: 'is', value: 'user-1' }),
+    ])
+  })
+
   it('ignores empty values for operators that require a concrete value', () => {
     expect(
       convertAdvancedFilterToWhere({

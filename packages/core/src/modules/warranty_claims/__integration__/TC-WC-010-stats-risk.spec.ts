@@ -127,6 +127,15 @@ test.describe('TC-WC-010: warranty claim stats and risk', () => {
       expect(afterFixtures.assignedToMe).toBe(baseline.assignedToMe + 1)
       expect(afterFixtures.overdue, 'fresh API-created fixtures should not change overdue count').toBe(baseline.overdue)
 
+      // A replacement resolved without a credit is a resolution, but does
+      // not belong in the positive-amount numerator.
+      approved = await transitionAndExpect(request, adminToken, approved, 'resolved', {
+        resolutionSummary: 'Replaced at no charge',
+      })
+      const afterReplacement = await readWarrantyClaimStats(request, adminToken)
+      expect(afterReplacement.approvalTotalLast30d).toBe(afterFixtures.approvalTotalLast30d + 1)
+      expect(afterReplacement.approvedLast30d).toBe(afterFixtures.approvedLast30d)
+
       const duplicateSerial = `SER-010-DUP-${stamp}`
       const duplicatePrior = await createClaimFixture(request, adminToken, {
         claimType: 'warranty',

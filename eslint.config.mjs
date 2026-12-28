@@ -1,4 +1,4 @@
-import { createRequire } from 'node:module'
+import { builtinModules, createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import omDs from '@open-mercato/eslint-plugin-ds'
@@ -48,9 +48,28 @@ const ruleOverrides = {
   'react-hooks/static-components': 'off',
 }
 
+const storefrontUiIsolation = {
+  name: 'project/storefront-ui-isolation',
+  files: ['packages/storefront-ui/src/**/*.{ts,tsx}'],
+  ignores: ['packages/storefront-ui/src/**/__tests__/**'],
+  rules: {
+    '@next/next/no-img-element': 'off',
+    '@next/next/no-html-link-for-pages': 'off',
+    'no-restricted-imports': ['error', {
+      paths: builtinModules.map((name) => ({ name, message: 'storefront-ui is browser-only: no Node built-ins (storefront-app spec §3.2).' })),
+      patterns: [
+        { group: ['@open-mercato/*'], message: 'storefront-ui shares token names with the admin, never code (storefront-app spec §3.2).' },
+        { group: ['next', 'next/*'], message: 'storefront-ui is framework-agnostic: no next/* imports (storefront-app spec §3.2).' },
+        { group: ['node:*'], message: 'storefront-ui is browser-only: no Node built-ins (storefront-app spec §3.2).' },
+      ],
+    }],
+  },
+}
+
 export default [
   ...nextCoreWebVitals,
   { ignores },
+  storefrontUiIsolation,
   // Resolve directives for the separate design-system lint run.
   { plugins: { 'om-ds': omDs } },
   { name: 'project/rule-overrides', rules: ruleOverrides },

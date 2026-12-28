@@ -13,9 +13,12 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { dismissRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDate, formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { surfaceSsoAdminError } from '../../../../components/surfaceSsoAdminError'
+import { requiresClientSecretReentry } from '../../../../lib/config-identity'
 
 type Tab = 'general' | 'domains' | 'roles' | 'scim' | 'activity'
 
@@ -111,6 +114,8 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   const router = useRouter()
   const searchParams = useSearchParams()
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
   const [config, setConfig] = React.useState<SsoConfigDetail | null>(null)
@@ -255,7 +260,28 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   }
 
   const handleSave = async () => {
-    if (isSaving) return
+    if (isSaving || !config) return
+    const needsSecretReentry = requiresClientSecretReentry({
+      hasStoredSecret: config.hasClientSecret,
+      currentIssuer: config.issuer,
+      currentClientId: config.clientId,
+      nextIssuer: issuer,
+      nextClientId: clientId,
+    })
+    const trimmedSecret = newClientSecret.trim()
+    if (needsSecretReentry && trimmedSecret.length === 0) {
+      setSaveError(
+        t(
+          'sso.errors.clientSecretRequiredOnIdentityChange',
+          'Re-enter the client secret when changing the issuer URL or client ID.',
+        ),
+      )
+      return
+    }
+    if (newClientSecret.length > 0 && trimmedSecret.length === 0) {
+      setSaveError(t('sso.errors.clientSecretEmpty', 'Client secret cannot be blank.'))
+      return
+    }
     setIsSaving(true)
     setSaveError(null)
     try {
@@ -268,7 +294,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
         mfaAssuranceAcrValues: splitAssuranceValues(mfaAcrInput),
         mfaAssuranceAmrValues: splitAssuranceValues(mfaAmrInput),
       }
-      if (newClientSecret) payload.clientSecret = newClientSecret
+      if (trimmedSecret.length > 0) payload.clientSecret = newClientSecret
 
       await runConfigMutation(
         () => apiCallOrThrow<SsoConfigDetail>(
@@ -475,6 +501,15 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
     { id: 'activity', label: t('sso.admin.tab.activity', 'Activity') },
   ]
 
+  const requiresSecretReentry = requiresClientSecretReentry({
+    hasStoredSecret: config.hasClientSecret,
+    currentIssuer: config.issuer,
+    currentClientId: config.clientId,
+    nextIssuer: issuer,
+    nextClientId: clientId,
+  })
+  const showSecretInput = !config.hasClientSecret || showSecretField || requiresSecretReentry
+
   const isGeneralDirty = name !== (config.name ?? '')
     || issuer !== (config.issuer ?? '')
     || clientId !== (config.clientId ?? '')
@@ -599,12 +634,16 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                   <input type="text" className="w-full rounded-md border px-3 py-2 text-sm bg-muted" value={config.protocol.toUpperCase()} disabled />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium mb-1">{t('sso.admin.field.issuer', 'Issuer URL')}</label>
+                  <label htmlFor="sso-config-issuer" className="block text-sm font-medium mb-1">{t('sso.admin.field.issuer', 'Issuer URL')}</label>
                   <input
+                    id="sso-config-issuer"
                     type="url"
                     className="w-full rounded-md border px-3 py-2 text-sm"
                     value={issuer}
-                    onChange={(e) => setIssuer(e.target.value)}
+                    onChange={(e) => {
+                      setIssuer(e.target.value)
+                      setSaveError(null)
+                    }}
                   />
                 </div>
                 <div>
@@ -614,12 +653,15 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                     type="text"
                     className="w-full rounded-md border px-3 py-2 text-sm"
                     value={clientId}
-                    onChange={(e) => setClientId(e.target.value)}
+                    onChange={(e) => {
+                      setClientId(e.target.value)
+                      setSaveError(null)
+                    }}
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium mb-1">{t('sso.admin.field.clientSecret', 'Client Secret')}</label>
-                  {config.hasClientSecret && !showSecretField ? (
+                  <label htmlFor={showSecretInput ? 'sso-config-client-secret' : undefined} className="block text-sm font-medium mb-1">{t('sso.admin.field.clientSecret', 'Client Secret')}</label>
+                  {!showSecretInput ? (
                     <div className="flex items-center gap-2">
                       <span className="text-sm text-muted-foreground">{t('sso.admin.field.secretSet', 'Client secret is configured')}</span>
                       <Button type="button" variant="outline" size="sm" onClick={() => setShowSecretField(true)}>
@@ -628,13 +670,43 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                     </div>
                   ) : (
                     <PasswordInput
+                      id="sso-config-client-secret"
+                      autoComplete="new-password"
                       value={newClientSecret}
-                      onChange={(e) => setNewClientSecret(e.target.value)}
-                      placeholder={config.hasClientSecret
-                        ? t('sso.admin.field.secretPlaceholder', 'Enter new secret to replace existing')
-                        : t('sso.admin.field.secretRequired', 'Enter client secret')}
+                      onChange={(e) => {
+                        setNewClientSecret(e.target.value)
+                        setSaveError(null)
+                      }}
+                      required={requiresSecretReentry}
+                      aria-invalid={Boolean(saveError) && newClientSecret.trim().length === 0 && (requiresSecretReentry || newClientSecret.length > 0)}
+                      aria-describedby={requiresSecretReentry ? 'sso-client-secret-reentry-notice' : (config.hasClientSecret ? 'sso-client-secret-hint' : undefined)}
+                      placeholder={requiresSecretReentry
+                        ? t('sso.admin.field.secretReentryPlaceholder', 'Re-enter client secret to save issuer or client ID changes')
+                        : config.hasClientSecret
+                          ? t('sso.admin.field.secretPlaceholder', 'Enter new secret to replace existing')
+                          : t('sso.admin.field.secretRequired', 'Enter client secret')}
                     />
                   )}
+                  {requiresSecretReentry ? (
+                    <Alert
+                      id="sso-client-secret-reentry-notice"
+                      status="warning"
+                      style="lighter"
+                      size="xs"
+                      className="mt-2"
+                      data-testid="sso-client-secret-reentry-notice"
+                    >
+                      {t('sso.admin.field.secretReentryNotice', 'Issuer URL or client ID changed — re-enter the client secret to save these changes.')}
+                    </Alert>
+                  ) : config.hasClientSecret ? (
+                    <p
+                      id="sso-client-secret-hint"
+                      data-testid="sso-client-secret-hint"
+                      className="mt-1 text-xs text-muted-foreground"
+                    >
+                      {t('sso.admin.field.secretReentryHint', 'Changing the issuer URL or client ID requires re-entering the client secret.')}
+                    </p>
+                  ) : null}
                 </div>
                 <div className="space-y-3 pt-2">
                   <label className="flex items-center gap-3">
@@ -791,7 +863,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                             </p>
                             {row.challengeExpiresAt && (
                               <p className="text-muted-foreground">
-                                {t('sso.admin.domains.verification.expiresAt', 'Record valid until')}: {new Date(row.challengeExpiresAt).toLocaleString()}
+                                {t('sso.admin.domains.verification.expiresAt', 'Record valid until')}: {formatDisplayDateTime(row.challengeExpiresAt, locale, dateLocaleSettings) ?? '—'}
                               </p>
                             )}
                             {row.lastCheckResult && row.lastCheckResult !== 'verified' && (
@@ -803,7 +875,7 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
                         )}
                         {row && status === 'verified' && row.verifiedAt && (
                           <p className="text-xs text-muted-foreground">
-                            {t('sso.admin.domains.verification.verifiedAt', 'Ownership verified')}: {new Date(row.verifiedAt).toLocaleString()}
+                            {t('sso.admin.domains.verification.verifiedAt', 'Ownership verified')}: {formatDisplayDateTime(row.verifiedAt, locale, dateLocaleSettings) ?? '—'}
                           </p>
                         )}
                       </div>
@@ -847,6 +919,9 @@ export default function SsoConfigDetailPage({ params }: { params?: { id?: string
   )
 }
 
+const ROLE_OPTIONS_PAGE_SIZE = 100
+const ROLE_OPTIONS_MAX_PAGES = 20
+
 function RoleMappingsTab({
   configId,
   appRoleMappings,
@@ -876,24 +951,31 @@ function RoleMappingsTab({
 
   React.useEffect(() => {
     const loadRoles = async () => {
-      const call = await apiCall<{ items?: Array<{ id?: string | null; name?: string | null }> }>(
-        '/api/auth/roles?page=1&pageSize=50',
-        undefined,
-        { fallback: { items: [] } },
-      )
-      if (call.ok && Array.isArray(call.result?.items)) {
-        const options = call.result.items
-          .map((item) => {
-            const name = typeof item?.name === 'string' ? item.name.trim() : ''
-            if (!name || name === 'superadmin') return null
-            return { value: name, label: name }
-          })
-          .filter((opt): opt is { value: string; label: string } => !!opt)
-        setRoleOptions(options)
-        if (options.length > 0 && !localRoleInput) {
-          setLocalRoleInput(options[0].value)
+      const items: Array<{ id?: string | null; name?: string | null }> = []
+      let totalPages = 1
+      for (let page = 1; page <= Math.min(totalPages, ROLE_OPTIONS_MAX_PAGES); page += 1) {
+        const call = await apiCall<{ items?: Array<{ id?: string | null; name?: string | null }>; totalPages?: number }>(
+          `/api/auth/roles?page=${page}&pageSize=${ROLE_OPTIONS_PAGE_SIZE}`,
+          undefined,
+          { fallback: { items: [] } },
+        )
+        if (!call.ok || !Array.isArray(call.result?.items)) {
+          if (page === 1) return
+          break
         }
+        items.push(...call.result.items)
+        if (typeof call.result.totalPages === 'number' && call.result.totalPages > 0) totalPages = call.result.totalPages
       }
+      const seen = new Set<string>()
+      const options = items
+        .map((item) => {
+          const name = typeof item?.name === 'string' ? item.name.trim() : ''
+          if (!name || name === 'superadmin' || seen.has(name)) return null
+          seen.add(name)
+          return { value: name, label: name }
+        })
+        .filter((opt): opt is { value: string; label: string } => !!opt)
+      setRoleOptions(options)
     }
     loadRoles()
   }, [])
@@ -914,6 +996,7 @@ function RoleMappingsTab({
     }
     setMappings({ ...mappings, [trimmed]: localRoleInput })
     setIdpRoleInput('')
+    setLocalRoleInput('')
     setInputError('')
     setSaveError(null)
   }
@@ -976,8 +1059,9 @@ function RoleMappingsTab({
           <select
             className="w-full rounded-md border px-3 py-2 text-sm bg-background"
             value={localRoleInput}
-            onChange={(e) => setLocalRoleInput(e.target.value)}
+            onChange={(e) => { setLocalRoleInput(e.target.value); setInputError('') }}
           >
+            <option value="" disabled>{t('sso.admin.roles.error.emptyLocalRole', 'Select a local role')}</option>
             {roleOptions.map((opt) => (
               <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
@@ -1071,6 +1155,8 @@ function isGoogleIssuer(issuer?: string): boolean {
 function ScimProvisioningTab({ configId, jitEnabled, issuer, onProvisioningChange, runMutationWithContext }: { configId: string; jitEnabled: boolean; issuer?: string; onProvisioningChange: () => void; runMutationWithContext: <T>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>) => Promise<T> }) {
   const isGoogleProvider = isGoogleIssuer(issuer)
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
   const [tokens, setTokens] = React.useState<ScimTokenRow[]>([])
@@ -1272,7 +1358,7 @@ function ScimProvisioningTab({ configId, jitEnabled, issuer, onProvisioningChang
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-muted-foreground">
-                    {new Date(token.createdAt).toLocaleDateString()}
+                    {formatDisplayDate(token.createdAt, locale, dateLocaleSettings) ?? '—'}
                   </span>
                   {token.isActive && (
                     <Button variant="ghost" size="sm" onClick={() => handleRevokeToken(token.id)} className="text-destructive">
@@ -1305,7 +1391,7 @@ function ScimProvisioningTab({ configId, jitEnabled, issuer, onProvisioningChang
                 {logs.map((log) => (
                   <tr key={log.id} className="border-t">
                     <td className="px-3 py-2 text-xs text-muted-foreground whitespace-nowrap">
-                      {new Date(log.createdAt).toLocaleString()}
+                      {formatDisplayDateTime(log.createdAt, locale, dateLocaleSettings) ?? '—'}
                     </td>
                     <td className="px-3 py-2">
                       <span className="inline-flex items-center rounded px-1.5 py-0.5 text-xs font-medium bg-muted">
@@ -1338,6 +1424,8 @@ function ScimProvisioningTab({ configId, jitEnabled, issuer, onProvisioningChang
 
 function SsoActivityTab({ configId }: { configId: string }) {
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const [identities, setIdentities] = React.useState<SsoIdentityRow[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
 
@@ -1372,7 +1460,7 @@ function SsoActivityTab({ configId }: { configId: string }) {
             {identity.idpName && <span className="text-sm text-muted-foreground ml-2">({identity.idpName})</span>}
           </div>
           <span className="text-xs text-muted-foreground">
-            {identity.lastLoginAt ? new Date(identity.lastLoginAt).toLocaleString() : '—'}
+            {formatDisplayDateTime(identity.lastLoginAt, locale, dateLocaleSettings) ?? '—'}
           </span>
         </div>
       ))}
