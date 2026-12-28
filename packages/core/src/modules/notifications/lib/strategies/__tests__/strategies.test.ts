@@ -69,8 +69,14 @@ describe('emailDeliveryStrategy', () => {
     expect(sendEmailMock).not.toHaveBeenCalled()
   })
 
-  it('absorbs send failures (dispatcher must not retry on email errors)', async () => {
-    sendEmailMock.mockRejectedValue(new Error('SMTP down'))
-    await expect(emailDeliveryStrategy.deliver(ctx())).resolves.toBeUndefined()
+  it('finishes a permanent rejection without scheduling another send', async () => {
+    sendEmailMock.mockRejectedValueOnce(Object.assign(new Error('Rejected'), { transient: false }))
+    await emailDeliveryStrategy.deliver(ctx())
+    expect(sendEmailMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports handoff failures to the persistent dispatcher', async () => {
+    sendEmailMock.mockRejectedValueOnce(new Error('SMTP down'))
+    await expect(emailDeliveryStrategy.deliver(ctx())).rejects.toThrow('SMTP down')
   })
 })

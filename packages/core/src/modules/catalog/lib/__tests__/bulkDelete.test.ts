@@ -377,7 +377,7 @@ describe('deleteCatalogProductsWithProgress', () => {
     expect(() => ensureTenantScope(ctx, 'tenant-1')).not.toThrow()
     expect(() => ensureOrganizationScope(ctx, 'org-1')).not.toThrow()
     expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(
-      expect.objectContaining({ status: 403 }),
+      expect.objectContaining({ status: 404 }),
     )
   })
 
@@ -416,7 +416,7 @@ describe('deleteCatalogProductsWithProgress', () => {
     expect(() => ensureOrganizationScope(ctx, 'org-parent')).not.toThrow()
     expect(() => ensureOrganizationScope(ctx, 'org-child')).not.toThrow()
     expect(() => ensureOrganizationScope(ctx, 'org-other')).toThrow(expect.objectContaining({ status: 403 }))
-    expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(expect.objectContaining({ status: 403 }))
+    expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(expect.objectContaining({ status: 404 }))
     expect(progressService.isCancellationRequested).toHaveBeenCalledWith(
       'job-hierarchy',
       'tenant-1',
@@ -478,7 +478,7 @@ describe('deleteCatalogProductsWithProgress', () => {
     })
     expect(() => ensureOrganizationScope(ctx, 'org-a')).not.toThrow()
     expect(() => ensureOrganizationScope(ctx, 'org-b')).not.toThrow()
-    expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(expect.objectContaining({ status: 403 }))
+    expect(() => ensureTenantScope(ctx, 'tenant-2')).toThrow(expect.objectContaining({ status: 404 }))
     expect(mockInvalidateCrudCache).toHaveBeenCalledWith(
       container,
       'catalog.product',

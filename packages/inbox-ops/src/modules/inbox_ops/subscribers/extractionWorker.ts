@@ -1,3 +1,4 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -251,7 +252,8 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
       modelUsed = extraction.modelWithProvider
     } catch (llmError) {
       email.status = 'failed'
-      email.processingError = `LLM extraction failed: ${llmError instanceof Error ? llmError.message : String(llmError)}`
+      reportTelemetryError(llmError, { module: 'inbox_ops', code: 'inbox_ops.llm_extraction_failed' })
+      email.processingError = 'LLM extraction failed'
       await publish(em)
 
       try {
@@ -262,6 +264,7 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
           error: email.processingError,
         }, organizationEventScope(email))
       } catch (eventError) {
+        reportTelemetryError(eventError, { module: 'inbox_ops', code: 'inbox_ops.event_publish_failed' })
         logger.error('Failed to emit email.failed event', { err: eventError })
       }
 
@@ -544,6 +547,7 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
       const cache = resolveCache(ctx)
       await runWithCacheTenant(email.tenantId, () => invalidateCountsCache(cache, email.tenantId))
     } catch (cacheErr) {
+      reportTelemetryError(cacheErr, { module: 'inbox_ops', code: 'inbox_ops.cache_invalidation_failed' })
       logger.warn('Cache invalidation failed (non-fatal)', { err: cacheErr })
     }
 
@@ -569,6 +573,7 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
         },
       )
     } catch (msgErr) {
+      reportTelemetryError(msgErr, { module: 'inbox_ops', code: 'inbox_ops.message_record_failed' })
       logger.error('Messages integration failed (non-fatal)', { err: msgErr })
     }
 
@@ -591,6 +596,7 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
         summary: proposal.summary,
       }, organizationEventScope(email))
     } catch (eventError) {
+      reportTelemetryError(eventError, { module: 'inbox_ops', code: 'inbox_ops.event_publish_failed' })
       logger.error('Failed to emit events', { err: eventError })
     }
   } catch (err) {
@@ -600,7 +606,8 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
     const failed = await findOneWithDecryption(recovery, InboxEmail, owned(), undefined, scope)
     if (!failed) return
     failed.status = 'failed'
-    failed.processingError = err instanceof Error ? err.message : String(err)
+    reportTelemetryError(err, { module: 'inbox_ops', code: 'inbox_ops.extraction_failed' })
+    failed.processingError = 'Extraction failed'
     await publish(recovery)
 
     try {
@@ -611,6 +618,7 @@ export default async function handle(payload: EmailReceivedPayload, ctx: Resolve
         error: failed.processingError,
       }, organizationEventScope(email))
     } catch (eventError) {
+      reportTelemetryError(eventError, { module: 'inbox_ops', code: 'inbox_ops.event_publish_failed' })
       logger.error('Failed to emit email.failed event', { err: eventError })
     }
 
@@ -755,7 +763,7 @@ function buildLinkContactActionsForMatchedParticipants(
         emailAddress: m.participant.email,
         contactId: m.match!.contactId,
         contactType: m.match!.contactType || 'person',
-        contactName: m.participant.name,
+        contactName: m.match!.contactName?.trim() || m.participant.name.trim() || m.participant.email,
       }),
     }))
 }

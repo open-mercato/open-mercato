@@ -91,7 +91,7 @@ describe('wms inventory cycle count command', () => {
 
   beforeEach(() => {
     findOneWithDecryption.mockReset()
-    findWithDecryption.mockReset()
+    findWithDecryption.mockReset().mockResolvedValue([])
     ;(emitWmsEvent as jest.Mock).mockClear()
     ;(emitCrudSideEffects as jest.Mock).mockClear()
   })
@@ -110,6 +110,7 @@ describe('wms inventory cycle count command', () => {
       quantityOnHand: '5',
     }
 
+    findWithDecryption.mockImplementation(async (_em, entity) => entity === InventoryBalance && balance ? [balance] : [])
     findOneWithDecryption.mockImplementation((_em, entity) => {
       if (entity === Warehouse) {
         return {
@@ -126,9 +127,6 @@ describe('wms inventory cycle count command', () => {
           warehouse: { id: WAREHOUSE_ID },
           isActive: true,
         }
-      }
-      if (entity === InventoryBalance) {
-        return balance
       }
       if (entity === InventoryMovement) {
         return null
@@ -191,12 +189,12 @@ describe('wms inventory cycle count command', () => {
     }
 
     function mockLookups(balance: BalanceFixture | null) {
+      findWithDecryption.mockImplementation(async (_em, entity) => entity === InventoryBalance && balance ? [balance] : [])
       findOneWithDecryption.mockImplementation((_em, entity) => {
         if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
         if (entity === WarehouseLocation) {
           return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
         }
-        if (entity === InventoryBalance) return balance
         return null
       })
     }
@@ -260,7 +258,7 @@ describe('wms inventory cycle count command', () => {
       } satisfies Partial<CrudHttpError>)
 
       expect(em.transactional).toHaveBeenCalledTimes(1)
-      expect(findOneWithDecryption).toHaveBeenCalledWith(
+      expect(findWithDecryption).toHaveBeenCalledWith(
         em,
         InventoryBalance,
         {
@@ -270,10 +268,10 @@ describe('wms inventory cycle count command', () => {
           location: LOCATION_ID,
           catalogVariantId: VARIANT_ID,
           lot: null,
-          serialNumber: null,
+          $or: [{ serialNumber: null }, { serialNumber: { $re: '^[[:space:]]*$' } }],
           deletedAt: null,
         },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { limit: 2, lockMode: LockMode.PESSIMISTIC_WRITE },
         { tenantId: TENANT, organizationId: ORG },
       )
       expect(balance.quantityOnHand).toBe('15.0000')
@@ -326,8 +324,8 @@ describe('wms inventory cycle count command', () => {
         body: { error: 'stale_balance', currentOnHand: '0' },
       })
 
-      const lockedReads = findOneWithDecryption.mock.calls.flatMap(([, entity], index) =>
-        entity === InventoryBalance ? [findOneWithDecryption.mock.invocationCallOrder[index]] : [],
+      const lockedReads = findWithDecryption.mock.calls.flatMap(([, entity], index) =>
+        entity === InventoryBalance ? [findWithDecryption.mock.invocationCallOrder[index]] : [],
       )
       expect(lockedReads).toHaveLength(2)
       expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('pg_advisory_xact_lock'), expect.any(Array))
@@ -578,12 +576,12 @@ describe('wms inventory cycle count command', () => {
         quantityReserved: '0',
         quantityAllocated: '0',
       }
+      findWithDecryption.mockImplementation(async (_em, entity) => entity === InventoryBalance && balance ? [balance] : [])
       findOneWithDecryption.mockImplementation((_em, entity, where: Record<string, unknown>) => {
         if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
         if (entity === WarehouseLocation) {
           return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
         }
-        if (entity === InventoryBalance) return balance
         if (entity === InventoryMovement && where?.idempotencyKey === keyFor(storedCountedQuantity)) {
           return { id: STORED_MOVEMENT_ID, type: 'cycle_count', quantity: '-2.0000' }
         }
@@ -665,12 +663,12 @@ describe('wms inventory cycle count command', () => {
         quantityReserved: '0',
         quantityAllocated: '0',
       }
+      findWithDecryption.mockImplementation(async (_em, entity) => entity === InventoryBalance && balance ? [balance] : [])
       findOneWithDecryption.mockImplementation((_em, entity, where: Record<string, unknown> | undefined) => {
         if (entity === Warehouse) return { id: WAREHOUSE_ID, tenantId: TENANT, organizationId: ORG }
         if (entity === WarehouseLocation) {
           return { id: LOCATION_ID, tenantId: TENANT, organizationId: ORG, warehouse: { id: WAREHOUSE_ID }, isActive: true }
         }
-        if (entity === InventoryBalance) return balance
         const key = where?.idempotencyKey as { $like?: string } | string | undefined
         if (
           entity === InventoryMovement &&
@@ -681,7 +679,7 @@ describe('wms inventory cycle count command', () => {
           where?.locationTo === LOCATION_ID &&
           where?.catalogVariantId === VARIANT_ID &&
           where?.type === 'cycle_count' &&
-          where?.serialNumber === null &&
+          Array.isArray(where?.$or) && where.$or.some((condition) => condition.serialNumber === null) &&
           typeof key === 'object' &&
           key?.$like === 'movement|%'
         ) {

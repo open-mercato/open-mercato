@@ -20,6 +20,7 @@ import type { TillioCredentialsService } from '../../lib/operators-store'
 import { blockerSection, PULL_BLOCKER_MESSAGES } from '../../lib/pull-readiness'
 import { getTillioQueue, TILLIO_PULL_QUEUE } from '../../lib/queue'
 import { createTillioLock, tillioPullLockKey } from '../../lib/locking'
+import { resolveTillioRouteOrganizationId } from '../../lib/request-scope'
 
 const logger = createLogger('tillio').child({ component: 'pull-route' })
 
@@ -63,14 +64,16 @@ function resolveProgressService(container: Awaited<ReturnType<typeof createReque
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  if (!auth?.tenantId) {
     return NextResponse.json({ ok: false, code: 'unauthorized', message: 'Unauthorized' }, { status: 401 })
   }
 
   const container = await createRequestContainer()
+  const resolvedOrg = await resolveTillioRouteOrganizationId({ container, auth, request: req })
+  if (!resolvedOrg.ok) return resolvedOrg.response
   const credentialsService = container.resolve('integrationCredentialsService') as TillioCredentialsService
   const em = container.resolve('em') as EntityManager
-  const scope: IntegrationScope = { organizationId: auth.orgId, tenantId: auth.tenantId }
+  const scope: IntegrationScope = { organizationId: resolvedOrg.organizationId, tenantId: auth.tenantId }
 
   const { readiness, environment, operator } = await resolvePullContext(credentialsService, em, scope)
 
@@ -88,7 +91,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  if (!auth?.tenantId) {
     return NextResponse.json({ ok: false, code: 'unauthorized', message: 'Unauthorized' }, { status: 401 })
   }
 
@@ -99,13 +102,15 @@ export async function POST(req: Request) {
   const body = parsedBody.data
 
   const container = await createRequestContainer()
+  const resolvedOrg = await resolveTillioRouteOrganizationId({ container, auth, request: req })
+  if (!resolvedOrg.ok) return resolvedOrg.response
   const credentialsService = container.resolve('integrationCredentialsService') as TillioCredentialsService
   const progressService = resolveProgressService(container)
   const em = container.resolve('em') as EntityManager
-  const scope: IntegrationScope = { organizationId: auth.orgId, tenantId: auth.tenantId }
+  const scope: IntegrationScope = { organizationId: resolvedOrg.organizationId, tenantId: auth.tenantId }
   const progressContext = {
     tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+    organizationId: scope.organizationId,
     userId: auth.sub ?? null,
   }
 
@@ -134,7 +139,7 @@ export async function POST(req: Request) {
     auth: {
       userId: auth.sub,
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId: scope.organizationId,
     },
     input: {
       resourceKind: PHONE_CALL_RESOURCE_KIND,

@@ -8,11 +8,21 @@
  * Client consumer: `packages/ui/src/backend/injection/eventBridge.ts`
  */
 
+import { z } from 'zod'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveRequestContext } from '@open-mercato/shared/lib/api/context'
-import type { OrganizationScopeService } from '@open-mercato/shared/lib/auth/principal-service'
+import type { AuthPrincipalService, OrganizationScopeService } from '@open-mercato/shared/lib/auth/principal-service'
+import { isUuid } from '@open-mercato/shared/lib/crud/ids'
+import {
+  runDetachedFromDatabaseExecutionContext,
+  runWithFreshDatabaseExecutionContext,
+} from '@open-mercato/shared/lib/db/runtime'
+import { hasDatabaseInferredTenant } from '@open-mercato/shared/lib/events/organization-scope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { parseNumberWithDefault } from '@open-mercato/shared/lib/number'
+import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveSseConnectionBounds } from '@open-mercato/shared/lib/sse/connectionBounds'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getDeclaredEvent } from '@open-mercato/shared/modules/events'
 import {
   CROSS_PROCESS_EVENT_INSTANCE_ID,
@@ -29,19 +39,32 @@ import { projectClientEventPayload } from '../../../../client-event-payload'
 import type { EmitOptions } from '../../../../types'
 
 export const metadata = {
-  GET: { requireAuth: true },
+  GET: {
+    requireAuth: true,
+    rateLimit: {
+      points: 60,
+      duration: 60,
+      keyPrefix: 'events-stream',
+    },
+  },
 }
 
 const HEARTBEAT_INTERVAL_MS = 30_000
 const MAX_PAYLOAD_BYTES = 4096
+const DEFAULT_MAX_CONNECTIONS_PER_USER = 10
+const DEFAULT_MAX_CONNECTIONS = 1_000
+const STREAM_STATE_KEY = Symbol.for('@open-mercato/events.streamState')
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 const logger = createLogger('events').child({ component: 'stream' })
 
 type SseConnectionIdentity = {
   tenantId: string
-  organizationId: string | null
+  selectedId: string | null
+  filterIds: string[] | null
   userId: string
   roleIds: string[]
+  roleNames: string[]
 }
 
 type SseConnection = {
@@ -50,14 +73,65 @@ type SseConnection = {
   close: () => void
 }
 
+type StreamState = {
+  connections: Set<SseConnection>
+  globalTapRegistered: boolean
+}
+
+function getStreamState(): StreamState {
+  const scope = globalThis as typeof globalThis & { [STREAM_STATE_KEY]?: StreamState }
+  if (!scope[STREAM_STATE_KEY]) {
+    scope[STREAM_STATE_KEY] = {
+      connections: new Set<SseConnection>(),
+      globalTapRegistered: false,
+    }
+  }
+  return scope[STREAM_STATE_KEY]!
+}
+
+function resolveMaxConnectionsPerUser(): number {
+  return parseNumberWithDefault(
+    process.env.OM_EVENTS_SSE_MAX_CONNECTIONS_PER_USER,
+    DEFAULT_MAX_CONNECTIONS_PER_USER,
+    { integer: true, min: 1 },
+  )
+}
+
+function resolveMaxConnections(): number {
+  return parseNumberWithDefault(
+    process.env.OM_EVENTS_SSE_MAX_CONNECTIONS,
+    DEFAULT_MAX_CONNECTIONS,
+    { integer: true, min: 1 },
+  )
+}
+
+function normalizeId(input: unknown): string | null {
+  return typeof input === 'string' && input.trim().length > 0 ? input.trim() : null
+}
+
+function normalizeIdList(input: unknown): string[] {
+  if (!Array.isArray(input)) return []
+  return Array.from(new Set(
+    input
+      .filter((value): value is string => typeof value === 'string')
+      .map((value) => value.trim())
+      .filter((value) => value.length > 0),
+  )).sort((left, right) => left.localeCompare(right))
+}
+
 function normalizeRoleIds(input: unknown): string[] {
   if (!Array.isArray(input)) return []
   return Array.from(new Set(
     input
       .filter((role): role is string => typeof role === 'string')
       .map((role) => role.trim())
-      .filter((role) => role.length > 0),
+      .filter((role) => role.length > 0)
+      .map((role) => (UUID_RE.test(role) ? role.toLowerCase() : role)),
   )).sort((left, right) => left.localeCompare(right))
+}
+
+function normalizeRoleNames(input: unknown): string[] {
+  return normalizeIdList(input)
 }
 
 function resolveOrganizationScopeService(
@@ -66,13 +140,46 @@ function resolveOrganizationScopeService(
   try {
     const service = ctx.container.resolve<OrganizationScopeService>('organizationScopeService')
     return service && typeof service.resolveForRequest === 'function' ? service : null
+  } catch (error) {
+    logger.warn('Failed to resolve organizationScopeService for SSE stream', { err: error })
+    reportTelemetryError(error, {
+      module: 'events',
+      code: 'events.stream_org_scope_service_unavailable',
+    })
+    return null
+  }
+}
+
+function resolveAuthPrincipalService(
+  ctx: Awaited<ReturnType<typeof resolveRequestContext>>['ctx'],
+): AuthPrincipalService | null {
+  const container = ctx.container as unknown as {
+    hasRegistration?: (name: string) => boolean
+    resolve: <T = unknown>(name: string) => T
+  }
+  try {
+    if (typeof container.hasRegistration === 'function' && !container.hasRegistration('authPrincipalService')) {
+      return null
+    }
+    const service = container.resolve<AuthPrincipalService>('authPrincipalService')
+    return service && typeof service.resolveActiveUserRoleIds === 'function' ? service : null
   } catch {
     return null
   }
 }
 
-function normalizeId(input: unknown): string | null {
-  return typeof input === 'string' && input.trim().length > 0 ? input.trim() : null
+async function disposeContainer(container: unknown): Promise<void> {
+  const disposable = container as { dispose?: () => Promise<void> | void } | null | undefined
+  if (typeof disposable?.dispose !== 'function') return
+  try {
+    await disposable.dispose()
+  } catch (error) {
+    logger.warn('Failed to dispose SSE request container', { err: error })
+    reportTelemetryError(error, {
+      module: 'events',
+      code: 'events.stream_container_dispose_failed',
+    })
+  }
 }
 
 async function resolveConnectionIdentity(
@@ -80,36 +187,82 @@ async function resolveConnectionIdentity(
   request: Request,
 ): Promise<SseConnectionIdentity | null> {
   const canonicalTenantId = normalizeId(ctx.auth?.tenantId)
-  if (!canonicalTenantId || !ctx.auth?.sub) return null
+  const userId = normalizeId(ctx.auth?.sub)
+  if (!canonicalTenantId || !userId) return null
   const organizationScopeService = resolveOrganizationScopeService(ctx)
   if (!organizationScopeService) return null
   const scope = await organizationScopeService.resolveForRequest({ auth: ctx.auth, request })
   const tenantId = normalizeId(scope.tenantId)
-  // `selectedId` is null whenever the caller has "All organizations" selected —
-  // the default an unrestricted admin's organization switcher persists — so using
-  // it alone leaves the connection with no organization and `matchesAudience`
-  // then rejects EVERY organization-scoped event. Keep the home-organization
-  // fallback the bridge has always used; the allowed-set check below still
-  // refuses an organization the principal may not see.
-  const organizationId = normalizeId(scope.selectedId) ?? normalizeId(ctx.auth.orgId)
   if (!tenantId || tenantId !== canonicalTenantId || scope.selectionRejected) return null
-  if (organizationId && Array.isArray(scope.allowedIds) && !scope.allowedIds.includes(organizationId)) {
+
+  const selectedId = normalizeId(scope.selectedId)
+  const allowedIds = Array.isArray(scope.allowedIds) ? normalizeIdList(scope.allowedIds) : null
+  if (selectedId && allowedIds !== null && !allowedIds.includes(selectedId)) {
     return null
   }
+
+  let filterIds: string[] | null
+  if (scope.filterIds === null && allowedIds === null) {
+    filterIds = null
+  } else if (Array.isArray(scope.filterIds)) {
+    const normalizedFilterIds = normalizeIdList(scope.filterIds)
+    filterIds = allowedIds !== null
+      ? normalizedFilterIds.filter((id) => allowedIds.includes(id))
+      : normalizedFilterIds
+  } else if (selectedId) {
+    filterIds = [selectedId]
+  } else if (allowedIds !== null) {
+    filterIds = allowedIds
+  } else {
+    filterIds = []
+  }
+
+  let roleIds: string[] = []
+  // Role grants apply to one organization. A parent selection can expand to
+  // children, so use the effective audience and never guess a home organization.
+  const roleScopeOrgId = filterIds?.length === 1 ? filterIds[0] : null
+  const authPrincipalService = isUuid(roleScopeOrgId) && (!selectedId || selectedId === roleScopeOrgId)
+    ? resolveAuthPrincipalService(ctx)
+    : null
+  if (authPrincipalService && roleScopeOrgId) {
+    try {
+      const resolvedRoleIds = await authPrincipalService.resolveActiveUserRoleIds(userId, {
+        tenantId,
+        organizationId: roleScopeOrgId,
+      })
+      roleIds = normalizeRoleIds(resolvedRoleIds)
+    } catch (error) {
+      logger.warn('Failed to resolve canonical user role IDs for SSE stream', { err: error })
+      reportTelemetryError(error, {
+        module: 'events',
+        code: 'events.stream_role_resolution_failed',
+      })
+      return null
+    }
+  }
+
   return {
     tenantId,
-    organizationId,
-    userId: ctx.auth.sub,
-    roleIds: normalizeRoleIds(ctx.auth.roles),
+    selectedId,
+    filterIds,
+    userId,
+    roleIds,
+    roleNames: normalizeRoleNames(ctx.auth?.roles),
   }
+}
+
+function stringListsMatch(left: string[] | null, right: string[] | null): boolean {
+  if (left === null || right === null) return left === right
+  return left.length === right.length && left.every((value, index) => value === right[index])
 }
 
 function identitiesMatch(left: SseConnectionIdentity, right: SseConnectionIdentity): boolean {
   return left.tenantId === right.tenantId
-    && left.organizationId === right.organizationId
+    && left.selectedId === right.selectedId
+    && stringListsMatch(left.filterIds, right.filterIds)
     && left.userId === right.userId
-    && left.roleIds.length === right.roleIds.length
-    && left.roleIds.every((roleId, index) => roleId === right.roleIds[index])
+    && stringListsMatch(left.roleIds, right.roleIds)
+    && stringListsMatch(left.roleNames, right.roleNames)
 }
 
 function hasApiKeyCredentials(req: Request): boolean {
@@ -145,24 +298,33 @@ function normalizeAudience(data: Record<string, unknown>, options?: EmitOptions)
 } {
   const hasTrustedScope = options != null
     && Object.prototype.hasOwnProperty.call(options, 'tenantId')
-  const trustedTenantId = typeof options?.tenantId === 'string' && options.tenantId.trim().length > 0
-    ? options.tenantId.trim()
-    : null
-  const tenantId = hasTrustedScope
-    ? trustedTenantId
-    : (typeof data.tenantId === 'string' ? data.tenantId : null)
+  const inferredTenant = hasDatabaseInferredTenant(options)
+  const trustedTenantId = normalizeId(options?.tenantId)
+  const payloadTenantId = normalizeId(data.tenantId)
+  let tenantId = hasTrustedScope ? trustedTenantId : payloadTenantId
+
   const organizationScopes = new Set<string>()
-  const trustedOrganizationId = typeof options?.organizationId === 'string' && options.organizationId.trim().length > 0
-    ? options.organizationId.trim()
-    : null
+  const trustedOrganizationId = normalizeId(options?.organizationId)
   if (hasTrustedScope) {
     if (trustedOrganizationId) organizationScopes.add(trustedOrganizationId)
     for (const organizationId of collectStringValues(options?.organizationIds)) {
       organizationScopes.add(organizationId)
     }
+    if (inferredTenant && organizationScopes.size === 0) {
+      if (payloadTenantId && trustedTenantId && payloadTenantId.toLowerCase() !== trustedTenantId.toLowerCase()) {
+        tenantId = null
+      } else {
+        const payloadOrgId = normalizeId(data.organizationId)
+        if (payloadOrgId) organizationScopes.add(payloadOrgId)
+        for (const organizationId of collectStringValues(data.organizationIds)) {
+          organizationScopes.add(organizationId)
+        }
+      }
+    }
   } else {
-    if (typeof data.organizationId === 'string' && data.organizationId.trim().length > 0) {
-      organizationScopes.add(data.organizationId.trim())
+    const payloadOrgId = normalizeId(data.organizationId)
+    if (payloadOrgId) {
+      organizationScopes.add(payloadOrgId)
     }
     for (const organizationId of collectStringValues(data.organizationIds)) {
       organizationScopes.add(organizationId)
@@ -170,19 +332,25 @@ function normalizeAudience(data: Record<string, unknown>, options?: EmitOptions)
   }
 
   const recipientUserScopes = new Set<string>()
-  if (typeof data.recipientUserId === 'string' && data.recipientUserId.trim().length > 0) {
-    recipientUserScopes.add(data.recipientUserId.trim())
+  const recipientUserId = normalizeId(data.recipientUserId)
+  if (recipientUserId) {
+    recipientUserScopes.add(recipientUserId)
   }
   for (const userId of collectStringValues(data.recipientUserIds)) {
     recipientUserScopes.add(userId)
   }
 
   const recipientRoleScopes = new Set<string>()
-  if (typeof data.recipientRoleId === 'string' && data.recipientRoleId.trim().length > 0) {
-    recipientRoleScopes.add(data.recipientRoleId.trim())
+  const recipientRoleId = normalizeId(data.recipientRoleId)
+  if (recipientRoleId) {
+    recipientRoleScopes.add(recipientRoleId)
   }
   for (const roleId of collectStringValues(data.recipientRoleIds)) {
     recipientRoleScopes.add(roleId)
+  }
+
+  if (inferredTenant && organizationScopes.size === 0 && recipientUserScopes.size === 0) {
+    tenantId = null
   }
 
   return {
@@ -197,9 +365,11 @@ function matchesAudience(conn: SseConnection, audience: ReturnType<typeof normal
   if (!audience.tenantId) return false
   if (conn.identity.tenantId !== audience.tenantId) return false
 
-  if (audience.organizationScopes.length > 0) {
-    if (!conn.identity.organizationId) return false
-    if (!audience.organizationScopes.includes(conn.identity.organizationId)) return false
+  if (audience.organizationScopes.length > 0 && conn.identity.filterIds !== null) {
+    const orgMatched = audience.organizationScopes.some(
+      (organizationId) => conn.identity.filterIds!.includes(organizationId),
+    )
+    if (!orgMatched) return false
   }
 
   if (audience.recipientUserScopes.length > 0 && !audience.recipientUserScopes.includes(conn.identity.userId)) {
@@ -207,27 +377,25 @@ function matchesAudience(conn: SseConnection, audience: ReturnType<typeof normal
   }
 
   if (audience.recipientRoleScopes.length > 0) {
-    const roleMatched = conn.identity.roleIds.some((roleId) => audience.recipientRoleScopes.includes(roleId))
+    const roleMatched = audience.recipientRoleScopes.some((target) => {
+      if (UUID_RE.test(target)) {
+        return conn.identity.roleIds.includes(target.toLowerCase())
+      }
+      return conn.identity.roleIds.includes(target)
+        || conn.identity.roleNames.includes(target)
+    })
     if (!roleMatched) return false
   }
 
   return true
 }
 
-/**
- * Global connection registry.
- * All active SSE connections are tracked here.
- * The event bus subscriber iterates this set on each broadcast event.
- */
-const connections = new Set<SseConnection>()
-
-let globalTapRegistered = false
-
 async function broadcastEventToConnections(
   eventName: string,
   payload: Record<string, unknown>,
   options?: EmitOptions,
 ): Promise<void> {
+  const { connections } = getStreamState()
   if (!eventName || connections.size === 0) return
 
   const definition = getDeclaredEvent(eventName)
@@ -296,8 +464,9 @@ function buildTruncatedPayload(eventName: string, data: Record<string, unknown>,
  * This captures emits from all request-scoped EventBus instances.
  */
 function ensureGlobalTapSubscription(): void {
-  if (globalTapRegistered) return
-  globalTapRegistered = true
+  const state = getStreamState()
+  if (state.globalTapRegistered) return
+  state.globalTapRegistered = true
 
   registerGlobalEventTap(async (eventName, payload, options) => {
     await broadcastEventToConnections(eventName, (payload ?? {}) as Record<string, unknown>, options)
@@ -317,9 +486,9 @@ function ensureGlobalTapSubscription(): void {
     )
   }, { lane: 'browser' })
 
-  onBrowserEventTransportStateChange((state) => {
-    if (state !== 'unavailable') return
-    for (const conn of Array.from(connections)) {
+  onBrowserEventTransportStateChange((transportState) => {
+    if (transportState !== 'unavailable') return
+    for (const conn of Array.from(getStreamState().connections)) {
       conn.close()
     }
   })
@@ -330,10 +499,15 @@ export async function GET(req: Request): Promise<Response> {
     return new Response('Unauthorized', { status: 401 })
   }
   const { ctx } = await resolveRequestContext(req)
-  if (ctx.auth?.isApiKey === true) {
-    return new Response('Unauthorized', { status: 401 })
+  let initialIdentity: SseConnectionIdentity | null = null
+  try {
+    if (ctx.auth?.isApiKey === true) {
+      return new Response('Unauthorized', { status: 401 })
+    }
+    initialIdentity = await resolveConnectionIdentity(ctx, req)
+  } finally {
+    await disposeContainer(ctx.container)
   }
-  const initialIdentity = await resolveConnectionIdentity(ctx, req)
   if (!initialIdentity) {
     return new Response('Unauthorized', { status: 401 })
   }
@@ -354,6 +528,37 @@ export async function GET(req: Request): Promise<Response> {
         },
       })
     }
+  }
+
+  const { connections } = getStreamState()
+  const maxConnections = resolveMaxConnections()
+  if (connections.size >= maxConnections) {
+    return new Response('Too Many Requests', {
+      status: 429,
+      headers: {
+        'Cache-Control': 'no-store',
+        'Retry-After': '5',
+      },
+    })
+  }
+  const maxPerUser = resolveMaxConnectionsPerUser()
+  let userConnections = 0
+  for (const active of connections) {
+    if (
+      active.identity.tenantId === authorizedIdentity.tenantId
+      && active.identity.userId === authorizedIdentity.userId
+    ) {
+      userConnections += 1
+    }
+  }
+  if (userConnections >= maxPerUser) {
+    return new Response('Too Many Requests', {
+      status: 429,
+      headers: {
+        'Cache-Control': 'no-store',
+        'Retry-After': '5',
+      },
+    })
   }
 
   const encoder = new TextEncoder()
@@ -422,21 +627,51 @@ export async function GET(req: Request): Promise<Response> {
   async function revalidateAuthorization(): Promise<void> {
     if (cleanedUp || authRevalidationInFlight) return
     authRevalidationInFlight = true
-    try {
-      const validationRequest = createAuthRevalidationRequest(req)
-      const { ctx: freshCtx } = await resolveRequestContext(validationRequest)
-      if (cleanedUp) return
-      const freshIdentity = await resolveConnectionIdentity(freshCtx, validationRequest)
-      if (!freshIdentity || !identitiesMatch(authorizedIdentity, freshIdentity)) {
-        closeConnection()
-        return
+    return runDetachedFromDatabaseExecutionContext(async () => {
+      let freshContainer: unknown = null
+      try {
+        const validationRequest = createAuthRevalidationRequest(req)
+        const { ctx: freshCtx } = await resolveRequestContext(validationRequest)
+        freshContainer = freshCtx.container
+        if (cleanedUp) return
+        if (freshCtx.auth?.isApiKey === true) {
+          closeConnection()
+          return
+        }
+        const freshTenantId = normalizeId(freshCtx.auth?.tenantId)
+        if (!freshTenantId) {
+          closeConnection()
+          return
+        }
+        const freshIdentity = await runWithFreshDatabaseExecutionContext(
+          {
+            kind: 'tenant',
+            tenantId: freshTenantId,
+            source: 'api',
+            operation: 'GET /api/events/stream#revalidate',
+          },
+          () => resolveConnectionIdentity(freshCtx, validationRequest),
+        )
+        if (cleanedUp) return
+        if (!freshIdentity || !identitiesMatch(authorizedIdentity, freshIdentity)) {
+          closeConnection()
+          return
+        }
+        if (connection) connection.identity = freshIdentity
+      } catch (error) {
+        if (!cleanedUp) {
+          logger.warn('SSE authorization revalidation failed', { err: error })
+          reportTelemetryError(error, {
+            module: 'events',
+            code: 'events.stream_auth_revalidation_failed',
+          })
+          closeConnection()
+        }
+      } finally {
+        await disposeContainer(freshContainer)
+        authRevalidationInFlight = false
       }
-      if (connection) connection.identity = freshIdentity
-    } catch {
-      closeConnection()
-    } finally {
-      authRevalidationInFlight = false
-    }
+    })
   }
 
   function closeConnection(): void {
@@ -487,30 +722,33 @@ export async function GET(req: Request): Promise<Response> {
   })
 }
 
-export const openApi = {
-  GET: {
-    summary: 'Subscribe to server events via SSE (DOM Event Bridge)',
-    description: 'Server-bounded SSE connection for staff cookie or Bearer authentication that receives server-side events marked with clientBroadcast: true. API-key credentials are not accepted. Events are server-filtered by tenant, organization, recipient user, and recipient role, with periodic canonical authorization revalidation.',
-    tags: ['Events'],
-    responses: {
-      200: {
-        description: 'Event stream (text/event-stream)',
-        content: {
-          'text/event-stream': {
-            schema: {
-              type: 'object',
-              properties: {
-                id: { type: 'string', description: 'Event identifier (e.g., example.todo.created)' },
-                payload: { type: 'object', description: 'Event-specific data' },
-                timestamp: { type: 'number', description: 'Server timestamp (ms since epoch)' },
-                organizationId: { type: 'string', description: 'Organization scope' },
-              },
-            },
-          },
-        },
-      },
-      401: { description: 'Not authenticated' },
-      503: { description: 'Configured browser event transport is unavailable' },
+const sseEventSchema = z.object({
+  id: z.string().describe('Event identifier (e.g., example.todo.created)'),
+  payload: z.record(z.string(), z.unknown()).describe('Event-specific data'),
+  timestamp: z.number().describe('Server timestamp (ms since epoch)'),
+  organizationId: z.string().describe('Organization scope'),
+})
+
+const streamMethodDoc: OpenApiMethodDoc = {
+  summary: 'Subscribe to server events via SSE (DOM Event Bridge)',
+  description: 'Server-bounded SSE connection for staff cookie or Bearer authentication that receives server-side events marked with clientBroadcast: true. API-key credentials are not accepted. Events are server-filtered by tenant, organization, recipient user, and recipient role, with periodic canonical authorization revalidation.',
+  tags: ['Events'],
+  responses: [
+    {
+      status: 200,
+      description: 'Event stream (text/event-stream)',
+      mediaType: 'text/event-stream',
+      schema: sseEventSchema,
     },
-  },
+  ],
+  errors: [
+    { status: 401, description: 'Not authenticated' },
+    { status: 429, description: 'Too many active SSE connections' },
+    { status: 503, description: 'Configured browser event transport is unavailable' },
+  ],
+}
+
+export const openApi: OpenApiRouteDoc = {
+  summary: 'Staff event stream',
+  methods: { GET: streamMethodDoc },
 }
