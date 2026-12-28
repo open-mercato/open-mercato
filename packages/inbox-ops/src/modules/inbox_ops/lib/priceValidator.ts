@@ -1,3 +1,4 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EntityClass } from '@mikro-orm/core'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -87,7 +88,8 @@ export async function validatePrices(
 ): Promise<PriceDiscrepancy[]> {
   const prices = await loadPriceRows(em, actions, scope, deps)
 
-  const threshold = parseFloat(process.env.INBOX_OPS_PRICE_MISMATCH_THRESHOLD || String(DEFAULT_MISMATCH_THRESHOLD))
+  const configured = Number(process.env.INBOX_OPS_PRICE_MISMATCH_THRESHOLD?.trim() || DEFAULT_MISMATCH_THRESHOLD)
+  const threshold = Number.isFinite(configured) && configured >= 0 && configured <= 1 ? configured : DEFAULT_MISMATCH_THRESHOLD
   const discrepancies: PriceDiscrepancy[] = []
   const now = new Date()
 
@@ -173,7 +175,8 @@ export async function validatePrices(
             actionIndex: action.index,
           })
         }
-      } catch {
+      } catch (error) {
+        reportTelemetryError(error, { module: 'inbox_ops', code: 'inbox_ops.price_lookup_failed' })
         discrepancies.push(unavailable)
       }
     }
@@ -212,7 +215,10 @@ async function loadPriceRows(
   const rows = await findWithDecryption(em, deps.catalogProductPriceClass, {
     ...lookupScope,
     ...(variants.size ? { $or: [{ product }, { variant: { $in: [...variants] } }] } : { product }),
-  }, { populate: ['priceKind', 'offer'] }, lookupScope).catch(() => [])
+  }, { populate: ['priceKind', 'offer'] }, lookupScope).catch((error) => {
+    reportTelemetryError(error, { module: 'inbox_ops', code: 'inbox_ops.price_rows_failed' })
+    return []
+  })
   for (const row of rows) {
     const variantId = relationId(row.variant)
     const key = variantId ? `variant:${variantId}` : `product:${relationId(row.product)}`

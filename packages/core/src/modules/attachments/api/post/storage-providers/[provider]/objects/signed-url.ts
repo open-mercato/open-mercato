@@ -7,11 +7,16 @@ import {
   STORAGE_NAMESPACE_PATTERN,
   STORAGE_PROVIDER_SERVICE_DI_KEY,
   buildScopedStorageKey,
+  sanitizeStorageFileName,
   type StorageObjectVisibility,
   type StorageProviderService,
 } from '@open-mercato/shared/lib/storage/storage-service'
 import type { AttachmentQuotaService } from '../../../../../lib/quota-service'
-import { hasDangerousExecutableExtension } from '../../../../../lib/security'
+import {
+  canRenderInlineAttachment,
+  hasDangerousExecutableExtension,
+  isActiveContentAttachment,
+} from '../../../../../lib/security'
 import { resolveAttachmentMaxBytes } from '../../../../../lib/upload-limits'
 import {
   STORAGE_PROVIDERS_OPENAPI_TAG,
@@ -98,12 +103,15 @@ export async function POST(req: Request, ctx: RouteContext) {
       if (!parsed.data.key) {
         return NextResponse.json({ error: t('attachments.storageProviders.errors.invalidRequest', 'Object key is required for download.') }, { status: 400 })
       }
+      const safeDownloadContentType = contentType
+        ? (canRenderInlineAttachment(contentType) ? contentType.trim().toLowerCase() : 'application/octet-stream')
+        : undefined
       const signed = await client.getSignedUrl({
         key: parsed.data.key,
         namespace,
         operation: 'download',
         expiresInSeconds: expiresIn,
-        contentType,
+        contentType: safeDownloadContentType,
       })
       return NextResponse.json({
         url: signed.url,
@@ -119,9 +127,19 @@ export async function POST(req: Request, ctx: RouteContext) {
         { status: 400 },
       )
     }
-    if (hasDangerousExecutableExtension(fileName)) {
+    const safeFileName = sanitizeStorageFileName(fileName)
+    if (hasDangerousExecutableExtension(fileName) || hasDangerousExecutableExtension(safeFileName)) {
       return NextResponse.json(
         { error: t('attachments.errors.dangerousExecutable', 'Executable file types are not allowed.') },
+        { status: 400 },
+      )
+    }
+    if (
+      isActiveContentAttachment(Buffer.alloc(0), fileName, contentType ?? null) ||
+      isActiveContentAttachment(Buffer.alloc(0), safeFileName, contentType ?? null)
+    ) {
+      return NextResponse.json(
+        { error: t('attachments.errors.activeContentBlocked', 'Active content uploads are not allowed.') },
         { status: 400 },
       )
     }
@@ -160,7 +178,7 @@ export async function POST(req: Request, ctx: RouteContext) {
       namespace,
       visibility: visibility as StorageObjectVisibility,
       scope: resolved.ctx.scope,
-      fileName,
+      fileName: safeFileName,
     })
 
     const uploadToken = randomBytes(32).toString('base64url')

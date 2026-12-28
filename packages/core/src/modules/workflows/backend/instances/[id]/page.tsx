@@ -1,5 +1,6 @@
 'use client'
 
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import * as React from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -70,6 +71,11 @@ type StepInstancesResponse = {
 }
 
 export default function WorkflowInstanceDetailPage({ params }: { params?: { id?: string } }) {
+  const scopeVersion = useOrganizationScopeVersion()
+  return <ScopedWorkflowInstanceDetailPage key={scopeVersion} scopeVersion={scopeVersion} params={params} />
+}
+
+function ScopedWorkflowInstanceDetailPage({ scopeVersion, params }: { scopeVersion: number } & { params?: { id?: string } }) {
   const id = params?.id
   const t = useT()
   const locale = useLocale()
@@ -87,7 +93,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
   const canRerunStep = hasFeature(chromePayload?.grantedFeatures, 'workflows.instances.rerun_step')
 
   const { data: instance, isLoading, error } = useQuery({
-    queryKey: ['workflow-instance', id],
+    queryKey: ['workflow-instance', id, scopeVersion],
     queryFn: async () => {
       const response = await apiFetch(`/api/workflows/instances/${id}`)
       if (!response.ok) {
@@ -106,7 +112,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
   })
 
   const { data: events = [], isLoading: eventsLoading } = useQuery({
-    queryKey: ['workflow-events', instance?.id],
+    queryKey: ['workflow-events', instance?.id, scopeVersion],
     queryFn: async () => {
       const response = await apiFetch(
         `/api/workflows/events?workflowInstanceId=${instance!.id}&sortField=occurredAt&sortDir=desc&pageSize=100`
@@ -126,7 +132,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
   // them than there are events — so a long run whose early STEP_ENTERED has
   // fallen off the 100-event page still paints correctly.
   const { data: stepInstances = [], isLoading: stepsLoading } = useQuery({
-    queryKey: ['workflow-instance-steps', instance?.id],
+    queryKey: ['workflow-instance-steps', instance?.id, scopeVersion],
     queryFn: async () => {
       const response = await apiFetch(`/api/workflows/instances/${instance!.id}/steps?limit=100`)
       if (!response.ok) {
@@ -142,7 +148,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
   // a real run answers an empty report, so asking for one would be a wasted
   // round trip on every ordinary run view.
   const { data: wouldDoReport } = useQuery({
-    queryKey: ['workflow-would-do', instance?.id],
+    queryKey: ['workflow-would-do', instance?.id, scopeVersion],
     queryFn: async () => {
       const response = await apiFetch(`/api/workflows/instances/${instance!.id}/would-do?limit=100`)
       if (!response.ok) {
@@ -194,7 +200,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
   }, [instance?.id, runMutation, retryLastMutation, queryClient, id, t])
 
   const { data: workflowDefinition, isLoading: definitionLoading } = useQuery({
-    queryKey: ['workflow-definition-for-instance', instance?.definitionId],
+    queryKey: ['workflow-definition-for-instance', instance?.definitionId, scopeVersion],
     queryFn: async () => {
       const response = await apiFetch(`/api/workflows/definitions/${instance!.definitionId}`)
       if (!response.ok) {
@@ -211,7 +217,7 @@ export default function WorkflowInstanceDetailPage({ params }: { params?: { id?:
   // graph nodes navigable. The parent step that spawned each child is recorded
   // in the child's metadata.labels.parentStepId (= the parent graph node id).
   const { data: childInstances = [] } = useQuery({
-    queryKey: ['workflow-instance-children', instance?.id],
+    queryKey: ['workflow-instance-children', instance?.id, scopeVersion],
     queryFn: async () => {
       const response = await apiFetch(
         `/api/workflows/instances?parentInstanceId=${encodeURIComponent(instance!.id)}&limit=100`

@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto'
 import { signWebhookPayload } from '../sign'
 import { isWebhookTimestampWithinTolerance, verifyWebhookSignature } from '../verify'
 import { generateWebhookSecret } from '../secrets'
@@ -59,5 +60,24 @@ describe('verifyWebhookSignature', () => {
     const result = verifyWebhookSignature(msgId, String(now), body, sig, [newSecret, oldSecret])
     expect(result.valid).toBe(true)
     expect(result.matchedKeyIndex).toBe(1)
+  })
+
+  it.each(['', '   ', 'whsec_', 'whsec_!!!'])('fails closed for empty or zero-byte parsed secret %j (WHK-04)', (emptySecret) => {
+    const now = Math.floor(Date.now() / 1000)
+    const forgedZeroKeySig = `v1,${createHmac('sha256', Buffer.alloc(0)).update(`${msgId}.${now}.${body}`).digest('base64')}`
+
+    const result = verifyWebhookSignature(msgId, String(now), body, forgedZeroKeySig, [emptySecret])
+
+    expect(result).toEqual({ valid: false })
+  })
+
+  it('skips blank secrets while still matching a valid subsequent key', () => {
+    const validSecret = generateWebhookSecret()
+    const now = Math.floor(Date.now() / 1000)
+    const sig = signWebhookPayload(msgId, now, body, validSecret)
+
+    const result = verifyWebhookSignature(msgId, String(now), body, sig, ['', 'whsec_', validSecret])
+
+    expect(result).toEqual({ valid: true, matchedKeyIndex: 2 })
   })
 })

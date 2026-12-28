@@ -3,14 +3,27 @@ import { NextResponse } from 'next/server.js'
 import type { AuthContext } from '../auth/server'
 import { resolveTranslations } from '../i18n/server'
 import { createLogger } from '../logger'
-import { reportTelemetryError } from '../telemetry/runtime'
+import {
+  hasTelemetryMetricConsumer,
+  hasTelemetryRateLimitObserver,
+  recordTelemetryRateLimitEvent,
+  reportTelemetryError,
+  type TelemetryRateLimitClientKindHint,
+  type TelemetryRateLimitOutcome,
+} from '../telemetry/runtime'
 import { readRateLimitEnabled } from './config'
 import {
   RATE_LIMIT_ERROR_FALLBACK,
   RATE_LIMIT_ERROR_KEY,
+  RATE_LIMIT_FALLBACK_KEY,
   RATE_LIMIT_UNAVAILABLE_FALLBACK,
   RATE_LIMIT_UNAVAILABLE_KEY,
 } from './messages'
+import {
+  getRateLimitRequestTelemetryContext,
+  markRateLimitRequestObserved,
+  markRateLimitUnavailableObserved,
+} from './telemetryContext'
 
 export const RATE_LIMIT_ADMISSION_PROVIDER_CONTRACT_VERSION = 1 as const
 export const RATE_LIMIT_ADMISSION_PROVIDER_ENV_KEY = 'OM_RATE_LIMIT_ADMISSION_PROVIDER' as const
@@ -734,6 +747,8 @@ export async function evaluateRateLimitAdmissionGuard(
     ? provider.getPolicy(options.policyId)
     : provider.matchRoutePolicy({ method, pathname })
 
+  const routePattern = resolveAdmissionTelemetryRoutePattern(policy, method, pathname)
+
   if (!policy) {
     if (!options.policyId) {
       return { action: 'skip' }
@@ -744,7 +759,13 @@ export async function evaluateRateLimitAdmissionGuard(
       policyId: options.policyId,
       reason: 'not_configured',
     }
-    return buildUnavailableOutcome(decision, true, options.translate)
+    return buildUnavailableOutcome(decision, true, options.translate, {
+      method,
+      routePattern: null,
+      auth: options.auth,
+      subject: null,
+      deduped: false,
+    })
   }
 
   const mergedRequirements: RateLimitAdmissionPolicyRequirements | undefined =
@@ -759,7 +780,13 @@ export async function evaluateRateLimitAdmissionGuard(
       policyId: policy.policyId,
       reason: 'unsupported_policy',
     }
-    return buildUnavailableOutcome(decision, policy.failClosed !== false, options.translate)
+    return buildUnavailableOutcome(decision, policy.failClosed !== false, options.translate, {
+      method,
+      routePattern,
+      auth: options.auth,
+      subject: null,
+      deduped: false,
+    })
   }
 
   const subject = deriveAdmissionSubjectFromAuth(options.auth, policy.identityScope)
@@ -770,7 +797,13 @@ export async function evaluateRateLimitAdmissionGuard(
       policyId: policy.policyId,
       reason: 'missing_identity',
     }
-    return buildUnavailableOutcome(decision, policy.failClosed !== false, options.translate)
+    return buildUnavailableOutcome(decision, policy.failClosed !== false, options.translate, {
+      method,
+      routePattern,
+      auth: options.auth,
+      subject: null,
+      deduped: false,
+    })
   }
 
   let requestDecisions = admissionDecisionsByRequest.get(req)
@@ -789,6 +822,18 @@ export async function evaluateRateLimitAdmissionGuard(
   }
 
   if (decision.status === 'limited') {
+    if (!previousCheck) {
+      emitAdmissionRateLimitTelemetry({
+        outcome: 'limited_429',
+        policyKey: decision.policyId,
+        providerId: decision.providerId,
+        method,
+        routePattern,
+        auth: options.auth,
+        subject,
+        markObserved: true,
+      })
+    }
     const translate = await resolveTranslateFn(options.translate)
     const errorMessage = translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK)
     // Deliberately emit NO Retry-After or X-RateLimit-* headers because regional
@@ -797,7 +842,13 @@ export async function evaluateRateLimitAdmissionGuard(
     return { action: 'reject', decision, response }
   }
 
-  return buildUnavailableOutcome(decision, policy.failClosed !== false, options.translate)
+  return buildUnavailableOutcome(decision, policy.failClosed !== false, options.translate, {
+    method,
+    routePattern,
+    auth: options.auth,
+    subject,
+    deduped: Boolean(previousCheck),
+  })
 }
 
 async function checkAdmissionProvider(
@@ -862,10 +913,92 @@ async function resolveTranslateFn(
   }
 }
 
+type AdmissionTelemetryContext = {
+  method: string
+  routePattern: string | null
+  auth: AuthContext
+  subject: RateLimitAdmissionSubject | null
+  deduped: boolean
+}
+
+function normalizeAdmissionRoutePattern(pattern: string): string {
+  const normalized = normalizeAdmissionPathname(pattern)
+  if (normalized.startsWith('/api/')) return normalized.slice(4)
+  if (normalized === '/api') return '/'
+  return normalized
+}
+
+function resolveAdmissionTelemetryRoutePattern(
+  policy: RateLimitAdmissionPolicyDefinition | null,
+  method: string,
+  pathname: string,
+): string | null {
+  if (!policy?.routes || policy.routes.length === 0) return null
+  const matched = policy.routes.find((matcher) => matchAdmissionRoute(matcher, method, pathname))
+  return matched ? normalizeAdmissionRoutePattern(matched.path) : null
+}
+
+function mapAdmissionSubjectToClientTelemetry(
+  subject: RateLimitAdmissionSubject | null,
+): { clientKey: string; clientKindHint: TelemetryRateLimitClientKindHint } {
+  if (!subject) {
+    return { clientKey: RATE_LIMIT_FALLBACK_KEY, clientKindHint: 'fallback' }
+  }
+  if (subject.scope === 'api_key') {
+    return { clientKey: `api_key:${subject.apiKeyId}`, clientKindHint: 'api_key' }
+  }
+  if (subject.scope === 'user') {
+    return { clientKey: `actor:${subject.tenantId}:${subject.userId}`, clientKindHint: 'user' }
+  }
+  return { clientKey: `tenant:${subject.tenantId}`, clientKindHint: 'tenant' }
+}
+
+function emitAdmissionRateLimitTelemetry(input: {
+  outcome: TelemetryRateLimitOutcome
+  policyKey: string
+  providerId: string
+  method: string
+  routePattern: string | null
+  auth: AuthContext
+  subject: RateLimitAdmissionSubject | null
+  reason?: string
+  markObserved: boolean
+}): void {
+  const active =
+    (typeof hasTelemetryRateLimitObserver === 'function' && hasTelemetryRateLimitObserver())
+    || (typeof hasTelemetryMetricConsumer === 'function' && hasTelemetryMetricConsumer())
+  if (!active || typeof recordTelemetryRateLimitEvent !== 'function') return
+  const ctx = getRateLimitRequestTelemetryContext()
+  if (ctx?.skipApm) return
+  const { clientKey, clientKindHint } = mapAdmissionSubjectToClientTelemetry(input.subject)
+  recordTelemetryRateLimitEvent({
+    outcome: input.outcome,
+    source: 'admission',
+    policyKey: input.policyKey,
+    providerId: input.providerId,
+    route: ctx?.route ?? input.routePattern ?? '<unscoped>',
+    method: ctx?.method ?? input.method,
+    moduleId: ctx?.moduleId,
+    tenantId: ctx?.tenantId ?? input.subject?.tenantId ?? input.auth?.tenantId ?? null,
+    organizationId: ctx && ctx.organizationId !== undefined ? ctx.organizationId : (input.auth?.orgId ?? null),
+    clientKey,
+    clientKindHint,
+    reason: input.reason,
+  })
+  if (input.markObserved) {
+    if (input.outcome === 'fail_closed_503') {
+      markRateLimitUnavailableObserved()
+    } else if (input.outcome === 'limited_429') {
+      markRateLimitRequestObserved()
+    }
+  }
+}
+
 async function buildUnavailableOutcome(
   decision: Extract<RateLimitAdmissionDecision, { status: 'unavailable' }>,
   failClosed: boolean,
   providedTranslate?: (key: string, fallback: string) => string,
+  telemetryContext?: AdmissionTelemetryContext,
 ): Promise<GuardRateLimitAdmissionOutcome> {
   logger.warn('Rate-limit admission decision unavailable', {
     providerId: decision.providerId,
@@ -885,6 +1018,20 @@ async function buildUnavailableOutcome(
       },
     },
   )
+
+  if (telemetryContext && !telemetryContext.deduped) {
+    emitAdmissionRateLimitTelemetry({
+      outcome: failClosed ? 'fail_closed_503' : 'fail_open_degraded',
+      policyKey: decision.policyId,
+      providerId: decision.providerId,
+      method: telemetryContext.method,
+      routePattern: telemetryContext.routePattern,
+      auth: telemetryContext.auth,
+      subject: telemetryContext.subject,
+      reason: decision.reason,
+      markObserved: failClosed,
+    })
+  }
 
   if (!failClosed) {
     return { action: 'allow', decision }

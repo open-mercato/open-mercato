@@ -34,6 +34,7 @@ import {
   LedgerAccountType,
 } from '../../data/entities'
 import { DEFAULT_CHART_OF_ACCOUNTS_PL } from '../../lib/defaultChartOfAccounts'
+import { bindRequest } from '../../lib/idempotency'
 import { buildFakeCtx, buildFakeEm, type FakeEm } from './support/fakeEntityManager'
 
 const registerCommand = jest.fn()
@@ -358,6 +359,31 @@ describe('ledger.importDefaultChartOfAccounts', () => {
     expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
   })
 
+  it('completes the keyed import receipt with actual counts in the write transaction', async () => {
+    const command = loadImportCommand()
+    const em = buildFakeEm()
+    const scope = { tenantId: TENANT, organizationId: ORG_A }
+    seedAccountGroups(em, scope)
+    const request = bindRequest(new Request('https://example.invalid'), {
+      ...scope, operation: 'ledger.accounts.import_default_chart', receiptId: 'receipt', attemptId: 'attempt',
+    })
+    const { ctx } = buildFakeCtx(em, { ...scope, request })
+    em.execute.mockImplementationOnce(async () => {
+      expect(em.isInTransaction()).toBe(true)
+      return { affectedRows: 1 }
+    })
+    const result = await command.execute(scope, ctx)
+    expect(em.execute).toHaveBeenCalledWith(
+      expect.stringContaining('update ledger_idempotency_receipts'),
+      [200, JSON.stringify({
+        ok: true,
+        createdAccountTypeCount: result.createdAccountTypeIds.length,
+        createdAccountCount: result.createdAccountIds.length,
+      }), ORG_A, 'receipt', 'attempt', TENANT, ORG_A],
+      'run',
+    )
+  })
+
   it('undo restores an empty chart of accounts by soft-deleting exactly the imported rows', async () => {
     const command = loadImportCommand()
     const em = buildFakeEm()
@@ -386,6 +412,25 @@ describe('ledger.importDefaultChartOfAccounts', () => {
     // Soft-deleted, not hard-deleted — every row is still physically present.
     expect(em.tables.get('LedgerAccountType')).toHaveLength(TOTAL_TEMPLATE_TYPES)
     expect(em.tables.get('LedgerAccount')).toHaveLength(TOTAL_TEMPLATE_ACCOUNTS)
+  })
+
+  it('keeps the whole chart when an imported account is used by invoice settings', async () => {
+    const command = loadImportCommand()
+    const em = buildFakeEm()
+    const scope = { organizationId: ORG_A, tenantId: TENANT }
+    seedAccountGroups(em, scope)
+    const { ctx } = buildFakeCtx(em, scope)
+    const result = await command.execute(scope, ctx)
+    const logMeta = await command.buildLog({ input: scope, result, ctx })
+    const guard = jest.fn().mockRejectedValue({ status: 409 })
+    const container = { resolve: (name: string) => name === 'ledgerAccountDeletionGuard' ? guard : ctx.container.resolve(name) }
+    await expect(command.undo({
+      logEntry: { commandPayload: logMeta!.payload, ...scope },
+      ctx: { ...ctx, container },
+    })).rejects.toMatchObject({ status: 409 })
+    expect(guard).toHaveBeenCalledWith(em, scope, expect.arrayContaining(result.createdAccountIds))
+    expect(nonDeletedCount(em, LedgerAccountType, ORG_A)).toBe(TOTAL_TEMPLATE_TYPES)
+    expect(nonDeletedCount(em, LedgerAccount, ORG_A)).toBe(TOTAL_TEMPLATE_ACCOUNTS)
   })
 
   it('undo locks the imported types, then the imported accounts, for update in id order, before its guards (OQ-R2)', async () => {

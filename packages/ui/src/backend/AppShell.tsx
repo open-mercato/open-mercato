@@ -107,8 +107,6 @@ export type AppShellProps = {
    */
   initialBrand?: BackendChromeBrand | null
   email?: string
-  /** @deprecated Register the optional upgrade_actions module in the app instead. Removal is planned for v0.12 or later. earliest-removal=0.12.0 */
-  canManageUpgradeActions?: boolean
   groups: {
     id?: string
     name: string
@@ -652,7 +650,7 @@ export function AppShell(props: AppShellProps) {
   )
 }
 
-function AppShellBody({ productName, logo, initialBrand, email, canManageUpgradeActions, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, progressCompletedAutoHideMs }: AppShellProps) {
+function AppShellBody({ productName, logo, initialBrand, email, groups, rightHeaderSlot, children, sidebarCollapsedDefault = false, currentTitle, breadcrumb, version, settingsSectionTitle, settingsPathPrefixes = [], settingsSections, profileSections, profileSectionTitle, profilePathPrefixes = [], mobileSidebarSlot, hideFooter = false, progressCompletedAutoHideMs }: AppShellProps) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const t = useT()
@@ -861,11 +859,6 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
       query: searchParams?.toString() ?? '',
     }),
     [pathname, searchParams],
-  )
-
-  const layoutTopInjectionContext = React.useMemo(
-    () => canManageUpgradeActions === false ? { ...injectionContext, canManageUpgradeActions } : injectionContext,
-    [canManageUpgradeActions, injectionContext],
   )
 
   // AppShell-owned transport for the current detail record (Phase 0 / S2).
@@ -1750,7 +1743,7 @@ function AppShellBody({ productName, logo, initialBrand, email, canManageUpgrade
         </div>
         <main id="main-content" tabIndex={-1} className="flex-1 p-4 lg:p-6 mx-auto w-full max-w-screen-2xl">
           <InjectionSpot spotId={BACKEND_NAV_BADGES_INJECTION_SPOT_ID} context={injectionContext} />
-          <InjectionSpot spotId={BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID} context={layoutTopInjectionContext} />
+          <InjectionSpot spotId={BACKEND_LAYOUT_TOP_INJECTION_SPOT_ID} context={injectionContext} />
           <FlashMessages />
           <PartialIndexBanner />
           <LastOperationBanner />

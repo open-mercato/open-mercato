@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import net from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { EntitySchema } from '@mikro-orm/core'
+import { sql } from 'kysely'
 import { Client, Pool, type PoolClient } from 'pg'
 import type { BoundaryClient } from '../../src/lib/rls/runtime/pool'
 import { quoteBoundaryIdentifier } from '../../src/lib/rls/runtime/config'
@@ -17,6 +19,8 @@ import { Migration20261113160000 } from '../../src/modules/tenant_boundaries/mig
 import { registerDatabaseModuleDeclarations } from '@open-mercato/shared/lib/db/declarations'
 import { registerOrmEntityOwnership } from '@open-mercato/shared/lib/db/entityOwnership'
 import { getOrm, registerOrmEntities } from '@open-mercato/shared/lib/db/mikro'
+import { hasRoutedReadsInScope, withReadReplica } from '@open-mercato/shared/lib/db/read-routing'
+import { ReplicaAwarePostgreSqlDriver } from '@open-mercato/shared/lib/db/replica-driver'
 import { afterDatabaseMigrate, beforeDatabaseMigrate, registerDatabaseRuntimeAdapter } from '@open-mercato/shared/lib/db/runtime'
 import { currentTenantBoundaryScope, runWithTenantBoundary } from '../../src/lib/rls/runtime/scope'
 import { createPerJobWorkerHandler } from '../../../cli/src/lib/worker-job-handler'
@@ -468,6 +472,166 @@ try {
     await admin.query(`alter policy ${quoteBoundaryIdentifier(tenantPolicyName)} on ${relation} using(true)`)
     await assert.rejects(withClient(admin, (client) => rollbackTenantTablePolicies(client, manifest, role)), /canonical/)
     await reconcile()
+  })
+
+  await check('an initially unreachable read replica drains, disposes, and re-registers its tenant-boundary pool before recovering', async () => {
+    let allowReplicaConnections = false
+    const activeSockets = new Set<net.Socket>()
+    const upstreamHost = runtimeUrl.hostname || '127.0.0.1'
+    const upstreamPort = Number(runtimeUrl.port || '5432')
+    const proxy = net.createServer((clientSocket) => {
+      activeSockets.add(clientSocket)
+      clientSocket.on('close', () => activeSockets.delete(clientSocket))
+      if (!allowReplicaConnections) {
+        clientSocket.destroy()
+        return
+      }
+      const upstream = net.createConnection({ host: upstreamHost, port: upstreamPort })
+      activeSockets.add(upstream)
+      upstream.on('close', () => activeSockets.delete(upstream))
+      clientSocket.on('error', () => upstream.destroy())
+      upstream.on('error', () => clientSocket.destroy())
+      clientSocket.pipe(upstream)
+      upstream.pipe(clientSocket)
+    })
+    await new Promise<void>((resolve, reject) => {
+      proxy.once('error', reject)
+      proxy.listen(0, '127.0.0.1', () => {
+        proxy.off('error', reject)
+        resolve()
+      })
+    })
+    const address = proxy.address()
+    assert.ok(address && typeof address === 'object')
+
+    const replicaUrl = new URL(runtimeUrl.toString())
+    replicaUrl.hostname = '127.0.0.1'
+    replicaUrl.port = String(address.port)
+
+    type ReplicaRecordRow = { id: string; tenantId: string; label: string }
+    const replicaProbe = new EntitySchema<ReplicaRecordRow>({
+      name: 'RlsCatalogReplicaProbeRecord',
+      tableName: 'records',
+      schema,
+      properties: {
+        id: { type: 'uuid', primary: true },
+        tenantId: { type: 'uuid', fieldName: 'tenant_id' },
+        label: { type: 'string' },
+      },
+    })
+
+    const previousEnvironment = process.env
+    const ormStatesKey = Symbol.for('@open-mercato/shared.ormStates')
+    const runtimeStateKey = Symbol.for('@open-mercato/shared.databaseRuntime.v1')
+    const observedReplicaPools: Array<{ pool: { ended?: boolean }; disposed: boolean }> = []
+    let orm: Awaited<ReturnType<typeof getOrm>> | undefined
+
+    try {
+      delete (globalThis as Record<symbol, unknown>)[ormStatesKey]
+      delete (globalThis as Record<symbol, unknown>)[runtimeStateKey]
+      process.env = {
+        NODE_ENV: 'test',
+        OM_LOG_LEVEL: 'error',
+        DATABASE_URL: runtimeUrl.toString(),
+        DATABASE_READ_URL: replicaUrl.toString(),
+        DATABASE_READ_SOURCES: 'api',
+        DATABASE_READ_FAILURE_COOLDOWN_MS: '60000',
+        DB_POOL_ACQUIRE_TIMEOUT: '2000',
+        OM_TENANT_RLS: 'on',
+        OM_TENANT_RLS_POOL_MODE: 'direct',
+        OM_TENANT_RLS_SCHEMA: schema,
+        OM_TENANT_RLS_MANIFEST: manifestPath,
+        OM_TENANT_RLS_MAINTENANCE_DATABASE_URL: maintenanceUrl.toString(),
+      }
+      registerOrmEntities([replicaProbe])
+
+      const baseAdapter = createTenantBoundaryAdapter(
+        { enabled: true, poolMode: 'direct', schema, manifestPath },
+        process.env,
+        `${suffix}-replica-recovery`,
+      )
+      registerDatabaseRuntimeAdapter(Object.freeze({
+        ...baseAdapter,
+        configurePool: (pool, descriptor) => {
+          const lifecycle = baseAdapter.configurePool(pool, descriptor)
+          if (descriptor.id !== 'replica:0') return lifecycle
+          const record = { pool: pool as { ended?: boolean }, disposed: false }
+          observedReplicaPools.push(record)
+          return Object.freeze({
+            ready: () => lifecycle.ready(),
+            dispose: () => {
+              lifecycle.dispose()
+              record.disposed = true
+            },
+          })
+        },
+      }))
+
+      orm = await getOrm()
+      assert.ok(orm.driver instanceof ReplicaAwarePostgreSqlDriver)
+      const [replica] = orm.driver.readReplicas()
+      assert.ok(replica)
+      assert.equal(replica.health.status, 'cooling')
+      assert.equal(observedReplicaPools.length, 1)
+
+      // While the replica is cooling after failed readiness, reads fall back to primary with tenant RLS intact.
+      await runWithTenantBoundary({ kind: 'tenant', source: 'api', tenantId: tenantA }, async () => {
+        await withReadReplica(async () => {
+          const em = orm!.em.fork({ clear: true, freshEventManager: true })
+          const rows = await em.find(replicaProbe, {})
+          assert.deepEqual(rows.map((row) => row.label), ['A'])
+          const ro = await sql<{ ro: string }>`select current_setting('transaction_read_only') as ro`.execute(
+            em.getKysely({ type: 'read' }),
+          )
+          assert.equal(ro.rows[0]?.ro, 'off')
+          assert.equal(hasRoutedReadsInScope(), false)
+        }, { source: 'api' })
+      })
+
+      // Bring the replica online and run the recovery probe: old pool must drain and dispose before re-registration.
+      allowReplicaConnections = true
+      await replica.health.probe()
+      assert.equal(replica.health.status, 'healthy')
+      assert.equal(observedReplicaPools.length, 2)
+      assert.notEqual(observedReplicaPools[0].pool, observedReplicaPools[1].pool)
+      assert.equal(observedReplicaPools[0].pool.ended, true)
+      assert.equal(observedReplicaPools[0].disposed, true)
+
+      // Recovered replica serves read-only sessions and strictly enforces tenant RLS boundaries.
+      for (const [tenantId, expectedLabels] of [[tenantA, ['A']], [tenantB, ['B']]] as const) {
+        await runWithTenantBoundary({ kind: 'tenant', source: 'api', tenantId }, async () => {
+          await withReadReplica(async () => {
+            const em = orm!.em.fork({ clear: true, freshEventManager: true })
+            const ro = await sql<{ ro: string }>`select current_setting('transaction_read_only') as ro`.execute(
+              em.getKysely({ type: 'read' }),
+            )
+            assert.equal(ro.rows[0]?.ro, 'on')
+            const rows = await em.find(replicaProbe, {})
+            assert.deepEqual(rows.map((row) => row.label), expectedLabels)
+            assert.equal(hasRoutedReadsInScope(), true)
+          }, { source: 'api' })
+        })
+      }
+
+      // Absent tenant scope fails closed on the recovered replica as well.
+      await withReadReplica(async () => {
+        const em = orm!.em.fork({ clear: true, freshEventManager: true })
+        const rows = await em.find(replicaProbe, {})
+        assert.deepEqual(rows, [])
+      }, { source: 'api' })
+    } finally {
+      if (orm) {
+        await orm.close(true)
+        const states = (globalThis as Record<symbol, { runtime?: { disposeReplicaPools?: () => void; lifecycle?: { dispose(): void } } }>)[ormStatesKey]
+        states?.runtime?.disposeReplicaPools?.()
+        states?.runtime?.lifecycle?.dispose()
+      }
+      delete (globalThis as Record<symbol, unknown>)[ormStatesKey]
+      delete (globalThis as Record<symbol, unknown>)[runtimeStateKey]
+      process.env = previousEnvironment
+      for (const socket of activeSockets) socket.destroy()
+      await new Promise<void>((resolve) => proxy.close(() => resolve()))
+    }
   })
 
   await check('default startup and migration accept standalone ORM and SQL-only tables and reject inventory drift', async () => {

@@ -228,7 +228,7 @@ it.each([
   await expect(commandBus.execute(commandId, {
     ctx,
     input: { ...input, organizationId: foreignId, tenantId: otherTenantId },
-  })).rejects.toMatchObject({ status: 403 })
+  })).rejects.toMatchObject({ status: 404 })
   expect(em.findOne).not.toHaveBeenCalled()
   expect(em.begin).not.toHaveBeenCalled()
   expect(em.persist).not.toHaveBeenCalled()

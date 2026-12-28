@@ -24,7 +24,10 @@ const container = {
       }
     }
     if (name === 'rbacService') {
-      return { userHasAllFeaturesWithEntityManager: (...args: unknown[]) => userHasAllFeaturesMock(...args) }
+      return {
+        userHasAllFeaturesWithEntityManager: (...args: unknown[]) => userHasAllFeaturesMock(...args),
+        resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+      }
     }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
@@ -96,7 +99,7 @@ describe('configs.date_locale.update command', () => {
   })
 
   it('refuses to write another tenant', async () => {
-    await expect(handler().execute({ tenantId: otherTenantId, settings: next }, ctx)).rejects.toMatchObject({ status: 403 })
+    await expect(handler().execute({ tenantId: otherTenantId, settings: next }, ctx)).rejects.toMatchObject({ status: 404 })
     expect(setValueMock).not.toHaveBeenCalled()
   })
 
@@ -171,7 +174,7 @@ describe('configs.date_locale.update command', () => {
 
     it('refuses replay for another tenant', async () => {
       const otherCtx = { ...replayCtx, auth: { tenantId: otherTenantId, sub: 'user-1', orgId: null } } as unknown as CommandRuntimeContext
-      await expect(authorize('undo', otherCtx)).rejects.toMatchObject({ status: 403 })
+      await expect(authorize('undo', otherCtx)).rejects.toMatchObject({ status: 404 })
       expect(userHasAllFeaturesMock).not.toHaveBeenCalled()
     })
 

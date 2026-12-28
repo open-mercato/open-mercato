@@ -16,7 +16,7 @@ import {
 } from '../lib/integrationLabels'
 import { invalidateWmsInventoryEnricherCache } from '../lib/invalidateInventoryEnricherCache'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
-import { ensureOrganizationScope, ensureTenantScope } from './shared'
+import { ensureOrganizationScope, ensureTenantScope, translateWarehouseNotFound } from './shared'
 
 const assignmentFeatures = [['wms.manage_reservations']] as const
 
@@ -186,8 +186,9 @@ const assignWarehouseHandler: CommandHandler<
       undefined,
       scope as { organizationId: string; tenantId: string },
     )
-    if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-    ensureTenantScope(ctx, warehouse.tenantId)
+    const warehouseNotFoundMsg = await translateWarehouseNotFound()
+    if (!warehouse) throw new CrudHttpError(404, { error: warehouseNotFoundMsg })
+    ensureTenantScope(ctx, warehouse.tenantId, warehouseNotFoundMsg)
     ensureOrganizationScope(ctx, warehouse.organizationId)
     if (!warehouse.isActive) throw new CrudHttpError(422, { error: 'Warehouse is inactive.' })
 

@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { queryIndexTag, queryIndexErrorSchema, queryIndexOkSchema, queryIndexReindexRequestSchema } from './openapi'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
@@ -17,7 +20,7 @@ function invalidPartitionResponse() {
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth || !auth.tenantId || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  if (!auth || !auth.tenantId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const body = await req.json().catch(() => ({})) as any
   const entityType = String(body?.entityType || '')
   if (!entityType) return NextResponse.json({ error: 'Missing entityType' }, { status: 400 })
@@ -37,6 +40,20 @@ export async function POST(req: Request) {
   }
 
   const container = await createRequestContainer()
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(
+        error.body,
+        { status: error.status, ...(error.headers ? { headers: error.headers } : {}) },
+      )
+    }
+    throw error
+  }
+  if (!organizationId) return organizationScopeRequiredResponse()
+
   let em: any | null = null
   try {
     em = container.resolve('em')
@@ -48,7 +65,7 @@ export async function POST(req: Request) {
     req,
     auth: {
       tenantId: auth.tenantId,
-      organizationId: auth.orgId,
+      organizationId,
       userId: guardUserId,
     },
     input: {
@@ -101,7 +118,7 @@ export async function POST(req: Request) {
       message: `Reindex requested for ${entityType}`,
       entityType,
       tenantId: auth.tenantId ?? null,
-      organizationId: auth.orgId ?? null,
+      organizationId,
       details: {
         force,
         batchSize: batchSize ?? null,
@@ -117,12 +134,12 @@ export async function POST(req: Request) {
     try {
       await bus.emitEvent(
         'query_index.vectorize_purge',
-        { entityType, tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+        { entityType, tenantId: auth.tenantId ?? null, organizationId },
         {
           persistent: true,
           deliverInline: false,
           tenantId: auth.tenantId ?? null,
-          organizationId: auth.orgId ?? null,
+          organizationId,
         },
       )
     } catch {
@@ -144,16 +161,14 @@ export async function POST(req: Request) {
         if (auth.tenantId !== undefined) {
           payload.tenantId = auth.tenantId ?? null
         }
-        if (auth.orgId !== undefined) {
-          payload.organizationId = auth.orgId ?? null
-        }
+        payload.organizationId = organizationId
         if (typeof auth.sub === 'string' && auth.sub.length > 0) {
           payload.requestedByUserId = auth.sub
         }
         return bus.emitEvent(
           'query_index.reindex',
           payload,
-          { persistent: true, deliverInline: false, tenantId: auth.tenantId, organizationId: auth.orgId },
+          { persistent: true, deliverInline: false, tenantId: auth.tenantId, organizationId },
         )
       }),
     )
@@ -165,7 +180,7 @@ export async function POST(req: Request) {
         message: `Reindex queued for ${entityType}`,
         entityType,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         details: {
           force,
           batchSize: batchSize ?? null,
@@ -185,7 +200,7 @@ export async function POST(req: Request) {
         message: `Failed to queue reindex for ${entityType}`,
         entityType,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         details: {
           error: error instanceof Error ? error.message : String(error),
         },
