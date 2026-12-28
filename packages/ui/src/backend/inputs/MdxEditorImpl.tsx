@@ -5,7 +5,9 @@ import * as React from 'react'
 import {
   MDXEditor,
   type MDXEditorMethods,
+  type MdastExtension,
   type Translation,
+  addMdastExtension$,
   markdownProcessingError$,
   translation$,
   headingsPlugin,
@@ -46,6 +48,304 @@ import type { MarkdownFieldProps } from './MarkdownField'
 import { resolveMarkdownCodeBlockLanguages } from '../markdown/codeBlockLanguages'
 
 type TranslateFn = (key: string, fallback?: string, params?: Record<string, string | number>) => string
+
+type MdastExtensionObject = Exclude<MdastExtension, ReadonlyArray<unknown>>
+type MdastTransform = NonNullable<MdastExtensionObject['transforms']>[number]
+type MdastRoot = Parameters<MdastTransform>[0]
+
+type MdxJsxAttributeValueExpression = {
+  type: 'mdxJsxAttributeValueExpression'
+  value: string
+}
+
+type MdxJsxAttribute = {
+  type: 'mdxJsxAttribute'
+  name: string
+  value?: string | MdxJsxAttributeValueExpression | null
+}
+
+type MdxJsxExpressionAttribute = {
+  type: 'mdxJsxExpressionAttribute'
+  value: string
+}
+
+type MdxJsxAnyAttribute = MdxJsxAttribute | MdxJsxExpressionAttribute
+
+type MdastNodeLike = {
+  type: string
+  name?: string | null
+  value?: string
+  attributes?: MdxJsxAnyAttribute[]
+  children?: MdastNodeLike[]
+}
+
+type AstContext = 'flow' | 'phrasing'
+
+const INLINE_FORMATTING_TAGS = new Set(['u', 'code', 'sup', 'sub'])
+const ALLOWED_HTML_FORMATTING_TOKENS = new Set([
+  '<u>',
+  '</u>',
+  '<code>',
+  '</code>',
+  '<sup>',
+  '</sup>',
+  '<sub>',
+  '</sub>',
+])
+const ALLOWED_IMAGE_ATTRIBUTES = new Set(['src', 'alt', 'title', 'width', 'height'])
+const DIMENSION_ATTRIBUTE_PATTERN = /^\d+(?:\.\d+)?(?:px)?$/i
+const VOID_HTML_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+])
+const BLOCK_NODE_TYPES = new Set([
+  'paragraph',
+  'heading',
+  'blockquote',
+  'list',
+  'code',
+  'table',
+  'thematicBreak',
+  'definition',
+  'footnoteDefinition',
+  'yaml',
+  'toml',
+])
+const FLOW_CONTAINER_TYPES = new Set([
+  'root',
+  'blockquote',
+  'listItem',
+  'footnoteDefinition',
+])
+
+function isSafeImageSrc(rawSrc: string): boolean {
+  const trimmed = rawSrc.trim()
+  if (!trimmed) return false
+  const normalized = trimmed.replace(/[\u0000-\u001f\u007f\s]+/g, '').toLowerCase()
+  if (/^(javascript|vbscript|file):/.test(normalized)) return false
+  if (
+    normalized.startsWith('data:')
+    && !/^data:image\/(png|jpe?g|gif|webp|avif|bmp|ico)[;,]/.test(normalized)
+  ) {
+    return false
+  }
+  return true
+}
+
+function filterSafeImageAttributes(attributes: MdxJsxAnyAttribute[] | undefined): MdxJsxAttribute[] | null {
+  if (!attributes) return null
+  const filtered: MdxJsxAttribute[] = []
+  let hasValidSrc = false
+
+  for (const attr of attributes) {
+    if (attr.type !== 'mdxJsxAttribute' || typeof attr.value !== 'string') continue
+    if (!ALLOWED_IMAGE_ATTRIBUTES.has(attr.name)) continue
+    if (attr.name === 'src') {
+      if (!isSafeImageSrc(attr.value)) return null
+      hasValidSrc = true
+      filtered.push({ type: 'mdxJsxAttribute', name: 'src', value: attr.value })
+      continue
+    }
+    if (attr.name === 'width' || attr.name === 'height') {
+      const trimmed = attr.value.trim()
+      if (!DIMENSION_ATTRIBUTE_PATTERN.test(trimmed)) continue
+      filtered.push({ type: 'mdxJsxAttribute', name: attr.name, value: trimmed })
+      continue
+    }
+    filtered.push({ type: 'mdxJsxAttribute', name: attr.name, value: attr.value })
+  }
+
+  return hasValidSrc ? filtered : null
+}
+
+function formatJsxAttribute(attr: MdxJsxAnyAttribute): string {
+  if (attr.type === 'mdxJsxExpressionAttribute') {
+    return `{${attr.value}}`
+  }
+  if (attr.value === null || attr.value === undefined) {
+    return attr.name
+  }
+  if (typeof attr.value === 'string') {
+    if (attr.value.includes('"') && !attr.value.includes("'")) {
+      return `${attr.name}='${attr.value}'`
+    }
+    return `${attr.name}="${attr.value.replace(/"/g, '&quot;')}"`
+  }
+  return `${attr.name}={${attr.value.value}}`
+}
+
+function formatAttributesSuffix(attributes: MdxJsxAnyAttribute[] | undefined): string {
+  if (!attributes || attributes.length === 0) return ''
+  return ` ${attributes.map(formatJsxAttribute).join(' ')}`
+}
+
+function formatOpeningTag(tagName: string | null | undefined, attributes: MdxJsxAnyAttribute[] | undefined): string {
+  if (!tagName) return '<>'
+  return `<${tagName}${formatAttributesSuffix(attributes)}>`
+}
+
+function formatClosingTag(tagName: string | null | undefined): string {
+  if (!tagName) return '</>'
+  return `</${tagName}>`
+}
+
+function formatEmptyTag(tagName: string | null | undefined, attributes: MdxJsxAnyAttribute[] | undefined): string {
+  if (!tagName) return '<></>'
+  const suffix = formatAttributesSuffix(attributes)
+  if (VOID_HTML_TAGS.has(tagName.toLowerCase())) {
+    return `<${tagName}${suffix} />`
+  }
+  return `<${tagName}${suffix}></${tagName}>`
+}
+
+function mergeAdjacentTextNodes(nodes: MdastNodeLike[]): MdastNodeLike[] {
+  const merged: MdastNodeLike[] = []
+  for (const node of nodes) {
+    const previous = merged[merged.length - 1]
+    if (
+      previous
+      && previous.type === 'text'
+      && node.type === 'text'
+      && typeof previous.value === 'string'
+      && typeof node.value === 'string'
+    ) {
+      previous.value += node.value
+    } else {
+      merged.push(node)
+    }
+  }
+  return merged
+}
+
+function wrapPhrasingRunsInParagraphs(nodes: MdastNodeLike[]): MdastNodeLike[] {
+  const result: MdastNodeLike[] = []
+  let phrasingBuffer: MdastNodeLike[] = []
+
+  const flushPhrasing = () => {
+    if (phrasingBuffer.length === 0) return
+    result.push({
+      type: 'paragraph',
+      children: mergeAdjacentTextNodes(phrasingBuffer),
+    })
+    phrasingBuffer = []
+  }
+
+  for (const node of nodes) {
+    if (BLOCK_NODE_TYPES.has(node.type)) {
+      flushPhrasing()
+      result.push(node)
+    } else {
+      phrasingBuffer.push(node)
+    }
+  }
+  flushPhrasing()
+  return result
+}
+
+function transformNode(node: MdastNodeLike, context: AstContext): MdastNodeLike[] {
+  if (node.type === 'html') {
+    const rawHtml = typeof node.value === 'string' ? node.value : ''
+    if (context === 'phrasing' && ALLOWED_HTML_FORMATTING_TOKENS.has(rawHtml)) {
+      return [node]
+    }
+    const textNode: MdastNodeLike = { type: 'text', value: rawHtml }
+    return context === 'flow' ? [{ type: 'paragraph', children: [textNode] }] : [textNode]
+  }
+
+  if (node.type === 'mdxJsxTextElement' || node.type === 'mdxJsxFlowElement') {
+    const rawChildren = Array.isArray(node.children) ? node.children : []
+
+    if (
+      context === 'phrasing'
+      && node.type === 'mdxJsxTextElement'
+      && typeof node.name === 'string'
+      && INLINE_FORMATTING_TAGS.has(node.name)
+    ) {
+      return [{
+        ...node,
+        attributes: [],
+        children: transformChildren(rawChildren, 'phrasing'),
+      }]
+    }
+
+    if (node.name === 'img' && rawChildren.length === 0) {
+      const safeAttributes = filterSafeImageAttributes(node.attributes)
+      if (safeAttributes) {
+        return [{
+          ...node,
+          attributes: safeAttributes,
+          children: [],
+        }]
+      }
+    }
+
+    if (rawChildren.length === 0) {
+      const emptyText: MdastNodeLike = {
+        type: 'text',
+        value: formatEmptyTag(node.name, node.attributes),
+      }
+      return context === 'flow' ? [{ type: 'paragraph', children: [emptyText] }] : [emptyText]
+    }
+
+    const childContext: AstContext = node.type === 'mdxJsxFlowElement' && context === 'flow' ? 'flow' : 'phrasing'
+    const transformedChildren = transformChildren(rawChildren, childContext)
+    const openingText: MdastNodeLike = {
+      type: 'text',
+      value: formatOpeningTag(node.name, node.attributes),
+    }
+    const closingText: MdastNodeLike = {
+      type: 'text',
+      value: formatClosingTag(node.name),
+    }
+
+    if (context === 'flow') {
+      return wrapPhrasingRunsInParagraphs([openingText, ...transformedChildren, closingText])
+    }
+    return [openingText, ...transformedChildren, closingText]
+  }
+
+  if (Array.isArray(node.children)) {
+    const childContext: AstContext =
+      FLOW_CONTAINER_TYPES.has(node.type) || node.type === 'list'
+        ? 'flow'
+        : 'phrasing'
+    return [{
+      ...node,
+      children: transformChildren(node.children, childContext),
+    }]
+  }
+
+  return [node]
+}
+
+function transformChildren(children: MdastNodeLike[], context: AstContext): MdastNodeLike[] {
+  const nextChildren: MdastNodeLike[] = []
+  for (const child of children) {
+    nextChildren.push(...transformNode(child, context))
+  }
+  return context === 'phrasing' ? mergeAdjacentTextNodes(nextChildren) : nextChildren
+}
+
+export function showHtmlAsText(tree: MdastRoot): MdastRoot {
+  const root = tree as unknown as MdastNodeLike
+  if (!Array.isArray(root.children)) {
+    return tree
+  }
+  root.children = transformChildren(root.children, 'flow')
+  return tree
+}
 
 export function buildCodeMirrorPhrases(t: TranslateFn): Record<string, string> {
   return {
@@ -253,6 +553,13 @@ export default function MdxEditorImpl({ id, ariaLabelledBy, value = '', onChange
               </DiffSourceToggleWrapper>
             ),
           }),
+          {
+            init: (realm) => {
+              if (addMdastExtension$ && typeof realm?.pub === 'function') {
+                realm.pub(addMdastExtension$, { transforms: [showHtmlAsText] })
+              }
+            },
+          },
         ]}
       />}
     </div>
