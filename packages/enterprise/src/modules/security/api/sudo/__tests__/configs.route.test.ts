@@ -168,14 +168,14 @@ describe('attachSudoConfigScopeNames', () => {
     const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
       if (entity === Tenant) {
         const ids = (where.id as { $in?: string[] } | undefined)?.$in ?? []
-        return tenantsDb.filter((t) => ids.includes(t.id) && ('deletedAt' in where ? t.deletedAt === where.deletedAt : true))
+        return tenantsDb.filter((tenant) => ids.includes(tenant.id) && ('deletedAt' in where ? tenant.deletedAt === where.deletedAt : true))
       }
       if (entity === Organization) {
         const pairs = (where.$or as Array<{ id: string; tenant: { id: string; deletedAt: null } }> | undefined) ?? []
         return orgsDb.filter((org) => {
           if ('deletedAt' in where && org.deletedAt !== where.deletedAt) return false
           const orgTenantId = typeof org.tenant === 'string' ? org.tenant : org.tenant.id
-          const parentTenant = tenantsDb.find((t) => t.id === orgTenantId)
+          const parentTenant = tenantsDb.find((tenant) => tenant.id === orgTenantId)
           return pairs.some((pair) => (
             pair.id === org.id
             && pair.tenant.id === orgTenantId

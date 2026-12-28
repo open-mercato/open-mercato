@@ -244,13 +244,13 @@ describe('attachPolicyScopeNames', () => {
     const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
       if (entity === Tenant) {
         const ids = (where.id as { $in?: string[] } | undefined)?.$in ?? []
-        return tenantsDb.filter((t) => ids.includes(t.id) && t.deletedAt === where.deletedAt)
+        return tenantsDb.filter((tenant) => ids.includes(tenant.id) && tenant.deletedAt === where.deletedAt)
       }
       if (entity === Organization) {
         const pairs = (where.$or as Array<{ id: string; tenant: { id: string; deletedAt: null } }> | undefined) ?? []
         return orgsDb.filter((org) => {
           if (org.deletedAt !== where.deletedAt) return false
-          const parentTenant = tenantsDb.find((t) => t.id === org.tenant.id)
+          const parentTenant = tenantsDb.find((tenant) => tenant.id === org.tenant.id)
           return pairs.some((pair) => (
             pair.id === org.id
             && pair.tenant.id === org.tenant.id

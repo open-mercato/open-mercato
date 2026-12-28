@@ -63,6 +63,7 @@ function createContext(
             } else if (typeof query.tenant === 'object' && query.tenant !== null) {
               const tenantQuery = query.tenant as { id?: string; deletedAt?: Date | null }
               if (tenantQuery.id !== undefined && organization.tenant !== tenantQuery.id) return false
+              if ('deletedAt' in tenantQuery && tenantQuery.deletedAt !== null) return false
             }
           }
           if ('deletedAt' in query && organization.deletedAt !== query.deletedAt) return false
