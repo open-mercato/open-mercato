@@ -5,15 +5,19 @@ import { parseSeedPerfOptions, readOwnersFile } from '../options'
 import {
   advanceOrderState,
   advanceQuoteState,
+  computeLegacySalesInputsChecksum,
+  computeSalesInputsChecksum,
   createInitialState,
   decideResume,
+  isLegacySeedState,
   pendingBatchRanges,
   readSeedState,
+  STATE_FILE_NAME,
   writeSeedState,
   type SeedIdentity,
 } from '../state'
 import { emptyManifestCounts } from '../types'
-import { TEST_SCOPE } from './fixtures'
+import { makeTestContext, TEST_SCOPE } from './fixtures'
 
 const IDENTITY: SeedIdentity = {
   suite: 'sales',
@@ -116,10 +120,80 @@ describe('sales perfSeed options & checkpoint state', () => {
 
       const loaded = await readSeedState(dir)
       expect(loaded).toEqual(state)
+      expect(isLegacySeedState(loaded)).toBe(false)
       expect(Array.from(pendingBatchRanges(100, 250, 100))).toEqual([
         { start: 100, end: 200 },
         { start: 200, end: 250 },
       ])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('normalizes base-version standalone checkpoints, verifies legacy checksums, and rejects mixed/linked legacy payloads', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'sales-perf-legacy-state-'))
+    try {
+      const ctx = makeTestContext({ orderCount: 500, quoteCount: 200 })
+      const legacyChecksum = computeLegacySalesInputsChecksum({ refs: ctx.refs, encryptionEnabled: false })
+      const newChecksum = computeSalesInputsChecksum({
+        refs: ctx.refs,
+        encryptionEnabled: false,
+        referenceMode: 'standalone',
+        catalogInputs: { customers: false, catalog: false },
+        linkedPools: null,
+      })
+      expect(legacyChecksum).not.toBe(newChecksum)
+
+      const legacyPayload = {
+        version: 1,
+        identity: {
+          suite: 'sales',
+          profile: IDENTITY.profile,
+          tier: IDENTITY.tier,
+          seed: IDENTITY.seed,
+          anchor: IDENTITY.anchor,
+          scale: IDENTITY.scale,
+          tenantId: IDENTITY.tenantId,
+          organizationId: IDENTITY.organizationId,
+          orderCount: IDENTITY.orderCount,
+          quoteCount: IDENTITY.quoteCount,
+        },
+        nextOrderIndex: 120,
+        nextQuoteIndex: 15,
+        counts: { ...emptyManifestCounts(), orders: 120, quotes: 15 },
+        baseline: emptyManifestCounts(),
+        inputsChecksum: legacyChecksum,
+        startedAt: '2026-12-21T09:00:00.000Z',
+        updatedAt: '2026-12-21T09:05:00.000Z',
+        insertFinishedAt: null,
+      }
+      await writeFile(path.join(dir, STATE_FILE_NAME), `${JSON.stringify(legacyPayload, null, 2)}\n`, 'utf8')
+
+      const loaded = await readSeedState(dir)
+      expect(loaded).not.toBeNull()
+      expect(isLegacySeedState(loaded)).toBe(true)
+      expect(loaded?.identity.referenceMode).toBe('standalone')
+      expect(loaded?.progress).toEqual({ orders: 120, quotes: 15 })
+      expect(loaded?.inputsChecksum).toBe(legacyChecksum)
+
+      expect(decideResume(loaded, IDENTITY, true)).toEqual({ kind: 'resume', state: loaded })
+      expect(decideResume(loaded, { ...IDENTITY, referenceMode: 'linked' }, true).kind).toBe('error')
+
+      // Mixed checkpoint (both progress and nextOrderIndex) must be rejected
+      await writeFile(
+        path.join(dir, STATE_FILE_NAME),
+        JSON.stringify({ ...legacyPayload, progress: { orders: 120, quotes: 15 } }),
+        'utf8',
+      )
+      await expect(readSeedState(dir)).rejects.toThrow(/invalid seed checkpoint/i)
+
+      // Legacy shape claiming referenceMode: 'linked' must be rejected
+      await writeFile(
+        path.join(dir, STATE_FILE_NAME),
+        JSON.stringify({ ...legacyPayload, identity: { ...legacyPayload.identity, referenceMode: 'linked' } }),
+        'utf8',
+      )
+      await expect(readSeedState(dir)).rejects.toThrow(/invalid seed checkpoint/i)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

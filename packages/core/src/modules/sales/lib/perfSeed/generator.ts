@@ -2,8 +2,10 @@ import { E as CoreEntities } from '#generated/entities.ids.generated'
 import {
   addMoney,
   createMoney,
+  isNegativeMoney,
   maxMoney,
   multiplyMoney,
+  rescaleMoney,
   restoreMoney,
   roundMoney,
   subtractMoney,
@@ -450,22 +452,32 @@ function productCount(ctx: GeneratorContext): number {
     : ctx.profile.syntheticProductCount
 }
 
-function productForIndex(ctx: GeneratorContext, productIndex: number, currencyCode?: string): SyntheticProduct {
+function resolveProductForLine(
+  ctx: GeneratorContext,
+  productIndex: number,
+  currency: Currency,
+): { product: SyntheticProduct; unitPriceNet?: Money } {
   if (ctx.linkedProducts && ctx.linkedProducts.length > 0) {
     const linked = ctx.linkedProducts[productIndex % ctx.linkedProducts.length]
-    const upperCurrency = currencyCode?.toUpperCase()
-    const currencyPrice = upperCurrency ? linked.pricesByCurrency?.[upperCurrency] : undefined
+    const currencyPrice = linked.pricesByCurrency?.[currency.code]
+    const unitPriceNet =
+      currencyPrice && !isNegativeMoney(currencyPrice)
+        ? rescaleMoney(currencyPrice, currency, ROUND_TWO)
+        : undefined
     return {
-      productId: linked.productId,
-      variantId: linked.variantId,
-      sku: linked.sku,
-      name: linked.name,
-      description: linked.description,
-      unitPriceMinor: currencyPrice ?? linked.unitPriceMinor,
-      quantityUnit: linked.quantityUnit,
+      product: {
+        productId: linked.productId,
+        variantId: linked.variantId,
+        sku: linked.sku,
+        name: linked.name,
+        description: linked.description,
+        unitPriceMinor: linked.unitPriceMinor,
+        quantityUnit: linked.quantityUnit,
+      },
+      unitPriceNet,
     }
   }
-  return syntheticProductForIndex(ctx, productIndex)
+  return { product: syntheticProductForIndex(ctx, productIndex) }
 }
 
 export function planOrder(ctx: GeneratorContext, orderIndex: number): OrderPlan {
@@ -559,9 +571,10 @@ function computeLine(
   quantity: number,
   discountPercent: number,
   taxRatePercent: number,
+  unitPriceOverride?: Money,
 ): ComputedLine {
   const zero = zeroMoney(currency)
-  const unitPriceNet = moneyFromMinor(product.unitPriceMinor, currency)
+  const unitPriceNet = unitPriceOverride ?? moneyFromMinor(product.unitPriceMinor, currency)
   const unitTax = percentMoney(unitPriceNet, taxRatePercent)
   const unitPriceGross = addMoney(unitPriceNet, unitTax)
   const netBeforeDiscount = multiplyMoney(unitPriceNet, quantity)
@@ -653,11 +666,13 @@ export function buildOrderBatch(ctx: GeneratorContext, start: number, end: numbe
 
     const computedLines: ComputedLine[] = []
     for (let idx = 0; idx < lineCount; idx += 1) {
-      const product = productForIndex(ctx, productIndices[idx % productIndices.length], currencySpec.code)
+      const { product, unitPriceNet } = resolveProductForLine(ctx, productIndices[idx % productIndices.length], currency)
       const quantity = rng.int(1, 12)
       const discountPercent = rng.chance(0.25) ? rng.pick([5, 10, 15] as const) : 0
       const lineId = seedRecordId(ctx, 'order-line', orderIndex, idx)
-      computedLines.push(computeLine(currency, lineId, idx + 1, product, quantity, discountPercent, taxRatePercent))
+      computedLines.push(
+        computeLine(currency, lineId, idx + 1, product, quantity, discountPercent, taxRatePercent, unitPriceNet),
+      )
     }
 
     const zero = zeroMoney(currency)
@@ -1428,11 +1443,13 @@ export function buildQuoteBatch(ctx: GeneratorContext, start: number, end: numbe
 
     const computedLines: ComputedLine[] = []
     for (let idx = 0; idx < lineCount; idx += 1) {
-      const product = productForIndex(ctx, productIndices[idx % productIndices.length], currencySpec.code)
+      const { product, unitPriceNet } = resolveProductForLine(ctx, productIndices[idx % productIndices.length], currency)
       const quantity = rng.int(1, 10)
       const discountPercent = rng.chance(0.3) ? rng.pick([5, 10, 15] as const) : 0
       const lineId = seedRecordId(ctx, 'quote-line', quoteIndex, idx)
-      computedLines.push(computeLine(currency, lineId, idx + 1, product, quantity, discountPercent, taxRatePercent))
+      computedLines.push(
+        computeLine(currency, lineId, idx + 1, product, quantity, discountPercent, taxRatePercent, unitPriceNet),
+      )
     }
 
     const zero = zeroMoney(currency)

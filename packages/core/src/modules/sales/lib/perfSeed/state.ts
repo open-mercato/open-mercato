@@ -1,3 +1,5 @@
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
 import { z } from 'zod'
 import {
   advanceSeedState,
@@ -11,7 +13,6 @@ import {
   linkedPoolsFingerprint,
   markInsertFinished,
   pendingBatchRanges,
-  readSeedState as readSharedSeedState,
   resolveResumeAnchor,
   seedIdentityBaseSchema,
   STATE_FILE_NAME,
@@ -75,6 +76,41 @@ export const seedStateSchema = createSeedStateSchema({
 })
 
 export type SeedState = z.infer<typeof seedStateSchema>
+
+const legacySeedIdentitySchema = seedIdentityBaseSchema.extend({
+  suite: z.literal('sales'),
+  orderCount: z.number().int().positive(),
+  quoteCount: z.number().int().nonnegative(),
+}).strict()
+
+const legacySeedStateSchema = z.object({
+  version: z.literal(1),
+  identity: legacySeedIdentitySchema,
+  nextOrderIndex: z.number().int().nonnegative(),
+  nextQuoteIndex: z.number().int().nonnegative(),
+  counts: countsSchema,
+  baseline: countsSchema,
+  inputsChecksum: z.string().regex(/^[0-9a-f]{64}$/),
+  startedAt: z.string(),
+  updatedAt: z.string(),
+  insertFinishedAt: z.string().nullable(),
+}).strict()
+
+const legacySeedStates = new WeakSet<SeedState>()
+
+export function isLegacySeedState(state: SeedState | null | undefined): boolean {
+  return Boolean(state && legacySeedStates.has(state))
+}
+
+export function computeLegacySalesInputsChecksum(input: {
+  refs: SeedRefs
+  encryptionEnabled: boolean
+}): string {
+  return computeInputsChecksum({
+    refs: input.refs,
+    encryptionEnabled: input.encryptionEnabled,
+  })
+}
 
 export const SALES_IDENTITY_KEYS: readonly (keyof SeedIdentity)[] = [
   'suite',
@@ -175,7 +211,52 @@ export function advanceQuoteState(
 }
 
 export async function readSeedState(outDir: string): Promise<SeedState | null> {
-  return readSharedSeedState<SeedState>(outDir, seedStateSchema)
+  const filePath = path.join(outDir, STATE_FILE_NAME)
+  let raw: string
+  try {
+    raw = await fs.readFile(filePath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+    throw error
+  }
+  let parsedJson: unknown
+  try {
+    parsedJson = JSON.parse(raw)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(`[internal] perfSeed: invalid seed checkpoint at ${filePath}: ${detail}`)
+  }
+
+  const parsed = seedStateSchema.strict().safeParse(parsedJson)
+  if (parsed.success) {
+    return parsed.data
+  }
+
+  const legacyParsed = legacySeedStateSchema.safeParse(parsedJson)
+  if (legacyParsed.success) {
+    const legacy = legacyParsed.data
+    const normalized: SeedState = {
+      version: 1,
+      identity: {
+        ...legacy.identity,
+        referenceMode: 'standalone',
+      },
+      progress: {
+        orders: legacy.nextOrderIndex,
+        quotes: legacy.nextQuoteIndex,
+      },
+      counts: legacy.counts,
+      baseline: legacy.baseline,
+      inputsChecksum: legacy.inputsChecksum,
+      startedAt: legacy.startedAt,
+      updatedAt: legacy.updatedAt,
+      insertFinishedAt: legacy.insertFinishedAt,
+    }
+    legacySeedStates.add(normalized)
+    return normalized
+  }
+
+  throw new Error(`[internal] perfSeed: invalid seed checkpoint at ${filePath}: ${parsed.error.message}`)
 }
 
 export async function writeSeedState(outDir: string, state: SeedState): Promise<void> {

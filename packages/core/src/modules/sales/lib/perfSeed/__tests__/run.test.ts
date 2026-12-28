@@ -1,12 +1,15 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import * as telemetryRuntime from '@open-mercato/shared/lib/telemetry/runtime'
+import { buildOrderBatch } from '../generator'
 import * as insertModule from '../insert'
 import * as linksModule from '../links'
-import { runPerfSeed, SEED_PERF_EXIT, type PerfSeedDeps } from '../run'
+import { orderBatchCounts, runPerfSeed, SEED_PERF_EXIT, type PerfSeedDeps } from '../run'
 import * as setupModule from '../setup'
+import { computeLegacySalesInputsChecksum, computeSalesInputsChecksum, STATE_FILE_NAME } from '../state'
 import * as verifyModule from '../verify'
 import { emptyManifestCounts } from '../types'
 import { makeTestContext, TEST_ANCHOR, TEST_SCOPE } from './fixtures'
@@ -384,7 +387,10 @@ describe('sales perfSeed runPerfSeed', () => {
             name: 'Widget',
             description: 'Widget desc',
             unitPriceMinor: 5_000,
-            pricesByCurrency: { USD: 5_000, EUR: 4_500 },
+            pricesByCurrency: {
+              USD: restoreMoney({ amount: '50.00', currencyCode: 'USD', currencyDecimalPlaces: 2 }),
+              EUR: restoreMoney({ amount: '45.00', currencyCode: 'EUR', currencyDecimalPlaces: 2 }),
+            },
             quantityUnit: 'pcs',
           }],
           count: 1,
@@ -407,6 +413,124 @@ describe('sales perfSeed runPerfSeed', () => {
         { createContainer: async () => container, writeLine: jest.fn(), writeError: jest.fn() },
       )
       expect(driftExit).toBe(SEED_PERF_EXIT.usage)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('resumes a base-version standalone partial checkpoint after verifying its legacy checksum, then upgrades seed-state.json', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'sales-perf-legacy-resume-'))
+    try {
+      const { container } = makeMockContainer()
+      const ctx = makeTestContext({ tier: 'XS', scale: 0.02, orderCount: 10, quoteCount: 4 })
+      jest.spyOn(setupModule, 'validatePerfSeedScope').mockResolvedValue(null)
+      jest.spyOn(setupModule, 'ensurePerfSetup').mockResolvedValue({ refs: ctx.refs, sequenceIdsToCreate: [] })
+      jest.spyOn(setupModule, 'ensureBackingDocumentSequences').mockResolvedValue(undefined)
+      jest.spyOn(insertModule, 'withPerfSeedLock').mockImplementation(async (_db, _scope, _outDir, fn) => fn())
+      jest.spyOn(insertModule, 'loadTableSchema').mockResolvedValue({
+        columns: new Map(),
+        jsonbColumns: new Map(),
+        softDeleteTables: new Set(),
+      })
+      jest.spyOn(verifyModule, 'captureTableCounts').mockResolvedValue(emptyManifestCounts())
+      jest.spyOn(verifyModule, 'verifySeed').mockResolvedValue({ ok: true, failures: [], checked: { counts: 25, rows: 40 } })
+
+      const firstBatch = buildOrderBatch(ctx, 0, 5)
+      const partialCounts = {
+        ...emptyManifestCounts(),
+        channels: ctx.refs.channels.length,
+        shippingMethods: ctx.refs.shippingMethods.length,
+        deliveryWindows: ctx.refs.deliveryWindows.length,
+        paymentMethods: ctx.refs.paymentMethods.length,
+        taxRates: ctx.refs.taxRates.length,
+        tags: ctx.refs.tags.length,
+        ...orderBatchCounts(firstBatch),
+      }
+      const legacyChecksum = computeLegacySalesInputsChecksum({ refs: ctx.refs, encryptionEnabled: false })
+      const legacyState = {
+        version: 1,
+        identity: {
+          suite: 'sales',
+          profile: 'perf-v1',
+          tier: 'XS',
+          seed: 42,
+          anchor: TEST_ANCHOR,
+          scale: 0.02,
+          tenantId: TEST_SCOPE.tenantId,
+          organizationId: TEST_SCOPE.organizationId,
+          orderCount: 10,
+          quoteCount: 4,
+        },
+        nextOrderIndex: 5,
+        nextQuoteIndex: 0,
+        counts: partialCounts,
+        baseline: emptyManifestCounts(),
+        inputsChecksum: legacyChecksum,
+        startedAt: `${TEST_ANCHOR}T08:00:00.000Z`,
+        updatedAt: `${TEST_ANCHOR}T08:01:00.000Z`,
+        insertFinishedAt: null,
+      }
+      const statePath = path.join(dir, STATE_FILE_NAME)
+      await writeFile(statePath, `${JSON.stringify(legacyState, null, 2)}\n`, 'utf8')
+
+      // Refuses --link-existing against a legacy standalone checkpoint without mutating it
+      const linkedMismatchExit = await runPerfSeed(
+        ['--tenant', TEST_SCOPE.tenantId, '--org', TEST_SCOPE.organizationId, '--tier', 'XS', '--scale', '0.02', '--batch', '5', '--link-existing', '--resume', '--out-dir', dir],
+        { createContainer: async () => container, writeLine: jest.fn(), writeError: jest.fn() },
+      )
+      expect(linkedMismatchExit).toBe(SEED_PERF_EXIT.usage)
+      expect(JSON.parse(await readFile(statePath, 'utf8')).nextOrderIndex).toBe(5)
+
+      // Refuses legacy checkpoint when refs/encryption inputs drifted without upgrading it
+      jest.spyOn(setupModule, 'ensurePerfSetup').mockResolvedValueOnce({
+        refs: { ...ctx.refs, owners: ['11111111-1111-4111-8111-111111111111'] },
+        sequenceIdsToCreate: [],
+      })
+      const checksumMismatchExit = await runPerfSeed(
+        ['--tenant', TEST_SCOPE.tenantId, '--org', TEST_SCOPE.organizationId, '--tier', 'XS', '--scale', '0.02', '--batch', '5', '--resume', '--out-dir', dir],
+        { createContainer: async () => container, writeLine: jest.fn(), writeError: jest.fn() },
+      )
+      expect(checksumMismatchExit).toBe(SEED_PERF_EXIT.usage)
+      expect(JSON.parse(await readFile(statePath, 'utf8')).nextOrderIndex).toBe(5)
+
+      // Resumes standalone cleanly, inserts only the remaining 5 orders + 4 quotes, and upgrades seed-state.json
+      let insertedOrders = 0
+      let insertedQuotes = 0
+      jest.spyOn(insertModule, 'insertRows').mockImplementation(async (_db, table, rows) => {
+        if (table === 'sales_orders') insertedOrders += rows.length
+        if (table === 'sales_quotes') insertedQuotes += rows.length
+        return rows.length
+      })
+
+      const resumeExit = await runPerfSeed(
+        ['--tenant', TEST_SCOPE.tenantId, '--org', TEST_SCOPE.organizationId, '--tier', 'XS', '--scale', '0.02', '--batch', '5', '--resume', '--out-dir', dir],
+        { createContainer: async () => container, writeLine: jest.fn(), writeError: jest.fn() },
+      )
+      expect(resumeExit).toBe(SEED_PERF_EXIT.ok)
+      expect(insertedOrders).toBe(5)
+      expect(insertedQuotes).toBe(4)
+
+      const upgraded = JSON.parse(await readFile(statePath, 'utf8'))
+      expect(upgraded.nextOrderIndex).toBeUndefined()
+      expect(upgraded.identity.referenceMode).toBe('standalone')
+      expect(upgraded.progress).toEqual({ orders: 10, quotes: 4 })
+      expect(upgraded.inputsChecksum).toBe(
+        computeSalesInputsChecksum({
+          refs: ctx.refs,
+          encryptionEnabled: false,
+          referenceMode: 'standalone',
+          catalogInputs: { customers: false, catalog: false },
+          linkedPools: null,
+        }),
+      )
+
+      // Subsequent --resume works against the upgraded checkpoint format
+      const secondResumeExit = await runPerfSeed(
+        ['--tenant', TEST_SCOPE.tenantId, '--org', TEST_SCOPE.organizationId, '--tier', 'XS', '--scale', '0.02', '--batch', '5', '--resume', '--out-dir', dir],
+        { createContainer: async () => container, writeLine: jest.fn(), writeError: jest.fn() },
+      )
+      expect(secondResumeExit).toBe(SEED_PERF_EXIT.ok)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

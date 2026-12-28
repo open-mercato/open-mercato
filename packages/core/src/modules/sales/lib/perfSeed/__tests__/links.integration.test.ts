@@ -24,10 +24,14 @@ import { createSalesCalculationRegistry } from '../../calculations'
 import * as salesEntities from '../../../data/entities'
 import { SalesOrder, SalesOrderAdjustment, SalesOrderLine } from '../../../data/entities'
 import salesEncryptionMaps from '../../../encryption'
+import { buildOrderBatch, parseAnchorDate } from '../generator'
 import * as insertModule from '../insert'
 import { loadSalesLinkedPools } from '../links'
-import { runPerfSeed, SEED_PERF_EXIT } from '../run'
-import type { PerfSeedDatabase } from '../types'
+import { PERF_PROFILES } from '../profile'
+import { orderBatchCounts, runPerfSeed, SEED_PERF_EXIT } from '../run'
+import { ensurePerfSetup } from '../setup'
+import { computeLegacySalesInputsChecksum, STATE_FILE_NAME } from '../state'
+import { emptyManifestCounts, ORDER_BATCH_TABLES, type GeneratorContext, type PerfSeedDatabase } from '../types'
 import { TEST_ANCHOR } from './fixtures'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
@@ -273,7 +277,10 @@ describeWithPostgres('sales perfSeed --link-existing against PostgreSQL', () => 
     const loadedA = pools.products.rows.find((row) => row.variantId === variantA)!
     const loadedB = pools.products.rows.find((row) => row.variantId === variantB)!
     expect(loadedA.unitPriceMinor).toBe(12_500)
-    expect(loadedA.pricesByCurrency).toEqual({ USD: 12_500, EUR: 11_000 })
+    expect(loadedA.pricesByCurrency?.USD?.amount.toFixed(2)).toBe('125.00')
+    expect(loadedA.pricesByCurrency?.USD?.currency.code).toBe('USD')
+    expect(loadedA.pricesByCurrency?.EUR?.amount.toFixed(2)).toBe('110.00')
+    expect(loadedA.pricesByCurrency?.EUR?.currency.code).toBe('EUR')
     expect(loadedB.unitPriceMinor).toBe(7_500)
 
     // Fail closed when a row is sealed with an unknown DEK
@@ -640,6 +647,117 @@ describeWithPostgres('sales perfSeed --link-existing against PostgreSQL', () => 
       registerEntityIds(previousEntityIds ?? ({} as EntityIds))
       await rm(linkedDir, { recursive: true, force: true })
       await rm(standaloneDir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('resumes a base-version standalone partial dataset on PostgreSQL and upgrades the checkpoint cleanly', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const tenantId = randomUUID()
+    const orgId = randomUUID()
+    await seedTenantOrg(tenantId, orgId)
+
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'sales-perf-pg-legacy-resume-'))
+    const profile = PERF_PROFILES['perf-v1']
+    const scope = { tenantId, organizationId: orgId }
+    const makeContainer = async (): Promise<AppContainer> => {
+      const container = createContainer()
+      container.register({ em: asValue(orm.em.fork()) })
+      return container as unknown as AppContainer
+    }
+
+    try {
+      // Simulate a pre-migration standalone run interrupted after inserting orders 0..5
+      const setupEm = orm.em.fork()
+      const setup = await ensurePerfSetup(setupEm, scope, profile, [], new Date('2026-12-21T12:00:00.000Z'))
+      const ctx: GeneratorContext = {
+        profile,
+        tier: 'XS',
+        seed: 42,
+        anchor: parseAnchorDate(TEST_ANCHOR),
+        scale: 0.02,
+        scope,
+        orderCount: 10,
+        quoteCount: 4,
+        refs: setup.refs,
+      }
+      const firstBatch = buildOrderBatch(ctx, 0, 5)
+      const db = setupEm.getKysely<PerfSeedDatabase>()
+      await db.transaction().execute(async (trx) => {
+        for (const table of ORDER_BATCH_TABLES) {
+          await insertModule.insertRows(trx, table, firstBatch.rows[table])
+        }
+      })
+
+      const partialCounts = {
+        ...emptyManifestCounts(),
+        channels: setup.refs.channels.length,
+        shippingMethods: setup.refs.shippingMethods.length,
+        deliveryWindows: setup.refs.deliveryWindows.length,
+        paymentMethods: setup.refs.paymentMethods.length,
+        taxRates: setup.refs.taxRates.length,
+        tags: setup.refs.tags.length,
+        ...orderBatchCounts(firstBatch),
+      }
+      const legacyState = {
+        version: 1,
+        identity: {
+          suite: 'sales',
+          profile: 'perf-v1',
+          tier: 'XS',
+          seed: 42,
+          anchor: TEST_ANCHOR,
+          scale: 0.02,
+          tenantId,
+          organizationId: orgId,
+          orderCount: 10,
+          quoteCount: 4,
+        },
+        nextOrderIndex: 5,
+        nextQuoteIndex: 0,
+        counts: partialCounts,
+        baseline: emptyManifestCounts(),
+        inputsChecksum: computeLegacySalesInputsChecksum({ refs: setup.refs, encryptionEnabled: false }),
+        startedAt: `${TEST_ANCHOR}T08:00:00.000Z`,
+        updatedAt: `${TEST_ANCHOR}T08:01:00.000Z`,
+        insertFinishedAt: null,
+      }
+      await writeFile(path.join(dir, STATE_FILE_NAME), `${JSON.stringify(legacyState, null, 2)}\n`, 'utf8')
+
+      const errors: string[] = []
+      const exit = await runPerfSeed(
+        [
+          '--tenant', tenantId,
+          '--org', orgId,
+          '--tier', 'XS',
+          '--scale', '0.02',
+          '--batch', '5',
+          '--resume',
+          '--out-dir', dir,
+        ],
+        {
+          createContainer: makeContainer,
+          writeLine: jest.fn(),
+          writeError: (line) => errors.push(line),
+        },
+      )
+      expect(errors).toEqual([])
+      expect(exit).toBe(SEED_PERF_EXIT.ok)
+
+      const manifest = JSON.parse(await readFile(path.join(dir, 'manifest.json'), 'utf8'))
+      expect(manifest.counts.orders).toBe(10)
+      expect(manifest.counts.quotes).toBe(4)
+      expect(manifest.linkedReferences).toBeUndefined()
+
+      const upgradedState = JSON.parse(await readFile(path.join(dir, STATE_FILE_NAME), 'utf8'))
+      expect(upgradedState.nextOrderIndex).toBeUndefined()
+      expect(upgradedState.progress).toEqual({ orders: 10, quotes: 4 })
+      expect(upgradedState.identity.referenceMode).toBe('standalone')
+
+      const verifyEm = orm.em.fork()
+      const orders = await verifyEm.find(SalesOrder, { tenantId, organizationId: orgId })
+      expect(orders).toHaveLength(10)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
     }
   }, 60_000)
 })

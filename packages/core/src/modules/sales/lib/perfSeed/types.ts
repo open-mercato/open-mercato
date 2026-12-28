@@ -1,3 +1,4 @@
+import type { Money } from '@open-mercato/shared/lib/money'
 import type {
   LinkedReferencePool,
   LinkedReferenceSummary,
@@ -64,7 +65,7 @@ export type LinkedProductRef = {
   name: string
   description: string
   unitPriceMinor: number
-  pricesByCurrency?: Readonly<Record<string, number>>
+  pricesByCurrency?: Readonly<Record<string, Money>>
   quantityUnit: string
 }
 

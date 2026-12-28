@@ -1,8 +1,10 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import { createSalesCalculationRegistry } from '../../calculations'
 import { buildCatalog, buildManifest } from '../catalog'
 import { buildOrderBatch, buildQuoteBatch } from '../generator'
@@ -11,6 +13,7 @@ import {
   extractCustomersCandidateIds,
   fallbackSkuForVariant,
   loadSalesLinkedPools,
+  moneyToLegacyMinorUnits,
   SalesPerfLinkUsageError,
   sanitizeLinkedReferences,
 } from '../links'
@@ -132,7 +135,11 @@ const SAMPLE_PRODUCT: LinkedProductRef = {
   name: 'Precision Sensor - Standard',
   description: 'Linked catalog product for integration benchmarking.',
   unitPriceMinor: 12_500,
-  pricesByCurrency: { USD: 12_500, EUR: 11_200, PLN: 49_900 },
+  pricesByCurrency: {
+    USD: restoreMoney({ amount: '125.00', currencyCode: 'USD', currencyDecimalPlaces: 2 }),
+    EUR: restoreMoney({ amount: '112.00', currencyCode: 'EUR', currencyDecimalPlaces: 2 }),
+    PLN: restoreMoney({ amount: '499.00', currencyCode: 'PLN', currencyDecimalPlaces: 2 }),
+  },
   quantityUnit: 'box',
 }
 
@@ -272,8 +279,11 @@ describe('sales perfSeed --link-existing helpers', () => {
         name: 'Precision Sensor - Standard',
         unitPriceMinor: 12_500,
         quantityUnit: 'box',
-        pricesByCurrency: { USD: 12_500, EUR: 11_200 },
       })
+      expect(pools.products.rows[0].pricesByCurrency?.USD?.amount.toFixed(2)).toBe('125.00')
+      expect(pools.products.rows[0].pricesByCurrency?.USD?.currency.code).toBe('USD')
+      expect(pools.products.rows[0].pricesByCurrency?.EUR?.amount.toFixed(2)).toBe('112.00')
+      expect(pools.products.rows[0].pricesByCurrency?.EUR?.currency.code).toBe('EUR')
 
       const sanitized = sanitizeLinkedReferences([pools.customers, pools.products])
       expect(sanitized.customers.catalogPath).toBeUndefined()
@@ -444,10 +454,91 @@ describe('sales perfSeed --link-existing helpers', () => {
 
     const baseline = await makePools('90.00', 'Austin')
     const eurChanged = await makePools('95.00', 'Austin')
+    const eurSubCentChanged = await makePools('90.004', 'Austin')
+    const eurSubCentHalfUp = await makePools('90.005', 'Austin')
     const cityChanged = await makePools('90.00', 'Dallas')
 
     expect(baseline.products.fingerprint).not.toBe(eurChanged.products.fingerprint)
+    expect(baseline.products.fingerprint).not.toBe(eurSubCentChanged.products.fingerprint)
+    expect(eurSubCentChanged.products.fingerprint).not.toBe(eurSubCentHalfUp.products.fingerprint)
     expect(baseline.customers.fingerprint).not.toBe(cityChanged.customers.fingerprint)
+  })
+
+  it('parses catalog prices into exact Money with resolved tenant Currency, rounds half-up at the legacy boundary, and enforces range bounds', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    const mockContainer = {
+      resolve: jest.fn((name: string) => {
+        if (name !== 'currencyPrecisionService') return null
+        return {
+          getCurrency: async ({ code }: { code: string }) => {
+            if (code === 'KWD') return { code: 'KWD', decimalPlaces: 3, symbol: 'KD' }
+            if (code === 'USD') return { code: 'USD', decimalPlaces: 2, symbol: '$' }
+            if (code === 'EUR') return { code: 'EUR', decimalPlaces: 2, symbol: '€' }
+            if (code === 'PLN') return { code: 'PLN', decimalPlaces: 2, symbol: 'zł' }
+            return null
+          },
+        }
+      }),
+    } as unknown as AppContainer
+
+    const pools = await loadSalesLinkedPools({
+      db: makeMockDb({
+        customer_entities: [{ id: CUSTOMER_1, kind: 'company', display_name: 'Acme' }],
+        catalog_product_variants: [{ variant_id: VARIANT_1, product_id: PRODUCT_1, variant_sku: 'SKU-1', product_title: 'Widget', default_unit: 'pcs' }],
+        catalog_product_variant_prices: [
+          // 1.005 * 100 in IEEE-754 float is 100.49999999999999 (Math.round -> 100); exact Money halfUp -> 101
+          { variant_id: VARIANT_1, product_id: PRODUCT_1, currency_code: 'USD', unit_price_net: '1.005', unit_price_gross: '1.08' },
+          { variant_id: VARIANT_1, product_id: PRODUCT_1, currency_code: 'EUR', unit_price_net: '19.995', unit_price_gross: '23.79' },
+          { variant_id: VARIANT_1, product_id: PRODUCT_1, currency_code: 'PLN', unit_price_net: '49.90', unit_price_gross: '61.38' },
+          { variant_id: VARIANT_1, product_id: PRODUCT_1, currency_code: 'KWD', unit_price_net: '12.345', unit_price_gross: '12.345' },
+        ],
+      }),
+      scope: TEST_SCOPE,
+      customersCatalog: null,
+      catalogCatalog: null,
+      encryptionService: null,
+      container: mockContainer,
+    })
+
+    const product = pools.products.rows[0]
+    expect(product.pricesByCurrency?.USD?.amount.toFixed()).toBe('1.005')
+    expect(product.pricesByCurrency?.EUR?.amount.toFixed()).toBe('19.995')
+    expect(product.pricesByCurrency?.KWD?.amount.toFixed()).toBe('12.345')
+    expect(product.pricesByCurrency?.KWD?.currency.decimalPlaces).toBe(3)
+    expect(product.pricesByCurrency?.KWD?.currency.symbol).toBe('KD')
+    expect(product.unitPriceMinor).toBe(101)
+
+    expect(
+      moneyToLegacyMinorUnits(restoreMoney({ amount: '1.005', currencyCode: 'USD', currencyDecimalPlaces: 2 })),
+    ).toBe(101)
+    expect(() =>
+      moneyToLegacyMinorUnits(restoreMoney({ amount: '-0.01', currencyCode: 'USD', currencyDecimalPlaces: 2 })),
+    ).toThrow(RangeError)
+    expect(() =>
+      moneyToLegacyMinorUnits(
+        restoreMoney({ amount: '999999999999999.99', currencyCode: 'USD', currencyDecimalPlaces: 2 }),
+      ),
+    ).toThrow(RangeError)
+
+    // Generated orders apply each currency's exact Money price with explicit halfUp rounding
+    const ctx = {
+      ...makeTestContext({ orderCount: 25, quoteCount: 5 }),
+      referenceMode: 'linked' as const,
+      linkedCustomers: [SAMPLE_CUSTOMER],
+      linkedProducts: [product],
+    }
+    const batch = buildOrderBatch(ctx, 0, 25)
+    const currenciesSeen = new Set<string>()
+    for (const line of batch.rows.sales_order_lines) {
+      const code = String(line.currency_code)
+      currenciesSeen.add(code)
+      if (code === 'USD') expect(line.unit_price_net).toBe('1.01')
+      if (code === 'EUR') expect(line.unit_price_net).toBe('20.00')
+      if (code === 'PLN') expect(line.unit_price_net).toBe('49.90')
+    }
+    expect(currenciesSeen.has('USD')).toBe(true)
+    expect(currenciesSeen.has('EUR')).toBe(true)
+    expect(currenciesSeen.has('PLN')).toBe(true)
   })
 
   it('uses linked customer and product pools across orders, quotes, catalog.json, manifest.json, and keeps salesCalculationService parity', async () => {

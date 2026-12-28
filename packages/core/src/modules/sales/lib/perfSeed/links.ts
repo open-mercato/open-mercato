@@ -2,9 +2,24 @@ import { sql } from 'kysely'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { E as CoreEntities } from '#generated/entities.ids.generated'
+import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import {
+  CurrencyNotResolvedError,
+  MAX_MONEY_DECIMAL_PLACES,
+  createMoney,
+  isNegativeMoney,
+  multiplyMoney,
+  resolveCurrency,
+  restoreMoney,
+  roundMoney,
+  snapshotMoney,
+  type Currency,
+  type Money,
+} from '@open-mercato/shared/lib/money'
 import {
   computeReferenceFingerprint,
   hashSeed,
@@ -15,6 +30,7 @@ import {
   type PerfSeedDb,
   type SeedScope,
 } from '@open-mercato/shared/lib/perfSeed'
+import type { CurrencySpec } from './profile'
 import type {
   LinkedCustomerAddress,
   LinkedCustomerRef,
@@ -23,7 +39,10 @@ import type {
 } from './types'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const CURRENCY_CODE_REGEX = /^[A-Z]{3}$/
 const IN_CLAUSE_CHUNK = 5_000
+const LEGACY_MINOR_ROUNDING = { decimalPlaces: 2, mode: 'halfUp' as const }
+const MAX_SAFE_MINOR_BIGINT = BigInt(Number.MAX_SAFE_INTEGER)
 
 export class SalesPerfLinkUsageError extends Error {
   constructor(message: string) {
@@ -109,11 +128,103 @@ function asNullableNumber(value: unknown): number | null {
   return null
 }
 
-function decimalStringToMinor(value: unknown): number | null {
+export function moneyToLegacyMinorUnits(money: Money): number {
+  if (isNegativeMoney(money)) {
+    throw new RangeError(
+      `Cannot convert negative money (${money.amount.toFixed()} ${money.currency.code}) to legacy minor units`,
+    )
+  }
+  const rounded = roundMoney(money, LEGACY_MINOR_ROUNDING)
+  const scaled = multiplyMoney(rounded, 100)
+  const asBigInt = BigInt(scaled.amount.toFixed(0))
+  if (asBigInt < 0n || asBigInt > MAX_SAFE_MINOR_BIGINT) {
+    throw new RangeError(
+      `Money amount ${money.amount.toFixed()} ${money.currency.code} exceeds safe integer range for legacy minor units`,
+    )
+  }
+  return Number(asBigInt)
+}
+
+async function resolveCatalogPriceCurrency(input: {
+  code: string
+  scope: SeedScope
+  container?: AppContainer
+  profileCurrencies?: readonly CurrencySpec[]
+  cache: Map<string, Currency>
+}): Promise<Currency | null> {
+  const normalized = input.code.trim().toUpperCase()
+  if (!CURRENCY_CODE_REGEX.test(normalized)) return null
+  const cached = input.cache.get(normalized)
+  if (cached) return cached
+
+  if (input.container) {
+    try {
+      const resolved = await resolveCurrency(input.container, {
+        code: normalized,
+        tenantId: input.scope.tenantId,
+        organizationId: input.scope.organizationId,
+      })
+      input.cache.set(normalized, resolved)
+      return resolved
+    } catch (error) {
+      if (!(error instanceof CurrencyNotResolvedError)) throw error
+    }
+    const configured = await resolveCurrencyDecimalPlaces(input.container, {
+      code: normalized,
+      tenantId: input.scope.tenantId,
+      organizationId: input.scope.organizationId,
+    })
+    if (
+      typeof configured === 'number' &&
+      Number.isInteger(configured) &&
+      configured >= 0 &&
+      configured <= MAX_MONEY_DECIMAL_PLACES
+    ) {
+      const restored = restoreMoney({
+        amount: '0',
+        currencyCode: normalized,
+        currencyDecimalPlaces: configured,
+      }).currency
+      input.cache.set(normalized, restored)
+      return restored
+    }
+  }
+
+  const profilePlaces = input.profileCurrencies?.find((entry) => entry.code === normalized)?.decimalPlaces
+  const decimalPlaces =
+    typeof profilePlaces === 'number' &&
+    Number.isInteger(profilePlaces) &&
+    profilePlaces >= 0 &&
+    profilePlaces <= MAX_MONEY_DECIMAL_PLACES
+      ? profilePlaces
+      : 2
+  const fallback = restoreMoney({
+    amount: '0',
+    currencyCode: normalized,
+    currencyDecimalPlaces: decimalPlaces,
+  }).currency
+  input.cache.set(normalized, fallback)
+  return fallback
+}
+
+function parseCatalogPriceMoney(value: unknown, currency: Currency): Money | null {
   if (value === null || value === undefined) return null
-  const parsed = typeof value === 'number' ? value : Number(String(value).trim())
-  if (!Number.isFinite(parsed) || parsed < 0) return null
-  return Math.max(0, Math.round(parsed * 100))
+  const raw =
+    typeof value === 'string'
+      ? value.trim()
+      : typeof value === 'number'
+        ? Number.isFinite(value)
+          ? String(value)
+          : ''
+        : ''
+  if (!raw) return null
+  try {
+    const money = createMoney(raw, currency)
+    if (isNegativeMoney(money)) return null
+    return money
+  } catch {
+    return null
+  }
 }
 
 function fallbackPriceMinor(variantId: string): number {
@@ -352,24 +463,29 @@ async function queryVariantPrices(
   scope: SeedScope,
   variantIds: readonly string[],
   productIds: readonly string[],
+  options: {
+    container?: AppContainer
+    profileCurrencies?: readonly CurrencySpec[]
+  } = {},
 ): Promise<{
-  byVariant: Map<string, Record<string, number>>
-  byProduct: Map<string, Record<string, number>>
+  byVariant: Map<string, Record<string, Money>>
+  byProduct: Map<string, Record<string, Money>>
 }> {
-  const byVariant = new Map<string, Record<string, number>>()
-  const byProduct = new Map<string, Record<string, number>>()
+  const byVariant = new Map<string, Record<string, Money>>()
+  const byProduct = new Map<string, Record<string, Money>>()
+  const currencyCache = new Map<string, Currency>()
   const uniqueVariants = Array.from(new Set(variantIds))
   const uniqueProducts = Array.from(new Set(productIds))
 
   const recordPrice = (
-    target: Map<string, Record<string, number>>,
+    target: Map<string, Record<string, Money>>,
     key: string,
     currencyCode: string,
-    minor: number,
+    money: Money,
   ) => {
     const entry = target.get(key) ?? {}
     if (entry[currencyCode] === undefined) {
-      entry[currencyCode] = minor
+      entry[currencyCode] = money
       target.set(key, entry)
     }
   }
@@ -395,11 +511,22 @@ async function queryVariantPrices(
         id asc
     `.execute(db)
     for (const row of result.rows) {
-      const currency = asNonEmptyString(row.currency_code)?.toUpperCase()
-      const minor = decimalStringToMinor(row.unit_price_net) ?? decimalStringToMinor(row.unit_price_gross)
-      if (!currency || minor === null) continue
+      const currencyCode = asNonEmptyString(row.currency_code)?.toUpperCase()
+      if (!currencyCode) continue
+      const currency = await resolveCatalogPriceCurrency({
+        code: currencyCode,
+        scope,
+        container: options.container,
+        profileCurrencies: options.profileCurrencies,
+        cache: currencyCache,
+      })
+      if (!currency) continue
+      const price =
+        parseCatalogPriceMoney(row.unit_price_net, currency) ??
+        parseCatalogPriceMoney(row.unit_price_gross, currency)
+      if (!price) continue
       const variantId = asNonEmptyString(row.variant_id)?.toLowerCase()
-      if (variantId) recordPrice(byVariant, variantId, currency, minor)
+      if (variantId) recordPrice(byVariant, variantId, currency.code, price)
     }
   }
 
@@ -425,11 +552,22 @@ async function queryVariantPrices(
         id asc
     `.execute(db)
     for (const row of result.rows) {
-      const currency = asNonEmptyString(row.currency_code)?.toUpperCase()
-      const minor = decimalStringToMinor(row.unit_price_net) ?? decimalStringToMinor(row.unit_price_gross)
-      if (!currency || minor === null) continue
+      const currencyCode = asNonEmptyString(row.currency_code)?.toUpperCase()
+      if (!currencyCode) continue
+      const currency = await resolveCatalogPriceCurrency({
+        code: currencyCode,
+        scope,
+        container: options.container,
+        profileCurrencies: options.profileCurrencies,
+        cache: currencyCache,
+      })
+      if (!currency) continue
+      const price =
+        parseCatalogPriceMoney(row.unit_price_net, currency) ??
+        parseCatalogPriceMoney(row.unit_price_gross, currency)
+      if (!price) continue
       const productId = asNonEmptyString(row.product_id)?.toLowerCase()
-      if (productId) recordPrice(byProduct, productId, currency, minor)
+      if (productId) recordPrice(byProduct, productId, currency.code, price)
     }
   }
 
@@ -443,6 +581,8 @@ export async function loadSalesLinkedPools(input: {
   catalogCatalog: string | null
   encryptionService: TenantDataEncryptionService | null
   em?: EntityManager
+  container?: AppContainer
+  profileCurrencies?: readonly CurrencySpec[]
 }): Promise<SalesLinkedPools> {
   let customerCandidateIds: string[] | null = null
   let customerCatalogPath: string | undefined
@@ -623,7 +763,10 @@ export async function loadSalesLinkedPools(input: {
 
   const variantIds = rawVariants.map((row) => String(row.variant_id).toLowerCase())
   const productIds = rawVariants.map((row) => String(row.product_id).toLowerCase())
-  const { byVariant, byProduct } = await queryVariantPrices(input.db, input.scope, variantIds, productIds)
+  const { byVariant, byProduct } = await queryVariantPrices(input.db, input.scope, variantIds, productIds, {
+    container: input.container,
+    profileCurrencies: input.profileCurrencies,
+  })
 
   const linkedProducts: LinkedProductRef[] = rawVariants.map((row) => {
     const variantId = String(row.variant_id).toLowerCase()
@@ -635,15 +778,13 @@ export async function loadSalesLinkedPools(input: {
     const description = asNonEmptyString(row.product_description) ?? name
     const quantityUnit = asNonEmptyString(row.default_sales_unit) ?? asNonEmptyString(row.default_unit) ?? 'pcs'
 
-    const mergedPrices: Record<string, number> = {
+    const mergedPrices: Record<string, Money> = {
       ...(byProduct.get(productId) ?? {}),
       ...(byVariant.get(variantId) ?? {}),
     }
     const priceValues = Object.values(mergedPrices)
-    const unitPriceMinor =
-      mergedPrices.USD
-      ?? mergedPrices.EUR
-      ?? (priceValues.length > 0 ? priceValues[0] : fallbackPriceMinor(variantId))
+    const primaryPrice = mergedPrices.USD ?? mergedPrices.EUR ?? priceValues[0]
+    const unitPriceMinor = primaryPrice ? moneyToLegacyMinorUnits(primaryPrice) : fallbackPriceMinor(variantId)
 
     return {
       productId,
@@ -670,6 +811,15 @@ export async function loadSalesLinkedPools(input: {
     }),
   }
 
+  const fingerprintProducts = linkedProducts.map((product) => ({
+    ...product,
+    pricesByCurrency: product.pricesByCurrency
+      ? Object.fromEntries(
+          Object.entries(product.pricesByCurrency).map(([code, money]) => [code, snapshotMoney(money)]),
+        )
+      : undefined,
+  }))
+
   const productsPool: LinkedReferencePool<LinkedProductRef> = {
     key: 'catalogProducts',
     source: productCatalogPath ? 'catalog' : 'database',
@@ -679,7 +829,7 @@ export async function loadSalesLinkedPools(input: {
     rows: linkedProducts,
     count: linkedProducts.length,
     fingerprint: computeReferenceFingerprint(variantIds, {
-      products: linkedProducts,
+      products: fingerprintProducts,
     }),
   }
 

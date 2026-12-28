@@ -44,9 +44,11 @@ import {
   advanceQuoteState,
   checkInputsChecksumGuard,
   checkNonEmptyGuard,
+  computeLegacySalesInputsChecksum,
   computeSalesInputsChecksum,
   createInitialState,
   decideResume,
+  isLegacySeedState,
   markInsertFinished,
   pendingBatchRanges,
   readSeedState,
@@ -304,6 +306,7 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
         options,
         profile,
         owners,
+        container,
         em,
         db,
         encryptionService: resolveSalesEncryptionService(container, em),
@@ -323,13 +326,14 @@ async function runDatabaseSeed(input: {
   options: SeedPerfOptions
   profile: PerfProfile
   owners: string[]
+  container: AppContainer
   em: EntityManager
   db: PerfSeedDb
   encryptionService: TenantDataEncryptionService | null
   deps: PerfSeedDeps
   now: () => Date
 }): Promise<number> {
-  const { profile, owners, em, db, encryptionService, deps, now } = input
+  const { profile, owners, container, em, db, encryptionService, deps, now } = input
   let { options } = input
   const orderCount = resolveOrderCount(profile, options.tier, options.scale)
   const quoteCount = resolveQuoteCount(profile, orderCount)
@@ -420,9 +424,14 @@ async function runDatabaseSeed(input: {
         catalogCatalog: options.catalogCatalog,
         encryptionService,
         em,
+        container,
+        profileCurrencies: profile.currencies,
       })
       linkedReferences = sanitizeLinkedReferences([linkedPools.customers, linkedPools.products])
     }
+
+    const resumingLegacyStandalone =
+      decision.kind === 'resume' && isLegacySeedState(decision.state) && referenceMode === 'standalone'
 
     const setupResult = await em.transactional(async (setupEm) => {
       const setup = await ensurePerfSetup(setupEm, scope, profile, owners, now())
@@ -433,10 +442,13 @@ async function runDatabaseSeed(input: {
         catalogInputs,
         linkedPools: linkedPools ? [linkedPools.customers, linkedPools.products] : null,
       })
+      const expectedChecksum = resumingLegacyStandalone
+        ? computeLegacySalesInputsChecksum({ refs: setup.refs, encryptionEnabled })
+        : inputsChecksum
       const checksumGuard = checkInputsChecksumGuard({
         decisionKind: decision.kind,
         savedChecksum: decision.kind === 'resume' ? decision.state.inputsChecksum : undefined,
-        currentChecksum: inputsChecksum,
+        currentChecksum: expectedChecksum,
       })
       if (!checksumGuard.ok) {
         throw changedInputs
@@ -471,7 +483,16 @@ async function runDatabaseSeed(input: {
     })
 
     if (decision.kind === 'resume') {
-      state = decision.state
+      if (resumingLegacyStandalone) {
+        state = {
+          ...decision.state,
+          inputsChecksum: setupResult.inputsChecksum,
+          updatedAt: now().toISOString(),
+        }
+        await writeSeedState(options.outDir, state)
+      } else {
+        state = decision.state
+      }
       deps.writeLine(
         `[sales:seed-perf] resuming at orders=${state.progress.orders}/${orderCount} quotes=${state.progress.quotes}/${quoteCount}`,
       )
