@@ -125,7 +125,7 @@ test.describe('TC-WMS-SEED-PERF-001: mercato wms seed-perf', () => {
         '--tier',
         'XS',
         '--scale',
-        '0.05',
+        '0.1',
         '--batch',
         '15',
         '--anchor',
@@ -150,7 +150,7 @@ test.describe('TC-WMS-SEED-PERF-001: mercato wms seed-perf', () => {
       expect(manifest.organizationId).toBe(organizationId);
       expect(manifest.counts.wms_warehouses).toBeGreaterThanOrEqual(1);
       expect(manifest.counts.wms_inventory_lots).toBe(30);
-      expect(manifest.counts.wms_putaway_tasks).toBe(8);
+      expect(manifest.counts.wms_putaway_tasks).toBe(15);
       expect(manifest.counts.wms_inventory_balances).toBeGreaterThan(0);
       expect(manifest.counts.wms_inventory_movements).toBeGreaterThan(0);
 
