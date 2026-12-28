@@ -3,6 +3,7 @@
 import { z } from 'zod'
 import { POST } from '../route'
 import { WorkflowDefinition } from '../../../../../data/entities'
+import { testWorkflowStepInputSchema } from '../../../../../data/validators'
 import { getActivityType, registerActivityType } from '../../../../../lib/activity-registry'
 
 const TENANT_A = '123e4567-e89b-12d3-a456-426614174001'
@@ -305,5 +306,21 @@ describe('POST /api/workflows/definitions/[id]/test-step', () => {
     expect(response.status).toBe(400)
     const payload = await response.json()
     expect(payload.error).toBe('Validation failed')
+  })
+
+  it('rejects multi-byte UTF-8 payloads exceeding 1 MiB and non-serializable values safely', () => {
+    const multiByteResult = testWorkflowStepInputSchema.safeParse({
+      activityType: 'SEND_EMAIL',
+      config: { subject: 'é'.repeat(550_000) },
+      context: {},
+    })
+    expect(multiByteResult.success).toBe(false)
+
+    const nonSerializableResult = testWorkflowStepInputSchema.safeParse({
+      activityType: 'SEND_EMAIL',
+      config: { amount: BigInt(1) },
+      context: {},
+    })
+    expect(nonSerializableResult.success).toBe(false)
   })
 })

@@ -1155,6 +1155,60 @@ describe('Action Executor', () => {
             body: JSON.stringify(adversarialQuotes),
           }),
         )
+
+        mockFetch.mockClear()
+        const escapedBackslashResult = await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'POST',
+            apiKeyId: apiKeyProfileId,
+            body: '{"path":"C:\\\\","quantity":{{data.quantity}}}',
+          },
+        }, context)
+        expect(escapedBackslashResult.success).toBe(true)
+        expect(mockFetch).toHaveBeenCalledWith(
+          'http://localhost:3000/api/business_rules/rules',
+          expect.objectContaining({
+            body: JSON.stringify({ path: 'C:\\', quantity: 7 }),
+          }),
+        )
+
+        mockFetch.mockClear()
+        const trailingBackslashResult = await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'POST',
+            apiKeyId: apiKeyProfileId,
+            body: '"abc\\',
+          },
+        }, context)
+        expect(trailingBackslashResult.success).toBe(true)
+        expect(mockFetch).toHaveBeenCalledWith(
+          'http://localhost:3000/api/business_rules/rules',
+          expect.objectContaining({
+            body: JSON.stringify('"abc\\'),
+          }),
+        )
+
+        mockFetch.mockClear()
+        const unresolvedTokenResult = await executeAction({
+          type: 'CALL_OPEN_MERCATO',
+          config: {
+            endpoint: '/api/business_rules/rules',
+            method: 'POST',
+            apiKeyId: apiKeyProfileId,
+            body: '{"quantity":{{data.missing}}}',
+          },
+        }, context)
+        expect(unresolvedTokenResult.success).toBe(true)
+        expect(mockFetch).toHaveBeenCalledWith(
+          'http://localhost:3000/api/business_rules/rules',
+          expect.objectContaining({
+            body: JSON.stringify('{"quantity":{{data.missing}}}'),
+          }),
+        )
       })
     })
 

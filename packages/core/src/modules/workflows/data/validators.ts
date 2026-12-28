@@ -1230,8 +1230,12 @@ export const WORKFLOW_EDITOR_EXTENSIONS_MAX_BYTES = 65_536
 export const WORKFLOW_DRAFT_MAX_BYTES = 1_048_576
 
 function fitsJsonByteLimit(value: object, maxBytes: number): boolean {
-  const json = JSON.stringify(value)
-  return json.length <= maxBytes && new TextEncoder().encode(json).byteLength <= maxBytes
+  try {
+    const json = JSON.stringify(value)
+    return typeof json === 'string' && json.length <= maxBytes && new TextEncoder().encode(json).byteLength <= maxBytes
+  } catch {
+    return false
+  }
 }
 
 // Keep the independent limits for samples, annotations and fixtures. Only the

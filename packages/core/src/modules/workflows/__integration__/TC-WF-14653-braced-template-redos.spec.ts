@@ -20,10 +20,12 @@ test.describe('TC-WF-14653: workflow test-step braced template ReDoS hardening',
   test('handles normal interpolation, adversarial open-brace input, and oversized payloads (#14653)', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const payload = buildMinimalDefinitionPayload(Date.now(), `-redos-${randomUUID().slice(0, 8)}`)
-    const definitionId = await createWorkflowDefinitionFixture(request, token, payload)
-    const testStepPath = `/api/workflows/definitions/${encodeURIComponent(definitionId)}/test-step`
+    let definitionId: string | null = null
 
     try {
+      definitionId = await createWorkflowDefinitionFixture(request, token, payload)
+      const testStepPath = `/api/workflows/definitions/${encodeURIComponent(definitionId)}/test-step`
+
       const normalResponse = await apiRequest(request, 'POST', testStepPath, {
         token,
         data: {
@@ -50,7 +52,7 @@ test.describe('TC-WF-14653: workflow test-step braced template ReDoS hardening',
         subject: 'Order ORD-14653 ({)',
       })
 
-      const adversarialSubject = '{'.repeat(80_000)
+      const adversarialSubject = '{'.repeat(200_000)
       const startedAt = Date.now()
       const adversarialResponse = await apiRequest(request, 'POST', testStepPath, {
         token,
@@ -90,7 +92,9 @@ test.describe('TC-WF-14653: workflow test-step braced template ReDoS hardening',
       const oversizedBody = await readJsonSafe<{ error?: string }>(oversizedResponse)
       expect(oversizedBody?.error).toBe('Validation failed')
     } finally {
-      await deleteWorkflowDefinitionIfExists(request, token, definitionId)
+      if (definitionId) {
+        await deleteWorkflowDefinitionIfExists(request, token, definitionId)
+      }
     }
   })
 })

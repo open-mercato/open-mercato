@@ -228,6 +228,49 @@ describe('Business Rules Validators', () => {
       expect(direct.errors.join(' ')).toContain('url')
     })
 
+    test('should validate templated and adversarial open-brace CALL_WEBHOOK urls in linear time', () => {
+      expect(
+        createBusinessRuleSchema.safeParse({
+          ...validRule,
+          successActions: [{ type: 'CALL_WEBHOOK', config: { url: 'https://hooks.example.com/{{data.id}}' } }],
+        }).success,
+      ).toBe(true)
+
+      expect(
+        createBusinessRuleSchema.safeParse({
+          ...validRule,
+          successActions: [{ type: 'CALL_WEBHOOK', config: { url: 'https://{{data.host}}/hook' } }],
+        }).success,
+      ).toBe(true)
+
+      expect(
+        createBusinessRuleSchema.safeParse({
+          ...validRule,
+          successActions: [{ type: 'CALL_WEBHOOK', config: { url: 'http://127.0.0.1/{{data.id}}' } }],
+        }).success,
+      ).toBe(false)
+
+      const adversarialOnlyBraces = '{'.repeat(80_000)
+      const startInvalid = performance.now()
+      const invalidResult = createBusinessRuleSchema.safeParse({
+        ...validRule,
+        successActions: [{ type: 'CALL_WEBHOOK', config: { url: adversarialOnlyBraces } }],
+      })
+      expect(invalidResult.success).toBe(false)
+      expect(performance.now() - startInvalid).toBeLessThan(1_000)
+
+      const adversarialUrl = `https://hooks.example.com/${'{'.repeat(80_000)}`
+      const actionInput = { type: 'CALL_WEBHOOK', config: { url: adversarialUrl } }
+      const startValid = performance.now()
+      const validResult = createBusinessRuleSchema.safeParse({
+        ...validRule,
+        successActions: [actionInput],
+      })
+      expect(validResult.success).toBe(true)
+      expect(actionInput.config.url).toBe(adversarialUrl)
+      expect(performance.now() - startValid).toBeLessThan(1_000)
+    })
+
     describe('effective date range validation (issue #1596)', () => {
       test.each([
         ['unparseable text', 'not-a-date'],

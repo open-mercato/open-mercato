@@ -6,6 +6,7 @@
  * utilities to maintain consistency.
  */
 
+import { replaceBracedTokens } from '@open-mercato/shared/lib/string/bracedTokens'
 import { validateConditionExpression, isValidFieldPath } from '../components/utils/conditionValidation'
 import { validateActions } from '../components/utils/actionValidation'
 import type { ConditionExpression, TranslatorFn } from '../components/utils/conditionValidation'
@@ -57,6 +58,32 @@ export function validateConditionExpressionForApi(
   }
 }
 
+function sanitizeWebhookUrlForValidation(rawUrl: string): string {
+  if (!rawUrl.includes('{{')) return rawUrl
+  const sanitized = replaceBracedTokens(rawUrl.trim(), () => 'placeholder')
+  return sanitized.includes('{{') ? sanitized.replaceAll('{{', '%7B%7B') : sanitized
+}
+
+function sanitizeActionsForValidation(actions: Action[]): Action[] {
+  let cloned: Action[] | null = null
+  for (let index = 0; index < actions.length; index += 1) {
+    const action = actions[index]
+    const rawUrl = action?.type === 'CALL_WEBHOOK' ? action.config?.url : undefined
+    if (typeof rawUrl !== 'string' || !rawUrl.includes('{{')) continue
+    const sanitizedUrl = sanitizeWebhookUrlForValidation(rawUrl)
+    if (sanitizedUrl === rawUrl) continue
+    if (!cloned) cloned = actions.slice()
+    cloned[index] = {
+      ...action,
+      config: {
+        ...action.config,
+        url: sanitizedUrl,
+      },
+    }
+  }
+  return cloned ?? actions
+}
+
 /**
  * Validate actions array for API usage
  *
@@ -85,7 +112,7 @@ export function validateActionsForApi(
   }
 
   try {
-    const result = validateActions(actions as Action[], t)
+    const result = validateActions(sanitizeActionsForValidation(actions as Action[]), t)
 
     if (result.valid) {
       return { valid: true }
