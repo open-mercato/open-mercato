@@ -1952,5 +1952,280 @@ describe('pdfExpansionBudget', () => {
       ])
       expect((await checkPdfExpansionBudget(pieceInfoPdf, TEN_MB)).ok).toBe(true)
     })
+
+    it('allows benign tiling /Pattern and Type 3 font PDFs without false positives', async () => {
+      // Single-page benign tiling Pattern
+      const benignPatternPdf = buildRawPdf([
+        { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+        { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+        {
+          objNum: 3,
+          body: Buffer.from(
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Pattern << /P1 5 0 R >> >> >>',
+            'latin1',
+          ),
+        },
+        { objNum: 4, body: makeStreamBody('', Buffer.from('/Pattern cs /P1 scn 0 0 10 10 re f', 'latin1')) },
+        {
+          objNum: 5,
+          body: makeStreamBody(
+            '/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10',
+            Buffer.from('0 0 5 5 re f', 'latin1'),
+          ),
+        },
+      ])
+      expect((await checkPdfExpansionBudget(benignPatternPdf, TEN_MB)).ok).toBe(true)
+
+      // 50-page document sharing a /Resources dict with 25 unused/lightly-used patterns (50*25 = 1250 if unused were charged)
+      const sharedPatternsEntries = Array.from({ length: 25 }, (_, i) => `/P${i + 1} ${10 + i} 0 R`).join(' ')
+      const pageObjs: Array<{ objNum: number; body: Buffer }> = [
+        { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+        {
+          objNum: 2,
+          body: Buffer.from(
+            `<< /Type /Pages /Kids [${Array.from({ length: 50 }, (_, i) => `${100 + i} 0 R`).join(' ')}] /Count 50 /Resources << /Pattern << ${sharedPatternsEntries} >> >> >>`,
+            'latin1',
+          ),
+        },
+        { objNum: 3, body: makeStreamBody('', Buffer.from('/Pattern cs /P1 scn 0 0 10 10 re f', 'latin1')) },
+      ]
+      for (let i = 0; i < 25; i++) {
+        pageObjs.push({
+          objNum: 10 + i,
+          body: makeStreamBody(
+            '/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10',
+            Buffer.from('0 0 5 5 re f', 'latin1'),
+          ),
+        })
+      }
+      for (let i = 0; i < 50; i++) {
+        pageObjs.push({
+          objNum: 100 + i,
+          body: Buffer.from('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 3 0 R >>', 'latin1'),
+        })
+      }
+      expect((await checkPdfExpansionBudget(buildRawPdf(pageObjs), TEN_MB)).ok).toBe(true)
+
+      // Benign Type 3 font + ExtGState SMask + Form XObject
+      const benignType3Pdf = buildRawPdf([
+        { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+        { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+        {
+          objNum: 3,
+          body: Buffer.from(
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /T3 5 0 R >> /ExtGState << /GS1 << /SMask << /S /Alpha /G 7 0 R >> >> >> /XObject << /F1 8 0 R >> >> >>',
+            'latin1',
+          ),
+        },
+        { objNum: 4, body: makeStreamBody('', Buffer.from('/GS1 gs BT /T3 12 Tf (A) Tj ET /F1 Do', 'latin1')) },
+        {
+          objNum: 5,
+          body: Buffer.from(
+            '<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /A 6 0 R >> /Encoding << /Type /Encoding /Differences [65 /A] >> >>',
+            'latin1',
+          ),
+        },
+        { objNum: 6, body: makeStreamBody('', Buffer.from('50 0 d0 0 0 10 10 re f', 'latin1')) },
+        { objNum: 7, body: makeStreamBody('/BBox [0 0 10 10]', Buffer.from('0 0 10 10 re f', 'latin1')) },
+        { objNum: 8, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('0 0 10 10 re f', 'latin1')) },
+      ])
+      expect((await checkPdfExpansionBudget(benignType3Pdf, TEN_MB)).ok).toBe(true)
+    })
+
+    it('blocks nonProcessedArgs stack shift (BMC), inline-image EI desync, mismatched nesting, deep resource dicts, AP non-Form, Type3 own Resources, and >2MB /Contents split', async () => {
+      const make3x13BombObjects = (pageBody: string, extraPageEntries = '', extraResources = '') => {
+        const f1Body = 'q /F2 Do Q\n'.repeat(13)
+        const f2Body = 'q /F3 Do Q\n'.repeat(13)
+        return buildRawPdf([
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+          {
+            objNum: 3,
+            body: Buffer.from(
+              `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R ${extraPageEntries} /Resources << ${extraResources} /XObject << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> >>`,
+              'latin1',
+            ),
+          },
+          { objNum: 4, body: makeStreamBody('', Buffer.from(pageBody, 'latin1')) },
+          { objNum: 5, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from(f1Body, 'latin1')) },
+          { objNum: 6, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from(f2Body, 'latin1')) },
+          { objNum: 7, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('BT (x) Tj ET', 'latin1')) },
+        ])
+      }
+
+      // C2: excess args before 1-arg BMC shift /F1 (and /GS1) to nonProcessedArgs, popped by Do / gs
+      const bmcShiftPdf = make3x13BombObjects('q /Dummy /F1 0 BMC Do EMC Q\n'.repeat(13))
+      const bmcRes = await checkPdfExpansionBudget(bmcShiftPdf, TEN_MB)
+      expect(bmcRes.ok).toBe(false)
+      if (!bmcRes.ok) expect(bmcRes.reason).toBe('too_many_form_invocations')
+
+      const bmcGsShiftPdf = buildRawPdf([
+        { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+        { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+        {
+          objNum: 3,
+          body: Buffer.from(
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /ExtGState << /GS1 << /SMask << /S /Alpha /G 8 0 R >> >> >> /XObject << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> >>',
+            'latin1',
+          ),
+        },
+        { objNum: 4, body: makeStreamBody('', Buffer.from('/Dummy /GS1 0 BMC gs EMC', 'latin1')) },
+        { objNum: 5, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('q /F2 Do Q\n'.repeat(13), 'latin1')) },
+        { objNum: 6, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('q /F3 Do Q\n'.repeat(13), 'latin1')) },
+        { objNum: 7, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('BT (x) Tj ET', 'latin1')) },
+        { objNum: 8, body: makeStreamBody('/BBox [0 0 10 10]', Buffer.from('q /F1 Do Q\n'.repeat(13), 'latin1')) },
+      ])
+      const bmcGsRes = await checkPdfExpansionBudget(bmcGsShiftPdf, TEN_MB)
+      expect(bmcGsRes.ok).toBe(false)
+      if (!bmcGsRes.ok) expect(bmcGsRes.reason).toBe('too_many_form_invocations')
+
+      // C3a: inline image with no whitespace before EI (`ID xEI\n`)
+      const noWsEiPdf = make3x13BombObjects(`BI /W 1 /H 1 /CS /G /BPC 8 ID xEI\n${'q /F1 Do Q\n'.repeat(13)}`)
+      const noWsEiRes = await checkPdfExpansionBudget(noWsEiPdf, TEN_MB)
+      expect(noWsEiRes.ok).toBe(false)
+      if (!noWsEiRes.ok) expect(noWsEiRes.reason).toBe('too_many_form_invocations')
+
+      // C3b: inline image with fake EI + unclosed '(' before real EI (`ID EI (\x01 EI\n`)
+      const fakeEiParenPdf = make3x13BombObjects(`BI /W 1 /H 1 /CS /G /BPC 8 ID EI (\x01 EI\n${'q /F1 Do Q\n'.repeat(13)}`)
+      const fakeEiParenRes = await checkPdfExpansionBudget(fakeEiParenPdf, TEN_MB)
+      expect(fakeEiParenRes.ok).toBe(false)
+      if (!fakeEiParenRes.ok) expect(fakeEiParenRes.reason).toBe('too_many_form_invocations')
+
+      // C4a: mismatched `[[...]]` + stray `]` under structural `/Type` inside `/Pad` before `/Resources`
+      const deepBrackets = '['.repeat(18) + ']'.repeat(18)
+      const mismatchedStructuralPdf = make3x13BombObjects(
+        'q /F1 Do Q\n'.repeat(13),
+        `/Pad << /Type ${deepBrackets} /B ] /C 1 >>`,
+      )
+      const mismatchStructuralRes = await checkPdfExpansionBudget(mismatchedStructuralPdf, TEN_MB)
+      expect(mismatchStructuralRes.ok).toBe(false)
+      if (!mismatchStructuralRes.ok) expect(mismatchStructuralRes.reason).toBe('too_many_indirect_references')
+
+      // C4b: mismatched stray `]` inside non-structural deep `/Pad` must not pop outer dict in skipBalancedValueIterative
+      const deepNonStructuralPad = `${'['.repeat(15)}<< /Foo [[[1]]] /B ] /C 1 >>${']'.repeat(15)}`
+      const mismatchedNonStructuralPdf = make3x13BombObjects(
+        'q /F1 Do Q\n'.repeat(13),
+        `/Pad ${deepNonStructuralPad}`,
+      )
+      const mismatchNonStructuralRes = await checkPdfExpansionBudget(mismatchedNonStructuralPdf, TEN_MB)
+      expect(mismatchNonStructuralRes.ok).toBe(false)
+      if (!mismatchNonStructuralRes.ok) expect(mismatchNonStructuralRes.reason).toBe('too_many_form_invocations')
+
+      // C5a: deep structural `/Type` inside user-keyed `/ExtGState /GS1` fails closed instead of dropping `/GS1`
+      const deepGsPdf = buildRawPdf([
+        { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+        { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+        {
+          objNum: 3,
+          body: Buffer.from(
+            `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /ExtGState << /GS1 << /Type ${deepBrackets} /SMask << /S /Alpha /G 8 0 R >> >> >> /XObject << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> >>`,
+            'latin1',
+          ),
+        },
+        { objNum: 4, body: makeStreamBody('', Buffer.from('/GS1 gs', 'latin1')) },
+        { objNum: 5, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('q /F2 Do Q\n'.repeat(13), 'latin1')) },
+        { objNum: 6, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('q /F3 Do Q\n'.repeat(13), 'latin1')) },
+        { objNum: 7, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('BT (x) Tj ET', 'latin1')) },
+        { objNum: 8, body: makeStreamBody('/BBox [0 0 10 10]', Buffer.from('q /F1 Do Q\n'.repeat(13), 'latin1')) },
+      ])
+      const deepGsRes = await checkPdfExpansionBudget(deepGsPdf, TEN_MB)
+      expect(deepGsRes.ok).toBe(false)
+      if (!deepGsRes.ok) expect(deepGsRes.reason).toBe('too_many_indirect_references')
+
+      // C5b: deep structural `/N` inside user-keyed `/Font /T3` fails closed instead of dropping `/T3`
+      const deepFontPdf = buildRawPdf([
+        { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+        { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+        {
+          objNum: 3,
+          body: Buffer.from(
+            `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /T3 << /Type /Font /Subtype /Type3 /N ${deepBrackets} /CharProcs << /A 8 0 R >> >> >> /XObject << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> >>`,
+            'latin1',
+          ),
+        },
+        { objNum: 4, body: makeStreamBody('', Buffer.from('BT /T3 12 Tf (A) Tj ET', 'latin1')) },
+        { objNum: 5, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('q /F2 Do Q\n'.repeat(13), 'latin1')) },
+        { objNum: 6, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('q /F3 Do Q\n'.repeat(13), 'latin1')) },
+        { objNum: 7, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('BT (x) Tj ET', 'latin1')) },
+        { objNum: 8, body: makeStreamBody('', Buffer.from(`50 0 d0\n${'q /F1 Do Q\n'.repeat(13)}`, 'latin1')) },
+      ])
+      const deepFontRes = await checkPdfExpansionBudget(deepFontPdf, TEN_MB)
+      expect(deepFontRes.ok).toBe(false)
+      if (!deepFontRes.ok) expect(deepFontRes.reason).toBe('too_many_indirect_references')
+
+      // H2: Annotation `/AP /N` stream omitting `/Subtype /Form` invoking 3x13 bomb
+      const apNoSubtypePdf = buildRawPdf([
+        { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+        { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+        {
+          objNum: 3,
+          body: Buffer.from(
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [8 0 R] /Resources << /XObject << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> >>',
+            'latin1',
+          ),
+        },
+        { objNum: 5, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('q /F2 Do Q\n'.repeat(13), 'latin1')) },
+        { objNum: 6, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('q /F3 Do Q\n'.repeat(13), 'latin1')) },
+        { objNum: 7, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('BT (x) Tj ET', 'latin1')) },
+        { objNum: 8, body: Buffer.from('<< /Type /Annot /Subtype /Stamp /Rect [0 0 10 10] /AP << /N 9 0 R >> >>', 'latin1') },
+        { objNum: 9, body: makeStreamBody('/BBox [0 0 10 10]', Buffer.from('q /F1 Do Q\n'.repeat(13), 'latin1')) },
+      ])
+      const apRes = await checkPdfExpansionBudget(apNoSubtypePdf, TEN_MB)
+      expect(apRes.ok).toBe(false)
+      if (!apRes.ok) expect(apRes.reason).toBe('too_many_form_invocations')
+
+      // H3: Type 3 font with its own `/Resources` invoking 3x13 nested Form XObjects
+      const type3OwnResPdf = buildRawPdf([
+        { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+        { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+        {
+          objNum: 3,
+          body: Buffer.from(
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /T3 8 0 R >> >> >>',
+            'latin1',
+          ),
+        },
+        { objNum: 4, body: makeStreamBody('', Buffer.from('BT /T3 12 Tf (A) Tj ET', 'latin1')) },
+        { objNum: 5, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('q /F2 Do Q\n'.repeat(13), 'latin1')) },
+        { objNum: 6, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('q /F3 Do Q\n'.repeat(13), 'latin1')) },
+        { objNum: 7, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('BT (x) Tj ET', 'latin1')) },
+        {
+          objNum: 8,
+          body: Buffer.from(
+            '<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.001 0 0 0.001 0 0] /Resources << /XObject << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> /CharProcs << /A 9 0 R >> /Encoding << /Type /Encoding /Differences [65 /A] >> >>',
+            'latin1',
+          ),
+        },
+        { objNum: 9, body: makeStreamBody('', Buffer.from(`50 0 d0\n${'q /F1 Do Q\n'.repeat(13)}`, 'latin1')) },
+      ])
+      const type3OwnRes = await checkPdfExpansionBudget(type3OwnResPdf, TEN_MB)
+      expect(type3OwnRes.ok).toBe(false)
+      if (!type3OwnRes.ok) expect(type3OwnRes.reason).toBe('too_many_form_invocations')
+
+      // H1: `/Contents [A B]` split-token bomb after >2 MB of padding streams
+      const padPayload = Buffer.alloc(2_100, 0x20) // 2.1 KB whitespace
+      const padObjects: Array<{ objNum: number; body: Buffer }> = [
+        { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+        { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+        {
+          objNum: 3,
+          body: Buffer.from(
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [1050 0 R 1051 0 R] /Resources << /XObject << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> >>',
+            'latin1',
+          ),
+        },
+        { objNum: 5, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('/F2 Do '.repeat(40), 'latin1')) },
+        { objNum: 6, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('/F3 Do '.repeat(40), 'latin1')) },
+        { objNum: 7, body: makeStreamBody('/Type /XObject /Subtype /Form /BBox [0 0 10 10]', Buffer.from('BT (x) Tj ET', 'latin1')) },
+      ]
+      for (let i = 0; i < 1_020; i++) {
+        padObjects.push({ objNum: 10 + i, body: makeStreamBody('', padPayload) })
+      }
+      padObjects.push({ objNum: 1050, body: makeStreamBody('', Buffer.from('q /F1 D', 'latin1')) })
+      padObjects.push({ objNum: 1051, body: makeStreamBody('', Buffer.from('o Q', 'latin1')) })
+      const overCapSplitRes = await checkPdfExpansionBudget(buildRawPdf(padObjects), TEN_MB)
+      expect(overCapSplitRes.ok).toBe(false)
+      if (!overCapSplitRes.ok) expect(overCapSplitRes.reason).toBe('too_many_form_invocations')
+    })
   })
 })

@@ -262,6 +262,7 @@ function readTokenEnd(buf: Buffer, pos: number, end: number): number {
 type ParsePdfValueStatus =
   | { status: 'ok'; value: PdfValue; next: number }
   | { status: 'depth_exceeded'; consumed: number }
+  | { status: 'structural_depth_exceeded'; consumed: number }
   | { status: 'invalid'; consumed: number }
 
 function skipBalancedValueIterative(
@@ -272,12 +273,18 @@ function skipBalancedValueIterative(
   const pos = skipWhitespaceAndComments(buf, start, end)
   if (pos >= end) return { ok: false, next: end, consumed: Math.max(1, end - start) }
   const first = buf[pos]
-  if (first !== 0x5b && !(first === 0x3c && pos + 1 < end && buf[pos + 1] === 0x3c)) {
+  const stack: Array<'dict' | 'array'> = []
+  let cursor: number
+  if (first === 0x5b) {
+    stack.push('array')
+    cursor = pos + 1
+  } else if (first === 0x3c && pos + 1 < end && buf[pos + 1] === 0x3c) {
+    stack.push('dict')
+    cursor = pos + 2
+  } else {
     return { ok: false, next: pos, consumed: 1 }
   }
-  let cursor = first === 0x5b ? pos + 1 : pos + 2
-  let nesting = 1
-  while (cursor < end && nesting > 0) {
+  while (cursor < end && stack.length > 0) {
     const byte = buf[cursor]
     if (byte === 0x25) {
       cursor += 1
@@ -290,7 +297,7 @@ function skipBalancedValueIterative(
     }
     if (byte === 0x3c) {
       if (cursor + 1 < end && buf[cursor + 1] === 0x3c) {
-        nesting += 1
+        stack.push('dict')
         cursor += 2
       } else {
         cursor = skipHexString(buf, cursor, end)
@@ -298,23 +305,27 @@ function skipBalancedValueIterative(
       continue
     }
     if (byte === 0x3e && cursor + 1 < end && buf[cursor + 1] === 0x3e) {
-      nesting -= 1
+      if (stack[stack.length - 1] === 'dict') {
+        stack.pop()
+      }
       cursor += 2
       continue
     }
     if (byte === 0x5b) {
-      nesting += 1
+      stack.push('array')
       cursor += 1
       continue
     }
     if (byte === 0x5d) {
-      nesting -= 1
+      if (stack[stack.length - 1] === 'array') {
+        stack.pop()
+      }
       cursor += 1
       continue
     }
     cursor += 1
   }
-  return { ok: nesting === 0, next: cursor, consumed: Math.max(1, cursor - start) }
+  return { ok: stack.length === 0, next: cursor, consumed: Math.max(1, cursor - start) }
 }
 
 function parsePdfValueWithStatus(
@@ -364,8 +375,8 @@ function parsePdfValueWithStatus(
         continue
       }
       const keyResult = parsePdfValueWithStatus(buf, cursor, end, depth + 1, false, skipDeepNonStructural)
-      if (keyResult.status === 'depth_exceeded') {
-        return { status: 'depth_exceeded', consumed: Math.max(1, cursor - start + keyResult.consumed) }
+      if (keyResult.status === 'depth_exceeded' || keyResult.status === 'structural_depth_exceeded') {
+        return { status: keyResult.status, consumed: Math.max(1, cursor - start + keyResult.consumed) }
       }
       if (keyResult.status !== 'ok') {
         return { status: 'invalid', consumed: Math.max(1, cursor - start + keyResult.consumed) }
@@ -376,8 +387,20 @@ function parsePdfValueWithStatus(
       }
       const keyName = keyResult.value.value
       const valResult = parsePdfValueWithStatus(buf, keyResult.next, end, depth + 1, true, skipDeepNonStructural)
+      if (valResult.status === 'structural_depth_exceeded') {
+        return {
+          status: 'structural_depth_exceeded',
+          consumed: Math.max(1, keyResult.next - start + valResult.consumed),
+        }
+      }
       if (valResult.status === 'depth_exceeded') {
-        if (skipDeepNonStructural && !FORM_STRUCTURAL_KEYS.has(keyName)) {
+        if (FORM_STRUCTURAL_KEYS.has(keyName)) {
+          return {
+            status: 'structural_depth_exceeded',
+            consumed: Math.max(1, keyResult.next - start + valResult.consumed),
+          }
+        }
+        if (skipDeepNonStructural) {
           const skipped = skipBalancedValueIterative(buf, keyResult.next, end)
           if (skipped.ok) {
             entries.set(keyName, { kind: 'other' })
@@ -415,8 +438,8 @@ function parsePdfValueWithStatus(
       if (cursor >= end) return { status: 'invalid', consumed: Math.max(1, end - start) }
       if (buf[cursor] === 0x5d) return { status: 'ok', value: { kind: 'array', items }, next: cursor + 1 }
       const elem = parsePdfValueWithStatus(buf, cursor, end, depth + 1, false, skipDeepNonStructural)
-      if (elem.status === 'depth_exceeded') {
-        return { status: 'depth_exceeded', consumed: Math.max(1, cursor - start + elem.consumed) }
+      if (elem.status === 'depth_exceeded' || elem.status === 'structural_depth_exceeded') {
+        return { status: elem.status, consumed: Math.max(1, cursor - start + elem.consumed) }
       }
       if (elem.status !== 'ok') {
         return { status: 'invalid', consumed: Math.max(1, cursor - start + elem.consumed) }
@@ -1445,9 +1468,11 @@ type DoScanResult = {
   gsCounts: Map<string, number>
   unattributedGsCount: number
   patternCounts: Map<string, number>
+  unattributedPatternCount: number
   smallBuf: Buffer | null
   headBytes: Buffer | null
   tailBytes: Buffer | null
+  needsInlineFallback: boolean
 }
 
 type StageDecodeResult =
@@ -1460,7 +1485,54 @@ type StageDecodeResult =
     }
   | { ok: false; code: 'limit' | 'data' | 'aborted' }
 
-const NAME_CONSUMING_NON_INVOKING_OPS = new Set(['Tf', 'cs', 'CS', 'sh', 'BMC', 'BDC'])
+type PdfContentOperand =
+  | { kind: 'name'; value: string }
+  | { kind: 'truncated_name' }
+  | { kind: 'other' }
+
+type PdfContentOpSpec = {
+  numArgs: number
+  variableArgs?: boolean
+}
+
+// Exact operator arities from pdfjs-dist `EvaluatorPreprocessor.opMap`.
+const PDF_CONTENT_OP_SPECS: Readonly<Record<string, PdfContentOpSpec>> = Object.assign(Object.create(null), {
+  w: { numArgs: 1 }, J: { numArgs: 1 }, j: { numArgs: 1 }, M: { numArgs: 1 },
+  d: { numArgs: 2 }, ri: { numArgs: 1 }, i: { numArgs: 1 }, gs: { numArgs: 1 },
+  q: { numArgs: 0 }, Q: { numArgs: 0 }, cm: { numArgs: 6 }, m: { numArgs: 2 },
+  l: { numArgs: 2 }, c: { numArgs: 6 }, v: { numArgs: 4 }, y: { numArgs: 4 },
+  h: { numArgs: 0 }, re: { numArgs: 4 }, S: { numArgs: 0 }, s: { numArgs: 0 },
+  f: { numArgs: 0 }, F: { numArgs: 0 }, 'f*': { numArgs: 0 }, B: { numArgs: 0 },
+  'B*': { numArgs: 0 }, b: { numArgs: 0 }, 'b*': { numArgs: 0 }, n: { numArgs: 0 },
+  W: { numArgs: 0 }, 'W*': { numArgs: 0 }, BT: { numArgs: 0 }, ET: { numArgs: 0 },
+  Tc: { numArgs: 1 }, Tw: { numArgs: 1 }, Tz: { numArgs: 1 }, TL: { numArgs: 1 },
+  Tf: { numArgs: 2 }, Tr: { numArgs: 1 }, Ts: { numArgs: 1 }, Td: { numArgs: 2 },
+  TD: { numArgs: 2 }, Tm: { numArgs: 6 }, 'T*': { numArgs: 0 }, Tj: { numArgs: 1 },
+  TJ: { numArgs: 1 }, "'": { numArgs: 1 }, '"': { numArgs: 3 }, d0: { numArgs: 2 },
+  d1: { numArgs: 6 }, CS: { numArgs: 1 }, cs: { numArgs: 1 },
+  SC: { numArgs: 4, variableArgs: true }, SCN: { numArgs: 33, variableArgs: true },
+  sc: { numArgs: 4, variableArgs: true }, scn: { numArgs: 33, variableArgs: true },
+  G: { numArgs: 1 }, g: { numArgs: 1 }, RG: { numArgs: 3 }, rg: { numArgs: 3 },
+  K: { numArgs: 4 }, k: { numArgs: 4 }, sh: { numArgs: 1 }, BI: { numArgs: 0 },
+  ID: { numArgs: 0 }, EI: { numArgs: 1 }, Do: { numArgs: 1 }, MP: { numArgs: 1 },
+  DP: { numArgs: 2 }, BMC: { numArgs: 1 }, BDC: { numArgs: 2 }, EMC: { numArgs: 0 },
+  BX: { numArgs: 0 }, EX: { numArgs: 0 },
+})
+
+const MAX_POST_EI_CHECK_BYTES = 15
+const MAX_INLINE_FALLBACK_EI_CANDIDATES = 16
+
+function isPdfNumericOrBoolLiteral(token: string): boolean {
+  return token === 'true' || token === 'false' || /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(token)
+}
+
+function isSuspiciousPostEiByte(byte: number): boolean {
+  if (byte > 0x7e) return true
+  if (byte < 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0c && byte !== 0x0d && byte !== 0x00) {
+    return true
+  }
+  return false
+}
 
 class DoOperatorScanner {
   private mode:
@@ -1473,12 +1545,16 @@ class DoOperatorScanner {
     | 'token'
     | 'lt_pending'
     | 'gt_pending' = 'normal'
-  private inlineState: 'none' | 'dict' | 'id_ws' | 'id_cr' | 'data' | 'data_ws' | 'data_e' | 'data_ei' = 'none'
+  private inlineState: 'none' | 'dict' | 'id_ws' | 'id_cr' | 'data' | 'data_e' | 'data_ei' = 'none'
   private parenDepth = 0
-  private dictDepth = 0
-  private nameStack: Array<string | null> = []
+  private containerStack: Array<'dict' | 'array'> = []
+  private args: PdfContentOperand[] = []
+  private nonProcessedArgs: PdfContentOperand[] = []
   private tokenBuf: number[] = []
   private tokenTruncated = false
+  private sawInlineImage = false
+  private postEiCheckRemaining = 0
+  private hadPostEiSuspiciousBytes = false
   private totalFedBytes = 0
   private smallChunks: Buffer[] | null
   private headChunks: Buffer[] = []
@@ -1489,25 +1565,34 @@ class DoOperatorScanner {
   readonly patternCounts = new Map<string, number>()
   unattributedDoCount = 0
   unattributedGsCount = 0
+  unattributedPatternCount = 0
 
   constructor(private readonly captureBoundaryBytes = true) {
     this.smallChunks = captureBoundaryBytes ? [] : null
   }
 
-  private pushName(name: string | null): void {
-    if (this.nameStack.length >= MAX_DO_NAME_STACK) {
-      this.nameStack.shift()
+  private pushArg(operand: PdfContentOperand): void {
+    if (this.inlineState !== 'none' || this.containerStack.length > 0) return
+    if (this.args.length >= MAX_DO_NAME_STACK) {
+      this.pushNonProcessed(this.args.shift()!)
     }
-    this.nameStack.push(name)
+    this.args.push(operand)
+  }
+
+  private pushNonProcessed(operand: PdfContentOperand): void {
+    if (this.nonProcessedArgs.length >= MAX_DO_NAME_STACK) {
+      this.nonProcessedArgs.shift()
+    }
+    this.nonProcessedArgs.push(operand)
   }
 
   private finishName(): void {
-    if (this.inlineState === 'none' && this.dictDepth === 0) {
+    if (this.inlineState === 'none' && this.containerStack.length === 0) {
       if (this.tokenTruncated) {
-        this.pushName(null)
+        this.pushArg({ kind: 'truncated_name' })
       } else {
         const raw = Buffer.from(this.tokenBuf)
-        this.pushName(decodePdfName(raw, 0, raw.length))
+        this.pushArg({ kind: 'name', value: decodePdfName(raw, 0, raw.length) })
       }
     }
     this.tokenBuf.length = 0
@@ -1515,7 +1600,7 @@ class DoOperatorScanner {
   }
 
   private finishToken(): boolean {
-    const token = !this.tokenTruncated && this.tokenBuf.length <= 16
+    const token = !this.tokenTruncated && this.tokenBuf.length <= 32
       ? Buffer.from(this.tokenBuf).toString('latin1')
       : null
     this.tokenBuf.length = 0
@@ -1528,52 +1613,68 @@ class DoOperatorScanner {
       }
       return false
     }
-    if (this.dictDepth > 0 || token === null) return false
+    if (this.containerStack.length > 0 || token === null) return false
+
+    if (token === 'null') {
+      // Match pdfjs-dist `EvaluatorPreprocessor.read`: `if (obj !== null)` ignores `null`.
+      return false
+    }
+
+    if (isPdfNumericOrBoolLiteral(token)) {
+      this.pushArg({ kind: 'other' })
+      return false
+    }
+
+    const opSpec = PDF_CONTENT_OP_SPECS[token]
+    if (!opSpec) {
+      // Unknown command: pdfjs-dist ignores it and leaves `args` untouched.
+      return false
+    }
 
     if (token === 'BI') {
+      this.sawInlineImage = true
       this.inlineState = 'dict'
+      this.args.length = 0
       return false
     }
+
+    if (!opSpec.variableArgs) {
+      while (this.args.length > opSpec.numArgs) {
+        this.pushNonProcessed(this.args.shift()!)
+      }
+      while (this.args.length < opSpec.numArgs && this.nonProcessedArgs.length > 0) {
+        this.args.unshift(this.nonProcessedArgs.pop()!)
+      }
+      if (this.args.length < opSpec.numArgs) {
+        this.args.length = 0
+        return false
+      }
+    }
+
     if (token === 'Do') {
-      if (this.nameStack.length > 0) {
-        const target = this.nameStack.pop() ?? null
-        if (target !== null) {
-          this.counts.set(target, (this.counts.get(target) ?? 0) + 1)
-        } else {
-          this.unattributedDoCount += 1
-        }
-      } else {
+      const target = this.args[0]
+      if (target?.kind === 'name') {
+        this.counts.set(target.value, (this.counts.get(target.value) ?? 0) + 1)
+      } else if (target?.kind === 'truncated_name') {
         this.unattributedDoCount += 1
       }
-      return false
-    }
-    if (token === 'gs') {
-      if (this.nameStack.length > 0) {
-        const target = this.nameStack.pop() ?? null
-        if (target !== null) {
-          this.gsCounts.set(target, (this.gsCounts.get(target) ?? 0) + 1)
-        } else {
-          this.unattributedGsCount += 1
-        }
-      } else {
+    } else if (token === 'gs') {
+      const target = this.args[0]
+      if (target?.kind === 'name') {
+        this.gsCounts.set(target.value, (this.gsCounts.get(target.value) ?? 0) + 1)
+      } else if (target?.kind === 'truncated_name') {
         this.unattributedGsCount += 1
       }
-      return false
-    }
-    if (token === 'scn' || token === 'SCN') {
-      if (this.nameStack.length > 0) {
-        const target = this.nameStack.pop() ?? null
-        if (target !== null) {
-          this.patternCounts.set(target, (this.patternCounts.get(target) ?? 0) + 1)
-        }
-      }
-      return false
-    }
-    if (NAME_CONSUMING_NON_INVOKING_OPS.has(token)) {
-      if (this.nameStack.length > 0) {
-        this.nameStack.pop()
+    } else if (token === 'scn' || token === 'SCN') {
+      const target = this.args[this.args.length - 1]
+      if (target?.kind === 'name') {
+        this.patternCounts.set(target.value, (this.patternCounts.get(target.value) ?? 0) + 1)
+      } else if (target?.kind === 'truncated_name') {
+        this.unattributedPatternCount += 1
       }
     }
+
+    this.args.length = 0
     return false
   }
 
@@ -1584,7 +1685,6 @@ class DoOperatorScanner {
       if (this.totalFedBytes <= MAX_SMALL_STREAM_CAPTURE_BYTES) {
         this.smallChunks.push(Buffer.from(chunk))
       } else {
-        // Transition from small capture to head + rolling tail capture
         const existing = Buffer.concat(this.smallChunks)
         this.smallChunks = null
         const headSlice = existing.subarray(0, Math.min(existing.length, MAX_BOUNDARY_SLICE_BYTES))
@@ -1623,45 +1723,48 @@ class DoOperatorScanner {
           continue
         }
         if (isPdfWhitespace(byte)) {
-          this.inlineState = 'data_ws'
+          this.inlineState = 'data'
           continue
         }
-        this.inlineState = 'data_ws'
-        // Fall through into data_ws with this byte
+        this.inlineState = 'data'
+        // Fall through into data with this byte
       } else if (this.inlineState === 'id_cr') {
-        this.inlineState = 'data_ws'
+        this.inlineState = 'data'
         if (byte === 0x0a) continue
-        // Fall through into data_ws with this byte
+        // Fall through into data with this byte
       }
 
+      // Match pdfjs-dist `Parser.findDefaultInlineStreamEnd`: `EI` followed by any PDF
+      // boundary exits inline image data even without preceding whitespace.
       if (this.inlineState === 'data_ei') {
         if (isPdfBoundary(byte)) {
           this.inlineState = 'none'
           this.mode = 'normal'
+          this.postEiCheckRemaining = MAX_POST_EI_CHECK_BYTES
           // Fall through to process this boundary byte in normal mode
         } else {
-          this.inlineState = isPdfWhitespace(byte) ? 'data_ws' : 'data'
+          this.inlineState = byte === 0x45 ? 'data_e' : 'data'
           continue
         }
       } else if (this.inlineState === 'data_e') {
         if (byte === 0x49) {
           this.inlineState = 'data_ei'
         } else {
-          this.inlineState = isPdfWhitespace(byte) ? 'data_ws' : 'data'
-        }
-        continue
-      } else if (this.inlineState === 'data_ws') {
-        if (byte === 0x45) {
-          this.inlineState = 'data_e'
-        } else if (!isPdfWhitespace(byte)) {
-          this.inlineState = 'data'
+          this.inlineState = byte === 0x45 ? 'data_e' : 'data'
         }
         continue
       } else if (this.inlineState === 'data') {
-        if (isPdfWhitespace(byte)) {
-          this.inlineState = 'data_ws'
+        if (byte === 0x45) {
+          this.inlineState = 'data_e'
         }
         continue
+      }
+
+      if (this.postEiCheckRemaining > 0) {
+        this.postEiCheckRemaining -= 1
+        if (isSuspiciousPostEiByte(byte)) {
+          this.hadPostEiSuspiciousBytes = true
+        }
       }
 
       if (this.mode === 'comment') {
@@ -1681,24 +1784,31 @@ class DoOperatorScanner {
           this.parenDepth += 1
         } else if (byte === 0x29) {
           this.parenDepth -= 1
-          if (this.parenDepth === 0) this.mode = 'normal'
+          if (this.parenDepth === 0) {
+            this.mode = 'normal'
+            this.pushArg({ kind: 'other' })
+          }
         }
         continue
       }
 
       if (this.mode === 'hex_string') {
-        if (byte === 0x3e) this.mode = 'normal'
+        if (byte === 0x3e) {
+          this.mode = 'normal'
+          this.pushArg({ kind: 'other' })
+        }
         continue
       }
 
       if (this.mode === 'lt_pending') {
         if (byte === 0x3c) {
-          this.dictDepth += 1
+          this.containerStack.push('dict')
           this.mode = 'normal'
           continue
         }
         if (byte === 0x3e) {
           this.mode = 'normal'
+          this.pushArg({ kind: 'other' })
           continue
         }
         this.mode = 'hex_string'
@@ -1708,7 +1818,10 @@ class DoOperatorScanner {
       if (this.mode === 'gt_pending') {
         this.mode = 'normal'
         if (byte === 0x3e) {
-          if (this.dictDepth > 0) this.dictDepth -= 1
+          if (this.containerStack[this.containerStack.length - 1] === 'dict') {
+            this.containerStack.pop()
+            if (this.containerStack.length === 0) this.pushArg({ kind: 'other' })
+          }
           continue
         }
         // Fall through to process this byte in normal mode
@@ -1731,16 +1844,15 @@ class DoOperatorScanner {
           const enteredInlineData = this.finishToken()
           this.mode = 'normal'
           if (enteredInlineData) {
-            // Consume the single whitespace/delimiter byte following `ID` before raw image bytes.
             if (byte === 0x0d) {
               this.inlineState = 'id_cr'
               continue
             }
             if (isPdfWhitespace(byte)) {
-              this.inlineState = 'data_ws'
+              this.inlineState = 'data'
               continue
             }
-            this.inlineState = 'data_ws'
+            this.inlineState = byte === 0x45 ? 'data_e' : 'data'
             continue
           }
         } else {
@@ -1768,7 +1880,18 @@ class DoOperatorScanner {
         continue
       }
       if (byte === 0x3e) {
-        if (this.dictDepth > 0) this.mode = 'gt_pending'
+        if (this.containerStack.length > 0) this.mode = 'gt_pending'
+        continue
+      }
+      if (byte === 0x5b) {
+        this.containerStack.push('array')
+        continue
+      }
+      if (byte === 0x5d) {
+        if (this.containerStack[this.containerStack.length - 1] === 'array') {
+          this.containerStack.pop()
+          if (this.containerStack.length === 0) this.pushArg({ kind: 'other' })
+        }
         continue
       }
       if (byte === 0x2f) {
@@ -1798,6 +1921,12 @@ class DoOperatorScanner {
       this.finishName()
       this.mode = 'normal'
     }
+    const endedUnclosed =
+      this.inlineState !== 'none'
+      || this.mode === 'string'
+      || this.mode === 'string_escape'
+      || this.mode === 'hex_string'
+      || this.containerStack.length > 0
     const smallBuf = this.smallChunks !== null ? Buffer.concat(this.smallChunks) : null
     const headBytes = smallBuf === null && this.headChunks.length > 0 ? Buffer.concat(this.headChunks) : null
     const tailBytes = smallBuf === null && this.tailBuf.length > 0 ? this.tailBuf : null
@@ -1807,17 +1936,68 @@ class DoOperatorScanner {
       gsCounts: this.gsCounts,
       unattributedGsCount: this.unattributedGsCount,
       patternCounts: this.patternCounts,
+      unattributedPatternCount: this.unattributedPatternCount,
       smallBuf,
       headBytes,
       tailBytes,
+      needsInlineFallback: this.sawInlineImage && (endedUnclosed || this.hadPostEiSuspiciousBytes),
     }
+  }
+}
+
+function mergeCountMapMax(target: Map<string, number>, candidate: Map<string, number>): void {
+  for (const [key, value] of candidate) {
+    const existing = target.get(key) ?? 0
+    if (value > existing) target.set(key, value)
+  }
+}
+
+function applyInlineFallbackRescan(primary: DoScanResult, inlineBuf: Buffer | null): DoScanResult {
+  if (!primary.needsInlineFallback || !inlineBuf || inlineBuf.length === 0) return primary
+  const counts = new Map(primary.counts)
+  const gsCounts = new Map(primary.gsCounts)
+  const patternCounts = new Map(primary.patternCounts)
+  let unattributedDoCount = primary.unattributedDoCount
+  let unattributedGsCount = primary.unattributedGsCount
+  let unattributedPatternCount = primary.unattributedPatternCount
+
+  let searchPos = 0
+  let scannedCandidates = 0
+  while (searchPos + 2 <= inlineBuf.length && scannedCandidates < MAX_INLINE_FALLBACK_EI_CANDIDATES) {
+    const eiIdx = inlineBuf.indexOf('EI', searchPos, 'latin1')
+    if (eiIdx < 0) break
+    const afterEi = eiIdx + 2
+    searchPos = afterEi
+    if (afterEi < inlineBuf.length && !isPdfBoundary(inlineBuf[afterEi])) continue
+    scannedCandidates += 1
+    const scanner = new DoOperatorScanner(false)
+    scanner.feed(inlineBuf.subarray(afterEi))
+    const candidate = scanner.finish()
+    mergeCountMapMax(counts, candidate.counts)
+    mergeCountMapMax(gsCounts, candidate.gsCounts)
+    mergeCountMapMax(patternCounts, candidate.patternCounts)
+    if (candidate.unattributedDoCount > unattributedDoCount) unattributedDoCount = candidate.unattributedDoCount
+    if (candidate.unattributedGsCount > unattributedGsCount) unattributedGsCount = candidate.unattributedGsCount
+    if (candidate.unattributedPatternCount > unattributedPatternCount) {
+      unattributedPatternCount = candidate.unattributedPatternCount
+    }
+  }
+
+  return {
+    ...primary,
+    counts,
+    unattributedDoCount,
+    gsCounts,
+    unattributedGsCount,
+    patternCounts,
+    unattributedPatternCount,
   }
 }
 
 function scanDoOperatorsInBuffer(buf: Buffer, captureBoundaryBytes = true): DoScanResult {
   const scanner = new DoOperatorScanner(captureBoundaryBytes)
   if (buf.length > 0) scanner.feed(buf)
-  return scanner.finish()
+  return applyInlineFallbackRescan(scanner.finish(), buf)
 }
 
 function decodeAsciiHexBounded(input: Buffer, maxOutputBytes: number, keepOutput: boolean): StageDecodeResult {
@@ -2066,9 +2246,11 @@ function decompressStreamBounded(
             gsCounts: new Map(),
             unattributedGsCount: 0,
             patternCounts: new Map(),
+            unattributedPatternCount: 0,
             smallBuf: Buffer.alloc(0),
             headBytes: null,
             tailBytes: null,
+            needsInlineFallback: false,
           }
         : null,
     })
@@ -2853,6 +3035,7 @@ type EvaluatedStreamRecord = {
   gsCounts: Map<string, number> | null
   unattributedGsCount: number
   patternCounts: Map<string, number> | null
+  unattributedPatternCount: number
   smallBuf: Buffer | null
   headBytes: Buffer | null
   tailBytes: Buffer | null
@@ -2895,13 +3078,14 @@ function recordEvaluatedStream(
     if (doScan.smallBuf !== null && doScan.smallBuf.length <= ctx.capturedStreamBytesRemaining) {
       smallBuf = doScan.smallBuf
       ctx.capturedStreamBytesRemaining -= smallBuf.length
-    } else if (doScan.headBytes !== null || doScan.tailBytes !== null) {
-      const needed = (doScan.headBytes?.length ?? 0) + (doScan.tailBytes?.length ?? 0)
-      if (needed <= ctx.capturedStreamBytesRemaining) {
-        headBytes = doScan.headBytes
-        tailBytes = doScan.tailBytes
-        ctx.capturedStreamBytesRemaining -= needed
-      }
+    } else if (doScan.smallBuf !== null) {
+      // Always retain bounded head/tail boundary slices (<= 512 bytes/stream) so multi-stream
+      // `/Contents` junction scanning stays active even after the full `smallBuf` budget is spent.
+      headBytes = doScan.smallBuf.subarray(0, Math.min(doScan.smallBuf.length, MAX_BOUNDARY_SLICE_BYTES))
+      tailBytes = doScan.smallBuf.subarray(Math.max(0, doScan.smallBuf.length - MAX_BOUNDARY_SLICE_BYTES))
+    } else {
+      headBytes = doScan.headBytes
+      tailBytes = doScan.tailBytes
     }
   }
   const record: EvaluatedStreamRecord = {
@@ -2913,6 +3097,7 @@ function recordEvaluatedStream(
     gsCounts: doScan && doScan.gsCounts.size > 0 ? doScan.gsCounts : null,
     unattributedGsCount: doScan?.unattributedGsCount ?? 0,
     patternCounts: doScan && doScan.patternCounts.size > 0 ? doScan.patternCounts : null,
+    unattributedPatternCount: doScan?.unattributedPatternCount ?? 0,
     smallBuf,
     headBytes,
     tailBytes,
@@ -3146,7 +3331,8 @@ async function evaluateStreamPayload(
       inlineCandidate = stageResult.inlineCandidate
       if (isObjStm) objStmPayload = stageResult.output
       if (captureDoOnFinal) {
-        finalDoScan = stageResult.doScan ?? (stageResult.output ? scanDoOperatorsInBuffer(stageResult.output) : null)
+        const rawScan = stageResult.doScan ?? (stageResult.output ? scanDoOperatorsInBuffer(stageResult.output) : null)
+        finalDoScan = rawScan ? applyInlineFallbackRescan(rawScan, stageResult.inlineCandidate ?? stageResult.output) : null
       }
     }
   }
@@ -3448,12 +3634,17 @@ type DiscoveredStream = {
   dict: Map<string, PdfValue>
 }
 
+type Type3CharProcEntry = {
+  stream: EvaluatedStreamRecord
+  fontResourcesVal: PdfValue | undefined
+}
+
 type ResourceScope = {
   id: number
   xobjects: Map<string, EvaluatedStreamRecord[]>
   smasks: Map<string, EvaluatedStreamRecord[]>
   patterns: Map<string, EvaluatedStreamRecord[]>
-  type3CharProcs: EvaluatedStreamRecord[]
+  type3CharProcs: Type3CharProcEntry[]
 }
 
 function collectTrailerRootRefs(
@@ -3559,7 +3750,7 @@ function checkPdfFormInvocationBudget(
       parsedOffsetCache.set(offset, outcome)
       return outcome
     }
-    if (parsed.status === 'depth_exceeded') {
+    if (parsed.status === 'depth_exceeded' || parsed.status === 'structural_depth_exceeded') {
       const skipped = skipBalancedValueIterative(buf, offset, limit)
       formParseBudget -= Math.min(formParseBudget, Math.max(1, skipped.consumed))
       const outcome: OffsetParseOutcome = { kind: 'depth_exceeded' }
@@ -3690,14 +3881,16 @@ function checkPdfFormInvocationBudget(
     }
   }
 
-  let hasAnyPotentiallyExecutable = false
+  let hasAnyPotentiallyExecutable = buf.includes('/AP')
   for (const stream of evaluatedStreams) {
+    if (hasAnyPotentiallyExecutable) break
     if (
       (stream.doCounts !== null && stream.doCounts.size > 0)
       || stream.unattributedDoCount > 0
       || (stream.gsCounts !== null && stream.gsCounts.size > 0)
       || stream.unattributedGsCount > 0
       || (stream.patternCounts !== null && stream.patternCounts.size > 0)
+      || stream.unattributedPatternCount > 0
       || stream.hasOpaqueContentCodec
     ) {
       hasAnyPotentiallyExecutable = true
@@ -3831,32 +4024,41 @@ function checkPdfFormInvocationBudget(
     if (cached) return cached
 
     const xobjects = new Map<string, EvaluatedStreamRecord[]>()
-    for (const [k, v] of primary.xobjects) xobjects.set(k, [...v])
-    for (const [k, v] of fallback.xobjects) {
-      for (const s of v) pushUniqueStream(xobjects, k, s)
+    for (const [name, streams] of primary.xobjects) xobjects.set(name, [...streams])
+    for (const [name, streams] of fallback.xobjects) {
+      for (const stream of streams) pushUniqueStream(xobjects, name, stream)
     }
 
     const smasks = new Map<string, EvaluatedStreamRecord[]>()
-    for (const [k, v] of primary.smasks) smasks.set(k, [...v])
-    for (const [k, v] of fallback.smasks) {
-      for (const s of v) pushUniqueStream(smasks, k, s)
+    for (const [name, streams] of primary.smasks) smasks.set(name, [...streams])
+    for (const [name, streams] of fallback.smasks) {
+      for (const stream of streams) pushUniqueStream(smasks, name, stream)
     }
 
     const patterns = new Map<string, EvaluatedStreamRecord[]>()
-    for (const [k, v] of primary.patterns) patterns.set(k, [...v])
-    for (const [k, v] of fallback.patterns) {
-      for (const s of v) pushUniqueStream(patterns, k, s)
+    for (const [name, streams] of primary.patterns) patterns.set(name, [...streams])
+    for (const [name, streams] of fallback.patterns) {
+      for (const stream of streams) pushUniqueStream(patterns, name, stream)
     }
 
-    const type3Set = new Set<EvaluatedStreamRecord>(primary.type3CharProcs)
-    for (const s of fallback.type3CharProcs) type3Set.add(s)
+    const type3CharProcs: Type3CharProcEntry[] = [...primary.type3CharProcs]
+    const seenType3 = new Set<string>(
+      primary.type3CharProcs.map((entry) => `${entry.stream.id}:${entry.fontResourcesVal ? 'own' : 'inherit'}`),
+    )
+    for (const entry of fallback.type3CharProcs) {
+      const dedupKey = `${entry.stream.id}:${entry.fontResourcesVal ? 'own' : 'inherit'}`
+      if (!seenType3.has(dedupKey)) {
+        seenType3.add(dedupKey)
+        type3CharProcs.push(entry)
+      }
+    }
 
     const merged: ResourceScope = {
       id: nextResourceScopeId,
       xobjects,
       smasks,
       patterns,
-      type3CharProcs: [...type3Set],
+      type3CharProcs,
     }
     nextResourceScopeId += 1
     mergedScopeCache.set(cacheKey, merged)
@@ -3869,7 +4071,8 @@ function checkPdfFormInvocationBudget(
     const xobjects = new Map<string, EvaluatedStreamRecord[]>()
     const smasks = new Map<string, EvaluatedStreamRecord[]>()
     const patterns = new Map<string, EvaluatedStreamRecord[]>()
-    const type3CharProcSet = new Set<EvaluatedStreamRecord>()
+    const type3CharProcs: Type3CharProcEntry[] = []
+    const seenType3Keys = new Set<string>()
 
     for (const resDict of resDicts) {
       const xobjRaw = resDict.get('XObject')
@@ -3961,6 +4164,7 @@ function checkPdfFormInvocationBudget(
                 (entry) => entry.kind === 'name' && entry.value === 'Type3',
               )
               if (!isType3) continue
+              const fontResourcesVal = fontVal.entries.get('Resources')
               const charProcsResolved = resolveValues(fontVal.entries.get('CharProcs'))
               if (!charProcsResolved.ok) return charProcsResolved
               for (const charProcsVal of charProcsResolved.values) {
@@ -3969,7 +4173,11 @@ function checkPdfFormInvocationBudget(
                   const targetRes = resolveStreamTargets(glyphRef)
                   if (!targetRes.ok) return targetRes
                   for (const glyphStream of targetRes.streams) {
-                    type3CharProcSet.add(glyphStream)
+                    const dedupKey = `${glyphStream.id}:${fontResourcesVal ? 'own' : 'inherit'}`
+                    if (!seenType3Keys.has(dedupKey)) {
+                      seenType3Keys.add(dedupKey)
+                      type3CharProcs.push({ stream: glyphStream, fontResourcesVal })
+                    }
                   }
                 }
               }
@@ -3983,7 +4191,7 @@ function checkPdfFormInvocationBudget(
     nextResourceScopeId += 1
     return {
       ok: true,
-      scope: { id, xobjects, smasks, patterns, type3CharProcs: [...type3CharProcSet] },
+      scope: { id, xobjects, smasks, patterns, type3CharProcs },
     }
   }
 
@@ -4087,9 +4295,11 @@ function checkPdfFormInvocationBudget(
     gsCounts: Map<string, number> | null,
     unattributedGsCount: number,
     patternCounts: Map<string, number> | null,
+    unattributedPatternCount: number,
     effectiveScope: ResourceScope,
     maxAllowed: number,
     depth: number,
+    type3EntriesToEvaluate: readonly Type3CharProcEntry[],
   ): { ok: true; count: number } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
     let total = 0
 
@@ -4169,21 +4379,44 @@ function checkPdfFormInvocationBudget(
       if (failure) return { ok: false, reason: failure }
     }
 
-    if (effectiveScope.patterns.size > 0) {
-      for (const [patName, candidates] of effectiveScope.patterns) {
+    if (patternCounts && effectiveScope.patterns.size > 0) {
+      for (const [patName, repeatCount] of patternCounts) {
         if (signal?.aborted) return { ok: false, reason: 'aborted' }
-        const explicitCount = patternCounts?.get(patName) ?? 0
-        const repeatCount = Math.max(1, explicitCount)
+        const candidates = effectiveScope.patterns.get(patName)
+        if (!candidates || candidates.length === 0) continue
         const failure = chargeTargetCandidates(candidates, repeatCount, true)
         if (failure) return { ok: false, reason: failure }
       }
     }
 
-    if (effectiveScope.type3CharProcs.length > 0) {
-      for (const glyphStream of effectiveScope.type3CharProcs) {
+    if (unattributedPatternCount > 0 && effectiveScope.patterns.size > 0) {
+      const allPatterns: EvaluatedStreamRecord[] = []
+      const seen = new Set<number>()
+      for (const list of effectiveScope.patterns.values()) {
+        for (const stream of list) {
+          if (!seen.has(stream.id)) {
+            seen.add(stream.id)
+            allPatterns.push(stream)
+          }
+        }
+      }
+      const failure = chargeTargetCandidates(allPatterns, unattributedPatternCount, true)
+      if (failure) return { ok: false, reason: failure }
+    }
+
+    if (type3EntriesToEvaluate.length > 0) {
+      for (const glyphEntry of type3EntriesToEvaluate) {
         if (signal?.aborted) return { ok: false, reason: 'aborted' }
-        if (total + 1 > maxAllowed) return { ok: false, reason: 'too_many_form_invocations' }
-        const childRes = computeFormNestedCost(glyphStream, effectiveScope, maxAllowed - total - 1, depth + 1, true)
+        const glyphScopeRes = resolveEffectiveScope(glyphEntry.fontResourcesVal, effectiveScope, false)
+        if (!glyphScopeRes.ok) return glyphScopeRes
+        const childRes = computeFormNestedCost(
+          glyphEntry.stream,
+          glyphScopeRes.scope,
+          maxAllowed - total,
+          depth + 1,
+          false,
+          false,
+        )
         if (!childRes.ok) return childRes
         total += childRes.nestedCost
         if (total > maxAllowed) return { ok: false, reason: 'too_many_form_invocations' }
@@ -4199,6 +4432,7 @@ function checkPdfFormInvocationBudget(
     maxAllowedNested: number,
     depth: number,
     mergeCallerResources = false,
+    evaluateOwnType3 = true,
   ): { ok: true; nestedCost: number } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
     if (signal?.aborted) return { ok: false, reason: 'aborted' }
     if (form.hasOpaqueContentCodec) {
@@ -4208,10 +4442,18 @@ function checkPdfFormInvocationBudget(
       return { ok: false, reason: 'too_many_form_invocations' }
     }
 
-    const effRes = resolveEffectiveScope(form.dict.get('Resources'), callerScope, mergeCallerResources)
-    if (!effRes.ok) return effRes
-    const effectiveScope = effRes.scope
-    const stateKey = `${form.id}@${effectiveScope.id}`
+    const ownRes = resolveOwnResources(form.dict.get('Resources'))
+    if (!ownRes.ok) return ownRes
+    let effectiveScope: ResourceScope
+    if (ownRes.resolved.scope === null) {
+      effectiveScope = callerScope
+    } else if (mergeCallerResources || ownRes.resolved.canFallBackToCaller) {
+      effectiveScope = mergeResourceScopes(ownRes.resolved.scope, callerScope)
+    } else {
+      effectiveScope = ownRes.resolved.scope
+    }
+    const ownType3 = evaluateOwnType3 && ownRes.resolved.scope ? ownRes.resolved.scope.type3CharProcs : []
+    const stateKey = `${form.id}@${effectiveScope.id}:${ownType3.length > 0 ? 1 : 0}`
 
     if (visitingForms.has(stateKey)) {
       return { ok: false, reason: 'too_many_form_invocations' }
@@ -4230,8 +4472,9 @@ function checkPdfFormInvocationBudget(
       && form.unattributedDoCount === 0
       && (!form.gsCounts || form.gsCounts.size === 0)
       && form.unattributedGsCount === 0
-      && effectiveScope.patterns.size === 0
-      && effectiveScope.type3CharProcs.length === 0
+      && (!form.patternCounts || form.patternCounts.size === 0)
+      && form.unattributedPatternCount === 0
+      && ownType3.length === 0
     if (hasNoOps) {
       formNestedCostMemo.set(stateKey, 0)
       return { ok: true, nestedCost: 0 }
@@ -4245,9 +4488,11 @@ function checkPdfFormInvocationBudget(
         form.gsCounts,
         form.unattributedGsCount,
         form.patternCounts,
+        form.unattributedPatternCount,
         effectiveScope,
         maxAllowedNested,
         depth,
+        ownType3,
       )
       if (!res.ok) return res
       formNestedCostMemo.set(stateKey, res.count)
@@ -4363,10 +4608,8 @@ function checkPdfFormInvocationBudget(
       }
     }
 
+    // pdfjs-dist executes annotation `/AP` streams even when `/Subtype /Form` is omitted.
     for (const candidateStream of streamCandidates) {
-      const formCheck = isFormStream(candidateStream)
-      if (!formCheck.ok) return formCheck.reason
-      if (!formCheck.isForm) continue
       if (totalFormInvocations + 1 > maxFormInvocations) return 'too_many_form_invocations'
       const nestedRes = computeFormNestedCost(
         candidateStream,
@@ -4410,9 +4653,11 @@ function checkPdfFormInvocationBudget(
           contentStream.gsCounts,
           contentStream.unattributedGsCount,
           contentStream.patternCounts,
+          contentStream.unattributedPatternCount,
           effectiveScope,
           maxFormInvocations - totalFormInvocations,
           0,
+          [],
         )
         if (!countRes.ok) return countRes.reason
         if (countRes.count > maxStreamCost) maxStreamCost = countRes.count
@@ -4438,9 +4683,11 @@ function checkPdfFormInvocationBudget(
           combined.gsCounts.size > 0 ? combined.gsCounts : null,
           combined.unattributedGsCount,
           combined.patternCounts.size > 0 ? combined.patternCounts : null,
+          combined.unattributedPatternCount,
           effectiveScope,
           maxFormInvocations - totalFormInvocations,
           0,
+          [],
         )
         if (!countRes.ok) return countRes.reason
         totalFormInvocations += countRes.count
@@ -4468,9 +4715,11 @@ function checkPdfFormInvocationBudget(
                   junction.gsCounts.size > 0 ? junction.gsCounts : null,
                   junction.unattributedGsCount,
                   junction.patternCounts.size > 0 ? junction.patternCounts : null,
+                  junction.unattributedPatternCount,
                   effectiveScope,
                   maxFormInvocations - totalFormInvocations,
                   0,
+                  [],
                 )
                 if (!junctionRes.ok) return junctionRes.reason
                 if (junctionRes.count > maxJunctionCost) maxJunctionCost = junctionRes.count
@@ -4483,9 +4732,11 @@ function checkPdfFormInvocationBudget(
               contentStream.gsCounts,
               contentStream.unattributedGsCount,
               contentStream.patternCounts,
+              contentStream.unattributedPatternCount,
               effectiveScope,
               maxFormInvocations - totalFormInvocations - candidateCost,
               0,
+              [],
             )
             if (!countRes.ok) return countRes.reason
             candidateCost += countRes.count
@@ -4502,19 +4753,25 @@ function checkPdfFormInvocationBudget(
           }
         }
       }
-    } else if (effectiveScope.patterns.size > 0 || effectiveScope.type3CharProcs.length > 0) {
-      const res = countOperatorInvocations(
+    }
+
+    // Evaluate Type 3 font `/CharProcs` declared in the page's effective resources once per page
+    // (using each Type 3 font's own `/Resources` with fallback to the page's resources).
+    if (effectiveScope.type3CharProcs.length > 0) {
+      const type3Res = countOperatorInvocations(
         null,
         0,
         null,
         0,
         null,
+        0,
         effectiveScope,
         maxFormInvocations - totalFormInvocations,
         0,
+        effectiveScope.type3CharProcs,
       )
-      if (!res.ok) return res.reason
-      totalFormInvocations += res.count
+      if (!type3Res.ok) return type3Res.reason
+      totalFormInvocations += type3Res.count
       if (totalFormInvocations > maxFormInvocations) return 'too_many_form_invocations'
     }
 
