@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Reference } from '@mikro-orm/postgresql'
 import { asValue } from 'awilix'
@@ -5,11 +6,12 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { ensureSameScope } from '@open-mercato/shared/lib/commands/scope'
-import { badRequest, conflict, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import { badRequest, conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { E } from '#generated/entities.ids.generated'
 
@@ -51,7 +53,16 @@ import type { SalesAdjustmentDraft } from '@open-mercato/core/modules/sales/lib/
 import { MAX_CART_LINE_QUANTITY } from '../data/validators'
 import { addCartQuantities, assertCartQuantity, toWritableCartQuantity } from '../lib/quantity'
 import { Cart, CartLine } from '../data/entities'
-import type { CartChannel, CartLineActorType, CartLineOrigin } from '../data/entities'
+import type { CartChannel, CartLineActorType, CartLineOrigin, CartLineUnitPriceOverrideBasis, CartTaxMode } from '../data/entities'
+import {
+  applyUnitPriceOverrideSnapshot,
+  parseUnitPriceOverrideInput,
+  pickOverrideTaxRate,
+  readUnitPriceOverride,
+  unitPriceOverrideTotalsInput,
+  writeUnitPriceOverride,
+} from '../lib/unitPriceOverride'
+import type { CartLineUnitPriceOverrideInput, StoredUnitPriceOverride } from '../lib/unitPriceOverride'
 import {
   cartVisibilityKey,
   evaluateCartVisibility,
@@ -62,12 +73,18 @@ import { shouldEnforceAssortmentScope } from '../lib/routeContext'
 import { withCartLineMutationLock } from '../lib/lineMutationLock'
 import { assertCartTokenHashUnchanged } from '../lib/token'
 import type { ResolvedCartRouteContext } from '../lib/routeContext'
-import { buildRecomputeCartTotalsPhase } from '../lib/reprice'
+import {
+  buildRecomputeCartTotalsPhase,
+  readStoredLinePriceBasis,
+  resolveResolvedLinePriceBasis,
+  resolveUnitPriceTotalsInput,
+} from '../lib/reprice'
 import type { CartPriceChange } from '../lib/reprice'
 import { buildPromotionsEffectsPhase } from '../lib/promotionContext'
 import type { CartPromotionWarning } from '../lib/promotionContext'
 import { assertCartNotLocked } from '../lib/lockGuard'
 import { recordBasketMutationActivity } from '../lib/cartActivity'
+import { assertCartBuyerIdentity } from '../lib/customerSession'
 import { emitCartEvent } from '../events'
 // Type-only — erased at compile time, so this carries none of the runtime circularity risk
 // a VALUE import would: `commands/cart.ts` already imports `emitVisibilityRejectedEvent`
@@ -132,7 +149,7 @@ function getCartLineIdentifiers(line: CartLine) {
  * SAME `'reprice'` value — a lock-triggered rejection is indistinguishable, at this event's
  * granularity, from any other re-price-triggered one.
  */
-export type CartVisibilityRejectionTrigger = 'lines.add' | 'lines.update' | 'lines.bulkAdd' | 'reprice' | 'merge'
+export type CartVisibilityRejectionTrigger = 'lines.add' | 'lines.update' | 'lines.bulkAdd' | 'reprice' | 'merge' | 'proposal_create'
 
 /**
  * Emitted once per REQUEST with the count of lines this call rejected for a VISIBILITY
@@ -157,7 +174,7 @@ export async function emitVisibilityRejectedEvent(
     tenantId: cart.tenantId,
     rejectedCount,
     triggeredBy,
-  })
+  }, organizationEventScope(cart))
 }
 
 // ---------------------------------------------------------------------------
@@ -227,7 +244,7 @@ export function checkQuantityRule(rules: QuantityRules, requestedQuantity: numbe
   return { status: 'accepted', quantity: requestedQuantity }
 }
 
-function tryResolvePolicyResolutionService(container: { resolve: <T = unknown>(name: string) => T }): PolicyResolutionService | null {
+export function tryResolvePolicyResolutionService(container: { resolve: <T = unknown>(name: string) => T }): PolicyResolutionService | null {
   try {
     return container.resolve<PolicyResolutionService>('policyResolutionService') ?? null
   } catch {
@@ -261,7 +278,7 @@ async function resolveQuantityRulesForProduct(
 // Shared: pricing a line
 // ---------------------------------------------------------------------------
 
-function buildCartPricingRowFilterContext(cart: Cart): PricingContext {
+export function buildCartPricingRowFilterContext(cart: Cart): PricingContext {
   return {
     channelId: cart.salesChannelId ?? null,
     customerId: cart.customerId ?? null,
@@ -299,7 +316,7 @@ function buildBuyerPricingContext(
  * `buildPriceRowFilter`, scoped to the requested product ids (plus any variant ids as an
  * `$or`), never one query per product.
  */
-async function fetchPriceRowsBatch(
+export async function fetchPriceRowsBatch(
   em: EntityManager,
   scope: CartLineScope,
   pricingContext: PricingContext,
@@ -319,7 +336,7 @@ async function fetchPriceRowsBatch(
   return rows as unknown as PriceRow[]
 }
 
-function groupRowsByProduct(rows: PriceRow[], variantToProduct: Map<string, string>): Map<string, PriceRow[]> {
+export function groupRowsByProduct(rows: PriceRow[], variantToProduct: Map<string, string>): Map<string, PriceRow[]> {
   const grouped = new Map<string, PriceRow[]>()
   for (const row of rows) {
     const variantId = resolvePriceVariantId(row)
@@ -332,7 +349,7 @@ function groupRowsByProduct(rows: PriceRow[], variantToProduct: Map<string, stri
   return grouped
 }
 
-async function resolveLinePricing(
+export async function resolveLinePricing(
   em: EntityManager,
   container: { resolve: <T = unknown>(name: string) => T },
   cart: Cart,
@@ -349,7 +366,7 @@ async function resolveLinePricing(
   })
 }
 
-function applyPriceSnapshot(line: CartLine, resolved: ResolvedLinePrice, pricedAt: Date): void {
+export function applyPriceSnapshot(line: CartLine, resolved: ResolvedLinePrice, pricedAt: Date): void {
   line.unitPriceNet = resolvedPriceString(resolved.amountNetExact, resolved.amountNet)
   line.unitPriceGross = resolvedPriceString(resolved.amountGrossExact, resolved.amountGross)
   line.taxRate = resolved.taxRatePercent !== null ? String(resolved.taxRatePercent) : null
@@ -396,7 +413,37 @@ async function isWithinStoredPriceTier(
  * line's own totals snapshot is computed the same way `sales` would compute it for a real
  * document, with the tax/discount arithmetic owned entirely by `sales`.
  */
-async function computeLineTotals(
+export function isSimpleNonConfigurableProduct(
+  product: Pick<CatalogProduct, 'productType' | 'isConfigurable'>,
+): boolean {
+  return product.productType === 'simple' && product.isConfigurable !== true
+}
+
+export function resolveVariantProductId(variant: CatalogProductVariant): string | null {
+  const ref = variant.product as unknown
+  if (typeof ref === 'string') return ref
+  if (!ref || typeof ref !== 'object') return null
+  const unwrapped = Reference.unwrapReference(variant.product) as { id?: string } | null
+  return typeof unwrapped?.id === 'string' ? unwrapped.id : null
+}
+
+async function resolveUniqueActiveVariantForSimpleProduct(
+  em: EntityManager,
+  scope: CartLineScope,
+  product: CatalogProduct,
+): Promise<CatalogProductVariant | null> {
+  if (!isSimpleNonConfigurableProduct(product)) return null
+  const activeVariants = (await findWithDecryption(
+    em,
+    CatalogProductVariant,
+    { product: product.id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null, isActive: true },
+    { limit: 2 },
+    scope,
+  )) as CatalogProductVariant[]
+  return activeVariants.length === 1 ? activeVariants[0] : null
+}
+
+export async function computeLineTotals(
   container: { resolve: <T = unknown>(name: string) => T },
   cart: Cart,
   params: {
@@ -409,11 +456,17 @@ async function computeLineTotals(
     unitPriceNetExact?: string | null
     unitPriceGrossExact?: string | null
     taxRate: number | null
+    priceBasis?: CartTaxMode | null
     configuration: Record<string, unknown> | null
     amountDecimalPlaces: number
   },
 ): Promise<Record<string, unknown>> {
   const salesCalculationService = container.resolve<SalesCalculationService>('salesCalculationService')
+  const unitPriceInputs = resolveUnitPriceTotalsInput(
+    params,
+    params.priceBasis ?? cart.taxMode,
+    { omitDerivedGross: true },
+  )
   const result = await salesCalculationService.calculateLine({
     documentKind: 'quote',
     line: {
@@ -423,11 +476,7 @@ async function computeLineTotals(
       name: params.name,
       quantity: params.quantity,
       currencyCode: cart.currencyCode,
-      unitPriceNet: params.unitPriceNet,
-      unitPriceGross: params.unitPriceGross,
-      unitPriceNetExact: params.unitPriceNetExact ?? null,
-      unitPriceGrossExact: params.unitPriceGrossExact ?? null,
-      taxRate: params.taxRate,
+      ...unitPriceInputs,
       configuration: params.configuration,
     },
     context: {
@@ -438,6 +487,42 @@ async function computeLineTotals(
     },
   })
   return result as unknown as Record<string, unknown>
+}
+
+/**
+ * Release 5, slice CA2b (D-R5-19, §4.2): prices a line from its merchant override — the
+ * override amount on its basis, the given tax rate, no price row, kind or tier.
+ */
+async function priceLineFromUnitPriceOverride(
+  container: { resolve: <T = unknown>(name: string) => T },
+  cart: Cart,
+  line: CartLine,
+  params: { override: StoredUnitPriceOverride; taxRate: string | null; quantity: number; pricedAt: Date; currencyDecimalPlaces: number | null },
+): Promise<void> {
+  applyUnitPriceOverrideSnapshot(line, params.override, params.taxRate, params.pricedAt)
+  line.lineTotals = await computeLineTotals(container, cart, {
+    productId: line.productId,
+    variantId: line.variantId ?? null,
+    name: line.name,
+    quantity: params.quantity,
+    ...unitPriceOverrideTotalsInput(params.override, params.taxRate),
+    priceBasis: params.override.basis,
+    amountDecimalPlaces: resolveAmountDecimalPlaces(params.currencyDecimalPlaces),
+    configuration: line.configuration ?? null,
+  })
+}
+
+/**
+ * Release 5, slice CA2b (D-R5-19, §6a.4 step 4, R22): only the trusted pay-link seeding path —
+ * a `systemActor` context adding to a `pay_link` cart — may set `unitPriceOverride`. No public
+ * body carries the field (`.strict()`), so any other caller is a programming error: refused.
+ */
+function assertUnitPriceOverrideAllowed(ctx: CommandRuntimeContext, cart: Cart): void {
+  if (ctx.systemActor !== true || cart.channel !== 'pay_link') {
+    throw forbidden('[internal] unitPriceOverride may only be set by the trusted pay-link seeding path')
+  }
+  ensureTenantScope(ctx, cart.tenantId)
+  ensureOrganizationScope(ctx, cart.organizationId)
 }
 
 // ---------------------------------------------------------------------------
@@ -556,8 +641,10 @@ async function recordAuthorizedCartActivity(
   cart: Cart,
   expectedTokenHash: string | undefined,
   expectedCurrencyCode: string,
+  routeContext: ResolvedCartRouteContext | undefined,
 ): Promise<void> {
   if (!await em.refresh(cart)) throw notFound('[internal] cart not found')
+  if (routeContext) assertCartBuyerIdentity(cart.customerUserId, routeContext.customerUserId)
   assertCartTokenHashUnchanged(cart, expectedTokenHash)
   assertCartNotLocked(cart)
   assertCartCurrencyUnchanged(cart, expectedCurrencyCode)
@@ -573,10 +660,11 @@ function buildCartLineMutationGuardPhases(
   line: CartLine,
   expectedTokenHash: string | undefined,
   expectedCurrencyCode: string,
+  routeContext: ResolvedCartRouteContext | undefined,
 ): Array<() => Promise<void>> {
   return [
     async () => {
-      await recordAuthorizedCartActivity(em, cart, expectedTokenHash, expectedCurrencyCode)
+      await recordAuthorizedCartActivity(em, cart, expectedTokenHash, expectedCurrencyCode, routeContext)
       const current = await em.refresh(line)
       if (!current || line.deletedAt) throw notFound('[internal] cart line not found')
     },
@@ -717,7 +805,7 @@ type NewLineFields = {
   metadata: Record<string, unknown> | null
 }
 
-function resolveSnapshotFields(product: CatalogProduct, variant: CatalogProductVariant | null, configuration: Record<string, unknown> | null, metadata: Record<string, unknown> | null): NewLineFields {
+export function resolveSnapshotFields(product: CatalogProduct, variant: CatalogProductVariant | null, configuration: Record<string, unknown> | null, metadata: Record<string, unknown> | null): NewLineFields {
   return {
     productId: product.id,
     variantId: variant?.id ?? null,
@@ -810,7 +898,7 @@ export function buildCartPromotionsAndTotalsPhases(params: {
     amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
   })
 
-  const totalsPhase = buildRecomputeCartTotalsPhase(container, cart, lines, now, changes, adjustments, currencyDecimalPlaces)
+  const totalsPhase = buildRecomputeCartTotalsPhase(container, cart, lines, now, changes, adjustments, currencyDecimalPlaces, em)
 
   return [fetchLinesPhase, promotionsPhase, totalsPhase]
 }
@@ -906,14 +994,63 @@ export type CartLinesAddInput = CartLineAuthInput & {
   metadata?: Record<string, unknown> | null
   addedByActorType?: CartLineActorType
   addedByActorId?: string | null
+  /** Release 5, slice CA2b (D-R5-19, D-CA2b-1): a merchant-fixed unit price in the cart's
+   * currency. Trusted pay-link seeding only (`assertUnitPriceOverrideAllowed`); never part of
+   * a public `.strict()` body. */
+  unitPriceOverride?: CartLineUnitPriceOverrideInput | null
+}
+
+/** The override a merged line carried before this add replaced it (undo restores it). */
+export type CartLineUnitPriceOverrideSnapshot = {
+  amount: string
+  currencyCode: string
+  currencyDecimalPlaces: number
+  basis: CartLineUnitPriceOverrideBasis
 }
 
 export type CartLinesAddOutcome =
   | { status: 'added'; line: CartLineSnapshot; before: null; warnings: CartLineWarning[] }
-  | { status: 'merged'; line: CartLineSnapshot; before: CartLineSnapshot; warnings: CartLineWarning[] }
+  | {
+      status: 'merged'
+      line: CartLineSnapshot
+      before: CartLineSnapshot
+      warnings: CartLineWarning[]
+      /** Present only when this add set a new `unitPriceOverride` on the merged line. */
+      beforeUnitPriceOverride?: CartLineUnitPriceOverrideSnapshot | null
+    }
   | { status: 'rejected'; reason: CartLineRejectionReason; nearestValid?: number }
 
-type CartLineAddUndoPayload = { before: CartLineSnapshot | null; after: CartLineSnapshot }
+type CartLineAddUndoPayload = {
+  before: CartLineSnapshot | null
+  after: CartLineSnapshot
+  beforeUnitPriceOverride?: CartLineUnitPriceOverrideSnapshot | null
+}
+
+function toUnitPriceOverrideSnapshot(line: CartLine): CartLineUnitPriceOverrideSnapshot | null {
+  const columns = line.unitPriceOverride
+  const basis = line.unitPriceOverrideBasis
+  if (!columns || !basis) return null
+  return {
+    amount: String(columns.amount),
+    currencyCode: columns.currencyCode,
+    currencyDecimalPlaces: columns.currencyDecimalPlaces,
+    basis,
+  }
+}
+
+function restoreUnitPriceOverride(line: CartLine, snapshot: CartLineUnitPriceOverrideSnapshot | null): void {
+  if (!snapshot) {
+    line.unitPriceOverride = null
+    line.unitPriceOverrideBasis = null
+    return
+  }
+  line.unitPriceOverride = Object.assign(new MoneyColumns(), {
+    amount: snapshot.amount,
+    currencyCode: snapshot.currencyCode,
+    currencyDecimalPlaces: snapshot.currencyDecimalPlaces,
+  })
+  line.unitPriceOverrideBasis = snapshot.basis
+}
 
 const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
   id: 'cart.lines.add',
@@ -925,6 +1062,13 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     const cart = await loadMutableCart(em, scope, input.cartId)
+    // Release 5, slice CA2b (D-R5-19) — checked before any pricing work, so a disallowed or
+    // malformed override never reaches a price-row fetch or a persisted line.
+    let unitPriceOverride: StoredUnitPriceOverride | null = null
+    if (input.unitPriceOverride != null) {
+      assertUnitPriceOverrideAllowed(ctx, cart)
+      unitPriceOverride = parseUnitPriceOverrideInput(cart, input.unitPriceOverride)
+    }
     // Resolved before the locked transaction below, so it never needs a second pooled connection.
     const expectedCurrencyCode = cart.currencyCode
     const currencyDecimalPlaces = await resolveCartCurrencyDecimalPlaces(ctx.container, cart)
@@ -933,7 +1077,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
 
     const requestedQuantity = assertCartQuantity(input.quantity)
 
-    const variantId = input.variantId ?? null
+    let variantId = input.variantId ?? null
 
     const product = await findOneWithDecryption(em, CatalogProduct, { id: input.productId, tenantId, organizationId, deletedAt: null, isActive: true }, {}, scope)
     if (!product) return { status: 'rejected', reason: 'product_unavailable' }
@@ -942,6 +1086,9 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
     if (variantId) {
       variant = await findOneWithDecryption(em, CatalogProductVariant, { id: variantId, product: input.productId, tenantId, organizationId, deletedAt: null, isActive: true }, {}, scope)
       if (!variant) return { status: 'rejected', reason: 'product_unavailable' }
+    } else {
+      variant = await resolveUniqueActiveVariantForSimpleProduct(em, scope, product)
+      if (variant) variantId = variant.id
     }
 
     const rules = await resolveQuantityRulesForProduct(em, ctx.container, scope, cart.storeId ?? null, product, variantId)
@@ -981,7 +1128,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
     // `TC-CART-CONC-05` reproduced (a silently lost update, and a raw 500 off
     // `cart_lines_unique_line_key`).
     await withCartLineMutationLock(em, cart.id, [
-      () => recordAuthorizedCartActivity(em, cart, input.cartTokenHash, expectedCurrencyCode),
+      () => recordAuthorizedCartActivity(em, cart, input.cartTokenHash, expectedCurrencyCode, input.routeContext),
       async () => {
         const existing = await findExistingCustomerLine(em, scope, cart.id, input.productId, variantId, input.configuration ?? null)
         const pricingContext = buildCartPricingRowFilterContext(cart)
@@ -1000,6 +1147,35 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
 
           const storedSum = toWritableCartQuantity(sumCheck.status === 'accepted_clamped' ? sumCheck.quantity : summedQuantity)
           const resolved = await resolveLinePricing(em, ctx.container, cart, rows, sumCheck.quantity, now, currencyDecimalPlaces)
+          // Release 5, slice CA2b (§4.2) — a new override replaces the merged line's price; an
+          // override the line already carries is kept. Either way an unpriceable product never
+          // blocks it.
+          const effectiveOverride = unitPriceOverride ?? readUnitPriceOverride(existing)
+          if (effectiveOverride) {
+            const beforeUnitPriceOverride = unitPriceOverride ? toUnitPriceOverrideSnapshot(existing) : undefined
+            if (unitPriceOverride && input.unitPriceOverride) {
+              writeUnitPriceOverride(existing, input.unitPriceOverride.amount, unitPriceOverride.basis)
+            }
+            existing.quantity = storedSum
+            if (assortmentScope !== undefined && existing.flagState === 'product_unavailable') existing.flagState = null
+            await priceLineFromUnitPriceOverride(ctx.container, cart, existing, {
+              override: effectiveOverride,
+              taxRate: pickOverrideTaxRate(resolved.taxRatePercent, variant?.taxRate, product.taxRate, existing.taxRate),
+              quantity: sumCheck.quantity,
+              pricedAt: now,
+              currencyDecimalPlaces,
+            })
+            changedLine = existing
+            changedAction = 'updated'
+            outcome = {
+              status: 'merged',
+              line: toCartLineSnapshot(existing),
+              before,
+              warnings,
+              ...(beforeUnitPriceOverride !== undefined ? { beforeUnitPriceOverride } : {}),
+            }
+            return
+          }
           if (!resolved.priceRow) {
             outcome = { status: 'rejected', reason: 'product_not_priceable' }
             return
@@ -1017,6 +1193,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
             unitPriceGross: resolved.amountGross,
             unitPriceNetExact: resolved.amountNetExact,
             unitPriceGrossExact: resolved.amountGrossExact,
+            priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
             amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
             taxRate: resolved.taxRatePercent,
             configuration: existing.configuration ?? null,
@@ -1029,7 +1206,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
         }
 
         const resolved = await resolveLinePricing(em, ctx.container, cart, rows, acceptedQuantity, now, currencyDecimalPlaces)
-        if (!resolved.priceRow) {
+        if (!resolved.priceRow && !unitPriceOverride) {
           outcome = { status: 'rejected', reason: 'product_not_priceable' }
           return
         }
@@ -1061,20 +1238,32 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
           pricedAt: now,
           lineTotals: {},
         })
-        applyPriceSnapshot(newLine, resolved, now)
-        newLine.lineTotals = await computeLineTotals(ctx.container, cart, {
-          productId: fields.productId,
-          variantId: fields.variantId,
-          name: fields.name,
-          quantity: acceptedQuantity,
-          unitPriceNet: resolved.amountNet,
-          unitPriceGross: resolved.amountGross,
-          unitPriceNetExact: resolved.amountNetExact,
-          unitPriceGrossExact: resolved.amountGrossExact,
-          amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
-          taxRate: resolved.taxRatePercent,
-          configuration: fields.configuration,
-        })
+        if (unitPriceOverride && input.unitPriceOverride) {
+          writeUnitPriceOverride(newLine, input.unitPriceOverride.amount, unitPriceOverride.basis)
+          await priceLineFromUnitPriceOverride(ctx.container, cart, newLine, {
+            override: unitPriceOverride,
+            taxRate: pickOverrideTaxRate(resolved.taxRatePercent, variant?.taxRate, product.taxRate),
+            quantity: acceptedQuantity,
+            pricedAt: now,
+            currencyDecimalPlaces,
+          })
+        } else {
+          applyPriceSnapshot(newLine, resolved, now)
+          newLine.lineTotals = await computeLineTotals(ctx.container, cart, {
+            productId: fields.productId,
+            variantId: fields.variantId,
+            name: fields.name,
+            quantity: acceptedQuantity,
+            unitPriceNet: resolved.amountNet,
+            unitPriceGross: resolved.amountGross,
+            unitPriceNetExact: resolved.amountNetExact,
+            unitPriceGrossExact: resolved.amountGrossExact,
+            priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
+            amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
+            taxRate: resolved.taxRatePercent,
+            configuration: fields.configuration,
+          })
+        }
         em.persist(newLine)
 
         changedLine = newLine
@@ -1143,6 +1332,9 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
         undo: {
           before: result.before,
           after: result.line,
+          ...(result.status === 'merged' && result.beforeUnitPriceOverride !== undefined
+            ? { beforeUnitPriceOverride: result.beforeUnitPriceOverride }
+            : {}),
         } satisfies CartLineAddUndoPayload,
       },
     }
@@ -1160,6 +1352,7 @@ const addLineCommand: CommandHandler<CartLinesAddInput, CartLinesAddOutcome> = {
 
     if (payload?.before) {
       restoreLineFromSnapshot(line, payload.before)
+      if (payload.beforeUnitPriceOverride !== undefined) restoreUnitPriceOverride(line, payload.beforeUnitPriceOverride)
     } else {
       line.deletedAt = new Date()
     }
@@ -1261,6 +1454,19 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
     const priceChanges: CartPriceChange[] = []
     const notPriceable = new Error('[internal] cart line is not priceable under the cart lock')
     const repriceLinePhase = async () => {
+      // Release 5, slice CA2b (§4.2) — an override line is never re-resolved from the catalog
+      // and is never "not priceable": its totals follow the override at the new quantity.
+      const override = readUnitPriceOverride(line)
+      if (override) {
+        await priceLineFromUnitPriceOverride(ctx.container, cart, line, {
+          override,
+          taxRate: line.taxRate ?? null,
+          quantity: finalQuantity,
+          pricedAt: line.pricedAt,
+          currencyDecimalPlaces,
+        })
+        return
+      }
       const sameTier = await isWithinStoredPriceTier(em, scope, line, finalQuantity)
       const restoringVisibility = assortmentScope !== undefined && line.flagState === 'product_unavailable'
       if (!sameTier || restoringVisibility) {
@@ -1281,6 +1487,7 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
           unitPriceGross: resolved.amountGross,
           unitPriceNetExact: resolved.amountNetExact,
           unitPriceGrossExact: resolved.amountGrossExact,
+          priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
           amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
           taxRate: resolved.taxRatePercent,
           configuration: line.configuration ?? null,
@@ -1299,6 +1506,21 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
           })
           cart.lastPriceChangeAt = now
         }
+      } else {
+        line.lineTotals = await computeLineTotals(ctx.container, cart, {
+          productId: line.productId,
+          variantId: line.variantId ?? null,
+          name: line.name,
+          quantity: finalQuantity,
+          unitPriceNet: line.unitPriceNet != null ? Number(line.unitPriceNet) : null,
+          unitPriceGross: line.unitPriceGross != null ? Number(line.unitPriceGross) : null,
+          unitPriceNetExact: line.unitPriceNet ?? null,
+          unitPriceGrossExact: line.unitPriceGross ?? null,
+          priceBasis: readStoredLinePriceBasis(line) ?? cart.taxMode,
+          amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
+          taxRate: line.taxRate != null ? Number(line.taxRate) : null,
+          configuration: line.configuration ?? null,
+        })
       }
     }
     // Step 8.2 (QA F12) — this command previously closed with a single bare `em.flush()`
@@ -1314,7 +1536,7 @@ const updateLineCommand: CommandHandler<CartLinesUpdateInput, CartLinesUpdateOut
 
     try {
       await withCartLineMutationLock(em, cart.id, [
-        ...buildCartLineMutationGuardPhases(em, cart, line, input.cartTokenHash, expectedCurrencyCode),
+        ...buildCartLineMutationGuardPhases(em, cart, line, input.cartTokenHash, expectedCurrencyCode, input.routeContext),
         repriceLinePhase,
         async () => {
           line.quantity = storedQuantity
@@ -1408,7 +1630,7 @@ const removeLineCommand: CommandHandler<CartLinesRemoveInput, CartLinesRemoveRes
     const promotionWarnings: CartPromotionWarning[] = []
 
     await withCartLineMutationLock(em, cart.id, [
-      ...buildCartLineMutationGuardPhases(em, cart, line, input.cartTokenHash, expectedCurrencyCode),
+      ...buildCartLineMutationGuardPhases(em, cart, line, input.cartTokenHash, expectedCurrencyCode, input.routeContext),
       async () => {
         line.deletedAt = now
       },
@@ -1515,6 +1737,11 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
     if (input.lines.length > MAX_BULK_ADD_ENTRIES) {
       throw badRequest(`[internal] cart.lines.bulkAdd accepts at most ${MAX_BULK_ADD_ENTRIES} entries`)
     }
+    // Release 5, slice CA2b (§6a.4 step 2, rev 10.12) — an override is written by
+    // `cart.lines.add` only; an entry carrying one is refused, never silently dropped.
+    if (input.lines.some((entry) => (entry as { unitPriceOverride?: unknown }).unitPriceOverride != null)) {
+      throw badRequest('[internal] cart.lines.bulkAdd does not accept unitPriceOverride; use cart.lines.add')
+    }
 
     const { tenantId, organizationId, rawScope } = resolveLineAuthScopeIds(input)
     const scope: CartLineScope = { tenantId, organizationId }
@@ -1536,34 +1763,85 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
     })
 
     // ---- batched reads (§6a.1c: "never one-at-a-time") — nothing mutated yet ----
-    const visibilityRefs: CartVisibilityLineRef[] = input.lines.map((entry) => ({ productId: entry.productId, variantId: entry.variantId ?? null }))
-    const visibility = await evaluateCartVisibility({ lines: visibilityRefs, scope: assortmentScope, tenantScope: scope, em, container: ctx.container })
-
     const productIds = Array.from(new Set(input.lines.map((entry) => entry.productId)))
     const products = await findWithDecryption(em, CatalogProduct, { id: { $in: productIds }, tenantId, organizationId, deletedAt: null, isActive: true }, {}, scope)
     const productsById = new Map((products as CatalogProduct[]).map((product) => [product.id, product]))
 
-    const variantIds = Array.from(new Set(input.lines.map((entry) => entry.variantId).filter((id): id is string => !!id)))
-    const variants = variantIds.length
-      ? await findWithDecryption(em, CatalogProductVariant, { id: { $in: variantIds }, tenantId, organizationId, deletedAt: null, isActive: true }, {}, scope)
+    const explicitVariantIds = Array.from(new Set(input.lines.map((entry) => entry.variantId).filter((id): id is string => !!id)))
+    const variants = explicitVariantIds.length
+      ? await findWithDecryption(em, CatalogProductVariant, { id: { $in: explicitVariantIds }, tenantId, organizationId, deletedAt: null, isActive: true }, {}, scope)
       : []
     const variantsById = new Map((variants as CatalogProductVariant[]).map((variant) => [variant.id, variant]))
+    const variantToProduct = new Map<string, string>()
+    for (const variant of variants as CatalogProductVariant[]) {
+      const parentProductId = resolveVariantProductId(variant)
+      if (parentProductId) variantToProduct.set(variant.id, parentProductId)
+    }
+
+    const simpleProductIdsWithoutVariant = Array.from(
+      new Set(
+        input.lines
+          .filter((entry) => !entry.variantId)
+          .map((entry) => entry.productId)
+          .filter((productId) => {
+            const product = productsById.get(productId)
+            return product != null && isSimpleNonConfigurableProduct(product)
+          }),
+      ),
+    )
+    const soleVariantByProductId = new Map<string, CatalogProductVariant>()
+    if (simpleProductIdsWithoutVariant.length > 0) {
+      const candidateVariants = (await findWithDecryption(
+        em,
+        CatalogProductVariant,
+        { product: { $in: simpleProductIdsWithoutVariant }, tenantId, organizationId, deletedAt: null, isActive: true },
+        {},
+        scope,
+      )) as CatalogProductVariant[]
+      const variantsByProductId = new Map<string, CatalogProductVariant[]>()
+      for (const candidate of candidateVariants) {
+        const parentProductId = resolveVariantProductId(candidate)
+        if (!parentProductId) continue
+        const bucket = variantsByProductId.get(parentProductId) ?? []
+        bucket.push(candidate)
+        variantsByProductId.set(parentProductId, bucket)
+      }
+      for (const [parentProductId, bucket] of variantsByProductId.entries()) {
+        if (bucket.length === 1) {
+          const soleVariant = bucket[0]
+          soleVariantByProductId.set(parentProductId, soleVariant)
+          variantsById.set(soleVariant.id, soleVariant)
+          variantToProduct.set(soleVariant.id, parentProductId)
+        }
+      }
+    }
+
+    const resolvedVariantIds = input.lines.map((entry) => entry.variantId || soleVariantByProductId.get(entry.productId)?.id || null)
+    const variantIds = Array.from(new Set(resolvedVariantIds.filter((id): id is string => !!id)))
+
+    const visibilityRefs: CartVisibilityLineRef[] = input.lines.map((entry, index) => ({
+      productId: entry.productId,
+      variantId: resolvedVariantIds[index],
+    }))
+    const visibility = await evaluateCartVisibility({ lines: visibilityRefs, scope: assortmentScope, tenantScope: scope, em, container: ctx.container })
 
     const lineByKey = new Map<string, CartLine>()
 
     const pricingContext = buildCartPricingRowFilterContext(cart)
     const priceRows = await fetchPriceRowsBatch(em, scope, pricingContext, productIds, variantIds)
-    const variantToProduct = new Map<string, string>()
-    for (const variant of variants as CatalogProductVariant[]) {
-      variantToProduct.set(variant.id, Reference.unwrapReference(variant.product).id)
-    }
     const rowsByProduct = groupRowsByProduct(priceRows, variantToProduct)
 
     const policyResolver = tryResolvePolicyResolutionService(ctx.container)
     const policies = policyResolver
       ? await policyResolver.resolveMany(
           em,
-          input.lines.map((entry) => ({ tenantId, organizationId, storeId: cart.storeId ?? null, productId: entry.productId, variantId: entry.variantId ?? null })),
+          input.lines.map((entry, index) => ({
+            tenantId,
+            organizationId,
+            storeId: cart.storeId ?? null,
+            productId: entry.productId,
+            variantId: resolvedVariantIds[index],
+          })),
         )
       : input.lines.map(() => null)
 
@@ -1582,7 +1860,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
     // run — SPEC-018's rule, even though every read here is served from the maps above
     // rather than a fresh DB query.
     const phases = input.lines.map((entry, index) => async () => {
-      const variantId = entry.variantId ?? null
+      const variantId = resolvedVariantIds[index]
       const requestedQuantity = requestedQuantities[index]
       if (requestedQuantity == null) {
         outcomes[index] = { index, status: 'rejected', reason: 'product_unavailable' }
@@ -1634,6 +1912,23 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
         if (sumCheck.status === 'accepted_clamped') warnings.push('quantity_capped')
 
         const storedSum = toWritableCartQuantity(sumCheck.status === 'accepted_clamped' ? sumCheck.quantity : summedQuantity)
+        const existingOverride = readUnitPriceOverride(existingLine)
+        if (existingOverride) {
+          existingLine.quantity = storedSum
+          if (assortmentScope !== undefined && existingLine.flagState === 'product_unavailable') existingLine.flagState = null
+          await priceLineFromUnitPriceOverride(ctx.container, cart, existingLine, {
+            override: existingOverride,
+            taxRate: existingLine.taxRate ?? null,
+            quantity: sumCheck.quantity,
+            pricedAt: now,
+            currencyDecimalPlaces,
+          })
+          lineByKey.set(key, existingLine)
+          outcomes[index] = { index, status: 'merged', line: toCartLineSnapshot(existingLine), before, warnings }
+          changedLines.push(existingLine)
+          changedActions.push('updated')
+          return
+        }
         const resolved = await resolveLinePricing(em, ctx.container, cart, rows, sumCheck.quantity, now, currencyDecimalPlaces)
         if (!resolved.priceRow) {
           outcomes[index] = { index, status: 'rejected', reason: 'product_not_priceable' }
@@ -1651,6 +1946,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
           unitPriceGross: resolved.amountGross,
           unitPriceNetExact: resolved.amountNetExact,
           unitPriceGrossExact: resolved.amountGrossExact,
+          priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
           amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
           taxRate: resolved.taxRatePercent,
           configuration: existingLine.configuration ?? null,
@@ -1701,6 +1997,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
         unitPriceGross: resolved.amountGross,
         unitPriceNetExact: resolved.amountNetExact,
         unitPriceGrossExact: resolved.amountGrossExact,
+        priceBasis: resolveResolvedLinePriceBasis(resolved, cart.taxMode),
         amountDecimalPlaces: resolveAmountDecimalPlaces(currencyDecimalPlaces),
         taxRate: resolved.taxRatePercent,
         configuration: fields.configuration,
@@ -1726,7 +2023,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
     // `bulkAdd`/`add` calls on this cart must serialize, not just this call's own entries
     // against each other.
     await withCartLineMutationLock(em, cart.id, [
-      () => recordAuthorizedCartActivity(em, cart, input.cartTokenHash, expectedCurrencyCode),
+      () => recordAuthorizedCartActivity(em, cart, input.cartTokenHash, expectedCurrencyCode, input.routeContext),
       async () => {
         const existingLines = await findWithDecryption(
           em,
@@ -1830,7 +2127,7 @@ const bulkAddLinesCommand: CommandHandler<CartLinesBulkAddInput, CartLinesBulkAd
   },
 }
 
-function buildMergeKey(productId: string, variantId: string | null, configuration: Record<string, unknown> | null): string {
+export function buildMergeKey(productId: string, variantId: string | null, configuration: Record<string, unknown> | null): string {
   return `${productId}:${variantId ?? ''}:${canonicalJson(configuration ?? null)}`
 }
 

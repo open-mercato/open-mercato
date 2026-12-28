@@ -1,6 +1,6 @@
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
@@ -36,10 +36,17 @@ import {
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { toOptionalString } from '@open-mercato/shared/lib/string/coerce'
-import { resolveOrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveFeatureScopedOrganizationIds,
+  resolveOrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { slugify } from '@open-mercato/shared/lib/slugify'
+import { allocateOrganizationSlug, isOrganizationSlugConflict } from '../lib/organizationSlug'
 
 export const organizationCrudEvents: CrudEventsConfig = {
   module: 'directory',
@@ -115,6 +122,7 @@ type OrganizationActorScope = {
   tenantId: string | null
   allowedOrganizationIds: readonly string[] | null
   directlyGrantedOrganizationIds?: readonly string[]
+  canManageDeletedTarget?: (target: { id: string; ancestorIds?: string[] | null }) => boolean
 }
 
 type AuthorizedOrganizationTarget = {
@@ -142,6 +150,56 @@ export function resolveTenantIdFromEntity(entity: Organization): string | null {
   return fallback
 }
 
+const MANAGE_ORGANIZATIONS_FEATURE = 'directory.organizations.manage'
+const organizationsLogger = createLogger('directory').child({ component: 'organizations-command' })
+
+async function invalidateOrganizationTenantPermissionsCache(
+  ctx: CommandRuntimeContext,
+  tenantId: string | null | undefined,
+): Promise<void> {
+  if (!tenantId) return
+  let rbac: Partial<RbacService> | null = null
+  try {
+    rbac = (ctx.container.resolve('rbacService') as Partial<RbacService> | null | undefined) ?? null
+  } catch {
+    return
+  }
+  if (typeof rbac?.invalidateTenantCache !== 'function') return
+  try {
+    await rbac.invalidateTenantCache(tenantId)
+  } catch (err) {
+    organizationsLogger.warn('Failed to invalidate tenant RBAC cache after organization mutation', { tenantId, err })
+    reportTelemetryError(err, { module: 'directory', code: 'directory.organizations.rbac_cache_invalidation_failed' })
+  }
+}
+
+async function narrowAllowedIdsByManageFeature(
+  em: EntityManager,
+  rbac: Partial<RbacService>,
+  subject: string,
+  tenantId: string,
+  baseAllowedIds: readonly string[] | null,
+): Promise<readonly string[] | null> {
+  if (typeof rbac.resolveFeatureOrganizationAccess !== 'function') {
+    return baseAllowedIds
+  }
+  if (Array.isArray(baseAllowedIds) && baseAllowedIds.length === 0) {
+    return []
+  }
+  const approvedIds = await resolveFeatureScopedOrganizationIds({
+    em,
+    rbac: { resolveFeatureOrganizationAccess: rbac.resolveFeatureOrganizationAccess.bind(rbac) },
+    subject,
+    tenantId,
+    organizationIds: baseAllowedIds,
+    requiredFeatures: [MANAGE_ORGANIZATIONS_FEATURE],
+  })
+  if (!approvedIds) return baseAllowedIds
+  if (!baseAllowedIds) return approvedIds
+  const approvedSet = new Set(approvedIds)
+  return baseAllowedIds.filter((id) => approvedSet.has(id))
+}
+
 async function resolveOrganizationActorScope(ctx: CommandRuntimeContext): Promise<OrganizationActorScope> {
   if (ctx.systemActor === true) return { isUnrestricted: true, tenantId: null, allowedOrganizationIds: null }
   const tenantId = normalizeTenantId(ctx.auth?.tenantId ?? null) ?? null
@@ -150,30 +208,55 @@ async function resolveOrganizationActorScope(ctx: CommandRuntimeContext): Promis
   if (!ctx.auth?.sub || !tenantId) {
     return { isUnrestricted: false, tenantId, allowedOrganizationIds: [] }
   }
+  const em = ctx.container.resolve<EntityManager>('em')
+  const rbac = ctx.container.resolve<RbacService>('rbacService')
   if (ctx.organizationScope) {
+    if (ctx.organizationScope.tenantId !== tenantId) {
+      return { isUnrestricted: false, tenantId, allowedOrganizationIds: [] }
+    }
+    const allowedOrganizationIds = await narrowAllowedIdsByManageFeature(
+      em,
+      rbac,
+      ctx.auth.sub,
+      tenantId,
+      ctx.organizationScope.allowedIds,
+    )
     return {
       isUnrestricted: false,
       tenantId,
-      allowedOrganizationIds: ctx.organizationScope.tenantId === tenantId
-        ? ctx.organizationScope.allowedIds
-        : [],
+      allowedOrganizationIds,
     }
   }
   if (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0) {
     return { isUnrestricted: false, tenantId, allowedOrganizationIds: [] }
   }
-  const rbac = ctx.container.resolve<RbacService>('rbacService')
   const acl = await rbac.loadAcl(ctx.auth.sub, { tenantId, organizationId: ctx.auth.orgId ?? null })
   if (!acl || (acl.organizations !== null && !Array.isArray(acl.organizations))) {
     return { isUnrestricted: false, tenantId, allowedOrganizationIds: [] }
   }
+  if (
+    typeof rbac.resolveFeatureOrganizationAccess !== 'function'
+    && !authorizeFeatures([MANAGE_ORGANIZATIONS_FEATURE], {
+      grantedFeatures: Array.isArray(acl.features) ? acl.features : [],
+      unrestricted: acl.isSuperAdmin === true,
+    })
+  ) {
+    return { isUnrestricted: false, tenantId, allowedOrganizationIds: [] }
+  }
   const organizationScope = await resolveOrganizationScope({
-    em: ctx.container.resolve<EntityManager>('em'),
+    em,
     rbac: { loadAcl: async () => acl },
     auth: ctx.auth,
     tenantId,
   })
-  return { isUnrestricted: false, tenantId, allowedOrganizationIds: organizationScope.allowedIds }
+  const allowedOrganizationIds = await narrowAllowedIdsByManageFeature(
+    em,
+    rbac,
+    ctx.auth.sub,
+    tenantId,
+    organizationScope.allowedIds,
+  )
+  return { isUnrestricted: false, tenantId, allowedOrganizationIds }
 }
 
 async function resolveLockedOrganizationActorScope(
@@ -207,15 +290,64 @@ async function resolveLockedOrganizationActorScope(
     ? ctx.organizationScope.tenantId === tenantId ? ctx.organizationScope.allowedIds : []
     : ctx.organizationIds?.length === 0 ? [] : null
   const currentIds = scope.allowedIds === null ? null : new Set(scope.allowedIds)
+  let allowedOrganizationIds = requestIds === null
+    ? scope.allowedIds
+    : requestIds.filter((id) => currentIds === null || currentIds.has(id))
+  let directlyGrantedOrganizationIds = Array.isArray(acl.organizations)
+    ? normalizeGrantedOrganizationIds(acl.organizations)
+    : []
+  let canManageDeletedTarget: OrganizationActorScope['canManageDeletedTarget']
+
+  const resolveFeatureAccess = typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function'
+    ? () => rbac.resolveFeatureOrganizationAccessWithEntityManager(scopedEm, ctx.auth!.sub, [MANAGE_ORGANIZATIONS_FEATURE], { tenantId })
+    : typeof rbac.resolveFeatureOrganizationAccess === 'function'
+      ? () => rbac.resolveFeatureOrganizationAccess(ctx.auth!.sub, [MANAGE_ORGANIZATIONS_FEATURE], { tenantId })
+      : null
+
+  if (resolveFeatureAccess) {
+    const access = await resolveFeatureAccess()
+    if (!access.unrestricted) {
+      if (Array.isArray(allowedOrganizationIds) && allowedOrganizationIds.length === 0) {
+        allowedOrganizationIds = []
+      } else {
+        const candidateFilter: FilterQuery<Organization> = {
+          tenant: tenantId,
+          deletedAt: null,
+          ...(allowedOrganizationIds ? { id: { $in: [...allowedOrganizationIds] } } : {}),
+        }
+        const organizations = await scopedEm.find(Organization, candidateFilter, { fields: ['id', 'ancestorIds'] })
+        const candidates = organizations.map((organization) => ({
+          id: String(organization.id),
+          ancestorIds: Array.isArray(organization.ancestorIds) ? organization.ancestorIds : [],
+        }))
+        const approvedSet = new Set(access.filterOrganizationIds(candidates))
+        allowedOrganizationIds = allowedOrganizationIds
+          ? allowedOrganizationIds.filter((id) => approvedSet.has(id))
+          : candidates.map(({ id }) => id).filter((id) => approvedSet.has(id))
+      }
+      directlyGrantedOrganizationIds = access.filterOrganizationIds(
+        directlyGrantedOrganizationIds.map((id) => ({ id, ancestorIds: [] })),
+      )
+      canManageDeletedTarget = (target) => access.filterOrganizationIds([{
+        id: target.id,
+        ancestorIds: Array.isArray(target.ancestorIds) ? target.ancestorIds : [],
+      }]).includes(target.id)
+    }
+  } else if (
+    !authorizeFeatures([MANAGE_ORGANIZATIONS_FEATURE], {
+      grantedFeatures: Array.isArray(acl.features) ? acl.features : [],
+      unrestricted: false,
+    })
+  ) {
+    throw notFound()
+  }
+
   return {
     isUnrestricted: false,
     tenantId,
-    allowedOrganizationIds: requestIds === null
-      ? scope.allowedIds
-      : requestIds.filter((id) => currentIds === null || currentIds.has(id)),
-    directlyGrantedOrganizationIds: Array.isArray(acl.organizations)
-      ? normalizeGrantedOrganizationIds(acl.organizations)
-      : [],
+    allowedOrganizationIds,
+    directlyGrantedOrganizationIds,
+    ...(canManageDeletedTarget ? { canManageDeletedTarget } : {}),
   }
 }
 
@@ -278,6 +410,10 @@ async function assertOrganizationReplayTargetInScope(
   } as FilterQuery<Organization>, { refresh: true }, { tenantId, organizationId: targetId })
   if (!target || !target.deletedAt) throw notFound()
   if (recordedParentId && scope.allowedOrganizationIds.includes(recordedParentId)) return
+  if (scope.canManageDeletedTarget) {
+    if (scope.canManageDeletedTarget({ id: targetId, ancestorIds: target.ancestorIds })) return
+    throw notFound()
+  }
   if (scope.directlyGrantedOrganizationIds?.includes(targetId)) return
   throw notFound()
 }
@@ -536,21 +672,10 @@ async function clearRemovedChildren(em: EntityManager, tenantId: string, recordI
   await em.persist(toPersist).flush()
 }
 
-async function resolveUniqueSlug(em: EntityManager, tenantId: string, baseSlug: string, excludeId?: string): Promise<string> {
-  let candidate = baseSlug
-  let suffix = 0
-  const maxAttempts = 50
-  while (suffix < maxAttempts) {
-    const filter: FilterQuery<Organization> = {
-      tenant: tenantId,
-      slug: candidate,
-    } as unknown as FilterQuery<Organization>
-    const existing = await em.findOne(Organization, filter)
-    if (!existing || (excludeId && String(existing.id) === excludeId)) return candidate
-    suffix += 1
-    candidate = `${baseSlug}-${suffix}`
-  }
-  return `${baseSlug}-${Date.now()}`
+async function surfaceOrganizationSlugConflict(error: unknown): Promise<never> {
+  if (!isOrganizationSlugConflict(error)) throw error
+  const { translate } = await resolveTranslations()
+  throw conflict(translate('directory.organizations.errors.slugUnavailable', 'This organization slug is already in use.'))
 }
 
 const createOrganizationCommand: CommandHandler<Record<string, unknown>, Organization> = {
@@ -585,7 +710,7 @@ const createOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
         }
         await ensureChildrenValid(em, tenantId, childIds)
         const childParentsBefore = await loadChildParentSnapshots(em, tenantId, childIds)
-        const slug = baseSlug ? await resolveUniqueSlug(em, tenantId, baseSlug) : null
+        const slug = baseSlug ? await allocateOrganizationSlug(em, tenantId, baseSlug) : null
         organization = await de.createOrmEntity({
           entity: Organization,
           data: {
@@ -618,10 +743,11 @@ const createOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
 
         await rebuildHierarchyForTenant(em, tenantId)
       },
-    ], { transaction: true })
+    ], { transaction: true }).catch(surfaceOrganizationSlugConflict)
 
     const recordId = String(organization.id)
     const identifiers = { id: recordId, organizationId: recordId, tenantId }
+    await invalidateOrganizationTenantPermissionsCache(ctx, tenantId)
     await emitCrudSideEffects({
       dataEngine: de,
       action: 'created',
@@ -719,6 +845,7 @@ const createOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
         await rebuildHierarchyForTenant(em, tenantId)
       },
     ], { transaction: true })
+    await invalidateOrganizationTenantPermissionsCache(ctx, tenantId)
     await emitCrudUndoSideEffects({
       dataEngine: de,
       action: 'deleted',
@@ -802,9 +929,10 @@ const createOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
         ])
         await rebuildHierarchyForTenant(em, tenantId)
       },
-    ], { transaction: true })
+    ], { transaction: true }).catch(surfaceOrganizationSlugConflict)
 
     const identifiers = { id: after.id, organizationId: after.id, tenantId }
+    await invalidateOrganizationTenantPermissionsCache(ctx, tenantId)
     await emitCrudSideEffects({
       dataEngine: de,
       action: 'created',
@@ -827,7 +955,12 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
     const currentChildIds = Array.isArray(current.childIds) ? current.childIds : []
     const requestedChildIds = Array.isArray(parsed.childIds) ? parsed.childIds : []
     assertOrganizationIdsInScope(scope, requestedChildIds)
-    if (parsed.parentId !== undefined) assertOrganizationIdsInScope(scope, [parsed.parentId])
+    if (parsed.parentId !== undefined) {
+      assertOrganizationIdsInScope(scope, [parsed.parentId])
+      if ((parsed.parentId ?? null) !== (current.parentId ?? null)) {
+        assertOrganizationIdsInScope(scope, [current.parentId])
+      }
+    }
     const combinedChildIds = new Set<string>([...currentChildIds.map(String), ...requestedChildIds.map(String)])
     const childParentsBefore = tenantId
       ? await loadChildParentSnapshots(em, tenantId, combinedChildIds)
@@ -916,7 +1049,7 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
 
         let resolvedSlug: string | null | undefined
         if (parsed.slug !== undefined) {
-          resolvedSlug = parsed.slug ? await resolveUniqueSlug(em, tenantId, parsed.slug, parsed.id) : parsed.slug
+          resolvedSlug = parsed.slug ? await allocateOrganizationSlug(em, tenantId, parsed.slug, { excludeId: parsed.id }) : parsed.slug
         }
 
         const organization = await de.updateOrmEntity({
@@ -955,10 +1088,11 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
         await rebuildHierarchyForTenant(em, tenantId)
         resolvedOrganization = organization
       },
-    ], { transaction: true })
+    ], { transaction: true }).catch(surfaceOrganizationSlugConflict)
 
     const recordId = String(resolvedOrganization.id)
     const identifiers = { id: recordId, organizationId: recordId, tenantId }
+    await invalidateOrganizationTenantPermissionsCache(ctx, tenantId)
     await emitCrudSideEffects({
       dataEngine: de,
       action: 'updated',
@@ -1063,7 +1197,8 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
         ])
         await rebuildHierarchyForTenant(em, tenantId)
       },
-    ], { transaction: true })
+    ], { transaction: true }).catch(surfaceOrganizationSlugConflict)
+    await invalidateOrganizationTenantPermissionsCache(ctx, tenantId)
     await emitCrudUndoSideEffects({
       dataEngine: de,
       action: 'updated',
@@ -1153,6 +1288,7 @@ const deleteOrganizationCommand: CommandHandler<{ body: any; query: Record<strin
     ], { transaction: true })
 
     const identifiers = { id, organizationId: id, tenantId }
+    await invalidateOrganizationTenantPermissionsCache(ctx, tenantId)
     await emitCrudSideEffects({
       dataEngine: de,
       action: 'deleted',
@@ -1246,7 +1382,8 @@ const deleteOrganizationCommand: CommandHandler<{ body: any; query: Record<strin
         ])
         await rebuildHierarchyForTenant(em, tenantId)
       },
-    ], { transaction: true })
+    ], { transaction: true }).catch(surfaceOrganizationSlugConflict)
+    await invalidateOrganizationTenantPermissionsCache(ctx, tenantId)
     await emitCrudUndoSideEffects({
       dataEngine: de,
       action: 'updated',

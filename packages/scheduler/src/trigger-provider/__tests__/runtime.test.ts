@@ -16,25 +16,21 @@ import {
   type SchedulerTriggerProviderRegistration,
 } from '../../trigger-provider.js'
 
-import legacyBullmqMetadata from '@open-mercato/scheduler-trigger-bullmq/package.json'
-import legacyPostgresMetadata from '@open-mercato/scheduler-trigger-postgres/package.json'
 import bullmqMetadata from '@open-mercato/scheduler-provider-bullmq/package.json'
 import postgresMetadata from '@open-mercato/scheduler-provider-postgres/package.json'
 
-const compatibilityCases = [
+const providerCases = [
   {
-    legacyMetadata: legacyBullmqMetadata,
     metadata: bullmqMetadata,
-    loadLegacy: () => import('@open-mercato/scheduler-trigger-bullmq'),
     loadCurrent: () => import('@open-mercato/scheduler-provider-bullmq'),
     id: 'open-mercato/bullmq',
+    removedLegacySelector: '@open-mercato/scheduler-trigger-bullmq',
   },
   {
-    legacyMetadata: legacyPostgresMetadata,
     metadata: postgresMetadata,
-    loadLegacy: () => import('@open-mercato/scheduler-trigger-postgres'),
     loadCurrent: () => import('@open-mercato/scheduler-provider-postgres'),
     id: 'open-mercato/postgres',
+    removedLegacySelector: '@open-mercato/scheduler-trigger-postgres',
   },
 ]
 
@@ -113,25 +109,44 @@ describe('scheduler trigger-provider runtime', () => {
     await resetSchedulerTriggerProviderRuntimeForTests()
   })
 
-  it.each(compatibilityCases)('loads legacy imports and selectors for $id', async (entry) => {
-    const [legacy, current] = await Promise.all([entry.loadLegacy(), entry.loadCurrent()])
-    expect(legacy.default).toBe(current.default)
-    expect(legacy.schedulerTriggerProvider).toBe(current.schedulerTriggerProvider)
-    const env = {
-      QUEUE_STRATEGY: 'async',
-      OM_SCHEDULER_TRIGGER_PROVIDER: entry.legacyMetadata.name,
-    }
-    expect(shouldAutoSpawnSchedulerController(env)).toBe(entry.id === 'open-mercato/postgres')
-    for (const [packageMetadata, definition] of [
-      [entry.legacyMetadata, legacy.schedulerTriggerProvider],
-      [entry.metadata, current.schedulerTriggerProvider],
-    ] as const) {
+  it.each(providerCases)('loads canonical provider packages by id and package name for $id', async (entry) => {
+    const current = await entry.loadCurrent()
+    for (const selector of [entry.id, entry.metadata.name]) {
+      const env = {
+        QUEUE_STRATEGY: 'async',
+        OM_SCHEDULER_TRIGGER_PROVIDER: selector,
+      }
+      expect(shouldAutoSpawnSchedulerController(env)).toBe(entry.id === 'open-mercato/postgres')
       await initializeSchedulerTriggerProviders([
-        defineSchedulerTriggerProviderRegistration({ packageMetadata, load: async () => definition }),
+        defineSchedulerTriggerProviderRegistration({
+          packageMetadata: entry.metadata,
+          load: async () => current.schedulerTriggerProvider,
+        }),
       ], { env })
       expect(getActiveSchedulerTriggerProvider()?.id).toBe(entry.id)
       await resetSchedulerTriggerProviderRuntimeForTests()
     }
+  })
+
+  it.each(providerCases)('rejects removed legacy selector $removedLegacySelector with not_registered', async (entry) => {
+    const current = await entry.loadCurrent()
+    const env = {
+      QUEUE_STRATEGY: 'async',
+      OM_SCHEDULER_TRIGGER_PROVIDER: entry.removedLegacySelector,
+    }
+    expect(shouldAutoSpawnSchedulerController(env)).toBe(false)
+    await expect(
+      initializeSchedulerTriggerProviders([
+        defineSchedulerTriggerProviderRegistration({
+          packageMetadata: entry.metadata,
+          load: async () => current.schedulerTriggerProvider,
+        }),
+      ], { env }),
+    ).rejects.toMatchObject({
+      name: 'SchedulerTriggerProviderError',
+      code: 'not_registered',
+    })
+    expect(getActiveSchedulerTriggerProvider()).toBeNull()
   })
 
   it('retains default local/async paths when OM_SCHEDULER_TRIGGER_PROVIDER is unset', async () => {
@@ -150,6 +165,29 @@ describe('scheduler trigger-provider runtime', () => {
     expect(getActiveSchedulerTriggerProvider()).toBeNull()
     expect(shouldAutoSpawnSchedulerController({ QUEUE_STRATEGY: 'local' })).toBe(true)
     expect(shouldAutoSpawnSchedulerController({ QUEUE_STRATEGY: 'async' })).toBe(false)
+  })
+
+  it('retries an explicit provider after a transient load failure', async () => {
+    const env = { QUEUE_STRATEGY: 'async', OM_SCHEDULER_TRIGGER_PROVIDER: 'open-mercato/bullmq' }
+    const registration = createFakeRegistration()
+    const load = jest.fn(registration.load).mockRejectedValueOnce(new Error('temporary provider outage'))
+    const entry = { ...registration, load }
+    await expect(initializeSchedulerTriggerProviders([entry], { env })).rejects.toMatchObject({ code: 'load_failed' })
+    await initializeSchedulerTriggerProviders([entry], { env })
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(getActiveSchedulerTriggerProvider()?.id).toBe('open-mercato/bullmq')
+  })
+
+  it('drains a pending provider and permits a fresh initialization after close', async () => {
+    const env = { QUEUE_STRATEGY: 'async', OM_SCHEDULER_TRIGGER_PROVIDER: 'open-mercato/bullmq' }
+    const closeSpy = jest.fn(async () => undefined)
+    const registration = createFakeRegistration({ closeSpy })
+    const starting = initializeSchedulerTriggerProviders([registration], { env })
+    await Promise.all([starting, closeSchedulerTriggerProviders()])
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(getActiveSchedulerTriggerProvider()).toBeNull()
+    await initializeSchedulerTriggerProviders([registration], { env })
+    expect(getActiveSchedulerTriggerProvider()?.id).toBe('open-mercato/bullmq')
   })
 
   it('loads a registered explicit provider by canonical id or package name and checks contract', async () => {

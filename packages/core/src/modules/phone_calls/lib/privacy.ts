@@ -19,7 +19,7 @@ import {
   type PrivacyScope,
   type PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
-import { PhoneCall, PhoneCallParticipant } from '../data/entities'
+import { PhoneCall, PhoneCallParticipant, PhoneCallTranscriptVersion } from '../data/entities'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SCAN_BATCH_SIZE = 500
@@ -302,6 +302,19 @@ export function createPhoneCallsPrivacyHandler(em: EntityManager): PrivacyHandle
           })),
         ]
 
+        const transcripts = callIds.size > 0
+          ? await ownerEm.find(
+              PhoneCallTranscriptVersion,
+              { ...scopeWhere(request.scope), phoneCallId: { $in: Array.from(callIds) } },
+              { fields: ['id', 'organizationId'] },
+            )
+          : []
+        const transcriptRefs: PrivacyRecordRef[] = transcripts.map((transcript) => ({
+          entityType: 'phone_calls:phone_call_transcript_version',
+          recordId: transcript.id,
+          organizationId: transcript.organizationId,
+        }))
+
         const action: PrivacyEraseTableBreakdown['action'] = hardDelete ? 'delete' : 'anonymize'
         const tableBreakdown: PrivacyEraseTableBreakdown[] = [
           ...retained.map(({ table, count, reason }) => ({ table, action: 'retain' as const, count, reason })),
@@ -311,6 +324,16 @@ export function createPhoneCallsPrivacyHandler(em: EntityManager): PrivacyHandle
         if (calls.length > 0) tableBreakdown.push({ table: 'phone_calls', action, count: calls.length })
         if (participants.length > 0) {
           tableBreakdown.push({ table: 'phone_call_participants', action, count: participants.length })
+        }
+        if (transcripts.length > 0) {
+          tableBreakdown.push({ table: 'phone_call_transcript_versions', action: 'delete', count: transcripts.length })
+        }
+
+        if (!opts.dryRun && transcripts.length > 0) {
+          await ownerEm.nativeDelete(PhoneCallTranscriptVersion, {
+            ...scopeWhere(request.scope),
+            id: { $in: transcripts.map((transcript) => transcript.id) },
+          })
         }
 
         if (!opts.dryRun && calls.length > 0) {
@@ -340,12 +363,12 @@ export function createPhoneCallsPrivacyHandler(em: EntityManager): PrivacyHandle
         }
 
         return {
-          deleted: hardDelete ? touched.length : 0,
+          deleted: (hardDelete ? touched.length : 0) + transcriptRefs.length,
           anonymized: hardDelete ? 0 : touched.length,
           retained,
-          touched,
+          touched: [...touched, ...transcriptRefs],
           filesToDelete,
-          deletedRefs: hardDelete ? touched : [],
+          deletedRefs: hardDelete ? [...touched, ...transcriptRefs] : transcriptRefs,
           anonymizedRefs: hardDelete ? [] : touched,
           blockers,
           tableBreakdown,

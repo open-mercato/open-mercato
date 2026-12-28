@@ -2,7 +2,9 @@ import { randomUUID } from 'crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { SalesOrderLine, SalesShipment, SalesShipmentItem } from '../../data/entities'
 import type { ShipmentItemSnapshot } from './types'
+import { isActiveShipmentStatus, isDispatchedShipmentStatus } from './status'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { normalizeWorkflowStatus } from '../documentWorkflowPolicy'
 
 const cloneJson = <T>(value: T): T => {
   if (value === null || value === undefined) return value
@@ -136,24 +138,36 @@ export const refreshShipmentItemsSnapshot = async (
   return snapshot
 }
 
+export type LoadShippedQuantityOptions = {
+  includeUndispatched?: boolean
+  allowedShipmentStatuses?: readonly string[]
+}
+
 export const loadShippedQuantityByLine = async (
   em: EntityManager,
   orderId: string,
   scope: { tenantId: string; organizationId: string },
+  options?: LoadShippedQuantityOptions,
 ): Promise<Map<string, number>> => {
-  const shipments = await findWithDecryption(
+  const allShipments = await findWithDecryption(
     em,
     SalesShipment,
     { order: orderId, deletedAt: null },
     {},
     scope,
   )
+  const allowedStatuses = options?.allowedShipmentStatuses?.map(normalizeWorkflowStatus)
+  const eligibleShipments = allowedStatuses
+    ? allShipments.filter((shipment) => allowedStatuses.includes(normalizeWorkflowStatus(shipment.status)))
+    : allShipments.filter((shipment) =>
+        (options?.includeUndispatched ? isActiveShipmentStatus : isDispatchedShipmentStatus)(shipment.status),
+      )
   const shippedByLine = new Map<string, number>()
-  if (!shipments.length) return shippedByLine
+  if (!eligibleShipments.length) return shippedByLine
   const items = await findWithDecryption(
     em,
     SalesShipmentItem,
-    { shipment: { $in: shipments.map((shipment) => shipment.id) } },
+    { shipment: { $in: eligibleShipments.map((shipment) => shipment.id) } },
     {},
     scope,
   )

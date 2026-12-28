@@ -86,6 +86,41 @@ describe('useMessageDetailsActions guarded writes (#3258)', () => {
     dismissRecordConflict()
   })
 
+  it('uses server provenance for attached actions and masks unavailable stored links in renderers', () => {
+    const storedAction = {
+      id: 'object:record-1:legacy',
+      source: 'message',
+      label: 'Legacy action',
+      href: 'https://old.example.test/help',
+    } satisfies MessageAction
+    const relativeAction = {
+      id: 'relative',
+      source: 'message',
+      label: 'Inbox',
+      href: '/backend/messages',
+    } satisfies MessageAction
+    const registeredAction = {
+      id: 'object:record-1:help',
+      source: 'object',
+      label: 'Help',
+      href: 'https://docs.example.test/help',
+    } satisfies MessageAction
+    const { result } = setup({ actionData: { actions: [storedAction, relativeAction, registeredAction] } })
+
+    const maskedAction = { id: storedAction.id, label: storedAction.label, source: storedAction.source }
+    expect(result.current.objectActionsByObjectId.get('record-1')).toEqual(new Map([
+      ['legacy', maskedAction],
+      ['help', registeredAction],
+    ]))
+    expect(result.current.messageActions).toEqual([relativeAction])
+    expect(result.current.contentProps.message.actionData?.actions).toEqual([
+      maskedAction,
+      relativeAction,
+      registeredAction,
+    ])
+    expect(storedAction.href).toBe('https://old.example.test/help')
+  })
+
   it('routes message read toggle through runMutation and refetches', async () => {
     const { result, refetch } = setup({ isRead: false })
 

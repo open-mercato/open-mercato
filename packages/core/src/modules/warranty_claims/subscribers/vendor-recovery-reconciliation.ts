@@ -25,7 +25,8 @@ export default async function handle(payload: unknown, ctx: HandlerContext): Pro
   const claimType = readString(record, 'claimType')
   const toStatus = readString(record, 'toStatus') ?? readString(record, 'status')
   if (!claimId || !tenantId || !organizationId) return
-  if (claimType !== 'vendor_recovery' || (toStatus !== 'resolved' && toStatus !== 'closed')) return
+  const reopened = toStatus === 'in_review' && readString(record, 'fromStatus') === 'closed'
+  if (claimType !== 'vendor_recovery' || (toStatus !== 'resolved' && toStatus !== 'closed' && !reopened)) return
 
   await reconcileVendorRecoverySourceClaim(ctx, { claimId, tenantId, organizationId })
 }

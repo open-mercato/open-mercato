@@ -20,6 +20,11 @@ test('activity completion follows delayed event delivery', async () => {
   release()
   await delivery
   expect(completed).toBe(true)
+  expect(mockEmit).toHaveBeenCalledWith(
+    'staff.support_ticket.activity_recorded',
+    expect.objectContaining({ id: 'ticket', tenantId: 'tenant', organizationId: 'org' }),
+    { persistent: true, tenantId: 'tenant', organizationId: 'org' },
+  )
 })
 
 test('delivery failures are reported without failing the stored mutation', async () => {

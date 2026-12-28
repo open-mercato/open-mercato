@@ -52,7 +52,7 @@ test('standalone discovery catalog covers every public module contribution famil
   const catalog = read('shared/ai/skills/om-module-scaffold/references/discovery-surface-catalog.md')
   const expectedPaths = [
     'index.ts', 'data/entities.ts', 'data/validators.ts', 'data/extensions.ts', 'data/enrichers.ts', 'data/guards.ts',
-    'ce.ts', 'di.ts', 'setup.ts', 'acl.ts', 'encryption.ts', 'commands/interceptors.ts', 'api/**/route.ts',
+    'ce.ts', 'di.ts', 'setup.ts', 'acl.ts', 'encryption.ts', 'privacy.ts', 'commands/interceptors.ts', 'api/**/route.ts',
     'api/interceptors.ts', 'backend/**/page.tsx', 'frontend/**/page.tsx', 'frontend/[orgSlug]/portal/**/page.tsx',
     'backend/middleware.ts', 'frontend/middleware.ts', 'events.ts', 'subscribers/*.ts', 'workers/*.ts', 'workflows.ts',
     'search.ts', 'vector.ts', 'analytics.ts', 'translations.ts', 'i18n/<locale>.json', 'widgets/injection-table.ts', 'widgets/components.ts',

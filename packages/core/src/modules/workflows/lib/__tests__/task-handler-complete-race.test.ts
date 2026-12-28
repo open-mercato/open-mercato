@@ -38,13 +38,23 @@ function makeContender(storedTask: Row, instance: Row) {
   const findOne = jest.fn(async (entity: { name?: string }) => {
     if (entity?.name === 'UserTask') return snapshot
     if (entity?.name === 'WorkflowInstance') return instance
-    if (entity?.name === 'StepInstance') return { id: 'step-1', stepId: 'review', status: 'ACTIVE' }
+    if (entity?.name === 'StepInstance') return { id: 'step-1', stepId: 'review', stepType: 'USER_TASK', status: 'ACTIVE' }
     return null
   })
-  const nativeUpdate = jest.fn(async (_entity: unknown, where: Row, data: Row) => {
+  const nativeUpdate = jest.fn(async (entity: { name?: string }, where: Row, data: Row) => {
+    if (entity?.name === 'WorkflowInstance') {
+      if (instance.status !== where.status) return 0
+      instance.status = data.status
+      return 1
+    }
     if (!(where.status as { $in: string[] }).$in.includes(storedTask.status as string)) return 0
     for (const field of ['assignedTo', 'claimedBy']) {
       if (Object.prototype.hasOwnProperty.call(where, field) && storedTask[field] !== where[field]) return 0
+    }
+    if (Object.prototype.hasOwnProperty.call(where, 'assignedToRoles')) {
+      const expected = where.assignedToRoles as { $eq: unknown } | null
+      const actual = storedTask.assignedToRoles ?? null
+      if (expected === null ? actual !== null : JSON.stringify(actual) !== JSON.stringify(expected.$eq)) return 0
     }
     Object.assign(storedTask, data)
     return 1
@@ -52,7 +62,7 @@ function makeContender(storedTask: Row, instance: Row) {
   const flush = jest.fn(async () => undefined)
   const create = jest.fn((_entity: unknown, data: Row) => ({ ...data }))
   const persist = jest.fn(() => ({ flush }))
-  return { em: { findOne, nativeUpdate, flush, create, persist } as unknown as EntityManager, create, nativeUpdate }
+  return { em: { transactional<T>(run: (tx: unknown) => Promise<T>) { return run(this) }, findOne, nativeUpdate, flush, create, persist } as unknown as EntityManager, create, nativeUpdate }
 }
 
 function submit(em: EntityManager, approved: boolean) {
@@ -78,6 +88,7 @@ function race(taskOverrides: Row, instanceStatus: string) {
     status: 'PENDING',
     assignedTo: USER,
     claimedBy: null,
+    assignedToRoles: null,
     branchInstanceId: null,
     formSchema: { properties: { approved: { type: 'boolean' } } },
     ...taskOverrides,
@@ -125,6 +136,18 @@ describe('completeUserTask double submit', () => {
     expect(transitionHandler.executeTransition).not.toHaveBeenCalled()
     expect(executeWorkflow).not.toHaveBeenCalled()
     expect(resumeBranch).not.toHaveBeenCalled()
+  })
+
+  test('refuses completion after a role-only reassignment following the task read', async () => {
+    const { storedTask, instance, first } = race({ assignedToRoles: ['finance'] }, 'PAUSED')
+    storedTask.assignedToRoles = ['legal']
+
+    expect(await submit(first.em, true)).toMatchObject({ code: 'TASK_NOT_FOUND' })
+    expect(storedTask.status).toBe('PENDING')
+    expect(storedTask.formData).toBeUndefined()
+    expect(instance.context).toEqual({})
+    expect(stepHandler.exitStep).not.toHaveBeenCalled()
+    expect(executeWorkflow).not.toHaveBeenCalled()
   })
 
   test('only the first of two submissions that both read the open task completes it', async () => {

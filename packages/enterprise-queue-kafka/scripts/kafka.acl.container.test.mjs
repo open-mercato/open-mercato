@@ -15,6 +15,7 @@ import {
   stringSerializers,
 } from '@platformatic/kafka'
 import { queueDriver } from '../dist/index.js'
+import { waitForKafkaGroupCoordinator } from './kafka-group-readiness.mjs'
 
 async function allocateFreePort() {
   return new Promise((resolve, reject) => {
@@ -85,6 +86,7 @@ it('forwards retries under secured least-privilege worker ACLs', { timeout: 120_
     const deadLetterTopic = `${prefix}.dlt`
     const consumerGroup = `${prefix}.workers`
     await admin.createTopics({ topics: [topic, retryTopic, deadLetterTopic].map((name) => ({ topic: name, partitions: 1, replicas: 1 })) })
+    await waitForKafkaGroupCoordinator(admin, [consumerGroup, `${consumerGroup}.retry`])
 
     const acl = (principal, resourceType, resourceName, operation) => ({
       resourceType,

@@ -35,7 +35,7 @@ describe('guarded init uses the effective child database before mutation', () =>
     connect.mockReset().mockResolvedValue(undefined)
     end.mockReset().mockResolvedValue(undefined)
     query.mockReset().mockResolvedValue({ rows: [{ database_name: 'owned_fixture', ownership_marker: 'not-owned' }] })
-    clientConstructor.mockReset().mockImplementation(() => ({ connect, query, end }))
+    clientConstructor.mockReset().mockImplementation(() => ({ connect, query, end, on: jest.fn() }))
     jest.doMock('pg', () => ({ Client: clientConstructor }))
     jest.doMock('../lib/resolver', () => ({ createResolver: () => ({ getAppDir: () => directory }) }))
     generatorBoundary.mockReset().mockRejectedValue(new Error('[internal] Test boundary prevents initialization writes.'))
@@ -65,7 +65,7 @@ describe('guarded init uses the effective child database before mutation', () =>
     if (databaseUrl === undefined) delete process.env.DATABASE_URL
     else process.env.DATABASE_URL = databaseUrl
     const { run } = await import('../mercato')
-    await expect(run(['node', 'mercato', 'init', '--reinstall', `--ephemeral-database-guard=${proofPath}`])).resolves.toBe(1)
+    await expect(run(['node', 'mercato', 'init', '--reinstall', '--yes', `--ephemeral-database-guard=${proofPath}`])).resolves.toBe(1)
     expect(clientConstructor).not.toHaveBeenCalled()
   })
 
@@ -73,13 +73,13 @@ describe('guarded init uses the effective child database before mutation', () =>
     delete process.env.DATABASE_URL
     writeFileSync(path.join(directory, '.env'), 'DATABASE_URL=postgresql://control:other-test-value@127.0.0.1:6544/control_fixture\n')
     const { run } = await import('../mercato')
-    await expect(run(['node', 'mercato', 'init', '--reinstall', `--ephemeral-database-guard=${proofPath}`])).resolves.toBe(1)
+    await expect(run(['node', 'mercato', 'init', '--reinstall', '--yes', `--ephemeral-database-guard=${proofPath}`])).resolves.toBe(1)
     expect(clientConstructor).not.toHaveBeenCalled()
   })
 
   it('checks the actual connected ownership marker and never drops on a mismatch', async () => {
     const { run } = await import('../mercato')
-    await expect(run(['node', 'mercato', 'init', '--reinstall', `--ephemeral-database-guard=${proofPath}`])).resolves.toBe(1)
+    await expect(run(['node', 'mercato', 'init', '--reinstall', '--yes', `--ephemeral-database-guard=${proofPath}`])).resolves.toBe(1)
     expect(connect).toHaveBeenCalledTimes(1)
     expect(end).toHaveBeenCalledTimes(1)
     expect(query.mock.calls).toHaveLength(1)
@@ -89,7 +89,7 @@ describe('guarded init uses the effective child database before mutation', () =>
   it('rechecks ownership on the connection that would perform DROP', async () => {
     query.mockResolvedValueOnce({ rows: [{ database_name: 'owned_fixture', ownership_marker: marker }] })
     const { run } = await import('../mercato')
-    await expect(run(['node', 'mercato', 'init', '--reinstall', `--ephemeral-database-guard=${proofPath}`])).resolves.toBe(1)
+    await expect(run(['node', 'mercato', 'init', '--reinstall', '--yes', `--ephemeral-database-guard=${proofPath}`])).resolves.toBe(1)
     expect(clientConstructor).toHaveBeenCalledTimes(2)
     expect(end).toHaveBeenCalledTimes(2)
     expect(query.mock.calls).toHaveLength(2)
@@ -101,12 +101,14 @@ describe('guarded init uses the effective child database before mutation', () =>
     const redisConstructor = jest.fn()
     jest.doMock('ioredis', () => ({ default: redisConstructor }))
     query.mockImplementation(async (statement: string) => ({
-      rows: statement.startsWith('SELECT current_database')
+      rows: statement.includes('ownership_marker')
         ? [{ database_name: 'owned_fixture', ownership_marker: marker }]
-        : [],
+        : statement.includes('current_database()')
+          ? [{ database: 'owned_fixture', schema: 'public' }]
+          : [],
     }))
     const { run } = await import('../mercato')
-    await expect(run(['node', 'mercato', 'init', '--reinstall', `--ephemeral-database-guard=${proofPath}`])).resolves.toBe(1)
+    await expect(run(['node', 'mercato', 'init', '--reinstall', '--yes', `--ephemeral-database-guard=${proofPath}`])).resolves.toBe(1)
     expect(generatorBoundary).toHaveBeenCalledTimes(1)
     expect(redisConstructor).not.toHaveBeenCalled()
     expect(clientConstructor).toHaveBeenCalledTimes(2)

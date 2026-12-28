@@ -14,6 +14,8 @@ const mockLoadQueryIndexRowScope = jest.fn(async () => ({ kind: 'global' as cons
 const mockResolveQueryIndexRecordScope = jest.fn(() => ({ organizationId: null, tenantId: null }))
 
 jest.mock('../lib/indexer', () => ({
+  acquireQueryIndexRefreshLock: jest.fn(async () => undefined),
+  requiresQueryIndexRefreshLock: jest.fn(() => true),
   upsertIndexRow: (...args: unknown[]) => mockUpsertIndexRow(...args),
   reindexSearchTokensForRecord: (...args: unknown[]) => mockReindexSearchTokensForRecord(...args),
 }))
@@ -40,7 +42,8 @@ describe('query_index upsert_one global scope', () => {
   })
 
   it('writes an explicit global projection without a source scope query', async () => {
-    const em = { getKysely: jest.fn() }
+    const selectFrom = jest.fn()
+    const em = { getKysely: jest.fn(() => ({ selectFrom })) }
     const sourceEm = { fork: jest.fn(() => em) }
     const emitEvent = jest.fn(async () => undefined)
     const ctx = {
@@ -62,7 +65,7 @@ describe('query_index upsert_one global scope', () => {
 
     expect(mockResolveQueryIndexSourceMetadata).toHaveBeenCalledWith(em, 'feature_toggles:feature_toggle')
     expect(mockLoadQueryIndexRowScope).toHaveBeenCalledWith(em, expect.anything(), 'toggle-1')
-    expect(em.getKysely).not.toHaveBeenCalled()
+    expect(selectFrom).not.toHaveBeenCalled()
     expect(mockUpsertIndexRow).toHaveBeenCalledWith(em, expect.objectContaining({
       entityType: 'feature_toggles:feature_toggle',
       recordId: 'toggle-1',

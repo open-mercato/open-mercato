@@ -18,14 +18,18 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 import '@open-mercato/core/modules/customers/commands'
+import { asValue, createContainer } from 'awilix'
+import type { AccessScopeFieldHook } from '@open-mercato/shared/lib/access/types'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CustomerCompanyProfile, CustomerEntity } from '../../data/entities'
+import { CustomerCompanyIdentifier, CustomerCompanyProfile, CustomerEntity } from '../../data/entities'
+import { legacyTaxIdentifier } from '../../lib/companyIdentifierValues'
 
-const ORG_ID = 'org-co-1'
-const TENANT_ID = 'tenant-co-1'
-const COMPANY_ID = 'company-1'
-const PROFILE_ID = 'profile-1'
+const ORG_ID = '70000000-0000-4000-8000-000000000001'
+const TENANT_ID = '70000000-0000-4000-8000-000000000002'
+const COMPANY_ID = '70000000-0000-4000-8000-000000000003'
+const PROFILE_ID = '70000000-0000-4000-8000-000000000004'
+const PRIMARY_ID = '70000000-0000-4000-8000-000000000005'
 const RESTORED_TAX_ID = 'PL1234567890'
 
 type ProfileRecord = { id?: string; taxId?: string | null; legalName?: string | null }
@@ -70,14 +74,15 @@ function makeBeforeSnapshot() {
   }
 }
 
-function makeEm(existingProfile: ProfileRecord | null) {
-  const entity = { id: COMPANY_ID, organizationId: ORG_ID, tenantId: TENANT_ID, kind: 'company' }
+function makeEm(existingProfile: ProfileRecord | null, primary?: CustomerCompanyIdentifier) {
+  const entity = { id: COMPANY_ID, organizationId: ORG_ID, tenantId: TENANT_ID, kind: 'company', updatedAt: new Date() }
   const created: ProfileRecord[] = []
   const em = {
     fork: jest.fn(() => em),
     findOne: jest.fn(async (ctor: unknown) => {
       if (ctor === CustomerEntity) return entity
       if (ctor === CustomerCompanyProfile) return existingProfile
+      if (ctor === CustomerCompanyIdentifier) return primary ?? null
       return null
     }),
     find: jest.fn(async () => []),
@@ -108,14 +113,12 @@ function makeCtx(em: unknown): CommandRuntimeContext {
     flushOrmEntityChanges: jest.fn(async () => undefined),
   }
   return {
-    container: {
-      resolve: (token: string): unknown => {
-        if (token === 'em') return em
-        if (token === 'dataEngine') return dataEngine
-        if (token === 'eventBus') return { emitEvent: jest.fn(async () => undefined) }
-        throw new Error(`Unexpected DI token: ${token}`)
-      },
-    },
+    container: createContainer().register({
+      em: asValue(em),
+      dataEngine: asValue(dataEngine),
+      eventBus: asValue({ emitEvent: jest.fn(async () => undefined) }),
+      rbacService: asValue({ userHasAllFeaturesWithEntityManager: jest.fn(async () => true) }),
+    }),
     auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID },
     selectedOrganizationId: ORG_ID,
     organizationScope: null,
@@ -135,6 +138,53 @@ async function runUndo(commandId: string, em: unknown) {
 }
 
 describe('company VAT ID undo', () => {
+  it.each([RESTORED_TAX_ID, null])('keeps a later qualified primary when replaying a legacy rename that echoed %s', async (taxId) => {
+    const profile = { id: PROFILE_ID, taxId: 'DE000000000', legalName: 'Renamed' }
+    const primary = Object.assign(new CustomerCompanyIdentifier(), legacyTaxIdentifier(profile.taxId, ORG_ID), {
+      id: PRIMARY_ID, tenantId: TENANT_ID, organizationId: ORG_ID, companyEntityId: COMPANY_ID, type: 'eu_vat', country: 'DE',
+    })
+    const { em } = makeEm(profile, primary)
+    const update = commandRegistry.get('customers.companies.update')!
+    const original = makeBeforeSnapshot()
+    const before = { ...original, profile: { ...original.profile, taxId } }
+    const after = { ...before, profile: { ...before.profile, legalName: 'Renamed' } }
+    const logEntry = { commandPayload: { undo: { before, after } } }
+    const ctx = makeCtx(em)
+    const input = { id: COMPANY_ID, legalName: 'Renamed', taxId }
+    await update.undo!({ input, ctx, logEntry })
+    expect(profile).toMatchObject({ taxId: 'DE000000000', legalName: before.profile.legalName })
+    await update.redo!({ input, ctx, logEntry })
+    expect(profile).toMatchObject({ taxId: 'DE000000000', legalName: 'Renamed' })
+    expect(primary).toMatchObject({ id: PRIMARY_ID, type: 'eu_vat', country: 'DE', value: 'DE000000000' })
+  })
+
+  it('respects a read-only primary for company edits, clears and undo while permitting unchanged or omitted VAT', async () => {
+    const profile = { id: PROFILE_ID, taxId: 'DE000000000', legalName: 'Changed' }
+    const primary = Object.assign(new CustomerCompanyIdentifier(), legacyTaxIdentifier(profile.taxId, ORG_ID), {
+      id: PRIMARY_ID, tenantId: TENANT_ID, organizationId: ORG_ID, companyEntityId: COMPANY_ID,
+    })
+    const { em } = makeEm(profile, primary)
+    const ctx = makeCtx(em)
+    const hook: AccessScopeFieldHook = {
+      governs: (entityId) => entityId === 'customers:customer_company_identifier',
+      validateQuery: async () => undefined,
+      projectRows: async (_entityId, _subject, rows) => rows.map((row) =>
+        row.id === PRIMARY_ID ? { ...row, _access: { fields: { value: 'read_only' } } } : row),
+    }
+    ctx.container.register({ accessScopeFieldHook: asValue(hook) })
+    const update = commandRegistry.get('customers.companies.update')!
+    for (const taxId of ['DE001', null]) {
+      await expect(update.execute({ id: COMPANY_ID, taxId }, ctx)).rejects.toMatchObject({ status: 403 })
+    }
+    await expect(update.undo!({
+      input: {}, ctx, logEntry: { commandPayload: { undo: { before: makeBeforeSnapshot() } } },
+    })).rejects.toMatchObject({ status: 403 })
+    await update.execute({ id: COMPANY_ID, taxId: profile.taxId, legalName: 'Unchanged VAT' }, ctx)
+    await update.execute({ id: COMPANY_ID, legalName: 'Omitted VAT' }, ctx)
+    expect(profile).toMatchObject({ taxId: 'DE000000000', legalName: 'Omitted VAT' })
+    expect(primary).toMatchObject({ deletedAt: null, value: 'DE000000000' })
+  })
+
   it.each(['customers.companies.update', 'customers.companies.delete'])(
     '%s undo restores the VAT ID on an existing profile',
     async (commandId) => {

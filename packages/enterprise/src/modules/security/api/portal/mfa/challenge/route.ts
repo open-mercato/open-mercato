@@ -53,7 +53,7 @@ function lastUsedTimestamp(value: Date | null | undefined): number {
   return value ? new Date(value).getTime() : 0
 }
 
-export async function GET(req: Request) {
+async function getChallengeResponse(req: Request): Promise<NextResponse> {
   const context = await resolvePortalMfaPendingContext(req, { mutation: false })
   if (context instanceof NextResponse) return context
 
@@ -103,6 +103,12 @@ export async function GET(req: Request) {
   } catch (error) {
     return await mapPortalChallengeError(error)
   }
+}
+
+export async function GET(req: Request) {
+  const response = await getChallengeResponse(req)
+  response.headers.set('Cache-Control', 'private, no-store')
+  return response
 }
 
 export const openApi = buildSecurityOpenApi({

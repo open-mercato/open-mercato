@@ -42,6 +42,7 @@ import * as React from 'react'
 import { act, fireEvent } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { CrudForm, type CrudField } from '../CrudForm'
+import { installPopStateGuardDispatcher, resetPopStateGuardDispatcherForTests } from '../unsavedNavigationGuard'
 
 describe('CrudForm unsaved navigation guard', () => {
   const fields: CrudField[] = [{ id: 'name', label: 'Name', type: 'text' }]
@@ -380,5 +381,176 @@ describe('CrudForm unsaved navigation guard', () => {
 
     expect(confirmDialogMock).not.toHaveBeenCalled()
     expect(window.location.pathname).toBe('/backend/customers/people')
+  })
+
+  describe('browser Back button', () => {
+    const routerPopState = jest.fn()
+    let goSpy: jest.SpyInstance
+    let backSpy: jest.SpyInstance
+
+    beforeEach(() => {
+      resetPopStateGuardDispatcherForTests()
+      installPopStateGuardDispatcher()
+      routerPopState.mockReset()
+      window.addEventListener('popstate', routerPopState)
+      goSpy = jest.spyOn(window.history, 'go').mockImplementation(() => {})
+      backSpy = jest.spyOn(window.history, 'back').mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+      window.removeEventListener('popstate', routerPopState)
+      resetPopStateGuardDispatcherForTests()
+      goSpy.mockRestore()
+      backSpy.mockRestore()
+    })
+
+    const renderDirtyForm = async () => {
+      const { container } = renderWithProviders(
+        <CrudForm title="Form" fields={fields} initialValues={{ name: 'Alice' }} onSubmit={() => {}} />,
+        { dict: { 'ui.forms.actions.save': 'Save' } },
+      )
+      const input = container.querySelector('[data-crud-field-id="name"] input[type="text"]') as HTMLInputElement
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'Alice edited' } })
+      })
+    }
+
+    const firePopState = async () => {
+      await act(async () => {
+        window.dispatchEvent(new PopStateEvent('popstate', { state: { __NA: true } }))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+    }
+
+    it('keeps the router from handling Back and asks first when the form is dirty', async () => {
+      confirmDialogMock.mockResolvedValueOnce(false)
+      await renderDirtyForm()
+
+      await firePopState()
+
+      expect(routerPopState).not.toHaveBeenCalled()
+      expect(goSpy).toHaveBeenCalledWith(1)
+      expect(confirmDialogMock).toHaveBeenCalledTimes(1)
+      expect(backSpy).not.toHaveBeenCalled()
+
+      await firePopState()
+
+      expect(routerPopState).not.toHaveBeenCalled()
+      expect(confirmDialogMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('replays Back to the router once the user confirms leaving', async () => {
+      let answer: (confirmed: boolean) => void = () => {}
+      confirmDialogMock.mockImplementationOnce(() => new Promise<boolean>((resolve) => { answer = resolve }))
+      await renderDirtyForm()
+
+      await firePopState()
+      await firePopState()
+
+      expect(routerPopState).not.toHaveBeenCalled()
+      expect(goSpy.mock.calls).toEqual([[1]])
+      expect(backSpy).not.toHaveBeenCalled()
+
+      await act(async () => {
+        answer(true)
+        await Promise.resolve()
+      })
+
+      expect(goSpy.mock.calls).toEqual([[1], [-1]])
+
+      await firePopState()
+
+      expect(routerPopState).toHaveBeenCalledTimes(1)
+      expect(confirmDialogMock).toHaveBeenCalledTimes(1)
+    })
+
+    describe('with the Navigation API', () => {
+      let navigationApi: EventTarget & { currentEntry: { index: number } }
+
+      beforeEach(() => {
+        navigationApi = Object.assign(new EventTarget(), { currentEntry: { index: 3 } })
+        Object.defineProperty(window, 'navigation', { configurable: true, value: navigationApi })
+      })
+
+      afterEach(() => {
+        delete (window as Window & { navigation?: unknown }).navigation
+      })
+
+      const traverseTo = async (destinationIndex: number) => {
+        await act(async () => {
+          const navigateEvent = Object.assign(new Event('navigate'), {
+            navigationType: 'traverse',
+            destination: { index: destinationIndex, sameDocument: true },
+          })
+          navigationApi.dispatchEvent(navigateEvent)
+          navigationApi.currentEntry = { index: destinationIndex }
+          window.dispatchEvent(new PopStateEvent('popstate', { state: { __NA: true } }))
+          await Promise.resolve()
+          await Promise.resolve()
+        })
+      }
+
+      it.each([
+        ['Forward', 4, 1],
+        ['a multi-entry jump back', 1, -2],
+        ['a multi-entry jump forward', 6, 3],
+      ])('reverses %s exactly and keeps the form when the user keeps editing', async (_label, destination, delta) => {
+        confirmDialogMock.mockResolvedValueOnce(false)
+        await renderDirtyForm()
+
+        await traverseTo(destination)
+
+        expect(routerPopState).not.toHaveBeenCalled()
+        expect(goSpy.mock.calls).toEqual([[-delta]])
+        expect(confirmDialogMock).toHaveBeenCalledTimes(1)
+
+        await traverseTo(3)
+
+        expect(routerPopState).not.toHaveBeenCalled()
+        expect(confirmDialogMock).toHaveBeenCalledTimes(1)
+        expect(goSpy.mock.calls).toEqual([[-delta]])
+      })
+
+      it.each([
+        ['Forward', 4, 1],
+        ['a multi-entry jump back', 1, -2],
+      ])('replays %s to its real destination once the user discards', async (_label, destination, delta) => {
+        let answer: (confirmed: boolean) => void = () => {}
+        confirmDialogMock.mockImplementationOnce(() => new Promise<boolean>((resolve) => { answer = resolve }))
+        await renderDirtyForm()
+
+        await traverseTo(destination)
+        await traverseTo(3)
+
+        expect(goSpy.mock.calls).toEqual([[-delta]])
+        expect(routerPopState).not.toHaveBeenCalled()
+
+        await act(async () => {
+          answer(true)
+          await Promise.resolve()
+        })
+
+        expect(goSpy.mock.calls).toEqual([[-delta], [delta]])
+
+        await traverseTo(destination)
+
+        expect(routerPopState).toHaveBeenCalledTimes(1)
+        expect(confirmDialogMock).toHaveBeenCalledTimes(1)
+      })
+    })
+
+    it('does not intercept Back when the form is clean', async () => {
+      renderWithProviders(
+        <CrudForm title="Form" fields={fields} initialValues={{ name: 'Alice' }} onSubmit={() => {}} />,
+        { dict: { 'ui.forms.actions.save': 'Save' } },
+      )
+
+      await firePopState()
+
+      expect(routerPopState).toHaveBeenCalledTimes(1)
+      expect(goSpy).not.toHaveBeenCalled()
+      expect(confirmDialogMock).not.toHaveBeenCalled()
+    })
   })
 })

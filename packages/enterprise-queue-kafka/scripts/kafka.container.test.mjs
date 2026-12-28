@@ -30,6 +30,7 @@ import {
 } from '@open-mercato/queue/driver-runtime'
 import kafkaMetadata from '../package.json' with { type: 'json' }
 import { queueDriver, startRetryForwarder } from '../dist/index.js'
+import { waitForKafkaGroupCoordinator } from './kafka-group-readiness.mjs'
 
 const KAFKA_IMAGE = process.env.OM_KAFKA_TEST_IMAGE || 'apache/kafka:3.9.1'
 const CLUSTER_ID = 'MkU3OEVBNTcwNTJENDM2Qk'
@@ -161,6 +162,7 @@ describe('Enterprise Kafka queue driver (real Apache Kafka KRaft broker)', () =>
 
   it('passes verifyQueueDriverConformance with retryTopic and without retryTopic', async () => {
     const tWithRetry = await createTopicSet(1)
+    await waitForKafkaGroupCoordinator(admin, [tWithRetry.consumerGroup, `${tWithRetry.consumerGroup}.retry`])
     await verifyQueueDriverConformance({
       definition: queueDriver,
       queueName: 'example-todos-bulk-complete',

@@ -4,12 +4,13 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { getAllOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RecordLockMutationValidationInput, RecordLockValidationResult } from '../../lib/recordLockService'
 import { recordLockErrorSchema, recordLockValidateResponseSchema } from '../../data/validators'
-import { resolveRecordLocksApiContext, type RecordLocksApiContext } from '../utils'
+import { jsonError, resolveRecordLocksApiContext, type RecordLocksApiContext } from '../utils'
 
 const validateSchema = z.object({
   resourceKind: z.string().trim().min(1),
@@ -154,19 +155,33 @@ export async function POST(req: Request) {
   const ctxOrResponse = await resolveRecordLocksApiContext(req)
   if (ctxOrResponse instanceof Response) return ctxOrResponse
 
+  if (!ctxOrResponse.hasReadScope) {
+    const { translate } = await resolveTranslations()
+    return jsonError(translate('api.errors.forbidden', 'Forbidden'), 403)
+  }
+
   const body = await req.json().catch(() => ({}))
   const parsed = validateSchema.safeParse(body)
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid validate payload', details: parsed.error.issues }, { status: 400 })
   }
 
-  const input: RecordLockMutationValidationInput = {
+  const target = {
     tenantId: ctxOrResponse.auth.tenantId,
     organizationId: ctxOrResponse.organizationId,
-    organizationScope: ctxOrResponse.organizationScope,
     userId: ctxOrResponse.auth.sub,
     resourceKind: parsed.data.resourceKind,
     resourceId: parsed.data.resourceId,
+  }
+
+  if (!await ctxOrResponse.recordLockService.canReadTarget(target)) {
+    const { translate } = await resolveTranslations()
+    return jsonError(translate('record_locks.errors.not_found', 'Record not found'), 404, { code: 'record_not_found' })
+  }
+
+  const input: RecordLockMutationValidationInput = {
+    ...target,
+    organizationScope: ctxOrResponse.organizationScope,
     method: parsed.data.method,
     headers: {
       resourceKind: parsed.data.resourceKind,
@@ -207,6 +222,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid payload', schema: recordLockErrorSchema },
         { status: 401, description: 'Unauthorized', schema: recordLockErrorSchema },
         { status: 403, description: 'Organization scope denied', schema: recordLockErrorSchema },
+        {
+          status: 404,
+          description: 'Record unavailable',
+          schema: recordLockErrorSchema.extend({ code: z.literal('record_not_found') }),
+        },
       ],
     },
   },

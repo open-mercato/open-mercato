@@ -25,12 +25,10 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Input } from '@open-mercato/ui/primitives/input'
-import { TagInput } from '@open-mercato/ui/primitives/tag-input'
-import { QUOTE_SEND_CC_LIMIT } from '../../../../data/validators'
-import { Label } from '@open-mercato/ui/primitives/label'
 import { EmailInput } from '@open-mercato/ui/primitives/email-input'
 import { formatDisplayDate, formatDisplayDateTime, toDateInputValue, toUtcDateInputValue } from '@open-mercato/ui/primitives/date-format'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { ArrowRightLeft, Building2, CreditCard, Mail, Pencil, Plus, Send, Store, Truck, UserRound, Wand2, X } from 'lucide-react'
 import { FormHeader, type ActionItem } from '@open-mercato/ui/backend/forms'
 import { VersionHistoryAction } from '@open-mercato/ui/backend/version-history'
@@ -58,7 +56,11 @@ import { toExactAmount } from '@open-mercato/core/modules/sales/components/docum
 import { SalesShipmentsSection } from '@open-mercato/core/modules/sales/components/documents/ShipmentsSection'
 import { SalesReturnsSection } from '@open-mercato/core/modules/sales/components/documents/ReturnsSection'
 import { DocumentTotals, type DocumentTotalItem } from '@open-mercato/core/modules/sales/components/documents/DocumentTotals'
+import { resolveDocumentSummarySubtotals } from '@open-mercato/core/modules/sales/lib/frontend/documentSummaryTotals'
+import type { MoneyInput } from '@open-mercato/shared/lib/money'
 import { SalesDocumentExtensionSpot, type SalesDocumentExtensionContext } from '@open-mercato/core/modules/sales/components/documents/SalesDocumentExtensionSpot'
+import { localizePaymentMethodName } from '@open-mercato/core/modules/sales/lib/paymentMethodLabels'
+import { salesDocumentMutationVersion } from '@open-mercato/core/modules/sales/components/documents/optimisticLock'
 import { E } from '#generated/entities.ids.generated'
 import type { DictionarySelectLabels } from '@open-mercato/core/modules/dictionaries/components/DictionaryEntrySelect'
 import { useCurrencyDictionary } from '@open-mercato/core/modules/customers/components/detail/hooks/useCurrencyDictionary'
@@ -78,6 +80,7 @@ import {
   subscribeSalesDocumentDataRefresh,
 } from '@open-mercato/core/modules/sales/lib/frontend/documentDataEvents'
 import { isEditableDocumentStatus } from '@open-mercato/core/modules/sales/lib/frontend/documentStatusOptions'
+import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
 import type { CommentSummary, SectionAction } from '@open-mercato/ui/backend/detail'
 import { ICON_SUGGESTIONS } from '@open-mercato/core/modules/customers/lib/dictionaries'
 import { readMarkdownPreferenceCookie, writeMarkdownPreferenceCookie } from '@open-mercato/core/modules/customers/lib/markdownPreference'
@@ -87,7 +90,7 @@ import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from
 import { useSalesChannelsEnabled } from '@open-mercato/core/modules/sales/components/useSalesChannelsEnabled'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { commitPendingCc, isQuoteCcAddress } from '@open-mercato/core/modules/sales/lib/quoteSendCc'
+import { QuoteSendDialog } from '@open-mercato/core/modules/sales/components/documents/QuoteSendDialog'
 import type { SalesRecurrenceFrequency } from '@open-mercato/core/modules/sales/lib/recurrence'
 import { formatRecurringTotalLabel } from '@open-mercato/core/modules/sales/lib/recurrenceLabel'
 import { documentEmailForCustomerChange, readDocumentEmail, resolveSavedContactEmail, syncDocumentEmailWithSnapshot } from '@open-mercato/core/modules/sales/lib/documentEmail'
@@ -926,6 +929,8 @@ type DocumentRecord = {
   subtotalNetAmountExact?: string | null
   subtotalGrossAmount?: number | null
   subtotalGrossAmountExact?: string | null
+  lineSubtotalNet?: MoneyInput | null
+  lineSubtotalGross?: MoneyInput | null
   discountTotalAmount?: number | null
   discountTotalAmountExact?: string | null
   taxTotalAmount?: number | null
@@ -1033,8 +1038,6 @@ const resolveLineItemCount = (record: unknown): number | null => {
   if (typeof current !== 'number') return null
   return Number.isFinite(current) ? current : null
 }
-
-const QUOTE_CC_SEPARATOR = /[,;]/
 
 async function fetchDocument(id: string, kind: 'order' | 'quote', errorMessage: string): Promise<DocumentRecord | null> {
   const params = new URLSearchParams({ id, page: '1', pageSize: '1' })
@@ -1546,6 +1549,7 @@ function MethodInlineEditor({
   icon,
   note,
   allowClear = true,
+  formatOptionLabel,
 }: {
   label: string
   value: string | null | undefined
@@ -1563,6 +1567,7 @@ function MethodInlineEditor({
   icon: React.ReactNode
   note?: string | null
   allowClear?: boolean
+  formatOptionLabel?: (option: { name?: string | null; code?: string | null }) => string | null
 }) {
   const t = useT()
   const [editing, setEditing] = React.useState(false)
@@ -1599,8 +1604,9 @@ function MethodInlineEditor({
       if (!id) return { label: null, description: null }
       const option = options.find((entry) => entry.id === id)
       if (option) {
+        const formatted = formatOptionLabel ? formatOptionLabel(option) : null
         return {
-          label: option.name ?? option.code,
+          label: formatted || option.name || option.code,
           description: option.description ?? null,
         }
       }
@@ -1612,12 +1618,15 @@ function MethodInlineEditor({
         snapshot && typeof (snapshot as any)?.description === 'string'
           ? (snapshot as any).description
           : null
+      const formattedSnap = formatOptionLabel
+        ? formatOptionLabel({ name: snapName, code: snapCode })
+        : null
       return {
-        label: snapName ?? snapCode ?? id,
+        label: formattedSnap || snapName || snapCode || id,
         description: snapDescription,
       }
     },
-    [options, snapshot]
+    [formatOptionLabel, options, snapshot]
   )
 
   const currentDisplay = React.useMemo(
@@ -1698,13 +1707,39 @@ function MethodInlineEditor({
                 value={draft}
                 onChange={setDraft}
                 fetchItems={async (query) => {
-                  const items = await onLoadOptions(query)
-                  return items.map<LookupSelectItem>((item) => ({
-                    id: item.id,
-                    title: item.name ?? item.code,
-                    subtitle: item.code,
-                    icon: icon,
-                  }))
+                  const term = query?.trim().toLowerCase() ?? ''
+                  let items: MethodOption[]
+                  if (!formatOptionLabel || !term.length) {
+                    items = await onLoadOptions(query)
+                  } else {
+                    const [baseItems, remoteItems] = await Promise.all([
+                      options.length ? Promise.resolve(options) : onLoadOptions(''),
+                      onLoadOptions(query),
+                    ])
+                    const merged = new Map<string, MethodOption>()
+                    for (const item of baseItems) merged.set(item.id, item)
+                    for (const item of remoteItems) merged.set(item.id, item)
+                    items = Array.from(merged.values())
+                  }
+                  return items
+                    .map((item) => {
+                      const title = (formatOptionLabel ? formatOptionLabel(item) : null) || item.name || item.code
+                      return { item, title }
+                    })
+                    .filter(({ item, title }) => {
+                      if (!formatOptionLabel || !term.length) return true
+                      return (
+                        title.toLowerCase().includes(term) ||
+                        (item.name ?? '').toLowerCase().includes(term) ||
+                        (item.code ?? '').toLowerCase().includes(term)
+                      )
+                    })
+                    .map<LookupSelectItem>(({ item, title }) => ({
+                      id: item.id,
+                      title,
+                      subtitle: item.code,
+                      icon: icon,
+                    }))
                 }}
                 minQuery={0}
                 onReady={({ setQuery }) => {
@@ -2015,6 +2050,7 @@ function ScopedSalesDocumentDetail({
 }: SalesDocumentDetailPageProps & { scopeVersion: number }) {
   const t = useT()
   const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const { enabled: channelsEnabled } = useSalesChannelsEnabled()
   const customersEnabled = useModuleEnabled('customers') === true
   const router = useRouter()
@@ -2037,10 +2073,6 @@ function ScopedSalesDocumentDetail({
   const [switchingToComputedAmounts, setSwitchingToComputedAmounts] = React.useState(false)
   const [sending, setSending] = React.useState(false)
   const { sendOpen, setSendOpen, validForDays, setValidForDays, defaultDays: defaultQuoteValidityDays, loading: loadingSendDefaults, openSendDialog } = useQuoteSendDefaults(kind === 'quote' ? record?.id ?? null : null, record?.validUntil)
-  const [sendCc, setSendCc] = React.useState<string[]>([])
-  const [sendCcDraft, setSendCcDraft] = React.useState('')
-  const [sendCcError, setSendCcError] = React.useState<string | null>(null)
-  const sendCcFieldId = React.useId()
   const [numberEditing, setNumberEditing] = React.useState(false)
   const [canEditNumber, setCanEditNumber] = React.useState(false)
   const [currencyError, setCurrencyError] = React.useState<string | null>(null)
@@ -2102,10 +2134,15 @@ function ScopedSalesDocumentDetail({
     [kind, mutationContextId, record, retryLastMutation],
   )
   const runMutationWithContext = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      options?: { onSuccess?: () => void | Promise<void> },
+    ): Promise<T> => {
       return runMutation({
         operation,
         mutationPayload,
+        ...(options?.onSuccess ? { onSuccess: options.onSuccess } : {}),
         context: detailInjectionContext,
       })
     },
@@ -2925,6 +2962,7 @@ function ScopedSalesDocumentDetail({
   const metadataEmail = readDocumentEmail(record?.metadata as Record<string, unknown> | null | undefined)
   const contactEmail = metadataEmail ?? resolveCustomerEmail(customerSnapshot) ?? record?.contactEmail ?? null
   const statusDisplay = record?.status ? statusDictionaryMap[record.status] ?? null : null
+  const quoteCanceled = isCancelledOrderStatus(record?.status)
   const previewAmount = formatMessageAmount(record?.grandTotalGrossAmount ?? null, record?.currencyCode ?? null, locale)
   const messagePreviewMetadata: Record<string, string> = {}
   if (includeAmountInMessageMetadata && previewAmount) {
@@ -2952,16 +2990,17 @@ function ScopedSalesDocumentDetail({
 
   const totalsItems = React.useMemo(() => {
     if (!record) return []
+    const summarySubtotals = resolveDocumentSummarySubtotals({ record })
     const items: DocumentTotalItem[] = [
       {
         key: 'subtotalNetAmount',
         label: t('sales.documents.detail.totals.subtotalNet', 'Subtotal (net)'),
-        amount: record.subtotalNetAmountExact ?? record.subtotalNetAmount,
+        amount: summarySubtotals.subtotalNet,
       },
       {
         key: 'subtotalGrossAmount',
         label: t('sales.documents.detail.totals.subtotalGross', 'Subtotal (gross)'),
-        amount: record.subtotalGrossAmountExact ?? record.subtotalGrossAmount,
+        amount: summarySubtotals.subtotalGross,
       },
       {
         key: 'discountTotalAmount',
@@ -3159,32 +3198,52 @@ function ScopedSalesDocumentDetail({
       }
       const endpoint = kind === 'order' ? '/api/sales/orders' : '/api/sales/quotes'
       const mutation = { id: record.id, ...patch }
-      const call = await runMutationWithContext(
-        () =>
-          withScopedApiRequestHeaders(buildOptimisticLockHeader(record.updatedAt), () =>
-            apiCallOrThrow<DocumentUpdateResult>(
-              endpoint,
-              {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(mutation),
-              },
-              { errorMessage: t('sales.documents.detail.updateError', 'Failed to update document.') }
-            ),
-          ),
-        mutation,
-      )
-      // Refresh the optimistic-lock token from the server's fresh updatedAt so a
-      // SUBSEQUENT inline save on the same page doesn't send a now-stale token and
-      // falsely 409 (#2055 QA). All per-field setRecord calls below spread from
-      // this updated `prev`, so the token stays consistent.
-      const freshUpdatedAt = call?.result?.updatedAt
-      if (typeof freshUpdatedAt === 'string' && freshUpdatedAt.length > 0) {
-        setRecord((prev) => (prev ? { ...prev, updatedAt: freshUpdatedAt } : prev))
+      let failedInitialAttempt = false
+      let freshUpdatedAt: string | undefined
+      try {
+        return await runMutationWithContext(
+          async () => {
+            const response = await withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: record.id, updatedAt: record.updatedAt }, t)),
+              () =>
+                apiCallOrThrow<DocumentUpdateResult>(
+                  endpoint,
+                  {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(mutation),
+                  },
+                  { errorMessage: t('sales.documents.detail.updateError', 'Failed to update document.') }
+                ),
+            )
+            const nextUpdatedAt = response?.result?.updatedAt
+            if (typeof nextUpdatedAt === 'string' && nextUpdatedAt.length > 0) {
+              freshUpdatedAt = nextUpdatedAt
+            }
+            return response
+          },
+          mutation,
+          {
+            onSuccess: async () => {
+              // Refresh the optimistic-lock token from the server's fresh updatedAt so a
+              // SUBSEQUENT inline save on the same page doesn't send a now-stale token and
+              // falsely 409 (#2055 QA). On a conflict retry ("Keep my changes"), also refresh
+              // the full document so the caller's field state and totals stay in sync.
+              if (freshUpdatedAt) {
+                setRecord((prev) => (prev ? { ...prev, updatedAt: freshUpdatedAt } : prev))
+              }
+              if (failedInitialAttempt) {
+                await refreshDocumentTotals()
+              }
+            },
+          },
+        )
+      } catch (err) {
+        failedInitialAttempt = true
+        throw err
       }
-      return call
     },
-    [kind, record, runMutationWithContext, t]
+    [kind, record, refreshDocumentTotals, runMutationWithContext, t]
   )
 
   const handleUpdateCurrency = React.useCallback(
@@ -3613,8 +3672,15 @@ function ScopedSalesDocumentDetail({
           !!record.shippingAddressId ||
           !!record.billingAddressId ||
           !!record.shippingAddressSnapshot ||
-          !!record.billingAddressSnapshot
+          !!record.billingAddressSnapshot ||
+          !!record.shippingAddressCustomValues ||
+          !!record.billingAddressCustomValues
         if (hasAddresses) {
+          if (addressGuardMessage) {
+            setCustomerError(addressGuardMessage)
+            flash(addressGuardMessage, 'error')
+            throw new Error(addressGuardMessage)
+          }
           const confirmed = await confirm({
             title: t(
               'sales.documents.detail.customerChangeConfirm',
@@ -3681,7 +3747,7 @@ function ScopedSalesDocumentDetail({
         setCustomerSaving(false)
       }
     },
-    [customerOptions, record, t, updateDocument]
+    [addressGuardMessage, confirm, customerGuardMessage, customerOptions, record, t, updateDocument]
   )
 
   const handleUpdateCustomerSnapshot = React.useCallback(
@@ -3837,10 +3903,11 @@ function ScopedSalesDocumentDetail({
   )
 
   const handleConvert = React.useCallback(async () => {
-    if (!record || kind !== 'quote') return
+    if (!record || kind !== 'quote' || isCancelledOrderStatus(record.status)) return
     setConverting(true)
+    let convertedOrderId = record.id
     try {
-      const orderId = await runMutation({
+      await runMutation({
         operation: async () => {
           const call = await apiCallOrThrow<{ orderId?: string }>(
             '/api/sales/quotes/convert',
@@ -3848,19 +3915,22 @@ function ScopedSalesDocumentDetail({
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
-                ...buildOptimisticLockHeader(record.updatedAt),
+                ...buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: record.id, updatedAt: record.updatedAt }, t)),
               },
               body: JSON.stringify({ quoteId: record.id }),
             },
             { errorMessage: t('sales.documents.detail.convertError', 'Failed to convert quote.') },
           )
-          return call.result?.orderId ?? record.id
+          convertedOrderId = call.result?.orderId ?? record.id
+          return convertedOrderId
         },
         context: { ...detailInjectionContext, operation: 'delete' },
         mutationPayload: { quoteId: record.id },
+        onSuccess: () => {
+          flash(t('sales.documents.detail.convertSuccess', 'Quote converted to order.'), 'success')
+          router.replace(`/backend/sales/orders/${convertedOrderId}`)
+        },
       })
-      flash(t('sales.documents.detail.convertSuccess', 'Quote converted to order.'), 'success')
-      router.replace(`/backend/sales/orders/${orderId}`)
     } catch (err) {
       logger.error('sales.documents.convert', { err })
       handleQuoteActionError(err, t, () => setReloadKey((prev) => prev + 1),
@@ -3870,43 +3940,39 @@ function ScopedSalesDocumentDetail({
     }
   }, [detailInjectionContext, kind, record, router, runMutation, t])
 
-  const handleSendQuote = React.useCallback(async () => {
+  const handleSendQuote = React.useCallback(async (cc: string[]) => {
     if (!record || kind !== 'quote' || !canSendQuote) return
-    const committedCc = commitPendingCc(sendCc, sendCcDraft)
-    if (!committedCc.ok) {
-      setSendCcError(
-        committedCc.reason === 'limit'
-          ? t('sales.quotes.send.ccLimit', 'You can send copies to up to {limit} addresses', { limit: QUOTE_SEND_CC_LIMIT })
-          : t('sales.quotes.send.ccInvalid', 'Enter a valid e-mail address'),
-      )
-      return
-    }
-    const cc = committedCc.cc
-    setSendCc(cc)
-    setSendCcDraft('')
-    setSendCcError(null)
     setSending(true)
+    let emailDelivered = false
     try {
-      await runMutationWithContext(async () => {
-        const call = await apiCall<{ quoteSent?: boolean }>('/api/sales/quotes/send', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...buildOptimisticLockHeader(record.updatedAt),
+      await runMutationWithContext(
+        async () => {
+          const call = await apiCall<{ quoteSent?: boolean }>('/api/sales/quotes/send', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: record.id, updatedAt: record.updatedAt }, t)),
+            },
+            body: JSON.stringify({ quoteId: record.id, validForDays, cc }),
+          })
+          if (!call.ok && call.result?.quoteSent !== true) {
+            await raiseCrudError(call.response, t('sales.quotes.send.failed', 'Failed to send quote.'))
+          }
+          emailDelivered = Boolean(call.ok)
+        },
+        { quoteId: record.id, validForDays, cc },
+        {
+          onSuccess: () => {
+            if (emailDelivered) {
+              flash(t('sales.quotes.send.success', 'Quote sent.'), 'success')
+            } else {
+              flash(t('sales.quotes.send.emailFailed', 'Quote marked as sent, but the email could not be delivered.'), 'error')
+            }
+            setSendOpen(false)
+            setReloadKey((prev) => prev + 1)
           },
-          body: JSON.stringify({ quoteId: record.id, validForDays, cc }),
-        })
-        if (!call.ok && call.result?.quoteSent !== true) {
-          await raiseCrudError(call.response, t('sales.quotes.send.failed', 'Failed to send quote.'))
-        }
-        if (call.ok) {
-          flash(t('sales.quotes.send.success', 'Quote sent.'), 'success')
-        } else {
-          flash(t('sales.quotes.send.emailFailed', 'Quote marked as sent, but the email could not be delivered.'), 'error')
-        }
-        setSendOpen(false)
-        setReloadKey((prev) => prev + 1)
-      }, { quoteId: record.id, validForDays, cc })
+        },
+      )
     } catch (err) {
       logger.error('sales.quotes.send', { err })
       try {
@@ -3919,7 +3985,7 @@ function ScopedSalesDocumentDetail({
     } finally {
       setSending(false)
     }
-  }, [canSendQuote, kind, record, runMutationWithContext, sendCc, sendCcDraft, t, validForDays])
+  }, [canSendQuote, kind, record, runMutationWithContext, t, validForDays])
 
   const handleSwitchToComputedAmounts = React.useCallback(async () => {
     if (!record || kind !== 'order') return
@@ -3933,17 +3999,26 @@ function ScopedSalesDocumentDetail({
     if (!ok) return
     setSwitchingToComputedAmounts(true)
     try {
-      await runMutationWithContext(async () => {
-        await withScopedApiRequestHeaders(buildOptimisticLockHeader(record.updatedAt), () =>
-          apiCallOrThrow('/api/sales/orders', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: record.id, totalsMode: 'computed' }),
-          }),
-        )
-      }, { id: record.id, totalsMode: 'computed' })
-      flash(t('sales.documents.amountsSwitchDone', 'Amounts are now computed from the lines.'), 'success')
-      await refreshDocumentTotals()
+      await runMutationWithContext(
+        async () => {
+          await withScopedApiRequestHeaders(
+            buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: record.id, updatedAt: record.updatedAt }, t)),
+            () =>
+              apiCallOrThrow('/api/sales/orders', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: record.id, totalsMode: 'computed' }),
+              }),
+          )
+        },
+        { id: record.id, totalsMode: 'computed' },
+        {
+          onSuccess: async () => {
+            flash(t('sales.documents.amountsSwitchDone', 'Amounts are now computed from the lines.'), 'success')
+            await refreshDocumentTotals()
+          },
+        },
+      )
     } catch (err) {
       logger.error('sales.documents.amounts.switchToComputed', { err })
       try {
@@ -3974,21 +4049,25 @@ function ScopedSalesDocumentDetail({
     const endpoint = kind === 'order' ? '/api/sales/orders' : '/api/sales/quotes'
     try {
       await runMutation({
-        operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(record.updatedAt), () =>
-          apiCallOrThrow(endpoint, {
-            method: 'DELETE',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: record.id }),
-          }, {
-            errorMessage: t('sales.documents.detail.deleteFailed', 'Could not delete document.'),
-          }),
+        operation: () => withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: record.id, updatedAt: record.updatedAt }, t)),
+          () =>
+            apiCallOrThrow(endpoint, {
+              method: 'DELETE',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: record.id }),
+            }, {
+              errorMessage: t('sales.documents.detail.deleteFailed', 'Could not delete document.'),
+            }),
         ),
         context: { ...detailInjectionContext, operation: 'delete' },
         mutationPayload: { id: record.id },
+        onSuccess: () => {
+          flash(t('sales.documents.detail.deleted', 'Document deleted.'), 'success')
+          const listPath = kind === 'order' ? '/backend/sales/orders' : '/backend/sales/quotes'
+          router.push(listPath)
+        },
       })
-      flash(t('sales.documents.detail.deleted', 'Document deleted.'), 'success')
-      const listPath = kind === 'order' ? '/backend/sales/orders' : '/backend/sales/quotes'
-      router.push(listPath)
     } catch (err) {
       logger.error('sales.documents.delete', { err })
       if (!handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) {
@@ -4057,6 +4136,7 @@ function ScopedSalesDocumentDetail({
               t('sales.documents.detail.paymentMethod.selected', 'Selected payment method: {{id}}', { id })
             }
             icon={<CreditCard className="h-5 w-5 text-muted-foreground" />}
+            formatOptionLabel={(item) => localizePaymentMethodName(t, item.name, item.code) || null}
             note={
               amountsAreExternal
                 ? t(
@@ -4111,9 +4191,9 @@ function ScopedSalesDocumentDetail({
       {
         key: 'comment',
         kind: 'multiline',
-        label: t('sales.documents.detail.comment', 'Comment'),
+        label: t('sales.documents.detail.comment', 'Document note'),
         emptyLabel: t('sales.documents.detail.empty', 'Not set'),
-        placeholder: t('sales.documents.detail.comment.placeholder', 'Add comment'),
+        placeholder: t('sales.documents.detail.comment.placeholder', 'Add document note'),
         value: record?.comment ?? null,
         onSave: handleUpdateComment,
         gridClassName: 'sm:col-span-2 xl:col-span-3',
@@ -4126,10 +4206,10 @@ function ScopedSalesDocumentDetail({
         render: () => (
           <SectionCard title={t('sales.documents.detail.timestamps', 'Timestamps')} muted>
             <p className="text-sm text-muted-foreground">
-              {t('sales.documents.detail.created', 'Created')}: {formatDisplayDateTime(record?.createdAt, locale) ?? '—'}
+              {t('sales.documents.detail.created', 'Created')}: {formatDisplayDateTime(record?.createdAt, locale, dateLocaleSettings) ?? '—'}
             </p>
             <p className="text-sm text-muted-foreground">
-              {t('sales.documents.detail.updated', 'Updated')}: {formatDisplayDateTime(record?.updatedAt, locale) ?? '—'}
+              {t('sales.documents.detail.updated', 'Updated')}: {formatDisplayDateTime(record?.updatedAt, locale, dateLocaleSettings) ?? '—'}
             </p>
           </SectionCard>
         ),
@@ -4162,6 +4242,7 @@ function ScopedSalesDocumentDetail({
     shippingMethodOptions,
     t,
     locale,
+    dateLocaleSettings,
     kind,
     saveShortcutLabel,
   ])
@@ -4259,7 +4340,7 @@ function ScopedSalesDocumentDetail({
       injectedTabs.forEach((tab) => {
         tabs.push({ id: tab.id, label: tab.label })
       })
-      tabs.push({ id: 'comments', label: t('sales.documents.detail.tabs.comments', 'Comments') })
+      tabs.push({ id: 'comments', label: t('sales.documents.detail.tabs.comments', 'Team notes') })
       return tabs
     },
     [injectedTabs, kind, t],
@@ -4274,6 +4355,13 @@ function ScopedSalesDocumentDetail({
   }, [activeTab, tabButtons])
 
   const notesViewerLabel = React.useMemo(() => t('customers.people.detail.notes.you', 'You'), [t])
+  const notesTranslator = React.useCallback(
+    (key: string, fallback?: string, params?: Record<string, string | number>) =>
+      key === 'customers.people.detail.notes.placeholder'
+        ? t('sales.documents.detail.notes.placeholder', 'Write a team note…', params)
+        : t(key, fallback, params),
+    [t]
+  )
 
   const salesNotesAdapter = React.useMemo<NotesDataAdapter>(
     () => ({
@@ -4359,9 +4447,9 @@ function ScopedSalesDocumentDetail({
 
   const commentEmptyState = React.useMemo(
     () => ({
-      title: t('sales.documents.detail.empty.comments.title', 'No comments yet.'),
-      description: t('sales.documents.detail.empty.comments.description', 'Notes from teammates will appear here.'),
-      actionLabel: t('sales.documents.detail.comments.add', 'Add comment'),
+      title: t('sales.documents.detail.empty.comments.title', 'No notes yet.'),
+      description: t('sales.documents.detail.empty.comments.description', 'Add a note to start the team history for this document.'),
+      actionLabel: t('sales.documents.detail.comments.add', 'Add note'),
     }),
     [t]
   )
@@ -4414,26 +4502,31 @@ function ScopedSalesDocumentDetail({
     }
     if (activeTab === 'comments') {
       return (
-        <NotesSection
-          entityId={record.id}
-          emptyLabel={t('sales.documents.detail.empty', 'Not set')}
-          viewerUserId={null}
-          viewerName={notesViewerLabel}
-          addActionLabel={commentEmptyState.actionLabel}
-          emptyState={{
-            title: commentEmptyState.title,
-            description: commentEmptyState.description,
-            actionLabel: commentEmptyState.actionLabel,
-          }}
-          translator={t}
-          dataAdapter={salesNotesAdapter}
-          onActionChange={handleSectionActionChange}
-          renderIcon={renderDictionaryIcon}
-          renderColor={renderDictionaryColor}
-          iconSuggestions={ICON_SUGGESTIONS}
-          readMarkdownPreference={readMarkdownPreferenceCookie}
-          writeMarkdownPreference={writeMarkdownPreferenceCookie}
-        />
+        <div className="space-y-3">
+          <p className="text-sm text-muted-foreground">
+            {t('sales.documents.detail.notes.description', 'Team notes keep a dated history, separate from the document note.')}
+          </p>
+          <NotesSection
+            entityId={record.id}
+            emptyLabel={t('sales.documents.detail.empty', 'Not set')}
+            viewerUserId={null}
+            viewerName={notesViewerLabel}
+            addActionLabel={commentEmptyState.actionLabel}
+            emptyState={{
+              title: commentEmptyState.title,
+              description: commentEmptyState.description,
+              actionLabel: commentEmptyState.actionLabel,
+            }}
+            translator={notesTranslator}
+            dataAdapter={salesNotesAdapter}
+            onActionChange={handleSectionActionChange}
+            renderIcon={renderDictionaryIcon}
+            renderColor={renderDictionaryColor}
+            iconSuggestions={ICON_SUGGESTIONS}
+            readMarkdownPreference={readMarkdownPreferenceCookie}
+            writeMarkdownPreference={writeMarkdownPreferenceCookie}
+          />
+        </div>
       )
     }
     if (activeTab === 'addresses') {
@@ -4452,7 +4545,7 @@ function ScopedSalesDocumentDetail({
           lockedReason={addressGuardMessage}
           documentUpdatedAt={record.updatedAt ?? null}
           onUpdated={(patch) => setRecord((prev) => (prev ? { ...prev, ...patch } : prev))}
-          onReload={() => setReloadKey((previous) => previous + 1)}
+          onReload={refreshDocumentTotals}
         />
       )
     }
@@ -4466,10 +4559,13 @@ function ScopedSalesDocumentDetail({
           kind={kind}
           currencyCode={record.currencyCode ?? null}
           documentUpdatedAt={record.updatedAt}
+          customerId={record.customerEntityId ?? null}
+          channelId={record.channelId ?? null}
           organizationId={(record as any)?.organizationId ?? (record as any)?.organization_id ?? null}
           tenantId={(record as any)?.tenantId ?? (record as any)?.tenant_id ?? null}
           onActionChange={handleSectionActionChange}
           onItemsChange={(items) => setHasItems(items.length > 0)}
+          onDocumentChanged={refreshDocumentTotals}
           amountsReadOnly={amountsAreExternal}
         />
       )
@@ -4517,6 +4613,7 @@ function ScopedSalesDocumentDetail({
           currencyCode={record.currencyCode ?? null}
           documentUpdatedAt={record.updatedAt}
           recurrenceLocked={Boolean(record.recurrence?.locked)}
+          onDocumentChanged={refreshDocumentTotals}
         />
       )
     }
@@ -4531,6 +4628,7 @@ function ScopedSalesDocumentDetail({
           tenantId={(record as any)?.tenantId ?? (record as any)?.tenant_id ?? null}
           onActionChange={handleSectionActionChange}
           onRowsChange={setAdjustmentRows}
+          onDocumentChanged={refreshDocumentTotals}
           amountsReadOnly={amountsAreExternal}
         />
       )
@@ -4554,9 +4652,7 @@ function ScopedSalesDocumentDetail({
           documentUpdatedAt={record.updatedAt ?? null}
           onActionChange={handleSectionActionChange}
           onPaymentsChange={(payments) => setHasPayments(payments.length > 0)}
-          onTotalsChange={() => {
-            void refreshDocumentTotals()
-          }}
+          onTotalsChange={refreshDocumentTotals}
         />
       )
     }
@@ -4606,19 +4702,52 @@ function ScopedSalesDocumentDetail({
         return
       }
       const endpoint = kind === 'order' ? '/api/sales/orders' : '/api/sales/quotes'
+      let failedInitialAttempt = false
+      let freshUpdatedAt: string | undefined
       try {
-        await runMutationWithContext(async () => {
-          await apiCallOrThrow(
-            endpoint,
-            {
-              method: 'PUT',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ id: record.id, customFields: customPayload }),
+        await runMutationWithContext(
+          async () => {
+            const call = await withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: record.id, updatedAt: record.updatedAt }, t)),
+              () =>
+                apiCallOrThrow<DocumentUpdateResult>(
+                  endpoint,
+                  {
+                    method: 'PUT',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ id: record.id, customFields: customPayload }),
+                  },
+                  { errorMessage: t('sales.documents.detail.inlineError', 'Unable to update document.') },
+                ),
+            )
+            if (typeof call?.result?.updatedAt === 'string' && call.result.updatedAt.length > 0) {
+              freshUpdatedAt = call.result.updatedAt
+            }
+            return call
+          },
+          { id: record.id, customFields: customPayload },
+          {
+            onSuccess: async () => {
+              setRecord((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      ...(freshUpdatedAt ? { updatedAt: freshUpdatedAt } : {}),
+                      customFields: customPayload,
+                      customValues: customPayload,
+                    }
+                  : prev,
+              )
+              if (failedInitialAttempt) {
+                await refreshDocumentTotals()
+              }
+              flash(t('ui.forms.flash.saveSuccess', 'Saved successfully.'), 'success')
             },
-            { errorMessage: t('sales.documents.detail.inlineError', 'Unable to update document.') },
-          )
-        }, { id: record.id, customFields: customPayload })
+          },
+        )
       } catch (err) {
+        failedInitialAttempt = true
+        if (handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))) throw err
         const { message: helperMessage, fieldErrors } = mapCrudServerErrorToFormErrors(err)
         const mappedErrors = fieldErrors
           ? Object.entries(fieldErrors).reduce<Record<string, string>>((acc, [key, value]) => {
@@ -4633,18 +4762,8 @@ function ScopedSalesDocumentDetail({
         if (mappedErrors && Object.keys(mappedErrors).length) error.fieldErrors = mappedErrors
         throw error
       }
-      setRecord((prev) =>
-        prev
-          ? {
-              ...prev,
-              customFields: customPayload,
-              customValues: customPayload,
-            }
-          : prev,
-      )
-      flash(t('ui.forms.flash.saveSuccess', 'Saved successfully.'), 'success')
     },
-    [kind, record, runMutationWithContext, t],
+    [kind, record, refreshDocumentTotals, runMutationWithContext, t],
   )
 
   const loadTagOptions = React.useCallback(
@@ -4716,22 +4835,48 @@ function ScopedSalesDocumentDetail({
       if (!record) return
       const endpoint = kind === 'order' ? '/api/sales/orders' : '/api/sales/quotes'
       const tagIds = Array.from(new Set(next.map((tag) => tag.id)))
-      await runMutationWithContext(async () => {
-        await apiCallOrThrow(
-          endpoint,
-          {
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: record.id, tags: tagIds }),
+      let failedInitialAttempt = false
+      let freshUpdatedAt: string | undefined
+      try {
+        await runMutationWithContext(
+          async () => {
+            const call = await withScopedApiRequestHeaders(
+              buildOptimisticLockHeader(salesDocumentMutationVersion({ kind, id: record.id, updatedAt: record.updatedAt }, t)),
+              () =>
+                apiCallOrThrow<DocumentUpdateResult>(
+                  endpoint,
+                  {
+                    method: 'PUT',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ id: record.id, tags: tagIds }),
+                  },
+                  { errorMessage: t('sales.documents.detail.tags.updateError', 'Failed to update tags.') },
+                ),
+            )
+            if (typeof call?.result?.updatedAt === 'string' && call.result.updatedAt.length > 0) {
+              freshUpdatedAt = call.result.updatedAt
+            }
+            return call
           },
-          { errorMessage: t('sales.documents.detail.tags.updateError', 'Failed to update tags.') },
+          { id: record.id, tags: tagIds },
+          {
+            onSuccess: async () => {
+              setRecord((prev) => (prev ? { ...prev, ...(freshUpdatedAt ? { updatedAt: freshUpdatedAt } : {}), tags: next } : prev))
+              setTags(next)
+              if (failedInitialAttempt) {
+                await refreshDocumentTotals()
+              }
+              flash(t('sales.documents.detail.tags.success', 'Tags updated.'), 'success')
+            },
+          },
         )
-      }, { id: record.id, tags: tagIds })
-      setRecord((prev) => (prev ? { ...prev, tags: next } : prev))
-      setTags(next)
-      flash(t('sales.documents.detail.tags.success', 'Tags updated.'), 'success')
+      } catch (err) {
+        failedInitialAttempt = true
+        handleDocumentMutationError(err, t, () => setReloadKey((prev) => prev + 1))
+        throw err
+      }
     },
-    [kind, record, runMutationWithContext, t],
+    [kind, record, refreshDocumentTotals, runMutationWithContext, t],
   )
 
   if (loading) {
@@ -4900,8 +5045,8 @@ function ScopedSalesDocumentDetail({
             </Badge>
           ) : undefined}
           menuActions={kind === 'quote' ? ([
-            { id: 'convert', label: t('sales.documents.detail.convertToOrder', 'Convert to order'), icon: ArrowRightLeft, onSelect: () => void handleConvert(), disabled: converting, loading: converting },
-            { id: 'send', label: t('sales.quotes.send.action', 'Send to customer'), icon: Send, onSelect: () => { setSendCc(resolveStoredCc(record.metadata)); setSendCcDraft(''); setSendCcError(null); void openSendDialog() }, disabled: !contactEmail || sending || loadingSendDefaults, loading: sending || loadingSendDefaults },
+            { id: 'convert', label: t('sales.documents.detail.convertToOrder', 'Convert to order'), icon: ArrowRightLeft, onSelect: () => void handleConvert(), disabled: converting || quoteCanceled, loading: converting },
+            { id: 'send', label: t('sales.quotes.send.action', 'Send to customer'), icon: Send, onSelect: () => { void openSendDialog() }, disabled: !contactEmail || sending || loadingSendDefaults, loading: sending || loadingSendDefaults },
           ] satisfies ActionItem[]).filter((action) => action.id !== 'send' || canSendQuote) : undefined}
           onDelete={() => void handleDelete()}
           isDeleting={deleting}
@@ -4939,9 +5084,9 @@ function ScopedSalesDocumentDetail({
             label={t('sales.documents.detail.date', 'Date')}
             // Two readings on purpose. `placedAt` is settable from this date input, so it is
             // stored as UTC midnight and must be read back in UTC or the field flips a day west
-            // of UTC. `createdAt` is only ever stamped from a clock — a real instant, whose local
-            // day is the one to show.
-            value={toUtcDateInputValue(record?.placedAt) ?? toDateInputValue(record?.createdAt)}
+            // of UTC. `createdAt` is only ever stamped from a clock — a real instant, whose day
+            // in the active display time zone matches "Created" below.
+            value={toUtcDateInputValue(record?.placedAt) ?? toDateInputValue(record?.createdAt, dateLocaleSettings.timeZone)}
             emptyLabel={t('sales.documents.detail.empty', 'Not set')}
             onSave={handleUpdatePlacedAt}
             inputType="date"
@@ -4950,7 +5095,7 @@ function ScopedSalesDocumentDetail({
             saveLabel={t('customers.people.detail.inline.saveShortcut')}
             renderDisplay={({ value, emptyLabel }) => (
               <span className="text-sm text-muted-foreground">
-                {formatDisplayDate(value, locale) ?? emptyLabel}
+                {formatDisplayDate(value, locale, dateLocaleSettings) ?? emptyLabel}
               </span>
             )}
           />
@@ -5190,88 +5335,17 @@ function ScopedSalesDocumentDetail({
         </div>
       </PageBody>
 
-      <Dialog open={canSendQuote && sendOpen} onOpenChange={setSendOpen}>
-        <DialogContent
-          onKeyDownCapture={(event) => {
-            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault()
-              event.stopPropagation()
-              if (!sending) void handleSendQuote()
-            }
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              setSendOpen(false)
-            }
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>{t('sales.quotes.send.title', 'Send quote to customer')}</DialogTitle>
-            <DialogDescription className="wrap-anywhere">
-              {t('sales.quotes.send.description', 'Email will be sent to:')} {contactEmail ?? t('sales.quotes.send.noEmail', 'No email')}
-              <span className="mt-1 block">
-                {t('sales.quotes.send.ccHint', 'Each copy is sent as a separate email. Only the main recipient gets the link to accept the quote.')}
-              </span>
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2">
-            <Label htmlFor={sendCcFieldId}>{t('sales.quotes.send.cc', 'Send a copy to')}</Label>
-            <TagInput
-              id={sendCcFieldId}
-              value={sendCc}
-              onChange={(next) => {
-                setSendCc(next)
-                setSendCcError(null)
-              }}
-              inputValue={sendCcDraft}
-              onInputValueChange={(text) => {
-                setSendCcDraft(text)
-                setSendCcError(null)
-              }}
-              maxTags={QUOTE_SEND_CC_LIMIT}
-              separator={QUOTE_CC_SEPARATOR}
-              disabled={sending}
-              className={sendCcError ? '[&>[data-slot=tag-input-error]]:hidden' : undefined}
-              aria-invalid={sendCcError ? true : undefined}
-              placeholder={t('sales.quotes.send.ccPlaceholder', 'Add an e-mail and press Enter')}
-              validate={(tag) => (isQuoteCcAddress(tag) ? true : t('sales.quotes.send.ccInvalid', 'Enter a valid e-mail address'))}
-              removeTagLabel={(tag) => t('sales.quotes.send.ccRemove', 'Remove {email}', { email: tag })}
-            />
-            <p className="text-xs text-muted-foreground empty:sr-only" role="status">
-              {sendCc.length >= QUOTE_SEND_CC_LIMIT && !sendCcError
-                ? t('sales.quotes.send.ccLimit', 'You can send copies to up to {limit} addresses', { limit: QUOTE_SEND_CC_LIMIT })
-                : null}
-            </p>
-            {sendCcError ? (
-              <p className="text-xs text-status-error-text" role="alert">
-                {sendCcError}
-              </p>
-            ) : null}
-          </div>
-          <div className="space-y-2">
-            <label htmlFor="sales-quote-send-valid-for-days" className="text-sm font-medium">{t('sales.quotes.send.validForDays', 'Valid for (days)')}</label>
-            <Input
-              type="number"
-              min={1}
-              max={365}
-              id="sales-quote-send-valid-for-days"
-              value={validForDays}
-              onChange={(event) => setValidForDays(Number(event.target.value || defaultQuoteValidityDays))}
-              disabled={sending}
-            />
-          </div>
-          <DialogFooter>
-            <Button variant="secondary" onClick={() => setSendOpen(false)} disabled={sending}>
-              {t('sales.quotes.send.cancel', 'Cancel')}
-            </Button>
-            <Button onClick={() => void handleSendQuote()} disabled={sending || !contactEmail}>
-              {sending ? <Spinner className="mr-2 h-4 w-4 animate-spin" /> : null}
-              {t('sales.quotes.send.submit', 'Send quote')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <QuoteSendDialog
+        open={canSendQuote && sendOpen}
+        onOpenChange={setSendOpen}
+        initialCc={resolveStoredCc(record.metadata)}
+        contactEmail={contactEmail}
+        sending={sending}
+        validForDays={validForDays}
+        defaultQuoteValidityDays={defaultQuoteValidityDays}
+        setValidForDays={setValidForDays}
+        onSend={handleSendQuote}
+      />
       {ConfirmDialogElement}
     </Page>
   )

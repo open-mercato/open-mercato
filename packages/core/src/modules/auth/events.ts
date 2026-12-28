@@ -15,6 +15,8 @@ const events = [
   { id: 'auth.role.created', label: 'Role Created', entity: 'role', category: 'crud' },
   { id: 'auth.role.updated', label: 'Role Updated', entity: 'role', category: 'crud' },
   { id: 'auth.role.deleted', label: 'Role Deleted', entity: 'role', category: 'crud' },
+  { id: 'auth.role_acl.updated', label: 'Role Permissions Updated', category: 'lifecycle', excludeFromTriggers: true },
+  { id: 'auth.user_acl.updated', label: 'User Permissions Updated', category: 'lifecycle', excludeFromTriggers: true },
 
   // Authentication events
   { id: 'auth.login.success', label: 'Login Successful', category: 'lifecycle' },

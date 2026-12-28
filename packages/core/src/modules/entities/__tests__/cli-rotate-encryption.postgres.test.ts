@@ -43,6 +43,7 @@ jest.mock('../lib/install-from-ce', () => ({
 
 registerEntityIds({
   audit_logs: { access_log: 'audit_logs:access_log' },
+  auth: { consent_subject: 'auth:consent_subject' },
   integrations: { integration_credentials: 'integrations:integration_credentials' },
   onboarding: { onboarding_request: 'onboarding:onboarding_request' },
   sales: { sales_order: 'sales:sales_order', sales_quote: 'sales:sales_quote' },
@@ -120,6 +121,13 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
           } },
         ] : []),
         metadata, credentialsMeta, sessionMeta,
+        {
+          ...metadata, className: 'ConsentSubject', name: 'ConsentSubject', tableName: 'consent_subjects',
+          properties: {
+            subjectSalt: { name: 'subjectSalt', fieldNames: ['subject_salt'], columnTypes: ['text'] },
+            tenantId: { name: 'tenantId', fieldNames: ['tenant_id'] },
+          },
+        },
         ...(!mockDeclaredMaps.length ? [{ ...salesMeta, className: 'SalesOrder', name: 'SalesOrder', tableName: 'sales_orders' }] : []),
         { ...salesMeta, className: 'SalesQuote', name: 'SalesQuote', tableName: 'sales_quotes' },
       ] }),
@@ -285,6 +293,52 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
     const restored = await pool.query('SELECT comments FROM mapless_sales_orders')
     expect(decryptWithAesGcm(restored.rows[0].comments, mockKey)).toBe('fixture sale')
     await pool.query("DELETE FROM encryption_maps WHERE id = 'restored-map'")
+  })
+
+  test('rotates a tenant table without an organization column once per tenant and only in tenant-wide runs', async () => {
+    mockDeclaredMaps = [{ entityId: 'auth:consent_subject', fields: [{ field: 'subject_salt' }] }]
+    const otherOrganizationId = randomUUID()
+    const otherTenantId = randomUUID()
+    const fieldsJson = [{ field: 'subject_salt' }]
+    for (const [id, mapOrganizationId] of [['consent-map-a', organizationId], ['consent-map-b', otherOrganizationId]]) {
+      stockMaps.push(Object.assign(new EncryptionMap(), { id, entityId: 'auth:consent_subject', tenantId, organizationId: mapOrganizationId, fieldsJson }))
+      await pool.query('INSERT INTO encryption_maps VALUES ($1,$2,$3,$4,$5,true,NULL,now())', [id, 'auth:consent_subject', tenantId, mapOrganizationId, JSON.stringify(fieldsJson)])
+    }
+    await pool.query('CREATE TABLE consent_subjects(id text PRIMARY KEY, user_id text, tenant_id uuid, subject_salt text)')
+    const previousKey = pbkdf2Sync(createHash('sha256').update(oldRoot).digest(), tenantId, 310_000, 32, 'sha512').toString('base64')
+    const otherPrevious = pbkdf2Sync(createHash('sha256').update(oldRoot).digest(), otherTenantId, 310_000, 32, 'sha512').toString('base64')
+    const salt = encryptWithAesGcm('synthetic-salt', previousKey).raw
+    const otherSalt = encryptWithAesGcm('other-salt', otherPrevious).raw
+    await pool.query('INSERT INTO consent_subjects VALUES ($1,$2,$3,$4),($5,$6,$7,$8)', ['subject', 'user', tenantId, salt, 'other', 'user', otherTenantId, otherSalt])
+    const readSalts = async () => (await pool.query('SELECT id, subject_salt FROM consent_subjects ORDER BY id')).rows
+    const command = (await import('../cli')).default.find(candidate => candidate.command === 'rotate-encryption-key')!
+    const flags = ['--acknowledge-unprotected-key-rotation', '--allow-unsafe-old-key', '--old-key', oldRoot, '--tenant', tenantId]
+    const initial = await readSalts()
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined)
+    try {
+      await pool.query("UPDATE encryption_maps SET is_active = false WHERE entity_id = 'auth:consent_subject'")
+      try {
+        await expect(command.run([...flags, '--dry-run'])).rejects.toThrow('lack a tenant encryption map')
+        expect(await readSalts()).toEqual(initial)
+      } finally {
+        await pool.query("UPDATE encryption_maps SET is_active = true WHERE entity_id = 'auth:consent_subject'")
+      }
+      await command.run([...flags, '--dry-run'])
+      expect(await readSalts()).toEqual(initial)
+      const previews = log.mock.calls.flat().filter(line => String(line).includes('auth:consent_subject'))
+      expect(previews).toEqual(['[dry-run] Encrypted 1 record(s) for auth:consent_subject org=null'])
+      await command.run([...flags, '--org', organizationId])
+      expect(await readSalts()).toEqual(initial)
+      await command.run(flags)
+      const [other, subject] = await readSalts()
+      expect(decryptWithAesGcm(subject.subject_salt, mockKey)).toBe('synthetic-salt')
+      expect(decryptWithAesGcm(subject.subject_salt, previousKey)).toBeNull()
+      expect(other.subject_salt).toBe(otherSalt)
+    } finally {
+      log.mockRestore()
+      await pool.query("DELETE FROM encryption_maps WHERE entity_id = 'auth:consent_subject'")
+      await pool.query('DROP TABLE consent_subjects')
+    }
   })
 
   test('refuses inner-only credentials without active scoped map coverage before writing', async () => {

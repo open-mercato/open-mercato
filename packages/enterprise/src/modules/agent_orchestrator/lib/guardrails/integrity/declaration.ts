@@ -52,6 +52,15 @@ function validateRulePaths(agentId: string, rule: IntegrityRule, schema: ZodType
       checks.push({ field: 'offsets.start', path: rule.offsets.start }, { field: 'offsets.end', path: rule.offsets.end })
     }
     if ('fromItem' in rule.source) checks.push({ field: 'source.fromItem', path: rule.source.fromItem })
+    if ('fromToolResult' in rule.source && rule.source.fromToolResult.match) {
+      checks.push({ field: 'source.fromToolResult.match.itemPath', path: rule.source.fromToolResult.match.itemPath })
+    }
+    if ('fromCitableSources' in rule.source && rule.source.fromCitableSources.match) {
+      checks.push({
+        field: 'source.fromCitableSources.match.itemPath',
+        path: rule.source.fromCitableSources.match.itemPath,
+      })
+    }
     requireOnItems(agentId, rule, itemSchemas, checks)
     return
   }
@@ -136,7 +145,8 @@ export type ParseAgentIntegrityRulesOptions = {
 /**
  * Parses an agent's `integrity` declaration and checks every output path against
  * its result schema — `items`/`ids`/`cites` from the result root, item-relative
- * paths (`quote`, `offsets`, `source.fromItem`, `idPath`, `versionPath`,
+ * paths (`quote`, `offsets`, `source.fromItem`, `source.fromToolResult.match.itemPath`,
+ * `source.fromCitableSources.match.itemPath`, `idPath`, `versionPath`,
  * `version.path`) from the addressed item, and `abstain_or_review` signal, `set`
  * and `reasonsPath` paths from the result root (each `set` value must satisfy the
  * addressed schema leaf). Run-input and tool-result paths are

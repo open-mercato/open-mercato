@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'staff.team_members',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'The controller sets staff record periods based on employment, payroll and recordkeeping needs.',
+      },
       subjectKinds: ['staff:team_member', 'auth:user', 'customers:person', 'customer_accounts:user'],
       identifierKinds: ['team_member_id', 'user_id', 'person_id', 'portal_user_id', 'email'],
       tables: [

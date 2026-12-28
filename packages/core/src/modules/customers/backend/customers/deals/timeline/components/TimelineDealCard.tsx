@@ -8,7 +8,7 @@ import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitive
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { formatCurrency } from '../../../../../components/detail/utils'
-import { isLostDealStatus, isOpenDealStatus, isWonDealStatus } from '../../../../../lib/dealStatus'
+import { isLostDealStatus, isOpenDealStatus, isWonDealStatus, type DealStatusVocabulary } from '../../../../../lib/dealStatus'
 import { compareDateKeys, toUtcDateKey } from '../../../../../lib/dealsTimeline'
 import type { DealTimelineItem } from '../../../../../lib/dealsTimelineTypes'
 
@@ -46,19 +46,18 @@ export function formatTimelineValue(amount: number | null, currency: string | nu
   }
 }
 
-export function isTimelineDealOverdue(item: Pick<DealTimelineItem, 'status' | 'expectedCloseAt'>, todayKey: string): boolean {
-  if (!isOpenDealStatus(item.status?.toLowerCase())) return false
+export function isTimelineDealOverdue(item: Pick<DealTimelineItem, 'status' | 'expectedCloseAt'>, todayKey: string, vocabulary?: DealStatusVocabulary): boolean {
+  if (!isOpenDealStatus(item.status, vocabulary)) return false
   const key = toUtcDateKey(item.expectedCloseAt)
   return !!key && compareDateKeys(key, todayKey) < 0
 }
 
 export type TimelineClosedKind = 'won' | 'lost' | 'closed'
 
-export function timelineClosedKind(status: string | null): TimelineClosedKind | null {
-  const normalized = status?.toLowerCase()
-  if (isWonDealStatus(normalized)) return 'won'
-  if (isLostDealStatus(normalized)) return 'lost'
-  if (!isOpenDealStatus(normalized)) return 'closed'
+export function timelineClosedKind(status: string | null, vocabulary?: DealStatusVocabulary): TimelineClosedKind | null {
+  if (isWonDealStatus(status, vocabulary)) return 'won'
+  if (isLostDealStatus(status, vocabulary)) return 'lost'
+  if (!isOpenDealStatus(status, vocabulary)) return 'closed'
   return null
 }
 
@@ -78,8 +77,8 @@ export function timelineProbabilityVariant(value: number | null): StatusBadgeVar
   return typeof value === 'number' && value >= 70 ? 'success' : 'neutral'
 }
 
-export function hasNoPlannedActivity(item: Pick<DealTimelineItem, 'status' | 'openActivityCount'>): boolean {
-  return item.openActivityCount === 0 && isOpenDealStatus(item.status?.toLowerCase())
+export function hasNoPlannedActivity(item: Pick<DealTimelineItem, 'status' | 'openActivityCount'>, vocabulary?: DealStatusVocabulary): boolean {
+  return item.openActivityCount === 0 && isOpenDealStatus(item.status, vocabulary)
 }
 
 export function buildTimelineCardAriaLabel(
@@ -87,6 +86,7 @@ export function buildTimelineCardAriaLabel(
   item: DealTimelineItem,
   todayKey: string,
   locale?: string,
+  vocabulary?: DealStatusVocabulary,
 ): string {
   const parts: string[] = []
   parts.push(item.title || translateWithFallback(t, 'customers.deals.pipeline.untitled', 'Untitled deal'))
@@ -97,12 +97,12 @@ export function buildTimelineCardAriaLabel(
   if (date) {
     parts.push(translateWithFallback(t, 'customers.deals.timeline.card.closes', 'closes {date}', { date }))
   }
-  if (isTimelineDealOverdue(item, todayKey)) {
+  if (isTimelineDealOverdue(item, todayKey, vocabulary)) {
     parts.push(translateWithFallback(t, 'customers.deals.timeline.card.overdue', 'overdue'))
   }
-  const closed = timelineClosedKind(item.status)
+  const closed = timelineClosedKind(item.status, vocabulary)
   if (closed) parts.push(timelineClosedLabel(t, closed))
-  if (hasNoPlannedActivity(item)) {
+  if (hasNoPlannedActivity(item, vocabulary)) {
     parts.push(translateWithFallback(t, 'customers.deals.timeline.card.noPlannedActivity', 'No planned activity'))
   }
   return parts.join(', ')
@@ -118,6 +118,7 @@ export type TimelineDealCardProps = {
   laneKey: string
   column: number
   todayKey: string
+  vocabulary?: DealStatusVocabulary
   accentClass: string
   ownerLabel?: string | null
   canDrag: boolean
@@ -137,6 +138,7 @@ function TimelineDealCardImpl({
   laneKey,
   column,
   todayKey,
+  vocabulary,
   accentClass,
   ownerLabel,
   canDrag,
@@ -153,12 +155,12 @@ function TimelineDealCardImpl({
     disabled: !canDrag,
   })
   const showDragHint = !canDrag && !!dragDisabledHint
-  const overdue = isTimelineDealOverdue(item, todayKey)
-  const closedKind = timelineClosedKind(item.status)
+  const overdue = isTimelineDealOverdue(item, todayKey, vocabulary)
+  const closedKind = timelineClosedKind(item.status, vocabulary)
   const dateLabel = formatTimelineDate(item.expectedCloseAt, locale)
   const valueLabel = formatTimelineValue(item.valueAmount, item.valueCurrency, locale)
   const probability = probabilityLabel(item.probability)
-  const ariaLabel = buildTimelineCardAriaLabel(t, item, todayKey, locale)
+  const ariaLabel = buildTimelineCardAriaLabel(t, item, todayKey, locale, vocabulary)
   const title = item.title || translateWithFallback(t, 'customers.deals.pipeline.untitled', 'Untitled deal')
 
   const openInNewTab = () => {
@@ -189,7 +191,7 @@ function TimelineDealCardImpl({
     listeners?.onKeyDown?.(event)
   }
 
-  const noPlannedActivity = hasNoPlannedActivity(item)
+  const noPlannedActivity = hasNoPlannedActivity(item, vocabulary)
   const noPlannedActivityLabel = translateWithFallback(t, 'customers.deals.timeline.card.noPlannedActivity', 'No planned activity')
 
   return (
@@ -278,18 +280,20 @@ export const TimelineDealCard = React.memo(TimelineDealCardImpl)
 export function TimelineDealCardPreview({
   item,
   todayKey,
+  vocabulary,
   accentClass,
   hint,
 }: {
   item: DealTimelineItem
   todayKey: string
+  vocabulary?: DealStatusVocabulary
   accentClass: string
   hint: { date: string; shift: string } | null
 }): React.ReactElement {
   const t = useT()
   const locale = useLocale()
   const dateLabel = formatTimelineDate(item.expectedCloseAt, locale)
-  const overdue = isTimelineDealOverdue(item, todayKey)
+  const overdue = isTimelineDealOverdue(item, todayKey, vocabulary)
   return (
     <div className="flex w-full min-w-0 flex-col gap-1">
       <div className="relative flex flex-col gap-1 overflow-hidden rounded-md border border-accent-indigo bg-card py-2 pl-3 pr-2.5 shadow-md">

@@ -14,8 +14,8 @@ const PERSON_CONFIG = {
   aclFeatures: ['customers.people.view'],
   fieldPolicy: {
     searchable: ['first_name', 'last_name'],
-    hashOnly: ['primary_email', 'primary_phone'],
-    excluded: ['ssn', 'date_of_birth'],
+    hashOnly: ['primary_email', 'cf:primary_phone', 'cf_work_email'],
+    excluded: ['ssn', 'cf_date_of_birth', 'cf:tax_id'],
   },
 }
 
@@ -51,7 +51,7 @@ function makeCtx(
         }
         if (name === 'rbacService') {
           if (overrides.orgScope) return overrides.orgScope.rbacService
-          throw new Error('rbacService not mocked')
+          return { loadAcl: async () => ({ isSuperAdmin: overrides.isSuperAdmin ?? false, features: ['customers.people.view'], organizations: null }) }
         }
         return { query: mockQuery }
       },
@@ -74,12 +74,16 @@ function makeOrgScopeResolver(options: { aclOrganizations: string[] | null; isSu
       return ids.filter((id) => known.has(id)).map((id) => ({ id, descendantIds: [] }))
     }),
   }
+  const acl = {
+    isSuperAdmin: options.isSuperAdmin ?? false,
+    features: ['customers.people.view'],
+    organizations: options.aclOrganizations,
+  }
   const rbacService = {
-    loadAcl: jest.fn(async () => ({
-      isSuperAdmin: options.isSuperAdmin ?? false,
-      features: [],
-      organizations: options.aclOrganizations,
-    })),
+    loadAcl: jest.fn(async () => acl),
+    loadOrganizationAcls: jest.fn(async (_user, _tenant, ids: string[] | null) =>
+      new Map((ids ?? [null]).map((id) => [id, acl])),
+    ),
   }
   return { em, rbacService }
 }
@@ -151,22 +155,29 @@ describe('search_get tool', () => {
   })
 
   describe.each(['cf_', 'cf:'])('custom fields with the %s prefix', (prefix) => {
-    it.each([false, true])('strips sensitive values when isSuperAdmin is %s', async (isSuperAdmin) => {
-      const rawRecord = {
+    it.each([false, true])('matches bare and prefixed policies when isSuperAdmin is %s', async (isSuperAdmin) => {
+      const rawRecord = Object.freeze({
         id: 'rec-1',
         first_name: 'Jane',
         primary_email: 'jane@example.com',
+        primary_phone: '+1555',
+        work_email: 'work@example.com',
         ssn: '123-45-6789',
+        date_of_birth: '1990-01-01',
+        tax_id: 'private-id',
         [`${prefix}primary_email`]: 'private@example.com',
         [`${prefix}primary_phone`]: '+1555',
+        [`${prefix}work_email`]: 'work@example.com',
         [`${prefix}ssn`]: '987-65-4321',
         [`${prefix}date_of_birth`]: '1990-01-01',
+        [`${prefix}tax_id`]: 'private-id',
+        [`${prefix}cf_work_email`]: 'literal@example.com',
         [`${prefix}interests`]: ['reading', 'travel'],
         [`${prefix}score`]: 0,
         [`${prefix}subscribed`]: false,
         [`${prefix}notes`]: null,
         legacy_cf_ssn: 'visible legacy field',
-      }
+      })
       const { ctx } = makeCtx(rawRecord, { isSuperAdmin })
 
       const result = await getTool.handler(

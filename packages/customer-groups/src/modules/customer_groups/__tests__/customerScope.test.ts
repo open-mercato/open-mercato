@@ -12,7 +12,7 @@ function makeEm(rows: unknown[], options: { tablePresent?: boolean } = {}) {
   const execute = jest.fn(async (sql: string, _params?: unknown[]) =>
     sql.includes('to_regclass') ? [{ present: tablePresent }] : rows,
   )
-  const em = { getConnection: () => ({ execute }) } as unknown as EntityManager
+  const em = { getConnection: () => ({ execute }), getTransactionContext: () => undefined } as unknown as EntityManager
   const queryCalls = () => execute.mock.calls.filter(([sql]) => !sql.includes('to_regclass'))
   return { em, execute, queryCalls }
 }

@@ -34,7 +34,7 @@ const mockEm = {
 }
 
 const mockRbac = {
-  userHasAllFeatures: jest.fn(async () => true),
+  userHasAllFeatures: jest.fn<Promise<boolean>, [string, string[]]>(),
 }
 
 const mockContainer = {
@@ -142,7 +142,7 @@ describe('GET /api/customers/deals/[id] — parallel enrichment (issue #3175)', 
 
     mockGetAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1', isApiKey: false, email: null })
     mockResolveOrganizationScopeForRequest.mockResolvedValue({ filterIds: ['org-1'], selectedId: 'org-1', tenantId: 'tenant-1' })
-    mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    mockRbac.userHasAllFeatures.mockImplementation(async (_userId: string, [feature]: string[]) => feature !== 'customers.interactions.view')
     mockLoadCustomFieldValues.mockResolvedValue({})
     mockNormalizeCustomFieldResponse.mockReturnValue({})
     mockDecryptEntitiesWithFallbackScope.mockResolvedValue(undefined)

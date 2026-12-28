@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useEffectiveDetailReadOnly } from './DetailReadOnly'
 import type { PluggableList } from 'unified'
 import type { AppearanceSelectorLabels } from '@open-mercato/core/modules/dictionaries/components/AppearanceSelector'
 import { AppearanceDialog } from '@open-mercato/core/modules/customers/components/detail/AppearanceDialog'
@@ -357,8 +358,9 @@ function NotesSectionImpl<C = unknown>({
   disableAppearance,
   canEditNote,
   canDeleteNote,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
 }: NotesSectionProps<C>) {
+  const readOnly = useEffectiveDetailReadOnly(readOnlyProp)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const t = React.useMemo<Translator>(() => translator ?? ((key, fallback) => fallback ?? key), [translator])
   const label = React.useCallback(
@@ -677,6 +679,10 @@ function NotesSectionImpl<C = unknown>({
     setDraftBody('')
     setDraftIcon(null)
     setDraftColor(null)
+    setAppearanceDialogState(null)
+    setAppearanceDialogError(null)
+    setContentEditor({ id: '', value: '' })
+    setContentError(null)
   }, [hasEntity, readOnly])
 
   const visibleNotes = React.useMemo(
@@ -692,6 +698,7 @@ function NotesSectionImpl<C = unknown>({
 
   const handleCreateNote = React.useCallback(
     async (input: { body: string; appearanceIcon: string | null; appearanceColor: string | null }) => {
+      if (readOnly) return false
       if (!hasEntity || !resolvedEntityId) {
         flash(label('entityMissing', 'Unable to determine current person.'), 'error')
         return false
@@ -765,11 +772,12 @@ function NotesSectionImpl<C = unknown>({
         popLoading()
       }
     },
-    [dataAdapter, dataContext, dealLabelMap, focusComposer, hasEntity, popLoading, pushLoading, resolvedDealId, resolvedEntityId, t, viewerEmail, viewerLabel, viewerUserId, youLabel],
+    [dataAdapter, dataContext, dealLabelMap, focusComposer, hasEntity, popLoading, pushLoading, readOnly, resolvedDealId, resolvedEntityId, t, viewerEmail, viewerLabel, viewerUserId, youLabel],
   )
 
   const handleUpdateNote = React.useCallback(
     async (noteId: string, patch: { body?: string; appearanceIcon?: string | null; appearanceColor?: string | null }) => {
+      if (readOnly) return
       const sanitizedBody = patch.body
       const sanitizedIcon =
         patch.appearanceIcon !== undefined && patch.appearanceIcon !== null && patch.appearanceIcon.trim().length
@@ -815,11 +823,12 @@ function NotesSectionImpl<C = unknown>({
         throw error instanceof Error ? error : new Error(message)
       }
     },
-    [dataAdapter, dataContext, notes, t],
+    [dataAdapter, dataContext, notes, readOnly, t],
   )
 
   const handleDeleteNote = React.useCallback(
     async (note: CommentSummary) => {
+      if (readOnly) return
       const confirmed = await confirm({
         title: label('deleteConfirm', 'Delete this note? You can restore it using version history.'),
         variant: 'destructive',
@@ -842,12 +851,13 @@ function NotesSectionImpl<C = unknown>({
         popLoading()
       }
     },
-    [confirm, dataAdapter, dataContext, label, popLoading, pushLoading, t],
+    [confirm, dataAdapter, dataContext, label, popLoading, pushLoading, readOnly, t],
   )
 
   const handleSubmit = React.useCallback(
     async (event: React.FormEvent<HTMLFormElement>) => {
       event.preventDefault()
+      if (readOnly) return
       const created = await handleCreateNote({
         body: draftBody,
         appearanceIcon: draftIcon,
@@ -859,7 +869,7 @@ function NotesSectionImpl<C = unknown>({
         setDraftColor(null)
       }
     },
-    [draftBody, draftColor, draftIcon, handleCreateNote],
+    [draftBody, draftColor, draftIcon, handleCreateNote, readOnly],
   )
 
   const handleLoadMore = React.useCallback(() => {
@@ -903,7 +913,7 @@ function NotesSectionImpl<C = unknown>({
   }, [currentPage, dataAdapter, dataContext, dealId, entityId, flash, hasMore, isLoading, label, notes.length, pagedMode, popLoading, pushLoading])
 
   const handleAppearanceDialogSubmit = React.useCallback(async () => {
-    if (!appearanceDialogState) return
+    if (readOnly || !appearanceDialogState) return
     setAppearanceDialogError(null)
     const sanitizedIcon =
       appearanceDialogState.icon && appearanceDialogState.icon.trim().length
@@ -932,7 +942,7 @@ function NotesSectionImpl<C = unknown>({
     } finally {
       setAppearanceDialogSaving(false)
     }
-  }, [appearanceDialogState, handleUpdateNote, t])
+  }, [appearanceDialogState, handleUpdateNote, readOnly, t])
 
   const handleAppearanceDialogClose = React.useCallback(() => {
     if (appearanceDialogSaving) return
@@ -941,7 +951,7 @@ function NotesSectionImpl<C = unknown>({
   }, [appearanceDialogSaving])
 
   const handleContentSave = React.useCallback(async () => {
-    if (!contentEditor.id) return
+    if (readOnly || !contentEditor.id) return
     const trimmed = contentEditor.value.trim()
     if (!trimmed) {
       setContentError(label('updateError', 'Failed to update note'))
@@ -959,7 +969,7 @@ function NotesSectionImpl<C = unknown>({
     } finally {
       setContentSavingId(null)
     }
-  }, [contentEditor, handleUpdateNote, t])
+  }, [contentEditor, handleUpdateNote, readOnly, t])
 
   const handleContentEditorKeyDown = React.useCallback(
     (event: React.KeyboardEvent) => {
@@ -1047,11 +1057,11 @@ function NotesSectionImpl<C = unknown>({
       <div
         className={[
           'overflow-hidden rounded-xl transition-all duration-300 ease-out',
-          composerOpen ? 'max-h-[1200px] bg-muted/30 p-4 opacity-100' : 'pointer-events-none max-h-0 p-0 opacity-0',
+          composerOpen && !readOnly ? 'max-h-[1200px] bg-muted/30 p-4 opacity-100' : 'pointer-events-none max-h-0 p-0 opacity-0',
         ].join(' ')}
-        aria-hidden={!composerOpen}
+        aria-hidden={!composerOpen || readOnly}
       >
-        {composerOpen ? (
+        {composerOpen && !readOnly ? (
           <form
             ref={formRef}
             onSubmit={handleSubmit}
@@ -1449,7 +1459,7 @@ function NotesSectionImpl<C = unknown>({
           </div>
         )}
       </div>
-      {showAppearanceControls ? (
+      {showAppearanceControls && !readOnly ? (
         <AppearanceDialog
           open={appearanceDialogOpen}
           title={

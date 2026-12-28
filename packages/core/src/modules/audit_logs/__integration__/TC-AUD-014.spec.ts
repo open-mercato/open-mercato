@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import {
   createRoleFixture,
   createUserFixture,
@@ -222,6 +223,109 @@ test.describe('TC-AUD-014: concurrent redo claims the source log once', () => {
 
       const retriedRedo = await redoAction(request, token, updateLogId)
       expect(retriedRedo.status(), 'the released log is still accepted for redo').toBe(404)
+    } finally {
+      await cleanupFixtures(request, fixtures)
+    }
+  })
+
+  test('refuses an older same-scope redo while the latest redo is in flight, then allows it after settlement', async ({ request }) => {
+    const fixtures = emptyFixtures()
+
+    try {
+      const stamp = `${Date.now()}d`
+      const firstUpdate = await createEntryUpdate(request, fixtures, stamp)
+      const secondLabel = `Second ${stamp}`
+      const secondUpdateRes = await apiRequest(request, 'PATCH', firstUpdate.entryPath, {
+        token: firstUpdate.token,
+        data: { label: secondLabel },
+      })
+      expect(secondUpdateRes.status(), 'second update succeeds').toBe(200)
+
+      const { body: afterSecondUpdate } = await listActionLogs(request, firstUpdate.token, {
+        resourceKind: DICTIONARY_ENTRY_RESOURCE_KIND,
+        resourceId: firstUpdate.entryId,
+      })
+      const secondUpdateLog = (afterSecondUpdate?.items ?? []).find(
+        (item) => item.commandId === UPDATE_COMMAND_ID && item.id !== firstUpdate.updateLogId,
+      )
+      expect(secondUpdateLog, 'second update writes an undoable action log').toBeTruthy()
+      expect(typeof secondUpdateLog!.undoToken === 'string' && secondUpdateLog!.undoToken.length > 0).toBe(true)
+
+      // Undo the second update first, then the first update so:
+      // firstUpdateLog is the NEWEST undone log, and secondUpdateLog is the OLDER undone log.
+      const undoSecond = await undoAction(request, firstUpdate.token, secondUpdateLog!.undoToken!)
+      expect(undoSecond.status(), 'undoing second update succeeds').toBe(200)
+      const undoFirst = await undoAction(request, firstUpdate.token, firstUpdate.undoToken)
+      expect(undoFirst.status(), 'undoing first update succeeds').toBe(200)
+
+      // Hold a real row lock on the dictionary entry so redo(firstUpdate) transitions its
+      // source action log to `redoing` and blocks inside the command update until released.
+      let releaseLock!: () => void
+      const lockAcquired = new Promise<void>((resolve) => {
+        void withClient(async (client) => {
+          await client.query('BEGIN')
+          try {
+            await client.query('SELECT id FROM dictionary_entries WHERE id = $1 FOR UPDATE', [firstUpdate.entryId])
+            resolve()
+            await new Promise<void>((release) => {
+              releaseLock = release
+            })
+          } finally {
+            await client.query('ROLLBACK')
+          }
+        })
+      })
+      await lockAcquired
+
+      let inFlightRedoPromise: Promise<Awaited<ReturnType<typeof redoAction>>> | null = null
+      try {
+        inFlightRedoPromise = redoAction(request, firstUpdate.token, firstUpdate.updateLogId)
+
+        // Wait until Postgres shows the latest undone log genuinely in-flight (`redoing`).
+        let sawRedoing = false
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          const state = await withClient(async (client) => {
+            const res = await client.query<{ execution_state: string }>(
+              'SELECT execution_state FROM action_logs WHERE id = $1',
+              [firstUpdate.updateLogId],
+            )
+            return res.rows[0]?.execution_state ?? null
+          })
+          if (state === 'redoing') {
+            sawRedoing = true
+            break
+          }
+          await new Promise((r) => setTimeout(r, 100))
+        }
+        expect(sawRedoing, 'latest redo entered the durable redoing state while blocked').toBe(true)
+
+        // While latest redo is in flight, attempting to redo the older undone action must be refused.
+        const olderWhileInFlight = await redoAction(request, firstUpdate.token, secondUpdateLog!.id)
+        expect(olderWhileInFlight.status(), 'older same-scope redo is refused while latest redo is in flight').toBe(400)
+      } finally {
+        releaseLock()
+      }
+
+      const settledLatest = await inFlightRedoPromise!
+      expect(settledLatest.status(), 'latest redo completes after lock release').toBe(200)
+
+      const settledSource = await findActionLog(request, firstUpdate.token, {
+        resourceId: firstUpdate.entryId,
+        logId: firstUpdate.updateLogId,
+      })
+      expect(settledSource?.executionState, 'latest source log settled to redone').toBe('redone')
+
+      // Once the latest redo has settled, the older undone action becomes eligible and succeeds.
+      const olderAfterSettlement = await redoAction(request, firstUpdate.token, secondUpdateLog!.id)
+      expect(olderAfterSettlement.status(), 'older undone action succeeds after latest settles').toBe(200)
+
+      const entries = await apiRequest(request, 'GET', `/api/dictionaries/${encodeURIComponent(fixtures.dictionaryId!)}/entries`, {
+        token: firstUpdate.token,
+      })
+      expect(entries.status()).toBe(200)
+      const entriesBody = (await entries.json()) as { items?: Array<{ id: string; label: string }> }
+      const entry = (entriesBody.items ?? []).find((item) => item.id === firstUpdate.entryId)
+      expect(entry?.label, 'final entry state reflects ordered replay of first then second update').toBe(secondLabel)
     } finally {
       await cleanupFixtures(request, fixtures)
     }

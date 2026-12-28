@@ -71,6 +71,18 @@ graph TD
 
 The options helper is shared by the editor, create/update validation, and runtime execution so the configured endpoint must remain available at execution time.
 
+## Endpoint Policy Amendment (#4879)
+
+The shared endpoint policy excludes `/api/auth` and its descendants, and `/api/business_rules/execute`, for all methods. It treats a trailing slash the same for these exclusions. Both route discovery sources, rule validation, and the runtime lookup enforce these exclusions. The action continues to use the current OpenAPI and route manifests with existing API key scope and role-grant checks.
+
+The update path checks whether an action retained from a stored rule targets a newly excluded endpoint. Authors can remove or replace that action, or disable the rule without editing it. At execution, a retained excluded action fails before key creation or an HTTP call. Health, configuration, target-route access, and the existing execution route for direct callers retain their current behavior.
+
+### Implementation Plan
+
+1. Apply one exclusion predicate to discovery and action lookup. Cover both registry sources and ensure a supported endpoint remains visible.
+2. Apply the exclusion to retained actions during partial updates. Test the existing disable-only path and permission checks alongside create and update refusals.
+3. Verify runtime refusal before credential creation or HTTP dispatch with stubbed dependencies. Extend the existing HTTP integration test to check discovery and save refusals using the rule API, alongside the successful call to a supported endpoint.
+
 ## Data Models
 
 No database migration is required. Business rules already store `successActions` and `failureActions` as JSONB. The new action adds a JSON shape to those existing arrays.
@@ -116,6 +128,7 @@ Endpoint filtering:
 - Exclude the options route itself.
 - Exclude deprecated operations.
 - Exclude parameterized routes until the action UI can collect path parameters.
+- Apply the endpoint exclusions in the amendment above.
 
 API key filtering:
 
@@ -132,7 +145,7 @@ Create/update validation remains backward-compatible for existing action types. 
 - The selected endpoint and method are currently available.
 - The selected API key profile exists in the current tenant/organization scope and is not a session or one-time key.
 - The selected API key profile has at least one role.
-- The caller can grant every role of the selected profile (`assertActorCanGrantRoles`). On update, stored `CALL_OPEN_MERCATO` actions that the payload does not replace get this grant check only (a stored profile that no longer resolves, or is a session or one-time key, is not reported at save time and fails at execution); a request that sets `enabled: false` and leaves every other submitted field unchanged skips it.
+- The caller can grant every role of the selected profile (`assertActorCanGrantRoles`). On update, a retained `CALL_OPEN_MERCATO` action gets the explicit endpoint exclusion and grant checks. A stored profile that no longer resolves or is a session or one-time key fails at execution. A request that sets `enabled: false` and leaves every other submitted field unchanged skips the action validation checks.
 - On update, the caller is recorded in `updatedBy`.
 
 `CALL_WEBHOOK` validation remains unchanged and continues to require `config.url`.
@@ -170,6 +183,7 @@ The action executor:
 - Generated one-time secrets are not stored in rule config or execution logs.
 - Authorization headers are not persisted.
 - Endpoint execution is allowlisted by current OpenAPI/route metadata and relative `/api/...` paths.
+- The endpoint policy keeps staff auth handling and direct business-rule execution out of the action's target set.
 - API key profile resolution is scoped by tenant and organization.
 - The options route requires both business-rule management and API-key minting permissions.
 - Every save and every execution enforces the author's role-grant ceiling on the selected profile (see Privilege Amplification Through API Key Profiles). The saving user is recorded in `updatedBy` on update.
@@ -200,7 +214,8 @@ Rejected for the initial implementation. Parameterized routes need dedicated UI 
 - Rule create/update route tests reject malformed configs and unknown or unavailable API key profiles.
 - Executor tests cover one-time key create/delete, request headers/body, non-2xx handling, and unsafe endpoint refusal.
 - Integration coverage creates a rule with `CALL_OPEN_MERCATO`, verifies no webhook URL validation error, reloads the config, executes a harmless internal endpoint, and cleans up fixtures.
-- Grant-ceiling coverage: route tests reject non-grantable profiles on create and on condition-only updates and session/one-time profiles on create, allow disable-only updates, record `updatedBy`, and do not re-validate a stored action's endpoint; options tests hide non-grantable, session and one-time keys; executor tests fail closed for missing, deleted, foreign-tenant (non-super-administrator) and non-grantable authors and accept a live API-key author; `TC-BR-015` covers options filtering, create and condition-only update rejection, disable-only acceptance and an author who loses a grant after saving, over HTTP.
+- Endpoint-policy coverage uses route metadata, route save tests, stubbed runtime effects and `TC-BR-010` for HTTP discovery and create/update responses. The existing editor uses the options response, so the excluded targets disappear from its picker.
+- Grant-ceiling coverage: route tests reject non-grantable profiles on create and on condition-only updates and session/one-time profiles on create, allow disable-only updates, record `updatedBy`, and preserve eligibility for unrelated stored endpoints during grant-only checks. Options tests hide non-grantable, session and one-time keys. Executor tests fail closed for missing, deleted, foreign-tenant (non-super-administrator) and non-grantable authors and accept a live API-key author. `TC-BR-015` covers options filtering, create and condition-only update rejection, disable-only acceptance and an author who loses a grant after saving, over HTTP.
 
 ## Risks & Impact Review
 
@@ -216,7 +231,7 @@ Rejected for the initial implementation. Parameterized routes need dedicated UI 
 - Severity: High
 - Scenario: A rule author selects a profile with broader roles than intended.
 - Mitigation: Configuring this action requires `business_rules.manage` and `api_keys.create`. That permission alone is not a ceiling: `POST /api/api_keys/keys` also runs `assertActorCanGrantRoles`, so a holder of `api_keys.create` can only mint keys with roles they could grant themselves, while the one-time execution key inherits every role of the selected profile. The action therefore enforces the same grant ceiling on the rule's author:
-  - Saving a rule (`POST`/`PUT /api/business_rules/rules`) checks the saver against every role of each selected profile. On `PUT`, the grant check covers the stored `CALL_OPEN_MERCATO` actions too when the payload does not replace them (without re-validating their endpoint or key availability); only a request that sets `enabled: false` and leaves every other submitted field unchanged skips it.
+  - Saving a rule (`POST`/`PUT /api/business_rules/rules`) checks the saver against every role of each selected profile. On `PUT`, the grant check covers retained `CALL_OPEN_MERCATO` actions too. A request that sets `enabled: false` and leaves every other submitted field unchanged skips action validation.
   - The options route lists only profiles whose roles the caller can grant. AI-chat session keys and one-time keys (`__onetime__`, `__business_rule_…`, `__workflow_…`, `__session_…`) are never offered or accepted as profiles.
   - At execution the rule's author (`updatedBy`, else `createdBy`) must still exist (a live user of the rule's tenant, a super administrator, or a live API key of that tenant) and must still be able to grant every role of the profile; otherwise the action fails before a key is minted. A profile role that no longer resolves also fails the check.
 - Residual risk: Administrators must manage API key profiles carefully. A rule keeps working only while its last saver keeps the required grants.
@@ -235,6 +250,20 @@ Rejected for the initial implementation. Parameterized routes need dedicated UI 
 - Mitigation: Parameterized routes are excluded until a typed parameter UI is available.
 - Residual risk: Initial endpoint coverage is intentionally narrower.
 
+## Migration & Backward Compatibility
+
+### Standalone worker route manifests (#7361, PR #13381)
+
+`BootstrapData.apiRoutes` is an optional `ApiRouteManifestEntry[]`. Existing callers of `createBootstrap` can omit it without changing their registration behavior. Standalone `loadBootstrapData` loads `api-routes.generated.ts` separately with code splitting, keeping route implementations lazy and outside the shared bootstrap bundle graph. Older apps without this generated file receive an empty manifest; malformed or unloadable manifests also yield an empty result, with load failures reported through telemetry. Endpoint execution remains unavailable when no eligible route can be resolved.
+
+The bootstrap factory registers a nonempty supplied manifest only when the process API registry is empty. A registry already populated by the host dispatcher takes precedence. The host dispatcher still registers its generated facades after bootstrap. No generated export, API route, required bootstrap field, or existing signature is removed or renamed, and no data migration or deprecation bridge is required.
+
+Coverage: `packages/shared/src/lib/bootstrap/__tests__/dynamicLoader.apiRoutes.test.ts` checks missing/malformed manifests, isolated compilation, cache reuse and concurrent loads; `factory.test.ts` checks standalone registration and existing-registry precedence. `apps/mercato/src/__tests__/api-dispatcher.integration.test.ts` checks host-facade registration, lazy route loading and authorization. `packages/core/src/modules/business_rules/__integration__/TC-BR-7361-event-call-open-mercato.spec.ts` covers event-worker execution, revoked author grants and excluded targets.
+
+### Existing action configuration
+
+The change narrows the existing dynamic target list within `CALL_OPEN_MERCATO`. API URLs, methods, response schemas, and rule configuration fields stay stable. Existing rules keep their stored configuration. Operators with excluded targets can disable the affected rule, remove the action, or select another eligible endpoint. An excluded action that remains stored records an execution failure without sending a request. No data migration is needed.
+
 ## Final Compliance Report
 
 - Additive action type; no migration required.
@@ -245,6 +274,14 @@ Rejected for the initial implementation. Parameterized routes need dedicated UI 
 - Spec, spec directory, changelog, unit tests, and integration coverage are included.
 
 ## Changelog
+
+### 2026-12-20
+
+- Document the optional standalone bootstrap route manifest, existing-registry precedence, older-app fallback and regression coverage (#7361, PR #13381).
+
+### 2026-11-29
+
+- Specify shared endpoint exclusions across discovery, save and execution and document how operators can remediate affected rules (#4879).
 
 ### 2026-10-16
 

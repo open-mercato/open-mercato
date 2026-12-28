@@ -67,6 +67,11 @@ export type FormRunnerProps = {
    * screen.
    */
   redirectUrl?: string | null
+  /**
+   * Locale to open the form in (e.g. a personal invitation's locale). Ignored
+   * when the form does not support it.
+   */
+  initialLocale?: string | null
 }
 
 export function FormRunner(props: FormRunnerProps) {
@@ -78,6 +83,7 @@ export function FormRunner(props: FormRunnerProps) {
     subjectId: props.subjectId,
     initialSubmissionId: props.initialSubmissionId,
     client: props.client,
+    initialLocale: props.initialLocale,
   })
   const {
     stage,
@@ -129,12 +135,16 @@ export function FormRunner(props: FormRunnerProps) {
         return
       }
       void client.downloadPdf(submissionId).catch((error) => {
+        const code =
+          error && typeof error === 'object' && 'code' in error
+            ? String((error as { code: unknown }).code)
+            : null
         const message =
-          error && typeof error === 'object' && 'message' in error
-            ? String((error as { message: unknown }).message)
-            : t('forms.runner.completion.download_pdf_failed', {
-                fallback: 'We could not download the PDF copy. Please try again.',
-              })
+          code === 'UNAUTHORIZED'
+            ? t('forms.runner.completion.download_pdf_unauthorized', 'Your session for this form has expired.')
+            : code === 'NOT_FOUND'
+              ? t('forms.runner.completion.download_pdf_not_ready', 'The PDF copy is not ready yet.')
+              : t('forms.runner.completion.download_pdf_failed', 'We could not download the PDF copy. Please try again.')
         setPdfError(message)
       })
     },

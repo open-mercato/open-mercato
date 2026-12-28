@@ -6,8 +6,8 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveRequestOrganizationId } from '../../../../lib/requestOrganization'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { AgentRun, AgentRunArtifact, AgentSpan } from '../../../../data/entities'
-import { ARTIFACT_CAPTURE_SPAN_NAME, readArtifactCaptureFailure } from '../../../../lib/trace/artifactCaptureStatus'
+import { AgentRun, AgentRunArtifact } from '../../../../data/entities'
+import { readRunArtifactCaptureFailure } from '../../../../lib/trace/artifactCaptureStatus'
 
 /**
  * List the file artifacts an OpenCode file-agent produced during a run (file
@@ -41,7 +41,11 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   // Confirm the run belongs to the caller's org BEFORE listing its artifacts —
   // otherwise a valid artifact query for a cross-org run id would leak existence.
-  const run = await em.findOne(AgentRun, { id: parsedId.data, ...scope, deletedAt: null }, { fields: ['id'] })
+  const run = await em.findOne(
+    AgentRun,
+    { id: parsedId.data, ...scope, deletedAt: null },
+    { fields: ['id', 'artifactCaptureFailedCount', 'artifactCaptureFailureReason'] },
+  )
   if (!run) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
 
   const artifacts = await findWithDecryption(
@@ -51,16 +55,9 @@ export async function GET(req: Request, ctx: RouteContext) {
     { orderBy: { createdAt: 'asc' } },
     decryptionScope,
   )
-  const captureSpans = await findWithDecryption(
-    em,
-    AgentSpan,
-    { agentRunId: run.id, ...scope, name: ARTIFACT_CAPTURE_SPAN_NAME },
-    { orderBy: { sequence: 'desc' }, limit: 1 },
-    decryptionScope,
-  )
 
   return NextResponse.json({
-    captureFailure: readArtifactCaptureFailure(captureSpans[0]),
+    captureFailure: readRunArtifactCaptureFailure(run),
     items: artifacts.map((artifact) => ({
       id: artifact.id,
       fileName: artifact.fileName,

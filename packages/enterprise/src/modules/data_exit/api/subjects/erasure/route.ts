@@ -6,6 +6,9 @@ import { localizeErasureFieldErrors } from '../../../lib/erasureFieldErrors'
 import {
   apiError,
   authorizeErasureScope,
+  handleErasureTargetAuthError,
+  isApiKeyAuth,
+  resolveApiKeyOwnerUserId,
   resolveDataExitRequest,
   runDataExitGuards,
 } from '../../../lib/apiContext'
@@ -56,11 +59,17 @@ export async function POST(req: Request) {
   if (!guarded.ok) return guarded.response
 
   const service = createDataExitSubjectErasureService({ container: ctx.container, em: ctx.em })
+  const apiKeyCaller = isApiKeyAuth(ctx.auth)
+  const apiKeyOwnerUserId = apiKeyCaller ? resolveApiKeyOwnerUserId(ctx.auth) : null
   try {
     const result = await service.submitErasure(
       {
         actorUserId: ctx.auth.sub,
-        isApiKey: ctx.auth.isApiKey,
+        isApiKey: apiKeyCaller,
+        ...(apiKeyOwnerUserId ? { apiKeyOwnerUserId } : {}),
+        actorTenantId: ctx.auth.tenantId ?? null,
+        actorOrganizationId: ctx.auth.orgId ?? null,
+        allowedOrganizationIds: ctx.access.allowedOrganizationIds,
         tenantId: authorized.scope.tenantId,
         organizationId: authorized.scope.organizationId,
         via: 'api',
@@ -78,6 +87,8 @@ export async function POST(req: Request) {
     await guarded.afterSuccess()
     return NextResponse.json(result, { status: 202 })
   } catch (error) {
+    const authErrorResponse = await handleErasureTargetAuthError(error)
+    if (authErrorResponse) return authErrorResponse
     if (error instanceof ErasureBlockedError) {
       return apiError('blocked', 422, {
         errorCode: 'data_exit.erasure.blocked',
@@ -97,8 +108,8 @@ export async function POST(req: Request) {
       if (error.code === 'confirmation_mismatch') {
         return apiError('confirmation_mismatch', 422, { errorCode: 'data_exit.erasure.blocked' })
       }
-      if (error.code === 'unknown_identifier_kind') {
-        return apiError('unknown_identifier_kind', 422)
+      if (error.code === 'unknown_identifier_kind' || error.code === 'unknown_subject_kind') {
+        return apiError(error.code, 422)
       }
     }
     throw error
@@ -119,6 +130,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid input', schema: dataExitErrorSchema },
         { status: 401, description: 'Unauthorized', schema: dataExitErrorSchema },
         { status: 403, description: 'Missing erasure mode feature or scope access', schema: dataExitErrorSchema },
+        { status: 404, description: 'Target user not found in actor tenant', schema: dataExitErrorSchema },
         { status: 409, description: 'plan_stale or already_in_progress', schema: dataExitErrorSchema },
         { status: 422, description: 'Blocked or confirmation phrase mismatch', schema: dataExitErrorSchema },
       ],

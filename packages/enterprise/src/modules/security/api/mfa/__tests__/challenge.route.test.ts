@@ -6,7 +6,9 @@ import { GET as lookupChallenge, openApi as challengeOpenApi } from '../challeng
 import { POST as prepareChallenge } from '../prepare/route'
 import { POST as verifyChallenge, openApi as verifyOpenApi } from '../verify/route'
 import { POST as verifyRecovery } from '../recovery/route'
+import { MfaVerificationService } from '../../../services/MfaVerificationService'
 import {
+  completeMfaDeviceRecognition,
   issueVerifiedMfaToken,
   mapMfaError,
   resolveMfaRequestContext,
@@ -14,6 +16,7 @@ import {
 } from '../_shared'
 
 jest.mock('../_shared', () => ({
+  completeMfaDeviceRecognition: jest.fn(async () => undefined),
   issueVerifiedMfaToken: jest.fn(() => 'verified-token'),
   mapMfaError: jest.fn((error: unknown) => {
     if (error instanceof Error && 'statusCode' in error) {
@@ -177,10 +180,11 @@ describe('security MFA challenge routes', () => {
       'totp',
       { code: '123456' },
       { request: expect.any(Request) },
-      { userId: 'user-1' },
+      { userId: 'user-1', tenantId: 'tenant-1', sessionId: null },
     )
     expect(mockedIssueVerifiedMfaToken).toHaveBeenCalledWith(context.auth, ['totp', 'otp_email'])
     expect(mockedSetAuthCookie).toHaveBeenCalledWith(expect.any(NextResponse), 'verified-token')
+    expect(completeMfaDeviceRecognition).toHaveBeenCalledWith(expect.any(Request), response, context)
   })
 
   test('verify route surfaces 404 when service rejects a cross-user challenge', async () => {
@@ -200,6 +204,7 @@ describe('security MFA challenge routes', () => {
     expect(response.status).toBe(404)
     expect(mockedIssueVerifiedMfaToken).not.toHaveBeenCalled()
     expect(mockedSetAuthCookie).not.toHaveBeenCalled()
+    expect(completeMfaDeviceRecognition).not.toHaveBeenCalled()
   })
 
   test('prepare route forwards the authenticated user as the scope argument', async () => {
@@ -217,7 +222,7 @@ describe('security MFA challenge routes', () => {
       'challenge-1',
       'totp',
       { request: expect.any(Request) },
-      { userId: 'user-1' },
+      { userId: 'user-1', tenantId: 'tenant-1', sessionId: null },
     )
   })
 
@@ -252,8 +257,8 @@ describe('security MFA challenge routes', () => {
     expect(response.status).toBe(401)
   })
 
-  test('recovery route issues auth cookie on successful recovery verification', async () => {
-    const context = buildContext()
+  test('recovery route passes the authenticated session and issues a verified cookie', async () => {
+    const context = buildContext({ auth: { sid: 'session-1' } })
     mockedResolveMfaRequestContext.mockResolvedValue(context)
 
     const response = await verifyRecovery(new Request('https://example.test/api/security/mfa/recovery', {
@@ -263,8 +268,51 @@ describe('security MFA challenge routes', () => {
     }))
 
     expect(response.status).toBe(200)
-    expect(context.mfaVerificationService.verifyRecoveryCode).toHaveBeenCalledWith('user-1', 'ABCDE12345')
+    expect(context.mfaVerificationService.verifyRecoveryCode).toHaveBeenCalledWith('user-1', 'ABCDE12345', {
+      tenantId: 'tenant-1', sessionId: 'session-1',
+    })
     expect(mockedSetAuthCookie).toHaveBeenCalledWith(expect.any(NextResponse), 'verified-token')
+    expect(completeMfaDeviceRecognition).toHaveBeenCalledWith(expect.any(Request), response, context)
+  })
+
+  test('recovery route completes authentication when audit challenge transaction fails after code consumption', async () => {
+    const mfaService = {
+      verifyRecoveryCode: jest.fn(async () => true),
+      getUserMethods: jest.fn(async () => [{ type: 'totp' }]),
+    }
+    const em = {
+      transactional: jest.fn(async () => {
+        throw new Error('audit challenge lookup failed')
+      }),
+    }
+    const realVerificationService = new MfaVerificationService(
+      em as never,
+      {} as never,
+      mfaService as never,
+      {} as never,
+    )
+    const context = {
+      ...buildContext({ auth: { sid: 'session-1' }, getUserMethods: mfaService.getUserMethods }),
+      mfaVerificationService: realVerificationService,
+    }
+    mockedResolveMfaRequestContext.mockResolvedValue(context as never)
+
+    const response = await verifyRecovery(new Request('https://example.test/api/security/mfa/recovery', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: 'ABCDE12345' }),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(mfaService.verifyRecoveryCode).toHaveBeenCalledWith(
+      { type: 'user', id: 'user-1' },
+      'ABCDE12345',
+    )
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(mockedIssueVerifiedMfaToken).toHaveBeenCalledWith(context.auth, ['totp'])
+    expect(mockedSetAuthCookie).toHaveBeenCalledWith(expect.any(NextResponse), 'verified-token')
+    expect(completeMfaDeviceRecognition).toHaveBeenCalledWith(expect.any(Request), response, context)
+    expect(mockedMapMfaError).not.toHaveBeenCalled()
   })
 
   test('recovery route delegates service errors to MFA error mapper', async () => {

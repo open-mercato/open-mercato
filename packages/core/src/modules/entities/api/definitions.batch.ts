@@ -4,6 +4,7 @@ import { LockMode } from '@mikro-orm/core'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { normalizeCustomFieldOptions } from '@open-mercato/shared/modules/entities/options'
 import { CustomEntity, CustomFieldDef, CustomFieldEntityConfig } from '@open-mercato/core/modules/entities/data/entities'
@@ -12,7 +13,7 @@ import { z } from 'zod'
 import { enforceCommandOptimisticLock, enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { isOrmBackedSystemEntityId, SYSTEM_ENTITY_RECORDS_BLOCKED_CODE } from '@open-mercato/shared/lib/data/engine'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { invalidateCustomEntityNavigation, persistCustomEntityMetadata } from '../lib/custom-entity-metadata'
@@ -31,7 +32,7 @@ import {
   createScopedDefinitionTombstone,
   createVisibleDefinitionWhere,
   markDefinitionTombstoned,
-  resolveDefinitionMutationScope,
+  resolveDefinitionScopeFromOrganizationScope,
   selectVisibleDefinitionWinner,
 } from '../lib/definition-scope'
 import { createVisibleDefinitionScopeClause } from '../lib/definition-scope-where'
@@ -42,13 +43,15 @@ export const metadata = {
 
 const MAX_DEFINITIONS_PER_BATCH = 1000
 
+const entityMetadataWriteSchema = upsertCustomEntitySchema.extend({ accessRestricted: z.boolean().optional() })
+
 const batchSchema = z
   .object({
     entityId: z.string().regex(/^[a-z0-9_]+:[a-z0-9_]+$/),
     preserveOrder: z.boolean().optional().describe(
       'Keep existing priorities, append new definitions, and leave unchanged visible definitions untouched.',
     ),
-    entityMetadata: upsertCustomEntitySchema.omit({ entityId: true }).extend({
+    entityMetadata: entityMetadataWriteSchema.omit({ entityId: true }).extend({
       accessRestricted: z.boolean().optional(),
       expectedUpdatedAt: z.iso.datetime().nullish(),
     }).optional(),
@@ -101,6 +104,23 @@ function comparableDefinitionConfig(config: Record<string, unknown>) {
     : config
 }
 
+async function systemEntityError(entityId: string) {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json({
+    error: translate('entities.userEntities.edit.errors.systemEntityRegistration', 'System entities cannot be registered as custom entities'),
+    code: SYSTEM_ENTITY_RECORDS_BLOCKED_CODE,
+    entityId,
+  }, { status: 400 })
+}
+
+async function validationError(error: z.ZodError) {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json({
+    error: translate('entities.userEntities.edit.errors.validationFailed', 'Validation failed'),
+    details: error.flatten(),
+  }, { status: 400 })
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.orgId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -108,11 +128,24 @@ export async function POST(req: Request) {
   try { body = await req.json() } catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
 
   const parsed = batchSchema.safeParse(body)
-  if (!parsed.success) return NextResponse.json({ error: 'Validation failed', details: parsed.error.flatten() }, { status: 400 })
+  if (!parsed.success) return validationError(parsed.error)
   const { entityId } = parsed.data
 
   const container = await createRequestContainer()
-  const scope = await resolveDefinitionMutationScope({ auth, container, request: req })
+  const organizationScope = await resolveOrganizationScopeForRequest({ auth, container, request: req })
+  if (
+    organizationScope.selectionRejected
+    || (auth.tenantId && organizationScope.tenantId && organizationScope.tenantId !== auth.tenantId)
+  ) throw forbidden()
+
+  const scope = resolveDefinitionScopeFromOrganizationScope(auth, organizationScope)
+  if (
+    !scope.organizationId
+    || (organizationScope.allowedIds && !organizationScope.allowedIds.includes(scope.organizationId))
+    || (organizationScope.filterIds && !organizationScope.filterIds.includes(scope.organizationId))
+  ) throw forbidden()
+
+  const scopedAuth = { ...auth, tenantId: scope.tenantId, orgId: scope.organizationId }
   const { resolve } = container
   const em = resolve('em') as any
   let cache: CacheStrategy | undefined
@@ -121,27 +154,28 @@ export async function POST(req: Request) {
   } catch {}
 
   if (parsed.data.entityMetadata && isOrmBackedSystemEntityId(em, entityId)) {
-    return NextResponse.json(
-      { error: 'System entities cannot be registered as custom entities', code: SYSTEM_ENTITY_RECORDS_BLOCKED_CODE, entityId },
-      { status: 400 },
-    )
+    return systemEntityError(entityId)
   }
 
   const guard = await beginEntitiesMutationGuard({
     container,
-    auth,
+    auth: scopedAuth,
     req,
     resourceKind: FIELD_DEFINITION_RESOURCE_KIND,
     resourceId: entityId,
     operation: 'custom',
-    mutationPayload: { entityId, definitionCount: parsed.data.definitions.length },
+    mutationPayload: { ...parsed.data, definitionCount: parsed.data.definitions.length },
   })
   if (guard.blockedResponse) return guard.blockedResponse
   const guarded = guard.modifiedPayload
     ? batchSchema.safeParse({ ...parsed.data, ...guard.modifiedPayload, entityId })
     : parsed
-  if (!guarded.success) return NextResponse.json({ error: 'Validation failed', details: guarded.error.flatten() }, { status: 400 })
+  if (!guarded.success) return validationError(guarded.error)
   const { definitions, fieldsets, singleFieldsetPerRecord, preserveOrder = false, entityMetadata } = guarded.data
+
+  if (entityMetadata && isOrmBackedSystemEntityId(em, entityId)) {
+    return systemEntityError(entityId)
+  }
 
   if (isAddressCustomFieldHost(entityId) && definitions.some(
     (definition) => definition.isActive !== false && !isSupportedAddressCustomField(definition.key, definition.kind),
@@ -155,7 +189,7 @@ export async function POST(req: Request) {
   let nextVersion: string | null
   await em.begin()
   try {
-    const metadataScope = { entityId, organizationId: auth.orgId, tenantId: auth.tenantId ?? null }
+    const metadataScope = { entityId, ...scope }
     const entity: CustomEntity | null = entityMetadata
       ? await em.findOne(CustomEntity, metadataScope, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
       : null
@@ -181,10 +215,10 @@ export async function POST(req: Request) {
           request: metadataRequest,
         })
       }
-      const input = { entityId, ...metadataInput, accessRestricted: metadataInput.accessRestricted ?? false }
+      const input = { entityId, ...metadataInput }
       const metadataGuard = await beginEntitiesMutationGuard({
         container,
-        auth,
+        auth: scopedAuth,
         req: metadataRequest,
         resourceKind: ENTITY_DEFINITION_RESOURCE_KIND,
         resourceId: entity?.id ?? entityId,
@@ -195,8 +229,16 @@ export async function POST(req: Request) {
         await em.rollback()
         return metadataGuard.blockedResponse
       }
+      const guardedMetadata = entityMetadataWriteSchema.safeParse({
+        ...(metadataGuard.modifiedPayload ?? input),
+        entityId,
+      })
+      if (!guardedMetadata.success) {
+        await em.rollback()
+        return validationError(guardedMetadata.error)
+      }
       const savedEntity = await persistCustomEntityMetadata(
-        em, container, metadataScope, entity, input, metadataInput.accessRestricted !== undefined,
+        em, container, metadataScope, entity, guardedMetadata.data, guardedMetadata.data.accessRestricted !== undefined,
       )
       await em.flush()
       metadataVersion = savedEntity.updatedAt.toISOString()
@@ -330,7 +372,7 @@ export async function POST(req: Request) {
 
   if (afterMetadataSuccess) {
     await afterMetadataSuccess()
-    await invalidateCustomEntityNavigation(container, auth.tenantId)
+    await invalidateCustomEntityNavigation(container, scope.tenantId)
   }
   await guard.runAfterSuccess()
 

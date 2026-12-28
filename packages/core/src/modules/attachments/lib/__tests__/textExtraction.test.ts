@@ -1,8 +1,15 @@
 import { promises as fs } from 'fs'
 import { join, resolve, sep } from 'path'
 import { tmpdir } from 'os'
+import { deflateSync } from 'node:zlib'
 import JSZip from 'jszip'
+import {
+  registerTelemetryRuntime,
+  resetTelemetryRuntime,
+  type TelemetryRuntime,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildWorkbook } from '../../__integration__/helpers/xlsxWorkbook'
+import { PdfExpansionBudgetExceededError } from '../pdfExpansionBudget'
 
 // Mock mammoth for DOCX extraction tests.
 jest.mock('mammoth', () => ({
@@ -24,9 +31,21 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  resetTelemetryRuntime()
   jest.restoreAllMocks()
   await fs.rm(fixtureDir, { recursive: true, force: true })
 })
+
+function createMockTelemetryRuntime(reportError: TelemetryRuntime['reportError']): TelemetryRuntime {
+  return {
+    canUseGlobalTracePropagation: () => false,
+    captureTraceContext: () => ({}),
+    continueTrace: (_carrier, _name, fn) => fn(),
+    recordHttpDuration: () => {},
+    reportError,
+    shutdown: async () => {},
+  }
+}
 
 async function writeTempFile(name: string, content: string | Buffer): Promise<string> {
   const filePath = join(fixtureDir, name)
@@ -44,6 +63,7 @@ function mockPdfPage(...items: Array<{ str: string }>) {
   const reader = {
     read: jest.fn().mockResolvedValue({ done: true }).mockResolvedValueOnce({ done: false, value: { items } }),
     cancel: jest.fn().mockResolvedValue(undefined),
+    releaseLock: jest.fn(),
   }
   return {
     reader,
@@ -58,7 +78,7 @@ async function writeTempWorkbook(name: string, rows: string[][]): Promise<string
   return filePath
 }
 
-const extractionSources = ['../textExtraction.ts', '../spreadsheetText.ts']
+const extractionSources = ['../textExtraction.ts', '../spreadsheetText.ts', '../pdfExpansionBudget.ts']
 
 // ────────────────────────────────────────────────────────────────────────────
 // REGRESSION GUARD — source must not reference child_process or markitdown
@@ -317,24 +337,26 @@ describe('extractAttachmentContent', () => {
       numPages: 1,
       getPage: jest.fn().mockResolvedValue(mockPage),
     }
-    getPdfMock().getDocument.mockReturnValue({
-      promise: Promise.resolve(mockPdfDoc),
-      destroy: jest.fn().mockResolvedValue(undefined),
-    })
+    const destroy = jest.fn().mockResolvedValue(undefined)
+    getPdfMock().getDocument.mockReturnValue({ promise: Promise.resolve(mockPdfDoc), destroy })
 
     const filePath = await writeTempFile('file.pdf', '%PDF-1.4 placeholder')
     const { extractAttachmentContent } = await import('../textExtraction')
     const result = await extractAttachmentContent({ filePath, mimeType: 'application/pdf' })
     expect(getPdfMock().getDocument).toHaveBeenCalled()
-    expect(result).toContain('hello')
-    expect(result).toContain('pdf')
+    expect(result).toBe('hello  pdf')
+    expect(mockPage.reader.cancel).not.toHaveBeenCalled()
+    expect(mockPage.reader.releaseLock).toHaveBeenCalledTimes(1)
+    expect(mockPage.cleanup).toHaveBeenCalledTimes(1)
+    expect(destroy).toHaveBeenCalledTimes(1)
     expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
   })
 
   it('caps PDF page iteration at OM_ATTACHMENT_OCR_MAX_PAGES', async () => {
     process.env.OM_ATTACHMENT_OCR_MAX_PAGES = '2'
-    const mockPage = mockPdfPage({ str: 'page' })
-    const getPage = jest.fn().mockResolvedValue(mockPage)
+    const getPage = jest.fn()
+      .mockResolvedValueOnce(mockPdfPage({ str: 'first page' }))
+      .mockResolvedValueOnce(mockPdfPage({ str: 'second page' }))
     getPdfMock().getDocument.mockReturnValue({
       promise: Promise.resolve({ numPages: 9, getPage }),
       destroy: jest.fn().mockResolvedValue(undefined),
@@ -342,7 +364,8 @@ describe('extractAttachmentContent', () => {
 
     const filePath = await writeTempFile('long.pdf', '%PDF-1.4 placeholder')
     const { extractAttachmentContent } = await import('../textExtraction')
-    await extractAttachmentContent({ filePath, mimeType: 'application/pdf' })
+    await expect(extractAttachmentContent({ filePath, mimeType: 'application/pdf' }))
+      .resolves.toBe('first page\nsecond page')
     expect(getPage).toHaveBeenCalledTimes(2)
     expect(getPage).toHaveBeenCalledWith(1)
     expect(getPage).toHaveBeenCalledWith(2)
@@ -369,10 +392,11 @@ describe('extractAttachmentContent', () => {
     expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
   })
 
-  it('counts PDF page separators and cancels the current stream when the budget is exhausted', async () => {
+  it('counts PDF page separators and drains the current stream after the character budget is exhausted', async () => {
     process.env.OM_ATTACHMENT_TEXT_EXTRACTION_MAX_CHARS = '8'
     const firstPage = mockPdfPage({ str: 'first' })
     const secondPage = mockPdfPage({ str: 'second' })
+    secondPage.reader.read.mockResolvedValueOnce({ done: false, value: { items: [{ str: 'more text' }] } })
     const getPage = jest.fn().mockResolvedValueOnce(firstPage).mockResolvedValueOnce(secondPage)
     const destroy = jest.fn().mockResolvedValue(undefined)
     getPdfMock().getDocument.mockReturnValue({ promise: Promise.resolve({ numPages: 3, getPage }), destroy })
@@ -381,8 +405,9 @@ describe('extractAttachmentContent', () => {
     const { extractAttachmentContent } = await import('../textExtraction')
     await expect(extractAttachmentContent({ filePath })).resolves.toBe('first\nse')
     expect(getPage).toHaveBeenCalledTimes(2)
-    expect(secondPage.reader.read).toHaveBeenCalledTimes(1)
-    expect(secondPage.reader.cancel).toHaveBeenCalledTimes(1)
+    expect(secondPage.reader.read).toHaveBeenCalledTimes(3)
+    expect(secondPage.reader.cancel).not.toHaveBeenCalled()
+    expect(secondPage.reader.releaseLock).toHaveBeenCalledTimes(1)
     expect(firstPage.cleanup).toHaveBeenCalledTimes(1)
     expect(secondPage.cleanup).toHaveBeenCalledTimes(1)
     expect(destroy).toHaveBeenCalledTimes(1)
@@ -416,7 +441,24 @@ describe('extractAttachmentContent', () => {
     const { extractAttachmentContent } = await import('../textExtraction')
     await expect(extractAttachmentContent({ filePath })).resolves.toBe('first')
     expect(getPage).toHaveBeenCalledTimes(1)
-    expect(firstPage.reader.cancel).toHaveBeenCalledTimes(1)
+    expect(firstPage.reader.read).toHaveBeenCalledTimes(2)
+    expect(firstPage.reader.cancel).not.toHaveBeenCalled()
+  })
+
+  it('releases the PDF reader and document when a text stream read fails', async () => {
+    const page = mockPdfPage({ str: 'ordinary text' })
+    page.reader.read.mockRejectedValueOnce(new Error('text stream failed'))
+    const getPage = jest.fn().mockResolvedValue(page)
+    const destroy = jest.fn().mockResolvedValue(undefined)
+    getPdfMock().getDocument.mockReturnValue({ promise: Promise.resolve({ numPages: 1, getPage }), destroy })
+
+    const filePath = await writeTempFile('read-error.pdf', '%PDF-1.4 placeholder')
+    const { extractAttachmentContent } = await import('../textExtraction')
+    await expect(extractAttachmentContent({ filePath })).resolves.toBeNull()
+    expect(page.reader.cancel).not.toHaveBeenCalled()
+    expect(page.reader.releaseLock).toHaveBeenCalledTimes(1)
+    expect(page.cleanup).toHaveBeenCalledTimes(1)
+    expect(destroy).toHaveBeenCalledTimes(1)
   })
 
   it('rejects DOCX input whose expanded size exceeds the limit before invoking Mammoth', async () => {
@@ -448,11 +490,44 @@ describe('extractAttachmentContent', () => {
     await expect(extractAttachmentContent({ filePath })).resolves.toBe('docu')
   })
 
-  it('returns null when PDF pdfjs extraction fails — does not propagate', async () => {
+  it('rejects a highly compressed PDF stream bomb before invoking pdfjs-dist and reports to telemetry', async () => {
+    const reportError = jest.fn()
+    registerTelemetryRuntime(createMockTelemetryRuntime(reportError))
+    const inflated = Buffer.alloc(16 * 1024 * 1024, 0x20)
+    const compressed = deflateSync(inflated, { level: 9 })
+    const pdfBomb = Buffer.concat([
+      Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+      compressed,
+      Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
+    ])
+    const filePath = await writeTempFile('bomb.pdf', pdfBomb)
+    const { extractAttachmentContent } = await import('../textExtraction')
+    await expect(extractAttachmentContent({ filePath, mimeType: 'application/pdf' })).resolves.toBeNull()
+    expect(getPdfMock().getDocument).not.toHaveBeenCalled()
+    expect(reportError).toHaveBeenCalledTimes(1)
+    const [reportedError, reportedContext] = reportError.mock.calls[0]
+    expect(reportedError).toBeInstanceOf(PdfExpansionBudgetExceededError)
+    expect(reportedContext).toEqual({
+      module: 'attachments',
+      code: 'attachments.pdf_expansion_budget_exceeded',
+      attributes: {
+        reason: expect.any(String),
+        maxBytes: expect.any(Number),
+        expandedBytes: expect.any(Number),
+      },
+    })
+    expect(reportedContext.attributes).not.toHaveProperty('filePath')
+    expect(JSON.stringify(reportedContext)).not.toContain(filePath)
+  })
+
+  it('returns null and reports to telemetry when PDF pdfjs extraction fails — does not propagate', async () => {
+    const reportError = jest.fn()
+    registerTelemetryRuntime(createMockTelemetryRuntime(reportError))
     const destroy = jest.fn().mockResolvedValue(undefined)
+    const pdfError = new Error('corrupt pdf')
     getPdfMock().getDocument.mockImplementation(() => {
       const rejection = new Promise<never>((_, reject) =>
-        queueMicrotask(() => reject(new Error('corrupt pdf'))),
+        queueMicrotask(() => reject(pdfError)),
       )
       return { promise: rejection, destroy }
     })
@@ -461,5 +536,28 @@ describe('extractAttachmentContent', () => {
     const result = await extractAttachmentContent({ filePath, mimeType: 'application/pdf' })
     expect(result).toBeNull()
     expect(destroy).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledWith(pdfError, {
+      module: 'attachments',
+      code: 'attachments.pdf_text_extraction_failed',
+    })
+  })
+
+  it('preserves the null fallback when telemetry reportError throws', async () => {
+    const reportError = jest.fn(() => {
+      throw new Error('telemetry sink unavailable')
+    })
+    registerTelemetryRuntime(createMockTelemetryRuntime(reportError))
+    const destroy = jest.fn().mockResolvedValue(undefined)
+    getPdfMock().getDocument.mockImplementation(() => {
+      const rejection = new Promise<never>((_, reject) =>
+        queueMicrotask(() => reject(new Error('corrupt pdf'))),
+      )
+      return { promise: rejection, destroy }
+    })
+    const filePath = await writeTempFile('bad-telemetry.pdf', 'not a pdf')
+    const { extractAttachmentContent } = await import('../textExtraction')
+    await expect(extractAttachmentContent({ filePath, mimeType: 'application/pdf' })).resolves.toBeNull()
+    expect(reportError).toHaveBeenCalledTimes(1)
   })
 })

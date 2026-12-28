@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'perspectives.user_perspectives',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Saved views follow the user account and can be removed when no longer needed.',
+      },
       subjectKinds: ['auth:user'],
       identifierKinds: ['user_id'],
       tables: ['perspectives'],

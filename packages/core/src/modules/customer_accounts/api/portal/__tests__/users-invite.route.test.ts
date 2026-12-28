@@ -8,6 +8,7 @@ const mockCreateInvitation = jest.fn()
 const mockRollbackInvitation = jest.fn()
 const mockGetCustomerAuthFromRequest = jest.fn()
 const mockRequireCustomerFeature = jest.fn()
+const mockLoadCustomerAcl = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockSendCustomerInvitationEmail = jest.fn()
 
@@ -17,9 +18,13 @@ const customerEntityId = '44444444-4444-4444-8444-444444444444'
 const portalUserId = '55555555-5555-4555-8555-555555555555'
 const roleId = '11111111-1111-4111-8111-111111111111'
 
+const mockCustomerRbacService = {
+  loadAcl: mockLoadCustomerAcl,
+}
+
 const mockContainer = {
   resolve: jest.fn((token: string) => {
-    if (token === 'customerRbacService') return {}
+    if (token === 'customerRbacService') return mockCustomerRbacService
     if (token === 'customerInvitationService') return { createInvitation: mockCreateInvitation, rollbackInvitation: mockRollbackInvitation }
     if (token === 'em') return {}
     return null
@@ -81,15 +86,22 @@ describe('portal customer account user invite route', () => {
     mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
     mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
     mockRequireCustomerFeature.mockResolvedValue(undefined)
+    mockLoadCustomerAcl.mockResolvedValue({
+      isPortalAdmin: true,
+      features: ['portal.*'],
+    })
     mockGetCustomerAuthFromRequest.mockResolvedValue({
       sub: portalUserId,
       tenantId,
       orgId: organizationId,
       customerEntityId,
     })
-    mockFindWithDecryption.mockResolvedValue([
-      { id: roleId, name: 'Portal buyer', customerAssignable: true },
-    ])
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: { name?: string }) => {
+      if (entity?.name === 'CustomerRoleAcl') {
+        return [{ isPortalAdmin: false, featuresJson: ['portal.orders.view'] }]
+      }
+      return [{ id: roleId, name: 'Portal buyer', slug: 'portal_buyer', customerAssignable: true }]
+    })
     mockCreateInvitation.mockResolvedValue({
       invitation: {
         id: '66666666-6666-4666-8666-666666666666',
@@ -113,7 +125,7 @@ describe('portal customer account user invite route', () => {
     expect(mockRequireCustomerFeature).toHaveBeenCalledWith(
       expect.objectContaining({ sub: portalUserId }),
       ['portal.users.manage'],
-      {},
+      mockCustomerRbacService,
     )
     expect(mockCreateInvitation).toHaveBeenCalledWith(
       'buyer@example.com',

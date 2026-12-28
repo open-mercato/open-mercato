@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/cache-provider-keydb",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "description": "Open Mercato cache provider for a single writable KeyDB endpoint (ACL auth, TLS)",
   "type": "module",

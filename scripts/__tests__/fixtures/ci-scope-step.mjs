@@ -33,6 +33,8 @@ git() {
       rel=$(printf '%s' "$2" | cut -d: -f2-)
       if [ "$rel" = "scripts/ci/resolve-ci-scope.mts" ] && [ -n "$STUB_RESOLVER_FILE" ]; then
         cat "$STUB_RESOLVER_FILE"
+      elif [ "$rel" = ".github/ci-scope.json" ] && [ -n "$STUB_CONFIG_SOURCE" ]; then
+        printf '%s' "$STUB_CONFIG_SOURCE"
       else
         cat "$STUB_REPO_ROOT/$rel"
       fi
@@ -66,6 +68,7 @@ export function runCiScopeStep({
   fetchFails = false,
   diffFails = false,
   existingFiles,
+  configSource,
   resolverSource,
 } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-scope-step-'))
@@ -116,6 +119,7 @@ export function runCiScopeStep({
         STUB_BASE_COMMIT_PRESENT: String(baseCommitPresent),
         STUB_FETCH_FAILS: String(fetchFails),
         STUB_REPO_ROOT: repoRoot,
+        STUB_CONFIG_SOURCE: configSource ?? '',
         STUB_RESOLVER_FILE: resolverFile,
       },
       encoding: 'utf8',

@@ -31,18 +31,24 @@ export async function readWebhookResponseBody(
       try {
         chunk = await Promise.race([reader.read(), aborted])
       } catch (error) {
-        if (signal.aborted) return text
+        if (signal.aborted) break
         throw error
       }
-      if (chunk === ABORTED) return text
-      if (chunk.done) return text + decoder.decode()
+      if (chunk === ABORTED) break
+      if (chunk.done) {
+        text += decoder.decode()
+        break
+      }
       const accepted = chunk.value.byteLength > remainingBytes
         ? chunk.value.subarray(0, remainingBytes)
         : chunk.value
       remainingBytes -= accepted.byteLength
       text += decoder.decode(accepted, { stream: true })
     }
-    return text
+    if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
+
+    const { read } = new TextEncoder().encodeInto(text, new Uint8Array(maxBytes))
+    return text.slice(0, read)
   } finally {
     removeAbortListener()
     void reader.cancel(signal.aborted ? signal.reason : undefined).catch(() => undefined)

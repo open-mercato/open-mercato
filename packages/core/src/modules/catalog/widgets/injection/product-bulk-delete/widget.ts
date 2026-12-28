@@ -61,7 +61,7 @@ const widget: InjectionBulkActionWidget = {
           title: translate('catalog.bulkDelete.selected.confirmTitle', 'Delete selected products?'),
           text: translate(
             'catalog.bulkDelete.selected.confirmText',
-            'Delete {count} selected products? This cannot be undone.',
+            'Delete {count} selected products? You can restore deleted products from Audit Logs.',
             { count: ids.length },
           ),
           confirmText: translate('catalog.bulkDelete.confirm', 'Delete'),
@@ -100,7 +100,7 @@ const widget: InjectionBulkActionWidget = {
           title: translate('catalog.bulkDelete.filtered.confirmTitle', 'Delete filtered products?'),
           text: translate(
             'catalog.bulkDelete.filtered.confirmText',
-            'Delete {count} products matching the current filters? This cannot be undone.',
+            'Delete {count} products matching the current filters? You can restore deleted products from Audit Logs.',
             { count: ids.length },
           ),
           confirmText: translate('catalog.bulkDelete.confirm', 'Delete'),

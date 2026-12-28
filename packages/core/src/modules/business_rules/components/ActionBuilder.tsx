@@ -1,9 +1,13 @@
 "use client"
 
 import * as React from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Plus, Code } from 'lucide-react'
+import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { hasAllFeatures } from '@open-mercato/shared/security/features'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { ActionRow, type OpenMercatoCallOptionsState } from './ActionRow'
 import type { Action } from './utils/actionValidation'
 import { validateActions } from './utils/actionValidation'
@@ -29,54 +33,54 @@ export function ActionBuilder({
   emptyMessage,
 }: ActionBuilderProps) {
   const t = useT()
+  const orgScopeVersion = useOrganizationScopeVersion()
+  const { payload, isLoading: loadingGrants } = useBackendChrome()
+  const canLoadOptions = hasAllFeatures(payload?.grantedFeatures, ['business_rules.manage', 'api_keys.create'])
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
   const [showDebug, setShowDebug] = React.useState(false)
-  const [openMercatoOptions, setOpenMercatoOptions] = React.useState<OpenMercatoCallOptionsState>({
-    endpoints: [],
-    apiKeys: [],
-    loading: true,
-    error: null,
-  })
   const actions = React.useMemo(() => value || [], [value])
+  const hasOpenMercatoAction = React.useMemo(
+    () => actions.some((action) => action?.type === 'CALL_OPEN_MERCATO'),
+    [actions],
+  )
 
-  React.useEffect(() => {
-    let cancelled = false
+  const openMercatoQuery = useQuery({
+    queryKey: ['business-rules', 'openmercato-call-options', orgScopeVersion],
+    enabled: hasOpenMercatoAction && canLoadOptions,
+    retryOnMount: false,
+    staleTime: 60_000,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const response = await apiCall<OpenMercatoCallOptionsResponse>('/api/business_rules/openmercato-call-options', { signal })
+      if (!response.ok || !response.result) {
+        const message = response.result && 'error' in response.result
+          ? String((response.result as { error?: unknown }).error)
+          : t('business_rules.components.actionRow.openMercato.options.fetchFailed', { status: response.status })
+        throw new Error(message)
+      }
+      return {
+        endpoints: Array.isArray(response.result.endpoints) ? response.result.endpoints : [],
+        apiKeys: Array.isArray(response.result.apiKeys) ? response.result.apiKeys : [],
+      }
+    },
+  })
 
-    async function loadOpenMercatoOptions() {
-      setOpenMercatoOptions((current) => ({ ...current, loading: true, error: null }))
-      try {
-        const response = await apiCall<OpenMercatoCallOptionsResponse>('/api/business_rules/openmercato-call-options')
-        if (!response.ok || !response.result) {
-          const error = response.result && 'error' in response.result
-            ? String((response.result as any).error)
-            : t('business_rules.components.actionRow.openMercato.options.fetchFailed', { status: response.status })
-          throw new Error(error)
-        }
-        if (!cancelled) {
-          setOpenMercatoOptions({
-            endpoints: Array.isArray(response.result.endpoints) ? response.result.endpoints : [],
-            apiKeys: Array.isArray(response.result.apiKeys) ? response.result.apiKeys : [],
-            loading: false,
-            error: null,
-          })
-        }
-      } catch (error) {
-        if (!cancelled) {
-          setOpenMercatoOptions({
-            endpoints: [],
-            apiKeys: [],
-            loading: false,
-            error: error instanceof Error ? error.message : String(error),
-          })
-        }
+  const openMercatoOptions = React.useMemo<OpenMercatoCallOptionsState>(() => {
+    if (!canLoadOptions) {
+      return {
+        endpoints: [],
+        apiKeys: [],
+        loading: loadingGrants,
+        error: hasOpenMercatoAction && !loadingGrants ? t('business_rules.errors.forbidden') : null,
       }
     }
-
-    void loadOpenMercatoOptions()
-    return () => {
-      cancelled = true
+    return {
+      endpoints: openMercatoQuery.data?.endpoints ?? [],
+      apiKeys: openMercatoQuery.data?.apiKeys ?? [],
+      loading: hasOpenMercatoAction && openMercatoQuery.isLoading,
+      error: openMercatoQuery.error?.message ?? null,
     }
-  }, [t])
+  }, [canLoadOptions, loadingGrants, hasOpenMercatoAction, openMercatoQuery.data, openMercatoQuery.error, openMercatoQuery.isLoading, t])
 
   const handleAddAction = () => {
     const newAction: Action = {

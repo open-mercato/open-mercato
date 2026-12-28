@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import * as React from 'react'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { ActivityTypeEditor } from '../ActivityTypeEditor'
 import { calendarEventTypes } from '../../calendar-event-types'
@@ -34,8 +34,8 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
 }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: ({ data, actions, rowActions, columns }: { data: Array<{ key: string; label: string; labelKey?: string }>; actions: React.ReactNode; rowActions: (item: { key: string }) => React.ReactNode; columns: Array<{ accessorKey?: string; cell?: (props: { row: { original: { key: string; label: string; labelKey?: string } } }) => React.ReactNode }> }) =>
-    <div>{actions}{data.map((item) => <div key={item.key}><span>{item.key}</span>{columns.find((column) => column.accessorKey === 'label')?.cell?.({ row: { original: item } })}{rowActions(item)}</div>)}</div>,
+  DataTable: ({ data, actions, rowActions, columns, embedded }: { data: Array<{ key: string; label: string; labelKey?: string }>; actions: React.ReactNode; rowActions: (item: { key: string }) => React.ReactNode; columns: Array<{ accessorKey?: string; cell?: (props: { row: { original: { key: string; label: string; labelKey?: string } } }) => React.ReactNode }>; embedded?: boolean }) =>
+    <div data-testid="data-table" data-embedded={String(Boolean(embedded))}>{actions}{data.map((item) => <div key={item.key}><span>{item.key}</span>{columns.find((column) => column.accessorKey === 'label')?.cell?.({ row: { original: item } })}{rowActions(item)}</div>)}</div>,
 }))
 jest.mock('@open-mercato/ui/backend/RowActions', () => ({
   RowActions: ({ items }: { items: Array<{ id: string; onSelect: () => void }> }) => <div>{items.map((item) =>
@@ -65,6 +65,16 @@ describe('ActivityTypeEditor', () => {
       if (path.startsWith('/api/entities/definitions?')) return { fieldsetsByEntity: { [E.customers.customer_interaction]: [{ code: 'agenda', label: 'Agenda' }] } }
       throw new Error(path)
     })
+  })
+
+  it('contains the embedded activity types table in a keyboard-usable horizontal scroll region', async () => {
+    renderWithProviders(<ActivityTypeEditor title="Activity types" description="Manage activity types" />)
+
+    const region = await screen.findByRole('region', { name: 'Activity types' })
+    expect(region).toHaveClass('w-full', 'min-w-0', 'max-w-full', 'overflow-x-auto', '[&_div:has(>table)]:overflow-visible')
+    expect(region).toHaveAttribute('tabindex', '0')
+    expect(within(region).getByTestId('data-table')).toHaveAttribute('data-embedded', 'true')
+    expect(await within(region).findByText('meeting')).toBeInTheDocument()
   })
 
   it('creates a local override for an inherited type while preserving its stable key and behavior', async () => {

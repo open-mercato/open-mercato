@@ -43,13 +43,19 @@ function makeGroup(overrides: Partial<CustomerGroup>): CustomerGroup {
 
 // `flushedPriorities` snapshots every group's priority at each `flush()`, so a test
 // can assert what each write pass would have sent to the partial unique index.
-function makeEm(groups: CustomerGroup[]) {
+function makeEm(groups: CustomerGroup[], outsideMemberCount = 0) {
   const flushedPriorities: Array<Record<string, number>> = []
   const em = {
     find: jest.fn().mockResolvedValue(groups),
     begin: jest.fn().mockResolvedValue(undefined),
     commit: jest.fn().mockResolvedValue(undefined),
     rollback: jest.fn().mockResolvedValue(undefined),
+    getTransactionContext: () => undefined,
+    getConnection: () => ({
+      execute: jest.fn(async (sql: string) =>
+        sql.includes('to_regclass') ? [{ present: true }] : [{ total: String(outsideMemberCount) }],
+      ),
+    }),
     flush: jest.fn(async () => {
       flushedPriorities.push(Object.fromEntries(groups.map((group) => [group.id, group.priority])))
     }),
@@ -68,6 +74,7 @@ function makeCtx(em: ReturnType<typeof makeEm>, tenantId: string) {
     container: {
       resolve: jest.fn((name: string) => {
         if (name === 'em') return { fork: () => em }
+        if (name === 'dataEngine') return undefined
         throw new Error(`unexpected resolve: ${name}`)
       }),
     },
@@ -169,16 +176,16 @@ describe('reorderCustomerGroupsCommand', () => {
     expect(groups.find((group) => group.id === GROUP_B)!.updatedAt).toEqual(new Date('2026-01-01T00:00:00.000Z'))
   })
 
-  it('is reversible: replaying the previous order restores the exact previous priorities', async () => {
-    const groups = [makeGroup({ id: GROUP_A, priority: 10 }), makeGroup({ id: GROUP_B, priority: 20 })]
+  it('undoes a reorder, restoring exact priorities even when the write renumbered them', async () => {
+    const groups = [makeGroup({ id: GROUP_A, priority: 5 }), makeGroup({ id: GROUP_B, priority: 17 })]
     const em = makeEm(groups)
-    const ctx = makeCtx(em, TENANT_ID)
-
-    await reorderCustomerGroupsCommand.execute({ tenantId: TENANT_ID, ids: [GROUP_B, GROUP_A] }, ctx as never)
-    await reorderCustomerGroupsCommand.execute({ tenantId: TENANT_ID, ids: [GROUP_A, GROUP_B] }, ctx as never)
-
-    expect(groups.find((group) => group.id === GROUP_A)!.priority).toBe(10)
-    expect(groups.find((group) => group.id === GROUP_B)!.priority).toBe(20)
+    const ctx = makeCtx(em, TENANT_ID) as never
+    const input = { tenantId: TENANT_ID, ids: [GROUP_B, GROUP_A] }
+    const result = await reorderCustomerGroupsCommand.execute(input, ctx)
+    expect(groups.map(({ priority }) => priority)).toEqual([20, 10])
+    const log = await reorderCustomerGroupsCommand.buildLog!({ input, ctx, result, snapshots: {} })
+    await reorderCustomerGroupsCommand.undo!({ input, ctx, logEntry: { commandPayload: log?.payload } })
+    expect(groups.map(({ priority }) => priority)).toEqual([5, 17])
     for (const snapshot of em.flushedPriorities) assertNoDuplicatePriorities(snapshot)
   })
 
@@ -306,5 +313,71 @@ describe('reorderCustomerGroupsCommand', () => {
     ).rejects.toMatchObject({ status: 409 })
 
     expect(em.rollback).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects reordering with 409 when a listed group has members outside the caller organizations', async () => {
+    const ORG_B = '22222222-2222-4222-8222-222222222222'
+    const groups = [makeGroup({ id: GROUP_A, priority: 10 }), makeGroup({ id: GROUP_B, priority: 20 })]
+    const em = makeEm(groups, 1)
+    const ctx = {
+      ...makeCtx(em, TENANT_ID),
+      organizationScope: { selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B], tenantId: TENANT_ID },
+      organizationIds: [ORG_B],
+    }
+
+    await expect(
+      reorderCustomerGroupsCommand.execute({ tenantId: TENANT_ID, ids: [GROUP_B, GROUP_A] }, ctx as never),
+    ).rejects.toMatchObject({ status: 409 })
+    expect(em.begin).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('rejects reordering with 403 for an org-restricted caller even when no listed group has out-of-scope members', async () => {
+    const ORG_B = '22222222-2222-4222-8222-222222222222'
+    const groups = [makeGroup({ id: GROUP_A, priority: 10 }), makeGroup({ id: GROUP_B, priority: 20 })]
+    const em = makeEm(groups, 0)
+    const ctx = {
+      ...makeCtx(em, TENANT_ID),
+      organizationScope: { selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B], tenantId: TENANT_ID },
+      organizationIds: [ORG_B],
+    }
+
+    await expect(
+      reorderCustomerGroupsCommand.execute({ tenantId: TENANT_ID, ids: [GROUP_B, GROUP_A] }, ctx as never),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(em.begin).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('rejects reordering with 403 for an org-restricted caller even when no listed id resolves in the tenant', async () => {
+    const ORG_B = '22222222-2222-4222-8222-222222222222'
+    const em = makeEm([makeGroup({ id: GROUP_A, priority: 10 })], 0)
+    const ctx = {
+      ...makeCtx(em, TENANT_ID),
+      organizationScope: { selectedId: ORG_B, filterIds: [ORG_B], allowedIds: [ORG_B], tenantId: TENANT_ID },
+      organizationIds: [ORG_B],
+    }
+
+    await expect(
+      reorderCustomerGroupsCommand.execute({ tenantId: TENANT_ID, ids: [GROUP_B] }, ctx as never),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(em.begin).not.toHaveBeenCalled()
+  })
+
+  it('allows an unrestricted caller with a selected org to reorder groups', async () => {
+    const ORG_B = '22222222-2222-4222-8222-222222222222'
+    const groups = [makeGroup({ id: GROUP_A, priority: 10 }), makeGroup({ id: GROUP_B, priority: 20 })]
+    const em = makeEm(groups, 3)
+    const ctx = {
+      ...makeCtx(em, TENANT_ID),
+      organizationScope: { selectedId: ORG_B, filterIds: [ORG_B], allowedIds: null, tenantId: TENANT_ID },
+      organizationIds: [ORG_B],
+    }
+
+    await expect(
+      reorderCustomerGroupsCommand.execute({ tenantId: TENANT_ID, ids: [GROUP_B, GROUP_A] }, ctx as never),
+    ).resolves.toBeDefined()
+    expect(groups.find((group) => group.id === GROUP_B)!.priority).toBe(10)
+    expect(groups.find((group) => group.id === GROUP_A)!.priority).toBe(20)
   })
 })

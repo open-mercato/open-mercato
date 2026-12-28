@@ -3,6 +3,7 @@ import type { Kysely } from 'kysely'
 import { VECTOR_INDEXING_QUEUE_NAME, type VectorIndexJobPayload } from '../../../queue/vector-indexing'
 import type { SearchIndexer } from '../../../indexer/search-indexer'
 import type { EmbeddingService, VectorDriver } from '../../../vector'
+import { VectorStoreProviderError, type VectorStoreResolver } from '../../../vector/provider'
 import type { EntityManager } from '@mikro-orm/postgresql'
 
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
@@ -10,11 +11,12 @@ import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { refreshCoverageSnapshot } from '@open-mercato/core/modules/query_index/lib/coverage'
 import { logVectorOperation } from '../../../vector/lib/vector-logs'
 import { resolveAutoIndexingEnabled } from '../lib/auto-indexing'
-import { resolveEmbeddingConfig } from '../lib/embedding-config'
+import { resolveEmbeddingRuntimeConfig } from '../lib/embedding-config'
+import { UnsafeOllamaBaseUrlError } from '../../../vector/lib/ollama-url-safety'
 import { searchDebugWarn, searchWarn } from '../../../lib/debug'
 import { evaluateVectorPreflight, type VectorPreflightResult } from '../../../vector/lib/preflight'
-import { clearReindexLock, updateReindexProgress } from '../lib/reindex-lock'
-import { hasActiveReindexProgress, incrementReindexProgress } from '../lib/reindex-progress'
+import { clearReindexLock, getActiveVectorReindexGeneration, updateReindexProgress } from '../lib/reindex-lock'
+import { failReindexProgress, findActiveReindexProgressJob, hasActiveReindexProgress, incrementReindexProgress } from '../lib/reindex-progress'
 
 // Worker metadata for auto-discovery
 const DEFAULT_CONCURRENCY = 2
@@ -82,6 +84,50 @@ async function refreshVectorCoverage(params: {
  * `withProbe` issues one tiny embedding to detect an unreachable provider; use
  * it for bulk reindex batches, not for hot single-record writes.
  */
+function resolveActiveVectorDriver(ctx: HandlerContext): {
+  resolver: VectorStoreResolver | null
+  driver: VectorDriver | null
+} {
+  let resolver: VectorStoreResolver | null = null
+  try {
+    resolver = ctx.resolve<VectorStoreResolver>('vectorStoreResolver')
+  } catch {
+    resolver = null
+  }
+  if (resolver) {
+    return { resolver, driver: resolver.getDefaultBinding().driver }
+  }
+  try {
+    const drivers = ctx.resolve<VectorDriver[]>('vectorDrivers')
+    return { resolver: null, driver: drivers?.[0] ?? null }
+  } catch {
+    return { resolver: null, driver: null }
+  }
+}
+
+async function assertActiveVectorStoreReachable(ctx: HandlerContext): Promise<void> {
+  const { resolver, driver } = resolveActiveVectorDriver(ctx)
+  if (resolver) {
+    const descriptor = await resolver.getActiveStoreDescriptor()
+    if (descriptor.status === 'unavailable' && descriptor.reasonCode !== 'pgvector_extension_missing') {
+      throw new VectorStoreProviderError('unavailable', undefined, {
+        providerId: descriptor.id,
+        statusCode: 503,
+      })
+    }
+    return
+  }
+  if (driver?.getStatus) {
+    const status = await driver.getStatus()
+    if (!status.available && !(status.reason ?? '').toLowerCase().includes('extension')) {
+      throw new VectorStoreProviderError('unavailable', undefined, {
+        providerId: driver.id,
+        statusCode: 503,
+      })
+    }
+  }
+}
+
 async function runVectorPreflight(
   ctx: HandlerContext,
   options: { withProbe: boolean },
@@ -96,10 +142,9 @@ async function runVectorPreflight(
 
   let tableDimension: number | null = null
   try {
-    const drivers = ctx.resolve<VectorDriver[]>('vectorDrivers')
-    const pgvectorDriver = drivers.find((driver) => driver.id === 'pgvector')
-    if (pgvectorDriver?.getTableDimension) {
-      tableDimension = await pgvectorDriver.getTableDimension()
+    const { driver } = resolveActiveVectorDriver(ctx)
+    if (driver?.getTableDimension) {
+      tableDimension = await driver.getTableDimension()
     }
   } catch {
     tableDimension = null
@@ -225,16 +270,49 @@ export async function handleVectorIndexJob(
 
     // Load saved embedding config to use the correct provider/model
     try {
-      const embeddingConfig = await resolveEmbeddingConfig(ctx, { defaultValue: null })
+      const { config: embeddingConfig, source } = await resolveEmbeddingRuntimeConfig(ctx, { defaultValue: null, scope: { tenantId } })
       if (embeddingConfig) {
         const embeddingService = ctx.resolve<EmbeddingService>('vectorEmbeddingService')
-        embeddingService.updateConfig(embeddingConfig)
+        embeddingService.updateConfig(embeddingConfig, { enforceTenantDestinationPolicy: source === 'tenant' })
       }
     } catch (configErr) {
+      if (configErr instanceof UnsafeOllamaBaseUrlError) {
+        searchWarn('vector-index.worker', 'Rejected a disallowed tenant Ollama destination for vector reindex', {
+          jobId: jobCtx.jobId,
+          tenantId,
+          reason: configErr.reason,
+        })
+        if (!db) return
+        const generation = await getActiveVectorReindexGeneration(db, tenantId, organizationId, job.createdAt)
+        if (!generation) return
+        if (em && progressService) {
+          const progressJob = await findActiveReindexProgressJob(em, 'vector', tenantId, organizationId)
+          if (progressJob) {
+            const activeGeneration = await getActiveVectorReindexGeneration(db, tenantId, organizationId, job.createdAt)
+            if (activeGeneration !== generation) return
+            await failReindexProgress({
+              em,
+              progressService,
+              type: 'vector',
+              tenantId,
+              organizationId,
+              errorMessage: configErr.message,
+              progressJobId: progressJob.id,
+            })
+          }
+        }
+        await clearReindexLock(db, tenantId, 'vector', organizationId, generation)
+        return
+      }
       searchDebugWarn('vector-index.worker', 'Failed to load embedding config for batch, using defaults', {
         error: configErr instanceof Error ? configErr.message : configErr,
       })
     }
+
+    // Ensure the active vector store itself is reachable before processing;
+    // fail explicitly so the queue retries rather than silently dropping records
+    // or substituting another store.
+    await assertActiveVectorStoreReachable(ctx)
 
     // Preflight once: if the provider is unreachable/misconfigured or its
     // dimension no longer matches the shared vector table, skip the whole batch
@@ -341,12 +419,15 @@ export async function handleVectorIndexJob(
 
   // Load saved embedding config to use the correct provider/model
   try {
-    const embeddingConfig = await resolveEmbeddingConfig(ctx, { defaultValue: null })
+    const { config: embeddingConfig, source } = await resolveEmbeddingRuntimeConfig(ctx, { defaultValue: null, scope: { tenantId } })
     if (embeddingConfig) {
       const embeddingService = ctx.resolve<EmbeddingService>('vectorEmbeddingService')
-      embeddingService.updateConfig(embeddingConfig)
+      embeddingService.updateConfig(embeddingConfig, { enforceTenantDestinationPolicy: source === 'tenant' })
     }
   } catch (configErr) {
+    if (jobType === 'index' && configErr instanceof UnsafeOllamaBaseUrlError) {
+      throw configErr
+    }
     // Delete operations don't require embedding, only warn for index operations
     if (jobType === 'index') {
       searchDebugWarn('vector-index.worker', 'Failed to load embedding config, using defaults', {
@@ -361,6 +442,7 @@ export async function handleVectorIndexJob(
   // here — single-record writes are the hot path and the cheap checks already
   // catch the common misconfiguration without an extra embedding call.
   if (jobType === 'index') {
+    await assertActiveVectorStoreReachable(ctx)
     const preflight = await runVectorPreflight(ctx, { withProbe: false })
     if (!preflight.ok) {
       searchWarn('vector-index.worker', `Skipping vector index for record: ${preflight.reason}`, {
@@ -374,10 +456,9 @@ export async function handleVectorIndexJob(
     }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let em: any | null = null
+  let em: EntityManager | null = null
   try {
-    em = ctx.resolve('em')
+    em = ctx.resolve<EntityManager>('em')
   } catch {
     em = null
   }

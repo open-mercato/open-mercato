@@ -18,6 +18,14 @@
  *   - createInteractionFollowUp       → POST  /webhooks/{app}/{token}
  */
 import { fetchWithTimeout, FetchTimeoutError } from '@open-mercato/shared/lib/http/fetchWithTimeout'
+import { z } from 'zod'
+
+const discordApplicationSchema = z.object({
+  id: z.string().min(1),
+  verify_key: z.string().regex(/^[0-9a-fA-F]{64}$/),
+})
+
+export type DiscordApplication = z.infer<typeof discordApplicationSchema>
 
 export const DISCORD_API_BASE = 'https://discord.com/api/v10'
 
@@ -65,6 +73,7 @@ export interface DiscordMessageObject {
 
 export interface CreateMessageInput {
   channelId: string
+  nonce?: string
   content: string
   messageReferenceId?: string
   allowedMentions?: Record<string, unknown>
@@ -103,6 +112,7 @@ export interface DiscordRestClient {
     input: { before?: string; limit?: number },
   ): Promise<DiscordMessageObject[]>
   getCurrentUser(auth: DiscordAuth): Promise<DiscordUser>
+  getCurrentApplication?(auth: DiscordAuth): Promise<DiscordApplication>
   getGatewayBot(auth: DiscordAuth): Promise<GatewayBotResponse>
   registerGuildCommands(
     auth: DiscordAuth,
@@ -170,6 +180,7 @@ class FetchDiscordRestClient implements DiscordRestClient {
     const body: Record<string, unknown> = {
       content: input.content,
       allowed_mentions: input.allowedMentions ?? { parse: [] },
+      ...(input.nonce ? { nonce: input.nonce, enforce_nonce: true } : {}),
     }
     if (input.messageReferenceId) {
       // `fail_if_not_exists` defaults to `true` on Discord's side: a reference to
@@ -249,6 +260,10 @@ class FetchDiscordRestClient implements DiscordRestClient {
     return this.request<DiscordUser>(auth, 'GET', '/users/@me')
   }
 
+  async getCurrentApplication(auth: DiscordAuth): Promise<DiscordApplication> {
+    return discordApplicationSchema.parse(await this.request<unknown>(auth, 'GET', '/oauth2/applications/@me'))
+  }
+
   async getGatewayBot(auth: DiscordAuth): Promise<GatewayBotResponse> {
     return this.request<GatewayBotResponse>(auth, 'GET', '/gateway/bot')
   }
@@ -321,7 +336,7 @@ class FetchDiscordRestClient implements DiscordRestClient {
         const aborted = err instanceof FetchTimeoutError || errName === 'TimeoutError' || errName === 'AbortError'
         if (!aborted) throw err
         const timeoutError = new DiscordApiError(`Discord API ${method} ${path} timed out`, 599, 'request timed out')
-        if (attempt === DISCORD_MAX_RETRIES) throw timeoutError
+        if (method === 'POST' || attempt === DISCORD_MAX_RETRIES) throw timeoutError
         lastError = timeoutError
         await sleep(computeBackoff(attempt))
         attempt += 1
@@ -336,7 +351,7 @@ class FetchDiscordRestClient implements DiscordRestClient {
 
       const detail = parseErrorMessage(text) ?? `${res.status} ${res.statusText}`
       const apiError = new DiscordApiError(`Discord API ${method} ${path} failed: ${detail}`, res.status, detail)
-      const transient = res.status === 429 || (res.status >= 500 && res.status < 600)
+      const transient = res.status === 429 || (method !== 'POST' && res.status >= 500 && res.status < 600)
       if (!transient || attempt === DISCORD_MAX_RETRIES) {
         throw apiError
       }

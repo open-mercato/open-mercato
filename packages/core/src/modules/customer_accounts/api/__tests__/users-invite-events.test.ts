@@ -10,6 +10,7 @@ const mockCheckAuthRateLimit = jest.fn()
 const mockCreateInvitation = jest.fn()
 const mockRollbackInvitation = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
+const mockLoadCustomerAcl = jest.fn()
 const mockGetAuthFromRequest = jest.fn()
 const mockGetCustomerAuthFromRequest = jest.fn()
 const mockRequireCustomerFeature = jest.fn()
@@ -24,7 +25,7 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'rbacService') return { userHasAllFeatures: mockUserHasAllFeatures }
-    if (token === 'customerRbacService') return {}
+    if (token === 'customerRbacService') return { loadAcl: mockLoadCustomerAcl }
     if (token === 'customerInvitationService') return { createInvitation: mockCreateInvitation, rollbackInvitation: mockRollbackInvitation }
     if (token === 'em') return { find: jest.fn() }
     return null
@@ -61,6 +62,13 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/invitationEmail', ()
   sendCustomerInvitationEmail: (...args: unknown[]) => mockSendCustomerInvitationEmail(...args),
 }))
 
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope', () => ({
+  resolveAdminTargetOrganization: jest.fn(async ({ auth }: { auth: { orgId?: string | null } }) => ({
+    ok: true,
+    organizationId: auth.orgId ?? '',
+  })),
+}))
+
 const tenantId = '22222222-2222-4222-8222-222222222222'
 const organizationId = '33333333-3333-4333-8333-333333333333'
 const foreignOrganizationId = '33333333-3333-4333-8333-333333333334'
@@ -89,6 +97,10 @@ describe('customer invitation endpoints — invitation-created event', () => {
     jest.clearAllMocks()
     mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
     mockUserHasAllFeatures.mockResolvedValue(true)
+    mockLoadCustomerAcl.mockResolvedValue({
+      isPortalAdmin: false,
+      features: ['portal.users.manage', 'portal.orders.view'],
+    })
     mockRequireCustomerFeature.mockResolvedValue(undefined)
     mockGetAuthFromRequest.mockResolvedValue({ sub: 'staff-1', tenantId, orgId: organizationId })
     mockGetCustomerAuthFromRequest.mockResolvedValue({
@@ -111,7 +123,12 @@ describe('customer invitation endpoints — invitation-created event', () => {
     mockRollbackInvitation.mockResolvedValue(undefined)
     mockEmit.mockResolvedValue(undefined)
     mockSendCustomerInvitationEmail.mockResolvedValue(undefined)
-    mockFindWithDecryption.mockResolvedValue([{ id: roleId, name: 'Buyer', customerAssignable: true }])
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: { name?: string }) => {
+      if (entity?.name === 'CustomerRoleAcl') {
+        return [{ isPortalAdmin: false, featuresJson: ['portal.orders.view'] }]
+      }
+      return [{ id: roleId, name: 'Buyer', slug: 'buyer', customerAssignable: true }]
+    })
   })
 
   it('admin route emits the invitation-created event once with staff context and no raw token', async () => {

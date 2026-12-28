@@ -129,6 +129,12 @@ export const documentFolderUpdateSchema = z.object({
   parentFolderId: clearableUuidSchema,
 })
 
+const shareCursorParts = z.tuple([z.string().datetime({ precision: 3 }), uuid()])
+
+export const documentShareListQuerySchema = z.object({
+  cursor: z.string().max(64).refine((value) => shareCursorParts.safeParse(value.split('_')).success).optional(),
+})
+
 export const documentShareCreateSchema = z.object({
   principalType: documentSharePrincipalTypeSchema,
   principalId: uuid(),

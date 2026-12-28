@@ -1,7 +1,10 @@
-import type { DataExitContext, DataExitScope } from '@open-mercato/shared/modules/data-exit'
+import type { DataExitContext, DataExitProfile, DataExitScope } from '@open-mercato/shared/modules/data-exit'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { ATTACHMENT_ENTITY_ID, type DataExitPlan, type PlannedItem } from './planner'
+import { loadAttachmentRows } from './fileStreamer'
+import { validateExternalObjectId } from './gdprReturn'
+import type { ManifestUnresolvedSource } from './manifest'
+import { ATTACHMENT_ENTITY_ID, type DataExitPlan, type PlanSkip, type PlannedItem } from './planner'
 import { quoteIdentifier } from './scope'
 import { buildCountQuery, buildTenantSharedCountQuery, type SqlExecutor } from './tableJsonExporter'
 
@@ -17,10 +20,24 @@ export type ItemEstimate = {
   excludedTenantShared?: number
 }
 
+export type ExternalSourceEstimate = {
+  sourceId: string
+  moduleId: string
+  kind: string
+  objects: number
+  bytes: number
+  status: 'ok' | 'failed'
+}
+
 export type DataExitEstimateResult = {
+  profile?: DataExitProfile
   modules: ItemEstimate[]
   totals: { records: number; files: number; bytes: number }
   estimatedParts: number
+  policyExemptions?: PlanSkip[]
+  unresolvedSources?: ManifestUnresolvedSource[]
+  externalObjectSources?: ExternalSourceEstimate[]
+  incomplete?: boolean
 }
 
 export const JSON_COMPRESSION_RATIO = 0.3
@@ -132,16 +149,114 @@ export async function estimatePlan(input: {
   partSizeBytes: number
   strategyContext?: () => DataExitContext
 }): Promise<DataExitEstimateResult> {
+  const profile = input.plan.profile ?? 'standard'
   const modules: ItemEstimate[] = []
   for (const item of input.plan.items) {
+    const includeTableFiles = profile === 'gdpr_return' ? false : input.includeFiles
     modules.push(
-      await estimateItem({ exec: input.exec, item, scope: input.scope, includeFiles: input.includeFiles, strategyContext: input.strategyContext }),
+      await estimateItem({
+        exec: input.exec,
+        item,
+        scope: input.scope,
+        includeFiles: includeTableFiles,
+        strategyContext: input.strategyContext,
+      }),
     )
   }
-  const fileBytes = modules.reduce((sum, entry) => sum + entry.fileBytes, 0)
-  const totals = modules.reduce(
+
+  let externalFiles = 0
+  let externalBytes = 0
+  const externalObjectSources: ExternalSourceEstimate[] = []
+  const unresolvedSources: ManifestUnresolvedSource[] = [...(input.plan.unresolvedSources ?? [])]
+
+  if (profile === 'gdpr_return' && input.includeFiles) {
+    for (const { moduleId, source } of input.plan.externalObjectSources ?? []) {
+      if (!input.strategyContext) {
+        externalObjectSources.push({ sourceId: source.id, moduleId, kind: source.kind, objects: 0, bytes: 0, status: 'failed' })
+        unresolvedSources.push({
+          kind: 'external_object_source',
+          moduleId,
+          target: source.id,
+          reason: 'source_enumeration_failed',
+        })
+        continue
+      }
+      try {
+        const refs = await source.enumerate(input.strategyContext())
+        if (source.kind === 'attachment') {
+          const validIds = refs
+            .map((ref) => validateExternalObjectId(ref?.id, 'attachment'))
+            .filter((id): id is string => id !== null)
+          const rows = validIds.length > 0
+            ? await loadAttachmentRows(input.exec, validIds, input.scope.tenantId, input.scope.organizationId)
+            : []
+          const bytes = rows.reduce((sum, row) => sum + Math.max(0, row.file_size), 0)
+          externalFiles += rows.length
+          externalBytes += bytes
+          externalObjectSources.push({
+            sourceId: source.id,
+            moduleId,
+            kind: source.kind,
+            objects: rows.length,
+            bytes,
+            status: 'ok',
+          })
+        } else {
+          const bytes = refs.reduce((sum, ref) => sum + toNumber(ref?.sizeBytes ?? 0), 0)
+          externalFiles += refs.length
+          externalBytes += bytes
+          externalObjectSources.push({
+            sourceId: source.id,
+            moduleId,
+            kind: source.kind,
+            objects: refs.length,
+            bytes,
+            status: 'ok',
+          })
+        }
+      } catch (error) {
+        reportEstimateError(error, 'estimate_external_source_failed')
+        externalObjectSources.push({ sourceId: source.id, moduleId, kind: source.kind, objects: 0, bytes: 0, status: 'failed' })
+        unresolvedSources.push({
+          kind: 'external_object_source',
+          moduleId,
+          target: source.id,
+          reason: 'source_enumeration_failed',
+        })
+      }
+    }
+  }
+
+  const fileBytes = modules.reduce((sum, entry) => sum + entry.fileBytes, 0) + externalBytes
+  const baseTotals = modules.reduce(
     (sum, entry) => ({ records: sum.records + entry.records, files: sum.files + entry.files, bytes: sum.bytes + entry.bytes }),
     { records: 0, files: 0, bytes: 0 },
   )
-  return { modules, totals, estimatedParts: estimatePartCount(modules, input.partSizeBytes, fileBytes) }
+  const totals = {
+    records: baseTotals.records,
+    files: baseTotals.files + externalFiles,
+    bytes: baseTotals.bytes + externalBytes,
+  }
+  const estimatedParts = estimatePartCount(
+    externalBytes > 0
+      ? [...modules, { moduleId: '_external', strategyId: '_external', format: 'files', records: 0, files: externalFiles, fileBytes: externalBytes, bytes: externalBytes, exact: true }]
+      : modules,
+    input.partSizeBytes,
+    fileBytes,
+  )
+
+  if (profile === 'gdpr_return') {
+    return {
+      profile,
+      modules,
+      totals,
+      estimatedParts,
+      policyExemptions: input.plan.policyExemptions ?? [],
+      unresolvedSources,
+      externalObjectSources,
+      incomplete: unresolvedSources.length > 0,
+    }
+  }
+
+  return { profile, modules, totals, estimatedParts }
 }

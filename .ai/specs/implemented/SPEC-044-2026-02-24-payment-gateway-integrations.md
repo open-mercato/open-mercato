@@ -1726,6 +1726,8 @@ POST /api/payment-gateways/refund    { "paymentId", "amount?", "reason?" }
 POST /api/payment-gateways/cancel    { "paymentId" }
 ```
 
+When a provider completes a manual operation and the locked payment status is incompatible with its result, the operation retains the provider outcome and records a private reconciliation marker in the same commit as the payment updates. The payment keeps its current status. The scoped transaction detail endpoint (`GET /api/payment_gateways/transactions/[id]`) surfaces these durable markers in an additive `reconciliationOperations` array (without exposing internal `__*` keys) so operators always see reconciliation requirements even if a post-settlement log write fails or the process exits. The transaction's Gateway logs also show a localized reconciliation warning resolved from the stable `payment_gateways.manual_result_not_applied` code (falling back to stored `log.message` for other rows), correlated by operation ID with the current and provider statuses. This completion emits no status event or ordinary success log. A replay returns the original provider result while the payment remains at its settled status. Later status changes still result in a replay conflict.
+
 ### 15.3 Query Status
 
 ```
@@ -1957,6 +1959,7 @@ Generate a typed manifest of all extension points during `yarn generate` for IDE
 | Refund (full) | POST | `/api/payment-gateways/refund` | status → refunded |
 | Cancel | POST | `/api/payment-gateways/cancel` | status → cancelled |
 | Cancel with captured funds (TC-PGWY-027) | POST | `/api/payment_gateways/cancel` on a partially captured payment | 409 `payment_cancel_captured_funds`, status unchanged, refund still succeeds |
+| Manual completion with an incompatible status | Gateway service (synthetic provider and PostgreSQL) | — | Reconciliation marker and amount persist together, payment status is preserved, and replay uses the stored provider result without a second call or a status event |
 | Scoped missing transaction (TC-PGWY-016) | POST | `/api/payment_gateways/capture`, `/refund`, `/cancel` with another organization's or an unknown transaction ID | 404 with the same not-found body, no provider call, owner-visible transaction unchanged |
 | Invalid transition | POST | `/api/payment-gateways/capture` on captured payment | 422 |
 | Webhook — valid signature | POST | `/api/payment-gateways/webhook/mock` | Status synced |
@@ -2002,3 +2005,4 @@ These tests should mock the gateway HTTP API (no real Stripe/PayU calls in CI).
 | 2026-10-29 | Cancel refuses a transaction with captured funds (`409 payment_cancel_captured_funds`, §6.4.1) instead of moving it to the terminal `cancelled` status with no refund path. It no longer releases the uncaptured remainder of a partially captured authorization. |
 | 2026-11-15 | Scoped missing capture/refund/cancel transactions return localized 404 instead of provider 502; status refresh preserves a typed concurrent-disappearance refusal. Added scoped service/route regressions and strengthened TC-PGWY-016, retaining the separate protected capture/cancel decision. |
 | 2026-11-20 | Preserve status refresh's existing provider-error mapping while forwarding only scoped not-found refusals; include the documented captured-funds code in the final locked reservation check. Confirm landed #8224 serialization and retain current-head financial QA. |
+| 2026-12-17 | Record reconciliation for a completed manual provider operation whose result cannot advance the current payment status (#8276). |

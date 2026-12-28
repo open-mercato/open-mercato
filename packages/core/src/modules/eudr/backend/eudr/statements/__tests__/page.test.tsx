@@ -1,8 +1,9 @@
 /** @jest-environment jsdom */
 
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import EudrStatementsPage from '../page'
+import { clearAllOperations, getOperationStorageKey, markUndoRefused, setOperationOwner } from '@open-mercato/ui/backend/operations/store'
 
 type StatementRowStub = {
   id: string
@@ -14,6 +15,7 @@ type StatementRowStub = {
 }
 
 const mockApiCall = jest.fn()
+let mockSearchParams = new URLSearchParams()
 const mockRunMutation = jest.fn()
 const mockConfirm = jest.fn(async () => true)
 const mockFlash = jest.fn()
@@ -39,7 +41,7 @@ function statementRow(id: string, status: string): StatementRowStub {
 
 jest.mock('next/navigation', () => ({
   usePathname: () => '/backend',
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => mockSearchParams,
   useRouter: () => ({ push: jest.fn() }),
 }))
 
@@ -66,6 +68,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
     <div>
       {(data ?? []).map((row) => (
         <div key={row.id} data-testid={`row-${row.id}`}>
+          {row.title}
           {rowActions?.(row)}
         </div>
       ))}
@@ -98,7 +101,7 @@ jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({
-    confirm: (...args: unknown[]) => mockConfirm(...args),
+    confirm: () => mockConfirm(),
     ConfirmDialogElement: null,
   }),
 }))
@@ -132,10 +135,10 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
   useOrganizationScopeVersion: () => 1,
 }))
 
-jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useLocale: () => 'en',
-  useT: () => (key: string) => messages[key] ?? key,
-}))
+jest.mock('@open-mercato/shared/lib/i18n/context', () => {
+  const translate = (key: string) => messages[key] ?? key
+  return { useLocale: () => 'en', useT: () => translate }
+})
 
 async function renderListWith(rows: StatementRowStub[]): Promise<void> {
   mockApiCall.mockResolvedValue({
@@ -146,10 +149,23 @@ async function renderListWith(rows: StatementRowStub[]): Promise<void> {
   await waitFor(() => expect(screen.getByTestId(`row-${rows[0].id}`)).toBeTruthy())
 }
 
-describe('EUDR statements list delete affordance', () => {
+describe('EUDR statements list', () => {
   beforeEach(() => {
+    mockSearchParams = new URLSearchParams()
     jest.clearAllMocks()
     mockConfirm.mockResolvedValue(true)
+  })
+
+  it('loads available statements directly from the overview link', async () => {
+    mockSearchParams.set('status', 'available')
+    await renderListWith([statementRow('available-1', 'available')])
+    expect(mockApiCall.mock.calls[0][0]).toContain('status=available')
+  })
+
+  it('ignores unknown status values instead of sending invalid filters', async () => {
+    mockSearchParams.set('status', 'unknown')
+    await renderListWith([statementRow('draft-1', 'draft')])
+    expect(mockApiCall.mock.calls[0][0]).not.toContain('status=')
   })
 
   it('offers Delete for a statement that can still be deleted', async () => {
@@ -190,4 +206,24 @@ describe('EUDR statements list delete affordance', () => {
     await waitFor(() => expect(mockFlash).toHaveBeenCalled())
     expect(mockFlash).toHaveBeenCalledWith('Could not delete the statement.', 'error')
   })
+  it('reloads current rows when an undo is refused', async () => {
+    setOperationOwner('operator', { tenantId: 'tenant', organizationId: 'organization' })
+    clearAllOperations()
+    try {
+      await renderListWith([statementRow('current-1', 'draft')])
+      mockApiCall.mockResolvedValue({
+        ok: true, result: { items: [{ ...statementRow('current-1', 'draft'), title: 'Later version kept' }], total: 1, totalPages: 1 },
+      })
+      const previousCalls = mockApiCall.mock.calls.length
+      act(() => markUndoRefused('stale-statement-undo', getOperationStorageKey()))
+      await waitFor(() => expect(mockApiCall.mock.calls.length).toBeGreaterThan(previousCalls))
+      await waitFor(() => expect(screen.getByText('Later version kept')).toBeTruthy())
+    } finally {
+      act(() => {
+        clearAllOperations()
+        setOperationOwner(null)
+      })
+    }
+  })
+
 })

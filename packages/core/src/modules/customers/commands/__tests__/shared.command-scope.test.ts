@@ -45,12 +45,12 @@ describe('scoped customer command denial responses', () => {
   })
 
   it.each([
-    { tenantId: 'tenant-home', organizationId: 'organization-other' },
-    { tenantId: 'tenant-other', organizationId: 'organization-other' },
-  ])('retains 403 for an existing record outside $tenantId / $organizationId without hydrating it', async (scope) => {
+    { tenantId: 'tenant-home', organizationId: 'organization-other', expectedStatus: 403 },
+    { tenantId: 'tenant-other', organizationId: 'organization-other', expectedStatus: 404 },
+  ])('rejects an existing record outside $tenantId / $organizationId with $expectedStatus without hydrating it', async ({ expectedStatus, ...scope }) => {
     scopeLookup.mockResolvedValue(scope)
     await expect(findScopedCustomerCommandRecord(manager, CustomerEntity, { id: 'customer' }, undefined, context))
-      .rejects.toMatchObject({ status: 403 })
+      .rejects.toMatchObject({ status: expectedStatus })
     expect(scopeLookup).toHaveBeenCalledWith(manager, 'CustomerEntity', 'customer')
     expect(lookup).toHaveBeenCalledTimes(1)
     expect(lookup.mock.calls[0][2]).toMatchObject({ tenantId: 'tenant-home', organizationId: 'organization-home' })

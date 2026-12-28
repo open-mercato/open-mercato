@@ -347,7 +347,7 @@ describe.each(['order', 'quote'] as const)('sales %s create through command bus'
     expect(actionLogService.claimForRedo).toHaveBeenCalledWith(source.id)
     expect(actionLogService.markUndone).toHaveBeenCalled()
     expect(logs).toHaveLength(2)
-    expect(emitCrudSideEffects).toHaveBeenCalledTimes(2)
+    expect(jest.mocked(emitCrudSideEffects).mock.calls.filter(([args]) => args.action === 'created')).toHaveLength(2)
     expect(em.trace).not.toContain('rollback')
     await bus.undo(logs[1].undoToken, ctx)
     expect(em.rows.get(lineEntity)).toEqual([])

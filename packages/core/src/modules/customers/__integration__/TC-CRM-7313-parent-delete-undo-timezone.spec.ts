@@ -15,7 +15,14 @@ import {
 
 export const integrationMeta = { dependsOnModules: ['customers', 'audit_logs'] }
 
-type Interaction = { id: string; scheduledAt: string | null; timezone: string | null }
+type Interaction = {
+  id: string
+  scheduledAt: string | null
+  timezone: string | null
+  meetingUrl: string | null
+  meetingProvider: string | null
+  meetingDetails: { conferenceId: string; entryPoints: { type: string; uri: string; pin: string }[] } | null
+}
 
 const INTERACTIONS_PATH = '/api/customers/interactions'
 const SCHEDULED_AT = '2026-10-21T22:30:00.000Z'
@@ -46,12 +53,30 @@ test.describe('TC-CRM-7313: parent delete undo preserves interaction timezones',
           ? await createPersonFixture(request, token, { firstName: 'Timezone', lastName: stamp, displayName: `Timezone Person ${stamp}` })
           : await createCompanyFixture(request, token, `Timezone Company ${stamp}`)
 
+        const readCreatedAt = async () => {
+          const response = await apiRequest(request, 'GET', `${parentPath}/${parentId}`, { token })
+          expect(response.status(), await response.text()).toBe(200)
+          const detail = await readJsonSafe<Record<string, { createdAt: string }>>(response)
+          const value = detail?.[kind]?.createdAt
+          expect(value).toBeTruthy()
+          return value!
+        }
+        const createdAt = await readCreatedAt()
+        const meeting = {
+          meetingUrl: `https://meet.google.com/abc-defg-${stamp.slice(-3)}`,
+          meetingProvider: 'google_meet',
+          meetingDetails: {
+            conferenceId: `conference-${stamp}`,
+            entryPoints: [{ type: 'phone', uri: 'tel:+1-555-0100', pin: '12345#' }],
+          },
+        }
         for (const timezone of ['Australia/Sydney', null]) {
           const response = await apiRequest(request, 'POST', INTERACTIONS_PATH, {
             token,
             data: {
               entityId: parentId,
-              interactionType,
+              interactionType: timezone ? interactionType : 'meeting',
+              ...(timezone ? {} : meeting),
               title: `Timezone ${timezone ?? 'unset'} ${stamp}`,
               status: 'planned',
               scheduledAt: SCHEDULED_AT,
@@ -65,7 +90,7 @@ test.describe('TC-CRM-7313: parent delete undo preserves interaction timezones',
         }
         const expectedInteractions = [
           { id: interactionIds[0], scheduledAt: SCHEDULED_AT, timezone: 'Australia/Sydney' },
-          { id: interactionIds[1], scheduledAt: SCHEDULED_AT, timezone: null },
+          { id: interactionIds[1], scheduledAt: SCHEDULED_AT, timezone: null, ...meeting },
         ]
         expect(await readInteractions(request, token, parentId)).toEqual(expect.arrayContaining(expectedInteractions.map((interaction) => expect.objectContaining(interaction))))
 
@@ -75,9 +100,16 @@ test.describe('TC-CRM-7313: parent delete undo preserves interaction timezones',
         await undoOk(request, token, operation.undoToken, `${kind} delete undo`)
         expect(await readInteractions(request, token, parentId)).toEqual(expect.arrayContaining(expectedInteractions.map((interaction) => expect.objectContaining(interaction))))
 
+        expect(await readCreatedAt()).toBe(createdAt)
+        const filter = new URLSearchParams({ id: parentId, createdTo: createdAt })
+        const filtered = await apiRequest(request, 'GET', `${parentPath}?${filter}`, { token })
+        expect(filtered.status(), await filtered.text()).toBe(200)
+        expect((await readJsonSafe<{ items: { id: string }[] }>(filtered))?.items).toContainEqual(expect.objectContaining({ id: parentId }))
+
         const redo = await redoOk(request, token, operation.logId, `${kind} delete redo`)
         expect(redo.undoToken).toBeTruthy()
         await undoOk(request, token, redo.undoToken!, `${kind} redo undo`)
+        expect(await readCreatedAt()).toBe(createdAt)
         expect(await readInteractions(request, token, parentId)).toEqual(expect.arrayContaining(expectedInteractions.map((interaction) => expect.objectContaining(interaction))))
       } finally {
         for (const interactionId of interactionIds) await deleteEntityIfExists(request, token, INTERACTIONS_PATH, interactionId)

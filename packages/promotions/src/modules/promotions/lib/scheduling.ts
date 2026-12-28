@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import { PROMOTIONS_CODE_RESERVATION_SWEEP_QUEUE } from './queues'
 
 // Step 6.5 — the reservation sweep's schedule, registered with `@open-mercato/scheduler`.
@@ -25,11 +25,6 @@ type ScheduleTransactionOptions = {
 
 type SchedulerServiceLike = {
   register: (registration: Record<string, unknown>, options?: ScheduleTransactionOptions) => Promise<void>
-}
-
-function stableScheduleUuid(stableKey: string): string {
-  const hex = createHash('sha256').update(stableKey).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }
 
 const CODE_RESERVATION_SWEEP_SCHEDULE_VALUE = '1800s'

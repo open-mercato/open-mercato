@@ -7,8 +7,27 @@ import {
   buildPriceFilters,
   buildPriceListFilters,
   buildPriceSearchFilter,
+  GET,
+  metadata,
   openApi,
 } from '../prices/route'
+
+const mockReportTelemetryError = jest.fn()
+const mockCrudGet = jest.fn()
+const mockIsAclFeatureRemoved = jest.fn().mockReturnValue(false)
+
+jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
+  makeCrudRoute: jest.fn(() => ({ GET: (...args: unknown[]) => mockCrudGet(...args) })),
+}))
+
+jest.mock('@open-mercato/shared/security/featurePolicy', () => ({
+  ...jest.requireActual('@open-mercato/shared/security/featurePolicy'),
+  isAclFeatureRemoved: (...args: unknown[]) => mockIsAclFeatureRemoved(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn().mockResolvedValue({
@@ -27,6 +46,33 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 describe('catalog prices route helpers', () => {
+  it('rejects removed pricing-view features before a bridged caller can read prices', async () => {
+    mockCrudGet.mockClear()
+    mockIsAclFeatureRemoved.mockReturnValueOnce(true)
+    const response = await GET(new Request('http://localhost/api/catalog/prices'))
+    expect(response.status).toBe(403)
+    expect(mockCrudGet).not.toHaveBeenCalled()
+  })
+
+  it('preserves the authorized CRUD handler when pricing-view is active', async () => {
+    const response = Response.json({ items: [] })
+    const request = new Request('http://localhost/api/catalog/prices')
+    mockCrudGet.mockResolvedValueOnce(response)
+    await expect(GET(request)).resolves.toBe(response)
+    expect(mockCrudGet).toHaveBeenLastCalledWith(request)
+  })
+
+  it('guards GET with catalog.pricing.view and keeps the deprecated catalog.pricing.manage bridge', () => {
+    expect(metadata.GET).toEqual({
+      requireAuth: true,
+      requireFeatures: ['catalog.pricing.view'],
+      legacyRequireFeatures: [['catalog.pricing.manage']],
+    })
+    expect(metadata.POST).toEqual({ requireAuth: true, requireFeatures: ['catalog.pricing.manage'] })
+    expect(metadata.PUT).toEqual({ requireAuth: true, requireFeatures: ['catalog.pricing.manage'] })
+    expect(metadata.DELETE).toEqual({ requireAuth: true, requireFeatures: ['catalog.pricing.manage'] })
+  })
+
   it('builds filters for all supported fields', async () => {
     const filters = await buildPriceFilters({
       productId: 'prod',
@@ -83,6 +129,7 @@ describe('catalog prices route helpers', () => {
     beforeEach(() => {
       mockBuildCfFilters.mockReset()
       mockBuildCfFilters.mockResolvedValue({})
+      mockReportTelemetryError.mockReset()
     })
 
     it('accepts search in the OpenAPI list query schema', () => {
@@ -96,7 +143,7 @@ describe('catalog prices route helpers', () => {
       expect(buildPriceSearchFilter(search)).toBeNull()
     })
 
-    it('matches direct and related fields with the literal backslash escaped', () => {
+    it('matches direct and related fields with the literal backslash escaped and omits price_kind by default', () => {
       const match = { $ilike: '%jacket\\\\%' }
       expect(buildPriceSearchFilter('  jacket\\_% ')).toEqual([
         { kind: match },
@@ -114,11 +161,67 @@ describe('catalog prices route helpers', () => {
           'price_variant.deleted_at': null,
           [`price_variant_product.${field}`]: match,
         })),
-        ...['code', 'title'].map((field) => ({
-          'price_kind.deleted_at': null,
-          [`price_kind.${field}`]: match,
-        })),
       ])
+    })
+
+    it('includes price_kind code and title predicates only when includePriceKind is true', () => {
+      const match = { $ilike: '%wholesale%' }
+      const withoutKind = buildPriceSearchFilter('wholesale') ?? []
+      expect(withoutKind.some((clause) => 'price_kind.code' in clause || 'price_kind.title' in clause)).toBe(false)
+
+      const withKind = buildPriceSearchFilter('wholesale', false, { includePriceKind: true }) ?? []
+      expect(withKind).toContainEqual({ 'price_kind.deleted_at': null, 'price_kind.code': match })
+      expect(withKind).toContainEqual({ 'price_kind.deleted_at': null, 'price_kind.title': match })
+    })
+
+    it('gates price_kind search predicates on catalog.settings.manage in buildPriceListFilters', async () => {
+      const userHasAllFeatures = jest.fn()
+      const makeCtx = (hasRbac = true) => ({
+        auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' } as unknown as CrudCtx['auth'],
+        selectedOrganizationId: 'org-1',
+        container: {
+          resolve: (name: string) => {
+            if (name === 'em') return fakeEm
+            if (name === 'rbacService' && hasRbac) return { userHasAllFeatures }
+            throw new Error(`Missing ${name}`)
+          },
+        } as unknown as CrudCtx['container'],
+      })
+
+      userHasAllFeatures.mockResolvedValueOnce(false)
+      const deniedFilters = await buildPriceListFilters({ page: 1, pageSize: 50, search: 'vip' }, makeCtx())
+      expect(userHasAllFeatures).toHaveBeenLastCalledWith('user-1', ['catalog.settings.manage'], {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+      expect(deniedFilters.$or).toEqual(buildPriceSearchFilter('vip', false, { includePriceKind: false }))
+
+      userHasAllFeatures.mockResolvedValueOnce(true)
+      const allowedFilters = await buildPriceListFilters({ page: 1, pageSize: 50, search: 'vip' }, makeCtx())
+      expect(allowedFilters.$or).toEqual(buildPriceSearchFilter('vip', false, { includePriceKind: true }))
+
+      const missingRbacFilters = await buildPriceListFilters({ page: 1, pageSize: 50, search: 'vip' }, makeCtx(false))
+      expect(missingRbacFilters.$or).toEqual(buildPriceSearchFilter('vip', false, { includePriceKind: false }))
+      expect(mockReportTelemetryError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.objectContaining({
+          module: 'catalog',
+          code: 'catalog.prices_search_rbac_failed',
+        }),
+      )
+
+      mockReportTelemetryError.mockReset()
+      const rbacFailure = new Error('rbac unavailable')
+      userHasAllFeatures.mockRejectedValueOnce(rbacFailure)
+      const failedRbacFilters = await buildPriceListFilters({ page: 1, pageSize: 50, search: 'vip' }, makeCtx(true))
+      expect(failedRbacFilters.$or).toEqual(buildPriceSearchFilter('vip', false, { includePriceKind: false }))
+      expect(mockReportTelemetryError).toHaveBeenCalledWith(
+        rbacFailure,
+        expect.objectContaining({
+          module: 'catalog',
+          code: 'catalog.prices_search_rbac_failed',
+        }),
+      )
     })
 
     it('honors an explicit soft-delete option for related records without coercing "false" to true or stripping string tokens for makeCrudRoute', async () => {

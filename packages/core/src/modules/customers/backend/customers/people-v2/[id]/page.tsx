@@ -35,6 +35,7 @@ import { createTranslatorWithFallback } from '@open-mercato/shared/lib/i18n/tran
 import { ActivityLogTab } from '../../../../components/detail/ActivityLogTab'
 import { PersonEmailThreadsTab } from '../../../../components/detail/PersonEmailThreadsTab'
 import { usePlannedActivities } from '../../../../components/detail/hooks/usePlannedActivities'
+import { useInteractionUndoRefresh } from '../../../../components/detail/hooks/useInteractionUndoRefresh'
 import { DealsSection } from '../../../../components/detail/DealsSection'
 import { TasksSection } from '../../../../components/detail/TasksSection'
 import type { TagSummary } from '../../../../components/detail/types'
@@ -64,7 +65,10 @@ import { useRecordAccess, withRecordAccessMeta } from '@open-mercato/ui/backend/
 const logger = createLogger('customers')
 
 type PersonDetailOverview = PersonOverview & {
-  person: PersonOverview['person'] & { createdByUserId?: string | null }
+  person: PersonOverview['person'] & {
+    createdByUserId?: string | null
+    createdByName?: string | null
+  }
 }
 
 export default function PersonDetailV2Page({ params }: { params?: { id?: string } }) {
@@ -74,44 +78,44 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
   const searchParams = useSearchParams()
   const pathname = usePathname()
   const { organizationId } = useOrganizationScopeDetail()
-  const { payload: chrome } = useBackendChrome()
+  const { payload: chrome, isReady: isChromeReady = true } = useBackendChrome()
   const grantedFeatures = chrome?.grantedFeatures
-  const canManagePerson = hasFeature(grantedFeatures, 'customers.people.manage')
-  const canViewInteractions = hasFeature(grantedFeatures, 'customers.interactions.view')
-  const canManageInteractions = hasFeature(grantedFeatures, 'customers.interactions.manage')
-  const canViewActivities = hasFeature(grantedFeatures, 'customers.activities.view')
-  const canViewRoles = hasFeature(grantedFeatures, 'customers.roles.view')
-  const canViewCompanies = hasFeature(grantedFeatures, 'customers.companies.view')
-  const canManageCompanies = hasFeature(grantedFeatures, 'customers.companies.manage')
-  const canViewDeals = hasFeature(grantedFeatures, 'customers.deals.view')
-  const canManageDeals = hasFeature(grantedFeatures, 'customers.deals.manage')
-  const canManageActivities = hasFeature(grantedFeatures, 'customers.activities.manage')
-  const canViewFiles = hasFeature(grantedFeatures, 'attachments.view')
-  const canManageFiles = hasFeature(grantedFeatures, 'attachments.manage')
-  const canViewHistory = hasFeature(grantedFeatures, 'audit_logs.view_self')
-  const canManageSettings = hasFeature(grantedFeatures, 'customers.settings.manage')
-  const canManageCustomFields = canManagePerson && hasFeature(grantedFeatures, 'entities.definitions.manage')
-  const canSendMessage = hasFeature(grantedFeatures, 'messages.compose')
-  const canComposeEmail = hasFeature(grantedFeatures, 'customers.email.compose')
-  const canConnectMailbox = hasFeature(grantedFeatures, 'communication_channels.connect_user_channel')
+  const canManagePerson = isChromeReady && hasFeature(grantedFeatures, 'customers.people.manage')
+  const canViewInteractions = isChromeReady && hasFeature(grantedFeatures, 'customers.interactions.view')
+  const canManageInteractions = isChromeReady && hasFeature(grantedFeatures, 'customers.interactions.manage')
+  const canViewActivities = isChromeReady && hasFeature(grantedFeatures, 'customers.activities.view')
+  const canViewRoles = isChromeReady && hasFeature(grantedFeatures, 'customers.roles.view')
+  const canViewCompanies = isChromeReady && hasFeature(grantedFeatures, 'customers.companies.view')
+  const canManageCompanies = isChromeReady && hasFeature(grantedFeatures, 'customers.companies.manage')
+  const canViewDeals = isChromeReady && hasFeature(grantedFeatures, 'customers.deals.view')
+  const canManageDeals = isChromeReady && hasFeature(grantedFeatures, 'customers.deals.manage')
+  const canManageActivities = isChromeReady && hasFeature(grantedFeatures, 'customers.activities.manage')
+  const canViewFiles = isChromeReady && hasFeature(grantedFeatures, 'attachments.view')
+  const canManageFiles = isChromeReady && hasFeature(grantedFeatures, 'attachments.manage')
+  const canViewHistory = isChromeReady && hasFeature(grantedFeatures, 'audit_logs.view_self')
+  const canManageSettings = isChromeReady && hasFeature(grantedFeatures, 'customers.settings.manage')
+  const canSendMessage = isChromeReady && hasFeature(grantedFeatures, 'messages.compose')
+  const canComposeEmail = isChromeReady && hasFeature(grantedFeatures, 'customers.email.compose')
+  const canConnectMailbox = isChromeReady && hasFeature(grantedFeatures, 'communication_channels.connect_user_channel')
+  const canShareConversation = isChromeReady && hasFeature(grantedFeatures, 'customers.email.share_conversation')
   const isMobile = useIsMobile()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
 
   const detailTranslator = React.useMemo(() => createTranslatorWithFallback(t), [t])
 
-
-  const formSchema = React.useMemo(() => createPersonEditSchema(), [])
-  const fields = React.useMemo(() => createPersonEditFields(t, {
-    canManageDictionaries: canManagePerson && canManageSettings,
-    canViewCompanies,
-    canManageCompanies: canManagePerson && canManageCompanies,
-  }), [t, canManagePerson, canManageSettings, canViewCompanies, canManageCompanies])
-
   const [data, setData] = React.useState<PersonDetailOverview | null>(null)
   const recordAccess = useRecordAccess(data?.person)
   const canEditPerson = canManagePerson && recordAccess.canEdit
+  const canManageCustomFields = canEditPerson && isChromeReady && hasFeature(grantedFeatures, 'entities.definitions.manage')
+  const formSchema = React.useMemo(() => createPersonEditSchema(), [])
+  const fields = React.useMemo(() => createPersonEditFields(t, {
+    canManageDictionaries: canEditPerson && canManageSettings,
+    canViewCompanies,
+    canManageCompanies: canEditPerson && canManageCompanies,
+  }), [t, canEditPerson, canManageSettings, canViewCompanies, canManageCompanies])
   const useCanonicalInteractions = data?.interactionMode === 'canonical'
-  const canViewLegacyTasks = !useCanonicalInteractions && hasFeature(grantedFeatures, 'customers.view')
+  const canViewActivityTab = canViewInteractions || (!useCanonicalInteractions && canViewActivities)
+  const canViewLegacyTasks = isChromeReady && !useCanonicalInteractions && hasFeature(grantedFeatures, 'customers.view')
   const canViewTasks = canViewInteractions || canViewLegacyTasks
   // Mirror the latest `data` into a ref so save handlers always read the current
   // optimistic-lock token (`person.updatedAt`) instead of the value captured in
@@ -247,10 +251,15 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     [currentPersonId, data, isDirty, isSaving, id, mutationContextId, retryLastMutation],
   )
   const runMutationWithContext = React.useCallback(
-    async <T,>(operation: () => Promise<T>, mutationPayload?: Record<string, unknown>): Promise<T> => {
+    async <T,>(
+      operation: () => Promise<T>,
+      mutationPayload?: Record<string, unknown>,
+      onSuccess?: () => void | Promise<void>,
+    ): Promise<T> => {
       return runMutation({
         operation,
         mutationPayload,
+        onSuccess,
         context: injectionContext,
       })
     },
@@ -350,28 +359,33 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     [injectedTabIds, searchParams],
   )
   const [selectedTab, setSelectedTab] = React.useState<PersonTabId>(initialTab)
-  const hiddenTabIds = React.useMemo(() => [
-    ...(!canViewInteractions ? ['activities'] : []),
-    ...(!canViewTasks ? ['tasks'] : []),
-    ...(!canViewCompanies ? ['companies'] : []),
-    ...(!canViewDeals ? ['deals'] : []),
-    ...(!canViewActivities ? ['addresses'] : []),
-    ...(!canViewFiles ? ['files'] : []),
-    ...(!canViewHistory ? ['changelog'] : []),
-  ], [canViewInteractions, canViewTasks, canViewCompanies, canViewDeals, canViewActivities, canViewFiles, canViewHistory])
-  const activeTab = hiddenTabIds.includes(selectedTab)
-    ? (canViewInteractions ? 'activities' : 'emails')
+  const hiddenTabIds = React.useMemo(() => {
+    if (!isChromeReady) return []
+    return [
+      ...(!canViewActivityTab ? ['activities'] : []),
+      ...(!canViewTasks ? ['tasks'] : []),
+      ...(!canViewCompanies ? ['companies'] : []),
+      ...(!canViewDeals ? ['deals'] : []),
+      ...(!canViewActivities ? ['addresses'] : []),
+      ...(!canViewFiles ? ['files'] : []),
+      ...(!canViewHistory ? ['changelog'] : []),
+    ]
+  }, [isChromeReady, canViewActivityTab, canViewTasks, canViewCompanies, canViewDeals, canViewActivities, canViewFiles, canViewHistory])
+  const activeTab = isChromeReady && hiddenTabIds.includes(selectedTab)
+    ? (canViewActivityTab ? 'activities' : 'emails')
     : selectedTab
 
   React.useEffect(() => {
     setSelectedTab(initialTab)
   }, [initialTab])
 
-  const isActivityTabActive = canViewInteractions && activeTab === 'activities'
+  const isActivityTabActive = isChromeReady && canViewActivityTab && activeTab === 'activities'
+  const canLoadPlannedActivities = isChromeReady && canViewInteractions && activeTab === 'activities'
   React.useEffect(() => {
-    if (!isActivityTabActive) return
+    if (!canLoadPlannedActivities) return
     void loadPlannedActivities({ cache: true })
-  }, [isActivityTabActive, loadPlannedActivities])
+  }, [canLoadPlannedActivities, loadPlannedActivities])
+  useInteractionUndoRefresh(canLoadPlannedActivities ? undefined : reloadAfterActivityChange, 'customers.people-v2')
 
   const handleTabChange = React.useCallback(
     (tab: PersonTabId) => {
@@ -393,7 +407,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
 
   // Section action (for tabs that expose add/create buttons)
   const handleSectionActionChange = React.useCallback((action: SectionAction | null) => {
-    setSectionAction((prev) => (action !== null ? action : prev))
+    setSectionAction(action)
   }, [])
 
   React.useEffect(() => {
@@ -567,6 +581,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
             actions={<InjectionSpot spotId={extensionPoints.hosts.personHeaderActions.spotId} context={injectionContext} data={data} disabled={isSaving} />}
             data={data}
             createdByUserId={data.person.createdByUserId}
+            createdByName={data.person.createdByName}
             onTagsChange={handleTagsChange}
             tagsSectionControllerRef={tagsSectionControllerRef}
             onSave={handleHeaderSave}
@@ -631,6 +646,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                 activeTab={activeTab}
                 onTabChange={handleTabChange}
                 isLoadingInjectedTabs={injectedTabsLoading}
+                isAccessReady={isChromeReady}
                 hiddenTabIds={hiddenTabIds}
                 injectedTabs={injectedTabs.map((tab) => ({ id: tab.id, label: tab.label, icon: tab.icon, priority: tab.priority }))}
                 activitiesCount={interactionCount}
@@ -661,6 +677,8 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                         runGuardedMutation={runMutationWithContext}
                         refreshKey={activityRefreshKey}
                         useCanonicalInteractions={useCanonicalInteractions}
+                        canManage={canManageInteractions}
+                        canViewInteractions={canViewInteractions}
                         canViewLegacyActivities={canViewActivities}
                         addActionLabel={t('customers.people.detail.activities.add', 'Log activity')}
                         emptyState={{
@@ -679,11 +697,12 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                         defaultRecipient={data.person?.primaryEmail ?? null}
                         canCompose={canComposeEmail}
                         canConnectMailbox={canConnectMailbox}
+                        canShareConversation={canShareConversation}
                       />
                     )
                   }
 
-                  if (activeTab === 'deals') {
+                  if (activeTab === 'deals' && canViewDeals) {
                     return (
                       <DealsSection
                         scope={dealsScope}
@@ -716,7 +735,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                     )
                   }
 
-                  if (activeTab === 'addresses') {
+                  if (activeTab === 'addresses' && canViewActivities) {
                     return (
                       <AddressesSection
                         entityId={personId}
@@ -734,11 +753,10 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                     )
                   }
 
-                  if (activeTab === 'tasks') {
+                  if (activeTab === 'tasks' && canViewTasks) {
                     return (
                       <TasksSection
                         entityId={personId}
-                        initialTasks={[]}
                         useLegacyReadEndpoint={!canViewInteractions}
                         readOnly={!canManageInteractions}
                         useCanonicalInteractions={useCanonicalInteractions}
@@ -759,7 +777,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                     )
                   }
 
-                  if (activeTab === 'files') {
+                  if (activeTab === 'files' && canViewFiles) {
                     return (
                       <AttachmentsSection
                         entityId={E.customers.customer_entity}
@@ -770,7 +788,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                     )
                   }
 
-                  if (activeTab === 'changelog') {
+                  if (activeTab === 'changelog' && canViewHistory) {
                     return <ChangelogTab entityId={personId} entityType="person" />
                   }
 
@@ -808,6 +826,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
             open={scheduleDialogOpen}
             onClose={() => { setScheduleDialogOpen(false); setScheduleEditData(null) }}
             entityId={personId}
+            organizationId={data.person.organizationId ?? null}
             entityName={personName}
             companyName={scheduleDialogCompanyName}
             entityType="person"

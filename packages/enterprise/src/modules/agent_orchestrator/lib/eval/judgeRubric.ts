@@ -69,9 +69,8 @@ export const judgeRubricSchema = z.object({
 export type JudgeRubric = z.infer<typeof judgeRubricSchema>
 
 /**
- * Accepts BOTH the pre-Phase-3 shape (`{ rubric: string }`, which is what the
- * seeded `llm_judge_helpfulness` assertion and every user-authored judge row
- * hold) and the full rubric. A legacy row is lifted into an equivalent binary
+ * Accepts BOTH the string shape (`{ rubric: string }`, which user-authored judge
+ * rows and eval-set files may hold) and the full rubric. A legacy row is lifted into an equivalent binary
  * rubric rather than rejected, so upgrading does not silently disable judges.
  */
 export function normalizeJudgeRubric(raw: unknown, fallbackText: string): JudgeRubric | null {

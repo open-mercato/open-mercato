@@ -5,6 +5,7 @@ import { withScopedPayload, type ScopedContext } from '@open-mercato/shared/lib/
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 
 export const AVAILABILITY_POLICY_ORGANIZATION_REQUIRED_MESSAGE = {
@@ -48,7 +49,7 @@ export function withAvailabilityReadScope(handler: (request: Request) => Promise
       if (error.body.code !== INVALID_ORGANIZATION_SELECTION) throw error
       return Response.json(error.body, {
         status: error.status,
-        headers: { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' },
+        headers: { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` },
       })
     }
   }

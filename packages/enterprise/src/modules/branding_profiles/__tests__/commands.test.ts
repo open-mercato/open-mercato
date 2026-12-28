@@ -490,13 +490,14 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
     expect(isActionLogReplayEligible({ executionState: 'done', undoToken: 'tok', deletedAt: null })).toBe(true)
     expect(isActionLogReplayEligible({ executionState: 'undoing', undoToken: 'tok', deletedAt: null })).toBe(true)
     expect(isActionLogReplayEligible({ executionState: 'undone', undoToken: null, deletedAt: null })).toBe(true)
+    expect(isActionLogReplayEligible({ executionState: 'redoing', undoToken: null, deletedAt: null })).toBe(true)
     expect(isActionLogReplayEligible({ executionState: 'done', undoToken: null, deletedAt: null })).toBe(false)
     expect(isActionLogReplayEligible({ executionState: 'redone', undoToken: null, deletedAt: null })).toBe(false)
     expect(isActionLogReplayEligible({ executionState: 'failed', undoToken: 'tok', deletedAt: null })).toBe(false)
     expect(isActionLogReplayEligible({ executionState: 'done', undoToken: 'tok', deletedAt: new Date() })).toBe(false)
   })
 
-  it('retains >30-day assets referenced by profiles or replayable undo/redo snapshots and deletes only unreferenced expired assets', async () => {
+  it.each(['done', 'redoing'] as const)('retains aged assets referenced by profiles or %s replay snapshots', async (executionState) => {
     const oldDate = new Date(Date.now() - 400 * 24 * 60 * 60 * 1000) // > 1 year old
     const deletedIds: string[] = []
     const mockEm = {
@@ -517,8 +518,8 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
             // Fresh replayable snapshot protecting a year-old replaced logo
             {
               id: 'log-replayable',
-              executionState: 'done',
-              undoToken: 'undo-123',
+              executionState,
+              undoToken: executionState === 'done' ? 'undo-123' : null,
               deletedAt: null,
               snapshotBefore: { logoLightAssetId: ASSET_OLD_PROTECTED },
               snapshotAfter: null,
@@ -561,7 +562,7 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
       resourceKind: 'branding_profiles.profile',
       deletedAt: null,
       $or: [
-        { executionState: { $in: ['undoing', 'undone'] } },
+        { executionState: { $in: ['undoing', 'undone', 'redoing'] } },
         { executionState: 'done', undoToken: { $ne: null } },
       ],
     })

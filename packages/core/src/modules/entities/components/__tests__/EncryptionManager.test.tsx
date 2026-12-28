@@ -20,7 +20,6 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() })
 jest.mock('@open-mercato/ui/backend/utils/customFieldDefs', () => ({
   useCustomFieldDefs: () => ({ data: [], isLoading: false }),
 }))
-jest.mock('#generated/entity-fields-registry', () => ({ getEntityFields: () => ({ body: 'body' }) }))
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => {
   const { surfaceRecordConflict } = jest.requireActual('@open-mercato/ui/backend/conflicts')
   return {

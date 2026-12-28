@@ -1,16 +1,19 @@
 "use client"
 
 import * as React from 'react'
-import { ChevronRight, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { CheckCheck, ChevronRight, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import type { GuardrailCheckView, IntegrityOutcomeView } from '../types'
-import { guardrailKindLabelKey } from '../guardrailEvidence'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import type { GuardrailCheckView, IntegrityOutcomeView, RunReviewDetailView } from '../types'
+import { guardrailKindLabelKey, humanizeRuleId } from '../guardrailEvidence'
 import { InspectorCard } from './InspectorCard'
+import { RunReviewSummaryBlock } from './ReviewAcknowledgementDialog'
 import { diffStructures, type StructuralChangeKind } from './structuralDiff'
 
 /**
@@ -129,21 +132,70 @@ function RawOutputDiff({
   )
 }
 
+/** Rule id → authored label, from the agent definition (best-effort; empty on failure). */
+function useIntegrityRuleLabels(agentId: string | null, enabled: boolean): Record<string, string> {
+  const scopeVersion = useOrganizationScopeVersion()
+  const [labels, setLabels] = React.useState<Record<string, string>>({})
+  React.useEffect(() => {
+    if (!agentId || !enabled) {
+      setLabels({})
+      return
+    }
+    let cancelled = false
+    void apiCall<{ integrityRules?: Array<{ id?: unknown; label?: unknown }> }>(
+      `/api/agent_orchestrator/agents/${encodeURIComponent(agentId)}`,
+      undefined,
+      { fallback: {} },
+    ).then((call) => {
+      if (cancelled) return
+      if (!call.ok) {
+        setLabels({})
+        return
+      }
+      const next: Record<string, string> = {}
+      for (const rule of call.result?.integrityRules ?? []) {
+        if (typeof rule.id === 'string' && typeof rule.label === 'string' && rule.label.trim()) next[rule.id] = rule.label
+      }
+      setLabels(next)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [agentId, enabled, scopeVersion])
+  return labels
+}
+
 export function GuardrailsCard({
   checks,
   runId,
+  agentId = null,
   integrityOutcome = null,
   rawOutputKey = null,
   returnedOutput = null,
+  review = null,
+  isReviewEligible = false,
+  canAcknowledgeReview = false,
+  onMarkReviewed,
 }: {
   checks: GuardrailCheckView[]
   runId: string
+  /** The run's agent — its integrity rule labels title the integrity checks. */
+  agentId?: string | null
   integrityOutcome?: IntegrityOutcomeView | null
   rawOutputKey?: string | null
   returnedOutput?: unknown
+  review?: RunReviewDetailView | null
+  isReviewEligible?: boolean
+  canAcknowledgeReview?: boolean
+  onMarkReviewed?: () => void
 }) {
   const t = useT()
   const [openId, setOpenId] = React.useState<string | null>(null)
+  const ruleLabels = useIntegrityRuleLabels(agentId, checks.some((check) => check.ruleId != null))
+  const titleOf = (check: GuardrailCheckView): string => {
+    if (check.ruleId) return ruleLabels[check.ruleId] ?? humanizeRuleId(check.ruleId)
+    return t(guardrailKindLabelKey(check.kind), check.kind)
+  }
   const passedCount = checks.filter((check) => check.result === 'pass').length
   const rawOutputUnavailable = !rawOutputKey && checks.some((check) => check.rawOutputStatus === 'storage_unavailable')
   return (
@@ -159,7 +211,7 @@ export function GuardrailsCard({
       }
     >
       {integrityOutcome ? (
-        <div className="mb-3 flex items-center justify-between gap-2 text-xs">
+        <div className="mb-3 flex items-center justify-between gap-2 text-xs" data-testid="guardrails-integrity-outcome">
           <span className="text-muted-foreground">{t('agent_orchestrator.traces.detail.integrity.outcomeLabel')}</span>
           <StatusBadge variant={INTEGRITY_OUTCOME_VARIANT[integrityOutcome]}>
             {t(`agent_orchestrator.traces.detail.integrity.outcome.${integrityOutcome}`, integrityOutcome)}
@@ -180,38 +232,53 @@ export function GuardrailsCard({
                   aria-expanded={expandable ? open : undefined}
                   onClick={() => setOpenId(open ? null : check.id)}
                   disabled={!expandable}
-                  className="flex w-full flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-left transition-colors enabled:hover:bg-muted/40"
+                  className="flex w-full items-start gap-2 px-3 py-2 text-left transition-colors enabled:hover:bg-muted/40"
                 >
                   {check.result === 'pass' ? (
-                    <ShieldCheck className="size-4 shrink-0 text-status-success-text" />
+                    <ShieldCheck className="mt-0.5 size-4 shrink-0 text-status-success-text" />
                   ) : (
                     <ShieldAlert
-                      className={`size-4 shrink-0 ${check.result === 'block' ? 'text-status-error-text' : 'text-status-warning-text'}`}
+                      className={`mt-0.5 size-4 shrink-0 ${check.result === 'block' ? 'text-status-error-text' : 'text-status-warning-text'}`}
                     />
                   )}
-                  <span className="min-w-24 flex-1 truncate text-xs font-medium text-foreground" title={check.kind}>
-                    {t(guardrailKindLabelKey(check.kind), check.kind)}
-                  </span>
-                  {check.ruleId ? (
-                    <span
-                      className="max-w-32 shrink truncate rounded-md border border-border px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
-                      title={t('agent_orchestrator.traces.detail.integrity.ruleId', undefined, { ruleId: check.ruleId })}
-                    >
-                      {check.ruleId}
+                  <span className="min-w-0 flex-1 space-y-1">
+                    <span className="flex items-start justify-between gap-2">
+                      <span className="min-w-0 break-words text-sm font-medium text-foreground">
+                        {titleOf(check)}
+                      </span>
+                      <StatusBadge variant={GUARDRAIL_RESULT_VARIANT[check.result]}>
+                        {t(`agent_orchestrator.traces.detail.guardrailResult.${check.result}`, check.result)}
+                      </StatusBadge>
                     </span>
-                  ) : null}
-                  <span className="shrink-0 rounded-md border border-border bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                    {t(`agent_orchestrator.traces.detail.guardrailPhase.${check.phase}`, check.phase)}
+                    <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                      {check.ruleId ? <span>{t(guardrailKindLabelKey(check.kind), check.kind)}</span> : null}
+                      <span className="rounded-md border border-border bg-muted px-1.5 py-0.5">
+                        {t(`agent_orchestrator.traces.detail.guardrailPhase.${check.phase}`, check.phase)}
+                      </span>
+                      {check.holdsAutoApproval ? (
+                        <StatusBadge variant="warning">{t('agent_orchestrator.traces.detail.integrity.holdsApproval')}</StatusBadge>
+                      ) : null}
+                      {check.outcome === 'needs_review' || check.outcome === 'not_applicable' ? (
+                        <StatusBadge variant={INTEGRITY_OUTCOME_VARIANT[check.outcome]}>
+                          {t(`agent_orchestrator.traces.detail.integrity.outcome.${check.outcome}`, check.outcome)}
+                        </StatusBadge>
+                      ) : null}
+                      {check.shadow ? (
+                        <StatusBadge variant="neutral">{t('agent_orchestrator.traces.detail.integrity.shadow')}</StatusBadge>
+                      ) : null}
+                      {check.ruleId ? (
+                        <code
+                          className="min-w-0 max-w-full truncate font-mono"
+                          title={t('agent_orchestrator.traces.detail.integrity.ruleId', undefined, { ruleId: check.ruleId })}
+                        >
+                          {check.ruleId}
+                        </code>
+                      ) : null}
+                    </span>
                   </span>
-                  {check.holdsAutoApproval ? (
-                    <StatusBadge variant="warning">{t('agent_orchestrator.traces.detail.integrity.holdsApproval')}</StatusBadge>
-                  ) : null}
-                  <StatusBadge variant={GUARDRAIL_RESULT_VARIANT[check.result]}>
-                    {t(`agent_orchestrator.traces.detail.guardrailResult.${check.result}`, check.result)}
-                  </StatusBadge>
                   {expandable ? (
                     <ChevronRight
-                      className={`size-4 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-90' : ''}`}
+                      className={`mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-90' : ''}`}
                     />
                   ) : null}
                 </button>
@@ -252,6 +319,27 @@ export function GuardrailsCard({
         <p className="mt-4 border-t border-border pt-4 text-xs text-muted-foreground">
           {t('agent_orchestrator.traces.detail.integrity.rawUnavailable')}
         </p>
+      ) : null}
+      {review ? (
+        <div className="mt-4 border-t border-border pt-4">
+          <RunReviewSummaryBlock review={review} testId="guardrails-review-summary" />
+        </div>
+      ) : isReviewEligible && canAcknowledgeReview && onMarkReviewed ? (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
+          <span className="text-xs text-muted-foreground">
+            {t('agent_orchestrator.traces.detail.review.pendingHint')}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onMarkReviewed}
+            data-testid="guardrails-mark-reviewed"
+          >
+            <CheckCheck className="size-4" />
+            {t('agent_orchestrator.traces.detail.review.actionMarkReviewed')}
+          </Button>
+        </div>
       ) : null}
     </InspectorCard>
   )

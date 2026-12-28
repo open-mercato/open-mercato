@@ -162,7 +162,7 @@ describe('SSO account authority enforcement', () => {
     expect(emitSsoEvent).toHaveBeenCalledTimes(1)
     expect(emitSsoEvent).toHaveBeenCalledWith(flow === 'email' ? 'sso.identity.linked' : 'sso.identity.created', {
       id: 'identity-created', tenantId: 'tenant-1', organizationId: 'org-1',
-    })
+    }, { tenantId: 'tenant-1', organizationId: 'org-1' })
     expect(jest.mocked(emitSsoEvent).mock.invocationCallOrder[0]).toBeGreaterThan(committed.mock.invocationCallOrder[0])
   })
 
@@ -187,5 +187,32 @@ describe('SSO account authority enforcement', () => {
     } finally {
       process.off('unhandledRejection', onUnhandledRejection)
     }
+  })
+
+  it.each([
+    'system+communication_channels@tenant-1.local',
+    'system+communication_channels@11111111-1111-4111-8111-111111111111.local',
+    'employee@tenant-1.local',
+    'principal+wf+org@agent.internal',
+  ])('refuses reserved internal email %s during SSO sign-in (#13873)', async (reservedEmail) => {
+    const { config, em, service, authorization } = fixture(false)
+    config.allowedDomains = ['tenant-1.local', '11111111-1111-4111-8111-111111111111.local', 'agent.internal']
+
+    await expect(
+      service.resolveUser(config, { ...payload, email: reservedEmail }, ''),
+    ).rejects.toThrow('reserved for internal system use')
+
+    expect(authorization.authorizeAccount).not.toHaveBeenCalled()
+    expect(em.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses SSO sign-in into a pre-linked non-human or reserved-email user (#13873)', async () => {
+    const { config, user, em, service, authorization } = fixture(true)
+    user.kind = 'service'
+
+    await expect(service.resolveUser(config, payload, '')).rejects.toThrow('reserved or non-human account')
+
+    expect(authorization.authorizeAccount).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
   })
 })

@@ -1,9 +1,38 @@
-const RESERVED_HEADER_PREFIX = 'webhook-'
-const RESERVED_HEADER_NAMES = new Set(['content-type'])
+const RESERVED_HEADER_PREFIXES = ['webhook-', 'proxy-']
+const RESERVED_HEADER_NAMES = new Set([
+  'content-type',
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'upgrade',
+  'te',
+  'trailer',
+])
+
+export const MAX_WEBHOOK_CUSTOM_HEADERS = 20
+export const MAX_WEBHOOK_CUSTOM_HEADER_NAME_BYTES = 128
+export const MAX_WEBHOOK_CUSTOM_HEADER_VALUE_BYTES = 2048
+
+const RFC_7230_HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const INVALID_HEADER_VALUE_PATTERN = /[\r\n\0]/
 
 export function isReservedWebhookCustomHeader(name: string): boolean {
   const normalized = name.trim().toLowerCase()
-  return normalized.startsWith(RESERVED_HEADER_PREFIX) || RESERVED_HEADER_NAMES.has(normalized)
+  return RESERVED_HEADER_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+    || RESERVED_HEADER_NAMES.has(normalized)
+}
+
+export function isValidWebhookCustomHeaderName(name: string): boolean {
+  if (!name || name.trim() !== name) return false
+  if (Buffer.byteLength(name, 'utf8') > MAX_WEBHOOK_CUSTOM_HEADER_NAME_BYTES) return false
+  return RFC_7230_HEADER_NAME_PATTERN.test(name)
+}
+
+export function isValidWebhookCustomHeaderValue(value: string): boolean {
+  if (Buffer.byteLength(value, 'utf8') > MAX_WEBHOOK_CUSTOM_HEADER_VALUE_BYTES) return false
+  return !INVALID_HEADER_VALUE_PATTERN.test(value)
 }
 
 export function sanitizeWebhookCustomHeaders(
@@ -11,18 +40,22 @@ export function sanitizeWebhookCustomHeaders(
 ): Record<string, string> {
   if (!customHeaders) return {}
   return Object.fromEntries(
-    Object.entries(customHeaders).filter(([name]) => !isReservedWebhookCustomHeader(name)),
+    Object.entries(customHeaders)
+      .filter(([name, value]) => {
+        const trimmedName = name.trim()
+        return typeof value === 'string'
+          && !isReservedWebhookCustomHeader(trimmedName)
+          && isValidWebhookCustomHeaderName(trimmedName)
+          && isValidWebhookCustomHeaderValue(value)
+      })
+      .map(([name, value]) => [name.trim(), value]),
   )
 }
 
 export const WEBHOOK_REDACTED_HEADER_VALUE = '••••••••'
 
-const CREDENTIAL_HEADER_NAME_PATTERN = /(auth|token|secret|pass|pwd|key|credential|sig|hmac|session|cookie|jwt|bearer|private)/i
-const CREDENTIAL_HEADER_VALUE_PATTERN = /^(?:(?:bearer|basic|digest|token)\s|eyJ|sk_(?:live|test)_|rk_(?:live|test)_|gh[pousr]_|github_pat_|xox[abpr]-|glpat-)/i
-
-export function isCredentialWebhookHeader(name: string, value?: string | null): boolean {
-  if (CREDENTIAL_HEADER_NAME_PATTERN.test(name.trim())) return true
-  return typeof value === 'string' && CREDENTIAL_HEADER_VALUE_PATTERN.test(value.trim())
+export function isCredentialWebhookHeader(_name: string, _value?: string | null): boolean {
+  return true
 }
 
 export function redactWebhookCustomHeaders(

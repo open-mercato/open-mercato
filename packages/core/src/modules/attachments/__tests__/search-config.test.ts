@@ -4,7 +4,6 @@ import type { SearchBuildContext } from '@open-mercato/shared/modules/search'
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
     translate: (key: string, fallback: string) => {
-      if (key === 'attachments.search.badge.section') return 'Localized section'
       if (key === 'attachments.search.fallback.title') return 'Localized fallback'
       return fallback
     },
@@ -161,7 +160,6 @@ describe('attachments document section search config', () => {
         title: '§8.12 Refund window (pp. 14–15)',
         subtitle: 'rulebook.pdf',
         icon: 'file-text',
-        badge: 'Localized section',
       })
       expect(source?.checksumSource).toEqual({ textSha256: 'a'.repeat(16), engineVersion: 3, fileName: 'rulebook.pdf' })
     })
@@ -198,7 +196,6 @@ describe('attachments document section search config', () => {
       title: '§8.12 Refund window (pp. 14–15)',
       subtitle: 'rulebook.pdf',
       icon: 'file-text',
-      badge: 'Localized section',
     })
     const fallback = await sectionEntity.formatResult?.(buildContext(engine, {
       record: sectionRecord({ number_label: null, heading: null, page_start: null, page_end: null }),

@@ -1,4 +1,5 @@
 const mockCreateNotification = jest.fn()
+const mockCanReadTarget = jest.fn()
 
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationBuilder', () => ({
   buildNotificationFromType: jest.fn((_type: unknown, input: unknown) => input),
@@ -21,6 +22,7 @@ import handle from '../conflict-detected-notification'
 describe('record_locks conflict detected notification subscriber', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockCanReadTarget.mockResolvedValue(true)
   })
 
   test('uses changed fields from the exact resource scope', async () => {
@@ -29,7 +31,9 @@ describe('record_locks conflict detected notification subscriber', () => {
         'entity.displayName': { from: 'Acme Before', to: 'Acme Incoming' },
       },
     })
-    const resolve = jest.fn(() => ({ findResourceHistoryById }))
+    const resolve = jest.fn((name: string) => name === 'recordLockService'
+      ? { canReadTarget: mockCanReadTarget }
+      : { findResourceHistoryById })
 
     await handle(
       {
@@ -72,7 +76,9 @@ describe('record_locks conflict detected notification subscriber', () => {
       organizationId: null,
       conflictActorUserId: 'owner-1',
       incomingActionLogId: 'log-1',
-    }, { resolve: jest.fn() })
+    }, {
+      resolve: (name: string) => name === 'recordLockService' ? { canReadTarget: mockCanReadTarget } : undefined,
+    })
 
     expect(mockCreateNotification).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -81,5 +87,23 @@ describe('record_locks conflict detected notification subscriber', () => {
       }),
       { tenantId: 'tenant-1', organizationId: null },
     )
+  })
+
+  test('skips history and delivery when the recipient cannot read the target', async () => {
+    mockCanReadTarget.mockResolvedValue(false)
+    const resolve = jest.fn(() => ({ canReadTarget: mockCanReadTarget }))
+
+    await handle({
+      conflictId: 'conflict-1',
+      resourceKind: 'customers.company',
+      resourceId: 'company-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      conflictActorUserId: 'owner-1',
+      incomingActionLogId: 'log-1',
+    }, { resolve })
+
+    expect(resolve).not.toHaveBeenCalledWith('actionLogHistoryService', expect.anything())
+    expect(mockCreateNotification).not.toHaveBeenCalled()
   })
 })

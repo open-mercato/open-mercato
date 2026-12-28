@@ -57,6 +57,7 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldValues', () => ({
 
 jest.mock('../optimisticLock', () => ({
   handleSectionMutationError: () => false,
+  salesDocumentMutationVersion: ({ updatedAt }: { updatedAt?: string | null }) => updatedAt,
 }))
 
 jest.mock('@open-mercato/ui/hooks/useDialogKeyHandler', () => ({

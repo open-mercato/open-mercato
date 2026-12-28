@@ -11,6 +11,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { ScopeFields, type PolicyScope } from '../ScopeFields'
+import { isUuid } from '../ScopePickers'
 import { ResolutionPreviewPanel } from '../ResolutionPreviewPanel'
 import { buildPolicyFieldGroups } from '../formGroups'
 import { findIntegerFieldAboveMax, toIsoDateTimeOrNull } from '../policyPayload'
@@ -130,9 +131,9 @@ export default function AvailabilityPolicyEditPage({ params }: { params?: { id?:
         <div className="space-y-4">
           <ScopeFields value={scope} onChange={setScope} disabled={!canManage} />
           <ResolutionPreviewPanel
-            productId={scope.productId}
-            variantId={scope.variantId || null}
-            storeId={scope.storeId || null}
+            productId={isUuid(scope.productId) ? scope.productId : ''}
+            variantId={isUuid(scope.variantId) ? scope.variantId : null}
+            storeId={isUuid(scope.storeId) ? scope.storeId : null}
           />
         </div>
       )}
@@ -143,6 +144,24 @@ export default function AvailabilityPolicyEditPage({ params }: { params?: { id?:
         router.push('/backend/availability/policies')
       }}
       onSubmit={async (values) => {
+        if (scope.productId && !isUuid(scope.productId)) {
+          throw createCrudFormError(
+            t('availability.policies.form.field.productId.invalidUuid'),
+            { productId: t('availability.policies.form.field.productId.invalidUuid') },
+          )
+        }
+        if (scope.variantId && !isUuid(scope.variantId)) {
+          throw createCrudFormError(
+            t('availability.policies.form.field.variantId.invalidUuid'),
+            { variantId: t('availability.policies.form.field.variantId.invalidUuid') },
+          )
+        }
+        if (scope.storeId && !isUuid(scope.storeId)) {
+          throw createCrudFormError(
+            t('availability.policies.form.field.storeId.invalidUuid'),
+            { storeId: t('availability.policies.form.field.storeId.invalidUuid') },
+          )
+        }
         if (scope.variantId && !scope.productId) {
           throw createCrudFormError(
             t('availability.policies.errors.variantRequiresProduct'),

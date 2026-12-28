@@ -40,6 +40,7 @@ test('TC-DATAEXIT-011: expiry and upload recovery respect cancellation, retentio
       await client.query(`create table "${schema}".data_exit_parts (like public.data_exit_parts including all)`)
       await client.query(`create table "${schema}".data_exit_part_files (like public.data_exit_part_files including all)`)
       await client.query(`create table "${schema}".data_exit_run_items (like public.data_exit_run_items including all)`)
+      await client.query(`create table "${schema}".encryption_maps (like public.encryption_maps including all)`)
     })
     const expiryConnection = await openConnection()
     connections.push(expiryConnection)

@@ -51,9 +51,12 @@ it('serializes all four existing products API reference fields as fixed4 without
       if (key === 'em') return requestEm
       if (key === 'catalogPricingService') return { resolvePriceMany: async () => [price] }
       if (key === 'catalogOmnibusService') return service
+      if (key === 'rbacService') return {
+        loadOrganizationAcls: async () => new Map([['org-1', { features: ['catalog.pricing.view'] }]]),
+      }
       throw new Error(`[internal] unexpected resolve ${key}`)
     } },
-    auth: { tenantId: 'tenant-1', orgId: 'org-1' }, selectedOrganizationId: 'org-1',
+    auth: { sub: 'pricing-viewer', tenantId: 'tenant-1', orgId: 'org-1' }, selectedOrganizationId: 'org-1',
     organizationIds: ['org-1'], query: {},
   } as unknown as CrudCtx
   const payload: { items: Array<{ id: string; omnibus?: OmnibusBlock }> } = { items: [{ id: 'product-1' }] }

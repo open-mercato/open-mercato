@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { Role, User, UserConsent } from '@open-mercato/core/modules/auth/data/entities'
 
 const mockGetAuthFromRequest = jest.fn()
@@ -51,7 +52,13 @@ type MockCrudAction = {
   mapInput?: (args: {
     parsed: Record<string, unknown>
     raw: Record<string, unknown>
-    ctx: { request: Request; container: typeof mockContainer; auth: unknown }
+    ctx: {
+      request: Request
+      container: typeof mockContainer
+      auth: unknown
+      selectedOrganizationId: string | null
+      organizationScope: Awaited<ReturnType<typeof resolveOrganizationScopeForRequest>>
+    }
   }) => Promise<unknown> | unknown
   status?: number
 }
@@ -68,7 +75,13 @@ async function runMockAction(
     const raw = { body, query: Object.fromEntries(url.searchParams.entries()) }
     const parsed = action?.schema ? action.schema.parse(method === 'DELETE' ? raw : body) : (method === 'DELETE' ? raw : body)
     if (action?.mapInput) {
-      await action.mapInput({ parsed: parsed as Record<string, unknown>, raw, ctx: { request, container: mockContainer, auth } })
+      const organizationScope = await resolveOrganizationScopeForRequest({
+        container: mockContainer, auth, request,
+      })
+      await action.mapInput({
+        parsed: parsed as Record<string, unknown>, raw,
+        ctx: { request, container: mockContainer, auth, selectedOrganizationId: organizationScope.selectedId, organizationScope },
+      })
     }
     return new Response(JSON.stringify({ ok: true, id: 'result-id' }), {
       status: action?.status ?? 200,
@@ -226,6 +239,30 @@ describe('auth user target-ownership guards', () => {
     mockUserTargets()
     const res = await usersAclPut(jsonRequest('http://localhost/api/auth/users/acl', 'PUT', { userId: foreignUserId, features: [] }))
     expect(res.status).toBe(404)
+  })
+
+  test('tenant A admin gets 404 when PUTting an unknown user ACL (#13964)', async () => {
+    setActor()
+    mockUserTargets()
+    const res = await usersAclPut(jsonRequest('http://localhost/api/auth/users/acl', 'PUT', { userId: unknownUserId, features: [] }))
+    expect(res.status).toBe(404)
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+  })
+
+  test('tenant A admin can PUT a same-tenant user ACL (200)', async () => {
+    setActor()
+    mockUserTargets()
+    const res = await usersAclPut(jsonRequest('http://localhost/api/auth/users/acl', 'PUT', { userId: sameTenantUserId, features: [] }))
+    expect(res.status).toBe(200)
+    expect(mockCommandExecute).toHaveBeenCalledTimes(1)
+  })
+
+  test('superadmin gets 404 when PUTting an unknown user ACL (#13964)', async () => {
+    setActor({ isSuperAdmin: true, tenantId: tenantA })
+    mockUserTargets()
+    const res = await usersAclPut(jsonRequest('http://localhost/api/auth/users/acl', 'PUT', { userId: unknownUserId, features: [] }))
+    expect(res.status).toBe(404)
+    expect(mockCommandExecute).not.toHaveBeenCalled()
   })
 
   test('tenant A admin cannot read a tenant B user consents (404)', async () => {

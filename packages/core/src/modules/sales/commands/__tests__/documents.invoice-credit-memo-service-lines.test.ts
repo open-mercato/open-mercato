@@ -65,6 +65,7 @@ function buildCtx() {
     flush: jest.fn(async () => undefined),
     findOne: jest.fn(async () => null),
     find: jest.fn(async () => []),
+    clear: jest.fn(),
   }
   em.fork = jest.fn(() => em)
   const container = createContainer({ injectionMode: InjectionMode.PROXY })

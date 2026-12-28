@@ -28,6 +28,7 @@ type MessageStub = {
   visibility: 'public' | 'internal' | null
   sourceEntityType: string | null
   threadId: string | null
+  isDraft?: boolean
 }
 
 let messagesById: Record<string, MessageStub>
@@ -156,6 +157,49 @@ describe('messages attachment access resolver', () => {
       },
     }))
     expect(decision).toEqual({ ok: false, status: 404, reason: 'message_not_found' })
+  })
+
+  it('denies a named recipient and channel operator on an unsent draft while allowing the author (#13912)', async () => {
+    messagesById[messageId] = {
+      ...messagesById[messageId],
+      isDraft: true,
+      visibility: 'public',
+      sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
+      threadId: '40000000-0000-4000-8000-000000000001',
+    }
+    channelThreadAccessMock.mockResolvedValue({ canAccess: true })
+
+    // Author retains full access to draft attachments
+    expect(await resolve(buildInput({ action: 'read' }))).toEqual({ ok: true })
+    expect(await resolve(buildInput({ action: 'delete' }))).toEqual({ ok: true })
+
+    // Named recipient is denied across all actions while draft is unsent
+    const recipientBase = buildInput({
+      cache: new Map(),
+      subject: {
+        ...buildInput().subject,
+        auth: { sub: recipientId, tenantId: 'tenant-1', orgId: 'org-1' },
+      },
+    })
+    for (const action of ['read', 'render', 'metadata', 'export'] as const) {
+      expect(await resolve({ ...recipientBase, cache: new Map(), action })).toEqual({
+        ok: false,
+        status: 404,
+        reason: 'message_not_found',
+      })
+    }
+
+    // Channel-thread operator is also denied on an unsent draft
+    const operatorDecision = await resolve(buildInput({
+      cache: new Map(),
+      subject: {
+        ...buildInput().subject,
+        auth: { sub: outsiderId, tenantId: 'tenant-1', orgId: 'org-1' },
+        userFeatures: ['attachments.view', 'messages.*'],
+      },
+    }))
+    expect(operatorDecision).toEqual({ ok: false, status: 404, reason: 'message_not_found' })
+    expect(channelThreadAccessMock).not.toHaveBeenCalled()
   })
 
   it('denies a same-organization non-participant even with attachments.manage, messages.manage, or superadmin status', async () => {

@@ -8,7 +8,7 @@ import {
   type FilterOperator,
 } from '@open-mercato/shared/lib/query/advanced-filter'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
-import { CLOSED_DEAL_STATUS_LIST, expandDealStatusAliases } from './dealStatus'
+import { CLOSED_DEAL_STATUS_LIST, expandDealStatusAliases, type DealStatusVocabulary } from './dealStatus'
 import { DEAL_TYPE_FILTER_FIELD, DEAL_TYPE_SCALAR_FILTER_OPERATORS, keepScalarDealTypeFilterValuesLiteral } from './dealTypeConstants'
 import type { DealTimelineFilters } from './dealsTimelineTypes'
 
@@ -119,8 +119,8 @@ export function readDealsListUrlState(params: URLSearchParams | null | undefined
   }
 }
 
-export function closedDealStatusFilterValues(): string[] {
-  return expandDealStatusAliases([...CLOSED_DEAL_STATUS_LIST])
+export function closedDealStatusFilterValues(vocabulary?: DealStatusVocabulary): string[] {
+  return expandDealStatusAliases([...CLOSED_DEAL_STATUS_LIST], vocabulary)
 }
 
 function uniqueNonEmpty(values: readonly string[] | null | undefined): string[] {
@@ -141,13 +141,13 @@ export function halfOpenCloseDateRangeRules(from: string, to: string): FilterRul
   ]
 }
 
-export function buildDealsListFilterRules(filters: DealsListHrefFilters): FilterRuleInput[] {
+export function buildDealsListFilterRules(filters: DealsListHrefFilters, vocabulary?: DealStatusVocabulary): FilterRuleInput[] {
   const rules: FilterRuleInput[] = []
   const statuses = uniqueNonEmpty(filters.status)
   if (statuses.length) {
-    rules.push({ field: 'status', operator: 'is_any_of', value: expandDealStatusAliases(statuses) })
+    rules.push({ field: 'status', operator: 'is_any_of', value: expandDealStatusAliases(statuses, vocabulary) })
   } else if (filters.excludeClosed !== false) {
-    rules.push({ field: 'status', operator: 'is_none_of', value: closedDealStatusFilterValues() })
+    rules.push({ field: 'status', operator: 'is_none_of', value: closedDealStatusFilterValues(vocabulary) })
   }
   const owners = uniqueNonEmpty(filters.ownerUserId)
   if (owners.length) rules.push({ field: 'owner_user_id', operator: 'is_any_of', value: owners })
@@ -159,7 +159,7 @@ export function buildDealsListFilterRules(filters: DealsListHrefFilters): Filter
   return rules
 }
 
-export function buildDealsListHref(filters: DealsListHrefFilters): string {
+export function buildDealsListHref(filters: DealsListHrefFilters, vocabulary?: DealStatusVocabulary): string {
   const params = new URLSearchParams()
   const search = filters.search?.trim()
   if (search) params.set('search', search)
@@ -168,7 +168,7 @@ export function buildDealsListHref(filters: DealsListHrefFilters): string {
   if (typeof filters.hasExpectedCloseAt === 'boolean') {
     params.set('hasExpectedCloseAt', filters.hasExpectedCloseAt ? 'true' : 'false')
   }
-  const rules = buildDealsListFilterRules(filters)
+  const rules = buildDealsListFilterRules(filters, vocabulary)
   if (rules.length) {
     for (const [key, value] of Object.entries(serializeTree(makeMultiRuleTree(rules)))) {
       params.set(key, value)

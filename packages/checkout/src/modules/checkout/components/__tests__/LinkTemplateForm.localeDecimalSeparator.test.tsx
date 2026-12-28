@@ -54,7 +54,7 @@ jest.mock('../LogoUploadField', () => ({
   LogoUploadField: () => null,
 }))
 
-import { normalizeFormValues, PricingSection, PriceListEditor, toSubmittedAmount, toSubmittedAmountExact } from '../LinkTemplateForm'
+import { formatRoundedAmountsNotice, normalizeFormValues, PricingSection, PriceListEditor, toSubmittedAmount, toSubmittedAmountExact } from '../LinkTemplateForm'
 
 function renderPricingSection(initialValues: Record<string, unknown>) {
   const setValue = jest.fn()
@@ -218,6 +218,31 @@ describe('LinkTemplateForm locale decimal separator (issue #5828)', () => {
       expect(toSubmittedAmountExact('abc', 'pl-PL')).toBeNull()
       expect(toSubmittedAmountExact('', 'pl-PL')).toBeNull()
       expect(toSubmittedAmountExact(null, 'pl-PL')).toBeNull()
+    })
+  })
+
+  describe('formatRoundedAmountsNotice', () => {
+    it('formats rounded amounts with the Polish decimal comma and currency code', () => {
+      expect(
+        formatRoundedAmountsNotice(
+          [
+            { from: '1500.5', to: '1501', currencyCode: 'JPY' },
+            { from: '12.345', to: '12.35', currencyCode: 'PLN' },
+          ],
+          'pl-PL',
+        ),
+      ).toBe('1500,5 → 1501 JPY, 12,345 → 12,35 PLN')
+    })
+
+    it('formats rounded amounts with a dot in English and omits empty currency codes', () => {
+      expect(
+        formatRoundedAmountsNotice(
+          [{ from: '10.005', to: '10.01', currencyCode: null }],
+          'en-US',
+        ),
+      ).toBe('10.005 → 10.01')
+      expect(formatRoundedAmountsNotice([], 'en-US')).toBeNull()
+      expect(formatRoundedAmountsNotice(undefined, 'pl-PL')).toBeNull()
     })
   })
 })

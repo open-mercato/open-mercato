@@ -1,7 +1,29 @@
 import { z } from 'zod'
-import { isDecimalInput } from '@open-mercato/shared/lib/decimal'
+import { isDecimalInput, parseDecimal } from '@open-mercato/shared/lib/decimal'
 
 const uuid = () => z.string().uuid()
+
+export const promotionSummaryQueryWireSchema = z.object({
+  ids: z.string().max(3700).describe('Comma-separated list of up to 100 promotion IDs'),
+})
+
+export const promotionSummaryQuerySchema = promotionSummaryQueryWireSchema.extend({
+  ids: promotionSummaryQueryWireSchema.shape.ids
+    .transform((value) => value.split(','))
+    .pipe(z.array(uuid()).min(1).max(100)),
+})
+
+export const promotionSummarySchema = z.object({
+  id: uuid(),
+  useCount: z.number().int().nonnegative(),
+  ruleCount: z.number().int().nonnegative(),
+  benefitCount: z.number().int().nonnegative(),
+  codeCount: z.number().int().nonnegative(),
+  codes: z.array(z.object({ id: uuid(), name: z.string(), useCount: z.number().int().nonnegative() })).optional(),
+})
+
+export const promotionSummariesResponseSchema = z.object({ items: z.array(promotionSummarySchema) })
+export type PromotionSummary = z.infer<typeof promotionSummarySchema>
 
 const emptyStringToNull = (value: unknown): unknown => {
   if (typeof value !== 'string') return value
@@ -307,6 +329,7 @@ const shippedRuleVariants = [
   ruleEnvelope('category', categoryConfigSchema),
   ruleEnvelope('customer_group', customerGroupConfigSchema),
   ruleEnvelope('code', codeRuleConfigSchema),
+  ruleEnvelope('delivery_method', deliveryMethodRuleConfigSchema),
 ] as const
 
 const hiddenRuleVariants = [
@@ -316,7 +339,6 @@ const hiddenRuleVariants = [
   ruleEnvelope('producer', producerConfigSchema),
   ruleEnvelope('exclude_pharmaceutical', excludePharmaceuticalConfigSchema),
   ruleEnvelope('consent_flag', consentFlagConfigSchema),
-  ruleEnvelope('delivery_method', deliveryMethodRuleConfigSchema),
   ruleEnvelope('payment_method', paymentMethodConfigSchema),
   ruleEnvelope('shipping_address', shippingAddressConfigSchema),
 ] as const
@@ -330,6 +352,7 @@ export const RELEASE_4_SHIPPED_RULE_TYPES = [
   'category',
   'customer_group',
   'code',
+  'delivery_method',
 ] as const
 
 export const PROMOTIONS_HIDDEN_RULE_TYPES = [
@@ -339,13 +362,12 @@ export const PROMOTIONS_HIDDEN_RULE_TYPES = [
   'producer',
   'exclude_pharmaceutical',
   'consent_flag',
-  'delivery_method',
   'payment_method',
   'shipping_address',
 ] as const
 
-// Write-path schema (§Implementation Plan Phase 1, step 3): only the eight Release 4
-// rule types are accepted here. A request naming a hidden type fails to match any
+// Write-path schema (§Implementation Plan Phase 1, step 3): only the shipped rule types
+// are accepted here. A request naming a hidden type fails to match any
 // variant's `ruleType` literal and the discriminated union rejects it — the rejection
 // a hidden-rule-type write test (`TC-PROM-0xx`) exercises, not merely hiding the type
 // from the admin UI combobox.
@@ -516,8 +538,6 @@ const cartDiscountConfigSchema = z
   .strict()
   .superRefine(rejectPercentageOver100)
 
-// Hidden from the admin tree builder in Release 4 (D-R4-14); the type and its config
-// schema stay in the model per §Data Models.
 const deliveryDiscountConfigSchema = z
   .object({
     deliveryMethodCode: z.string().trim().min(1).max(100),
@@ -528,6 +548,13 @@ const deliveryDiscountConfigSchema = z
   })
   .strict()
   .superRefine(rejectPercentageOver100)
+  .superRefine((config, ctx) => {
+    for (const key of ['selector', 'nthPosition'] as const) {
+      if (config[key] != null) {
+        ctx.addIssue({ code: 'custom', message: 'A delivery discount has no units to select', path: [key] })
+      }
+    }
+  })
 
 const freeProductConfigSchema = z
   .object({
@@ -590,14 +617,12 @@ const shippedBenefitVariants = [
   benefitEnvelope('free_product', freeProductConfigSchema, ['order'] as const, 'order'),
   benefitEnvelope('buy_x_get_y', buyXGetYConfigSchema, ['line', 'unit'] as const, 'unit'),
   benefitEnvelope('tiered_discount', tieredDiscountConfigSchema, ['order', 'line', 'unit'] as const, 'order'),
-] as const
-
-// Hidden from the admin tree builder in Release 4 (D-R4-14) — same rejection mechanism
-// as the hidden rule types: excluded from `benefitInputSchema`, kept in
-// `benefitInputSchemaFull` for the model.
-const hiddenBenefitVariants = [
   benefitEnvelope('delivery_discount', deliveryDiscountConfigSchema, ['order'] as const, 'order'),
 ] as const
+
+// Hidden benefit types are excluded from `benefitInputSchema` and kept in
+// `benefitInputSchemaFull` for the model, like the hidden rule types. None is hidden now.
+const hiddenBenefitVariants = [] as const
 
 export const RELEASE_4_SHIPPED_BENEFIT_TYPES = [
   'product_discount',
@@ -605,9 +630,10 @@ export const RELEASE_4_SHIPPED_BENEFIT_TYPES = [
   'free_product',
   'buy_x_get_y',
   'tiered_discount',
+  'delivery_discount',
 ] as const
 
-export const PROMOTIONS_HIDDEN_BENEFIT_TYPES = ['delivery_discount'] as const
+export const PROMOTIONS_HIDDEN_BENEFIT_TYPES: readonly string[] = []
 
 const withQuantityCapGuard = <T extends z.ZodTypeAny>(schema: T) =>
   schema.superRefine((value: any, ctx) => {
@@ -645,7 +671,10 @@ export function benefitRequiresSingleEligibleCurrency(
 ): boolean {
   if (benefitType === 'tiered_discount') return true
   if (
-    (benefitType === 'product_discount' || benefitType === 'cart_discount' || benefitType === 'buy_x_get_y') &&
+    (benefitType === 'product_discount' ||
+      benefitType === 'cart_discount' ||
+      benefitType === 'buy_x_get_y' ||
+      benefitType === 'delivery_discount') &&
     config.discountType === 'fixed'
   ) {
     return true
@@ -1108,12 +1137,25 @@ export const codeRefSchema = z
   })
   .strict()
 
+// Matches cart's `CART_QUANTITY_STORAGE_MAX` (`numeric(16,4)`) so `/api/promotions/evaluate`
+// and `/api/promotions/free-products` enforce the same line quantity ceiling as cart lines
+// and stay within JS safe-integer range for `lineQuantity`/`appliedQuantity`.
+export const MAX_EVALUATE_ITEM_QUANTITY = '999999999999.9999'
+
+const evaluateItemQuantitySchema = decimalStringSchema.refine(
+  (value) => {
+    const parsed = parseDecimal(value)
+    return parsed !== null && parsed.lte(MAX_EVALUATE_ITEM_QUANTITY)
+  },
+  `Must not exceed ${MAX_EVALUATE_ITEM_QUANTITY}`,
+)
+
 export const evaluateItemSchema = z
   .object({
     lineId: z.string().trim().min(1),
     productId: uuid(),
     variantId: uuid().nullable(),
-    quantity: decimalStringSchema,
+    quantity: evaluateItemQuantitySchema,
     unitPriceNet: decimalStringSchema,
     unitPriceGross: decimalStringSchema,
     priceIsPromotional: z.boolean(),

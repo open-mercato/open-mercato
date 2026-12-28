@@ -1,3 +1,4 @@
+import { EUDR_RISK_CRITERIA_KEYS } from '../../lib/reference-data'
 import { randomUUID } from 'node:crypto'
 import '../statements'
 import '../mitigation-actions'
@@ -37,7 +38,8 @@ function createHarness(fixture: typeof fixtures[number], failCommit: boolean) {
   const record: Record<string, unknown> = {
     id: recordId, tenantId, organizationId, title: 'Owned lifecycle fixture',
     statementId, riskAssessmentId: assessmentId, actionType: 'other',
-    status: 'available', conclusion: 'non_negligible', countryRisks: [], criteria: {},
+    status: 'available', conclusion: 'non_negligible', countryRisks: [],
+    criteria: Object.fromEntries(EUDR_RISK_CRITERIA_KEYS.map((key) => [key, { answer: 'no_concern' }])),
     overallTier: 'unknown', isSimplified: false, assessedAt: persistedAt, assessedByName: 'Analyst',
     reviewDueAt: persistedAt, dueDate: null, completedAt: null, description: null, notes: null,
     commodity: 'coffee', actorRole: 'operator', activityType: null, referencedStatements: [],
@@ -101,7 +103,7 @@ describe.each(fixtures)('$commandId lifecycle commit boundary', (fixture) => {
     const harness = createHarness(fixture, false)
     await expect(harness.handler.execute({ id: recordId, [fixture.field]: fixture.after }, harness.ctx)).resolves.toMatchObject({ entityId: recordId })
     expect(harness.emitEvent).toHaveBeenCalledTimes(1)
-    expect(harness.emitEvent).toHaveBeenCalledWith(fixture.eventId, expect.objectContaining({ id: recordId, tenantId, organizationId }), { persistent: true })
+    expect(harness.emitEvent).toHaveBeenCalledWith(fixture.eventId, expect.objectContaining({ id: recordId, tenantId, organizationId }), { persistent: true, tenantId, organizationId })
     expect(harness.emittedAtCommit).toEqual([true])
   })
 

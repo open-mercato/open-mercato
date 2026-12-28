@@ -2,8 +2,12 @@
 
 const credentialsResolveMock = jest.fn()
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId: string } }) => auth.orgId,
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
-  getAuthFromRequest: async () => ({ tenantId: 'tenant-1', orgId: 'org-1', sub: null }),
+  getAuthFromRequest: async () => ({ tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' }),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({

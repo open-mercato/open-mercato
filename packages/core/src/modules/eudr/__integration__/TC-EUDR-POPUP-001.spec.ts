@@ -116,7 +116,7 @@ test.describe('TC-EUDR-POPUP-001: Literal GeoJSON popup names in real consumers'
       })
       cleanup.push({ path: '/api/eudr/statements', id: statementId })
       const submissionId = await createRecord(request, token, '/api/eudr/evidence-submissions', {
-        supplierEntityId: supplierId, statementId, commodity: 'coffee', plotIds: [plotId],
+        supplierEntityId: supplierId, statementId, commodity: 'coffee', originCountry: 'CI', plotIds: [plotId],
       })
       cleanup.push({ path: '/api/eudr/evidence-submissions', id: submissionId })
       await login(page, 'admin')

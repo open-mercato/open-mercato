@@ -1,15 +1,19 @@
 "use client"
 
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { Card, CardContent, CardHeader, CardTitle } from '@open-mercato/ui/primitives/card'
 import { Badge } from '@open-mercato/ui/primitives/badge'
-import { ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Package, CheckCircle2 } from 'lucide-react'
+import type { ExistingShipmentsStatus } from '../hooks/useShipmentWizard'
 import type { Address, PackageDimension, ShippingRate, LabelFormat, ContactInfo } from '../types'
 
 export type ConfirmStepProps = {
+  hasOrderId: boolean
   rates: ShippingRate[]
   ratesError: string | null
   selectedRate: ShippingRate | null
@@ -22,8 +26,15 @@ export type ConfirmStepProps = {
   receiverContact: ContactInfo
   targetPoint: string
   c2cSendingMethod: string
+  historyStatus: ExistingShipmentsStatus
+  existingShipmentCount: number | null
+  historyError: string | null
+  repeatAcknowledged: boolean
+  historyChangedNotice: boolean
   isSubmitting: boolean
   onRateSelect: (rate: ShippingRate) => void
+  onRepeatAcknowledgedChange: (acknowledged: boolean) => void
+  onRetryHistory: () => void
   onBack: () => void
   onSubmit: () => void
 }
@@ -33,12 +44,18 @@ const formatAddress = (addr: Address) =>
 
 export const ConfirmStep = (props: ConfirmStepProps) => {
   const {
-    rates, ratesError, selectedRate, selectedProvider,
+    hasOrderId, rates, ratesError, selectedRate, selectedProvider,
     origin, destination, packages, labelFormat,
     senderContact, receiverContact, targetPoint, c2cSendingMethod,
-    isSubmitting, onRateSelect, onBack, onSubmit,
+    historyStatus, existingShipmentCount, historyError, repeatAcknowledged, historyChangedNotice,
+    isSubmitting, onRateSelect, onRepeatAcknowledgedChange, onRetryHistory, onBack, onSubmit,
   } = props
   const t = useT()
+  const requiresAcknowledgement = existingShipmentCount !== null && existingShipmentCount > 0
+  const historyBlocking = hasOrderId && (
+    historyStatus !== 'loaded'
+    || (requiresAcknowledgement && !repeatAcknowledged)
+  )
 
   return (
     <section className="space-y-6">
@@ -189,6 +206,67 @@ export const ConfirmStep = (props: ConfirmStepProps) => {
         </CardContent>
       </Card>
 
+      {hasOrderId && (historyStatus === 'loading' || historyStatus === 'idle') ? (
+        <LoadingMessage label={t('shipping_carriers.history.loading', 'Loading carrier shipments…')} />
+      ) : null}
+
+      {hasOrderId && historyStatus === 'error' ? (
+        <div className="space-y-3" data-testid="repeat-shipment-error">
+          <ErrorMessage
+            label={historyError ?? t('shipping_carriers.history.loadFailed', 'Could not load carrier shipments.')}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onRetryHistory}
+            disabled={isSubmitting}
+          >
+            {t('shipping_carriers.history.retry', 'Retry')}
+          </Button>
+        </div>
+      ) : null}
+
+      {hasOrderId && historyStatus === 'loaded' && requiresAcknowledgement ? (
+        <Alert status="warning" style="lighter" size="default" data-testid="repeat-shipment-warning">
+          <AlertDescription className="space-y-3">
+            <p className="font-medium text-foreground">
+              {t(
+                'shipping_carriers.history.warning',
+                'Existing carrier shipments for this order: {count}. Check them before creating another.',
+                { count: existingShipmentCount },
+              )}
+            </p>
+            {historyChangedNotice ? (
+              <p className="text-sm text-status-warning-text" data-testid="repeat-shipment-count-changed">
+                {t(
+                  'shipping_carriers.history.countChanged',
+                  'The shipment count changed while you were reviewing this order. Please review and confirm again.',
+                )}
+              </p>
+            ) : null}
+            <label
+              htmlFor="repeat-shipment-acknowledge"
+              className="flex cursor-pointer items-start gap-2 text-sm text-foreground"
+            >
+              <Checkbox
+                id="repeat-shipment-acknowledge"
+                checked={repeatAcknowledged}
+                onCheckedChange={(checked) => onRepeatAcknowledgedChange(checked === true)}
+                disabled={isSubmitting}
+                className="mt-1"
+              />
+              <span>
+                {t(
+                  'shipping_carriers.history.acknowledge',
+                  'I have checked the existing shipments and want to create another.',
+                )}
+              </span>
+            </label>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       <div className="flex justify-between gap-3">
         <Button type="button" variant="outline" onClick={onBack} disabled={isSubmitting}>
           {t('shipping_carriers.create.back', 'Back')}
@@ -196,7 +274,7 @@ export const ConfirmStep = (props: ConfirmStepProps) => {
         <Button
           type="button"
           onClick={onSubmit}
-          disabled={!selectedRate || isSubmitting}
+          disabled={!selectedRate || isSubmitting || historyBlocking}
         >
           {isSubmitting ? (
             <>

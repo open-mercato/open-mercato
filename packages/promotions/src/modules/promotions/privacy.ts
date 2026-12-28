@@ -4,6 +4,10 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'promotions.customer_usages',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Promotion usage records follow redemption limits, reconciliation and dispute needs.',
+      },
       subjectKinds: ['customers:person'],
       identifierKinds: ['person_id'],
       tables: [

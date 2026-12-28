@@ -41,7 +41,11 @@ export async function POST(req: Request) {
         })
   if (!authorized.ok) return authorized.response
 
-  const registry = buildSubjectPrivacyRegistry()
+  const registry = buildSubjectPrivacyRegistry(undefined, undefined, {
+    orm: ctx.em,
+    container: ctx.container,
+    requireOrmMetadata: true,
+  })
   let result
   try {
     result = await resolveSubjects(
