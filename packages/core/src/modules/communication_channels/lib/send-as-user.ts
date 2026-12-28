@@ -93,6 +93,7 @@ export async function sendAsUser(
   const organizationId = actor.organizationId
   const dscope = { tenantId, organizationId }
 
+<<<<<<< HEAD
   const channel = await findOneWithDecryption(
     em,
     CommunicationChannel,
@@ -103,6 +104,15 @@ export async function sendAsUser(
   if (!channel) return { ok: false, status: 404, error: 'Channel not found' }
   if (channel.userId !== actor.userId) {
     return { ok: false, status: 403, error: 'You can only send through channels you own' }
+=======
+  const resolved = await resolveSendableChannel(container, em, actor, input.userChannelId, options, Boolean(draft))
+  if (!resolved.ok) {
+    if (resolved.code === 'channel_unavailable') {
+      const { code: _code, ...failure } = resolved
+      return failure
+    }
+    return resolved
+>>>>>>> e4b9521c4c (fix(channel_ses): restrict SES to tenant scope, require server identity opt-in, and budget test-send (#13915) (#14188))
   }
 
   // Hub mutation guard: map known non-deliverable states (`requires_reauth`,
@@ -182,9 +192,468 @@ export async function sendAsUser(
     return { ok: false, status: 500, error: '[internal] compose failed' }
   }
 
+<<<<<<< HEAD
   const messageId = result.result.id
   const messageThreadId = result.result.threadId ?? messageId
   const externalThreadRef = buildOutboundConversationRef(messageThreadId)
+=======
+  const { messageId, threadId: messageThreadId } = composed
+  if (scheduledAt) {
+    return {
+      ok: true,
+      messageId,
+      threadId: messageThreadId,
+      channelId: channel.id,
+      providerKey: channel.providerKey,
+      scheduledAt: scheduledAt.toISOString(),
+    }
+  }
+  if (!input.composerPayload) await persistOutboundLink(em, composed)
+
+  const saved = { ok: true as const, messageId, threadId: messageThreadId, channelId: channel.id, providerKey: channel.providerKey }
+  if (!input.composerPayload) {
+    await enqueueCommittedDeliveries(messageId, dscope, deliveries)
+    return saved
+  }
+  try {
+    await enqueueOutboundDeliveries(messageId, dscope, deliveries)
+  } catch (err) {
+    const attributes = {
+      tenantId,
+      organizationId: organizationId ?? undefined,
+      channelId: channel.id,
+      channelLinkId: channelLinkIds.join(','),
+      messageId,
+    }
+    logger.error('Mailbox delivery queue submission unconfirmed', { err, ...attributes })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.delivery_enqueue_unconfirmed',
+      attributes,
+    })
+    return { ...saved, deliveryEnqueueStatus: 'unconfirmed' }
+  }
+  return saved
+}
+
+type OutboundDelivery = { externalParticipantId: string | null; to: string[] }
+
+/** The links are already committed, so a queue failure leaves the dispatch to the retry tick instead of failing the send. */
+async function enqueueCommittedDeliveries(
+  messageId: string,
+  dscope: Parameters<typeof enqueueOutboundDeliveries>[1],
+  deliveries: OutboundDelivery[],
+): Promise<void> {
+  try {
+    await enqueueOutboundDeliveries(messageId, dscope, deliveries)
+  } catch (err) {
+    logger.warn('Outbound delivery could not be queued; the retry tick will dispatch it', { messageId, err })
+    getTelemetryRuntime()?.reportError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.outbound_enqueue_failed',
+      attributes: { messageId },
+    })
+  }
+}
+
+type OutboundDeliveryContent = {
+  messageId: string
+  messageThreadId: string
+  subject: string
+  plain: string
+  html?: string
+  cc: string[]
+  bcc: string[]
+  inReplyTo: string | null
+  references: string[]
+  channelMetadata?: Record<string, unknown>
+  requiredPolicyIds?: string[]
+  policyContext?: OutboundPolicyContext
+  parentMessageId: string | null
+  attachments: StoredOutboundAttachment[]
+  deliveries: OutboundDelivery[]
+}
+
+/** The actor owns `channelId` (or is authorized for it) and it can deliver right now. */
+async function resolveSendableChannel(
+  container: AppContainer,
+  em: EntityManager,
+  actor: SendAsUserActor,
+  channelId: string,
+  options?: Pick<SendAsUserOptions, 'authorizeNonOwner'>,
+  emailOnly = false,
+): Promise<{ ok: true; channel: CommunicationChannel } | SendAsUserFailure> {
+  const dscope = { tenantId: actor.tenantId, organizationId: actor.organizationId }
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    { id: channelId, ...dscope, deletedAt: null, ...(emailOnly ? { channelType: 'email' } : {}) },
+    undefined,
+    dscope,
+  )
+  if (!channel) {
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 404,
+      error: t('communication_channels.detail.notFound', 'Channel not found'),
+      code: 'channel_unavailable',
+    }
+  }
+  const { id, userId, providerKey, channelType } = channel
+  if (
+    !userId ||
+    (userId !== actor.userId &&
+      (await options?.authorizeNonOwner?.({ id, userId, providerKey, channelType }, actor)) !== true)
+  ) {
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 403,
+      error: t('communication_channels.errors.sendOwnChannel', 'You can only send through channels you own'),
+      code: 'channel_unavailable',
+    }
+  }
+  const adapterRegistry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
+  if (!adapterRegistry || typeof adapterRegistry.get !== 'function') {
+    throw new Error('[internal] channelAdapterRegistry is unavailable')
+  }
+  if (adapterRegistry.get(providerKey)?.channelScope === 'tenant') {
+    const { t } = await resolveTranslations()
+    return {
+      ok: false,
+      status: 403,
+      error: t(
+        'communication_channels.errors.providerTenantScoped',
+        'This provider is tenant-scoped and cannot be used through a personal channel.',
+      ),
+      code: 'provider_is_tenant_scoped',
+    }
+  }
+
+  // Hub mutation guard: map known non-deliverable states (`requires_reauth`,
+  // `disconnected`) to a 422 with field-level errors; other transitional states
+  // fall through to the 409 below.
+  try {
+    await guardOutboundCreate(em, { channelId: channel.id, scope: dscope })
+  } catch (err) {
+    if (err instanceof ChannelMutationBlockedError) {
+      return { ok: false, status: 422, error: err.message, fieldErrors: err.errors, code: 'channel_unavailable' }
+    }
+    throw err
+  }
+  if (!channel.isActive || channel.status !== 'connected') {
+    const { t } = await resolveTranslations()
+    if (!channel.isActive) {
+      return {
+        ok: false,
+        status: 409,
+        error: t('communication_channels.errors.pollNowDisabled', 'Channel is disabled'),
+        code: 'channel_unavailable',
+      }
+    }
+    const statusKeys: Record<string, string> = {
+      connected: 'communication_channels.status.connected',
+      disconnected: 'communication_channels.status.disconnected',
+      error: 'communication_channels.status.error',
+      requires_reauth: 'communication_channels.status.requiresReauth',
+    }
+    const statusKey = statusKeys[channel.status]
+    const statusLabel = statusKey ? t(statusKey, channel.status) : channel.status
+    return {
+      ok: false,
+      status: 409,
+      error: t(
+        'communication_channels.errors.sendNotConnected',
+        "Channel is in status '{status}' (not connected)",
+        { status: statusLabel },
+      ),
+      code: 'channel_unavailable',
+    }
+  }
+  return { ok: true, channel }
+}
+
+/**
+ * DI-exposed (`communicationChannelsValidateSenderChannel`) so a caller can
+ * refuse a mailbox up front, e.g. when a message is scheduled for later.
+ */
+export async function validateSenderChannel(
+  container: AppContainer,
+  actor: SendAsUserActor,
+  channelId: string,
+): Promise<{ ok: true; supportsAttachments: boolean } | SendAsUserFailure> {
+  const em = (container.resolve('em') as EntityManager).fork()
+  const resolved = await resolveSendableChannel(container, em, actor, channelId)
+  if (!resolved.ok) return resolved
+  const adapterRegistry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
+  return { ok: true, supportsAttachments: adapterRegistry.get(resolved.channel.providerKey)?.capabilities.fileSharing === true }
+}
+
+/**
+ * The files an existing message carries at hand-off: its current attachments
+ * plus the references a scheduled compose stored. A file removed before the
+ * send is not sent; any other refusal (no file support, limits) fails the send.
+ */
+async function resolveExistingMessageAttachments(
+  container: AppContainer,
+  em: EntityManager,
+  actor: SendAsUserActor,
+  channel: CommunicationChannel,
+  message: Message,
+): Promise<{ ok: true; stored: StoredOutboundAttachment[] } | SendAsUserFailure> {
+  const { tenantId, organizationId } = actor
+  const current = await getMessageAttachments(em, message.id, organizationId, tenantId)
+  const storedRefs = readStoredOutboundAttachments(message.senderDeliveryOptions?.channelMetadata)
+  if (!current.length && !storedRefs.length) return { ok: true, stored: [] }
+  const adapterRegistry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
+  const adapter = adapterRegistry.get(channel.providerKey)
+  if (!adapter) return { ok: false, status: 409, error: '[internal] No channel adapter registered for this provider' }
+  const scope = { userId: actor.userId, tenantId, organizationId }
+  const refs: OutboundAttachmentRef[] = current.map((attachment) => ({
+    kind: 'attachment',
+    attachmentId: attachment.id,
+    owner: { entityId: MESSAGE_ATTACHMENT_ENTITY_ID, recordId: message.id },
+  }))
+  for (const storedRef of storedRefs) {
+    if (refs.some((ref) => ref.attachmentId === storedRef.attachmentId)) continue
+    const ref: OutboundAttachmentRef = { kind: 'attachment', ...storedRef }
+    const check = await validateOutboundAttachments({ container, scope, refs: [ref], capabilities: adapter.capabilities })
+    if (check.ok || check.code !== 'attachment_not_found') refs.push(ref)
+  }
+  const validation = await validateOutboundAttachments({ container, scope, refs, capabilities: adapter.capabilities })
+  if (!validation.ok) return { ok: false, status: validation.status, error: validation.error, code: validation.code }
+  return { ok: true, stored: validation.stored }
+}
+
+class ExistingMessageHandOffRefused extends Error {
+  constructor(readonly failure: SendAsUserFailure) {
+    super(`[internal] ${failure.error}`)
+  }
+}
+
+/**
+ * Re-checks the hand-off under a row lock on the message, inside the link
+ * transaction: a concurrent hand-off waits here and then sees the committed
+ * link, and a release worker whose claim was taken over sees the new attempt
+ * count, so only one of them creates links.
+ */
+async function assertExistingMessageStillHandedOff(
+  trx: EntityManager,
+  messageId: string,
+  expectedReleaseAttempts: number | undefined,
+  dscope: { tenantId: string; organizationId: string | null },
+): Promise<void> {
+  const locked = await findOneWithDecryption(
+    trx,
+    Message,
+    { id: messageId, ...dscope, deletedAt: null },
+    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    dscope,
+  )
+  const claimLost = expectedReleaseAttempts !== undefined
+    && (locked?.status !== 'releasing' || locked.scheduledReleaseAttempts !== expectedReleaseAttempts)
+  if (!locked || claimLost || (locked.isDraft && locked.status !== 'releasing')) {
+    throw new ExistingMessageHandOffRefused({ ok: false, status: 409, error: 'Message is no longer being released', code: 'release_superseded' })
+  }
+  const linked = await findOneWithDecryption(
+    trx,
+    MessageChannelLink,
+    { messageId, direction: 'outbound', ...dscope },
+    undefined,
+    dscope,
+  )
+  if (linked) {
+    throw new ExistingMessageHandOffRefused({ ok: false, status: 409, error: 'Message is already linked to a channel delivery', code: 'already_linked' })
+  }
+}
+
+async function retryFailedRecipients(
+  container: AppContainer,
+  em: EntityManager,
+  actor: SendAsUserActor,
+  message: Message,
+  userChannelId: string,
+  retry: NonNullable<SendAsUserExistingMessageInput['retryFailed']>,
+): Promise<SendAsUserResult> {
+  const { t } = await resolveTranslations()
+  const unavailable = { ok: false, status: 409, error: t('messages.errors.nothingToResend') } as const
+  if (message.isDraft || message.emailSendSeparately || message.sourceEntityType !== SEND_AS_USER_SOURCE_ENTITY_TYPE ||
+    message.sourceEntityId !== userChannelId || !retry.deliveryFailureId) return unavailable
+  const resolved = await resolveSendableChannel(container, em, actor, userChannelId, undefined, true)
+  if (!resolved.ok) return resolved
+  const { channel } = resolved
+  const scope = { tenantId: actor.tenantId, organizationId: actor.organizationId }
+  const participantScope = { ...scope, messageId: message.id }
+  const queued = await em.transactional(async (trx) => {
+    const link = await findOneWithDecryption(
+      trx,
+      MessageChannelLink,
+      { ...participantScope, direction: 'outbound', channelType: 'email', providerKey: channel.providerKey, externalParticipantId: null },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      scope,
+    )
+    if (!link || (link.deliveryStatus !== 'failed' && link.deliveryStatus !== 'sent')) return false
+    const metadata = link.channelMetadata
+    if (metadata?.deliveryFailureId !== retry.deliveryFailureId || metadata.crmPersonId !== retry.personId) return false
+    const policy = readStoredOutboundPolicy(metadata)
+    if (policy.policyContext?.personId !== retry.personId || !policy.requiredPolicyIds?.includes(retry.requiredPolicyId)) return false
+    const conversation = await findOneWithDecryption(
+      trx, ExternalConversation, { ...scope, id: link.externalConversationId, channelId: channel.id }, undefined, scope,
+    )
+    if (!conversation || await trx.count(MessageExternalParticipant, { ...participantScope, deliveryStatus: 'pending' })) return false
+    const reset = await trx.nativeUpdate(
+      MessageExternalParticipant,
+      { ...participantScope, deliveryStatus: 'failed', sentAt: null },
+      { deliveryStatus: 'pending', nextAttemptAt: null, deliveryError: null },
+    )
+    if (!reset) return false
+    const { deliveryFailureId: _consumed, ...originalMetadata } = metadata
+    link.channelMetadata = originalMetadata
+    link.deliveryStatus = 'pending'
+    await trx.flush()
+    return true
+  })
+  if (!queued) return unavailable
+  await enqueueCommittedDeliveries(message.id, scope, [{ externalParticipantId: null, to: [] }])
+  return { ok: true, messageId: message.id, threadId: message.threadId ?? message.id, channelId: channel.id, providerKey: channel.providerKey }
+}
+
+async function sendExistingMessageAsUser(
+  container: AppContainer,
+  actor: SendAsUserActor,
+  input: SendAsUserExistingMessageInput,
+  options?: Pick<SendAsUserOptions, 'authorizeNonOwner'>,
+): Promise<SendAsUserResult> {
+  const em = (container.resolve('em') as EntityManager).fork()
+  const { tenantId } = actor
+  const organizationId = actor.organizationId
+  const dscope = { tenantId, organizationId }
+
+  const message = await findOneWithDecryption(
+    em,
+    Message,
+    { id: input.messageId, tenantId, organizationId, deletedAt: null },
+    undefined,
+    dscope,
+  )
+  if (!message) return { ok: false, status: 404, error: 'Message not found' }
+  if (message.senderUserId !== actor.userId) {
+    return { ok: false, status: 403, error: 'You can only send your own messages' }
+  }
+  if (message.visibility !== 'public') {
+    return { ok: false, status: 422, error: 'Only a message addressed to external recipients can be sent through a channel' }
+  }
+  // A scheduled message is handed over while the release worker holds it as `releasing`.
+  if (message.isDraft && message.status !== 'releasing') return { ok: false, status: 409, error: 'Message has not been sent yet' }
+  if (input.retryFailed) return retryFailedRecipients(container, em, actor, message, input.userChannelId, input.retryFailed)
+  const existingLink = await findOneWithDecryption(
+    em,
+    MessageChannelLink,
+    { messageId: message.id, direction: 'outbound', tenantId, organizationId },
+    undefined,
+    dscope,
+  )
+  if (existingLink) {
+    return { ok: false, status: 409, error: 'Message is already linked to a channel delivery', code: 'already_linked' }
+  }
+
+  const resolved = await resolveSendableChannel(container, em, actor, input.userChannelId, options)
+  if (!resolved.ok) return resolved
+  const { channel } = resolved
+
+  const participants = await findWithDecryption(
+    em,
+    MessageExternalParticipant,
+    { messageId: message.id, tenantId, organizationId },
+    { orderBy: { createdAt: 'asc' } },
+    dscope,
+  )
+  const toParticipants = participants.filter((participant) => participant.role === 'to')
+  const to = toParticipants.map((participant) => participant.email)
+  const cc = participants.filter((participant) => participant.role === 'cc').map((participant) => participant.email)
+  const bcc = participants.filter((participant) => participant.role === 'bcc').map((participant) => participant.email)
+  if (to.length === 0) return { ok: false, status: 422, error: 'At least one recipient is required' }
+  const copiesError = await validateSendSeparately({ to, cc, bcc, sendSeparately: message.emailSendSeparately })
+  if (copiesError) return copiesError
+  const sendSeparately = message.emailSendSeparately && to.length > 1
+  const deliveries: OutboundDelivery[] = sendSeparately
+    ? toParticipants.map((participant) => ({ externalParticipantId: participant.id, to: [participant.email] }))
+    : [{ externalParticipantId: null, to }]
+  const stored = message.senderDeliveryOptions ?? null
+  const attachments = await resolveExistingMessageAttachments(container, em, actor, channel, message)
+  if (!attachments.ok) return attachments
+  const html = message.bodyFormat === 'markdown' && message.body.trim()
+    ? await renderMarkdownEmailBody(message.body)
+    : undefined
+
+  const refused = await persistOutboundDelivery(
+    em,
+    actor,
+    channel,
+    {
+      messageId: message.id,
+      messageThreadId: message.threadId ?? message.id,
+      subject: message.subject,
+      plain: message.body,
+      html,
+      cc,
+      bcc,
+      inReplyTo: input.channelMetadata ? null : stored?.inReplyTo ?? null,
+      references: input.channelMetadata ? [] : stored?.references ?? [],
+      channelMetadata: input.channelMetadata ?? stored?.channelMetadata,
+      ...readStoredOutboundPolicy(stored?.channelMetadata),
+      parentMessageId: message.parentMessageId ?? null,
+      attachments: attachments.stored,
+      deliveries,
+    },
+    async (trx) => {
+      await assertExistingMessageStillHandedOff(trx, message.id, input.expectedReleaseAttempts, dscope)
+      // Same markers a composed send-as-user message carries, so the outbound
+      // bridge, the platform email path, the retry tick and "resend to failed"
+      // all treat this message as mailbox-routed.
+      await trx.nativeUpdate(
+        Message,
+        { id: message.id, tenantId, organizationId },
+        { sourceEntityType: SEND_AS_USER_SOURCE_ENTITY_TYPE, sourceEntityId: channel.id, emailDeliveryRoute: 'send_as_user' },
+      )
+      await trx.nativeUpdate(
+        MessageExternalParticipant,
+        { messageId: message.id, tenantId, organizationId, deliveryStatus: null },
+        { deliveryStatus: 'pending' },
+      )
+    },
+  ).then(
+    () => null,
+    (error: unknown) => {
+      if (error instanceof ExistingMessageHandOffRefused) return error.failure
+      throw error
+    },
+  )
+  if (refused) return refused
+  await enqueueCommittedDeliveries(message.id, dscope, deliveries)
+
+  return {
+    ok: true,
+    messageId: message.id,
+    threadId: message.threadId ?? message.id,
+    channelId: channel.id,
+    providerKey: channel.providerKey,
+  }
+}
+
+async function persistOutboundDelivery(
+  em: EntityManager,
+  actor: SendAsUserActor,
+  channel: CommunicationChannel,
+  content: OutboundDeliveryContent,
+  beforeLinks?: (trx: EntityManager) => Promise<void>,
+): Promise<string[]> {
+  const { tenantId } = actor
+  const organizationId = actor.organizationId
+  const dscope = { tenantId, organizationId }
+  const externalThreadRef = buildOutboundConversationRef(content.messageThreadId)
+>>>>>>> e4b9521c4c (fix(channel_ses): restrict SES to tenant scope, require server identity opt-in, and budget test-send (#13915) (#14188))
 
   // Persist the conversation, thread mapping, and channel link as one unit. The
   // conversation's id is DB-generated (`gen_random_uuid()`), so it must be

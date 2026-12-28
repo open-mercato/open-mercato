@@ -95,6 +95,7 @@ function makeContainer() {
     resolve: (name: string) => {
       if (name === 'em') return em
       if (name === 'commandBus') return commandBus
+      if (name === 'channelAdapterRegistry') return { get: () => undefined }
       throw new Error(`unexpected resolve: ${name}`)
     },
   } as unknown as AppContainer
@@ -145,6 +146,244 @@ function createdLink(created: Created[]): Row | undefined {
   return created.find((row) => row.entity === MessageChannelLink)?.data
 }
 
+<<<<<<< HEAD
+=======
+describe('sendAsUser: saved drafts', () => {
+  beforeEach(() => {
+    enqueue.mockClear()
+    jest.mocked(getCommunicationChannelsQueue).mockClear()
+    primeStore({ channels: [channel], conversations: [], mappings: [], links: [] })
+  })
+
+  it('queues the exact outbound link before committing the saved draft', async () => {
+    const { container, created, commandBus, em } = makeContainer()
+    const transaction = em as unknown as EntityManager
+
+    await withAtomicFlush(transaction, [async () => {
+      await expect(sendAsUser(container, actor, input, { draft: { em: transaction, messageId: THREAD, threadId: THREAD } }))
+        .resolves.toMatchObject({ ok: true, messageId: THREAD, threadId: THREAD })
+      const link = createdLink(created)
+      expect(link).toMatchObject({ messageId: THREAD, direction: 'outbound' })
+      expect(getCommunicationChannelsQueue).toHaveBeenCalledWith(COMMUNICATION_CHANNELS_QUEUES.draftOutbound)
+      expect(enqueue).toHaveBeenCalledWith({ messageId: THREAD, scope: scoped, attempt: 1, draftLinkId: link?.id })
+      expect(em.commit).not.toHaveBeenCalled()
+    }], { transaction: true })
+
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(em.commit).toHaveBeenCalledTimes(1)
+    expect(enqueue).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports an unavailable queue so the caller can roll back the draft and link', async () => {
+    const { container, em } = makeContainer()
+    const transaction = em as unknown as EntityManager
+    enqueue.mockRejectedValueOnce(new Error('queue unavailable'))
+
+    await expect(withAtomicFlush(transaction, [async () => {
+      const result = await sendAsUser(container, actor, input, { draft: { em: transaction, messageId: THREAD, threadId: THREAD } })
+      expect(result).toMatchObject({ ok: false, status: 503 })
+      if (!result.ok) throw new CrudHttpError(result.status, result.error)
+    }], { transaction: true })).rejects.toMatchObject({ status: 503 })
+
+    expect(em.rollback).toHaveBeenCalledTimes(1)
+    expect(em.commit).not.toHaveBeenCalled()
+  })
+})
+
+describe('sendAsUser: authorizing a different mailbox owner', () => {
+  const colleague = { ...actor, userId: COLLEAGUE }
+
+  beforeEach(() => {
+    mockFindOne.mockReset()
+    enqueue.mockClear()
+  })
+
+  it.each([
+    { channels: [], status: 404, error: 'Nie znaleziono kanału' },
+    { channels: [channel], status: 403, error: 'Możesz wysyłać wiadomości tylko przez własne kanały.' },
+  ])('localizes the $status send-from error', async ({ channels, status, error }) => {
+    const translations = await resolveTranslations()
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({ ...translations, t: createTranslator(polish) })
+    const { container, commandBus } = makeContainer()
+    primeStore({ channels, conversations: [], mappings: [], links: [] })
+
+    await expect(sendAsUser(container, colleague, input)).resolves.toEqual({ ok: false, status, error })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    {
+      label: 'missing body',
+      payload: { ...input, body: {} },
+      targetChannel: channel,
+      status: 422,
+      error: 'Podaj treść wiadomości w polu body.plain lub body.html.',
+    },
+    {
+      label: 'missing recipient',
+      payload: { ...input, to: [] },
+      targetChannel: channel,
+      status: 422,
+      error: 'Podaj co najmniej jednego odbiorcę.',
+    },
+    {
+      label: 'disabled connected channel',
+      payload: input,
+      targetChannel: { ...channel, isActive: false, status: 'connected' },
+      status: 409,
+      error: 'Kanał jest wyłączony.',
+    },
+    {
+      label: 'errored channel with localized status',
+      payload: input,
+      targetChannel: { ...channel, isActive: true, status: 'error' },
+      status: 409,
+      error: 'Kanał ma status „Błąd” i nie jest połączony.',
+    },
+    {
+      label: 'invalid attachment reference',
+      payload: { ...input, attachments: [{ kind: 'attachment', attachmentId: 'not-a-uuid' }] as never },
+      targetChannel: channel,
+      status: 422,
+      error: 'Wybierz prawidłowe pliki do załączenia.',
+    },
+  ])('localizes $label refusals in sendAsUser', async ({ payload, targetChannel, status, error }) => {
+    const translations = await resolveTranslations()
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({ ...translations, t: createTranslator(polish) })
+    const { container, commandBus } = makeContainer()
+    primeStore({ channels: [targetChannel], conversations: [], mappings: [], links: [] })
+
+    await expect(sendAsUser(container, actor, payload)).resolves.toEqual({ ok: false, status, error })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('localizes sendAdapterUnavailable when attachments are sent on a channel without a registered adapter', async () => {
+    const translations = await resolveTranslations()
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({ ...translations, t: createTranslator(polish) })
+    const { container, commandBus } = makeContainer()
+    const baseResolve = container.resolve.bind(container)
+    container.resolve = ((name: string) => {
+      if (name === 'channelAdapterRegistry') return { get: () => undefined }
+      return baseResolve(name)
+    }) as typeof container.resolve
+    primeStore({ channels: [channel], conversations: [], mappings: [], links: [] })
+
+    await expect(sendAsUser(container, actor, {
+      ...input,
+      attachments: [{
+        kind: 'attachment',
+        attachmentId: '550e8400-e29b-41d4-a716-446655440099',
+        owner: { entityId: 'attachments:library', recordId: '550e8400-e29b-41d4-a716-446655440098' },
+      }],
+    })).resolves.toEqual({
+      ok: false,
+      status: 409,
+      error: 'Dostawca tego kanału jest niedostępny.',
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('requires a policy and records the authorized employee as the message author', async () => {
+    const { container, commandBus, created } = makeContainer()
+    primeStore({ channels: [channel], conversations: [], mappings: [], links: [] })
+    const sendInput = { ...input, channelMetadata: { fromName: 'Chris at Orders' } }
+    const deniedPolicy = jest.fn(async () => false)
+
+    await expect(sendAsUser(container, colleague, sendInput)).resolves.toMatchObject({ ok: false, status: 403 })
+    await expect(sendAsUser(container, colleague, sendInput, { authorizeNonOwner: deniedPolicy }))
+      .resolves.toMatchObject({ ok: false, status: 403 })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+
+    const authorizeNonOwner = jest.fn(async () => true)
+    const result = await sendAsUser(container, colleague, sendInput, { authorizeNonOwner })
+
+    expect(result).toMatchObject({ ok: true, channelId: CHANNEL })
+    expect(authorizeNonOwner).toHaveBeenCalledWith({ id: CHANNEL, userId: USER, providerKey: 'gmail', channelType: 'email' }, colleague)
+    expect(commandBus.execute).toHaveBeenCalledWith('messages.messages.compose', expect.objectContaining({
+      input: expect.objectContaining({ userId: COLLEAGUE, sourceEntityId: CHANNEL }),
+    }))
+    expect(channel.userId).toBe(USER)
+    expect(createdLink(created)?.channelMetadata).toMatchObject({ fromName: 'Chris at Orders' })
+    expect(enqueue).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { channelFields: { userId: null }, status: 403 },
+    { channelFields: { tenantId: 'other-tenant' }, status: 404 },
+    { channelFields: { organizationId: 'other-organization' }, status: 404 },
+  ])('refuses an ineligible mailbox with $status before calling the policy', async ({ channelFields, status }) => {
+    const { container, commandBus } = makeContainer()
+    primeStore({ channels: [{ ...channel, ...channelFields }], conversations: [], mappings: [], links: [] })
+    const authorizeNonOwner = jest.fn(async () => true)
+
+    await expect(sendAsUser(container, colleague, input, { authorizeNonOwner }))
+      .resolves.toMatchObject({ ok: false, status })
+    expect(authorizeNonOwner).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('refuses a legacy personal channel belonging to a tenant-scoped provider with 403', async () => {
+    const { container, commandBus } = makeContainer()
+    const baseResolve = container.resolve.bind(container)
+    container.resolve = ((name: string) => {
+      if (name === 'channelAdapterRegistry') {
+        return { get: () => ({ providerKey: 'ses', channelType: 'email', channelScope: 'tenant', capabilities: {} }) }
+      }
+      return baseResolve(name)
+    }) as typeof container.resolve
+    primeStore({
+      channels: [{ ...channel, providerKey: 'ses', userId: USER }],
+      conversations: [],
+      mappings: [],
+      links: [],
+    })
+
+    await expect(sendAsUser(container, actor, input)).resolves.toMatchObject({
+      ok: false,
+      status: 403,
+      code: 'provider_is_tenant_scoped',
+    })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('propagates channelAdapterRegistry resolution errors instead of bypassing the tenant-scope guard', async () => {
+    const { container, commandBus } = makeContainer()
+    const baseResolve = container.resolve.bind(container)
+    const registryError = new Error('broken channelAdapterRegistry construction')
+    container.resolve = ((name: string) => {
+      if (name === 'channelAdapterRegistry') throw registryError
+      return baseResolve(name)
+    }) as typeof container.resolve
+    primeStore({
+      channels: [{ ...channel, providerKey: 'ses', userId: USER }],
+      conversations: [],
+      mappings: [],
+      links: [],
+    })
+
+    await expect(sendAsUser(container, actor, input)).rejects.toThrow(registryError)
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('keeps the active and connected checks for an authorized non-owner', async () => {
+    const { container, commandBus } = makeContainer()
+    primeStore({ channels: [{ ...channel, isActive: false }], conversations: [], mappings: [], links: [] })
+
+    await expect(sendAsUser(container, colleague, input, { authorizeNonOwner: () => true }))
+      .resolves.toMatchObject({ ok: false, status: 409 })
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+})
+
+>>>>>>> e4b9521c4c (fix(channel_ses): restrict SES to tenant scope, require server identity opt-in, and budget test-send (#13915) (#14188))
 describe('sendAsUser: conversation of a follow-up send', () => {
   beforeEach(() => {
     mockFindOne.mockReset()

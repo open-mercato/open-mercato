@@ -225,6 +225,90 @@ describe('deliverOutboundMessageCommand — link integrity + reauth', () => {
     mockEmit.mockClear()
   })
 
+<<<<<<< HEAD
+=======
+  it('records a permanent failure before adapter work when email delivery is disabled', async () => {
+    const originalEnv = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OM_DISABLE_EMAIL_DELIVERY: 'yes',
+    })
+    try {
+      const { ctx, em, channel, adapter } = makeCtx({})
+      const link = { id: 'link-1', deliveryStatus: 'pending', channelMetadata: { to: ['qa@example.test'] } }
+      primeFinds(channel, link)
+      jest.mocked(refreshCredentialsIfNeeded).mockClear()
+
+      const result = await deliverOutboundMessageCommand.execute(
+        { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG }, forceCredentialRefresh: true },
+        ctx,
+      )
+
+      expect(result).toMatchObject({
+        status: 'failed',
+        channelLinkId: 'link-1',
+        error: 'email_delivery_disabled',
+        transient: false,
+        requiresReauth: false,
+      })
+      expect(link).toMatchObject({
+        deliveryStatus: 'failed',
+        channelMetadata: { to: ['qa@example.test'], lastError: 'email_delivery_disabled', transient: false },
+      })
+      expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('delivery_outcome_unknown'), expect.any(Array))
+      expect(em.flush).not.toHaveBeenCalled()
+      expect(mockEmit).toHaveBeenCalledTimes(1)
+      expect(mockEmit).toHaveBeenCalledWith(
+        'communication_channels.message.delivery_failed',
+        expect.objectContaining({ error: 'email_delivery_disabled', transient: false, tenantId: TENANT, organizationId: ORG }),
+        { persistent: true },
+      )
+      expect(refreshCredentialsIfNeeded).not.toHaveBeenCalled()
+      expect(adapter.convertOutbound).not.toHaveBeenCalled()
+      expect(adapter.sendMessage).not.toHaveBeenCalled()
+    } finally {
+      originalEnv.restore()
+    }
+  })
+
+  it('records a permanent provider_is_tenant_scoped failure for a legacy personal channel on a tenant-scoped adapter', async () => {
+    const { ctx, em, channel, adapter } = makeCtx({})
+    channel.providerKey = 'ses'
+    channel.userId = 'u-1'
+    ;(adapter as Record<string, unknown>).channelScope = 'tenant'
+    const link = { id: 'link-1', deliveryStatus: 'pending', channelMetadata: { to: ['qa@example.test'] } }
+    primeFinds(channel, link)
+    jest.mocked(refreshCredentialsIfNeeded).mockClear()
+
+    const result = await deliverOutboundMessageCommand.execute(
+      { messageId: MSG, scope: { tenantId: TENANT, organizationId: ORG } },
+      ctx,
+    )
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      channelLinkId: 'link-1',
+      error: 'provider_is_tenant_scoped',
+      transient: false,
+      requiresReauth: false,
+    })
+    expect(link).toMatchObject({
+      deliveryStatus: 'failed',
+      channelMetadata: { to: ['qa@example.test'], lastError: 'provider_is_tenant_scoped', transient: false },
+    })
+    expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('delivery_outcome_unknown'), expect.any(Array))
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(mockEmit).toHaveBeenCalledTimes(1)
+    expect(mockEmit).toHaveBeenCalledWith(
+      'communication_channels.message.delivery_failed',
+      expect.objectContaining({ error: 'provider_is_tenant_scoped', transient: false, tenantId: TENANT, organizationId: ORG }),
+      { persistent: true },
+    )
+    expect(refreshCredentialsIfNeeded).not.toHaveBeenCalled()
+    expect(adapter.convertOutbound).not.toHaveBeenCalled()
+    expect(adapter.sendMessage).not.toHaveBeenCalled()
+  })
+
+>>>>>>> e4b9521c4c (fix(channel_ses): restrict SES to tenant scope, require server identity opt-in, and budget test-send (#13915) (#14188))
   it('persists a non-null external_message_id on the outbound link (H1)', async () => {
     const link: Record<string, any> = { id: 'link-1', deliveryStatus: 'pending', channelPayload: null, channelMetadata: null }
     const { ctx, channel, created } = makeCtx({ sendResult: { status: 'sent', externalMessageId: 'ext-1' } })
