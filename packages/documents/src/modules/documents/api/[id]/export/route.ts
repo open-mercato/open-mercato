@@ -70,10 +70,9 @@ export const MAX_EMBEDDED_RASTER_DIMENSION = 4096
 export const MAX_EMBEDDED_RASTER_PIXELS = 16 * 1024 * 1024
 const DATA_IMAGE_PATTERN = /^data:image\/(png|jpeg);base64,([a-z0-9+/]+={0,2})$/i
 const IMAGE_TAG_PATTERN = /<img\b[^>]*>/gi
-const ENTITY_REF_SPAN_PATTERN = /<span\b(?=[^>]*\bdata-entity-ref(?:\s|=|>))[^>]*>([\s\S]*?)<\/span>/gi
+const ENTITY_REF_ATTR_PATTERN = /\bdata-entity-ref(?:\s|=|>)/i
 const HIGHLIGHT_OPEN_PATTERN = /<mark\b([^>]*)>/gi
 const HIGHLIGHT_CLOSE_PATTERN = /<\/mark>/gi
-const LEADING_TABLE_HEADER_ROW_PATTERN = /(<table\b[^>]*>)(\s*)<tbody>(\s*)(<tr>(?:\s*<th\b[^>]*>(?:(?!<\/th>)[\s\S])*<\/th>)+\s*<\/tr>)([\s\S]*?)<\/tbody>/gi
 const IMAGE_SOURCE_PATTERN = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi
 
 export const metadata = {
@@ -112,13 +111,181 @@ type ImageSource = {
 }
 
 function readSingleImageSource(tag: string): ImageSource | null {
-  const matches = Array.from(tag.matchAll(IMAGE_SOURCE_PATTERN))
-  if (matches.length !== 1 || matches[0].index === undefined) return null
+  const pattern = new RegExp(IMAGE_SOURCE_PATTERN.source, IMAGE_SOURCE_PATTERN.flags)
+  const first = pattern.exec(tag)
+  if (!first || first.index === undefined) return null
+  if (pattern.exec(tag) !== null) return null
   return {
-    index: matches[0].index,
-    length: matches[0][0].length,
-    value: matches[0][1] ?? matches[0][2] ?? matches[0][3] ?? '',
+    index: first.index,
+    length: first[0].length,
+    value: first[1] ?? first[2] ?? first[3] ?? '',
   }
+}
+
+function replaceImageTags(html: string, replaceTag: (tag: string) => string): string {
+  const lastCloseIndex = html.lastIndexOf('>')
+  if (lastCloseIndex === -1) return html
+  const searchEnd = lastCloseIndex + 1
+  return `${html.slice(0, searchEnd).replace(IMAGE_TAG_PATTERN, replaceTag)}${html.slice(searchEnd)}`
+}
+
+function replaceHighlightOpenTags(html: string): string {
+  const lastCloseIndex = html.lastIndexOf('>')
+  if (lastCloseIndex === -1) return html
+  const searchEnd = lastCloseIndex + 1
+  const replaced = html.slice(0, searchEnd).replace(HIGHLIGHT_OPEN_PATTERN, (_tag, attributes: string) => (
+    /\bstyle\s*=/i.test(attributes)
+      ? `<span${attributes}>`
+      : `<span style="background-color:#fef08a"${attributes}>`
+  ))
+  return `${replaced}${html.slice(searchEnd)}`
+}
+
+function replaceEntityRefSpans(html: string): string {
+  const openPattern = /<span\b/gi
+  const closePattern = /<\/span>/gi
+  let result = ''
+  let lastCopied = 0
+  let searchFrom = 0
+
+  while (searchFrom < html.length) {
+    openPattern.lastIndex = searchFrom
+    const openMatch = openPattern.exec(html)
+    if (!openMatch) break
+
+    const openIndex = openMatch.index
+    const tagCloseIndex = html.indexOf('>', openIndex + openMatch[0].length)
+    if (tagCloseIndex === -1) break
+
+    const attrsAndClose = html.slice(openIndex + openMatch[0].length, tagCloseIndex + 1)
+    if (!ENTITY_REF_ATTR_PATTERN.test(attrsAndClose)) {
+      searchFrom = tagCloseIndex + 1
+      continue
+    }
+
+    closePattern.lastIndex = tagCloseIndex + 1
+    const closeMatch = closePattern.exec(html)
+    if (!closeMatch) break
+
+    result += html.slice(lastCopied, openIndex)
+    result += `<strong><code><span>${html.slice(tagCloseIndex + 1, closeMatch.index)}</span></code></strong>`
+    lastCopied = closeMatch.index + closeMatch[0].length
+    searchFrom = lastCopied
+  }
+
+  return lastCopied === 0 ? html : `${result}${html.slice(lastCopied)}`
+}
+
+function promoteLeadingTableHeaderRows(html: string): string {
+  const openTablePattern = /<table\b/gi
+  const tbodyTrPattern = /(\s*)<tbody>(\s*)<tr>/iy
+  const wsPattern = /\s*/y
+  const openThPattern = /<th\b/iy
+  const closeThPattern = /<\/th>/gi
+  const closeTrPattern = /<\/tr>/iy
+  const closeTbodyPattern = /<\/tbody>/gi
+
+  let result = ''
+  let lastCopied = 0
+  let searchFrom = 0
+
+  while (searchFrom < html.length) {
+    openTablePattern.lastIndex = searchFrom
+    const tableMatch = openTablePattern.exec(html)
+    if (!tableMatch) break
+
+    const tableStart = tableMatch.index
+    const tableGt = html.indexOf('>', tableStart + tableMatch[0].length)
+    if (tableGt === -1) break
+
+    tbodyTrPattern.lastIndex = tableGt + 1
+    const tbodyTrMatch = tbodyTrPattern.exec(html)
+    if (!tbodyTrMatch) {
+      searchFrom = tableGt + 1
+      continue
+    }
+
+    const leadingWs = tbodyTrMatch[1]
+    const tbodyWs = tbodyTrMatch[2]
+    const rowStart = tbodyTrPattern.lastIndex - 4
+    let cursor = tbodyTrPattern.lastIndex
+    let thCount = 0
+    let rowEnd = -1
+    let lastThCloseEnd = -1
+    let exhausted = false
+
+    while (cursor < html.length) {
+      wsPattern.lastIndex = cursor
+      wsPattern.exec(html)
+      const tokenPos = wsPattern.lastIndex
+
+      if (thCount > 0) {
+        closeTrPattern.lastIndex = tokenPos
+        const closeTrMatch = closeTrPattern.exec(html)
+        if (closeTrMatch) {
+          rowEnd = closeTrPattern.lastIndex
+          break
+        }
+      }
+
+      openThPattern.lastIndex = tokenPos
+      const openThMatch = openThPattern.exec(html)
+      if (!openThMatch) {
+        cursor = tokenPos
+        break
+      }
+
+      const thGt = html.indexOf('>', openThPattern.lastIndex)
+      if (thGt === -1) {
+        exhausted = true
+        break
+      }
+
+      closeThPattern.lastIndex = thGt + 1
+      const closeThMatch = closeThPattern.exec(html)
+      if (!closeThMatch) {
+        exhausted = true
+        break
+      }
+
+      thCount += 1
+      lastThCloseEnd = closeThMatch.index + closeThMatch[0].length
+      cursor = lastThCloseEnd
+    }
+
+    if (exhausted) break
+
+    if (rowEnd === -1) {
+      if (lastThCloseEnd !== -1) {
+        tbodyTrPattern.lastIndex = lastThCloseEnd
+        if (tbodyTrPattern.exec(html)) {
+          const prevGt = html.lastIndexOf('>', lastThCloseEnd - 2)
+          const candidateStart = Math.max(tableGt + 1, prevGt + 1)
+          if (candidateStart < lastThCloseEnd) {
+            searchFrom = candidateStart
+            continue
+          }
+        }
+      }
+      searchFrom = Math.max(tableGt + 1, cursor)
+      continue
+    }
+
+    closeTbodyPattern.lastIndex = rowEnd
+    const closeTbodyMatch = closeTbodyPattern.exec(html)
+    if (!closeTbodyMatch) break
+
+    const tableOpenTag = html.slice(tableStart, tableGt + 1)
+    const headerRow = html.slice(rowStart, rowEnd)
+    const remainingBody = html.slice(rowEnd, closeTbodyMatch.index)
+
+    result += html.slice(lastCopied, tableStart)
+    result += `${tableOpenTag}${leadingWs}<thead>${headerRow}</thead><tbody>${tbodyWs}${remainingBody}</tbody>`
+    lastCopied = closeTbodyMatch.index + closeTbodyMatch[0].length
+    searchFrom = lastCopied
+  }
+
+  return lastCopied === 0 ? html : `${result}${html.slice(lastCopied)}`
 }
 
 function replaceImageSource(tag: string, source: ImageSource, value: string): string {
@@ -275,7 +442,7 @@ function sanitizeEmbeddedRasterExportContent(
   )
   const embeddedImages = new Map<string, string>()
   let embeddedBytes = 0
-  const placeholderHtml = contentHtml.replace(IMAGE_TAG_PATTERN, (tag) => {
+  const placeholderHtml = replaceImageTags(contentHtml, (tag) => {
     const source = readSingleImageSource(tag)
     if (!source) return ''
     const remainingBytes = maxEmbeddedBytes - embeddedBytes
@@ -287,7 +454,7 @@ function sanitizeEmbeddedRasterExportContent(
     return replaceImageSource(tag, source, placeholder)
   })
 
-  return sanitizeRichTextHtml(placeholderHtml).replace(IMAGE_TAG_PATTERN, (tag) => {
+  return replaceImageTags(sanitizeRichTextHtml(placeholderHtml), (tag) => {
     const source = readSingleImageSource(tag)
     if (!source) return ''
     const embeddedSource = embeddedImages.get(source.value)
@@ -309,23 +476,14 @@ export function sanitizeDocxExportContent(contentHtml: string): string {
  * defense-in-depth boundary, not the primary content validator.
  */
 export function sanitizePdfExportContent(contentHtml: string): string {
-  const semanticHtml = contentHtml
-    .replace(ENTITY_REF_SPAN_PATTERN, '<strong><code><span>$1</span></code></strong>')
-    .replace(HIGHLIGHT_OPEN_PATTERN, (_tag, attributes: string) => (
-      /\bstyle\s*=/i.test(attributes)
-        ? `<span${attributes}>`
-        : `<span style="background-color:#fef08a"${attributes}>`
-    ))
+  const semanticHtml = replaceHighlightOpenTags(replaceEntityRefSpans(contentHtml))
     .replace(HIGHLIGHT_CLOSE_PATTERN, '</span>')
   const sanitized = sanitizeEmbeddedRasterExportContent(
     semanticHtml,
     PDF_MAX_EMBEDDED_IMAGE_BYTES,
     'pdf',
   )
-  return sanitized.replace(
-    LEADING_TABLE_HEADER_ROW_PATTERN,
-    '$1$2<thead>$4</thead><tbody>$3$5</tbody>',
-  )
+  return promoteLeadingTableHeaderRows(sanitized)
 }
 
 function buildExportHtml(title: string, contentHtml: string): string {
