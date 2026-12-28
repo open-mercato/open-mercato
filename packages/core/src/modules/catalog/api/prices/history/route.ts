@@ -4,12 +4,12 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { FilterQuery } from '@mikro-orm/core'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { CatalogPriceHistoryEntry } from '../../../data/entities'
+import { CatalogPriceHistoryEntry, CatalogProduct } from '../../../data/entities'
 import { resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import { E } from '#generated/entities.ids.generated'
 import { priceHistoryQuerySchema, type PriceHistoryQuery } from '../../../data/validators'
@@ -86,13 +86,48 @@ export async function GET(req: Request) {
     }
 
     const emptyResponse = { items: [], nextCursor: null, ...(query.includeTotal === 'true' ? { total: 0 } : {}) }
-    const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
-    if (query.productId && !(await recordAccess.canRead(E.catalog.catalog_product, query.productId))) {
-      return NextResponse.json(emptyResponse)
-    }
-
     const em = (container.resolve('em') as EntityManager).fork()
     const decryptionScope = { tenantId, organizationId: scope.selectedId ?? auth.orgId ?? null }
+    const recordAccess = resolveRouteRecordReadGuard(
+      container,
+      { request: req, auth, requiredFeatures: metadata.GET.requireFeatures },
+      { organizationScope: { allowedOrganizationIds: organizationIds } },
+    )
+    if (query.productId) {
+      const product = await findOneWithDecryption(
+        em,
+        CatalogProduct,
+        {
+          id: query.productId,
+          tenantId,
+          ...(organizationIds ? { organizationId: { $in: organizationIds } } : {}),
+        },
+        { fields: ['id', 'organizationId'] },
+        decryptionScope,
+      )
+      // `catalog.products.delete` hard-deletes the product row while recording an immutable
+      // `'delete'` history entry; fall back to a scoped history entry so deleted products'
+      // Omnibus audit history remains readable within the caller's allowed organizations.
+      let targetOrganizationId = product?.organizationId ?? null
+      if (!targetOrganizationId) {
+        const deletedProductEntry = await findOneWithDecryption(
+          em,
+          CatalogPriceHistoryEntry,
+          {
+            productId: query.productId,
+            tenantId,
+            ...(organizationIds ? { organizationId: { $in: organizationIds } } : {}),
+          },
+          { fields: ['id', 'organizationId'] },
+          decryptionScope,
+        )
+        targetOrganizationId = deletedProductEntry?.organizationId ?? null
+      }
+      if (!targetOrganizationId || !(await recordAccess.canRead(E.catalog.catalog_product, query.productId, { organizationId: targetOrganizationId }))) {
+        return NextResponse.json(emptyResponse)
+      }
+    }
+
     const queryWhere = buildPriceHistoryWhere(
       { tenantId, organizationIds },
       query,

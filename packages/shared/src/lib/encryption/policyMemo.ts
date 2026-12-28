@@ -45,8 +45,29 @@ type RequestPolicyMemo = {
   groups: Map<string, RequestPolicyGroup>
 }
 
-const policyMemos = new WeakMap<object, PolicyMemo>()
-let policyMemoGeneration = 0
+type EncryptionPolicyMemoState = {
+  policyMemos: WeakMap<object, PolicyMemo>
+  generation: number
+}
+
+const ENCRYPTION_POLICY_MEMO_STATE_KEY = Symbol.for('@open-mercato/shared.encryptionPolicyMemoState')
+
+type GlobalWithEncryptionPolicyMemoState = typeof globalThis & {
+  [ENCRYPTION_POLICY_MEMO_STATE_KEY]?: EncryptionPolicyMemoState
+}
+
+function getEncryptionPolicyMemoState(): EncryptionPolicyMemoState {
+  const scope = globalThis as GlobalWithEncryptionPolicyMemoState
+  let state = scope[ENCRYPTION_POLICY_MEMO_STATE_KEY]
+  if (!state) {
+    state = {
+      policyMemos: new WeakMap<object, PolicyMemo>(),
+      generation: 0,
+    }
+    scope[ENCRYPTION_POLICY_MEMO_STATE_KEY] = state
+  }
+  return state
+}
 
 const REQUEST_POLICY_MEMO_SLOT = Symbol.for('open-mercato.encryption.requestPolicyGroups')
 const DEFAULT_REQUEST_POLICY_MEMO_MS = 5_000
@@ -73,10 +94,11 @@ export function getEncryptionPolicyMemo(
 ): Map<string, Promise<ResolvedEncryptionPolicy>> {
   const [owner] = resolvePolicyMemoOwners(em, trx)
   if (!owner) return new Map()
-  const existing = policyMemos.get(owner)
-  if (existing && existing.generation === policyMemoGeneration) return existing.entries
-  const memo: PolicyMemo = { generation: policyMemoGeneration, entries: new Map() }
-  policyMemos.set(owner, memo)
+  const state = getEncryptionPolicyMemoState()
+  const existing = state.policyMemos.get(owner)
+  if (existing && existing.generation === state.generation) return existing.entries
+  const memo: PolicyMemo = { generation: state.generation, entries: new Map() }
+  state.policyMemos.set(owner, memo)
   return memo.entries
 }
 
@@ -86,15 +108,16 @@ export function resolveRequestPolicyMemoMaxAgeMs(env: NodeJS.ProcessEnv = proces
 }
 
 function currentRequestPolicyMemo(): RequestPolicyMemo | null {
+  const state = getEncryptionPolicyMemoState()
   const memo = getRequestScopeSlot<RequestPolicyMemo>(REQUEST_POLICY_MEMO_SLOT, () => ({
-    generation: policyMemoGeneration,
+    generation: state.generation,
     maxAgeMs: resolveRequestPolicyMemoMaxAgeMs(),
     groups: new Map(),
   }))
   if (!memo) return null
-  if (memo.generation !== policyMemoGeneration) {
+  if (memo.generation !== state.generation) {
     memo.groups = new Map()
-    memo.generation = policyMemoGeneration
+    memo.generation = state.generation
   }
   return memo
 }
@@ -196,7 +219,7 @@ export function resolveMemoizedEncryptionPolicy(
 
 /** Retire every policy memo of this process; called after an encryption map is invalidated. */
 export function invalidateEncryptionPolicyMemos(): void {
-  policyMemoGeneration += 1
+  getEncryptionPolicyMemoState().generation += 1
 }
 
 /** Retire the unit-of-work memo on every flush, including when a request memo survives. */
@@ -205,6 +228,7 @@ export function forgetUnitOfWorkEncryptionPolicyMemo(
   trx?: KyselyPolicyExecutor,
 ): void {
   if (!em && !isKyselyTransaction(trx)) return
+  const { policyMemos } = getEncryptionPolicyMemoState()
   for (const owner of resolvePolicyMemoOwners(em ?? undefined, trx)) policyMemos.delete(owner)
 }
 
