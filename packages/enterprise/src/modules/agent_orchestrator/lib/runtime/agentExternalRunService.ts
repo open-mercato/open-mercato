@@ -18,7 +18,12 @@ import {
 } from '../../data/entities'
 import type { ClaimExternalAgentRunInput, ClaimExternalAgentRunResult } from '../../commands/runs'
 import type { AgentSettledResult, GuardResults } from '../../data/validators'
-import { deriveEnvelopeConfidence, selectProposalPayloadOption } from '../../data/proposalEnvelope'
+import {
+  deriveEnvelopeConfidence,
+  listProposalOptionIds,
+  proposalPayloadSource,
+  selectProposalPayloadOption,
+} from '../../data/proposalEnvelope'
 import { emitAgentOrchestratorEvent } from '../../events'
 import type { AgentRegistryEntry } from '../sdk/defineAgent'
 import { resolveAgentRegistry } from '../sdk/agentRegistry'
@@ -336,11 +341,22 @@ function proposalOutcomeFromDisposition(proposal: AgentProposal): DeferredInvoke
   }
   if (proposal.disposition === 'auto_approved') {
     const selectedOptionId = proposal.selectedOptionId ?? undefined
+    let payload: unknown
+    if (selectedOptionId) {
+      payload = selectProposalPayloadOption(proposal.payload, selectedOptionId, proposal.agentId)
+    } else if (listProposalOptionIds(proposal.payload).length > 1) {
+      // Fail closed on an ambiguous multi-option row missing selectedOptionId so
+      // an unapproved options[0] cannot execute on redelivery.
+      const source = proposalPayloadSource(proposal.payload)
+      payload = source.kind === 'record' ? { ...source.record, options: [] } : { options: [] }
+    } else {
+      payload = proposal.payload
+    }
     return {
       kind: 'auto_approved',
       proposalId: proposal.id,
       ...(selectedOptionId ? { selectedOptionId } : {}),
-      payload: selectProposalPayloadOption(proposal.payload, selectedOptionId, proposal.agentId),
+      payload,
     }
   }
   return { kind: 'user_task', proposalId: proposal.id }

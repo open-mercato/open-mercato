@@ -714,8 +714,12 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
     // area-02 executor proceeded inline without ever parking — no signal to send,
     // and no `proposal.ready` emitted. Human verdicts on a workflow-originated
     // proposal emit `proposal.ready` and deliver the resume signal.
+    // Use the already-unsealed payload held prior to flush rather than reading
+    // `proposal.payload` back after `withAtomicFlush`, where a transient
+    // `afterUpdate` decryption failure would leave sealed ciphertext in memory.
     if (!isAuto && !input.skipResume && proposal.workflowInstanceId) {
       const selectedOptionId = proposal.selectedOptionId ?? null
+      const effectivePayload = input.disposition === 'edited' ? input.payload : originalProposalPayload
       await resumeWorkflowForProposal(container, em, {
         proposalId: proposal.id,
         workflowInstanceId: proposal.workflowInstanceId,
@@ -723,7 +727,7 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
         disposition: proposal.disposition,
         selectedOptionId,
         proposalPayload: selectProposalPayloadOption(
-          proposal.payload,
+          effectivePayload,
           selectedOptionId,
           proposal.agentId,
         ),

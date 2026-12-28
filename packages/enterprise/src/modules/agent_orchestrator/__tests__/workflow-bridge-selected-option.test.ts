@@ -273,6 +273,18 @@ describe('INVOKE_AGENT workflow handoff — selectedOptionId narrowing', () => {
         rationale: 'External model chose second option',
       },
     })
+
+    // Defense in depth: an auto_approved multi-option row missing selectedOptionId fails closed.
+    proposalRow.selectedOptionId = null
+    const ambiguousRedelivery = await service.describeWorkflowResult(runRow as unknown as AgentRun)
+    expect(ambiguousRedelivery).toEqual({
+      kind: 'auto_approved',
+      proposalId: PROPOSAL_ID,
+      payload: {
+        options: [],
+        rationale: 'External model chose second option',
+      },
+    })
   })
 
   test('resumeWorkflowForProposal includes selectedOptionId on approve/edit and omits it on reject', async () => {

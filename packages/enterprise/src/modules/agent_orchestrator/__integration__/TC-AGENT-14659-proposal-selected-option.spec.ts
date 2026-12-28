@@ -15,6 +15,7 @@ import {
   cancelWorkflowInstanceIfExists,
   createWorkflowDefinitionFixture,
   deleteWorkflowDefinitionIfExists,
+  pollWorkflowInstance,
   startWorkflowInstanceFixture,
 } from '@open-mercato/core/helpers/integration/workflowsFixtures'
 import { FIXTURE_PASSWORD, uniqueStamp } from './helpers/agentAccessFixtures'
@@ -159,48 +160,65 @@ function buildProposalResumeWorkflowDefinition(timestamp: number, suffix: string
   }
 }
 
-async function getWorkflowInstance(
+async function waitForWorkflowStatus(
   request: APIRequestContext,
   token: string,
   instanceId: string,
-): Promise<{ status?: string; context?: Record<string, unknown> } | null> {
+  expectedStatus: 'PAUSED' | 'COMPLETED',
+): Promise<{ status?: string; context?: Record<string, unknown> }> {
+  const snapshot = await pollWorkflowInstance(
+    request,
+    token,
+    instanceId,
+    (inst) => inst.status === expectedStatus,
+    { timeoutMs: 15_000, intervalMs: 200 },
+  )
+  expect(snapshot?.status, `workflow instance ${instanceId} reached ${expectedStatus}`).toBe(expectedStatus)
+  return {
+    status: snapshot?.status,
+    context: (snapshot?.context ?? undefined) as Record<string, unknown> | undefined,
+  }
+}
+
+async function readDecryptedProposalFromApi(
+  request: APIRequestContext,
+  token: string,
+  proposalId: string,
+): Promise<{
+  disposition: string | null
+  selectedOptionId: string | null
+  optionCount: number
+}> {
   const response = await apiRequest(
     request,
     'GET',
-    `/api/workflows/instances/${encodeURIComponent(instanceId)}`,
+    `/api/agent_orchestrator/proposals?id=${encodeURIComponent(proposalId)}`,
     { token },
   )
-  expect(response.status(), `GET /api/workflows/instances/${instanceId}`).toBe(200)
-  const body = await readJsonSafe<{ data?: { status?: string; context?: Record<string, unknown> } }>(response)
-  return body?.data ?? null
-}
-
-async function readStoredProposal(proposalId: string): Promise<{
-  disposition: string
-  selectedOptionId: string | null
-  optionCount: number | null
-} | null> {
-  return withClient(async (client) => {
-    const res = await client.query<{
-      disposition: string
-      selected_option_id: string | null
-      payload: unknown
-    }>(
-      'select disposition, selected_option_id, payload from agent_proposals where id = $1',
-      [proposalId],
-    )
-    const row = res.rows[0]
-    if (!row) return null
-    let optionCount: number | null = null
-    if (row.payload && typeof row.payload === 'object' && Array.isArray((row.payload as { options?: unknown[] }).options)) {
-      optionCount = (row.payload as { options: unknown[] }).options.length
-    }
-    return {
-      disposition: row.disposition,
-      selectedOptionId: row.selected_option_id,
-      optionCount,
-    }
-  })
+  expect(response.status(), `GET /api/agent_orchestrator/proposals?id=${proposalId}`).toBe(200)
+  const body = await readJsonSafe<{
+    items?: Array<{
+      disposition?: string | null
+      selected_option_id?: string | null
+      selectedOptionId?: string | null
+      payload?: unknown
+    }>
+  }>(response)
+  const item = body?.items?.[0]
+  expect(item, `proposal ${proposalId} returned by list API`).toBeTruthy()
+  let parsedPayload: unknown = item?.payload
+  if (typeof parsedPayload === 'string') {
+    parsedPayload = JSON.parse(parsedPayload)
+  }
+  const options =
+    parsedPayload && typeof parsedPayload === 'object' && Array.isArray((parsedPayload as { options?: unknown[] }).options)
+      ? (parsedPayload as { options: unknown[] }).options
+      : []
+  return {
+    disposition: item?.disposition ?? null,
+    selectedOptionId: item?.selected_option_id ?? item?.selectedOptionId ?? null,
+    optionCount: options.length,
+  }
 }
 
 test.describe('TC-AGENT-14659: workflow applies the approved/edited proposal option', () => {
@@ -273,8 +291,7 @@ test.describe('TC-AGENT-14659: workflow applies the approved/edited proposal opt
         })
         workflowInstanceIds.push(instanceId)
 
-        const parked = await getWorkflowInstance(request, operator.token, instanceId)
-        expect(parked?.status, 'workflow parks on WAIT_FOR_SIGNAL before dispose').toBe('PAUSED')
+        await waitForWorkflowStatus(request, operator.token, instanceId, 'PAUSED')
 
         const now = new Date()
         const [runId] = await insertAgentRunFixtures([
@@ -310,25 +327,24 @@ test.describe('TC-AGENT-14659: workflow applies the approved/edited proposal opt
       )
       expect(approveResp.status(), `approve option 2: ${await approveResp.text()}`).toBe(200)
 
-      const approvedInstance = await getWorkflowInstance(request, operator.token, approveCase.instanceId)
-      expect(approvedInstance?.status).toBe('COMPLETED')
-      expect(approvedInstance?.context?.disposition).toBe('approved')
-      expect(approvedInstance?.context?.selectedOptionId).toBe('hold')
-      expect(approvedInstance?.context?.appliedOptionId).toBe('hold')
-      expect(approvedInstance?.context?.appliedStage).toBe('approved_second_option')
-      expect(approvedInstance?.context?.appliedCustomTag).toBe('custom-envelope-tag')
-      const approvedContextPayload = approvedInstance?.context?.proposalPayload as {
+      const approvedInstance = await waitForWorkflowStatus(request, operator.token, approveCase.instanceId, 'COMPLETED')
+      expect(approvedInstance.context?.disposition).toBe('approved')
+      expect(approvedInstance.context?.selectedOptionId).toBe('hold')
+      expect(approvedInstance.context?.appliedOptionId).toBe('hold')
+      expect(approvedInstance.context?.appliedStage).toBe('approved_second_option')
+      expect(approvedInstance.context?.appliedCustomTag).toBe('custom-envelope-tag')
+      const approvedContextPayload = approvedInstance.context?.proposalPayload as {
         options?: Array<{ id?: string }>
       }
       expect(approvedContextPayload?.options).toHaveLength(1)
       expect(approvedContextPayload?.options?.[0]?.id).toBe('hold')
 
-      const storedApproved = await readStoredProposal(approveCase.proposalId)
-      expect(storedApproved?.disposition).toBe('approved')
-      expect(storedApproved?.selectedOptionId).toBe('hold')
-      if (storedApproved?.optionCount !== null) {
-        expect(storedApproved?.optionCount).toBe(2)
-      }
+      const storedApproved = await readDecryptedProposalFromApi(request, operator.token, approveCase.proposalId)
+      expect(storedApproved).toEqual({
+        disposition: 'approved',
+        selectedOptionId: 'hold',
+        optionCount: 2,
+      })
 
       // (b) Edit option 2 ('hold') — workflow applies the edited stage of option 2.
       const editCase = await seedParkedProposal(multiOptionPayload)
@@ -359,18 +375,24 @@ test.describe('TC-AGENT-14659: workflow applies the approved/edited proposal opt
       )
       expect(editResp.status(), `edit option 2: ${await editResp.text()}`).toBe(200)
 
-      const editedInstance = await getWorkflowInstance(request, operator.token, editCase.instanceId)
-      expect(editedInstance?.status).toBe('COMPLETED')
-      expect(editedInstance?.context?.disposition).toBe('edited')
-      expect(editedInstance?.context?.selectedOptionId).toBe('hold')
-      expect(editedInstance?.context?.appliedOptionId).toBe('hold')
-      expect(editedInstance?.context?.appliedStage).toBe('edited_second_option')
-      expect(editedInstance?.context?.appliedCustomTag).toBe('edited-envelope-tag')
-      const editedContextPayload = editedInstance?.context?.proposalPayload as {
+      const editedInstance = await waitForWorkflowStatus(request, operator.token, editCase.instanceId, 'COMPLETED')
+      expect(editedInstance.context?.disposition).toBe('edited')
+      expect(editedInstance.context?.selectedOptionId).toBe('hold')
+      expect(editedInstance.context?.appliedOptionId).toBe('hold')
+      expect(editedInstance.context?.appliedStage).toBe('edited_second_option')
+      expect(editedInstance.context?.appliedCustomTag).toBe('edited-envelope-tag')
+      const editedContextPayload = editedInstance.context?.proposalPayload as {
         options?: Array<{ id?: string }>
       }
       expect(editedContextPayload?.options).toHaveLength(1)
       expect(editedContextPayload?.options?.[0]?.id).toBe('hold')
+
+      const storedEdited = await readDecryptedProposalFromApi(request, operator.token, editCase.proposalId)
+      expect(storedEdited).toEqual({
+        disposition: 'edited',
+        selectedOptionId: 'hold',
+        optionCount: 2,
+      })
 
       // (c) Reject — workflow skips apply step, appliedStage stays unset, selectedOptionId omitted.
       const rejectCase = await seedParkedProposal(multiOptionPayload)
@@ -388,11 +410,10 @@ test.describe('TC-AGENT-14659: workflow applies the approved/edited proposal opt
       )
       expect(rejectResp.status(), `reject proposal: ${await rejectResp.text()}`).toBe(200)
 
-      const rejectedInstance = await getWorkflowInstance(request, operator.token, rejectCase.instanceId)
-      expect(rejectedInstance?.status).toBe('COMPLETED')
-      expect(rejectedInstance?.context?.disposition).toBe('rejected')
-      expect(rejectedInstance?.context?.appliedStage).toBeUndefined()
-      expect(rejectedInstance?.context?.selectedOptionId).toBeUndefined()
+      const rejectedInstance = await waitForWorkflowStatus(request, operator.token, rejectCase.instanceId, 'COMPLETED')
+      expect(rejectedInstance.context?.disposition).toBe('rejected')
+      expect(rejectedInstance.context?.appliedStage).toBeUndefined()
+      expect(rejectedInstance.context?.selectedOptionId).toBeUndefined()
 
       // (d) Model-omitted option ids (`primary_1`, `primary_2`): approving `primary_2` applies the second option.
       const implicitIdPayload = {
@@ -422,13 +443,12 @@ test.describe('TC-AGENT-14659: workflow applies the approved/edited proposal opt
       )
       expect(implicitResp.status(), `approve implicit primary_2: ${await implicitResp.text()}`).toBe(200)
 
-      const implicitInstance = await getWorkflowInstance(request, operator.token, implicitCase.instanceId)
-      expect(implicitInstance?.status).toBe('COMPLETED')
-      expect(implicitInstance?.context?.selectedOptionId).toBe('primary_2')
-      expect(implicitInstance?.context?.appliedOptionId).toBe('primary_2')
-      expect(implicitInstance?.context?.appliedStage).toBe('implicit_second_approved')
-      expect(implicitInstance?.context?.appliedCustomTag).toBe('implicit-id-tag')
-      const implicitContextPayload = implicitInstance?.context?.proposalPayload as {
+      const implicitInstance = await waitForWorkflowStatus(request, operator.token, implicitCase.instanceId, 'COMPLETED')
+      expect(implicitInstance.context?.selectedOptionId).toBe('primary_2')
+      expect(implicitInstance.context?.appliedOptionId).toBe('primary_2')
+      expect(implicitInstance.context?.appliedStage).toBe('implicit_second_approved')
+      expect(implicitInstance.context?.appliedCustomTag).toBe('implicit-id-tag')
+      const implicitContextPayload = implicitInstance.context?.proposalPayload as {
         options?: Array<{ id?: string }>
       }
       expect(implicitContextPayload?.options).toHaveLength(1)
@@ -441,6 +461,12 @@ test.describe('TC-AGENT-14659: workflow applies the approved/edited proposal opt
         for (const defId of workflowDefIds) {
           await deleteWorkflowDefinitionIfExists(request, operatorToken, defId)
         }
+      }
+      if (orgId) {
+        await withClient(async (client) => {
+          await client.query('delete from agent_eval_cases where organization_id = $1', [orgId])
+          await client.query('delete from agent_corrections where organization_id = $1', [orgId])
+        }).catch(() => {})
       }
       await deleteAgentOrchestratorRowsForOrganization(orgId).catch(() => {})
       for (const userId of userIds) await deleteUserIfExists(request, superadminToken, userId)
