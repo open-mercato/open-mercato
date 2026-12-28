@@ -82,6 +82,7 @@ function registerTool(overrides: Partial<AiToolDefinition> & { name: string }): 
 function makeContainer(): McpServerOptions['container'] {
   return {
     resolve: (name: string) => {
+      if (name === 'em') return { find: jest.fn(async () => []) }
       if (name === 'accessLogService') {
         return {
           log: jest.fn(async (input: McpAuditAccessLogInput) => {

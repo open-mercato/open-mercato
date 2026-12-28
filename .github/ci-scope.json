@@ -104,7 +104,8 @@
         "@open-mercato/enterprise",
         "@open-mercato/inbox-ops",
         "@open-mercato/ledger",
-        "@open-mercato/promotions"
+        "@open-mercato/promotions",
+        "@open-mercato/ai-assistant"
       ],
       "modules": {
         "@open-mercato/core": ["api_keys", "attachments", "audit_logs", "auth", "business_rules", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "data_sync", "devices", "directory", "entities", "eudr", "forms", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "wms_sales", "workflows"],

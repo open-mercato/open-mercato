@@ -384,6 +384,7 @@ The exposure config decides which registered tools a server offers at all, befor
 | Allowlist (tool names or prefix globs ending in `*`, comma-separated) | `--tools <csv>` | `OM_MCP_TOOL_ALLOWLIST` | unset = every tool |
 | Denylist (same syntax) | `--exclude-tools <csv>` | `OM_MCP_TOOL_DENYLIST` | empty |
 | Mutation mode | `--mutation-mode direct\|deny\|approval` | `OM_MCP_MUTATION_MODE` | `approval` |
+| Max mutation mode (ceiling) | `--max-mutation-mode deny\|approval\|direct` | `OM_MCP_MAX_MUTATION_MODE` | unset (`deny` implicitly when `OM_MCP_MUTATION_MODE=deny`) |
 | Include tools that wrap AI agents | `--no-agent-tools` (hides them) | `OM_MCP_AGENT_TOOLS` (boolean) | `true` |
 
 Precedence per setting: CLI flag, then env var, then default. All three commands accept these flags (`mcp:serve`, `mcp:serve-http`, and `mcp:dev`). An invalid `--mutation-mode` or `OM_MCP_MUTATION_MODE` refuses to start the server, so a typo can never silently turn approval off. Code that reads the env var without starting a server (the `/api/ai_assistant/tools` view, the pending-action re-check) treats an invalid value as `deny`.
@@ -491,7 +492,14 @@ In `approval` mode:
 - The Code Mode `execute` tool is **not available** in `approval` mode. Its code runs arbitrary `api.request()` calls with the caller's credentials, which an approved execution does not have, so it cannot be queued meaningfully. It is hidden from `tools/list`, and a call on MCP or `/tools/execute` returns `MUTATION_REQUIRES_APPROVAL` with the message that `execute` is not available in approval mode. Tool authors mark such tools with `mcp: { approvalMode: 'refuse' }`. Use typed module tools (which queue normally) for writes, or `search` plus a read-only flow.
 - Agent tools on MCP keep their agent's own `mutationPolicy` in `approval` mode, but every write is queued, including the non-destructive writes of a `destructive-confirm-required` agent (the tool result lists the `pendingActionIds`). In `direct` and `deny` modes agent tools are downgraded to read-only.
 
-When the mutation mode is unset, clients can discover typed tools and queue typed writes for approval. To enable Code Mode or run typed writes immediately, explicitly set `OM_MCP_MUTATION_MODE=direct` or pass `--mutation-mode direct`. For full-app Compose, the production manifest forwards `OM_MCP_MUTATION_MODE` with an `approval` default on both the app and the MCP sidecar so both use the same mode.
+When the mutation mode is unset, clients can discover typed tools and queue typed writes for approval. To enable Code Mode or run typed writes immediately, explicitly set `OM_MCP_MUTATION_MODE=direct` or pass `--mutation-mode direct` — or configure per-tool overrides (`deny` / `approval` / `direct`) per tenant or organization on **MCP Tools** (`/backend/config/ai-assistant/mcp-tools`, requires `ai_assistant.mcp_policies.manage`).
+
+#### Per-tool mutation policies & server ceiling
+
+- **Resolution precedence:** `organization override` → `tenant-wide override` → `OM_MCP_MUTATION_MODE` / `--mutation-mode` → `approval`, then clamped by `OM_MCP_MAX_MUTATION_MODE` / `--max-mutation-mode`.
+- **Upgrade safety for `OM_MCP_MUTATION_MODE=deny`:** When `OM_MCP_MUTATION_MODE=deny` is set and `OM_MCP_MAX_MUTATION_MODE` is unset, the server applies an implicit hard `'deny'` ceiling so existing read-only deployments remain locked across upgrades. To run deny-by-default while allowing selected per-tool overrides, explicitly set `OM_MCP_MAX_MUTATION_MODE=approval` or `OM_MCP_MAX_MUTATION_MODE=direct` (CLI `--mutation-mode deny` always locks that sidecar process to read-only).
+- **Immediate cross-process revocation:** Every mutation call re-reads the committed PostgreSQL policy (`bypassCache: true`) before running the handler, so revoking `direct` to `approval` or `deny` takes effect immediately across the Next.js app, standalone MCP sidecars, and external-runtime workers.
+- **HTTP MCP widening overrides & CLI boundary:** Widening overrides on `mcp:serve-http` apply when the caller identifies its tenant/organization at transport time via a tenant-scoped API key or the `x-om-session-token` header. Process-local CLI flags (`--mutation-mode`, `--max-mutation-mode`) apply only to that MCP server process and are not visible to the Next.js UI/API; use environment variables (`OM_MCP_MUTATION_MODE`, `OM_MCP_MAX_MUTATION_MODE`, forwarded to both `app` and `mcp` services in full-app Compose) for deployment-wide policy.
 
 ### Approving pending actions
 
@@ -511,7 +519,8 @@ Pending MCP actions are approved on the **Pending AI actions** page at `/backend
 |----------|---------|---------|
 | `OM_MCP_TOOL_ALLOWLIST` | unset | Comma-separated tool names or `prefix*` globs to expose. Unset exposes every tool. |
 | `OM_MCP_TOOL_DENYLIST` | unset | Comma-separated tool names or `prefix*` globs to hide. Wins over the allowlist. |
-| `OM_MCP_MUTATION_MODE` | `approval` (`NODE_ENV=production`) / `direct` (otherwise) | `direct`, `deny`, or `approval`. MCP servers only; `/api/ai_assistant/tools/execute` always refuses mutation tools. Set `deny` for read-only production MCP servers or `direct` only for explicit unattended writes. |
+| `OM_MCP_MUTATION_MODE` | `approval` | `direct`, `deny`, or `approval`. Deployment default for MCP servers and per-tool policies; `/api/ai_assistant/tools/execute` always refuses raw mutation tools. Setting `deny` without `OM_MCP_MAX_MUTATION_MODE` locks all mutation tools to read-only. |
+| `OM_MCP_MAX_MUTATION_MODE` | unset (`deny` when `OM_MCP_MUTATION_MODE=deny`) | Optional hard ceiling (`deny`, `approval`, or `direct`) capping per-tool DB overrides configured on `/backend/config/ai-assistant/mcp-tools`. Invalid values fail closed to `deny`. |
 | `OM_MCP_AGENT_TOOLS` | `true` | Set to `false` to hide tools that wrap AI agents. |
 | `RATE_LIMIT_AI_AGENT_TOOL_POINTS` / `_DURATION` / `_BLOCK_DURATION` | `30` / `60` / unset | Agent-tool calls allowed per window, per tenant and API key (or session user). See [Rate limit](#rate-limit). |
 | `OM_MCP_PENDING_ACTION_TTL_SECONDS` | `86400` | Expiry of pending actions created by MCP and `/tools/execute`. |
