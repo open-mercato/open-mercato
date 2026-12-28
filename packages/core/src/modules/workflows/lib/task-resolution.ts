@@ -5,6 +5,7 @@ import type {
   UserTaskAssigneeKind,
   UserTaskConfig,
 } from '../data/validators'
+import { hasBracedToken } from '@open-mercato/shared/lib/string/bracedTokens'
 import { parseAbsoluteDeadline } from './duration'
 
 /**
@@ -62,10 +63,8 @@ export interface ResolvedTaskDecision {
   style?: TaskDecision['style']
 }
 
-const TOKEN_PATTERN = /\{\{[^}]+\}\}/
-
 function isUnresolved(value: unknown): boolean {
-  return typeof value === 'string' && TOKEN_PATTERN.test(value)
+  return typeof value === 'string' && hasBracedToken(value)
 }
 
 function toResolvedString(value: unknown): string | null {
@@ -208,7 +207,7 @@ export function resolveTaskEntityBindings(
   const unresolved: string[] = []
 
   for (const binding of bindings) {
-    const expression = TOKEN_PATTERN.test(binding.idPath) ? binding.idPath : `{{${binding.idPath}}}`
+    const expression = hasBracedToken(binding.idPath) ? binding.idPath : `{{${binding.idPath}}}`
     const entityId = toResolvedString(interpolate(expression))
     if (!entityId) {
       unresolved.push(binding.idPath)

@@ -14,6 +14,8 @@
  * author-time path check, and the "Insert sample" rows.
  */
 
+import { hasBracedToken } from '@open-mercato/shared/lib/string/bracedTokens'
+
 export type AgentResultKind = 'research' | 'proposal'
 
 export interface AgentOutcomeSchemaNode {
@@ -116,7 +118,7 @@ export function buildAgentSourcePaths(
 }
 
 export function isTemplateExpression(value: string): boolean {
-  return /\{\{.*\}\}/.test(value)
+  return hasBracedToken(value)
 }
 
 /**

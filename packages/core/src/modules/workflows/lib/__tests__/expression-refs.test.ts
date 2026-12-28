@@ -17,13 +17,37 @@ const stepRef = (refs: ContextRef[], path: string): ContextRef | undefined =>
   refs.find((ref) => ref.path === path)
 
 describe('expression-refs purity boundary', () => {
-  test('only value-imports the pure interpolation-pipeline parser', () => {
+  test('only value-imports pure browser-safe token and pipeline parsers', () => {
     const source = readFileSync(join(__dirname, '..', 'expression-refs.ts'), 'utf8')
     const statements = source.match(/^import\b[\s\S]*?from\s+['"][^'"]+['"]/gm) ?? []
     const valueSpecifiers = statements
       .filter((statement) => !/^import\s+type\b/.test(statement))
       .map((statement) => statement.match(/from\s+['"]([^'"]+)['"]/)?.[1] ?? statement)
-    expect(valueSpecifiers).toEqual(['./interpolation-pipeline'])
+    expect(valueSpecifiers).toEqual([
+      '@open-mercato/shared/lib/string/bracedTokens',
+      './interpolation-pipeline',
+    ])
+  })
+
+  test('handles large adversarial open-brace templates in linear time', () => {
+    const start = performance.now()
+    const refs = extractContextRefs({
+      steps: [
+        {
+          stepId: 'notify',
+          stepType: 'AUTOMATED',
+          activities: [
+            {
+              activityId: 'send',
+              activityType: 'SEND_EMAIL',
+              config: { subject: '{'.repeat(80_000) },
+            },
+          ],
+        },
+      ],
+    })
+    expect(refs).toEqual([])
+    expect(performance.now() - start).toBeLessThan(1_000)
   })
 })
 

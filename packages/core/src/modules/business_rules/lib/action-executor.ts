@@ -2,6 +2,7 @@ import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isPrivateUrl } from '@open-mercato/shared/lib/network'
+import { replaceBracedTokens } from '@open-mercato/shared/lib/string/bracedTokens'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EvaluationContext } from './expression-evaluator'
 import { resolveSpecialValue } from './value-resolver'
@@ -877,7 +878,7 @@ export function interpolateMessage(template: string, context: ActionContext): st
 
   const safeContext = buildSafeTemplateContext(context)
 
-  return template.replace(/\{\{([^}]+)\}\}/g, (match, path) => {
+  return replaceBracedTokens(template, (match, path) => {
     const trimmedPath = path.trim()
     const value = resolveValue(`{{${trimmedPath}}}`, safeContext)
 
@@ -912,23 +913,81 @@ function buildOpenMercatoApiUrl(endpoint: string): string {
   return `${appUrl}${endpoint}`
 }
 
+function interpolateJsonRequestBody(value: string, context: ActionContext): string | null {
+  const parts: string[] = []
+  let copiedUntil = 0
+  let index = 0
+
+  while (index < value.length) {
+    const code = value.charCodeAt(index)
+
+    if (code === 34) {
+      let end = index + 1
+      while (end < value.length) {
+        const innerCode = value.charCodeAt(end)
+        if (innerCode === 92) {
+          end += 2
+          continue
+        }
+        if (innerCode === 34) {
+          break
+        }
+        end += 1
+      }
+      if (end >= value.length) {
+        return null
+      }
+      const token = value.slice(index, end + 1)
+      parts.push(
+        value.slice(copiedUntil, index),
+        JSON.stringify(interpolateMessage(JSON.parse(token) as string, context)),
+      )
+      index = end + 1
+      copiedUntil = index
+      continue
+    }
+
+    if (code === 123 && value.charCodeAt(index + 1) === 123) {
+      const closing = value.indexOf('}', index + 2)
+      if (closing === -1 || closing === index + 2 || value.charCodeAt(closing + 1) !== 125) {
+        return null
+      }
+      const tokenEnd = closing + 2
+      const token = value.slice(index, tokenEnd)
+      const path = value.slice(index + 2, closing)
+      const resolved: unknown = resolveValue(`{{${path.trim()}}}`, context)
+      parts.push(
+        value.slice(copiedUntil, index),
+        JSON.stringify(resolved) ?? token,
+      )
+      index = tokenEnd
+      copiedUntil = index
+      continue
+    }
+
+    index += 1
+  }
+
+  if (copiedUntil === 0) return value
+  parts.push(value.slice(copiedUntil))
+  return parts.join('')
+}
+
 function normalizeOpenMercatoRequestBody(value: unknown, context: ActionContext): unknown {
   if (value === undefined || value === null || value === '') return undefined
   if (typeof value !== 'string') return interpolateActionValue(value, context)
 
   try {
-    const json = value.replace(/"(?:[^"\\]|\\.)*"|\{\{([^}]+)\}\}/g, (token, path: string | undefined) => {
-      if (path === undefined) {
-        return JSON.stringify(interpolateMessage(JSON.parse(token) as string, context))
-      }
-      const resolved: unknown = resolveValue(`{{${path.trim()}}}`, context)
-      return JSON.stringify(resolved) ?? token
-    })
-    return JSON.parse(json)
+    const json = interpolateJsonRequestBody(value, context)
+    if (json !== null) {
+      return JSON.parse(json)
+    }
   } catch {
-    const interpolated = interpolateMessage(value, context)
-    return interpolated.trim() ? interpolated : undefined
+    // Fall through to plain-string interpolation when the body is not valid JSON.
   }
+
+  const interpolated = interpolateMessage(value, context)
+  return interpolated.trim() ? interpolated : undefined
 }
 
 function interpolateActionValue(value: any, context: ActionContext): any {

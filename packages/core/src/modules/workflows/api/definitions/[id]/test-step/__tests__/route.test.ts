@@ -260,4 +260,50 @@ describe('POST /api/workflows/definitions/[id]/test-step', () => {
       subject: 'Order ORD-42 via instance test',
     })
   })
+
+  it('handles adversarial open-brace configs in linear time', async () => {
+    const adversarialSubject = '{'.repeat(80_000)
+    const start = performance.now()
+    const response = await POST(
+      makeRequest({
+        stepId: 'notify',
+        activityType: 'SEND_EMAIL',
+        config: {
+          to: 'jane@example.com',
+          subject: adversarialSubject,
+        },
+        context: {},
+      }) as never,
+      makeContext(),
+    )
+    const elapsedMs = performance.now() - start
+
+    expect(response.status).toBe(200)
+    expect(elapsedMs).toBeLessThan(1_000)
+    const payload = await response.json()
+    expect(payload.simulated).toBe(true)
+    expect(payload.interpolatedConfig).toEqual({
+      to: 'jane@example.com',
+      subject: adversarialSubject,
+    })
+  })
+
+  it('rejects oversized test-step payloads exceeding 1 MiB with 400', async () => {
+    const response = await POST(
+      makeRequest({
+        stepId: 'notify',
+        activityType: 'SEND_EMAIL',
+        config: {
+          to: 'jane@example.com',
+          subject: 'a'.repeat(1_100_000),
+        },
+        context: {},
+      }) as never,
+      makeContext(),
+    )
+
+    expect(response.status).toBe(400)
+    const payload = await response.json()
+    expect(payload.error).toBe('Validation failed')
+  })
 })

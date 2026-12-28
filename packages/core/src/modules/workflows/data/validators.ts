@@ -1444,12 +1444,17 @@ export const upsertWorkflowDefinitionDraftWriteSchema = upsertWorkflowDefinition
  * config validation is the registry's concern (warnings, not gates), and a
  * sample context is arbitrary user data.
  */
+export const WORKFLOW_TEST_STEP_MAX_BYTES = 1_048_576
+
 export const testWorkflowStepInputSchema = z.object({
-  stepId: z.string().min(1).optional(),
-  activityType: z.string().min(1),
+  stepId: z.string().min(1).max(255).optional(),
+  activityType: z.string().min(1).max(100),
   config: z.record(z.string(), z.unknown()),
   context: z.record(z.string(), z.unknown()).default({}),
-}).strict()
+}).strict().refine(
+  (value) => fitsJsonByteLimit(value, WORKFLOW_TEST_STEP_MAX_BYTES),
+  { message: 'Test-step payload exceeds 1 MiB' },
+)
 
 export type TestWorkflowStepApiInput = z.infer<typeof testWorkflowStepInputSchema>
 

@@ -3283,6 +3283,39 @@ describe('Activity Executor (Unit Tests)', () => {
         )
       ).toBe('hidden')
     })
+
+    test('preserves braced-token edge cases including braces inside default literals', () => {
+      expect(
+        activityExecutor.interpolateVariables(
+          "{{missing.path | default('{')}}",
+          pipelineContext,
+          mockInstance
+        )
+      ).toBe('{')
+      expect(
+        activityExecutor.interpolateVariables('{{{orderId}}}', pipelineContext, mockInstance)
+      ).toBe('{{{orderId}}}')
+      expect(
+        activityExecutor.interpolateVariables('{{orderId}x}}', pipelineContext, mockInstance)
+      ).toBe('{{orderId}x}}')
+      expect(
+        activityExecutor.interpolateVariables('{{missing.path}{{orderId}}', pipelineContext, mockInstance)
+      ).toBe('{{missing.path}order-123')
+    })
+
+    test('handles large open-brace payloads in linear time without blocking', () => {
+      const adversarial = '{'.repeat(80_000)
+      const start = performance.now()
+      const result = activityExecutor.interpolateVariables(
+        { subject: adversarial },
+        pipelineContext,
+        mockInstance
+      )
+      const elapsedMs = performance.now() - start
+
+      expect(result).toEqual({ subject: adversarial })
+      expect(elapsedMs).toBeLessThan(1_000)
+    })
   })
 
   describe('strict interpolation mode', () => {
