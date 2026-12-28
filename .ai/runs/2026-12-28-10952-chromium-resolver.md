@@ -30,11 +30,13 @@ Non-goals: changing renderer arguments, runtime detection, supported paths, PDF 
 
 ## Progress
 
+PR: #14695
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Shared resolver
 
-- [ ] 1.1 Export the existing resolver, use it from document export, and add focused regression coverage and usage documentation.
+- [x] 1.1 Export the existing resolver, use it from document export, and add focused regression coverage and usage documentation. — 9f53407cde
 
 ### Phase 2: Validation and delivery
 
