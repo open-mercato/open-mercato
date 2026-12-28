@@ -255,6 +255,66 @@ describePostgres('persisted workflow task transitions', () => {
     })).toBe(2)
   })
 
+  test('preserves event-only reminder history across upgrade while allowing a new reminder slot', async () => {
+    const instance = await seedRun()
+    const task = await seedTask(instance, { assignedTo: randomUUID() })
+    const originalUpdatedAt = task.updatedAt.getTime()
+    const deadlineAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+    const previousFireAt = new Date(Date.now() - 2 * 60 * 1000).toISOString()
+    const nextFireAt = new Date(Date.now() - 60 * 1000).toISOString()
+    const container = { resolve: () => ({ logWorkflowEvent }) } as unknown as AwilixContainer
+    await logWorkflowEvent(orm.em.fork(), {
+      workflowInstanceId: instance.id,
+      stepInstanceId: task.stepInstanceId,
+      eventType: 'USER_TASK_REMINDER_DUE',
+      eventData: { taskId: task.id, fireAt: previousFireAt },
+      ...scope,
+    })
+    await logWorkflowEvent(orm.em.fork(), {
+      workflowInstanceId: instance.id,
+      stepInstanceId: task.stepInstanceId,
+      eventType: 'USER_TASK_REMINDER_DUE',
+      eventData: { taskId: task.id, fireAt: nextFireAt },
+      tenantId: scope.tenantId,
+      organizationId: randomUUID(),
+    })
+    const options = {
+      userTaskId: task.id,
+      stepInstanceId: task.stepInstanceId,
+      workflowInstanceId: instance.id,
+      phase: 'reminder' as const,
+      deadlineAt,
+      ...scope,
+    }
+    jest.mocked(emitWorkflowsEvent).mockClear()
+
+    await expect(runTaskSlaJob(orm.em.fork(), container, {
+      ...options,
+      fireAt: previousFireAt,
+    })).resolves.toBe('noop')
+    expect(emitWorkflowsEvent).not.toHaveBeenCalled()
+
+    await expect(runTaskSlaJob(orm.em.fork(), container, {
+      ...options,
+      fireAt: nextFireAt,
+    })).resolves.toBe('reminded')
+    await expect(runTaskSlaJob(orm.em.fork(), container, {
+      ...options,
+      fireAt: previousFireAt,
+    })).resolves.toBe('noop')
+
+    const stored = await orm.em.fork().findOneOrFail(UserTask, { id: task.id, ...scope })
+    expect(stored.updatedAt.getTime()).toBe(originalUpdatedAt)
+    expect(Object.keys(stored.remindersSent ?? {})).toEqual([nextFireAt])
+    expect(emitWorkflowsEvent).toHaveBeenCalledTimes(1)
+    expect(await orm.em.fork().count(WorkflowEvent, {
+      workflowInstanceId: instance.id,
+      stepInstanceId: task.stepInstanceId,
+      eventType: 'USER_TASK_REMINDER_DUE',
+      ...scope,
+    })).toBe(2)
+  })
+
   test('Migration20261226220000_workflows up -> down -> up round-trips user_tasks.reminders_sent cleanly on existing rows', async () => {
     const collectMigrationSql = async (direction: 'up' | 'down'): Promise<string[]> => {
       const migration = Object.create(

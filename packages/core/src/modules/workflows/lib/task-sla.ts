@@ -19,13 +19,13 @@
  */
 
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
-import { LockMode, type EntityManager } from '@mikro-orm/core'
+import { LockMode, raw, type EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager as SqlEntityManager } from '@mikro-orm/postgresql'
 import { observeInstanceWait, resumeObservedInstanceWait } from './instance-resume-claim'
 import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
 import { reportErrorSafely } from './report-error-safely'
-import { StepInstance, UserTask, WorkflowInstance } from '../data/entities'
+import { StepInstance, UserTask, WorkflowEvent, WorkflowInstance } from '../data/entities'
 import type { TaskOnBreach, TaskReminder } from '../data/validators'
 import { parseDuration } from './duration'
 import { resolveTaskBreachHandling, type TaskBreachHandling } from './breach-routing'
@@ -342,6 +342,16 @@ export async function runTaskSlaJob(
 
     const sentAt = new Date().toISOString()
     const runReminderClaim = async (trx: EntityManager): Promise<boolean> => {
+      const previousReminder = await findOneWithDecryption(trx as SqlEntityManager, WorkflowEvent, {
+        ...scope,
+        workflowInstanceId: options.workflowInstanceId,
+        stepInstanceId: options.stepInstanceId,
+        eventType: 'USER_TASK_REMINDER_DUE',
+        [raw((alias) => `${alias}.event_data ->> 'taskId'`)]: task.id,
+        [raw((alias) => `${alias}.event_data ->> 'fireAt'`)]: reminderKey,
+      }, {}, scope)
+      if (previousReminder) return false
+
       const claimed = await claimTaskReminder(trx, task, reminderKey, sentAt, deadlineMs, scope)
       if (!claimed) return false
 

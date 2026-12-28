@@ -339,7 +339,7 @@ describe('runTaskSlaJob', () => {
 
   test('a reminder before the deadline atomically claims remindersSent without touching updatedAt and emits once', async () => {
     const task = makeTask()
-    ;(mockEm.findOne as jest.Mock).mockResolvedValue(task as never)
+    ;(mockEm.findOne as jest.Mock).mockImplementation(async (entity) => entity === UserTask ? task : null)
     ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(1 as never)
     const deadlineAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
     const fireAt = new Date(Date.now() - 1_000).toISOString()
@@ -375,7 +375,7 @@ describe('runTaskSlaJob', () => {
 
   test('a second reminder with a distinct fireAt still fires while a duplicate fireAt is suppressed', async () => {
     const task = makeTask()
-    ;(mockEm.findOne as jest.Mock).mockResolvedValue(task as never)
+    ;(mockEm.findOne as jest.Mock).mockImplementation(async (entity) => entity === UserTask ? task : null)
     ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(1 as never)
     const deadlineAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
     const firstFireAt = new Date(Date.now() - 2_000).toISOString()
@@ -397,7 +397,7 @@ describe('runTaskSlaJob', () => {
   })
 
   test('a reminder that loses the atomic claim returns noop without logging or emitting', async () => {
-    ;(mockEm.findOne as jest.Mock).mockResolvedValue(makeTask() as never)
+    ;(mockEm.findOne as jest.Mock).mockImplementation(async (entity) => entity === UserTask ? makeTask() : null)
     ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(0 as never)
     const deadlineAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
     const fireAt = new Date(Date.now() - 1_000).toISOString()
