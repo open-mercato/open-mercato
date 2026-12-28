@@ -213,28 +213,102 @@ function isWhitespaceCode(code: number): boolean {
 }
 
 function findTagEnd(html: string, start: number): { end: number; selfClosing: boolean } {
-  let quote = 0
+  // Mirrors htmlparser2's attribute tokenizer state machine so stray quotes
+  // outside an attribute value (e.g. `<span x'>` or `<div ">`) cannot swallow
+  // `>` and hide nested tags from the pre-scanner.
+  type AttrState =
+    | 'beforeName'
+    | 'inName'
+    | 'afterName'
+    | 'beforeValue'
+    | 'inDoubleQuote'
+    | 'inSingleQuote'
+    | 'inUnquoted'
+
+  let state: AttrState = 'beforeName'
+  let selfClosing = false
   let i = start
-  while (i < html.length) {
+  const len = html.length
+
+  while (i < len) {
     const code = html.charCodeAt(i)
-    if (quote !== 0) {
-      if (code === quote) quote = 0
-      i += 1
-      continue
-    }
-    if (code === 34 || code === 39) {
-      quote = code
-      i += 1
-      continue
-    }
-    if (code === 62) {
-      let back = i - 1
-      while (back >= start && isWhitespaceCode(html.charCodeAt(back))) back -= 1
-      return { end: i, selfClosing: back >= start && html.charCodeAt(back) === 47 }
+    switch (state) {
+      case 'beforeName':
+        if (code === 62) return { end: i, selfClosing }
+        if (code === 47) {
+          selfClosing = true
+        } else if (!isWhitespaceCode(code)) {
+          selfClosing = false
+          state = 'inName'
+        }
+        break
+      case 'inName':
+        if (code === 62) return { end: i, selfClosing: false }
+        if (code === 61) {
+          state = 'beforeValue'
+        } else if (code === 47) {
+          selfClosing = true
+          state = 'beforeName'
+        } else if (isWhitespaceCode(code)) {
+          state = 'afterName'
+        }
+        break
+      case 'afterName':
+        if (code === 62) return { end: i, selfClosing: false }
+        if (code === 61) {
+          state = 'beforeValue'
+        } else if (code === 47) {
+          selfClosing = true
+          state = 'beforeName'
+        } else if (!isWhitespaceCode(code)) {
+          selfClosing = false
+          state = 'inName'
+        }
+        break
+      case 'beforeValue':
+        if (code === 62) return { end: i, selfClosing: false }
+        if (code === 34) {
+          state = 'inDoubleQuote'
+        } else if (code === 39) {
+          state = 'inSingleQuote'
+        } else if (!isWhitespaceCode(code)) {
+          state = 'inUnquoted'
+        }
+        break
+      case 'inDoubleQuote':
+        if (code === 34) state = 'beforeName'
+        break
+      case 'inSingleQuote':
+        if (code === 39) state = 'beforeName'
+        break
+      case 'inUnquoted':
+        if (code === 62) return { end: i, selfClosing: false }
+        if (isWhitespaceCode(code)) state = 'beforeName'
+        break
     }
     i += 1
   }
-  return { end: html.length, selfClosing: false }
+  return { end: len, selfClosing: false }
+}
+
+function findHtmlCommentEnd(html: string, lt: number): number {
+  const len = html.length
+  const afterOpen = lt + 4
+  // HTML5 abrupt-closing-of-empty-comment: `<!-->` and `<!--->`
+  if (afterOpen < len && html.charCodeAt(afterOpen) === 62) return afterOpen + 1
+  if (afterOpen + 1 < len && html.charCodeAt(afterOpen) === 45 && html.charCodeAt(afterOpen + 1) === 62) {
+    return afterOpen + 2
+  }
+  let pos = afterOpen
+  while (pos < len) {
+    const dash = html.indexOf('--', pos)
+    if (dash === -1) return len
+    const next = dash + 2
+    if (next < len && html.charCodeAt(next) === 62) return next + 1
+    if (next + 1 < len && html.charCodeAt(next) === 33 && html.charCodeAt(next + 1) === 62) return next + 2
+    pos = dash + 1
+  }
+  return len
 }
 
 function findRawTextClose(html: string, start: number, closeTagLower: string): number {
@@ -305,8 +379,7 @@ function exceedsHtmlConversionBounds(
     // Comment or declaration: <!-- ... -->, <!DOCTYPE ...>, <![CDATA[...]]>
     if (next === 33) {
       if (html.startsWith('<!--', lt)) {
-        const close = html.indexOf('-->', lt + 4)
-        i = close === -1 ? len : close + 3
+        i = findHtmlCommentEnd(html, lt)
       } else if (html.startsWith('<![CDATA[', lt)) {
         const close = html.indexOf(']]>', lt + 9)
         i = close === -1 ? len : close + 3
@@ -369,7 +442,7 @@ function exceedsHtmlConversionBounds(
       }
     }
 
-    const rawClose = !foreign ? RAW_TEXT_CLOSE_TAG.get(tagName) : undefined
+    const rawClose = RAW_TEXT_CLOSE_TAG.get(tagName)
     if (rawClose) {
       i = findRawTextClose(html, i, rawClose)
       continue
@@ -453,8 +526,7 @@ function convertHtmlLinear(html: string): string {
     // Comment or declaration
     if (next === 33) {
       if (html.startsWith('<!--', lt)) {
-        const close = html.indexOf('-->', lt + 4)
-        i = close === -1 ? len : close + 3
+        i = findHtmlCommentEnd(html, lt)
       } else if (html.startsWith('<![CDATA[', lt)) {
         const close = html.indexOf(']]>', lt + 9)
         if (close === -1) {

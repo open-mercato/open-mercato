@@ -136,4 +136,23 @@ describe('htmlToPlainText', () => {
     htmlToPlainText(strayQuote)
     expect(performance.now() - start).toBeLessThan(500)
   })
+
+  it('cannot be bypassed by stray quotes outside attribute values or HTML5 abrupt comments', () => {
+    const body = 'a\n'.repeat(128 * 1024)
+    const attacks = [
+      `<div ">${'<div>'.repeat(10_000)}secret${'</div>'.repeat(10_000)}`,
+      `<span x'>${'<blockquote>'.repeat(400)}secret\n${body}${'</blockquote>'.repeat(400)}`,
+      `<!-->${'<blockquote>'.repeat(400)}secret\n${body}${'</blockquote>'.repeat(400)}`,
+      `<!--->${'<blockquote>'.repeat(400)}secret\n${body}${'</blockquote>'.repeat(400)}`,
+      `<!-- x --!>${'<blockquote>'.repeat(400)}secret\n${body}${'</blockquote>'.repeat(400)}`,
+    ]
+    for (const attack of attacks) {
+      const start = performance.now()
+      const output = htmlToPlainText(attack)
+      const elapsedMs = performance.now() - start
+      expect(elapsedMs).toBeLessThan(500)
+      expect(output).toContain('secret')
+      expect(output.length).toBeLessThanOrEqual(attack.length)
+    }
+  })
 })

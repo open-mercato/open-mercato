@@ -957,7 +957,7 @@ class GmailChannelAdapter implements ChannelAdapter {
       }
       for (const result of results) {
         if (result.status === 'rejected') {
-          if (count === 0 && batch.messages.length === 0) throw result.reason
+          if (count === 0 && batch.messages.length === 0 && batch.failedMessages.length === 0) throw result.reason
           return count
         }
         if (result.value.kind === 'failed') {
@@ -1009,7 +1009,7 @@ class GmailChannelAdapter implements ChannelAdapter {
           consumedCount += 1
           continue
         }
-        if (!isRetryableGmailReadError(error) || (consumedCount === 0 && batch.messages.length === 0)) throw error
+        if (!isRetryableGmailReadError(error) || (consumedCount === 0 && batch.messages.length === 0 && batch.failedMessages.length === 0)) throw error
         return { consumedCount, hardFailed: true }
       }
       try {
