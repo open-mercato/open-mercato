@@ -871,6 +871,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                     <TableHeader>
                       <TableRow>
                         <TableHead className="w-10" />
+                        <TableHead>{t('agent_orchestrator.evalRuns.detail.case')}</TableHead>
                         <TableHead>{t('agent_orchestrator.evalRuns.col.status')}</TableHead>
                         <TableHead>{t('agent_orchestrator.evalRuns.detail.trial')}</TableHead>
                         <TableHead>{t('agent_orchestrator.evalRuns.detail.verdict')}</TableHead>
@@ -901,6 +902,22 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                                 >
                                   <ChevronDown className={cn('size-4 transition-transform', !expanded && '-rotate-90')} />
                                 </IconButton>
+                              </TableCell>
+                              <TableCell className="max-w-64">
+                                {caseRun.evalCaseName ? (
+                                  <span
+                                    className="block truncate font-medium text-foreground"
+                                    title={caseRun.evalCaseName}
+                                  >
+                                    {caseRun.evalCaseName}
+                                  </span>
+                                ) : isFileSet ? (
+                                  <span className="text-sm text-muted-foreground">—</span>
+                                ) : (
+                                  <span className="text-sm text-muted-foreground">
+                                    {t('agent_orchestrator.evalCases.col.unnamed')}
+                                  </span>
+                                )}
                               </TableCell>
                               <TableCell>
                                 <div className="flex flex-wrap items-center gap-1">
@@ -957,7 +974,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                             </TableRow>
                             {expanded ? (
                               <TableRow>
-                                <TableCell colSpan={8} className="bg-muted/30">
+                                <TableCell colSpan={9} className="bg-muted/30">
                                   {caseRun.errorMessage ? (
                                     <Alert status="warning" style="lighter" size="sm" className="mb-3">
                                       {caseRun.errorMessage}
