@@ -1,7 +1,7 @@
 'use client'
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import { Plus, Trash2, X, GripVertical, ChevronDown } from 'lucide-react'
+import { Plus, Trash2, X, GripVertical, ChevronDown, Check } from 'lucide-react'
 import {
   DndContext,
   DragOverlay,
@@ -31,7 +31,7 @@ import {
   SelectValue,
 } from '../../primitives/select'
 import { Popover, PopoverContent, PopoverTrigger } from '../../primitives/popover'
-import { Checkbox } from '../../primitives/checkbox'
+import { checkboxVariants } from '../../primitives/checkbox'
 import { TagsInput } from '../inputs/TagsInput'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import type {
@@ -479,6 +479,7 @@ function RuleRow({
   const operators = OPERATORS_BY_FIELD_TYPE[fieldType] ?? OPERATORS_BY_FIELD_TYPE.text
   const valueless = isValuelessOperator(rule.operator)
   const errorMsg = errorByRuleId.get(rule.id)
+  const errorId = errorMsg ? `filter-rule-error-${rule.id}` : undefined
   const fieldDef = fields.find((f) => f.key === rule.field)
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const fieldBtnRef = React.useRef<HTMLButtonElement>(null)
@@ -557,6 +558,7 @@ function RuleRow({
             fieldType={fieldType}
             dispatch={dispatch}
             hasError={!!errorMsg}
+            errorId={errorId}
             t={t}
           />
         ) : null}
@@ -572,20 +574,27 @@ function RuleRow({
         </IconButton>
       </div>
       {errorMsg ? (
-        <div className="ml-6 pl-12 text-xs text-status-error-text">{errorMsg}</div>
+        <div
+          id={errorId}
+          data-testid="filter-rule-error"
+          className="ml-6 pl-12 text-xs text-status-error-text"
+        >
+          {errorMsg}
+        </div>
       ) : null}
     </div>
   )
 }
 
 function ValueInput({
-  rule, fields, fieldType, dispatch, hasError, t,
+  rule, fields, fieldType, dispatch, hasError, errorId, t,
 }: {
   rule: FilterRule
   fields: FilterFieldDef[]
   fieldType: FilterFieldType
   dispatch: (a: TreeAction) => void
   hasError: boolean
+  errorId?: string
   t: Translator
 }) {
   const fieldDef = fields.find((f) => f.key === rule.field)
@@ -663,7 +672,9 @@ function ValueInput({
         rule={rule}
         fieldType={fieldType}
         dispatch={dispatch}
+        hasError={hasError}
         errorClass={errorClass}
+        errorId={errorId}
         t={t}
       />
     )
@@ -758,12 +769,14 @@ function MultiValueTagsInput({
  * the user types, but validation requires both to be set before apply.
  */
 function BetweenInput({
-  rule, fieldType, dispatch, errorClass, t,
+  rule, fieldType, dispatch, hasError, errorClass, errorId, t,
 }: {
   rule: FilterRule
   fieldType: FilterFieldType
   dispatch: (a: TreeAction) => void
+  hasError: boolean
   errorClass: string
+  errorId?: string
   t: Translator
 }) {
   const pair = Array.isArray(rule.value) ? rule.value : []
@@ -785,6 +798,8 @@ function BetweenInput({
         onChange={(e) => update('start', e.target.value)}
         placeholder={fieldType === 'number' ? t('ui.advancedFilter.numberPlaceholder', 'Value') : undefined}
         aria-label={t('ui.advancedFilter.betweenStart', 'Start')}
+        aria-invalid={hasError || undefined}
+        aria-describedby={errorId}
       />
       <span className="text-xs text-muted-foreground">{t('ui.advancedFilter.and', 'and')}</span>
       <Input
@@ -795,6 +810,8 @@ function BetweenInput({
         onChange={(e) => update('end', e.target.value)}
         placeholder={fieldType === 'number' ? t('ui.advancedFilter.numberPlaceholder', 'Value') : undefined}
         aria-label={t('ui.advancedFilter.betweenEnd', 'End')}
+        aria-invalid={hasError || undefined}
+        aria-describedby={errorId}
       />
     </div>
   )
@@ -857,7 +874,13 @@ function MultiValuePicker({
                 onClick={() => toggle(opt.value)}
                 className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
               >
-                <Checkbox checked={isOn} aria-hidden="true" tabIndex={-1} className="pointer-events-none" />
+                <span
+                  aria-hidden="true"
+                  data-state={isOn ? 'checked' : 'unchecked'}
+                  className={checkboxVariants({ className: 'pointer-events-none flex items-center justify-center' })}
+                >
+                  {isOn ? <Check className="size-3.5" /> : null}
+                </span>
                 {opt.tone ? (
                   <span className="inline-flex items-center gap-2">
                     <span className={toneDotClass(opt.tone)} aria-hidden="true" />

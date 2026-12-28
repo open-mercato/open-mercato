@@ -1,5 +1,7 @@
+import { simpleParser, type AddressObject } from 'mailparser'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { classifyOutboundError, isReauthError } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
+import { parseReferences } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
 import { buildImportFilter, getMs365ChannelAdapter, parseFallbackGraphId } from '../adapter'
 import { ms365Capabilities } from '../capabilities'
 import {
@@ -10,6 +12,7 @@ import {
   type GraphListPage,
   type GraphMailClient,
 } from '../graph-client'
+import { normalizeInboundMs365Message } from '../normalize-inbound'
 import { setMicrosoftOAuthClient, type MicrosoftOAuthClient } from '../oauth'
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
@@ -346,16 +349,7 @@ describe('Ms365ChannelAdapter.refreshCredentials', () => {
       // Integrations form stores) must not replace the granted list.
       oauthClient: { clientId: 'cid', clientSecret: 'sec', scopes: ['https://graph.microsoft.com/Mail.ReadWrite'] },
     })
-    expect(requested[0]).toEqual(usScopes)
-    expect(
-      requested[0].some((s) => {
-        try {
-          return new URL(s).hostname === 'graph.microsoft.com'
-        } catch {
-          return false
-        }
-      }),
-    ).toBe(false)
+    expect(requested).toEqual([usScopes])
     expect(result.credentials.requestedScopes).toEqual(usScopes)
   })
 
@@ -1176,7 +1170,7 @@ describe('Ms365ChannelAdapter.sendMessage', () => {
       },
     })
     const mime = drafts[0].toString('utf-8')
-    expect(mime).toContain('From: "Alice Example" <alice@contoso.com>')
+    expect(mime).toContain('From: Alice Example <alice@contoso.com>')
     expect(mime).toContain('To: bob@example.com')
     expect(mime).toContain('Subject: Hello')
     expect(mime).toContain('In-Reply-To: <orig@example.com>')
@@ -1185,6 +1179,142 @@ describe('Ms365ChannelAdapter.sendMessage', () => {
     expect(result.externalMessageId).toBe('exchange-assigned@contoso.com')
     expect(result.conversationId).toBe('thread-1')
     expect(result.metadata).toMatchObject({ graphMessageId: 'draft-9', graphConversationId: 'conv-9' })
+  })
+
+  it('sends a reply through the real Graph client with folded threading headers, recipients, and multipart body intact', async () => {
+    setGraphMailClient(null)
+    const originalFetch = globalThis.fetch
+    const recorded: Array<{ method: string; url: string; headers: Record<string, string>; body: string | undefined }> = []
+    const referencesChain = [
+      'root-thread-2026-0001@example.com',
+      'orig-message-2026-0002@example.com',
+      'om-thread-token-2026-0003@example.com',
+    ]
+
+    const extractAddresses = (field: AddressObject | AddressObject[] | undefined) =>
+      (Array.isArray(field) ? field : field ? [field] : []).flatMap((group) =>
+        group.value.map((entry) => ({ address: entry.address, name: entry.name || undefined })),
+      )
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      const pathname = new URL(url).pathname
+      const headers = (init?.headers as Record<string, string>) ?? {}
+      const body = typeof init?.body === 'string' ? init.body : undefined
+      recorded.push({ method: init?.method ?? 'GET', url, headers, body })
+
+      if (pathname === '/v1.0/me/messages') {
+        return new Response(
+          JSON.stringify({
+            id: 'draft-reply-1',
+            internetMessageId: '<exchange-reply-1@contoso.com>',
+            conversationId: 'conv-reply-1',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (pathname === '/v1.0/me/messages/draft-reply-1/send') {
+        return new Response(null, { status: 202 })
+      }
+      throw new Error(`Unexpected Graph request: ${init?.method ?? 'GET'} ${url}`)
+    }) as typeof fetch
+
+    try {
+      const adapter = getMs365ChannelAdapter()
+      const converted = await adapter.convertOutbound({
+        body: '<p>Hi <b>Bob</b> — confirming the 120 € quote for Michał.</p>',
+        bodyFormat: 'html',
+        channelMetadata: {
+          to: ['bob@example.com', 'Dave Example <dave@example.com>'],
+          cc: ['carol@example.com'],
+          bcc: ['audit@example.com'],
+          subject: 'Re: Quarterly quote — Michał',
+          messageId: '<reply-42@contoso.com>',
+          inReplyTo: 'ignored-caller-parent@example.com',
+          replyToExternalId: 'orig-message-2026-0002@example.com',
+          references: referencesChain,
+          omThreadToken: 'token-reply-1',
+        },
+      })
+
+      const result = await adapter.sendMessage({
+        conversationId: 'thread-reply-1',
+        content: converted.content,
+        credentials: userCredentials,
+        scope,
+        metadata: converted.metadata,
+      })
+
+      expect(result).toEqual({
+        externalMessageId: 'exchange-reply-1@contoso.com',
+        conversationId: 'thread-reply-1',
+        status: 'sent',
+        metadata: {
+          graphMessageId: 'draft-reply-1',
+          graphConversationId: 'conv-reply-1',
+          internetMessageId: '<exchange-reply-1@contoso.com>',
+        },
+      })
+
+      expect(recorded).toHaveLength(2)
+      expect(recorded[0].method).toBe('POST')
+      expect(recorded[0].url).toBe('https://graph.microsoft.com/v1.0/me/messages')
+      expect(recorded[0].headers.Authorization).toBe('Bearer access')
+      expect(recorded[0].headers['Content-Type']).toBe('text/plain')
+      expect(recorded[0].headers.Prefer).toBe('IdType="ImmutableId"')
+      expect(typeof recorded[0].body).toBe('string')
+
+      expect(recorded[1].method).toBe('POST')
+      expect(recorded[1].url).toBe('https://graph.microsoft.com/v1.0/me/messages/draft-reply-1/send')
+      expect(recorded[1].headers.Authorization).toBe('Bearer access')
+      expect(recorded[1].headers.Prefer).toBe('IdType="ImmutableId"')
+
+      const rawMime = Buffer.from(recorded[0].body!, 'base64')
+      const rawText = rawMime.toString('utf-8')
+      expect(rawText).toMatch(/^References:[^\r\n]*\r\n[ \t]+/im)
+      expect(rawText).toMatch(/^Content-Type:\s*multipart\/alternative/im)
+
+      const parsed = await simpleParser(rawMime)
+      expect(extractAddresses(parsed.from)).toEqual([{ address: 'alice@contoso.com', name: 'Alice Example' }])
+      expect(extractAddresses(parsed.to)).toEqual([
+        { address: 'bob@example.com', name: undefined },
+        { address: 'dave@example.com', name: 'Dave Example' },
+      ])
+      expect(extractAddresses(parsed.cc)).toEqual([{ address: 'carol@example.com', name: undefined }])
+      expect(extractAddresses(parsed.bcc)).toEqual([{ address: 'audit@example.com', name: undefined }])
+      expect(parsed.subject).toBe('Re: Quarterly quote — Michał')
+      expect(parsed.messageId).toBe('<reply-42@contoso.com>')
+      expect(parsed.inReplyTo).toBe('<orig-message-2026-0002@example.com>')
+      expect(parseReferences(parsed.references)).toEqual(referencesChain)
+      expect(parsed.text).toContain('Hi Bob — confirming the 120 € quote for Michał.')
+      expect(parsed.html).toContain('<p>Hi <b>Bob</b> — confirming the 120 € quote for Michał.</p>')
+
+      const roundTripped = await normalizeInboundMs365Message({
+        rawMessage: rawMime,
+        graphMessageId: 'draft-reply-1',
+        graphConversationId: 'conv-reply-1',
+        internetMessageId: '<exchange-reply-1@contoso.com>',
+        accountIdentifier: 'alice@contoso.com',
+      })
+      expect(roundTripped.externalMessageId).toBe('reply-42@contoso.com')
+      expect(roundTripped.replyToExternalId).toBe('orig-message-2026-0002@example.com')
+      expect(roundTripped.externalConversationId).toBe('root-thread-2026-0001@example.com')
+      expect(roundTripped.bodyFormat).toBe('html')
+      expect(roundTripped.body).toContain('<b>Bob</b>')
+      expect(roundTripped.body).toContain('confirming the 120 € quote for Michał.')
+      expect(roundTripped.channelMetadata).toMatchObject({
+        messageId: 'reply-42@contoso.com',
+        inReplyTo: 'orig-message-2026-0002@example.com',
+        references: referencesChain,
+      })
+      expect(roundTripped.channelPayload).toMatchObject({
+        subject: 'Re: Quarterly quote — Michał',
+        text: expect.stringContaining('Hi Bob — confirming the 120 € quote for Michał.'),
+        html: expect.stringContaining('<p>Hi <b>Bob</b> — confirming the 120 € quote for Michał.</p>'),
+      })
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 
   it('surfaces the requires_reauth sentinel on a 401 without deleting the draft', async () => {
@@ -1499,5 +1629,114 @@ describe('Ms365ChannelAdapter.resolveContact + normalizeInbound', () => {
     })
     expect(normalized.externalMessageId).toBe('abc@example.com')
     expect(normalized.channelMetadata).toMatchObject({ graphMessageId: 'g1' })
+  })
+})
+
+describe('Ms365ChannelAdapter page byte budget', () => {
+  const largeBody = 'x'.repeat(1000)
+
+  beforeEach(() => {
+    process.env.OM_CHANNEL_MS365_MAX_PAGE_BYTES = '1500'
+  })
+
+  afterEach(() => {
+    delete process.env.OM_CHANNEL_MS365_MAX_PAGE_BYTES
+  })
+
+  function fetchHistory(channelState: Record<string, unknown> | undefined) {
+    return getMs365ChannelAdapter().fetchHistory!({ conversationId: 'inbox', credentials: userCredentials, scope, channelState })
+  }
+
+  it('AC-1: a delta page stops at the byte budget and the next call resumes after the consumed messages', async () => {
+    const mimeFetches: string[] = []
+    const followed: string[] = []
+    setGraphMailClient({
+      ...emptyGraph(),
+      continueDelta: async (_auth, link) => {
+        followed.push(link)
+        return {
+          value: [
+            { id: 'a', receivedDateTime: '2026-09-04T10:01:00Z' },
+            { id: 'b', receivedDateTime: '2026-09-04T10:04:00Z' },
+            { id: 'c', receivedDateTime: '2026-09-04T10:02:00Z' },
+            { id: 'd', receivedDateTime: '2026-09-04T10:03:00Z' },
+          ],
+          deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=advanced',
+        }
+      },
+      getMessageMime: async (_auth, id) => {
+        mimeFetches.push(id)
+        return buildRawMime(`${id}@example.com`, largeBody)
+      },
+    })
+    const first = await fetchHistory({
+      deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=current',
+      receivedWatermark: '2026-09-04T10:00:00.000Z',
+    })
+    expect(first.messages.map((m) => m.externalMessageId)).toEqual(['a@example.com', 'b@example.com'])
+    expect(first.hasMore).toBe(true)
+    const pinned = decodeCursor(first.nextCursor)
+    expect(pinned.deltaLink).toContain('$deltatoken=current')
+    expect(pinned.receivedWatermark).toBe('2026-09-04T10:00:00.000Z')
+
+    const second = await fetchHistory(pinned)
+    expect(second.messages.map((m) => m.externalMessageId)).toEqual(['c@example.com', 'd@example.com'])
+    expect(second.hasMore).toBe(false)
+    const finalState = decodeCursor(second.nextCursor)
+    expect(finalState.deltaLink).toContain('$deltatoken=advanced')
+    expect(finalState.receivedWatermark).toBe('2026-09-04T10:04:00.000Z')
+    expect(finalState.pageConsumedIds).toBeUndefined()
+    expect(followed).toEqual([
+      'https://graph.microsoft.com/v1.0/delta?$deltatoken=current',
+      'https://graph.microsoft.com/v1.0/delta?$deltatoken=current',
+    ])
+    expect(mimeFetches).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it('AC-2: a bootstrap delta page stopped at the byte budget resumes after the consumed messages', async () => {
+    const mimeFetches: string[] = []
+    const recent = new Date(Date.now() - 30_000).toISOString()
+    setGraphMailClient({
+      ...emptyGraph(),
+      startInboxDelta: async () => ({
+        value: [
+          { id: 'a', receivedDateTime: recent },
+          { id: 'b', receivedDateTime: recent },
+          { id: 'c', receivedDateTime: recent },
+        ],
+        nextLink: 'https://graph.microsoft.com/v1.0/next?page=2',
+      }),
+      getMessageMime: async (_auth, id) => {
+        mimeFetches.push(id)
+        return buildRawMime(`${id}@example.com`, largeBody)
+      },
+    })
+    const first = await fetchHistory({})
+    expect(first.messages.map((m) => m.externalMessageId)).toEqual(['a@example.com', 'b@example.com'])
+    expect(first.hasMore).toBe(true)
+    const second = await fetchHistory(decodeCursor(first.nextCursor))
+    expect(second.messages.map((m) => m.externalMessageId)).toEqual(['c@example.com'])
+    expect(decodeCursor(second.nextCursor).nextLink).toContain('page=2')
+    expect(mimeFetches).toEqual(['a', 'b', 'c'])
+  })
+
+  it('AC-3: an import list page stops at the byte budget and the next call resumes after the consumed messages', async () => {
+    const mimeFetches: string[] = []
+    setGraphMailClient({
+      ...emptyGraph(),
+      listInboxMessages: async () => ({ value: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] }),
+      getMessageMime: async (_auth, id) => {
+        mimeFetches.push(id)
+        return buildRawMime(`${id}@example.com`, largeBody)
+      },
+    })
+    const adapter = getMs365ChannelAdapter()
+    const first = await adapter.importHistory!({ credentials: userCredentials, scope, sinceDays: 7, maxMessages: 10 })
+    expect(first.messages.map((m) => m.externalMessageId)).toEqual(['a@example.com', 'b@example.com'])
+    expect(first.hasMore).toBe(true)
+    const second = await adapter.importHistory!({ credentials: userCredentials, scope, sinceDays: 7, maxMessages: 10, cursor: first.nextCursor })
+    expect(second.messages.map((m) => m.externalMessageId)).toEqual(['c@example.com'])
+    expect(second.hasMore).toBe(false)
+    expect(mimeFetches).toEqual(['a', 'b', 'c'])
   })
 })

@@ -3,7 +3,12 @@
  */
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AnalyticsModuleConfig } from '@open-mercato/shared/modules/analytics'
-import { WidgetDataService, WidgetDataValidationError, type WidgetDataRequest } from '../widgetDataService'
+import {
+  buildWidgetDataCachePartitionKey,
+  WidgetDataService,
+  WidgetDataValidationError,
+  type WidgetDataRequest,
+} from '../widgetDataService'
 import { createAnalyticsRegistry, type AnalyticsRegistry } from '../analyticsRegistry'
 import { runWidgetDataBatch } from '../../lib/widgetDataBatch'
 import type { BaseCurrencyResolver } from '../../lib/optionalBaseCurrency'
@@ -332,5 +337,135 @@ describe('WidgetDataService & batch identifier/prototype hardening (#10332)', ()
     const { service, execute } = createServiceWithSpy(stubRegistry)
     await expect(service.fetchWidgetData(baseRequest)).rejects.toThrow(/Invalid schema name/)
     expect(execute).not.toHaveBeenCalled()
+  })
+})
+
+describe('WidgetDataService warm-cache actor and policy partitioning (#10337)', () => {
+  const managerUserId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const employeeUserId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+
+  function createInMemoryCache() {
+    const store = new Map<string, unknown>()
+    return {
+      store,
+      get: jest.fn(async (key: string) => store.get(key) ?? null),
+      set: jest.fn(async (key: string, value: unknown) => {
+        store.set(key, value)
+      }),
+    }
+  }
+
+  function createCachedActorService(options: {
+    cache: ReturnType<typeof createInMemoryCache>
+    registry: AnalyticsRegistry
+    actorUserId: string
+    userFeatures: string[]
+    value: number
+  }) {
+    const execute = jest.fn(async () => [{ value: options.value }])
+    const em = { getConnection: () => ({ execute }) } as unknown as EntityManager
+    const service = new WidgetDataService({
+      em,
+      scope: {
+        tenantId: TENANT_ID,
+        organizationIds: [ORG_ID],
+        actorUserId: options.actorUserId,
+        cachePartitionKey: buildWidgetDataCachePartitionKey({
+          actorUserId: options.actorUserId,
+          userFeatures: options.userFeatures,
+        }),
+      },
+      registry: options.registry,
+      cache: options.cache as never,
+    })
+    return { service, execute }
+  }
+
+  it('prevents warm-cache leakage in manager -> employee order for the same widget request', async () => {
+    const registry = createAnalyticsRegistry([buildValidModuleConfig()])
+    const sharedCache = createInMemoryCache()
+
+    const manager = createCachedActorService({
+      cache: sharedCache,
+      registry,
+      actorUserId: managerUserId,
+      userFeatures: ['analytics.view', 'sales.orders.view', 'staff.time_entries.view_all'],
+      value: 900,
+    })
+    const employee = createCachedActorService({
+      cache: sharedCache,
+      registry,
+      actorUserId: employeeUserId,
+      userFeatures: ['analytics.view', 'sales.orders.view'],
+      value: 150,
+    })
+
+    const managerFirst = await manager.service.fetchWidgetData(baseRequest)
+    const employeeAfterManager = await employee.service.fetchWidgetData(baseRequest)
+    const managerSecond = await manager.service.fetchWidgetData(baseRequest)
+
+    expect(managerFirst.value).toBe(900)
+    expect(employeeAfterManager.value).toBe(150)
+    expect(managerSecond.value).toBe(900)
+    expect(manager.execute).toHaveBeenCalledTimes(1)
+    expect(employee.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('prevents warm-cache poisoning in employee -> manager order for the same widget request', async () => {
+    const registry = createAnalyticsRegistry([buildValidModuleConfig()])
+    const sharedCache = createInMemoryCache()
+
+    const employee = createCachedActorService({
+      cache: sharedCache,
+      registry,
+      actorUserId: employeeUserId,
+      userFeatures: ['analytics.view', 'sales.orders.view'],
+      value: 150,
+    })
+    const manager = createCachedActorService({
+      cache: sharedCache,
+      registry,
+      actorUserId: managerUserId,
+      userFeatures: ['analytics.view', 'sales.orders.view', 'staff.time_entries.view_all'],
+      value: 900,
+    })
+
+    const employeeFirst = await employee.service.fetchWidgetData(baseRequest)
+    const managerAfterEmployee = await manager.service.fetchWidgetData(baseRequest)
+    const employeeSecond = await employee.service.fetchWidgetData(baseRequest)
+
+    expect(employeeFirst.value).toBe(150)
+    expect(managerAfterEmployee.value).toBe(900)
+    expect(employeeSecond.value).toBe(150)
+    expect(employee.execute).toHaveBeenCalledTimes(1)
+    expect(manager.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('partitions warm cache when the same actor has different visibility policy features', async () => {
+    const registry = createAnalyticsRegistry([buildValidModuleConfig()])
+    const sharedCache = createInMemoryCache()
+
+    const beforeDemotion = createCachedActorService({
+      cache: sharedCache,
+      registry,
+      actorUserId: managerUserId,
+      userFeatures: ['analytics.view', 'sales.orders.view', 'staff.time_entries.view_all'],
+      value: 900,
+    })
+    const afterDemotion = createCachedActorService({
+      cache: sharedCache,
+      registry,
+      actorUserId: managerUserId,
+      userFeatures: ['analytics.view', 'sales.orders.view'],
+      value: 120,
+    })
+
+    const first = await beforeDemotion.service.fetchWidgetData(baseRequest)
+    const second = await afterDemotion.service.fetchWidgetData(baseRequest)
+
+    expect(first.value).toBe(900)
+    expect(second.value).toBe(120)
+    expect(beforeDemotion.execute).toHaveBeenCalledTimes(1)
+    expect(afterDemotion.execute).toHaveBeenCalledTimes(1)
   })
 })

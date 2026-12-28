@@ -3,7 +3,8 @@
  */
 import * as React from 'react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
-import { waitFor } from '@testing-library/react'
+import { emitOrganizationScopeChanged } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { act, waitFor } from '@testing-library/react'
 
 const crudFormMock = jest.fn((_props: Record<string, unknown>) => null)
 const apiCallMock = jest.fn()
@@ -18,11 +19,10 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
   CrudForm: (props: Record<string, unknown>) => crudFormMock(props),
 }))
 
-import { DealForm, resetDealPipelineMetadataCacheForTests } from '../DealForm'
+import { DealForm } from '../DealForm'
 
 describe('DealForm pipeline metadata loading', () => {
   beforeEach(() => {
-    resetDealPipelineMetadataCacheForTests()
     crudFormMock.mockClear()
     apiCallMock.mockReset()
     readApiResultOrThrowMock.mockReset()
@@ -35,6 +35,56 @@ describe('DealForm pipeline metadata loading', () => {
         ],
       },
     })
+  })
+
+  function selectField(id: string) {
+    type Field = {
+      id: string
+      component: (props: { setValue: () => void }) => React.ReactElement<{
+        onValueChange: (value: string) => void
+        disabled: boolean
+        children: [React.ReactElement, React.ReactElement<{ children: React.ReactElement<{ value: string }>[] }>]
+      }>
+    }
+    const fields = crudFormMock.mock.calls.at(-1)?.[0].fields as Field[]
+    return fields.find((field) => field.id === id)!.component({ setValue: jest.fn() }).props
+  }
+
+  const choose = (pipelineId: string) => act(() => selectField('pipelineId').onValueChange(pipelineId))
+  const stageIds = () => selectField('pipelineStageId').children[1].props.children.map((item) => item.props.value)
+  const response = (id: string) => ({ ok: true, result: { items: [{ id, label: id, order: 0 }] } })
+
+  it.each(['resolve', 'reject'])('ignores a late %s after changing pipelines', async (outcome) => {
+    let finish!: () => void
+    const slow = new Promise((resolve, reject) => {
+      finish = () => outcome === 'resolve' ? resolve(response('A')) : reject(new Error('offline'))
+    })
+    apiCallMock.mockImplementation((url: string) => url.endsWith('=A') ? slow : response('B'))
+    renderWithProviders(<DealForm mode="edit" onSubmit={async () => {}} onCancel={() => {}} />)
+    choose('A')
+    choose('B')
+    await waitFor(() => expect(stageIds()).toEqual(['B']))
+    await act(async () => { finish() })
+    expect(stageIds()).toEqual(['B'])
+  })
+
+  it('clears options immediately and isolates pending reads across organizations', async () => {
+    let finish!: (value: ReturnType<typeof response>) => void
+    const slow = new Promise((resolve) => { finish = resolve })
+    apiCallMock.mockImplementation((url: string) => url.endsWith('=A') ? slow : response('B'))
+    renderWithProviders(<DealForm mode="edit" onSubmit={async () => {}} onCancel={() => {}} />)
+    choose('B')
+    await waitFor(() => expect(stageIds()).toEqual(['B']))
+    choose('A')
+    expect(stageIds()).toEqual([])
+    choose('')
+    await act(async () => { finish(response('A')) })
+    expect(stageIds()).toEqual([])
+    choose('A')
+    await waitFor(() => expect(stageIds()).toEqual(['A']))
+    apiCallMock.mockResolvedValue(response('new-org'))
+    act(() => { emitOrganizationScopeChanged({ tenantId: 'tenant', organizationId: 'org-two' }) })
+    await waitFor(() => expect(stageIds()).toEqual(['new-org']))
   })
 
   it('dedupes concurrent pipeline loads and skips stage fetch when stages are seeded', async () => {

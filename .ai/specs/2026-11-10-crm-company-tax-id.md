@@ -68,6 +68,8 @@ Existing data: the migration adds the column as `null` for every row and appends
 
 Bridge to the identifiers model: when [company identifiers](2026-10-22-crm-company-identifiers.md) ships, `customer_companies.tax_id` becomes the read-mirror of the company's primary `tax`-category identifier, the same way the Phase 1 contact-points design keeps legacy primary email/phone mirrors. Its backfill creates one `customer_company_identifiers` row per non-null `tax_id` with `type = 'generic_tax'` (or the descriptor the tenant chooses in a previewed import), `country` null and `raw_value = value = tax_id`; writes to `taxId` through the companies API then create or update that primary identifier and the column keeps the normalized value. The column, `taxId` on the detail response and `tax_id` on the list stay readable for at least one minor release after the identifiers UI replaces the single field, then follow the deprecation protocol (JSDoc `@deprecated`, `UPGRADE_NOTES.md`, migration note in the identifiers spec). That spec's "no second VAT column" rule therefore holds for new work: the lead-funnel duplicate detection it names must read identifiers, not this column.
 
+To make previously stored tax IDs searchable, rebuild company-profile tokens with `yarn mercato query_index reindex --entity customers:customer_company_profile --force`. New or updated company profiles get tax ID tokens through the normal write path. The token index stores hashes for this field and omits prefix tokens.
+
 ## Integration Coverage
 
 | Scenario | Spec |
@@ -76,6 +78,7 @@ Bridge to the identifiers model: when [company identifiers](2026-10-22-crm-compa
 | Sales document quick-create saves a company without a VAT ID | `TC-CRM-company-tax-id` (2) |
 | Detail edit form prefills a stored VAT ID; list column shows it | `TC-CRM-company-tax-id` (3) |
 | API accepts, returns and updates `taxId` | `TC-CRM-company-tax-id` (4) |
+| An encrypted `taxId` is found by company list and global token search | `TC-CRM-12579-company-tax-id-search` |
 | Update and delete undo restore `taxId` | `commands/__tests__/companyTaxId.undo.test.ts` |
 | List OpenAPI item schema declares `tax_id` | `api/__tests__/companies-list-openapi.test.ts` |
 | Form payload, prefill, clear, optional/required flag | `components/__tests__/formConfig.test.ts` |
@@ -111,3 +114,4 @@ Verdict: compliant.
 ## Changelog
 
 - 2026-11-10: Spec written after review of PR #8538. VAT ID made optional by default on every create path; list OpenAPI schema declares `tax_id`; migration up/down covered against a disposable PostgreSQL; bridge to the company identifiers model defined.
+- 2026-12-15: Restored hash-only lookup for company tax IDs in global search and in the companies list.

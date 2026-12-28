@@ -1,0 +1,22 @@
+---
+title: mercato auth revoke-all-sessions
+sidebar_label: auth revoke-all-sessions
+description: Revoke persisted staff and customer portal sessions for a tenant or an entire installation.
+---
+
+Use this operator command during incident response or a signing-key rotation to require affected staff and customer portal users to sign in again.
+
+```bash
+yarn mercato auth revoke-all-sessions --tenant <tenant-uuid>
+yarn mercato auth revoke-all-sessions --all
+```
+
+Choose exactly one scope. `--tenant` covers all organizations in that tenant. `--all` covers the installation. Use `--help` for command syntax.
+
+The command deletes staff session rows and, when the customer accounts module is enabled, soft-deletes customer session rows and advances the customer JWT revocation cutoff. Both stores are updated in one transaction. The command prints the number of rows changed in each store after commit, including applicable expired rows. It reports when the customer accounts module is disabled.
+
+For a signing-key cutover, use the deployment’s normal maintenance procedure to pause sign-ins and refreshes around the rotation and revocation. The command updates the application’s session stores. Rotate signing secrets, revoke API keys, and end upstream identity-provider sessions separately when the incident requires them.
+
+Legacy staff JWTs issued without a session ID can still be accepted during the configured grace period while their signing key is trusted. Retire that key through the deployment’s rotation procedure to invalidate those tokens.
+
+If customer accounts was disabled and its session data was retained, include the enabled module in a revocation run before reopening portal access.

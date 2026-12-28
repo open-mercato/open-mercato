@@ -11,6 +11,11 @@ import {
 import type { GatewayTransaction } from '../../data/entities'
 import { createPaymentGatewayService } from '../gateway-service'
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
   findWithDecryption: jest.fn(),
@@ -31,6 +36,7 @@ function makeTransaction(status: UnifiedPaymentStatus, capturedAmount = '0.0000'
     unifiedStatus: status,
     amount: '100.0000',
     capturedAmount,
+    refundedAmount: '0',
     gatewayMetadata: {},
     gatewayRefundId: null,
     organizationId: scope.organizationId,
@@ -186,6 +192,7 @@ function buildConcurrentService(transaction: GatewayTransaction) {
 
   const requestManager = makeManager()
   fixture.em.fork.mockImplementation(() => makeManager())
+  fixture.em.transactional.mockImplementation(requestManager.transactional)
   fixture.em.nativeUpdate.mockImplementation(requestManager.nativeUpdate)
   fixture.em.flush.mockImplementation(async () => {
     const snapshot = snapshots.get(fixture.em)
@@ -196,6 +203,7 @@ function buildConcurrentService(transaction: GatewayTransaction) {
       return originalFind(manager, entity, where, options, encryptionScope)
     }
     if (options?.lockMode === LockMode.PESSIMISTIC_WRITE) {
+      if (typeof where === 'object' && where && 'capturedAmount' in where) reservationAttempted.resolve()
       while (lockOwner && lockOwner !== manager) await lockReleased.promise
       if (lockOwner !== manager) {
         lockOwner = manager as unknown as Manager
@@ -486,7 +494,7 @@ describe('payment gateway service — status-machine guard (#3271)', () => {
     expect(captureFn).toHaveBeenCalledTimes(1)
     expect(result.status).toBe('captured')
     expect(transaction.unifiedStatus).toBe('captured')
-    expect(flush).toHaveBeenCalledTimes(1)
+    expect(flush).toHaveBeenCalledTimes(2)
   })
 
   it('rejects a capture above the authorized transaction amount before calling the adapter', async () => {
@@ -644,6 +652,50 @@ describe('payment gateway service — status-machine guard (#3271)', () => {
     expect(firstKey).toEqual(expect.any(String))
     expect(secondKey).toEqual(expect.any(String))
     expect(secondKey).not.toBe(firstKey)
+  })
+})
+
+describe('payment gateway service — cumulative refund ceiling (#13996)', () => {
+  beforeAll(() => {
+    setGlobalEventBus({ emit: async () => {} })
+  })
+
+  beforeEach(() => {
+    clearGatewayAdapters()
+    findOneMock.mockReset()
+  })
+
+  afterEach(() => {
+    clearGatewayAdapters()
+  })
+
+  it('rejects a second partial refund that would push the running total past the captured amount', async () => {
+    const transaction = makeTransaction('captured', '100.0000')
+    const { service, refundFn } = buildService(transaction, {})
+    refundFn.mockResolvedValue({ status: 'partially_refunded', refundedAmount: 60, refundId: 're_a' })
+
+    await service.refundPayment(transaction.id, 60, 'return', scope, 'refund-a')
+    await expect(service.refundPayment(transaction.id, 61, 'return', scope, 'refund-b')).rejects.toMatchObject({
+      status: 409,
+      body: { code: 'payment_refund_ceiling_exceeded' },
+    })
+
+    expect(refundFn).toHaveBeenCalledTimes(1)
+    expect(transaction.refundedAmount).toBe('60')
+  })
+
+  it('releases the reservation when the provider call fails so the amount stays refundable', async () => {
+    const transaction = makeTransaction('captured', '100.0000')
+    const { service, refundFn } = buildService(transaction, {})
+    refundFn
+      .mockRejectedValueOnce(new Error('provider timeout'))
+      .mockResolvedValueOnce({ status: 'refunded', refundedAmount: 100, refundId: 're_retry' })
+
+    await expect(service.refundPayment(transaction.id, 60, 'return', scope, 'refund-fails')).rejects.toThrow('provider timeout')
+    expect(transaction.refundedAmount).toBe('0')
+
+    await service.refundPayment(transaction.id, 100, 'return', scope, 'refund-retry')
+    expect(transaction.refundedAmount).toBe('100')
   })
 })
 
@@ -881,6 +933,7 @@ describe('payment gateway service — cumulative capture ceiling (#4487)', () =>
 
 describe('payment gateway service — refund webhook that overtakes the capture', () => {
   const emitted: Array<{ eventId: string; previousStatus: unknown; scope: unknown }> = []
+  const deliveryScope = { ...scope, persistent: true, enqueue: { jobId: expect.any(String) } }
 
   beforeAll(() => {
     setGlobalEventBus({
@@ -917,18 +970,18 @@ describe('payment gateway service — refund webhook that overtakes the capture'
 
     expect(transaction.unifiedStatus).toBe(refundStatus)
     expect(transaction.capturedAmount).toBe('100')
-    const expectedEvents = [{ eventId: 'payment_gateways.payment.captured', previousStatus: initialStatus, scope }]
-    expectedEvents.push({ eventId: `payment_gateways.payment.${refundStatus}`, previousStatus: 'captured', scope })
+    const expectedEvents = [{ eventId: 'payment_gateways.payment.captured', previousStatus: initialStatus, scope: deliveryScope }]
+    expectedEvents.push({ eventId: `payment_gateways.payment.${refundStatus}`, previousStatus: 'captured', scope: deliveryScope })
     expect(emitted).toEqual(expectedEvents)
   })
 
-  it('reads and writes the transaction under a row lock inside one database transaction', async () => {
+  it('commits the transition under a row lock before acknowledging delivery in a second transaction', async () => {
     const transaction = makeTransaction('captured', '100.0000')
     const { service, em } = buildService(transaction, {})
 
     await service.syncTransactionStatus(transaction.id, { unifiedStatus: 'refunded' }, scope)
 
-    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(em.transactional).toHaveBeenCalledTimes(2)
     expect(findOneMock).toHaveBeenCalledWith(
       em,
       expect.anything(),
@@ -961,7 +1014,7 @@ describe('payment gateway service — refund webhook that overtakes the capture'
 
     expect(transaction.unifiedStatus).toBe('refunded')
     expect(transaction.capturedAmount).toBe('40.0000')
-    expect(emitted).toEqual([{ eventId: 'payment_gateways.payment.refunded', previousStatus: 'partially_captured', scope }])
+    expect(emitted).toEqual([{ eventId: 'payment_gateways.payment.refunded', previousStatus: 'partially_captured', scope: deliveryScope }])
   })
 
   it.each<UnifiedPaymentStatus>(['cancelled', 'failed', 'expired', 'refunded'])(

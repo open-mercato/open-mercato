@@ -22,6 +22,7 @@ const tables: TableDescriptor[] = [
   table('data_exit', 'data_exit_run', ['tenant_id', 'organization_id']),
   table('catalog', 'catalog_global', ['code']),
   table('backups', 'backup_run', ['storage_prefix', 'recovery_workspace']),
+  table('onboarding', 'onboarding_existing_account_notice', ['email_hash', 'last_notice_sent_at']),
 ]
 
 const strategy: DataExitStrategy = {
@@ -61,6 +62,14 @@ describe('buildDataExitPlan', () => {
     expect(plan.readable?.['backups:backup_run']).toBeUndefined()
     expect(reasons.catalog_globals).toBe('no_tenant_rule')
     expect(reasons.customer_settings).toBe('tenant_only_in_organization_scope')
+  })
+
+  it('applies the secrets denylist to the global onboarding notice ledger', () => {
+    expect(plan.skipped).toContainEqual(expect.objectContaining({
+      table: 'onboarding_existing_account_notices',
+      reason: 'credential_table',
+    }))
+    expect(plan.readable?.['onboarding:onboarding_existing_account_notice']).toBeUndefined()
   })
 
   it('never plans the data_exit module itself', () => {

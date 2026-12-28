@@ -2,7 +2,8 @@
 
 import * as React from 'react'
 import { AlertTriangle, Layers, ShieldAlert } from 'lucide-react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
+import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Badge } from '@open-mercato/ui/primitives/badge'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -60,6 +61,8 @@ export function SubjectErasurePreviewPanel({
   onUseFallbackPolicy,
 }: SubjectErasurePreviewPanelProps) {
   const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
   const postEraseClasses = React.useMemo(
     () => preview.classes.filter((entry) => entry.erasePhase === 'post_erase'),
     [preview.classes],
@@ -109,7 +112,7 @@ export function SubjectErasurePreviewPanel({
           {t(
             'data_exit.erasure.warning.body',
             'Erasure runs skip undo history and strip pre-existing action-log snapshots, custom field values, files, and search indexes. This preview expires at {expiresAt}.',
-            { expiresAt: formatDateTime(preview.expiresAt) },
+            { expiresAt: formatDateTime(preview.expiresAt, locale, dateLocaleSettings) },
           )}
         </AlertDescription>
       </Alert>
@@ -131,7 +134,7 @@ export function SubjectErasurePreviewPanel({
                   {formatNumber(blocker.count)})
                   {blocker.retainedUntil
                     ? ` — ${t('data_exit.erasure.retainedUntil', 'retained until {date}', {
-                        date: formatDateTime(blocker.retainedUntil),
+                        date: formatDateTime(blocker.retainedUntil, locale, dateLocaleSettings),
                       })}`
                     : ''}
                 </li>

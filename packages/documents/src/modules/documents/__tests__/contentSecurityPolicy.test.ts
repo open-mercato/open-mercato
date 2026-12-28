@@ -9,6 +9,9 @@ function configure(environment: Record<string, string | undefined>) {
   jest.replaceProperty(process, 'env', {
     ...process.env,
     NODE_ENV: 'production',
+    DOCUMENTS_COLLAB_MODE: undefined,
+    DOCUMENTS_COLLAB_DEV_AUTO: undefined,
+    DOCUMENTS_COLLAB_URL: undefined,
     NEXT_PUBLIC_DOCUMENTS_COLLAB_URL: undefined,
     OM_DOCUMENTS_COLLAB_INTEGRATION: undefined,
     ...environment,
@@ -66,4 +69,25 @@ it('warns once across repeated requests and excluded endpoint changes', () => {
   configure({ NEXT_PUBLIC_DOCUMENTS_COLLAB_URL: 'wss://user:private@collab.example.com' })
   expect(resolveDocumentsCollaborationCspOrigins()).toEqual([])
   expect(mockWarn).toHaveBeenCalledTimes(1)
+})
+
+it('replaces the legacy origin on runtime changes without allowing the previous endpoint', () => {
+  configure({
+    NEXT_PUBLIC_DOCUMENTS_COLLAB_URL: 'wss://old.example.test',
+    DOCUMENTS_COLLAB_URL: 'wss://new.example.test:7443/documents?region=tenant',
+  })
+  expect(resolveDocumentsCollaborationCspOrigins()).toEqual(['wss://new.example.test:7443'])
+  process.env.DOCUMENTS_COLLAB_URL = 'wss://unsafe:private@collab.example.test'
+  expect(resolveDocumentsCollaborationCspOrigins()).toEqual([])
+  expect(mockWarn).toHaveBeenCalledWith(expect.any(String), { configuration: 'DOCUMENTS_COLLAB_URL' })
+  process.env.DOCUMENTS_COLLAB_MODE = 'off'
+  delete process.env.DOCUMENTS_COLLAB_URL
+  expect(resolveDocumentsCollaborationCspOrigins()).toEqual([])
+})
+
+it('allows exactly the managed origin in production and development', () => {
+  configure({ DOCUMENTS_COLLAB_MODE: 'managed', APP_URL: 'https://app.example.test:8443' })
+  expect(resolveDocumentsCollaborationCspOrigins()).toEqual(['wss://app.example.test:8443'])
+  configure({ NODE_ENV: 'development', DOCUMENTS_COLLAB_DEV_AUTO: 'true', DOCUMENTS_COLLAB_PORT: '4102' })
+  expect(resolveDocumentsCollaborationCspOrigins()).toEqual(['ws://127.0.0.1:4102'])
 })

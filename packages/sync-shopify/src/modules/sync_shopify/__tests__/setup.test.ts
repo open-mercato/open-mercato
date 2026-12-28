@@ -17,6 +17,12 @@ describe('sync_shopify setup', () => {
     reportError.mockClear()
   })
 
+  it('does not expose seedDefaults or onTenantCreated so self-service sign-ups never copy operator credentials', () => {
+    expect(setup.seedDefaults).toBeUndefined()
+    expect(setup.onTenantCreated).toBeUndefined()
+    expect(typeof setup.applyIntegrationPresets).toBe('function')
+  })
+
   it('reports preset failures with a stable fingerprint and scoped attributes', async () => {
     const container = {
       resolve: (key: string) => {
@@ -27,10 +33,12 @@ describe('sync_shopify setup', () => {
       },
     }
 
-    await setup.seedDefaults?.({
+    await setup.applyIntegrationPresets?.({
+      em: {} as never,
       tenantId: 'tenant-1',
       organizationId: 'org-1',
       container: container as never,
+      creationSource: 'initialize',
     })
 
     expect(reportError).toHaveBeenCalledTimes(1)

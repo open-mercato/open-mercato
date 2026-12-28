@@ -9,6 +9,7 @@ import type { AwilixContainer } from 'awilix'
 import { ScheduledJob } from '../data/entities.js'
 import type { BullMQSchedulerService } from '../services/bullmqSchedulerService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isScheduleSyncDeferred } from './deferredScheduleSync.js'
 
 const logger = createLogger('scheduler').child({ component: 'sync' })
@@ -210,6 +211,11 @@ export class ScheduledJobSubscriber implements EventSubscriber<ScheduledJob> {
         }
       } catch (error) {
         // Don't throw - BullMQ sync is best-effort, DB is source of truth
+        reportTelemetryError(error, {
+          module: 'scheduler',
+          code: 'scheduler.bullmq_sync_failed',
+          attributes: { scheduleId: schedule.id, changeType },
+        })
         logger.error('Failed to sync with BullMQ', {
           scheduleId: schedule.id,
           scheduleName: schedule.name,

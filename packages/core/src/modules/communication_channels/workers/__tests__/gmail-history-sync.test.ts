@@ -2,6 +2,35 @@ import handler, { metadata, type GmailHistorySyncJobPayload } from '../gmail-his
 import type { QueuedJob } from '@open-mercato/queue'
 import { CommunicationChannel, ChannelIngestDeadLetter } from '../../data/entities'
 import { PUSH_STATE_KEYS } from '../../lib/push-state'
+import { InboundSourcesChangedError, assertInboundSourcesVersion } from '../../lib/inbound-sources-fence'
+
+jest.mock('../../lib/inbound-sources-fence', () => {
+  const actual = jest.requireActual('../../lib/inbound-sources-fence')
+  return {
+    ...actual,
+    assertInboundSourcesVersion: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null) => {
+      const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+      const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+      if (current && currentVersion !== version) throw new actual.InboundSourcesChangedError('changed')
+    }),
+    readInboundSourcesStaleReason: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null) => {
+      const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+      const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+      return current && currentVersion !== version ? 'changed' : null
+    }),
+    withInboundSourcesFence: jest.fn(async (em: { findOne?: () => Promise<unknown> }, _channel: unknown, version: number | null, work: () => Promise<unknown>) => {
+      const current = (typeof em?.findOne === 'function' ? await em.findOne() : null) as { inboundSourcesUpdatedAt?: Date | null } | null
+      const currentVersion = current?.inboundSourcesUpdatedAt ? new Date(current.inboundSourcesUpdatedAt).getTime() : null
+      if (current && currentVersion !== version) return { current: false, reason: 'changed' }
+      try {
+        return { current: true, value: await work() }
+      } catch (error) {
+        if (actual.isInboundSourcesChangedError(error)) return { current: false, reason: error.reason }
+        throw error
+      }
+    }),
+  }
+})
 import { encodeCursor } from '../../lib/email-mime'
 
 const enqueueMock = jest.fn(async () => 'next-job')
@@ -128,6 +157,74 @@ describe('gmail-history-sync worker behaviour', () => {
     expect(em.transactional).toHaveBeenCalledTimes(1)
   })
 
+  it('passes the configured labels to applyPushNotification and discards the page when they change', async () => {
+    const initial = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z') })
+    const current = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_2'], inboundSourcesUpdatedAt: new Date('2026-11-02T00:00:00.000Z') })
+    const applyPushNotification = jest.fn(async () => ({
+      messages: [], nextCursor: Buffer.from(JSON.stringify({ historyId: '200' })).toString('base64'), hasMore: true,
+    }))
+    const { ctx, em } = makeCtx(initial, { applyPushNotification })
+    em.findOne.mockResolvedValueOnce(initial).mockResolvedValue(current)
+    await handler(makeJob(), ctx)
+    expect(applyPushNotification).toHaveBeenCalledWith(expect.objectContaining({ inboundSources: ['Label_1'] }))
+    expect(current.channelState).toEqual({ historyId: '100' })
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('ingests nothing once the inbound sources changed after the page was fetched', async () => {
+    const initial = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: new Date('2026-11-01T00:00:00.000Z') })
+    const current = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_2'], inboundSourcesUpdatedAt: new Date('2026-11-02T00:00:00.000Z') })
+    const execute = jest.fn(async () => ({ result: {}, logEntry: null }))
+    const { ctx, em } = makeCtx(initial, { applyPushNotification: async () => ({
+      messages: [{ externalMessageId: 'old-label@x' }], nextCursor: Buffer.from(JSON.stringify({ historyId: '200' })).toString('base64'),
+    }) }, execute)
+    em.findOne.mockResolvedValueOnce(initial).mockResolvedValue(current)
+    await handler(makeJob(), ctx)
+    expect(execute).not.toHaveBeenCalled()
+    expect(current.channelState).toEqual({ historyId: '100' })
+  })
+
+  it('passes the starting version to every ingest and stops without a cursor or dead-letter when an ingest reports the sources changed', async () => {
+    const version = new Date('2026-11-01T00:00:00.000Z')
+    const channel = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1'], inboundSourcesUpdatedAt: version })
+    const execute = jest.fn(async (_id: string, args: { input: { message: { externalMessageId: string } } }) => {
+      if (args.input.message.externalMessageId === 'a@x') throw new InboundSourcesChangedError('changed')
+      return { result: {}, logEntry: null }
+    })
+    const { ctx, em } = makeCtx(channel, { applyPushNotification: async () => ({
+      messages: [{ externalMessageId: 'a@x' }, { externalMessageId: 'b@x' }],
+      nextCursor: Buffer.from(JSON.stringify({ historyId: '200' })).toString('base64'),
+    }) }, execute)
+    await handler(makeJob(), ctx)
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect((execute.mock.calls[0][1].input as { expectedInboundSourcesVersion?: number }).expectedInboundSourcesVersion).toBe(version.getTime())
+    expect(channel.channelState).toEqual({ historyId: '100' })
+    expect(em.create).not.toHaveBeenCalled()
+  })
+
+  it('records unreadable labels from push sync in lastError and clears them on a clean sync', async () => {
+    const channel = baseChannel({ channelState: { historyId: '100' }, inboundSources: ['Label_1', 'Gone'], lastError: null })
+    const { ctx } = makeCtx(channel, { applyPushNotification: async () => ({
+      messages: [], nextCursor: Buffer.from(JSON.stringify({ historyId: '200' })).toString('base64'),
+      sourceIssues: [{ source: 'Gone', code: 'not_found' }],
+    }) })
+    await handler(makeJob(), ctx)
+    expect(channel.lastError).toBe('inbound_source_unavailable:["Gone"]')
+    const { ctx: cleanCtx } = makeCtx(channel, { applyPushNotification: async () => ({
+      messages: [], nextCursor: Buffer.from(JSON.stringify({ historyId: '300' })).toString('base64'),
+    }) })
+    await handler(makeJob(), cleanCtx)
+    expect(channel.lastError).toBeNull()
+  })
+
+  it('omits inboundSources for a default channel', async () => {
+    const applyPushNotification = jest.fn(async () => ({ messages: [] }))
+    const { ctx } = makeCtx(baseChannel(), { applyPushNotification })
+    await handler(makeJob(), ctx)
+    expect('inboundSources' in (applyPushNotification.mock.calls[0] as unknown[])[0] as object).toBe(false)
+  })
+
   it('does not drain after a failed cursor commit', async () => {
     const { ctx, em } = makeCtx(baseChannel(), { applyPushNotification: async () => ({
       messages: [], nextCursor: Buffer.from('{}').toString('base64'), hasMore: true,
@@ -241,6 +338,23 @@ describe('gmail-history-sync worker behaviour', () => {
     )
     expect(em.persist).toHaveBeenCalled()
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('re-throws to the queue, writing no dead-letter or cursor, when the dead-letter check cannot run', async () => {
+    const channel = baseChannel({ channelState: { historyId: '100' } })
+    const applyPushNotification = jest.fn(async () => ({
+      messages: [{ externalMessageId: 'ext-1', body: 'x', subject: 's' }],
+      nextCursor: Buffer.from(JSON.stringify({ historyId: '200' })).toString('base64'),
+    }))
+    const ingestExecute = jest.fn(async () => {
+      throw new Error('malformed MIME body')
+    })
+    const lockTimeout = Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' })
+    ;(assertInboundSourcesVersion as jest.Mock).mockRejectedValueOnce(lockTimeout)
+    const { ctx, em } = makeCtx(channel, { providerKey: 'gmail', applyPushNotification }, ingestExecute)
+    await expect(handler(makeJob(), ctx)).rejects.toBe(lockTimeout)
+    expect(em.create).not.toHaveBeenCalledWith(ChannelIngestDeadLetter, expect.anything())
+    expect(channel.channelState).toEqual({ historyId: '100' })
   })
 
   // (f) idempotency: a duplicate inbound that permanently fails the SAME

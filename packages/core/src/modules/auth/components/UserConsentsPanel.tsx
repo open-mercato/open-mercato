@@ -1,5 +1,6 @@
 "use client"
 import * as React from 'react'
+import { MarketingConsentWithdrawal } from './MarketingConsentWithdrawal'
 import { ShieldAlert, ShieldCheck, ShieldX } from 'lucide-react'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
@@ -39,6 +40,7 @@ export function UserConsentsPanel({ userId }: UserConsentsPanelProps) {
   const t = useT()
   const tRef = React.useRef(t)
   tRef.current = t
+  const [revision, setRevision] = React.useState(0)
   const [consents, setConsents] = React.useState<ConsentItem[]>([])
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -109,7 +111,7 @@ export function UserConsentsPanel({ userId }: UserConsentsPanelProps) {
     return () => {
       cancelled = true
     }
-  }, [userId])
+  }, [userId, revision])
 
   React.useEffect(() => {
     if (historyCollapsed || historyLoaded) return
@@ -197,6 +199,9 @@ export function UserConsentsPanel({ userId }: UserConsentsPanelProps) {
                     )}
                   </span>
                 </div>
+                {consent.consentType === 'marketing_email' && consent.isGranted && (
+                  <MarketingConsentWithdrawal userId={userId} onWithdrawn={() => setRevision((value) => value + 1)} />
+                )}
                 <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs text-muted-foreground">
                   <dt>{t('auth.users.consents.field.grantedAt', 'Granted at')}</dt>
                   <dd>{formatDate(consent.grantedAt)}</dd>

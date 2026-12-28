@@ -1,3 +1,5 @@
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import { createHash } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -278,6 +280,33 @@ describe('backups artifact storage', () => {
     await expect(storage.uploadFile('prod/id', 'large.chunk', localChunk)).rejects.toMatchObject({ name: 'TimeoutError' })
     expect(cancelled).toHaveBeenCalledTimes(1)
     expect(fetchS3.mock.calls.at(-1)?.[1]?.method).toBe('DELETE')
+  })
+
+  it('cancels the HTTP response and removes partial files when the download exceeds its byte budget', async () => {
+    const closed = Promise.withResolvers<void>()
+    const server = createServer((request, response) => {
+      if (request.url?.includes('list-type=')) {
+        response.end('<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>prod/id/data.chunk</Key></Contents></ListBucketResult>')
+        return
+      }
+      response.once('close', () => closed.resolve())
+      response.write(Buffer.alloc(1024))
+    })
+    server.listen(0, '127.0.0.1')
+    try {
+      await once(server, 'listening')
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('[internal] Missing test port')
+      const endpoint = `http://127.0.0.1:${address.port}`
+      const storage = new S3BackupArtifactStorage({ ...s3Config, endpoint, timeoutMs: 2000 })
+      await expect(storage.downloadArtifact('prod/id', tempDir, { maxDownloadBytes: 512n }))
+        .rejects.toMatchObject({ code: 'staging_limit_exceeded' })
+      await closed.promise
+      expect(await readdir(tempDir)).toEqual([])
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
   })
 
   it('bounds a slowly progressing download, cancelling and removing the partial file', async () => {

@@ -25,6 +25,15 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       { field: 'ip_address' },
     ],
   },
+  {
+    entityId: 'checkout:checkout_session',
+    fields: [
+      { field: 'email' },
+      { field: 'phone' },
+      { field: 'shipping_address' },
+      { field: 'billing_address' },
+    ],
+  },
 ]
 
 export default defaultEncryptionMaps

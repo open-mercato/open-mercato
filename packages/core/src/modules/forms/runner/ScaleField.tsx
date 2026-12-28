@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { cn } from '@open-mercato/shared/lib/utils'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Slider } from '@open-mercato/ui/primitives/slider'
 
@@ -18,6 +19,14 @@ export type ScaleFieldProps = {
 // Above this many discrete steps a button row stops being practical, so we
 // fall back to a slider with a value bubble that tracks the thumb.
 const BUTTON_THRESHOLD = 11
+
+function arrowTargetIndex(key: string, index: number, lastIndex: number): number | null {
+  if (key === 'ArrowRight' || key === 'ArrowDown') return index === lastIndex ? 0 : index + 1
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return index === 0 ? lastIndex : index - 1
+  if (key === 'Home') return 0
+  if (key === 'End') return lastIndex
+  return null
+}
 
 export function ScaleField({
   min,
@@ -37,26 +46,45 @@ export function ScaleField({
     for (let entry = min; entry <= safeMax; entry += 1) result.push(entry)
     return result
   }, [min, safeMax])
+  const buttonRefs = React.useRef<Array<HTMLButtonElement | null>>([])
 
   if (steps.length <= BUTTON_THRESHOLD) {
+    const selectedIndex = value === null ? -1 : steps.indexOf(value)
+    const tabStopIndex = selectedIndex === -1 ? 0 : selectedIndex
+    const selectAt = (index: number) => {
+      const entry = steps[index]
+      if (entry === undefined) return
+      onChange(entry)
+      buttonRefs.current[index]?.focus()
+    }
     return (
-      <div className="flex flex-wrap gap-2" role="group" aria-label={ariaLabel}>
-        {steps.map((entry) => {
-          const selected = value === entry
+      <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={ariaLabel}>
+        {steps.map((entry, index) => {
+          const selected = index === selectedIndex
           return (
             <Button
               key={entry}
+              ref={(node) => {
+                buttonRefs.current[index] = node
+              }}
               type="button"
-              variant="outline"
+              role="radio"
+              aria-checked={selected}
+              tabIndex={index === tabStopIndex ? 0 : -1}
+              variant={selected ? 'default' : 'outline'}
               disabled={!interactive}
-              aria-pressed={selected}
               onClick={() => onChange(entry)}
-              className={
-                'h-10 min-w-10 px-2 text-sm font-medium tabular-nums '
-                + (selected
-                  ? 'border-accent-indigo bg-accent-indigo text-accent-indigo-foreground'
-                  : 'border-border bg-background text-foreground hover:border-accent-indigo hover:text-accent-indigo')
-              }
+              onKeyDown={(event) => {
+                if (!interactive) return
+                const target = arrowTargetIndex(event.key, index, steps.length - 1)
+                if (target === null) return
+                event.preventDefault()
+                selectAt(target)
+              }}
+              className={cn(
+                'h-10 min-w-10 px-2 text-sm font-medium tabular-nums',
+                !selected && 'border-border bg-control text-foreground hover:border-accent-indigo hover:text-accent-indigo',
+              )}
             >
               {entry}
             </Button>

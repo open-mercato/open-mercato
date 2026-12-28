@@ -62,6 +62,24 @@ export async function openGroupsTab(page: Page): Promise<void> {
   }).toPass({ timeout: 30_000 });
 }
 
+/**
+ * Opens the injected Credit tab on a person or company page, inline or from the More menu.
+ * On a narrow person page the tab rail sits behind the Details/Activity switch.
+ */
+export async function openCreditTab(page: Page, label = 'Credit', activityLabel = 'Activity'): Promise<void> {
+  await expect(async () => {
+    const creditTab = page.getByRole('tab', { name: label, exact: true });
+    if (await creditTab.isVisible()) {
+      await creditTab.click();
+      return;
+    }
+    const activityTab = page.getByRole('tab', { name: activityLabel, exact: true });
+    if (await activityTab.isVisible()) await activityTab.click();
+    await page.getByTestId('detail-tabs-more').click({ timeout: 2_000 });
+    await page.getByRole('menuitem', { name: label, exact: true }).click({ timeout: 2_000 });
+  }).toPass({ timeout: 30_000 });
+}
+
 export const CUSTOMER_GROUPS_FEATURES = [
   'customer_groups.groups.view',
   'customer_groups.groups.manage',
@@ -130,7 +148,7 @@ export async function createSecondTenantActor(
   await setRoleAclFeatures(request, superadminToken, {
     roleId,
     features,
-    organizations: [organizationId],
+    organizations: null,
   });
   const email = `qa-cgrp-${stamp}@test.invalid`;
   const password = 'QaValid1!Pass';

@@ -180,6 +180,7 @@ async function runBatch(
         actionVersion: state.version,
         tenantId: args.tenantId,
         organizationId: args.organizationId,
+        allowTenantWide: false,
       })
       if (result.status === 'completed') tally.applied += 1
     } catch (error) {
@@ -241,6 +242,7 @@ async function runTargetedUp(
       actionVersion,
       tenantId: args.tenantId,
       organizationId: args.organizationId,
+      allowTenantWide: args.allowTenantWide,
     })
     io.line(result.status === 'completed' ? ` ${label}: 1 upgrade action applied` : ` ${label}: no pending upgrade actions`)
     return true

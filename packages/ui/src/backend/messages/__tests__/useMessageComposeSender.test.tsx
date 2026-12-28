@@ -172,6 +172,46 @@ describe('useMessageCompose sender selection', () => {
     expect(result.current.senderChannelId).toBe('')
   })
 
+  it('keeps a stored mailbox while options load, then clears the mailbox, schedule and last address on Save draft', async () => {
+    const { result, rerender } = renderHook(
+      ({ options }) => useMessageCompose({
+        variant: 'compose',
+        inline: true,
+        senderOptions: options,
+        messageId: 'message-1',
+        defaultValues: {
+          visibility: 'public',
+          senderChannelId: 'mailbox-other',
+          externalEmails: ['original@example.test'],
+          scheduledAt: '2030-01-01T10:00:00.000Z',
+          subject: 'Quote',
+          body: 'Here it is',
+        },
+      }),
+      { wrapper: createWrapper(), initialProps: { options: [] as typeof senderOptions } },
+    )
+
+    expect(result.current.senderChannelId).toBe('mailbox-other')
+    rerender({ options: senderOptions })
+    expect(result.current.senderChannelId).toBe('mailbox-other')
+    act(() => {
+      result.current.setSenderChannelId('')
+      result.current.setExternalEmails([])
+      result.current.setBody('')
+    })
+    await act(async () => { void result.current.handleSubmit({ saveAsDraft: true }) })
+    const findPatch = () => (apiCall as jest.Mock).mock.calls.find(
+      ([url, init]) => url === '/api/messages/message-1' && init?.method === 'PATCH',
+    )
+    await waitFor(() => expect(findPatch()).toBeDefined())
+    expect(JSON.parse(findPatch()![1].body)).toMatchObject({
+      body: '',
+      senderChannelId: null,
+      scheduledAt: null,
+      externalEmails: [],
+    })
+  })
+
   it('keeps the selected mailbox when the available mailbox list refreshes', async () => {
     const { result, rerender } = renderHook(
       ({ options }) => useMessageCompose({ variant: 'compose', inline: true, senderOptions: options }),
@@ -188,7 +228,7 @@ describe('useMessageCompose sender selection', () => {
     expect((await submitAndReadPayload(() => result.current.handleSubmit())).senderChannelId).toBe('mailbox-other')
   })
 
-  it('never routes a saved draft through a mailbox', async () => {
+  it('keeps the chosen mailbox on a saved draft so sending it later uses that mailbox', async () => {
     const { result } = renderHook(
       () => useMessageCompose({ variant: 'compose', inline: true, senderOptions }),
       { wrapper: createWrapper() },
@@ -203,7 +243,28 @@ describe('useMessageCompose sender selection', () => {
       result.current.handleSubmit({ saveAsDraft: true }),
     )
 
-    expect(payload).not.toHaveProperty('senderChannelId')
+    expect(payload).toMatchObject({ isDraft: true, senderChannelId: 'mailbox-other' })
+  })
+
+  it('offers send later with a mailbox sender selected', async () => {
+    const { result } = renderHook(
+      () => useMessageCompose({
+        variant: 'compose',
+        inline: true,
+        senderOptions,
+        scheduling: { available: true, maxDays: 30 },
+      }),
+      { wrapper: createWrapper() },
+    )
+
+    await fillExternalCompose(result)
+    act(() => {
+      result.current.setSenderChannelId('mailbox-other')
+    })
+
+    expect(result.current.canSchedule).toBe(true)
+    const payload = await submitAndReadPayload(() => result.current.handleSchedule('2026-12-01T10:00:00.000Z'))
+    expect(payload).toMatchObject({ senderChannelId: 'mailbox-other', scheduledAt: '2026-12-01T10:00:00.000Z' })
   })
 
   it('surfaces a send-as-user 422 as a field error on the sender control', async () => {

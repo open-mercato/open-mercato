@@ -47,7 +47,7 @@ function createFakeEm(seed: Map<unknown, Row[]>) {
   return em as unknown as EntityManager
 }
 
-function suiteRun(summary: unknown): Row {
+function suiteRun(metadata: unknown): Row {
   return {
     id: 'suite-1',
     ...SCOPE,
@@ -62,7 +62,8 @@ function suiteRun(summary: unknown): Row {
     passScore: 1,
     scoreVariance: null,
     baselineSuiteRunId: null,
-    summary,
+    summary: null,
+    ...(metadata && typeof metadata === 'object' ? (metadata as Row) : {}),
     startedAt: new Date('2026-10-22T10:00:00.000Z'),
     finishedAt: new Date('2026-10-22T10:05:00.000Z'),
     createdAt: new Date('2026-10-22T10:00:00.000Z'),
@@ -105,17 +106,20 @@ function genAi(seed: number | undefined, provider = 'openai'): Row {
   }
 }
 
-function seedWith(summary: unknown, spans: Row[], extraRuns: Row[] = []): Map<unknown, Row[]> {
+function seedWith(metadata: unknown, spans: Row[], extraRuns: Row[] = []): Map<unknown, Row[]> {
   return new Map<unknown, Row[]>([
-    [AgentEvalSuiteRun, [suiteRun(summary)]],
+    [AgentEvalSuiteRun, [suiteRun(metadata)]],
     [AgentEvalCaseRun, [caseRun('cr-1', 'run-1'), caseRun('cr-2', 'run-2')]],
     [AgentRun, [agentRun('run-1'), agentRun('run-2'), ...extraRuns]],
     [AgentSpan, spans],
   ])
 }
 
-function evalRunSummary(entry: Row): Row {
-  return { __evalRun: entry }
+function evalRunSummary(entry: { callSettings?: unknown; tools?: unknown }): Row {
+  return {
+    ...(entry.callSettings !== undefined ? { callSettings: entry.callSettings } : {}),
+    ...(entry.tools !== undefined ? { toolSummary: entry.tools } : {}),
+  }
 }
 
 async function build(seed: Map<unknown, Row[]>) {

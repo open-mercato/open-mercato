@@ -5,9 +5,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { buildQueryParams } from '@open-mercato/shared/lib/crud/query-params'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { DocumentShare } from '../../../data/entities'
-import { documentShareCreateSchema, documentShareUpdateSchema } from '../../../data/validators'
+import { documentShareCreateSchema, documentShareListQuerySchema, documentShareUpdateSchema } from '../../../data/validators'
 import { DOCUMENTS_ENTITY_IDS, DOCUMENTS_MAX_LISTED_SHARES } from '../../../lib/constants'
 import { sanitizeDocumentsDisplayLabel } from '../../../lib/displayLabels'
 import { resolveUserLabels } from '../../../lib/userLabels'
@@ -61,6 +62,7 @@ const shareListResponseSchema = z.object({
     principalSecondary: z.string().nullable(),
   })),
   truncated: z.boolean(),
+  nextCursor: z.string().optional(),
 })
 
 const shareMutationResponseSchema = z.object({
@@ -145,6 +147,9 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
     const ctx = await resolveDocumentsContext(request, ['documents.share'])
     assertDocumentId(documentId)
     await assertCanShare(ctx, documentId)
+    const { cursor } = documentShareListQuerySchema.parse(buildQueryParams(new URL(request.url).searchParams))
+    const [timestamp, shareId] = cursor?.split('_') ?? []
+    const createdAt = timestamp ? new Date(timestamp) : null
     const loadedShares = await findWithDecryption(
       ctx.em,
       DocumentShare,
@@ -153,6 +158,12 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
         tenantId: ctx.tenantId,
         organizationId: ctx.organizationId,
         deletedAt: null,
+        ...(createdAt && shareId ? {
+          $or: [
+            { createdAt: { $gt: createdAt } },
+            { createdAt, id: { $gt: shareId } },
+          ],
+        } : {}),
       },
       { orderBy: { createdAt: 'ASC', id: 'ASC' }, limit: DOCUMENTS_MAX_LISTED_SHARES + 1 },
       { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
@@ -172,7 +183,9 @@ export async function GET(request: Request, context: RouteContext): Promise<Resp
         principalSecondary: resolved?.secondary ?? null,
       }
     })
-    return NextResponse.json({ items, truncated })
+    const last = shares.at(-1)
+    const nextCursor = truncated && last ? `${last.createdAt.toISOString()}_${last.id}` : undefined
+    return NextResponse.json({ items, truncated, nextCursor })
   } catch (error) {
     return handleDocumentsRouteError(error, 'documents.shares.list')
   }
@@ -338,8 +351,12 @@ export const openApi: OpenApiRouteDoc = withDocumentsContextErrors({
   methods: {
     GET: {
       summary: 'List document shares',
+      query: documentShareListQuerySchema,
       responses: [{ status: 200, description: 'Document shares', schema: shareListResponseSchema }],
-      errors: [{ status: 403, description: 'Forbidden', schema: routeErrorSchema }],
+      errors: [
+        { status: 400, description: 'Invalid share list cursor', schema: routeErrorSchema },
+        { status: 403, description: 'Forbidden', schema: routeErrorSchema },
+      ],
     },
     POST: {
       summary: 'Share document',

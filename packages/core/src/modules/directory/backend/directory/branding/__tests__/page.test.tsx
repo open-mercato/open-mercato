@@ -12,6 +12,12 @@ import OrganizationBrandingPage from '../page'
 const readApiResultOrThrowMock = jest.fn()
 const apiCallOrThrowMock = jest.fn()
 
+jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
+  ...jest.requireActual('@open-mercato/shared/security/enabledModulesRegistry'),
+  hasEnabledModulesRegistry: () => true,
+  isModuleEnabled: (moduleId: string) => moduleId === 'attachments',
+}))
+
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   readApiResultOrThrow: (...args: unknown[]) => readApiResultOrThrowMock(...args),
   apiCallOrThrow: (...args: unknown[]) => apiCallOrThrowMock(...args),

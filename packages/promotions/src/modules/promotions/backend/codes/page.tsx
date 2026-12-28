@@ -49,6 +49,12 @@ const PAGE_SIZE = 50
 const RESOURCE_KIND = 'promotions.code'
 const GENERATE_POLL_INTERVALS_MS = [2000, 2000, 2000]
 
+type MatchedGeneratedCode = {
+  id: string
+  code: string
+  active: boolean
+}
+
 type CodeRow = {
   id: string
   name: string
@@ -59,6 +65,7 @@ type CodeRow = {
   used: number
   usage: (typeof promotionCodeUsageModeValues)[number]
   active: boolean
+  matchedGeneratedCode?: MatchedGeneratedCode | null
   updatedAt: string | null
 }
 
@@ -313,7 +320,7 @@ export default function CodesListPage() {
       {
         id: 'pool',
         header: t('promotions.codes.list.columns.pool', 'Code / pool'),
-        meta: { maxWidth: '240px' },
+        meta: { maxWidth: '320px' },
         cell: ({ row }) => {
           const code = row.original
           if (code.type === 'static') {
@@ -324,32 +331,50 @@ export default function CodesListPage() {
           const isGenerating = generatingIds.has(code.id)
           const isFull = amount > 0 && code.generated >= amount
           return (
-            <div className="flex items-center gap-3">
-              <div className="min-w-28 space-y-1">
-                <Progress value={percent} size="sm" aria-label={t('promotions.codes.list.columns.pool', 'Code / pool')} />
-                <span className="block text-xs text-muted-foreground">
-                  {t('promotions.codes.list.pool.fraction', '{generated} / {amount}', {
-                    generated: String(code.generated),
-                    amount: String(amount),
-                  })}
-                </span>
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="min-w-28 space-y-1">
+                  <Progress value={percent} size="sm" aria-label={t('promotions.codes.list.columns.pool', 'Code / pool')} />
+                  <span className="block text-xs text-muted-foreground">
+                    {t('promotions.codes.list.pool.fraction', '{generated} / {amount}', {
+                      generated: String(code.generated),
+                      amount: String(amount),
+                    })}
+                  </span>
+                </div>
+                {canManage ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isGenerating || isFull}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      void handleGenerate(code)
+                    }}
+                  >
+                    {isGenerating ? <Spinner className="size-3.5" /> : null}
+                    {isFull
+                      ? t('promotions.codes.list.actions.generateFull', 'Pool full')
+                      : t('promotions.codes.list.actions.generate', 'Generate')}
+                  </Button>
+                ) : null}
               </div>
-              {canManage ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={isGenerating || isFull}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    void handleGenerate(code)
-                  }}
+              {code.matchedGeneratedCode ? (
+                <div
+                  data-matched-generated-code={code.matchedGeneratedCode.code}
+                  className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-status-info-border bg-status-info-bg px-2 py-1 text-xs"
                 >
-                  {isGenerating ? <Spinner className="size-3.5" /> : null}
-                  {isFull
-                    ? t('promotions.codes.list.actions.generateFull', 'Pool full')
-                    : t('promotions.codes.list.actions.generate', 'Generate')}
-                </Button>
+                  <span className="text-muted-foreground">
+                    {t('promotions.codes.list.pool.matchedCode', 'Matched code:')}
+                  </span>
+                  <span className="font-mono font-semibold text-foreground">{code.matchedGeneratedCode.code}</span>
+                  <StatusBadge variant={code.matchedGeneratedCode.active ? 'success' : 'neutral'}>
+                    {code.matchedGeneratedCode.active
+                      ? t('promotions.codes.list.status.active', 'Active')
+                      : t('promotions.codes.list.status.inactive', 'Inactive')}
+                  </StatusBadge>
+                </div>
               ) : null}
             </div>
           )

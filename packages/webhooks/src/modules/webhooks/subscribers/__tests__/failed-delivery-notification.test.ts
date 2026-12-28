@@ -256,6 +256,7 @@ describe('webhooks failed delivery notification subscriber', () => {
     )).resolves.toBeUndefined()
 
     expect(createForFeature).toHaveBeenCalledWith(expect.any(Object), { tenantId: 'tenant-1', organizationId: null })
+    expect(findOneWithDecryption).not.toHaveBeenCalled()
     expect(mockLogError).toHaveBeenCalledWith('Failed to create notification', { err: error })
     expect(reportError).toHaveBeenCalledWith(error, {
       module: 'webhooks',
@@ -268,5 +269,37 @@ describe('webhooks failed delivery notification subscriber', () => {
     } else {
       expect(mockLogWarning).not.toHaveBeenCalled()
     }
+  })
+
+  it('redacts sensitive raw transport/URL error messages in notification bodyVariables (WHK-07)', async () => {
+    const createForFeature = jest.fn(async () => [])
+    const em = { fork: jest.fn(function fork() { return em }) } as unknown as EntityManager
+    jest.mocked(resolveWebhookIntegrationSettings).mockResolvedValue({ notifyOnFailedDelivery: true })
+    jest.mocked(findOneWithDecryption).mockResolvedValue({ id: 'webhook-1', name: 'ERP Sync' })
+    jest.mocked(buildFeatureNotificationFromType).mockReturnValue({ type: 'webhooks.delivery.failed' } as ReturnType<typeof buildFeatureNotificationFromType>)
+
+    await handler(
+      {
+        deliveryId: 'delivery-secret-err',
+        webhookId: 'webhook-1',
+        eventType: 'sales.order.created',
+        errorMessage: 'POST https://secret-token@internal.corp.local/hook?api_key=sk_live_123 failed: ECONNREFUSED 10.0.1.5',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      },
+      {
+        resolve: <T,>(name: string): T => {
+          if (name === 'notificationService') return { createForFeature } as T
+          if (name === 'em') return em as T
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      },
+    )
+
+    const bodyVars = jest.mocked(buildFeatureNotificationFromType).mock.calls[0]?.[1]?.bodyVariables as Record<string, string>
+    expect(bodyVars.errorMessage).toBe('Delivery failed after retries were exhausted')
+    expect(bodyVars.errorMessage).not.toContain('sk_live_123')
+    expect(bodyVars.errorMessage).not.toContain('internal.corp.local')
+    expect(bodyVars.errorMessage).not.toContain('10.0.1.5')
   })
 })

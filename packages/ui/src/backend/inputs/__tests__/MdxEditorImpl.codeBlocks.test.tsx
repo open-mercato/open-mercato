@@ -117,7 +117,7 @@ describe('CodeMirror CSP styles', () => {
   it('keeps CodeMirror defaults when no document nonce is supplied', () => {
     for (const plugin of renderPlugins().filter((entry) => ['codeMirror', 'diffSource'].includes(entry.plugin))) {
       const extensions = plugin.params?.codeMirrorExtensions as CodeMirrorExtensions
-      expect(extensions).toEqual([])
+      expect(extensions).toHaveLength(1)
       const editor = new EditorView({ extensions })
       try {
         expect(editor.state.facet(EditorView.cspNonce)).toBe('')

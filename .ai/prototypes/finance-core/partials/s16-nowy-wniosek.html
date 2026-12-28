@@ -1,0 +1,19 @@
+<!--meta
+{
+  "id": "s16-nowy-wniosek", "order": 16.2, "label": "16b Budżety — nowy wniosek",
+  "task": "Pracownik składa wniosek zakupowy; system sprawdza kwotę względem limitu centrum kosztów przed przekazaniem do akceptacji.",
+  "base": "s16", "overlay": "modal",
+  "refs": ["Figma 14:39621"],
+  "notes": ["\"Sprawdź budżet\" porównuje kwotę z dostępnym limitem centrum kosztów. Gdy wniosek przekracza budżet, otwiera się ekran 22 z ostrzeżeniem i ścieżką akceptacji; w przeciwnym razie wniosek trafia od razu do obiegu (ekran 17)."]
+}
+meta-->
+<div class="fin-modal w-600">
+  <div class="fin-modal-head"><div><b>Nowy wniosek</b><small>Budżet działu IT</small></div>
+    <button class="fin-modal-close" type="button" aria-label="Zamknij" data-goto="s16"><svg><use href="#ic-x"/></svg></button></div>
+  <div class="fin-modal-body">
+    <div class="fin-field"><label>Przedmiot zakupu *</label><div class="fin-input">Usługi IT</div></div>
+    <div class="fin-field"><label>Kwota (PLN) *</label><div class="fin-input right num">24 600,00</div></div>
+    <div class="fin-field"><label>Centrum kosztów *</label><button class="fin-select" type="button"><span>IT</span><svg><use href="#ic-chevron-down"/></svg></button></div>
+  </div>
+  <div class="fin-modal-foot"><button class="btn btn-outline" type="button" data-goto="s16">Anuluj</button><button class="btn btn-primary" type="button" data-goto="s22">Sprawdź budżet</button></div>
+</div>

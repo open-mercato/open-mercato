@@ -143,14 +143,14 @@ describe('rubric library', () => {
 
 describe('llm_judge rubricRef config', () => {
   it('accepts { rubricRef } with tuning as a third write arm', () => {
-    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness' }, 'write').ok).toBe(true)
-    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness', threshold: 0.7, samples: 5 }, 'write').ok).toBe(true)
+    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness' }).ok).toBe(true)
+    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness', threshold: 0.7, samples: 5 }).ok).toBe(true)
   })
 
   it('refuses a rubricRef mixed with an inline rubric or an unknown key', () => {
-    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness', rubric: 'inline' }, 'write').ok).toBe(false)
-    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness', promptTemplate: 'inline' }, 'write').ok).toBe(false)
-    expect(parseScorerConfig('llm_judge', { rubricRef: 'bad key!' }, 'write').ok).toBe(false)
+    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness', rubric: 'inline' }).ok).toBe(false)
+    expect(parseScorerConfig('llm_judge', { rubricRef: 'groundedness', promptTemplate: 'inline' }).ok).toBe(false)
+    expect(parseScorerConfig('llm_judge', { rubricRef: 'bad key!' }).ok).toBe(false)
   })
 
   it('resolves the referenced rubric with its tuning applied, and never lifts an unknown ref into a legacy rubric', () => {

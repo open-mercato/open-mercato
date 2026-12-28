@@ -32,7 +32,7 @@ curl -s -X POST "$BASE_URL/promotions/evaluate" \
 
 ### `PUT /api/promotions/{id}/tree`
 
-Requires `promotions.update`. Saves the whole rule-condition tree (groups, rules, benefits) for one promotion in a single call — this is the tree builder's save action, backed by `promotions.rule_tree.reconcile`. Protects the `Promotion` aggregate with its own `updatedAt`-based optimistic lock (carried in the body, not a header) — a `409` means someone else edited the tree since the page loaded. A `422` carries a Zod `issues[]` array — e.g. an `order_value`/`row_total` rule or a tiered/fixed benefit saved with no `eligibleCurrencies` on the parent promotion (D-R4-27's single-currency validation).
+Requires `promotions.update`. Saves the whole rule-condition tree (groups, rules, benefits) for one promotion in a single call — this is the tree builder's save action, backed by `promotions.rule_tree.reconcile`. Protects the `Promotion` aggregate with its own `updatedAt`-based optimistic lock (carried in the body, not a header) — a `409` means someone else edited the tree since the page loaded. A `422` carries a Zod `issues[]` array — e.g. an `order_value`/`row_total` rule or a tiered/fixed benefit saved with no `eligibleCurrencies` on the parent promotion (D-R4-27's single-currency validation). The tree accepts the `delivery_method` rule and the `delivery_discount` benefit; a delivery discount targets the whole order only, any quantity cap, `selector` or `nthPosition` on it is a `422`, and a fixed amount needs exactly one eligible currency.
 
 ### `PATCH /api/promotions/order`
 
@@ -58,7 +58,7 @@ These four resolve buyer-scope visibility via `customer_groups.CustomerGroupsSer
 
 ### `POST /api/promotions/evaluate`
 
-Requires `promotions.evaluate`. The primary integration point — evaluates every active, eligible promotion against a cart context and returns resolved effects (`LINE_DISCOUNT`/`CART_DISCOUNT`/`ADD_FREE_ITEM`; `DELIVERY_DISCOUNT` is defined but unreachable in this release). Items are addressed by `productId`/`variantId`/`lineId` — never SKU.
+Requires `promotions.evaluate`. The primary integration point — evaluates every active, eligible promotion against a cart context and returns resolved effects (`LINE_DISCOUNT`/`CART_DISCOUNT`/`ADD_FREE_ITEM`). This route never produces `DELIVERY_DISCOUNT`: delivery context (`deliveryMethodCode` and a `Money` `deliveryCost`, the gross delivery charge) is accepted only by the in-process `promotionsService.evaluate()`, and a body carrying either field is rejected with `400`. Items are addressed by `productId`/`variantId`/`lineId` — never SKU.
 
 ```json
 {

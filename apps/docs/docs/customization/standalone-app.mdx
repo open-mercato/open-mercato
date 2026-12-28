@@ -53,7 +53,7 @@ This creates a `my-store/` directory with the full application template, includi
 | `--preset <id>` | Select `classic`, `empty`, `crm`, or `wms` without the preset prompt. |
 | `--agents <list>` | Install the standalone AI harness non-interactively for `claude-code`, `codex`, `cursor`, a comma-separated subset, `all`, or `none`. |
 | `--skip-agentic-setup` | Skip the AI setup wizard; equivalent to `--agents none`. |
-| `--ci <github\|none>` | Scaffold GitHub Actions workflows (`github`, the default) or skip them (`none`). The provider-neutral `yarn ci` gate is scaffolded either way. Not supported with `--app` or `--app-url`. See [Continuous integration](#continuous-integration). |
+| `--ci <github\|none>` | Scaffold GitHub Actions workflows (`github`, the default) or skip them (`none`). The provider-neutral `yarn ci` gate is scaffolded either way. Not supported with `--template`, `--app`, or `--app-url`. See [Continuous integration](#continuous-integration). |
 | `--modules <list>` | Plan modules from the [Open Mercato Modules](https://modules.openmercato.com/) catalog that are verified on this Open Mercato line. Prints their `yarn mercato module add` commands; installs nothing. |
 | `--module-picker` | Pick catalog modules from a numbered list. In a terminal it is offered by default when neither `--preset` nor `--modules` is given; Enter adds none. |
 | `--no-module-picker` | Do not offer the catalog module picker. |
@@ -418,6 +418,14 @@ my-store/
 - **`src/modules/`** — drop custom modules here. Each folder is a full module with the standard structure (`index.ts`, `backend/`, `api/`, `data/`, etc.).
 - **`src/di.ts`** — register app-level DI overrides that run after all module registrars.
 - **`src/i18n/`** — locale files (`en`, `pl`, `es`, `de`). At runtime the active locale is resolved server-side by the `locale` cookie, then the `Accept-Language` header, then the default (`en`).
+
+### Optional Attachments (`empty` preset)
+
+Fresh `--preset empty` scaffolds omit the `attachments` module so the minimal starter boots without the Media navigation group or file-upload routes. While `attachments` is disabled, the backend sidebar always uses the default Open Mercato logo and organization branding customization is disabled (hidden from Settings navigation and rejected on `PUT /api/directory/organization-branding`). The `classic`, `crm`, `wms`, and `wms-inventory` presets still enable `attachments` explicitly.
+
+- **Opt in:** add `{ id: 'attachments', from: '@open-mercato/core' }` to `src/modules.ts`, then run `yarn generate`, apply any pending database migrations (`yarn db:migrate`), and rebuild/restart your app and workers. Organization branding customization becomes available automatically once `attachments` is enabled.
+- **Opt out:** confirm no enabled module declares a hard dependency on `attachments` (for example `catalog`, `documents`, `forms`, or `data_exit`), stop or drain attachment workers, remove the `attachments` entry from `src/modules.ts`, regenerate with `yarn generate`, and redeploy web and worker processes together. Existing organization logo URLs remain preserved in the database while the sidebar falls back to the default Open Mercato logo without issuing stale image requests.
+- **Rollback:** re-add `{ id: 'attachments', from: '@open-mercato/core' }` to `src/modules.ts`, keep your existing attachment tables and storage configuration intact, run `yarn generate`, and redeploy; previously stored logos, customization controls, and files become accessible again under their original permissions.
 
 ### Response security headers
 

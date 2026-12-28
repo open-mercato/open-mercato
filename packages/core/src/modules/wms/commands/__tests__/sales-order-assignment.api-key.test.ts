@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { WMS_SALES_ORDER_SCOPE_LOOKUP } from '../../lib/integrationLabels'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -55,6 +56,7 @@ function createCtx(em: ReturnType<typeof createEm>, auth: Auth) {
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
+        if (name === WMS_SALES_ORDER_SCOPE_LOOKUP) return async () => true
         if (name === 'rbacService') return { userHasAllFeatures: async () => true }
         throw new Error(`Unexpected resolve: ${name}`)
       },

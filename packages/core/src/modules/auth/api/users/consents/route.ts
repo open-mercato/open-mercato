@@ -5,7 +5,10 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { User, UserConsent } from '@open-mercato/core/modules/auth/data/entities'
 import { verifyConsentIntegrityHash } from '@open-mercato/core/modules/auth/lib/consentIntegrity'
-import { assertActorCanAccessUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import {
+  assertActorCanAccessUserTarget,
+  assertActorCanModifySuperAdminUserTarget,
+} from '@open-mercato/core/modules/auth/lib/grantChecks'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -56,6 +59,15 @@ export async function GET(req: Request, { auth }: { auth: AuthContext }) {
 
   if (auth.sub) {
     try {
+      await assertActorCanModifySuperAdminUserTarget({
+        em,
+        rbacService,
+        actorUserId: auth.sub,
+        tenantId,
+        organizationId,
+        targetUserId: parsed.data.userId,
+        actorIsSuperAdmin,
+      })
       await assertActorCanAccessUserTarget({
         em,
         rbacService,

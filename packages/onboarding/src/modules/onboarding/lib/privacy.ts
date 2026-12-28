@@ -211,9 +211,7 @@ export async function deleteOnboardingRequestsForUser(
     anonymizedRefs: [],
     filesToDelete: [],
     blockers: [],
-    tableBreakdown: [
-      { table: 'onboarding_requests', action: 'delete', count: rows.length },
-    ],
+    tableBreakdown: [{ table: 'onboarding_requests', action: 'delete', count: rows.length }],
   }
 }
 

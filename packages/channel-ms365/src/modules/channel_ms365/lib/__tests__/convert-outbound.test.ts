@@ -46,8 +46,9 @@ describe('convertOutboundForMs365', () => {
     const meta = native.metadata as unknown as Ms365EmailNativeMetadata
     expect(meta.inReplyTo).toBe('orig@example.com')
     const raw = meta.rawMessage.toString('utf-8')
-    expect(raw).toContain('In-Reply-To: <orig@example.com>')
-    expect(raw).toContain('References: <root@example.com> <orig@example.com> <om-thread-token@example.com>')
+    const unfolded = raw.replace(/\r\n[ \t]+/g, ' ')
+    expect(unfolded).toContain('In-Reply-To: <orig@example.com>')
+    expect(unfolded).toContain('References: <root@example.com> <orig@example.com> <om-thread-token@example.com>')
   })
 
   it('keeps an explicit Message-ID from the hub metadata', async () => {

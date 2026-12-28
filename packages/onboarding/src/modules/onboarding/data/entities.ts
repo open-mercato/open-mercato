@@ -4,6 +4,11 @@ type OnboardingStatus = 'pending' | 'processing' | 'completed' | 'expired'
 
 @Entity({ tableName: 'onboarding_requests' })
 @Index({ name: 'onboarding_requests_email_idx', properties: ['email'] })
+@Index({
+  name: 'onboarding_requests_retention_expires_at_idx',
+  expression:
+    'create index "onboarding_requests_retention_expires_at_idx" on "onboarding_requests" ("expires_at") where "status" in (\'pending\', \'expired\')',
+})
 @Unique({ properties: ['emailHash'] })
 @Unique({ properties: ['tokenHash'] })
 export class OnboardingRequest {
@@ -39,6 +44,9 @@ export class OnboardingRequest {
 
   @Property({ name: 'marketing_consent', type: 'boolean', default: false, nullable: true })
   marketingConsent?: boolean | null = false
+
+  @Property({ name: 'marketing_label_hash', type: 'text', nullable: true })
+  marketingLabelHash?: string | null
 
   @Property({ name: 'terms_document_id', type: 'uuid', nullable: true })
   termsDocumentId?: string | null
@@ -90,6 +98,25 @@ export class OnboardingRequest {
 
   @Property({ name: 'deleted_at', type: Date, nullable: true })
   deletedAt?: Date | null
+}
+
+@Entity({ tableName: 'onboarding_existing_account_notices' })
+@Unique({ properties: ['emailHash'] })
+export class OnboardingExistingAccountNotice {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'email_hash', type: 'text' })
+  emailHash!: string
+
+  @Property({ name: 'last_notice_sent_at', type: Date, nullable: true })
+  lastNoticeSentAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onUpdate: () => new Date(), nullable: true })
+  updatedAt?: Date
 }
 
 export type { OnboardingStatus }

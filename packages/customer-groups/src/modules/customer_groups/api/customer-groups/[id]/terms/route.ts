@@ -1,3 +1,5 @@
+import { TERMS_RESOURCE_KIND, TERMS_UPSERT_COMMAND_ID, type TermsWriteInput, type TermsWriteResult } from '../../../../commands/groupTerms'
+import { attachCustomerGroupOperation } from '../../../../lib/writeOperation'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -5,27 +7,21 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { CrudHttpError, badRequest, conflict, isCrudHttpError, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { CrudHttpError, conflict, isCrudHttpError, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { getCommandInterceptorHttpRejection, type CommandBus } from '@open-mercato/shared/lib/commands'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import type { AssortmentScope } from '@open-mercato/shared/lib/catalog-visibility'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CustomerGroup, CustomerGroupTerms } from '../../../../data/entities'
-import type { CustomerGroupApprovalPolicy } from '../../../../data/entities'
-import { isPriceKindInTenant } from '../../../../lib/priceKindScope'
-import { announceCustomerGroupTermsUpdated } from '../../../../lib/groupEvents'
 import {
   assortmentScopeSchema,
   customerGroupApprovalPolicySchema,
   customerGroupTermsCreateSchema,
-  customerGroupTermsUpdateSchema,
-  type CustomerGroupTermsCreateInput,
-  type CustomerGroupTermsUpdateInput,
 } from '../../../../data/validators'
-import { decimalToString, parseDecimal, withExactAmounts } from '@open-mercato/shared/lib/decimal'
+import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { organizationIdsFromScope } from '../../../../lib/customerScope'
 import {
   normalizeResolvedTerms,
   TERMS_CURRENCY_SOURCE_BASE_CURRENCY,
@@ -46,7 +42,7 @@ const logger = createLogger('customer_groups')
 // latter would need to invent list/create/delete semantics this resource never uses,
 // and `makeCrudRoute`'s auto-registered optimistic-lock reader is keyed by the route's
 // own resourceKind, not a caller-chosen `groupId` lookup, so it would not save any
-// wiring over the explicit `enforceCommandOptimisticLock` call used below anyway.
+// wiring over the explicit optimistic-lock check in the upsert command.
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customer_groups.terms.view'] },
   PUT: { requireAuth: true, requireFeatures: ['customer_groups.terms.manage'] },
@@ -57,7 +53,7 @@ export const metadata = {
 // `customer_groups:customer_group_membership` in `../crud.ts` /
 // `memberships/crud.ts`), so `OM_OPTIMISTIC_LOCK`'s allow-list mode can target this
 // resource by the same family of names.
-const TERMS_RESOURCE_KIND = 'customer_groups:customer_group_terms'
+
 
 const paramsSchema = z.object({ id: z.string().uuid() })
 
@@ -108,13 +104,6 @@ async function loadGroupOrThrow(
 function toNumericString(value: number | string | null | undefined): string | null {
   const parsed = parseDecimal(value)
   return parsed ? decimalToString(parsed) : null
-}
-
-const TERMS_MONEY_FIELDS = ['defaultCreditLimit', 'approvalRequiredAbove', 'minOrderValue'] as const
-
-function exactTermsAmount(input: object, field: (typeof TERMS_MONEY_FIELDS)[number]): number | string | null | undefined {
-  const values = input as Record<string, number | string | null | undefined>
-  return values[`${field}Exact`] ?? values[field]
 }
 
 function toNumberOrNull(value: string | null | undefined): number | null {
@@ -245,74 +234,11 @@ export async function GET(req: Request, context: RouteContext) {
 
 const termsBodySchema = z.object({}).passthrough()
 
-type CustomerGroupTermsEntityData = {
-  organizationId: string | null
-  tenantId: string
-  groupId: string
-  priceKindId: string | null
-  paymentTermsDays: number | null
-  allowPurchaseOnAccount: boolean | null
-  defaultCreditLimit: string | null
-  creditCurrencyCode: string | null
-  approvalRequiredAbove: string | null
-  minOrderValue: string | null
-  termsCurrencyCode: string | null
-  approvalPolicy: CustomerGroupApprovalPolicy | null
-  allowQuoteRequests: boolean | null
-  requiresPoNumber: boolean | null
-  assortmentScope: AssortmentScope | null
-  metadata: Record<string, unknown> | null
-}
-
-function toEntityData(input: CustomerGroupTermsCreateInput): CustomerGroupTermsEntityData {
-  return {
-    organizationId: input.organizationId ?? null,
-    tenantId: input.tenantId,
-    groupId: input.groupId,
-    priceKindId: input.priceKindId ?? null,
-    paymentTermsDays: input.paymentTermsDays ?? null,
-    allowPurchaseOnAccount: input.allowPurchaseOnAccount ?? null,
-    defaultCreditLimit: toNumericString(exactTermsAmount(input, 'defaultCreditLimit')),
-    creditCurrencyCode: input.creditCurrencyCode ?? null,
-    approvalRequiredAbove: toNumericString(exactTermsAmount(input, 'approvalRequiredAbove')),
-    minOrderValue: toNumericString(exactTermsAmount(input, 'minOrderValue')),
-    termsCurrencyCode: input.termsCurrencyCode ?? null,
-    approvalPolicy: input.approvalPolicy ?? null,
-    allowQuoteRequests: input.allowQuoteRequests ?? null,
-    requiresPoNumber: input.requiresPoNumber ?? null,
-    assortmentScope: input.assortmentScope ?? null,
-    metadata: input.metadata ?? null,
-  }
-}
-
-function hasOwn(input: object, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(input, key)
-}
-
-// Scope fields (tenantId/organizationId/groupId) are deliberately excluded — same rule
-// as `applyCustomerGroupUpdate` in `../../crud.ts`: a terms row's group/tenant is fixed
-// at creation and MUST NOT change on update.
-function applyTermsUpdate(entity: CustomerGroupTerms, input: CustomerGroupTermsUpdateInput): void {
-  if (hasOwn(input, 'priceKindId')) entity.priceKindId = input.priceKindId ?? null
-  if (hasOwn(input, 'paymentTermsDays')) entity.paymentTermsDays = input.paymentTermsDays ?? null
-  if (hasOwn(input, 'allowPurchaseOnAccount')) entity.allowPurchaseOnAccount = input.allowPurchaseOnAccount ?? null
-  if (hasOwn(input, 'defaultCreditLimit')) entity.defaultCreditLimit = toNumericString(exactTermsAmount(input, 'defaultCreditLimit'))
-  if (hasOwn(input, 'creditCurrencyCode')) entity.creditCurrencyCode = input.creditCurrencyCode ?? null
-  if (hasOwn(input, 'approvalRequiredAbove')) entity.approvalRequiredAbove = toNumericString(exactTermsAmount(input, 'approvalRequiredAbove'))
-  if (hasOwn(input, 'minOrderValue')) entity.minOrderValue = toNumericString(exactTermsAmount(input, 'minOrderValue'))
-  if (hasOwn(input, 'termsCurrencyCode')) entity.termsCurrencyCode = input.termsCurrencyCode ?? null
-  if (hasOwn(input, 'approvalPolicy')) entity.approvalPolicy = input.approvalPolicy ?? null
-  if (hasOwn(input, 'allowQuoteRequests')) entity.allowQuoteRequests = input.allowQuoteRequests ?? null
-  if (hasOwn(input, 'requiresPoNumber')) entity.requiresPoNumber = input.requiresPoNumber ?? null
-  if (hasOwn(input, 'assortmentScope')) entity.assortmentScope = input.assortmentScope ?? null
-  if (hasOwn(input, 'metadata')) entity.metadata = input.metadata ?? null
-}
-
 export async function PUT(req: Request, context: RouteContext) {
   const { translate } = await resolveTranslations()
   try {
     const groupId = await resolveGroupId(context, translate)
-    const { userId, scope } = await resolveAuthScope(req, translate)
+    const { userId, scope, auth } = await resolveAuthScope(req, translate)
     const container = await createRequestContainer()
     const em = (container.resolve('em') as EntityManager).fork()
 
@@ -322,11 +248,14 @@ export async function PUT(req: Request, context: RouteContext) {
     const rawInput = termsBodySchema.parse(rawBody)
 
     const existing = await em.findOne(CustomerGroupTerms, { groupId, tenantId: scope.tenantId, deletedAt: null })
+    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const selectedOrganizationId = organizationScope ? (organizationScope.selectedId ?? null) : scope.organizationId
+    const organizationIds = organizationIdsFromScope(organizationScope, selectedOrganizationId)
 
     const guarded = await runRouteMutationGuards({
       container,
       req,
-      auth: { userId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+      auth: { userId, tenantId: scope.tenantId, organizationId: selectedOrganizationId },
       input: {
         resourceKind: TERMS_RESOURCE_KIND,
         resourceId: existing?.id ?? groupId,
@@ -336,59 +265,15 @@ export async function PUT(req: Request, context: RouteContext) {
     })
     if (!guarded.ok) return guarded.response
 
-    const payload = guarded.modifiedPayload ?? rawInput
-
-    const scopedPayload = { ...payload, groupId, tenantId: scope.tenantId, organizationId: scope.organizationId }
-
-    // Runs on the validated payload only, so a malformed `priceKindId` is a 400 from
-    // the schema instead of reaching the uuid column as a raw query.
-    const assertPriceKindAllowed = async (priceKindId: string | null | undefined): Promise<void> => {
-      if (!priceKindId || priceKindId === existing?.priceKindId) return
-      if (await isPriceKindInTenant(em, priceKindId, scope.tenantId)) return
-      throw badRequest(
-        translate('customer_groups.errors.priceKindNotFound', 'The selected price kind does not exist.'),
-      )
-    }
-
-    let terms: CustomerGroupTerms
-    if (existing) {
-      // The terms row has its own `updated_at`, independent of the parent group's —
-      // guard THIS row against a concurrent edit of the same terms, not the group.
-      // No lock check on creation below: there is nothing to conflict with yet.
-      enforceCommandOptimisticLock({
-        resourceKind: TERMS_RESOURCE_KIND,
-        resourceId: existing.id,
-        current: existing.updatedAt,
-        request: req,
-      })
-      const parsed = withExactAmounts(
-        customerGroupTermsUpdateSchema.parse({ ...scopedPayload, id: existing.id }),
-        payload,
-        TERMS_MONEY_FIELDS,
-      )
-      await assertPriceKindAllowed(parsed.priceKindId)
-      applyTermsUpdate(existing, parsed)
-      terms = existing
-    } else {
-      const parsed = withExactAmounts(customerGroupTermsCreateSchema.parse(scopedPayload), payload, TERMS_MONEY_FIELDS)
-      await assertPriceKindAllowed(parsed.priceKindId)
-      terms = em.create(CustomerGroupTerms, toEntityData(parsed))
-      em.persist(terms)
-    }
-
-    await em.flush()
+    const commandBus = container.resolve<CommandBus>('commandBus')
+    const { result, logEntry } = await commandBus.execute<TermsWriteInput, TermsWriteResult>(TERMS_UPSERT_COMMAND_ID, {
+      input: { groupId, observedTermsId: existing?.id ?? null, payload: guarded.modifiedPayload ?? rawInput },
+      ctx: { container, auth, organizationScope, organizationIds, selectedOrganizationId, request: req },
+    })
     await guarded.runAfterSuccess()
-    try {
-      await announceCustomerGroupTermsUpdated(container, terms)
-    } catch (announceErr) {
-      logger.error('customer_groups.terms.put announce failed', { err: announceErr })
-      getTelemetryRuntime()?.reportError(announceErr, {
-        module: 'customer_groups',
-        code: 'customer_groups.terms_announce_failed',
-      })
-    }
-
-    return NextResponse.json({ terms: serializeTerms(terms) })
+    const response = NextResponse.json({ terms: serializeTerms(result.terms) })
+    attachCustomerGroupOperation(response, logEntry)
+    return response
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
     if (err instanceof z.ZodError) {
@@ -409,6 +294,8 @@ export async function PUT(req: Request, context: RouteContext) {
       )
       return NextResponse.json(conflictError.body, { status: conflictError.status })
     }
+    const interceptorRejection = getCommandInterceptorHttpRejection(err)
+    if (interceptorRejection) return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })
     logger.error('customer_groups.terms.put failed', { err })
     getTelemetryRuntime()?.reportError(err, { module: 'customer_groups', code: 'customer_groups.terms_put_failed' })
     return NextResponse.json(
@@ -485,8 +372,9 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: termsErrorSchema },
         { status: 401, description: 'Unauthorized', schema: termsErrorSchema },
+        { status: 403, description: 'Managing the default customer group requires access to all organizations', schema: termsErrorSchema },
         { status: 404, description: 'Customer group not found', schema: termsErrorSchema },
-        { status: 409, description: 'Optimistic lock or concurrent-create conflict', schema: termsErrorSchema },
+        { status: 409, description: 'Group has members outside the caller organization scope, or optimistic lock / concurrent-create conflict', schema: termsErrorSchema },
         { status: 500, description: 'Unexpected failure', schema: termsErrorSchema },
       ],
     },

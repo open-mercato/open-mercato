@@ -16,6 +16,7 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { SubmissionService, isSubmissionServiceError } from '../../../../services/submission-service'
+import { isFormCompilationError } from '../../../../services/form-version-compiler'
 import { sliceFormDefinition } from '../../../../lib/form-definition-slicing'
 
 export const metadata = {
@@ -104,6 +105,12 @@ function mapError(error: unknown): NextResponse {
     return NextResponse.json(
       { error: error.code, message: error.message, details: error.details ?? null },
       { status: error.httpStatus },
+    )
+  }
+  if (isFormCompilationError(error)) {
+    return NextResponse.json(
+      { error: 'INVALID_FORM_SCHEMA', code: error.code, message: error.message },
+      { status: 422 },
     )
   }
   const message = error instanceof Error ? error.message : 'Unknown error'

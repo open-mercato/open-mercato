@@ -2,8 +2,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalSuiteRun } from '../../../data/entities'
 import type { EvalScope } from '../evalReplayService'
-import { readEvalSetPointer } from '../manifest'
-import { loadSuiteAgentVersions } from './suiteAgentVersions'
+import { SUITE_RUN_PLAIN_FIELDS } from '../suiteRunFields'
+import { suiteAgentVersions } from '../suiteAgentVersion'
 import {
   computeEvalTrend,
   datasetKeyOf,
@@ -46,10 +46,9 @@ export async function buildEvalTrend(
     em,
     AgentEvalSuiteRun,
     where,
-    { orderBy: { createdAt: 'DESC' }, limit },
+    { fields: [...SUITE_RUN_PLAIN_FIELDS], orderBy: { createdAt: 'DESC' }, limit },
     scope,
   )
-  const versions = await loadSuiteAgentVersions(em, scope, suiteRuns.map((run) => run.id))
   return computeEvalTrend(
     agentDefinitionId,
     suiteRuns.map((run) => ({
@@ -63,8 +62,8 @@ export async function buildEvalTrend(
       caseCount: run.caseCount,
       errorCount: run.errorCount,
       evalSetVersion: run.evalSetVersion ?? null,
-      manifestHash: readEvalSetPointer(run.summary)?.version ?? null,
-      agentVersions: versions.get(run.id) ?? [],
+      manifestHash: run.manifestHash ?? null,
+      agentVersions: suiteAgentVersions(run),
       safetyRegressionCount: Array.isArray(run.safetyRegressions) ? run.safetyRegressions.length : 0,
     })),
   )

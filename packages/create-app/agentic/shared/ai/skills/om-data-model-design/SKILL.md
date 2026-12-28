@@ -9,7 +9,7 @@ Produce an entity/validator/migration plan or implement it when requested. Keep 
 
 ## Workflow
 
-1. Read `.ai/guides/contracts.md` and classify each record as tenant-owned, global/reference, append-only, junction, or user-editable.
+1. Read `.ai/guides/contracts.md` and `.ai/guides/privacy.md`. Classify every new table and update both module-root `privacy.ts` and `data-exit.ts` for changes to data ownership or lifecycle. Then classify each record as tenant-owned, global/reference, append-only, junction, or user-editable.
 2. Follow `references/schema-design.md` for IDs, scope, indexes, timestamps, money, nullability, same-module relations, and cross-module IDs/snapshots/extensions.
 3. Follow `references/sensitive-data.md` for PII/secrets, encryption maps, hash lookup fields, decryption reads, and retention.
 4. Follow `references/integrity-and-concurrency.md` for commands, atomic multi-phase writes, idempotency, optimistic locking, and clear-to-null behavior. A persisted concurrency, atomicity, or idempotency implementation or fix cannot stop at this file: reading that reference is mandatory.

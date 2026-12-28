@@ -8,6 +8,17 @@ import {
   asnUpdateSchema,
   inventoryAdjustSchema,
   inventoryCycleCountSchema,
+  inventoryMoveSchema,
+  inventoryMoveExactSchema,
+  inventoryMoveWriteSchema,
+  inventoryAdjustExactSchema,
+  inventoryAdjustWriteSchema,
+  inventoryCycleCountExactSchema,
+  inventoryCycleCountWriteSchema,
+  inventoryReceiveWriteSchema,
+  inventoryReservationCreateWriteSchema,
+  inventoryReservationReleaseWriteSchema,
+  inventoryReceiveSchema,
   productInventoryProfileCreateSchema,
   putawayTaskCompleteSchema,
   putawayTaskCreateFromBalanceSchema,
@@ -29,6 +40,80 @@ describe('wms validator rules', () => {
     tenantId: '11111111-1111-4111-8111-111111111111',
     organizationId: '22222222-2222-4222-8222-222222222222',
   }
+
+  const stock = {
+    ...scoped,
+    warehouseId: '11111111-1111-4111-8111-111111111111',
+    locationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    catalogVariantId: '22222222-2222-4222-8222-222222222222',
+    reason: 'Stocktake',
+    referenceType: 'manual',
+    referenceId: '33333333-3333-4333-8333-333333333333',
+    performedBy: '44444444-4444-4444-8444-444444444444',
+  }
+
+  it.each([null, undefined, '', '  ', false, true, [], [1], '0x10', '1e-500', '1.00001'].map((countedQuantity) => ({ countedQuantity })))(
+    'rejects a count that cannot be represented as a stock quantity (%j)',
+    ({ countedQuantity }) => {
+      expect(inventoryCycleCountExactSchema.safeParse({ ...stock, countedQuantity }).success).toBe(false)
+    },
+  )
+
+  it.each([0, '0', '0.0000'])('keeps an explicit zero count (%j)', (countedQuantity) => {
+    expect(inventoryCycleCountSchema.parse({ ...stock, countedQuantity }).countedQuantity).toBe(0)
+    expect(inventoryCycleCountWriteSchema.parse({ ...stock, countedQuantity }).countedQuantity).toBe(0)
+  })
+
+  it.each(['1.23456', 1e12])('retains the public finite number parsers for %s', (value) => {
+    const quantity = Number(value)
+    expect(warehouseLocationCreateSchema.parse({ ...stock, code: 'A', type: 'bin', capacityUnits: value }).capacityUnits).toBe(quantity)
+    expect(productInventoryProfileCreateSchema.parse({
+      ...stock, catalogProductId: stock.referenceId, defaultUom: 'pcs', defaultStrategy: 'fifo',
+      safetyStock: value, reorderPoint: value,
+    })).toMatchObject({ safetyStock: quantity, reorderPoint: quantity })
+    expect(inventoryReceiveSchema.parse({ ...stock, quantity: value }).quantity).toBe(quantity)
+    expect(inventoryAdjustSchema.parse({ ...stock, delta: value }).delta).toBe(quantity)
+    expect(inventoryCycleCountSchema.parse({ ...stock, countedQuantity: value }).countedQuantity).toBe(quantity)
+    expect(inventoryMoveSchema.parse({
+      ...stock, fromLocationId: stock.locationId, toLocationId: stock.locationId.toUpperCase(), quantity: value,
+    }).quantity).toBe(quantity)
+  })
+
+  it('uses the database scale consistently before stock mutations', () => {
+    const quantity = '1.23455'
+    expect(inventoryReceiveWriteSchema.parse({ ...stock, quantity }).quantity).toBe(1.2346)
+    expect(inventoryAdjustWriteSchema.parse({ ...stock, delta: '-1.23455' }).delta).toBe(-1.2346)
+    expect(inventoryCycleCountWriteSchema.parse({ ...stock, countedQuantity: quantity }).countedQuantity).toBe(1.2346)
+    expect(inventoryReservationCreateWriteSchema.parse({
+      ...stock, quantity, requiredQuantity: quantity, sourceType: 'manual', sourceId: stock.referenceId,
+    })).toMatchObject({ quantity: 1.2346, requiredQuantity: 1.2346 })
+    expect(inventoryReservationReleaseWriteSchema.parse({ ...stock, reservationId: stock.referenceId, quantity }).quantity).toBe(1.2346)
+    const move = { ...stock, fromLocationId: stock.locationId, toLocationId: stock.locationId.toUpperCase(), quantity }
+    expect(inventoryMoveWriteSchema.parse(move).quantity).toBe(1.2346)
+    expect(inventoryMoveWriteSchema.safeParse({ ...move, requireDistinctLocations: true }).success).toBe(false)
+    expect(inventoryMoveWriteSchema.parse({ ...move, quantity: '0.00005' }).quantity).toBe(0.0001)
+    expect(inventoryMoveWriteSchema.parse({ ...move, quantity: '1.234549999999999999999' }).quantity).toBe(1.2345)
+  })
+
+  it.each([null, '', false, '0.00001', '999999999999.99999', 1e12])('rejects unsafe stock writes for %j', (value) => {
+    expect(inventoryCycleCountWriteSchema.safeParse({ ...stock, countedQuantity: value }).success).toBe(false)
+    expect(inventoryAdjustWriteSchema.safeParse({ ...stock, delta: value }).success).toBe(false)
+    expect(inventoryReceiveWriteSchema.safeParse({ ...stock, quantity: value }).success).toBe(false)
+  })
+
+  it('normalizes empty serials without changing meaningful serial case', () => {
+    const receive = (serialNumber: string) => inventoryReceiveSchema.parse({ ...stock, quantity: 1, serialNumber })
+    expect(receive('   ').serialNumber).toBeUndefined()
+    expect(receive(' Sn-A ').serialNumber).toBe('Sn-A')
+  })
+
+  it('rejects a self-transfer even with different UUID case and rejects sub-precision transfers', () => {
+    const move = { ...stock, fromLocationId: stock.locationId, toLocationId: stock.referenceId, quantity: 0.0001 }
+    expect(inventoryMoveExactSchema.safeParse(move).success).toBe(true)
+    expect(inventoryMoveExactSchema.safeParse({ ...move, toLocationId: stock.locationId.toUpperCase() }).success).toBe(false)
+    expect(inventoryMoveExactSchema.safeParse({ ...move, quantity: 0.00005 }).success).toBe(false)
+    expect(inventoryAdjustExactSchema.safeParse({ ...stock, delta: '-0.00005' }).success).toBe(false)
+  })
 
   it('rejects expiration tracking profiles unless FEFO is selected', () => {
     expect(() =>

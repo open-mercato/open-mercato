@@ -20,6 +20,10 @@ function hasResourceLinks(value: unknown): boolean {
     link !== null && typeof link === 'object' && 'type' in link && link.type === 'resource')
 }
 
+function isMeetingUrlApplicable(behavior: CalendarEventTypeBehavior): boolean {
+  return behavior.baseKind === 'meeting' || behavior.baseKind === 'event'
+}
+
 export function findInapplicableCoreFields(
   behavior: CalendarEventTypeBehavior,
   values: InteractionCoreValues,
@@ -30,6 +34,7 @@ export function findInapplicableCoreFields(
     for (const name of names) if (hasValue(values[name])) fields.push(name)
   }
   if (behavior.fields.location === 'none' && hasValue(values.location)) fields.push('location')
+  if (!isMeetingUrlApplicable(behavior) && hasValue(values.meetingUrl)) fields.push('meetingUrl')
   if (behavior.fields.people === 'none' && hasValue(values.participants)) fields.push('participants')
   if (!behavior.fields.resources && hasResourceLinks(values.linkedEntities)) fields.push('linkedEntities')
   return fields
@@ -44,6 +49,10 @@ export function clearInapplicableCoreFields(
     if (field === 'linkedEntities') {
       cleared.linkedEntities = (values.linkedEntities as readonly Record<string, unknown>[])
         .filter((link) => link.type !== 'resource')
+    } else if (field === 'meetingUrl') {
+      cleared.meetingUrl = null
+      cleared.meetingProvider = null
+      cleared.meetingDetails = null
     } else {
       cleared[field] = null
     }
@@ -66,6 +75,11 @@ export function omitHiddenCoreClears(
     for (const name of names) if (result[name] === null) delete result[name]
   }
   if (behavior.fields.location === 'none' && result.location === null) delete result.location
+  if (!isMeetingUrlApplicable(behavior)) {
+    if (result.meetingUrl === null) delete result.meetingUrl
+    if (result.meetingProvider === null) delete result.meetingProvider
+    if (result.meetingDetails === null) delete result.meetingDetails
+  }
   if (behavior.fields.people === 'none' && result.participants === null) delete result.participants
   return result
 }

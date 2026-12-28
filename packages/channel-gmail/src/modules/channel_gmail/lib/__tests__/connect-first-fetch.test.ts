@@ -28,6 +28,8 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { GET } from '@open-mercato/core/modules/communication_channels/api/get/oauth/[provider]/callback/route'
+import { pushRegister } from '@open-mercato/core/modules/communication_channels/commands/push-register'
+import { pushRenew } from '@open-mercato/core/modules/communication_channels/commands/push-renew'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import {
   getChannelAdapter,
@@ -111,7 +113,8 @@ async function connect(existing: Partial<CommunicationChannel> | null = null) {
       },
     },
   }
-  ;(createRequestContainer as jest.Mock).mockResolvedValue({ resolve: (token: string) => services[token] })
+  const container = { resolve: (token: string) => services[token] } as Parameters<typeof pushRegister>[0]['container']
+  ;(createRequestContainer as jest.Mock).mockResolvedValue(container)
 
   const state = encryptOAuthState({
     state: 'state-nonce',
@@ -142,7 +145,7 @@ async function connect(existing: Partial<CommunicationChannel> | null = null) {
     if (page.nextCursor) connected.channelState = JSON.parse(Buffer.from(page.nextCursor, 'base64').toString('utf8'))
     return page.messages.map((message) => message.externalMessageId)
   }
-  return { channel: connected, fetchIds }
+  return { channel: connected, fetchIds, container }
 }
 
 describe('Gmail OAuth connect then first fetch', () => {
@@ -240,6 +243,24 @@ describe('Gmail OAuth connect then first fetch', () => {
 
     expect(ingested).toHaveLength(1)
     expect(ingested[0]).toContain('after-reconnect')
+  })
+
+  it.each([pushRegister, pushRenew])('keeps unsynced mail across %p', async (register) => {
+    process.env.OM_GMAIL_PUBSUB_TOPIC = 'projects/example/topics/gmail'
+    const { mailbox, deliver } = createMailbox()
+    const { channel, fetchIds, container } = await connect()
+    mailbox.historyId = 109
+    deliver('pending')
+    mailbox.historyId = 120
+    await register({
+      container,
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID, userId: USER_ID },
+      input: { channelId: CHANNEL_ID },
+    })
+    expect(channel.channelState).toMatchObject({ pushStatus: 'active', historyId: '100' })
+    await expect(fetchIds()).resolves.toEqual(['pending@example.com'])
+    await expect(fetchIds()).resolves.toEqual([])
+    expect(channel.channelState).toMatchObject({ historyId: '120' })
   })
 
   it('still connects when the history cursor cannot be read, and bootstraps on the first fetch', async () => {

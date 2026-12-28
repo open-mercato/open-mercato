@@ -1,5 +1,10 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { recordTelemetryMetric } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  hasTelemetryJobObserver,
+  hasTelemetryMetricConsumer,
+  recordTelemetryJobExecution,
+  recordTelemetryMetric,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('queue')
 
@@ -12,6 +17,8 @@ export type RecordJobExecutionInput = {
   startedAtMs?: number
   durationMs: number
   outcome: QueueJobExecutionOutcome
+  /** Observability-only tenant UUID from `metadata._tenant` (never emitted to OTel metric labels). */
+  tenantId?: string | null
 }
 
 export function parseTimestampMs(value: string | undefined): number | undefined {
@@ -22,59 +29,74 @@ export function parseTimestampMs(value: string | undefined): number | undefined 
 
 /**
  * Record queue wait-time, job-duration, and retry metrics through the shared
- * telemetry bridge.
+ * telemetry bridge, and forward job execution details (including optional
+ * observability-only `tenantId`) exclusively to the registered job observer.
  *
- * Cheap no-op when telemetry is off (`recordTelemetryMetric` returns `false`),
+ * Cheap no-op when neither a metric consumer nor a job observer is active,
  * clamps negative waits/durations to `0`, and swallows telemetry sink errors so
  * queue execution is never disrupted.
  */
 export function recordJobExecution(input: RecordJobExecutionInput): void {
-  const { queueName, attemptNumber, availableAtMs, startedAtMs, durationMs, outcome } = input
-  try {
-    if (
-      typeof availableAtMs === 'number' &&
-      Number.isFinite(availableAtMs) &&
-      typeof startedAtMs === 'number' &&
-      Number.isFinite(startedAtMs)
-    ) {
-      const waitSeconds = Math.max(0, startedAtMs - availableAtMs) / 1000
-      const recorded = recordTelemetryMetric({
-        kind: 'histogram',
-        name: 'om.queue.wait_time',
-        value: waitSeconds,
-        labels: { 'queue.name': queueName },
-        unit: 's',
-      })
-      if (!recorded) return
-    }
+  const { queueName, attemptNumber, availableAtMs, startedAtMs, durationMs, outcome, tenantId } = input
+  if (typeof hasTelemetryMetricConsumer === 'function' && hasTelemetryMetricConsumer()) {
+    try {
+      if (
+        typeof availableAtMs === 'number' &&
+        Number.isFinite(availableAtMs) &&
+        typeof startedAtMs === 'number' &&
+        Number.isFinite(startedAtMs)
+      ) {
+        const waitSeconds = Math.max(0, startedAtMs - availableAtMs) / 1000
+        recordTelemetryMetric({
+          kind: 'histogram',
+          name: 'om.queue.wait_time',
+          value: waitSeconds,
+          labels: { 'queue.name': queueName },
+          unit: 's',
+        })
+      }
 
-    if (typeof durationMs === 'number' && Number.isFinite(durationMs)) {
-      const durationSeconds = Math.max(0, durationMs) / 1000
-      const recorded = recordTelemetryMetric({
-        kind: 'histogram',
-        name: 'om.queue.job.duration',
-        value: durationSeconds,
-        labels: { 'queue.name': queueName, outcome },
-        unit: 's',
-      })
-      if (!recorded) return
-    }
+      if (typeof durationMs === 'number' && Number.isFinite(durationMs)) {
+        const durationSeconds = Math.max(0, durationMs) / 1000
+        recordTelemetryMetric({
+          kind: 'histogram',
+          name: 'om.queue.job.duration',
+          value: durationSeconds,
+          labels: { 'queue.name': queueName, outcome },
+          unit: 's',
+        })
+      }
 
-    if (typeof attemptNumber === 'number' && Number.isFinite(attemptNumber) && attemptNumber > 1) {
-      recordTelemetryMetric({
-        kind: 'counter',
-        name: 'om.queue.job.retries',
-        value: 1,
-        labels: { 'queue.name': queueName },
-        unit: '{job}',
+      if (typeof attemptNumber === 'number' && Number.isFinite(attemptNumber) && attemptNumber > 1) {
+        recordTelemetryMetric({
+          kind: 'counter',
+          name: 'om.queue.job.retries',
+          value: 1,
+          labels: { 'queue.name': queueName },
+          unit: '{job}',
+        })
+      }
+    } catch (error) {
+      // Do not call reportError here: re-entering the telemetry sink after a
+      // metric recording failure can cascade or recurse.
+      logger.warn('Failed to record queue execution metrics to telemetry', {
+        queueName,
+        err: error instanceof Error ? error : new Error(String(error)),
       })
     }
-  } catch (error) {
-    // Do not call reportError here: re-entering the telemetry sink after a
-    // metric recording failure can cascade or recurse.
-    logger.warn('Failed to record queue execution metrics to telemetry', {
+  }
+
+  if (typeof hasTelemetryJobObserver === 'function' && hasTelemetryJobObserver()) {
+    const normalizedDurationMs =
+      typeof durationMs === 'number' && Number.isFinite(durationMs)
+        ? Math.max(0, durationMs)
+        : 0
+    recordTelemetryJobExecution({
       queueName,
-      err: error instanceof Error ? error : new Error(String(error)),
+      attemptNumber,
+      durationMs: normalizedDurationMs,
+      outcome,
+      tenantId: tenantId ?? null,
     })
   }
 }

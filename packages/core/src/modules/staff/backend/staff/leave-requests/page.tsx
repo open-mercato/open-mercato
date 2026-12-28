@@ -14,6 +14,8 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { localizeUnavailabilityReasonLabel } from '@open-mercato/core/modules/planner/lib/unavailabilityReasons'
+import { formatDateLabel, formatDateRange } from '../../../lib/leaveRequestHelpers'
 
 const PAGE_SIZE = 50
 
@@ -94,7 +96,7 @@ export default function StaffLeaveRequestsPage() {
       accessorKey: 'reason',
       header: labels.table.reason,
       meta: { priority: 4, truncate: true, maxWidth: '240px' },
-      cell: ({ row }) => row.original.reason ?? '-',
+      cell: ({ row }) => (row.original.reason ? localizeUnavailabilityReasonLabel(t, row.original.reason) : '-'),
     },
     {
       accessorKey: 'updatedAt',
@@ -232,20 +234,6 @@ function mapLeaveRequest(item: Record<string, unknown>): LeaveRequestRow {
     reason,
     updatedAt,
   }, item)
-}
-
-function formatDateRange(start?: string | null, end?: string | null): string {
-  const startLabel = formatDateLabel(start)
-  const endLabel = formatDateLabel(end)
-  if (startLabel && endLabel) return `${startLabel} -> ${endLabel}`
-  return startLabel || endLabel || '-'
-}
-
-function formatDateLabel(value?: string | null): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleDateString()
 }
 
 function resolveStatusVariant(status: 'pending' | 'approved' | 'rejected') {

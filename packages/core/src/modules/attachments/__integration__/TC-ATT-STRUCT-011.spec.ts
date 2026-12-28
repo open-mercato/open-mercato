@@ -43,6 +43,7 @@ test('TC-ATT-STRUCT-011: resolves section versions only for authorized principal
 
   try {
     await orm.schema.create()
+    await orm.em.getConnection().execute('create table encryption_maps (like public.encryption_maps)')
     const seeding = orm.em.fork()
     seeding.persist([
       seeding.create(AttachmentPartition, {

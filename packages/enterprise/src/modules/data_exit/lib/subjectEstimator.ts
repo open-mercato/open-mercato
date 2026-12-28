@@ -10,6 +10,7 @@ import {
   type PrivacySubject,
 } from '@open-mercato/shared/modules/privacy'
 import {
+  getCanonicalSubjectKinds,
   resolvePrivacyHandler,
   type NotCoveredModuleEntry,
   type RegisteredPrivacyClass,
@@ -78,14 +79,16 @@ export async function estimateSubjects(
   const fullReadCap = deps.fullReadCap ?? SUBJECT_ESTIMATE_FULL_READ_CAP
   const lookup = buildLookup(input.identifiers, deps.registry)
 
+  const canonicalSubjectKinds = getCanonicalSubjectKinds(deps.registry)
+  const knownSubjects = input.subjects.filter((subject) => canonicalSubjectKinds.has(subject.kind))
   const classRows: SubjectEstimateClassRow[] = []
 
   for (const dataClass of deps.registry.classes) {
     if (dataClass.capabilities && !dataClass.capabilities.includes('export')) continue
     const matchingSubjects =
       dataClass.subjectKinds.length === 0
-        ? input.subjects
-        : input.subjects.filter((subject) => dataClass.subjectKinds.includes(subject.kind))
+        ? knownSubjects
+        : knownSubjects.filter((subject) => dataClass.subjectKinds.includes(subject.kind))
 
     if (matchingSubjects.length === 0) continue
 

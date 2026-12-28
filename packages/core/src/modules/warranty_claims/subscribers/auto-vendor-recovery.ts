@@ -7,6 +7,7 @@ import { WarrantyClaim, WarrantyClaimLine, WarrantyVendorPolicy } from '../data/
 import type { VendorRecoveryInput } from '../data/validators'
 import {
   buildVendorRecoveryCommandRequests,
+  canAutomaticallyRecoverWarranty,
   findVendorRecoveryMatches,
 } from '../lib/vendorPolicyRecovery'
 
@@ -64,7 +65,7 @@ export default async function handle(payload: unknown, ctx: ResolverContext): Pr
     {},
     scope,
   )
-  if (!claim || claim.claimType !== 'warranty' || claim.status !== 'resolved') return
+  if (!claim || !canAutomaticallyRecoverWarranty(claim)) return
 
   const lines = await findWithDecryption(
     em,
@@ -120,7 +121,8 @@ export default async function handle(payload: unknown, ctx: ResolverContext): Pr
   }
 
   for (const request of requests) {
-    const input: VendorRecoveryInput = {
+    const input: VendorRecoveryInput & { automatic: true } = {
+      automatic: true,
       claimId: request.claimId,
       organizationId,
       tenantId,

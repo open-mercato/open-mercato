@@ -31,6 +31,7 @@ export interface NotificationScope {
   tenantId: string
   organizationId: string | null
   organizationIds?: string[] | null
+  selectionRejected?: boolean
   userId: string | null
 }
 
@@ -163,6 +164,7 @@ export async function resolveNotificationContext(req: Request): Promise<Notifica
       // lookup by the recipient's org instead.
       organizationId,
       organizationIds,
+      ...(organizationScope.selectionRejected ? { selectionRejected: true } : {}),
       userId: ctx.auth?.sub ?? null,
     },
     ctx,

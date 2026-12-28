@@ -61,6 +61,14 @@ export type IssueOneTimeApiKeyInput = {
   organizationId: string | null
   roles: readonly string[]
   expiresAt?: Date | null
+  /**
+   * Optional acting user whose effective ACL (including any personal UserAcl
+   * override for features and organizations) caps the issued key at request
+   * time without classifying the key as session-bound.
+   */
+  actingUserId?: string | null
+  /** @deprecated Use actingUserId; this alias never creates a session-bound key. earliest-removal=0.14.0 */
+  sessionUserId?: string | null
 }
 
 /**

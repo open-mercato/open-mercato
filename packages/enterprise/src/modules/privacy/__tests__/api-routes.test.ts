@@ -2,6 +2,8 @@ import { GET as staffListGet, POST as staffPost } from '../api/requests/route'
 import { POST as portalPost, GET as portalListGet, metadata as portalRequestsMetadata } from '../api/portal/requests/route'
 import { GET as portalReceiptGet, metadata as portalReceiptMetadata } from '../api/portal/requests/[receipt]/route'
 import { GET as staffEvidenceGet } from '../api/requests/[id]/evidence/route'
+import { POST as staffApprovePost } from '../api/requests/[id]/actions/approve/route'
+import { createPrivacyRequestService } from '../lib/requestService'
 import * as accessMod from '../lib/access'
 import { captureTrustedRequestIp } from '../lib/ip'
 import { PrivacyRequestError } from '../lib/errors'
@@ -249,6 +251,71 @@ describe('privacy API routes security and contracts', () => {
     ).toBe(false)
   })
 
+  it.each([
+    { tenantScopeWide: undefined, organizationId: undefined, isSuperAdmin: true },
+    { tenantScopeWide: false, organizationId: undefined, isSuperAdmin: true },
+    { tenantScopeWide: undefined, organizationId: null, isSuperAdmin: false },
+    { tenantScopeWide: true, organizationId: undefined, isSuperAdmin: false },
+  ])('rejects implicit or unauthorized tenant intake: %j', async ({ isSuperAdmin, ...scopeInput }) => {
+    const createStaffRequest = jest.fn()
+    resolveStaffMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        auth: { sub: 'staff-1', tenantId, orgId },
+        actor: {
+          userId: 'staff-1', tenantId, organizationId: null, isSuperAdmin,
+          features: ['privacy.requests.intake'], allowedOrganizationIds: [orgId],
+        },
+        container: { hasRegistration: () => false, resolve: (name: string) => name === 'privacyRequestService' ? { createStaffRequest } : undefined },
+        em: {},
+      },
+    })
+    const response = await staffPost(new Request('https://app.example.com/api/privacy/requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'tenant-intake-scope' },
+      body: JSON.stringify({ requestedRight: 'access_export', controllerReference: 'REF-SCOPE', ...scopeInput }),
+    }))
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'scope_forbidden' })
+    expect(createStaffRequest).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { scopeInput: { organizationId: null }, selectedOrganizationId: null, expectedOrganizationId: null, isSuperAdmin: true, features: ['privacy.requests.intake'] },
+    { scopeInput: { organizationId: null, tenantScopeWide: false }, selectedOrganizationId: null, expectedOrganizationId: null, isSuperAdmin: true, features: ['privacy.requests.intake'] },
+    { scopeInput: { organizationId: null }, selectedOrganizationId: orgId, expectedOrganizationId: null, isSuperAdmin: false, features: ['privacy.requests.intake', 'data_exit.export_tenant'] },
+    { scopeInput: { tenantScopeWide: true }, selectedOrganizationId: null, expectedOrganizationId: null, isSuperAdmin: true, features: ['privacy.requests.intake'] },
+    { scopeInput: {}, selectedOrganizationId: orgId, expectedOrganizationId: orgId, isSuperAdmin: false, features: ['privacy.requests.intake'] },
+    { scopeInput: { organizationId: orgId }, selectedOrganizationId: null, expectedOrganizationId: orgId, isSuperAdmin: false, features: ['privacy.requests.intake'] },
+  ])('preserves explicit and selected intake scope: %j', async ({ scopeInput, selectedOrganizationId, expectedOrganizationId, isSuperAdmin, features }) => {
+    const createStaffRequest = jest.fn(async () => ({
+      created: true,
+      request: {
+        id: 'request-scope', receipt: 'PRV-AAAA-BBBB-CCCC', state: 'received',
+        createdAt: new Date('2026-12-17T10:00:00Z'), updatedAt: new Date('2026-12-17T10:00:00Z'),
+      },
+    }))
+    resolveStaffMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        auth: { sub: 'staff-1', tenantId, orgId },
+        actor: {
+          userId: 'staff-1', tenantId, organizationId: selectedOrganizationId, isSuperAdmin,
+          features, allowedOrganizationIds: null,
+        },
+        container: { hasRegistration: () => false, resolve: (name: string) => name === 'privacyRequestService' ? { createStaffRequest } : undefined },
+        em: {},
+      },
+    })
+    const response = await staffPost(new Request('https://app.example.com/api/privacy/requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'explicit-scope' },
+      body: JSON.stringify({ requestedRight: 'access_export', controllerReference: 'REF-SCOPE', ...scopeInput }),
+    }))
+    expect(response.status).toBe(201)
+    expect(createStaffRequest).toHaveBeenCalledWith(expect.objectContaining({ tenantId, organizationId: expectedOrganizationId }))
+  })
+
   it('rejects malformed JSON, missing Idempotency-Key, and unknown staff list query params with 422', async () => {
     const usePolishForNextResponse = () => jest.mocked(resolveTranslations).mockResolvedValueOnce({
       locale: 'pl',
@@ -379,5 +446,167 @@ describe('privacy API routes security and contracts', () => {
       headers: { Host: '127.0.0.1:5001', Origin: 'https://evil.example.net' },
     })
     expect(accessMod.verifyPortalSameOrigin(crossSiteReq)).toBe(false)
+  })
+
+  it('rejects oversized JSON bodies with 413 payload_too_large via Content-Length, stream limit, and fallback', async () => {
+    const actualReadStrict = jest.requireActual('../lib/access').readStrictJsonBody as typeof accessMod.readStrictJsonBody
+
+    // Early Content-Length rejection without reading body
+    const readSpy = jest.fn()
+    const oversizedHeaderReq = new Request('https://app.example.com/api/privacy/requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': String(65 * 1024) },
+      body: JSON.stringify({ ok: true }),
+    })
+    Object.defineProperty(oversizedHeaderReq, 'text', { value: readSpy })
+    const resHeader = await actualReadStrict(oversizedHeaderReq, { maxBytes: 1024 })
+    expect(resHeader.ok).toBe(false)
+    if (!resHeader.ok) {
+      expect(resHeader.response.status).toBe(413)
+      await expect(resHeader.response.json()).resolves.toMatchObject({ code: 'payload_too_large' })
+    }
+    expect(readSpy).not.toHaveBeenCalled()
+
+    // Chunked stream exceeding maxBytes without Content-Length cancels reader and returns 413
+    const cancelSpy = jest.fn(async () => undefined)
+    let readIndex = 0
+    const chunks = [new Uint8Array(600).fill(97), new Uint8Array(600).fill(98)]
+    const streamReq = {
+      headers: new Headers(),
+      body: {
+        getReader: () => ({
+          read: jest.fn(async () => {
+            if (readIndex < chunks.length) {
+              return { done: false, value: chunks[readIndex++] }
+            }
+            return { done: true, value: undefined }
+          }),
+          cancel: cancelSpy,
+          releaseLock: jest.fn(),
+        }),
+      },
+    } as unknown as Request
+    const resStream = await actualReadStrict(streamReq, { maxBytes: 1024 })
+    expect(resStream.ok).toBe(false)
+    if (!resStream.ok) {
+      expect(resStream.response.status).toBe(413)
+      await expect(resStream.response.json()).resolves.toMatchObject({ code: 'payload_too_large' })
+    }
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+
+    // req.text() fallback enforces UTF-8 byte length
+    const textFallbackReq = {
+      headers: new Headers(),
+      body: null,
+      text: jest.fn(async () => JSON.stringify({ pad: 'x'.repeat(2000) })),
+    } as unknown as Request
+    const resFallback = await actualReadStrict(textFallbackReq, { maxBytes: 1024 })
+    expect(resFallback.ok).toBe(false)
+    if (!resFallback.ok) {
+      expect(resFallback.response.status).toBe(413)
+      await expect(resFallback.response.json()).resolves.toMatchObject({ code: 'payload_too_large' })
+    }
+  })
+
+  it('portal POST enforces rate limit before reading the body and caps body at 1024 bytes', async () => {
+    const rateLimitMock = accessMod.enforcePrivacyIntakeRateLimit as jest.Mock
+    const mockService = { createPortalRemovalRequest: jest.fn() }
+    resolvePortalMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        customerAuth: { sub: customerId, tenantId, orgId, resolvedFeatures: ['portal.privacy_requests.submit'] },
+        container: { resolve: () => mockService },
+        em: {},
+      },
+    })
+
+    // Rate limit fires BEFORE body reading
+    rateLimitMock.mockResolvedValueOnce(Response.json({ error: 'Too many', code: 'rate_limited' }, { status: 429 }))
+    const bodyGetReaderSpy = jest.fn()
+    const rateLimitedReq = new Request('https://app.example.com/api/privacy/portal/requests', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com' },
+      body: JSON.stringify({ pad: 'a'.repeat(5000) }),
+    })
+    Object.defineProperty(rateLimitedReq, 'body', { value: { getReader: bodyGetReaderSpy } })
+    const res429 = await portalPost(rateLimitedReq)
+    expect(res429.status).toBe(429)
+    expect(bodyGetReaderSpy).not.toHaveBeenCalled()
+
+    // Oversized body (> 1024 bytes) rejected with 413
+    const res413 = await portalPost(
+      new Request('https://app.example.com/api/privacy/portal/requests', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://app.example.com', 'Idempotency-Key': 'k-big' },
+        body: JSON.stringify({ pad: 'a'.repeat(2048) }),
+      }),
+    )
+    expect(res413.status).toBe(413)
+    await expect(res413.json()).resolves.toMatchObject({ code: 'payload_too_large' })
+    expect(mockService.createPortalRemovalRequest).not.toHaveBeenCalled()
+  })
+
+  it('POST /api/privacy/requests/[id]/actions/approve refuses API keys with 403 approval_forbidden before guards or service', async () => {
+    const approveLinkedRun = jest.fn()
+    resolveStaffMock.mockResolvedValue({
+      ok: true,
+      ctx: {
+        auth: {
+          sub: 'api_key:00000000-0000-4000-8000-000000000401',
+          tenantId,
+          orgId,
+          isApiKey: true,
+          keyId: '00000000-0000-4000-8000-000000000401',
+        },
+        actor: {
+          userId: 'api_key:00000000-0000-4000-8000-000000000401',
+          tenantId,
+          organizationId: orgId,
+          isSuperAdmin: false,
+          features: ['privacy.requests.view', 'data_exit.subject_erasure_approve', 'data_exit.subject_anonymize'],
+          allowedOrganizationIds: [orgId],
+          isApiKey: true,
+        },
+        container: { resolve: () => ({ approveLinkedRun }) },
+        em: {},
+      },
+    })
+
+    const res = await staffApprovePost(
+      new Request('https://app.example.com/api/privacy/requests/00000000-0000-4000-8000-000000000501/actions/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          runId: '00000000-0000-4000-8000-000000000502',
+          approvalProof: 'v1.token.sig',
+        }),
+      }),
+      { params: Promise.resolve({ id: '00000000-0000-4000-8000-000000000501' }) },
+    )
+    expect(res.status).toBe(403)
+    await expect(res.json()).resolves.toMatchObject({ code: 'approval_forbidden' })
+    expect(approveLinkedRun).not.toHaveBeenCalled()
+
+    // Service-level defense in depth also refuses API-key actors
+    const service = createPrivacyRequestService({
+      container: { hasRegistration: () => false } as unknown as Parameters<typeof createPrivacyRequestService>[0]['container'],
+      em: {} as unknown as Parameters<typeof createPrivacyRequestService>[0]['em'],
+    })
+    await expect(
+      service.approveLinkedRun({
+        actor: {
+          userId: 'api_key:00000000-0000-4000-8000-000000000401',
+          tenantId,
+          organizationId: orgId,
+          isSuperAdmin: false,
+          features: ['privacy.requests.view', 'data_exit.subject_erasure_approve', 'data_exit.subject_anonymize'],
+          allowedOrganizationIds: [orgId],
+          isApiKey: true,
+        },
+        requestId: '00000000-0000-4000-8000-000000000501',
+        runId: '00000000-0000-4000-8000-000000000502',
+        approvalProof: 'v1.token.sig',
+      }),
+    ).rejects.toMatchObject({ code: 'approval_forbidden', status: 403 })
   })
 })

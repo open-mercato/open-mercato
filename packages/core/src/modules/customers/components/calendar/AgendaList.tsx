@@ -10,6 +10,8 @@ import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { useDateLocaleSettings, useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
+import { groupCalendarItemsByDay } from '../../lib/calendar/range'
 import { eventDisplayTitle, pluralCategory } from '../../lib/calendar/labels'
 import { formatTimeLabel, formatTimeRangeLabel } from '../../lib/calendar/format'
 import type { AgendaListProps, CalendarCategory, CalendarItem } from './types'
@@ -59,19 +61,12 @@ function participantLabel(participant: CalendarItem['participants'][number]): st
   return participant.name ?? participant.email ?? participant.userId ?? ''
 }
 
-function buildDayGroups(anchor: Date, horizonDays: number, items: CalendarItem[]): AgendaDayGroup[] {
-  const sorted = [...items].sort((first, second) => first.start.getTime() - second.start.getTime())
-  const byDay = new Map<string, CalendarItem[]>()
-  for (const item of sorted) {
-    const key = dayKeyOf(item.start)
-    const bucket = byDay.get(key)
-    if (bucket) bucket.push(item)
-    else byDay.set(key, [item])
-  }
+function buildDayGroups(anchor: Date, horizonDays: number, items: CalendarItem[], timeZone: string): AgendaDayGroup[] {
   const firstDay = startOfDay(anchor)
+  const days = Array.from({ length: horizonDays + 1 }, (_, index) => addDays(firstDay, index))
+  const byDay = groupCalendarItemsByDay(items, timeZone, days)
   const groups: AgendaDayGroup[] = []
-  for (let offset = 0; offset <= horizonDays; offset += 1) {
-    const day = addDays(firstDay, offset)
+  for (const day of days) {
     const dayItems = byDay.get(dayKeyOf(day))
     if (dayItems && dayItems.length > 0) groups.push({ date: day, items: dayItems })
   }
@@ -116,10 +111,20 @@ function AgendaRow({
 }) {
   const t = useT()
   const locale = useLocale()
+  const dateSettings = useDateLocaleSettings()
   const canceled = item.status === 'canceled'
   const done = item.status === 'done'
-  const title = eventDisplayTitle(item.title, t('customers.calendar.grid.untitled', 'Untitled'))
-  const typeLabel = typeLabels?.[item.interactionType] ?? deriveTypeLabel(item.interactionType)
+  const ext = item.external ?? null
+  const title = ext && (ext.redacted || ext.kind === 'busy')
+    ? t('customers.calendar.external.busy', 'Busy')
+    : eventDisplayTitle(item.title, t('customers.calendar.grid.untitled', 'Untitled'))
+  const typeLabel = ext?.kind === 'focus_time'
+    ? t('customers.calendar.external.focusTime', 'Focus time')
+    : ext?.kind === 'out_of_office'
+      ? t('customers.calendar.external.outOfOffice', 'Out of office')
+      : ext?.kind === 'busy'
+        ? t('customers.calendar.external.busy', 'Busy')
+        : (typeLabels?.[item.interactionType] ?? deriveTypeLabel(item.interactionType))
   const platformLabels: Record<string, string> = {
     zoom: t('customers.calendar.platformFull.zoom', 'Zoom'),
     meet: t('customers.calendar.platformFull.meet', 'Google Meet'),
@@ -131,9 +136,9 @@ function AgendaRow({
     : item.locationKind === 'url' && item.location
       ? formatUrlHost(item.location)
       : item.location
-  const startLabel = item.allDay ? t('customers.calendar.grid.allDay', 'All day') : formatTimeLabel(locale, item.start)
-  const endLabel = item.allDay ? null : formatTimeLabel(locale, item.end)
-  const ariaTime = item.allDay ? startLabel : formatTimeRangeLabel(locale, item.start, item.end)
+  const startLabel = item.allDay ? t('customers.calendar.grid.allDay', 'All day') : formatTimeLabel(locale, item.start, dateSettings)
+  const endLabel = item.allDay ? null : formatTimeLabel(locale, item.end, dateSettings)
+  const ariaTime = item.allDay ? startLabel : formatTimeRangeLabel(locale, item.start, item.end, dateSettings)
   return (
     <Button
       type="button"
@@ -141,9 +146,10 @@ function AgendaRow({
       aria-label={`${title}, ${ariaTime}`}
       aria-description={conflictDescription}
       title={conflictDescription}
-      onClick={() => onItemClick(item)}
+      onClick={() => { if (!ext) onItemClick(item) }}
       className={cn(
         'h-auto w-full justify-start whitespace-normal rounded-none bg-background px-3 py-3 text-left transition-colors hover:bg-muted/30 sm:gap-3.5 sm:px-5',
+        ext && !ext.busy && 'border-l-2 border-dashed border-border',
         canceled && 'opacity-60',
         conflictDescription && 'ring-1 ring-inset ring-status-warning-icon',
       )}
@@ -202,7 +208,8 @@ function AgendaRow({
 
 export function AgendaList({ anchor, horizonDays, items, typeLabels, onItemClick, conflictDescriptions }: AgendaListProps) {
   const t = useT()
-  const groups = React.useMemo(() => buildDayGroups(anchor, horizonDays, items), [anchor, horizonDays, items])
+  const timeZone = useDisplayTimeZone()
+  const groups = React.useMemo(() => buildDayGroups(anchor, horizonDays, items, timeZone), [anchor, horizonDays, items, timeZone])
   return (
     <div className="flex w-full flex-col divide-y divide-border overflow-hidden border border-border bg-background">
       {groups.map((group) => (

@@ -1,4 +1,4 @@
-import { parseCronExpression } from './cronParser.js'
+import { isValidTimezone, parseCronExpression } from './cronParser.js'
 import { calculateNextRunFromInterval, validateInterval } from './intervalParser.js'
 
 /**
@@ -11,15 +11,22 @@ export function calculateNextRun(
   fromDate?: Date
 ): Date | null {
   const baseDate = fromDate || new Date()
+  if (Number.isNaN(baseDate.getTime())) {
+    return null
+  }
   
   if (scheduleType === 'cron') {
     const result = parseCronExpression(scheduleValue, timezone, baseDate)
-    return result.nextRun || null
+    if (!result.isValid || !result.nextRun || Number.isNaN(result.nextRun.getTime())) {
+      return null
+    }
+    return result.nextRun
   }
   
   if (scheduleType === 'interval') {
     try {
-      return calculateNextRunFromInterval(scheduleValue, baseDate)
+      const next = calculateNextRunFromInterval(scheduleValue, baseDate)
+      return Number.isNaN(next.getTime()) ? null : next
     } catch {
       return null
     }
@@ -34,6 +41,9 @@ export function calculateNextRunForWrite(
   timezone: string = 'UTC',
   fromDate?: Date,
 ): Date | null {
+  if (!isValidTimezone(timezone)) {
+    return null
+  }
   if (scheduleType === 'interval' && !validateInterval(scheduleValue)) {
     return null
   }

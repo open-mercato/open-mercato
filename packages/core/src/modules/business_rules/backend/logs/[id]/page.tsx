@@ -1,16 +1,19 @@
 "use client"
 
 import * as React from 'react'
+import { extractLogEventType } from '../../../lib/execution-log'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useQuery } from '@tanstack/react-query'
-import { apiFetch } from '@open-mercato/ui/backend/utils/api'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Spinner } from '@open-mercato/ui/primitives/spinner'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 
 type RuleExecutionLog = {
   id: string
@@ -39,14 +42,17 @@ type RuleExecutionLog = {
 export default function ExecutionLogDetailPage({ params }: { params?: { id?: string } }) {
   const router = useRouter()
   const logId = params?.id
+  const orgScopeVersion = useOrganizationScopeVersion()
 
   const t = useT()
 
+  const locale = useLocale()
+
   const { data: log, isLoading, error } = useQuery({
-    queryKey: ['business-rules', 'logs', logId],
-    queryFn: async () => {
-      const response = await apiFetch(`/api/business_rules/logs/${logId}`)
-      if (!response.ok) {
+    queryKey: ['business-rules', 'logs', logId, orgScopeVersion],
+    queryFn: async ({ signal }) => {
+      const response = await apiCall<RuleExecutionLog>('/api/business_rules/logs/' + encodeURIComponent(logId ?? ''), { signal })
+      if (!response.ok || !response.result) {
         const httpErr = new Error(
           response.status === 404
             ? t('business_rules.logs.errors.notFound', 'Execution log not found.')
@@ -55,10 +61,10 @@ export default function ExecutionLogDetailPage({ params }: { params?: { id?: str
         httpErr.status = response.status
         throw httpErr
       }
-      const result = await response.json()
-      return result as RuleExecutionLog
+      return response.result
     },
     enabled: !!logId,
+    retry: false,
   })
 
   if (isLoading) {
@@ -150,7 +156,7 @@ export default function ExecutionLogDetailPage({ params }: { params?: { id?: str
                   {t('business_rules.logs.fields.executedAt')}
                 </dt>
                 <dd className="mt-1 text-sm text-foreground">
-                  {new Date(log.executedAt).toLocaleString()}
+                  {formatDisplayDateTime(log.executedAt, locale)}
                 </dd>
               </div>
               <div>
@@ -239,7 +245,7 @@ export default function ExecutionLogDetailPage({ params }: { params?: { id?: str
                   {t('business_rules.logs.fields.eventType')}
                 </dt>
                 <dd className="mt-1 text-sm text-foreground">
-                  {log.eventType || t('common.none')}
+                  {log.eventType?.trim() || extractLogEventType(log.inputContext) || t('common.none')}
                 </dd>
               </div>
               {log.entityId && (

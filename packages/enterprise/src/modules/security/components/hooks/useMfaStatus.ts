@@ -1,10 +1,11 @@
 'use client'
 
 import * as React from 'react'
-import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { MfaMethod, MfaProvider } from '../../types'
 import { buildMfaApiPath, useMfaApiBase } from '../mfa-api-context'
+import { useMfaMutation } from './useMfaMutation'
 
 type MfaMethodsResponse = {
   methods?: MfaMethod[]
@@ -31,8 +32,9 @@ type UseMfaStatusResult = {
   setRecoveryCodes: (codes: string[]) => void
 }
 
-export function useMfaStatus(): UseMfaStatusResult {
+export function useMfaStatus(providerType?: string): UseMfaStatusResult {
   const apiBase = useMfaApiBase()
+  const mutateMfa = useMfaMutation(providerType === undefined ? undefined : `security-mfa-provider:${providerType || 'unknown'}`)
   const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
@@ -73,22 +75,23 @@ export function useMfaStatus(): UseMfaStatusResult {
   const removeMethod = React.useCallback(async (methodId: string, body?: Record<string, unknown>) => {
     setSaving(true)
     try {
-      await readApiResultOrThrow<{ ok: true }>(
+      await mutateMfa<{ ok: true }>(
         buildMfaApiPath(apiBase, 'methods', methodId),
         body
           ? { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
           : { method: 'DELETE' },
+        providerType === undefined ? undefined : { providerType, methodId },
       )
       await reload()
     } finally {
       setSaving(false)
     }
-  }, [apiBase, reload])
+  }, [apiBase, mutateMfa, providerType, reload])
 
   const regenerateRecoveryCodes = React.useCallback(async (body?: Record<string, unknown>) => {
     setSaving(true)
     try {
-      const result = await readApiResultOrThrow<RecoveryResponse>(
+      const result = await mutateMfa<RecoveryResponse>(
         buildMfaApiPath(apiBase, 'recovery-codes/regenerate'),
         {
           method: 'POST',
@@ -101,7 +104,7 @@ export function useMfaStatus(): UseMfaStatusResult {
     } finally {
       setSaving(false)
     }
-  }, [apiBase])
+  }, [apiBase, mutateMfa])
 
   return {
     loading,

@@ -541,6 +541,8 @@ Standard CRUD is not re-specified; unique surfaces only. All screens use DS prim
 
 ## Migration & Backward Compatibility
 
+Public legal-page account chrome (#12915) resolves the canonical staff cookie session per request using the shared auth resolver. Authentication never enters document or host classification inputs. Privacy and terms remain force-dynamic Server Components; only the account dropdown is interactive, with no client data fetching. Anonymous, expired, portal-only and MFA-pending sessions retain Login. Staff receive Profile, Settings and the existing POST logout action; route guards continue enforcing authorization. `ContentLayoutProps.isAuthenticated` and account labels are optional additions; existing callers retain anonymous behavior. No data migration is needed. Component/page regressions cover both routes and unchanged document scope, while token regressions cover staff/customer distinction, expiry, API keys, canonical session rejection and request isolation.
+
 Contract surfaces per `BACKWARD_COMPATIBILITY.md`:
 
 | Surface | Change | Classification |
@@ -729,6 +731,8 @@ Readiness is stated **against a named review round**, so that a later round is n
 - Portal/end-user self-service consent management, withdraw UI, consent export/reporting, general PII anonymization (upstream #208) — the ledger and registry are the extension points; none of it ships here. The A9 salted-pseudonym design is a deliberately narrow, consent-only slice that neither blocks nor implements #208.
 
 ## Changelog
+
+- 2026-12-16: Correct public legal-page account chrome for #12915 without changing host-scoped document selection.
 
 ### 2026-08-18
 - Initial specification (autonomous om-spec-writing run from the 2026-08-18 brief). Open Questions resolved as autonomous defaults A1–A12; A2 (hash payload versioning) and A9 (erasure interplay) flagged ⚠ NEEDS HUMAN CONFIRMATION.

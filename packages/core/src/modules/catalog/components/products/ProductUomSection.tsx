@@ -23,7 +23,10 @@ import type {
 } from "./productForm";
 import { createProductUnitConversionDraft } from "./productForm";
 import { translateCatalogUnitLabel } from "../../lib/unitLabels";
-import { REFERENCE_UNIT_CODES } from "@open-mercato/shared/lib/units/unitCodes";
+import {
+  canonicalizeUnitCode,
+  REFERENCE_UNIT_CODES,
+} from "@open-mercato/shared/lib/units/unitCodes";
 import { toTrimmedOrNull } from "./productFormUtils";
 import { useUnitPriceDisplayEnabled } from "./hooks/useUnitPriceDisplayEnabled";
 
@@ -50,8 +53,9 @@ type ProductUomSectionProps = {
 };
 
 const REFERENCE_UNIT_DISPLAY: Record<string, string> = {
-  kg: "1 kg", l: "1 l", m2: "1 m\u00B2", m3: "1 m\u00B3", pc: "1 pc",
+  kg: "1 kg", l: "1 l", m: "1 m", m2: "1 m\u00B2", m3: "1 m\u00B3", pc: "1 pc",
 };
+const BUILTIN_REFERENCE_UNIT_SET = new Set<string>(REFERENCE_UNIT_CODES);
 const REFERENCE_UNIT_OPTIONS = REFERENCE_UNIT_CODES.map((code) => ({
   value: code,
   i18nKey: `catalog.products.unitPrice.options.${code}` as const,
@@ -250,6 +254,37 @@ export function ProductUomSection({
     toTrimmedOrNull(values.unitPriceReferenceUnit) ?? "";
   const unitPriceBaseQuantity =
     values.unitPriceBaseQuantity ?? "";
+
+  const referenceUnitOptions = React.useMemo(() => {
+    const builtIns: UnitOption[] = REFERENCE_UNIT_OPTIONS.map((option) => ({
+      value: option.value,
+      label: t(option.i18nKey, option.fallback),
+    }));
+    const seen = new Set<string>(BUILTIN_REFERENCE_UNIT_SET);
+    const extras: UnitOption[] = [];
+    for (const option of unitOptions) {
+      const canonical = canonicalizeUnitCode(option.value);
+      if (!canonical || seen.has(canonical)) continue;
+      seen.add(canonical);
+      extras.push({
+        value: canonical,
+        label: t("catalog.products.unitPrice.options.custom", "1 {{unit}}", {
+          unit: option.label,
+        }),
+      });
+    }
+    const currentCanonical = canonicalizeUnitCode(unitPriceReferenceUnit);
+    if (currentCanonical && !seen.has(currentCanonical)) {
+      seen.add(currentCanonical);
+      extras.push({
+        value: currentCanonical,
+        label: t("catalog.products.unitPrice.options.custom", "1 {{unit}}", {
+          unit: currentCanonical,
+        }),
+      });
+    }
+    return [...builtIns, ...extras];
+  }, [t, unitOptions, unitPriceReferenceUnit]);
 
   const baseUnitLabel = findUnitLabel(defaultUnit) ?? defaultUnit;
   const salesUnitLabel =
@@ -504,9 +539,9 @@ export function ProductUomSection({
                   />
                 </SelectTrigger>
                 <SelectContent>
-                  {REFERENCE_UNIT_OPTIONS.map((option) => (
+                  {referenceUnitOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
-                      {t(option.i18nKey, option.fallback)}
+                      {option.label}
                     </SelectItem>
                   ))}
                 </SelectContent>

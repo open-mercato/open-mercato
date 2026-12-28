@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/cache-provider-ignite",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "license": "MIT",
   "description": "Apache Ignite 2.x cache provider for the Open Mercato cache service (thin client)",
   "type": "module",

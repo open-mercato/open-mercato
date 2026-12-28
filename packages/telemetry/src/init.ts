@@ -169,6 +169,9 @@ function createRuntime(provider: TelemetryProvider): TelemetryRuntime {
     continueTrace: (carrier, name, fn, options) =>
       continueTrace(carrier, name, () => fn(), options),
     withSpan: (name, fn, options) => withSpan(name, fn, options),
+    ...(provider.withTracingSuppressed
+      ? { withTracingSuppressed: <T>(fn: () => T) => provider.withTracingSuppressed!(fn) }
+      : {}),
     recordMetric: (point) => provider.recordMetric(point),
     recordHistogram: histogram,
     recordHttpDuration,

@@ -161,7 +161,7 @@ for (const locale of ['en', 'pl'] as const) {
       await page.goto(url)
       await expect(amount).toHaveAttribute('type', 'text')
       await expect(amount).toHaveAttribute('inputmode', 'decimal')
-      await expect(amount).toHaveValue('19.99')
+      await expect(amount).toHaveValue(locale === 'pl' ? '19,99' : '19.99')
       expect((await readVariant(request, actor!.token, id)).omnibus_exempt).toBeNull()
     })
   })

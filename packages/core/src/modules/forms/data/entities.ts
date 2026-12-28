@@ -9,6 +9,11 @@ export type FormSubmissionRevisionChangeSource = 'user' | 'admin' | 'system'
 @Unique({ name: 'forms_form_org_key_unique', properties: ['organizationId', 'key'] })
 @Index({ name: 'forms_form_org_status_idx', properties: ['organizationId', 'status'] })
 @Index({ name: 'forms_form_org_tenant_deleted_idx', properties: ['organizationId', 'tenantId', 'deletedAt'] })
+@Index({
+  name: 'forms_form_retention_scope_idx',
+  expression:
+    'create index "forms_form_retention_scope_idx" on "forms_form" ("tenant_id", "organization_id") where "retention_days" > 0',
+})
 export class Form {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -138,6 +143,11 @@ export class FormVersion {
 @Index({ name: 'forms_form_submission_subject_idx', properties: ['subjectType', 'subjectId'] })
 @Index({ name: 'forms_form_submission_org_submitted_at_idx', properties: ['organizationId', 'submittedAt'] })
 @Index({ name: 'forms_form_submission_org_tenant_deleted_idx', properties: ['organizationId', 'tenantId', 'deletedAt'] })
+@Index({
+  name: 'forms_form_submission_retention_candidates_idx',
+  expression:
+    'create index "forms_form_submission_retention_candidates_idx" on "forms_form_submission" ("organization_id", "tenant_id", "form_version_id", "id") where "erased_at" is null',
+})
 export class FormSubmission {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -183,6 +193,9 @@ export class FormSubmission {
 
   @Property({ name: 'anonymized_at', type: Date, nullable: true })
   anonymizedAt?: Date | null
+
+  @Property({ name: 'erased_at', type: Date, nullable: true })
+  erasedAt?: Date | null
 
   @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
   createdAt: Date = new Date()
@@ -334,6 +347,7 @@ export type FormAttachmentKind = 'user_upload' | 'snapshot' | 'generated'
 @Entity({ tableName: 'forms_form_access_audit' })
 @Index({ name: 'forms_access_audit_submission_idx', properties: ['submissionId', 'accessedAt'] })
 @Index({ name: 'forms_access_audit_org_idx', properties: ['organizationId', 'accessedAt'] })
+@Index({ name: 'forms_access_audit_accessed_at_idx', properties: ['accessedAt'] })
 export class FormAccessAudit {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string

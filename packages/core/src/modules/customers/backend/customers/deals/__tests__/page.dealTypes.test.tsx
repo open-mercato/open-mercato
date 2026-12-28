@@ -29,6 +29,7 @@ jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(mockSearch),
 }))
 jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/frontend/useOrganizationScope'),
   useOrganizationScopeVersion: () => mockScopeVersion,
 }))
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({

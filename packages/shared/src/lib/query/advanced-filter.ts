@@ -156,10 +156,10 @@ export function deserializeAdvancedFilter(query: Record<string, unknown>): Advan
   for (let i = 0; i < 20; i++) {
     const field = query[`filter[conditions][${i}][field]`]
     const op = query[`filter[conditions][${i}][op]`]
-    if (typeof field !== 'string' || typeof op !== 'string') break
+    if (typeof field !== 'string' || typeof op !== 'string') continue
     if (!isValidOperator(op) || !isUsableFilterField(field)) continue
     const value = query[`filter[conditions][${i}][value]`]
-    const join = i === 0
+    const join = conditions.length === 0
       ? 'and'
       : normalizeJoinOperator(query[`filter[conditions][${i}][join]`], logic)
     conditions.push({
@@ -432,7 +432,7 @@ function readTreeGroup(prefix: string, query: Record<string, unknown>): TreeFilt
       const sub = readTreeGroup(childPrefix, query)
       if (sub) children.push(sub)
     } else {
-      break
+      continue
     }
   }
   return {
