@@ -158,4 +158,81 @@ describe('normalizeInboundImapMessage', () => {
     expect(result.timestamp).toEqual(fallbackDate)
     expect(result.providerTimestamp).toEqual(fallbackDate)
   })
+
+  it('normalizes 10,000 nested <div> HTML without throwing Failed to parse HTML', async () => {
+    const html = `${'<div>'.repeat(10_000)}Deep IMAP message${'</div>'.repeat(10_000)}`
+    const start = performance.now()
+    const result = await normalizeInboundImapMessage({
+      rawMessage: buildMimeMessage({
+        messageId: '<deep-divs@example.com>',
+        from: 'attacker@example.com',
+        to: 'bob@example.com',
+        subject: 'Deep HTML',
+        html,
+      }),
+      uid: 10,
+      accountIdentifier: 'bob@example.com',
+    })
+    expect(performance.now() - start).toBeLessThan(500)
+    expect(result.bodyFormat).toBe('html')
+    expect(result.channelPayload.text).toBe('Deep IMAP message')
+  })
+
+  it('normalizes 2 MB of 100 nested blockquotes quickly without blocking the event loop', async () => {
+    const body = 'quote word '.repeat(180_000)
+    const html = `${'<blockquote>'.repeat(100)}${body}${'</blockquote>'.repeat(100)}`
+    const start = performance.now()
+    const result = await normalizeInboundImapMessage({
+      rawMessage: buildMimeMessage({
+        messageId: '<deep-quotes@example.com>',
+        from: 'attacker@example.com',
+        to: 'bob@example.com',
+        subject: 'Nested quotes',
+        html,
+      }),
+      uid: 11,
+      accountIdentifier: 'bob@example.com',
+    })
+    expect(performance.now() - start).toBeLessThan(1000)
+    expect(result.bodyFormat).toBe('html')
+    expect(result.channelPayload.text).toBeNull()
+  })
+
+  it('keeps both text and HTML parts for multipart/mixed emails with a text part next to an HTML part', async () => {
+    const mixedMime = Buffer.from(
+      [
+        'Message-ID: <mixed-1@example.com>',
+        'From: alice@example.com',
+        'To: bob@example.com',
+        'Subject: Mixed parts',
+        'Date: Wed, 21 May 2026 10:00:00 +0000',
+        'MIME-Version: 1.0',
+        'Content-Type: multipart/mixed; boundary="mix-boundary"',
+        '',
+        '--mix-boundary',
+        'Content-Type: text/plain; charset=utf-8',
+        '',
+        'First plain part',
+        '--mix-boundary',
+        'Content-Type: text/html; charset=utf-8',
+        '',
+        '<p>Second HTML part</p>',
+        '--mix-boundary--',
+        '',
+      ].join('\r\n'),
+      'utf-8',
+    )
+
+    const result = await normalizeInboundImapMessage({
+      rawMessage: mixedMime,
+      uid: 12,
+      accountIdentifier: 'bob@example.com',
+    })
+
+    expect(result.bodyFormat).toBe('html')
+    expect(result.body).toContain('First plain part')
+    expect(result.body).toContain('Second HTML part')
+    expect(result.channelPayload.text).toContain('First plain part')
+    expect(result.channelPayload.text).toContain('Second HTML part')
+  })
 })

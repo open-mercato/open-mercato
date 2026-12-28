@@ -1,5 +1,6 @@
 import type { NormalizedInboundMessage } from '@open-mercato/core/modules/communication_channels/lib/adapter'
 import {
+  MAILPARSER_SAFE_OPTIONS,
   normalizeMimeInbound,
   type ParsedMail,
 } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
@@ -38,9 +39,9 @@ export async function normalizeInboundGmailMessage(
   options: NormalizeInboundGmailOptions,
 ): Promise<NormalizedInboundMessage> {
   const mailparser = (await import('mailparser')) as unknown as {
-    simpleParser: (buf: Buffer | string) => Promise<ParsedMail>
+    simpleParser: (buf: Buffer | string, options?: Record<string, unknown>) => Promise<ParsedMail>
   }
-  const parsed = await mailparser.simpleParser(options.rawMessage)
+  const parsed = await mailparser.simpleParser(options.rawMessage, MAILPARSER_SAFE_OPTIONS)
 
   const gmailLabelIds = options.gmailLabelIds ?? []
   const gmailFields = {

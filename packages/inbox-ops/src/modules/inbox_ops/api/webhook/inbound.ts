@@ -157,12 +157,17 @@ async function fetchResendEmail(emailId: string): Promise<{
     throw new Error(`Failed to fetch Resend email ${emailId}: ${error?.message || 'unknown error'}`)
   }
 
+  const boundField = (value: string | null | undefined): string | undefined => {
+    if (typeof value !== 'string') return undefined
+    return value.length > MAX_PAYLOAD_SIZE ? value.slice(0, MAX_PAYLOAD_SIZE) : value
+  }
+
   return {
     from: data.from,
     to: data.to,
     subject: data.subject,
-    text: data.text ?? undefined,
-    html: data.html ?? undefined,
+    text: boundField(data.text),
+    html: boundField(data.html),
     messageId: data.message_id,
     replyTo: data.reply_to?.[0] ?? undefined,
     inReplyTo: data.headers?.['in-reply-to'] ?? undefined,

@@ -1739,4 +1739,33 @@ describe('Ms365ChannelAdapter page byte budget', () => {
     expect(second.hasMore).toBe(false)
     expect(mimeFetches).toEqual(['a', 'b', 'c'])
   })
+
+  it('isolates an unparseable Microsoft 365 message into failedMessages while advancing delta cursor (#14651)', async () => {
+    const recent = new Date(Date.now() - 30_000).toISOString()
+    setGraphMailClient({
+      ...emptyGraph(),
+      startInboxDelta: async () => ({
+        value: [
+          { id: 'bad-ms', receivedDateTime: recent },
+          { id: 'good-ms', receivedDateTime: recent },
+        ],
+        deltaLink: 'https://graph.microsoft.com/v1.0/delta?token=next-2',
+      }),
+      getMessageMime: async (_auth, id) => {
+        if (id === 'bad-ms') return null as unknown as Buffer
+        return buildRawMime('good-ms@example.com', 'Normal body')
+      },
+    })
+
+    const page = await fetchHistory({})
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['good-ms@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages?.[0]).toMatchObject({
+      externalMessageId: 'ms365:bad-ms@alice@contoso.com',
+      externalUid: 'bad-ms',
+      reason: 'inbound_parse_failed',
+    })
+    expect(decodeCursor(page.nextCursor).deltaLink).toBe('https://graph.microsoft.com/v1.0/delta?token=next-2')
+  })
 })

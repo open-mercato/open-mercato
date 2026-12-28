@@ -165,4 +165,58 @@ describe('normalizeInboundGmailMessage', () => {
       isSentCopy: expectedSentCopy,
     })
   })
+
+  it('normalizes 10,000 nested <div> HTML and preserves multipart/mixed text+HTML parts (#14651)', async () => {
+    const deepMime = Buffer.from(
+      [
+        'Message-ID: <gmail-deep@example.com>',
+        'From: attacker@example.com',
+        'To: alice@gmail.com',
+        'Subject: Deep HTML',
+        'MIME-Version: 1.0',
+        'Content-Type: text/html; charset=utf-8',
+        '',
+        `${'<div>'.repeat(10_000)}Deep Gmail text${'</div>'.repeat(10_000)}`,
+      ].join('\r\n'),
+      'utf-8',
+    )
+    const deepResult = await normalizeInboundGmailMessage({
+      rawMessage: deepMime,
+      gmailMessageId: 'gm-deep',
+      gmailThreadId: 'th-deep',
+      accountIdentifier: 'alice@gmail.com',
+    })
+    expect(deepResult.channelPayload.text).toBe('Deep Gmail text')
+
+    const mixedMime = Buffer.from(
+      [
+        'Message-ID: <gmail-mixed@example.com>',
+        'From: bob@example.com',
+        'To: alice@gmail.com',
+        'Subject: Mixed',
+        'MIME-Version: 1.0',
+        'Content-Type: multipart/mixed; boundary="mix"',
+        '',
+        '--mix',
+        'Content-Type: text/plain; charset=utf-8',
+        '',
+        'Plain preamble',
+        '--mix',
+        'Content-Type: text/html; charset=utf-8',
+        '',
+        '<p>HTML addendum</p>',
+        '--mix--',
+        '',
+      ].join('\r\n'),
+      'utf-8',
+    )
+    const mixedResult = await normalizeInboundGmailMessage({
+      rawMessage: mixedMime,
+      gmailMessageId: 'gm-mixed',
+      gmailThreadId: 'th-mixed',
+      accountIdentifier: 'alice@gmail.com',
+    })
+    expect(mixedResult.channelPayload.text).toContain('Plain preamble')
+    expect(mixedResult.channelPayload.text).toContain('HTML addendum')
+  })
 })

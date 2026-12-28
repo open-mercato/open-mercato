@@ -7,6 +7,8 @@ import {
   extractHeaders,
   generateMessageId,
   htmlToText,
+  MAILPARSER_SAFE_OPTIONS,
+  MAX_MIME_HTML_TO_TEXT_INPUT,
   normalizeMimeInbound,
   parseReferences,
   referencesFromMeta,
@@ -441,6 +443,62 @@ describe('normalizeMimeInbound', () => {
     })
     expect(result.timestamp).toBeNull()
     expect(result.providerTimestamp).toBeNull()
+  })
+
+  it('keeps both text and HTML parts when skipHtmlToText omitted a sibling HTML part in multipart/mixed', () => {
+    const result = normalizeMimeInbound({
+      parsed: {
+        ...baseParsed,
+        text: 'Intro plain text\n',
+        html: '<p>Intro plain text</p><br/>\n<p>Important HTML body</p>',
+        textAsHtml: '<p>Intro plain text</p><br/>\n<p></p>',
+      },
+      accountIdentifier: 'bob@x.com',
+      fallbackMessageId: 'fallback:1@bob@x.com',
+      resolveConversationId: ({ messageId }) => messageId,
+    })
+
+    expect(result.bodyFormat).toBe('html')
+    expect(result.body).toContain('Intro plain text')
+    expect(result.body).toContain('Important HTML body')
+    expect(result.channelPayload.text).toContain('Intro plain text')
+    expect(result.channelPayload.text).toContain('Important HTML body')
+  })
+
+  it('preserves the sender plain-text alternative verbatim for multipart/alternative emails', () => {
+    const result = normalizeMimeInbound({
+      parsed: {
+        ...baseParsed,
+        text: 'Human written plain alternative',
+        html: '<p>Rich <a href="https://example.com">link</a></p>',
+        textAsHtml: '<p>Human written plain alternative</p>',
+      },
+      accountIdentifier: 'bob@x.com',
+      fallbackMessageId: 'fallback:1@bob@x.com',
+      resolveConversationId: ({ messageId }) => messageId,
+    })
+
+    expect(result.bodyFormat).toBe('html')
+    expect(result.channelPayload.text).toBe('Human written plain alternative')
+  })
+
+  it('leaves channelPayload.text null for oversized HTML-only/mixed bodies so ingest applies truncation marker', () => {
+    const hugeHtml = `<p>Start</p>${'<p>x</p>'.repeat(Math.ceil(MAX_MIME_HTML_TO_TEXT_INPUT / 6))}`
+    const result = normalizeMimeInbound({
+      parsed: {
+        ...baseParsed,
+        text: '',
+        html: hugeHtml,
+        textAsHtml: '<p></p>',
+      },
+      accountIdentifier: 'bob@x.com',
+      fallbackMessageId: 'fallback:1@bob@x.com',
+      resolveConversationId: ({ messageId }) => messageId,
+    })
+
+    expect(MAILPARSER_SAFE_OPTIONS).toEqual({ skipHtmlToText: true })
+    expect(result.bodyFormat).toBe('html')
+    expect(result.channelPayload.text).toBeNull()
   })
 })
 

@@ -1774,4 +1774,59 @@ describe('GmailChannelAdapter.importHistory', () => {
     expect(page.hasMore).toBe(true)
     expect((page.nextCursor ?? '').length).toBeLessThan(512)
   })
+
+  it('isolates an unparseable Gmail message into failedMessages while advancing cursor past subsequent messages (#14651)', async () => {
+    const normalRaw = Buffer.from(
+      [
+        'Message-ID: <gmail-ok-2@example.com>',
+        'From: sender@example.com',
+        'To: alice@gmail.com',
+        'Subject: Good mail',
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=utf-8',
+        '',
+        'Good body',
+      ].join('\r\n'),
+      'utf-8',
+    ).toString('base64url')
+
+    setGmailApiClient({
+      ...emptyApi(),
+      listHistory: async () => ({
+        historyId: '200',
+        history: [
+          {
+            id: '101',
+            messagesAdded: [
+              { message: { id: 'bad-msg', threadId: 't-bad', labelIds: ['INBOX'] } },
+              { message: { id: 'good-msg', threadId: 't-good', labelIds: ['INBOX'] } },
+            ],
+          },
+        ],
+      }),
+      getMessageRaw: async (_auth, id) => {
+        if (id === 'bad-msg') {
+          return { id: 'bad-msg', threadId: 't-bad', labelIds: ['INBOX'], raw: null as unknown as string }
+        }
+        return { id: 'good-msg', threadId: 't-good', labelIds: ['INBOX'], raw: normalRaw }
+      },
+    })
+
+    const page = await getGmailChannelAdapter().fetchHistory!({
+      conversationId: 'alice@gmail.com',
+      credentials: userCredentials,
+      channelState: { historyId: '100' },
+      scope,
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['gmail-ok-2@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages?.[0]).toMatchObject({
+      externalMessageId: 'gmail:bad-msg@alice@gmail.com',
+      externalUid: 'bad-msg',
+      reason: 'inbound_parse_failed',
+    })
+    const decoded = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8'))
+    expect(decoded.historyId).toBe('200')
+  })
 })

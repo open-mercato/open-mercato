@@ -812,7 +812,9 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
       const webhookId = 'resend-rate-limited-1'
       const body = JSON.stringify({ type: 'email.received', data: { email_id: 'email-rl-1' } })
       const originalSigningSecret = process.env.RESEND_WEBHOOK_SIGNING_SECRET
+      const originalResendApiKey = process.env.RESEND_API_KEY
       process.env.RESEND_WEBHOOK_SIGNING_SECRET = signingSecret
+      process.env.RESEND_API_KEY = 're_test_key'
 
       const addressParseSpy = jest.spyOn(emailParser, 'parseAddressListField')
       try {
@@ -836,6 +838,64 @@ describe('POST /api/inbox_ops/webhook/inbound', () => {
         addressParseSpy.mockRestore()
         if (originalSigningSecret === undefined) delete process.env.RESEND_WEBHOOK_SIGNING_SECRET
         else process.env.RESEND_WEBHOOK_SIGNING_SECRET = originalSigningSecret
+      }
+    })
+
+    it('bounds oversized HTML fetched from Resend and handles deeply nested blockquotes quickly (#14651)', async () => {
+      const signingSecret = `whsec_${Buffer.from('test-resend-signing-secret').toString('base64')}`
+      const timestamp = new Date()
+      const webhookId = 'resend-nested-html-1'
+      const body = JSON.stringify({ type: 'email.received', data: { email_id: 'email-nested-1', to: ['ops-123@inbox.mercato.local'] } })
+      const originalSigningSecret = process.env.RESEND_WEBHOOK_SIGNING_SECRET
+      const originalResendApiKey = process.env.RESEND_API_KEY
+      process.env.RESEND_WEBHOOK_SIGNING_SECRET = signingSecret
+      process.env.RESEND_API_KEY = 're_test_key'
+
+      const oversizedHtml = `${'<blockquote>'.repeat(400)}<p>Urgent order</p>${'a\n'.repeat(1_200_000)}${'</blockquote>'.repeat(400)}`
+      mockGetResendEmail.mockResolvedValueOnce({
+        data: {
+          from: 'buyer@example.com',
+          to: ['ops-123@inbox.mercato.local'],
+          subject: 'Deeply nested Resend email',
+          html: oversizedHtml,
+          message_id: '<resend-nested-1@example.com>',
+          attachments: [],
+        },
+        error: null,
+      })
+      mockFindOneWithDecryption
+        .mockResolvedValueOnce(mockSettings)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null)
+
+      try {
+        const start = performance.now()
+        const response = await POST(new Request('http://localhost/api/inbox_ops/webhook/inbound', {
+          method: 'POST',
+          headers: {
+            'svix-id': webhookId,
+            'svix-timestamp': String(Math.floor(timestamp.getTime() / 1000)),
+            'svix-signature': new Webhook(signingSecret).sign(webhookId, timestamp, body),
+          },
+          body,
+        }))
+        const elapsedMs = performance.now() - start
+
+        expect(response.status).toBe(200)
+        expect(elapsedMs).toBeLessThan(1000)
+        const createdEmail = mockEm.create.mock.calls.find(([entity]) => entity === InboxEmail)?.[1] as {
+          rawHtml?: string
+          cleanedText?: string
+        } | undefined
+        expect(createdEmail).toBeDefined()
+        expect((createdEmail?.rawHtml ?? '').length).toBeLessThanOrEqual(2 * 1024 * 1024)
+        expect(createdEmail?.cleanedText).toContain('Urgent order')
+      } finally {
+        if (originalSigningSecret === undefined) delete process.env.RESEND_WEBHOOK_SIGNING_SECRET
+        else process.env.RESEND_WEBHOOK_SIGNING_SECRET = originalSigningSecret
+        if (originalResendApiKey === undefined) delete process.env.RESEND_API_KEY
+        else process.env.RESEND_API_KEY = originalResendApiKey
       }
     })
   })
