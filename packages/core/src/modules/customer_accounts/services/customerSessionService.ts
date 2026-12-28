@@ -306,7 +306,7 @@ export class CustomerSessionService {
     )
     await target.nativeUpdate(
       CustomerUserSession,
-      { user: userId as any, deletedAt: null },
+      { user: userId, deletedAt: null },
       { deletedAt: now },
     )
   }
@@ -315,11 +315,6 @@ export class CustomerSessionService {
   async revokeSessionsInScope(tenantId: string | null, em: EntityManager): Promise<number> {
     const now = new Date()
     const scope = tenantId === null ? {} : { tenantId }
-    const revoked = await em.nativeUpdate(
-      CustomerUserSession,
-      { deletedAt: null, ...(tenantId === null ? {} : { user: scope }) },
-      { deletedAt: now },
-    )
     await em.nativeUpdate(
       CustomerUser,
       {
@@ -329,6 +324,10 @@ export class CustomerSessionService {
       },
       { sessionsRevokedAt: now },
     )
-    return revoked
+    return em.nativeUpdate(
+      CustomerUserSession,
+      { deletedAt: null, ...(tenantId === null ? {} : { user: scope }) },
+      { deletedAt: now },
+    )
   }
 }

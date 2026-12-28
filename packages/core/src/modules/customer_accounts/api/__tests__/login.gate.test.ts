@@ -120,6 +120,7 @@ const interceptDecision: CustomerSecondFactorGateDecision = {
 describe('POST /api/customer_accounts/login — second-factor gate', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockUpdateLastLoginAt.mockReset()
     mockGateMode = 'registered'
     mockResetFailedAttemptsUnlessLocked.mockResolvedValue(true)
     mockCreateSession.mockResolvedValue({ rawToken: 'session-token', jwt: 'jwt-token' })
@@ -172,6 +173,7 @@ describe('POST /api/customer_accounts/login — second-factor gate', () => {
 
   it('fails closed with 503 when the gate throws', async () => {
     mockEvaluate.mockRejectedValue(new Error('db down'))
+    mockUpdateLastLoginAt.mockRejectedValueOnce(new Error('db down'))
 
     const res = await POST(makeRequest())
 
@@ -181,6 +183,9 @@ describe('POST /api/customer_accounts/login — second-factor gate', () => {
       error: 'Sign-in is temporarily unavailable. Please try again later.',
     })
     expect(mockCreateSession).not.toHaveBeenCalled()
+    expect(mockUpdateLastLoginAt).not.toHaveBeenCalled()
+    expect(mockRehashPasswordIfNeeded).not.toHaveBeenCalled()
+    expect(mockResetAuthRateLimit).not.toHaveBeenCalled()
     expect(res.cookies.get('customer_auth_token')).toBeUndefined()
     expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
       module: 'customer_accounts',
@@ -196,6 +201,9 @@ describe('POST /api/customer_accounts/login — second-factor gate', () => {
     expect(res.status).toBe(503)
     expect(mockCreateSession).not.toHaveBeenCalled()
     expect(mockEvaluate).not.toHaveBeenCalled()
+    expect(mockUpdateLastLoginAt).not.toHaveBeenCalled()
+    expect(mockRehashPasswordIfNeeded).not.toHaveBeenCalled()
+    expect(mockResetAuthRateLimit).not.toHaveBeenCalled()
   })
 
   it('behaves exactly as before when no gate is registered', async () => {

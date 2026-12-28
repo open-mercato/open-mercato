@@ -181,7 +181,9 @@ async function handlePortalLoginRequest(req: Request) {
         request: req,
       })
       if (gateResponse) {
-        await completePasswordLoginBookkeeping()
+        if (gateResponse.ok) {
+          await completePasswordLoginBookkeeping()
+        }
         return gateResponse
       }
 

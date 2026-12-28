@@ -477,28 +477,34 @@ describeWithPostgres('portal sign-in overlapping password change (#14644)', () =
     }
 
     const loginPromise = loginAs(user, OLD_PASSWORD)
-    await sessionFlushed
+    let changePromise: Promise<Response> | null = null
+    try {
+      await sessionFlushed
 
-    const changePromise = runPortalPasswordChange(user)
-    await waitUntilBlockedBy(loginTxPid, 'for update')
+      changePromise = runPortalPasswordChange(user)
+      await waitUntilBlockedBy(loginTxPid, 'for update')
 
-    releaseLoginTxResolve?.()
-    const [loginRes, changeRes] = await Promise.all([loginPromise, changePromise])
+      releaseLoginTxResolve?.()
+      const [loginRes, changeRes] = await Promise.all([loginPromise, changePromise])
 
-    expect(loginRes.status).toBe(200)
-    expect(changeRes.status).toBe(200)
-    expect(await countLiveSessions(user.id)).toBe(0)
+      expect(loginRes.status).toBe(200)
+      expect(changeRes.status).toBe(200)
+      expect(await countLiveSessions(user.id)).toBe(0)
 
-    const jwt = /customer_auth_token=([^;]+)/.exec(loginRes.headers.get('set-cookie') ?? '')?.[1] ?? ''
-    const claims = verifyAudienceJwt(CUSTOMER_JWT_AUDIENCE, jwt) as { sid?: string } | null
-    expect(claims?.sid).toBeTruthy()
-    const active = await new CustomerSessionService(orm.em.fork()).findActiveSessionForClaims({
-      sessionId: claims!.sid!,
-      userId: user.id,
-      tenantId,
-      organizationId,
-    })
-    expect(active).toBeNull()
+      const jwt = /customer_auth_token=([^;]+)/.exec(loginRes.headers.get('set-cookie') ?? '')?.[1] ?? ''
+      const claims = verifyAudienceJwt(CUSTOMER_JWT_AUDIENCE, jwt) as { sid?: string } | null
+      expect(claims?.sid).toBeTruthy()
+      const active = await new CustomerSessionService(orm.em.fork()).findActiveSessionForClaims({
+        sessionId: claims!.sid!,
+        userId: user.id,
+        tenantId,
+        organizationId,
+      })
+      expect(active).toBeNull()
+    } finally {
+      releaseLoginTxResolve?.()
+      await Promise.allSettled(changePromise ? [loginPromise, changePromise] : [loginPromise])
+    }
   })
 
   it('allows sign-in when another customer in the same tenant changes their password concurrently', async () => {
