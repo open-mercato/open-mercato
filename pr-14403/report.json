@@ -1,0 +1,149 @@
+{
+  "runId": "e7fd41a8-e812-4f93-815f-f9f64c4d729e",
+  "mode": "pr",
+  "target": {
+    "prNumber": 14403,
+    "title": "fix(encryption): store policyMemo state on globalThis across Next.js chunks (#14400)",
+    "branch": "fix/issue-14400-policy-memo-globalthis",
+    "headSha": "abd639dc1825dc689da953f9b4de43ee1fff0906"
+  },
+  "verdict": "PARTIAL",
+  "environment": {
+    "baseUrl": "http://127.0.0.1:41757",
+    "role": "fresh tenant-scoped administrator, second user and restricted role",
+    "startedByThisRepo": true,
+    "browserProvider": "playwright"
+  },
+  "scenario": [
+    {
+      "step": 1,
+      "priority": "P0",
+      "action": "Native committed TC-ENTITIES-14400: org policy API \u2192 customer API/DB \u2192 backend list/detail",
+      "expected": "Newly protected fields encrypt immediately; API/UI remain plaintext; no console/page errors",
+      "observed": "Behavior regression passed, including initial plaintext \u2192 encrypted phone/description and two policy changes.",
+      "result": "PASS",
+      "screenshot": "person-en.png"
+    },
+    {
+      "step": 2,
+      "priority": "P0",
+      "action": "Native committed anonymous and fresh narrow-role policy GET/POST",
+      "expected": "401 without authentication;403 without entities.definitions.manage",
+      "observed": "Both access-boundary controls passed.",
+      "result": "PASS"
+    },
+    {
+      "step": 3,
+      "priority": "P0",
+      "action": "API/DB: ten policy-save/read/write interleavings",
+      "expected": "Each round follows current policy and preserves untouched name/email",
+      "observed": "10/10 passed; phone/description stored as encrypted envelopes and read back as plaintext. Raw ciphertext was not retained.",
+      "result": "PASS"
+    },
+    {
+      "step": 4,
+      "priority": "P0",
+      "action": "API: two fresh users edit different fields with version headers",
+      "expected": "Stale write refused; other user\u2019s description and every other unchanged response field preserved",
+      "observed": "Second user save200; stale first-user save409. Whole-record comparison excluded only description and version timestamps.",
+      "result": "PASS"
+    },
+    {
+      "step": 5,
+      "priority": "P0",
+      "action": "API: read disposable person from a different selected organization",
+      "expected": "No cross-organization record access",
+      "observed": "404 from home organization for the sibling-organization person. This is an organization boundary, not a tenant-B test.",
+      "result": "PASS"
+    },
+    {
+      "step": 6,
+      "priority": "P1",
+      "action": "Headless browser: English people list/detail; wait10 seconds on detail",
+      "expected": "Plaintext name/email/phone, no ciphertext or uncaught page error",
+      "observed": "Visible plaintext; no pageerror; ciphertext scan clear after10 seconds. Committed suite additionally asserted zero console errors.",
+      "result": "PASS",
+      "screenshot": "people-en.png"
+    },
+    {
+      "step": 7,
+      "priority": "P1",
+      "action": "Headless browser: Polish detail at390px",
+      "expected": "Translated layout; plaintext customer values; no horizontal overflow",
+      "observed": "Plaintext phone/description and Polish chrome; overflow check false. Some unrelated fields still show loading placeholders in this capture.",
+      "result": "PASS",
+      "screenshot": "person-pl-mobile.png"
+    },
+    {
+      "step": 8,
+      "priority": "P0",
+      "action": "Fresh narrow role: policy API and direct configuration-page URL",
+      "expected": "API403 and visible permission refusal",
+      "observed": "GET403; screenshot and accessibility snapshot show Access Denied. Native test also verifies POST403.",
+      "result": "PASS",
+      "screenshot": "policy-denied-en.png"
+    },
+    {
+      "step": 9,
+      "priority": "P0",
+      "action": "Focused shared-policy cross-chunk Jest regression",
+      "expected": "Separate module copies share invalidation and forget behavior",
+      "observed": "3/3 tests passed at the exact reviewed head.",
+      "result": "PASS"
+    },
+    {
+      "step": 10,
+      "priority": "P0",
+      "action": "Tenant-B actor requests tenant-A customer/policy IDs",
+      "expected": "Cross-tenant requests refused",
+      "observed": "Not exercised: fixtures cover separate organizations in one tenant and a fresh restricted role, not a separate tenant.",
+      "result": "PARTIAL"
+    },
+    {
+      "step": 11,
+      "priority": "P0",
+      "action": "UI policy saves and two-user UI edit/conflict recovery",
+      "expected": "Client state, retry, focus, shortcuts and repeated submit remain correct",
+      "observed": "Not exercised: policy updates and concurrent saves used API calls. UI forms, second stale attempt, double-click and keyboard recovery were not driven.",
+      "result": "PARTIAL"
+    },
+    {
+      "step": 12,
+      "priority": "P1",
+      "action": "Switch selected organizations without reloading; All organizations reads/writes",
+      "expected": "UI data and new records follow selected scope",
+      "observed": "Not exercised: API selected-org boundary and initial browser session selection do not cover a live switch or All organizations.",
+      "result": "PARTIAL"
+    },
+    {
+      "step": 13,
+      "priority": "P1",
+      "action": "Full loading/error/empty states, repeated UI interleavings and settled Polish page",
+      "expected": "No stale error/loading state after success",
+      "observed": "Not exercised: only API interleavings repeated10 times; no injected failure/empty-state flow or fully settled Polish loading-state check.",
+      "result": "PARTIAL"
+    },
+    {
+      "step": 14,
+      "priority": "P1",
+      "action": "Other shared-encryption consumers and background lifecycle",
+      "expected": "Company/deal and generic consumers, CSV, dedup/email and worker paths remain coherent",
+      "observed": "Not exercised: representative runtime consumer was customer people list/detail. No CSV export, company/deal, dedup/email, separate worker/process or extended lifecycle checks.",
+      "result": "PARTIAL"
+    }
+  ],
+  "hasUiTest": true,
+  "notes": [
+    "Fresh exact-head evidence; earlier author QA at1f016e/60f0dc is historical and was not counted as current-head runtime evidence.",
+    "Runner: local native CLI-managed production Next.js + disposable PostgreSQL; Chromium149.0.7827.55, headless. Ownership verified: native owner alive and TCP listener cwd matched this exact-head checkout.",
+    "Committed command: OM_INTEGRATION_BUILD_CACHE_TTL_SECONDS=86400 yarn mercato test:integration TC-ENTITIES-14400 --screenshots:2 passed in6.9m (7.5s and772ms test bodies; most elapsed time was discovery).",
+    "Focused command: yarn workspace @open-mercato/shared test --runInBand --runTestsByPath src/lib/encryption/__tests__/policyMemo.cross-chunk.test.ts:3 passed.",
+    "Additional browser-provider exploration used fresh product-created fixtures and the native environment; it was not an extra out-of-CLI Playwright suite.",
+    "Initial exploration used networkidle and timed out on a streamed backend page. Repeated with domcontentloaded plus visible assertions, and all five exploration groups passed. No product failure established.",
+    "A local wrapper was edited while executing and exited after writing a ready descriptor. A syntax-checked warm wrapper rerun succeeded; native owner/listener/source checks independently confirmed the exact checkout before testing.",
+    "Consumer search found policyMemo usage in maps.ts, tenantDataEncryptionService.ts and subscriber.ts. Runtime sampling covered the customer people consumer; remaining consumers are explicit gaps.",
+    "No new UI text or monetary behavior is changed by the diff; amount reconciliation/decimal-comma cases do not apply. EN/PL observations concern existing consumer UI.",
+    "Fixture cleanup routines completed; native teardown returned stopped, both owned PIDs exited and port41757 had no listener. No source changes, CI dispatches or QA approval labels.",
+    "PARTIAL is evidence-only. Existing needs-qa/risk-high and human sign-off requirements remain."
+  ]
+}
