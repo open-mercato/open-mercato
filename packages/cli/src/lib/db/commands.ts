@@ -473,13 +473,13 @@ async function migrateModules(resolver: PackageResolver, _options: DbOptions): P
     for (const entry of ordered) {
       const modId = entry.id
       const sanitizedModId = sanitizeModuleId(modId)
-      const entities = await loadModuleEntities(entry, resolver)
-
       const migrationsPath = getMigrationsPath(entry, resolver)
 
-      // Skip if no entities AND no migrations directory exists
-      // (allows @app modules to run migrations even if entities can't be dynamically imported)
-      if (!entities.length && !fs.existsSync(migrationsPath)) continue
+      if (!fs.existsSync(migrationsPath)) {
+        const entities = await loadModuleEntities(entry, resolver)
+        if (!entities.length) continue
+      }
+      await ensureTsxLoaderRegistered()
       fs.mkdirSync(migrationsPath, { recursive: true })
 
       const tableName = `mikro_orm_migrations_${sanitizedModId}`

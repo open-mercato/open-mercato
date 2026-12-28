@@ -10,6 +10,10 @@ const runner = dockerfile.split(/^FROM \S+ AS runner$/m)[1]
 assert.ok(runner, 'Dockerfile runner stage not found')
 const install = runner.match(/RUN if \[ "\$INSTALL_CHROMIUM"[\s\S]*?\n    fi/)[0]
 const ownership = runner.match(/RUN adduser -D -u 1001 omuser[\s\S]*?\n\nUSER omuser/)[0]
+const generatedRuntimeCopy = runner.split('\n').find((line) =>
+  line.startsWith('COPY ') && line.includes('/app/apps/mercato/.mercato/generated '),
+)
+assert.ok(generatedRuntimeCopy, 'Dockerfile must copy generated runtime files')
 const template = readFileSync(new URL('packages/create-app/template/Dockerfile', root), 'utf8')
 assert.match(template, /USER omuser/)
 assert.doesNotMatch(template, /sudo|NOPASSWD/)
@@ -39,10 +43,20 @@ const shellFlags = process.argv[4] === '--non-login-shell' ? '-c' : '-lc'
 const result = spawnSync('sh', [shellFlags, process.argv[3]], { stdio: 'inherit' })
 process.exit(result.status ?? 1)
 `)
-  writeFileSync(join(context, 'Dockerfile'), `FROM node:24-alpine
+  writeFileSync(join(context, 'runtime.generated.checksum'), 'built-checksum')
+  writeFileSync(join(context, 'Dockerfile'), `FROM scratch AS builder
+COPY runtime.generated.checksum /app/apps/mercato/.mercato/generated/runtime.generated.checksum
+FROM node:24-alpine
 ARG INSTALL_CHROMIUM=0
 ${install}
 RUN mkdir -p /app/apps/mercato/storage /app/apps/mercato/.mercato/generated /app/docker/scripts
+RUN mkdir -p /app/packages/example/src/modules/example/generated \
+ && mkdir -p /app/packages/example/node_modules/dependency/generated \
+ && touch /app/packages/example/src/modules/example/generated/runtime.generated.ts \
+ && touch /app/packages/example/src/modules/example/source.ts /app/packages/example/node_modules/dependency/generated/immutable.ts \
+ && ln -s ../source.ts /app/packages/example/src/modules/example/generated/source-link
+WORKDIR /app
+${generatedRuntimeCopy}
 COPY init-storage.sh /usr/local/sbin/om-init-storage
 COPY railway-entrypoint.sh init-or-migrate.sh encryption-preflight.mjs /app/docker/scripts/
 ${ownership}
@@ -50,7 +64,9 @@ WORKDIR /app/apps/mercato
 `)
   docker(['build', '-t', tag, context])
   assert.equal(docker(['image', 'inspect', tag, '--format', '{{.Config.User}}']).trim(), 'omuser')
-  docker(['run', '--rm', '--name', container, tag, 'sh', '-ec', 'test "$(id -u)" = 1001'])
+  docker(['run', '--rm', '--name', container, tag, 'sh', '-ec',
+    'test "$(id -u)" = 1001; printf refreshed > .mercato/generated/runtime.generated.checksum; test "$(cat .mercato/generated/runtime.generated.checksum)" = refreshed; printf refreshed > /app/packages/example/src/modules/example/generated/runtime.generated.ts; test ! -w /app/packages/example/src/modules/example; test ! -w /app/packages/example/src/modules/example/source.ts; test ! -w /app/packages/example/node_modules/dependency/generated/immutable.ts; touch /app/docker/opencode/agents/runtime.md /app/docker/opencode/skills/runtime.md'])
+  process.stdout.write('PASS: non-root runtime can refresh generated files and rendered outputs while package sources stay read-only\n')
   docker(['volume', 'create', volume])
   const mount = `type=volume,source=${volume},target=/app/apps/mercato/storage`
   const script = `

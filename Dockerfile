@@ -635,7 +635,7 @@ COPY --from=builder /app/apps/mercato/tsconfig.json ./apps/mercato/
 COPY --from=builder /app/apps/mercato/postcss.config.mjs ./apps/mercato/
 
 # Copy generated files and other runtime necessities
-COPY --from=builder /app/apps/mercato/.mercato/generated ./apps/mercato/.mercato/generated
+COPY --chown=1001:1001 --from=builder /app/apps/mercato/.mercato/generated ./apps/mercato/.mercato/generated
 COPY --from=builder /app/apps/mercato/src ./apps/mercato/src
 COPY --from=builder /app/apps/mercato/types ./apps/mercato/types
 # The init/migration entrypoint invokes the workspace CLI through this launcher.
@@ -663,8 +663,11 @@ COPY docker/scripts/init-storage.sh /usr/local/sbin/om-init-storage
 RUN adduser -D -u 1001 omuser \
  && mkdir -p /app/apps/mercato/.mercato/next/cache \
  && mkdir -p /app/node_modules/.cache /tmp/init-marker /run/mcp-shared \
+ && mkdir -p /app/docker/opencode/agents /app/docker/opencode/skills \
  && chown omuser:omuser /app/apps/mercato/.mercato /app/apps/mercato/.mercato/next/cache \
  && chown omuser:omuser /app/apps/mercato/.mercato/generated \
+ && find /app/packages -path '*/node_modules' -prune -o -type d -name generated -prune -exec chown -Rh omuser:omuser {} \; \
+ && chown omuser:omuser /app/docker/opencode/agents /app/docker/opencode/skills \
  && chown omuser:omuser /app/node_modules/.cache /tmp/init-marker \
  && chmod 0750 /tmp/init-marker \
  && chown 1001:54817 /run/mcp-shared \

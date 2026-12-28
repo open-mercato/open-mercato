@@ -194,7 +194,9 @@ RUN chmod +x /app/docker/scripts/init-or-migrate.sh /app/docker/scripts/mcp-entr
 # bootstrap cache in node_modules/.cache (`init` fails with EACCES without
 # it). The Next and queue data under .mercato is owned by the COPY above.
 RUN mkdir -p /app/storage /app/node_modules/.cache /tmp/init-marker /run/mcp-shared \
+ && mkdir -p /app/docker/opencode/agents /app/docker/opencode/skills \
  && chown omuser:omuser /app /app/storage /app/node_modules/.cache /tmp/init-marker \
+ && chown omuser:omuser /app/docker/opencode/agents /app/docker/opencode/skills \
  && chmod 0750 /tmp/init-marker \
  && chown 1001:54817 /run/mcp-shared \
  && chmod 0750 /run/mcp-shared

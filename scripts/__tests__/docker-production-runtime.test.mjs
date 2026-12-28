@@ -136,6 +136,7 @@ test('production runner stages prepare non-root volume mount points and switch t
     assert.match(beforeUser, /\/tmp\/init-marker/, `${label} must pre-create /tmp/init-marker before USER omuser`)
     assert.match(beforeUser, /\/run\/mcp-shared/, `${label} must pre-create /run/mcp-shared before USER omuser`)
     assert.match(beforeUser, /\/app\/node_modules\/\.cache/, `${label} must pre-create /app/node_modules/.cache before USER omuser`)
+    assert.match(beforeUser, /chown omuser:omuser \/app\/docker\/opencode\/agents \/app\/docker\/opencode\/skills/, `${label} must allow non-root generation of rendered agent outputs`)
     assert.match(beforeUser, /chown 1001:54817 \/run\/mcp-shared/, `${label} must own /run/mcp-shared by 1001:54817`)
     assert.match(beforeUser, /chmod 0750 \/run\/mcp-shared/, `${label} must restrict /run/mcp-shared to mode 0750`)
     assert.match(beforeUser, /chmod 0750 \/tmp\/init-marker/, `${label} must restrict /tmp/init-marker to mode 0750`)
