@@ -233,6 +233,25 @@ function errorReasonOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+function reportRegistryError(
+  error: unknown,
+  code: string,
+  attributes: Record<string, string | number | boolean>,
+): void {
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code,
+      attributes,
+    })
+  } catch (telemetryErr) {
+    logger.warn('agentRegistry telemetry reportError failed', {
+      code,
+      error: telemetryErr instanceof Error ? telemetryErr.message : String(telemetryErr),
+    })
+  }
+}
+
 async function loadStaticRegistry(): Promise<void> {
   if (typeof ensureAgentsLoaded === 'function') {
     await ensureAgentsLoaded()
@@ -293,6 +312,10 @@ export function createAgentRegistryService(deps: CreateAgentRegistryServiceDeps 
         version: meta.version,
         reason,
       })
+      reportRegistryError(err, 'agent_orchestrator.agent_definition_stale', {
+        agentId: meta.agentId,
+        version: meta.version,
+      })
       return buildDegradedStaleAgentEntry(meta, reason)
     }
   }
@@ -340,6 +363,10 @@ export function createAgentRegistryService(deps: CreateAgentRegistryServiceDeps 
         agentId: row.agentId,
         version: row.version,
         reason,
+      })
+      reportRegistryError(err, 'agent_orchestrator.agent_definition_stale', {
+        agentId: row.agentId,
+        version: row.version,
       })
       return buildDegradedStaleAgentEntry(toCachedMeta(row), reason, {
         instructions: row.instructions,
@@ -397,6 +424,11 @@ export function createAgentRegistryService(deps: CreateAgentRegistryServiceDeps 
             agentId: id,
             error: err instanceof Error ? err.message : String(err),
           })
+          reportRegistryError(err, 'agent_orchestrator.agent_registry_cache_read_failed', {
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+            agentId: id,
+          })
         }
       }
 
@@ -424,6 +456,11 @@ export function createAgentRegistryService(deps: CreateAgentRegistryServiceDeps 
             logger.warn('agentRegistry item cache write failed', {
               agentId: id,
               error: err instanceof Error ? err.message : String(err),
+            })
+            reportRegistryError(err, 'agent_orchestrator.agent_registry_cache_write_failed', {
+              tenantId: scope.tenantId,
+              organizationId: scope.organizationId,
+              agentId: id,
             })
           }
         }
@@ -477,6 +514,10 @@ export function createAgentRegistryService(deps: CreateAgentRegistryServiceDeps 
           logger.warn('agentRegistry list cache read failed; falling back to DB', {
             error: err instanceof Error ? err.message : String(err),
           })
+          reportRegistryError(err, 'agent_orchestrator.agent_registry_cache_read_failed', {
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+          })
         }
       }
 
@@ -504,6 +545,10 @@ export function createAgentRegistryService(deps: CreateAgentRegistryServiceDeps 
           } catch (err) {
             logger.warn('agentRegistry list cache write failed', {
               error: err instanceof Error ? err.message : String(err),
+            })
+            reportRegistryError(err, 'agent_orchestrator.agent_registry_cache_write_failed', {
+              tenantId: scope.tenantId,
+              organizationId: scope.organizationId,
             })
           }
         }
@@ -537,14 +582,10 @@ export function createAgentRegistryService(deps: CreateAgentRegistryServiceDeps 
           agentId: agentId ?? null,
           error: error instanceof Error ? error.message : String(error),
         })
-        getTelemetryRuntime()?.reportError(error, {
-          module: 'agent_orchestrator',
-          code: 'agent_orchestrator.agent_registry_cache_invalidation_failed',
-          attributes: {
-            tenantId: scope.tenantId,
-            organizationId: scope.organizationId,
-            ...(agentId ? { agentId } : {}),
-          },
+        reportRegistryError(error, 'agent_orchestrator.agent_registry_cache_invalidation_failed', {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          ...(agentId ? { agentId } : {}),
         })
       }
     },

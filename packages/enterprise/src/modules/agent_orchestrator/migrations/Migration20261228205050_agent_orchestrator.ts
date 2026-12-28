@@ -20,5 +20,15 @@ export class Migration20261228205050_agent_orchestrator extends Migration {
 
   override down(): void {
     this.addSql(`drop table if exists "agent_definitions" cascade;`)
+    this.addSql(
+      `do $$ begin
+  if to_regclass('encryption_maps') is not null then
+    update "encryption_maps"
+    set "deleted_at" = now(), "is_active" = false, "updated_at" = now()
+    where "entity_id" = 'agent_orchestrator:agent_definition'
+      and "deleted_at" is null;
+  end if;
+end $$;`,
+    )
   }
 }
