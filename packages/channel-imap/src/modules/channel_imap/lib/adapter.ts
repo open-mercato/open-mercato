@@ -340,13 +340,15 @@ class ImapChannelAdapter implements ChannelAdapter {
       // without paying for an extra round-trip later.
       const probeLimit = HARD_CAP + 1
       // `<n>:*` also matches the highest existing message when its UID is below
-      // `n`, which would import mail from before the cursor.
+      // `n`, which would import mail from before the cursor. Sort ascending by
+      // UID (RFC 3501 does not guarantee ascending FETCH order) so a mid-page
+      // parse-budget yield never advances `uidNext` past a lower unprocessed UID.
       const raw = (await imap.fetchUidRange(connection, range, {
         limit: probeLimit,
         ...(uidValidity !== undefined ? { expectedUidValidity: uidValidity } : {}),
-      })).filter(
-        (item) => item.uid >= Number(previousUidNext),
-      )
+      }))
+        .filter((item) => item.uid >= Number(previousUidNext))
+        .sort((left, right) => left.uid - right.uid)
       if (raw.length > HARD_CAP) {
         fetched = raw.slice(0, HARD_CAP)
         hasMore = true
@@ -519,7 +521,9 @@ class ImapChannelAdapter implements ChannelAdapter {
         nextCursors.set(path, { uidValidity, uidNext: fromUid })
         continue
       }
-      const fresh = fetched.filter((item) => item.uid >= fromUid)
+      const fresh = fetched
+        .filter((item) => item.uid >= fromUid)
+        .sort((left, right) => left.uid - right.uid)
       const taken = fresh.length > remaining ? fresh.slice(0, remaining) : fresh
       if (fresh.length > remaining) hasMore = true
       let folderProcessed = 0

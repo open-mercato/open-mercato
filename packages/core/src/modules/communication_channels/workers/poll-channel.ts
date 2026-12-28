@@ -306,9 +306,9 @@ export default async function handle(
           }
           logger.warn('permanent inbound parse failure; recorded in dead-letter and advancing cursor', {
             channelId: channel.id,
-            externalMessageId: failed.externalMessageId,
+            externalUid: failed.externalUid ?? null,
             errorClass: failed.errorClass,
-            reason: failed.errorMessage,
+            ...(failed.reason ? { reason: failed.reason } : {}),
           })
         }
         for (const message of normalized) {

@@ -1933,4 +1933,68 @@ describe('GmailChannelAdapter permanent MIME parse failure recovery (#14650)', (
     expect(page.failedMessages![0].externalUid).toBe('gm-poison')
     expect(page.hasMore).toBe(false)
   })
+
+  it('yields mid-page in fetchHistory when page parse budget expires and resumes without re-fetching consumed messages', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    let now = 1_000_000
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      return tick >= 2 ? now + 25 : now
+    })
+    const fetchedIds: string[] = []
+    try {
+      setGmailApiClient({
+        listHistory: async () => ({
+          historyId: '300',
+          history: [
+            {
+              messagesAdded: [
+                { message: { id: 'gm-1', threadId: 't1', labelIds: ['INBOX'] } },
+                { message: { id: 'gm-2', threadId: 't2', labelIds: ['INBOX'] } },
+              ],
+            },
+          ],
+        }),
+        listMessages: async () => ({}),
+        getMessageRaw: async (_auth, id) => {
+          fetchedIds.push(id)
+          return { id, threadId: `t-${id}`, labelIds: ['INBOX'], raw: encodeBase64Url(buildRawMime(`${id}@example.com`, `Body ${id}`)) }
+        },
+        sendRawMessage: async () => ({ id: 'x', threadId: 'x' }),
+        getProfile: async () => ({ emailAddress: 'alice@gmail.com', historyId: '300' }),
+        trashMessage: async () => undefined,
+        watchInbox: async () => ({ historyId: '300', expiration: '0' }),
+        stopWatch: async () => undefined,
+      })
+
+      const first = await getGmailChannelAdapter().fetchHistory!({
+        conversationId: 'INBOX',
+        credentials: userCredentials,
+        channelState: { historyId: '100' },
+        scope: { tenantId: 't', organizationId: 'o' },
+      })
+      expect(first.messages.map((m) => m.externalMessageId)).toEqual(['gm-1@example.com'])
+      expect(first.hasMore).toBe(true)
+      const firstState = JSON.parse(Buffer.from(first.nextCursor!, 'base64').toString('utf-8')) as Record<string, unknown>
+      expect(firstState.pendingPageProgress).toEqual({ consumedIds: ['gm-1'] })
+
+      now = 2_000_000
+      tick = 0
+      const second = await getGmailChannelAdapter().fetchHistory!({
+        conversationId: 'INBOX',
+        credentials: userCredentials,
+        channelState: firstState,
+        scope: { tenantId: 't', organizationId: 'o' },
+      })
+      expect(second.messages.map((m) => m.externalMessageId)).toEqual(['gm-2@example.com'])
+      expect(second.hasMore).toBe(false)
+      expect(fetchedIds).toEqual(['gm-1', 'gm-2'])
+      const secondState = JSON.parse(Buffer.from(second.nextCursor!, 'base64').toString('utf-8')) as { historyId: string }
+      expect(secondState.historyId).toBe('300')
+    } finally {
+      delete process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS
+      nowSpy.mockRestore()
+    }
+  })
 })

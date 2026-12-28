@@ -843,4 +843,99 @@ describe('ImapChannelAdapter permanent MIME parse failure recovery (#14650)', ()
       channelMetadata: { uid: 10, mailbox: 'Offers' },
     })
   })
+
+  it('sorts out-of-order UIDs and yields cleanly on page parse budget exhaustion without skipping lower UIDs', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    let now = 1_000_000
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      // First call creates budget (t=0); second call (after UID 12 parsed) advances past 10ms budget.
+      return tick >= 2 ? now + 25 : now
+    })
+    try {
+      const allFetched = [
+        { uid: 15, rawBody: buildSimpleMime('uid-15@example.com', 'Later UID') },
+        { uid: 12, rawBody: buildSimpleMime('uid-12@example.com', 'Earlier UID') },
+      ]
+      setImapClient({
+        connectAndValidate: async () => ({ capabilities: [] }),
+        selectInbox: async () => ({ uidValidity: 42, uidNext: 16 }),
+        fetchUidRange: async (_conn, range) => {
+          const fromUid = Number.parseInt(range.split(':')[0], 10)
+          return allFetched.filter((item) => item.uid >= fromUid)
+        },
+        searchUidsByFromAndSince: async () => [],
+        appendSent: async () => undefined,
+      })
+
+      const first = await getImapChannelAdapter().fetchHistory!({
+        conversationId: 'alice@example.com',
+        credentials,
+        channelState: { uidValidity: 42, uidNext: 12 },
+        scope: { tenantId: 't', organizationId: 'o' },
+      })
+      expect(first.messages.map((m) => m.externalMessageId)).toEqual(['uid-12@example.com'])
+      expect(first.hasMore).toBe(true)
+      const firstCursor = JSON.parse(Buffer.from(first.nextCursor!, 'base64').toString('utf-8')) as {
+        uidValidity: number
+        uidNext: number
+      }
+      expect(firstCursor.uidNext).toBe(13)
+
+      // Reset clock for second tick — completes UID 15 without re-fetching UID 12.
+      now = 2_000_000
+      tick = 0
+      const second = await getImapChannelAdapter().fetchHistory!({
+        conversationId: 'alice@example.com',
+        credentials,
+        channelState: firstCursor,
+        scope: { tenantId: 't', organizationId: 'o' },
+      })
+      expect(second.messages.map((m) => m.externalMessageId)).toEqual(['uid-15@example.com'])
+      expect(second.hasMore).toBe(false)
+      const secondCursor = JSON.parse(Buffer.from(second.nextCursor!, 'base64').toString('utf-8')) as { uidNext: number }
+      expect(secondCursor.uidNext).toBe(16)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('yields mid-page in fetchHistoryFromSources when page parse budget expires and preserves folder cursors', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      return tick >= 2 ? 1_000_025 : 1_000_000
+    })
+    try {
+      setImapClient({
+        connectAndValidate: async () => ({ capabilities: [] }),
+        selectInbox: async () => ({ uidValidity: 42, uidNext: 20 }),
+        statusMailboxes: async () => [{ path: 'Offers', state: { uidValidity: 7, uidNext: 16 } }],
+        fetchUidRange: async () => [
+          { uid: 15, rawBody: buildSimpleMime('offers-15@example.com', 'Offers 15') },
+          { uid: 12, rawBody: buildSimpleMime('offers-12@example.com', 'Offers 12') },
+        ],
+        searchUidsByFromAndSince: async () => [],
+        appendSent: async () => undefined,
+      })
+
+      const page = await getImapChannelAdapter().fetchHistory!({
+        conversationId: 'alice@example.com',
+        credentials,
+        channelState: { folders: { Offers: { uidValidity: 7, uidNext: 12 } } },
+        inboundSources: ['Offers'],
+        scope: { tenantId: 't', organizationId: 'o' },
+      })
+      expect(page.messages.map((m) => m.externalMessageId)).toEqual(['offers-12@example.com'])
+      expect(page.hasMore).toBe(true)
+      const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as {
+        folders?: Record<string, { uidNext: number }>
+      }
+      expect(nextState.folders?.Offers?.uidNext).toBe(13)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
 })

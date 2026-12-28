@@ -192,7 +192,11 @@ async function writeDeadLetterRecord(
 }
 
 async function insertDeadLetter(em: EntityManager, record: DeadLetterRecordInput): Promise<void> {
-  const { scope, channel, externalMessageId, externalUid, errorClass, errorMessage, rawBody } = record
+  const { scope, channel, rawBody } = record
+  const externalMessageId = record.externalMessageId ? stripNulBytes(record.externalMessageId) : null
+  const externalUid = record.externalUid ? stripNulBytes(record.externalUid) : null
+  const errorClass = stripNulBytes(record.errorClass)
+  const errorMessage = stripNulBytes(record.errorMessage)
   if (externalMessageId) {
     const existing = await findOneWithDecryption(
       em,

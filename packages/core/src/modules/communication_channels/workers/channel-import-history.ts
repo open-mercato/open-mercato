@@ -438,9 +438,9 @@ export default async function handle(
             if (processedCount >= maxMessages) break
             logger.warn('permanent inbound parse failure; skipping message during history import', {
               channelId: channel.id,
-              externalMessageId: failed.externalMessageId,
+              externalUid: failed.externalUid ?? null,
               errorClass: failed.errorClass,
-              reason: failed.errorMessage,
+              ...(failed.reason ? { reason: failed.reason } : {}),
             })
             processedCount += 1
           }

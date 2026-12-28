@@ -175,9 +175,9 @@ export default async function handle(
         })
         logger.warn('permanent inbound parse failure for channel', {
           channelId: channel.id,
-          externalMessageId: failed.externalMessageId,
+          externalUid: failed.externalUid ?? null,
           errorClass: failed.errorClass,
-          reason: failed.errorMessage,
+          ...(failed.reason ? { reason: failed.reason } : {}),
         })
       }
       for (const message of messages) {

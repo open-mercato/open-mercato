@@ -344,6 +344,8 @@ export interface FailedInboundMessage {
   errorClass: string
   /** Safe human-readable summary recorded in `channel_ingest_dead_letters.error_message`. */
   errorMessage: string
+  /** Safe enumerated failure reason suitable for structured logs and telemetry (no PII). */
+  reason?: string
   /** Bounded raw MIME / payload preview for dead-letter forensics (encrypted at rest by the hub). */
   rawBody?: string | null
   /** Optional provider metadata (e.g. `{ uid, mailbox }`). */

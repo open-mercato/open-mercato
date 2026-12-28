@@ -177,15 +177,33 @@ describe('parseMailStreamWithTimeout', () => {
     expect(destroy).toHaveBeenCalledTimes(1)
   })
 
-  it('destroys a hanging MailParser stream when the timeout elapses', async () => {
+  it('destroys a hanging MailParser stream and its inner streams (hasFailed, chunkedPassthrough, splitter, active attachment) on timeout', async () => {
     const destroy = jest.fn()
+    const destroyPassthrough = jest.fn()
+    const destroySplitter = jest.fn()
+    const destroyAttachment = jest.fn()
+    let instance!: { hasFailed: boolean }
     class HangingMailParser extends EventEmitter {
-      splitter = new EventEmitter()
+      hasFailed = false
+      chunkedPassthrough = { destroy: destroyPassthrough }
+      splitter = Object.assign(new EventEmitter(), { destroy: destroySplitter })
+      private emittedAttachment = false
+      constructor() {
+        super()
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        instance = this
+      }
       read() {
-        return null
+        if (this.emittedAttachment) return null
+        this.emittedAttachment = true
+        const contentStream = Object.assign(new EventEmitter(), {
+          read: () => null,
+          destroy: destroyAttachment,
+        })
+        return { type: 'attachment', content: contentStream, filename: 'hung.bin', contentType: 'application/octet-stream' }
       }
       end() {
-        // Never emits end or error
+        setImmediate(() => this.emit('readable'))
       }
       destroy() {
         destroy()
@@ -203,6 +221,47 @@ describe('parseMailStreamWithTimeout', () => {
       code: 'mime_parse_timeout',
       transient: false,
     })
+    expect(instance.hasFailed).toBe(true)
+    expect(destroyAttachment).toHaveBeenCalledTimes(1)
+    expect(destroyPassthrough).toHaveBeenCalledTimes(1)
+    expect(destroySplitter).toHaveBeenCalledTimes(1)
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects and tears down streams when an attachment content stream emits an error', async () => {
+    const destroy = jest.fn()
+    const destroySplitter = jest.fn()
+    class FailingAttachmentParser extends EventEmitter {
+      hasFailed = false
+      splitter = Object.assign(new EventEmitter(), { destroy: destroySplitter })
+      private emitted = false
+      read() {
+        if (this.emitted) return null
+        this.emitted = true
+        const contentStream = Object.assign(new EventEmitter(), { read: () => null, destroy: jest.fn() })
+        setImmediate(() => contentStream.emit('error', new Error('corrupt base64')))
+        return { type: 'attachment', content: contentStream, filename: 'bad.bin' }
+      }
+      end() {
+        setImmediate(() => this.emit('readable'))
+      }
+      destroy() {
+        destroy()
+      }
+    }
+
+    await expect(
+      parseMailStreamWithTimeout(
+        Buffer.from('raw', 'utf-8'),
+        FailingAttachmentParser as unknown as MailParserConstructor,
+        { timeoutMs: 5_000 },
+      ),
+    ).rejects.toMatchObject({
+      name: 'MimeParseError',
+      code: 'mime_parse_failed',
+      transient: false,
+    })
+    expect(destroySplitter).toHaveBeenCalledTimes(1)
     expect(destroy).toHaveBeenCalledTimes(1)
   })
 })
@@ -242,6 +301,7 @@ describe('buildFailedInboundMessage', () => {
     expect(failed.externalUid).toBe('10')
     expect(failed.errorClass).toBe('MimeParseError')
     expect(failed.errorMessage).toBe('MIME parser exceeded the 200ms limit')
+    expect(failed.reason).toBe('mime_parse_timeout')
     expect(failed.rawBody).not.toContain('\u0000')
     expect(failed.rawBody).toMatch(/…\[truncated\]$/)
     expect(failed.channelMetadata).toEqual({ uid: 10 })

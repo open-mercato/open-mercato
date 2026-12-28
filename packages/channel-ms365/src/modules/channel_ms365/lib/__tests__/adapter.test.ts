@@ -1881,4 +1881,62 @@ describe('Ms365ChannelAdapter permanent MIME parse failure recovery (#14650)', (
     expect(second.failedMessages).toBeUndefined()
     expect(fetchedIds).toEqual(['ms-poison', 'ms-flaky', 'ms-flaky'])
   })
+
+  it('yields mid-page in fetchHistory when page parse budget expires and resumes without re-fetching consumed messages', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    let now = 1_000_000
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      return tick >= 2 ? now + 25 : now
+    })
+    const fetchedIds: string[] = []
+    try {
+      setGraphMailClient({
+        ...emptyGraph(),
+        continueDelta: async () => ({
+          value: [
+            { id: 'ms-1', receivedDateTime: '2026-09-04T10:01:00.000Z' },
+            { id: 'ms-2', receivedDateTime: '2026-09-04T10:02:00.000Z' },
+          ],
+          deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=done',
+        }),
+        getMessageMime: async (_auth, id) => {
+          fetchedIds.push(id)
+          return buildRawMime(`${id}@example.com`, `Body ${id}`)
+        },
+      })
+
+      const first = await getMs365ChannelAdapter().fetchHistory!({
+        conversationId: 'alice@contoso.com',
+        credentials: userCredentials,
+        channelState: {
+          deltaLink: 'https://graph.microsoft.com/v1.0/delta?$deltatoken=start',
+          deltaFloor: '2026-09-04T10:00:00.000Z',
+          receivedWatermark: '2026-09-04T10:00:00.000Z',
+        },
+        scope,
+      })
+      expect(first.messages.map((m) => m.externalMessageId)).toEqual(['ms-1@example.com'])
+      expect(first.hasMore).toBe(true)
+      const firstState = decodeCursor(first.nextCursor)
+      expect(firstState.pageConsumedIds).toEqual(['ms-1'])
+
+      now = 2_000_000
+      tick = 0
+      const second = await getMs365ChannelAdapter().fetchHistory!({
+        conversationId: 'alice@contoso.com',
+        credentials: userCredentials,
+        channelState: firstState,
+        scope,
+      })
+      expect(second.messages.map((m) => m.externalMessageId)).toEqual(['ms-2@example.com'])
+      expect(second.hasMore).toBe(false)
+      expect(fetchedIds).toEqual(['ms-1', 'ms-2'])
+      expect(decodeCursor(second.nextCursor).deltaLink).toContain('$deltatoken=done')
+    } finally {
+      delete process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS
+      nowSpy.mockRestore()
+    }
+  })
 })

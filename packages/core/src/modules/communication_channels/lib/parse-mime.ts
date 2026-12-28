@@ -34,8 +34,14 @@ export type MimeParseErrorCode = 'mime_parse_timeout' | 'mime_parse_failed'
 export type SanitizedParseFailureReason = MimeParseErrorCode | 'normalize_failed'
 
 interface MailParserStreamLike {
+  hasFailed?: boolean
+  chunkedPassthrough?: {
+    destroy?: (error?: Error) => void
+  }
   splitter?: {
+    prependOnceListener?: (event: 'error', listener: (error: unknown) => void) => void
     once: (event: 'error', listener: (error: unknown) => void) => void
+    destroy?: (error?: Error) => void
   }
   headers?: Map<string, unknown>
   headerLines?: unknown
@@ -148,6 +154,7 @@ interface RawAttachmentNode {
   content?: {
     on: (event: string, listener: (...args: unknown[]) => void) => void
     read: () => Buffer | null
+    destroy?: (error?: Error) => void
   }
   release?: () => void
   contentType?: string
@@ -178,6 +185,7 @@ export function parseMailStreamWithTimeout(
     let settled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let parser: MailParserStreamLike
+    let activeContentStream: RawAttachmentNode['content'] | undefined
 
     const cleanup = () => {
       if (timer !== undefined) {
@@ -187,6 +195,31 @@ export function parseMailStreamWithTimeout(
     }
 
     const destroyQuietly = () => {
+      if (parser) {
+        // Stop MailParser.readData()'s setImmediate loop (`if (this.hasFailed) return false`)
+        // and tear down inner streams that MailParser.destroy() does not propagate to.
+        try {
+          parser.hasFailed = true
+        } catch {
+          // Best-effort teardown.
+        }
+      }
+      try {
+        activeContentStream?.destroy?.()
+      } catch {
+        // Best-effort teardown.
+      }
+      activeContentStream = undefined
+      try {
+        parser?.chunkedPassthrough?.destroy?.()
+      } catch {
+        // Best-effort teardown.
+      }
+      try {
+        parser?.splitter?.destroy?.()
+      } catch {
+        // Best-effort teardown.
+      }
       try {
         parser?.destroy()
       } catch {
@@ -240,10 +273,18 @@ export function parseMailStreamWithTimeout(
       )
     }, timeoutMs)
 
-    parser.splitter?.once('error', (err) => fail(err, 'mime_parse_failed'))
+    const onSplitterError = (err: unknown) => fail(err, 'mime_parse_failed')
+    if (typeof parser.splitter?.prependOnceListener === 'function') {
+      parser.splitter.prependOnceListener('error', onSplitterError)
+    } else {
+      parser.splitter?.once('error', onSplitterError)
+    }
     parser.on('error', (err) => fail(err, 'mime_parse_failed'))
     parser.on('headers', (headers) => {
       mail.headers = headers as ParsedMail['headers']
+      if (parser.headerLines !== undefined) {
+        mail.headerLines = parser.headerLines
+      }
     })
 
     let reading = false
@@ -272,6 +313,7 @@ export function parseMailStreamWithTimeout(
         const chunks: Buffer[] = []
         let chunkLen = 0
         const contentStream = data.content
+        activeContentStream = contentStream
         contentStream.on('error', (err) => fail(err, 'mime_parse_failed'))
         contentStream.on('readable', () => {
           if (settled) return
@@ -282,6 +324,7 @@ export function parseMailStreamWithTimeout(
           }
         })
         contentStream.on('end', () => {
+          if (activeContentStream === contentStream) activeContentStream = undefined
           if (settled) return
           attachment.content = Buffer.concat(chunks, chunkLen)
           data.release?.()
@@ -446,12 +489,14 @@ export function buildFailedInboundMessage(input: BuildFailedInboundMessageInput)
   const errorClass = input.error instanceof Error ? input.error.name : 'Error'
   const rawErrorMessage = input.error instanceof Error ? input.error.message : String(input.error)
   const errorMessage = rawErrorMessage.replace(/\u0000/g, '').slice(0, MAX_FAILED_MESSAGE_ERROR_LENGTH)
+  const { reason } = createSanitizedParseTelemetryError(input.error)
 
   return {
     externalMessageId: input.externalMessageId,
     ...(input.externalUid !== undefined ? { externalUid: input.externalUid } : {}),
     errorClass,
     errorMessage,
+    reason,
     rawBody: truncateRawText(input.rawMessage),
     ...(input.channelMetadata ? { channelMetadata: input.channelMetadata } : {}),
   }
