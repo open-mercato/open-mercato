@@ -1,3 +1,7 @@
 {
-  "wms_sales.optionalRequires.notifications": "Avisar al personal del almacén de las reservas incompletas en pedidos de venta"
+  "wms_sales.errors.ineligibleOrder": "No se puede volver a intentar la reserva de este pedido.",
+  "wms_sales.errors.reservationBusy": "El sistema de inventario está ocupado. Vuelva a intentar la reserva.",
+  "wms_sales.optionalRequires.notifications": "Avisar al personal del almacén de las reservas incompletas en pedidos de venta",
+  "wms_sales.stock.excess": "Exceso reservado para este pedido",
+  "wms_sales.stock.unitMismatch": "Compruebe la conversión a la unidad de stock del almacén."
 }

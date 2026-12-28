@@ -27,9 +27,12 @@ import {
   WorkflowBranchInstance,
   StepInstance,
 } from '../data/entities'
+import { resolveWorkflowDefinitionExecutionUserId } from './definition-grant'
 import { parseDuration } from './duration'
 import { resolveCodeDefinitionForInstance } from './find-definition'
 import { branchToken, rootToken, tokenReadContext } from './execution-token'
+import { excludeNonNormalTransitions } from './route-kinds'
+import { normalizeWorkflowUserId } from './unattended-initiator'
 import type * as eventLoggerModule from './event-logger'
 import type * as stepHandlerModule from './step-handler'
 import type * as transitionHandlerModule from './transition-handler'
@@ -220,6 +223,8 @@ async function loadDefinitionForInstance(
   em: EntityManager,
   instance: WorkflowInstance
 ): Promise<WorkflowDefinition | null> {
+  // Preserve soft-deleted definitions for in-flight pinned instances (matching
+  // findDefinitionForInstance) while keeping tenant/org scoping and decryption.
   const stored = await findOneWithDecryption(
     em as PostgreSqlEntityManager,
     WorkflowDefinition,
@@ -227,7 +232,6 @@ async function loadDefinitionForInstance(
       id: instance.definitionId,
       tenantId: instance.tenantId,
       organizationId: instance.organizationId,
-      deletedAt: null,
     },
     undefined,
     { tenantId: instance.tenantId, organizationId: instance.organizationId }
@@ -475,24 +479,76 @@ async function continueAfterConditionWait(
 ): Promise<void> {
   const { instance, definition, stepInstance, branch, userId } = params
 
+  const eventLogger = container.resolve<typeof eventLoggerModule>('eventLogger')
   const transitionHandler = container.resolve<typeof transitionHandlerModule>('transitionHandler')
   const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
 
+  const fallbackActorUserId =
+    normalizeWorkflowUserId(userId) ??
+    normalizeWorkflowUserId(instance.metadata?.initiatedBy) ??
+    undefined
+  const actorUserId =
+    (await resolveWorkflowDefinitionExecutionUserId(
+      em as unknown as PostgreSqlEntityManager,
+      definition,
+      fallbackActorUserId,
+    )) ?? undefined
+
   if (branch) {
-    await workflowExecutor.executeWorkflow(em, container, instance.id, { userId })
+    await workflowExecutor.executeWorkflow(em, container, instance.id, { userId: actorUserId })
     return
   }
 
-  const autoTransitions = ((definition.definition?.transitions ?? []) as Array<Record<string, unknown>>).filter(
-    (transition) => transition.fromStepId === stepInstance.stepId && transition.trigger === 'auto'
-  )
+  const outgoingNormal = excludeNonNormalTransitions(
+    (definition.definition?.transitions ?? []) as Array<Record<string, unknown>>,
+  ).filter((transition) => transition.fromStepId === stepInstance.stepId)
+  const autoTransitions = outgoingNormal.filter((transition) => transition.trigger === 'auto')
+  const hasManualTransition = outgoingNormal.some((transition) => transition.trigger === 'manual')
+
+  const parkNoValidTransition = async (reasonDetail: string): Promise<void> => {
+    if (hasManualTransition) {
+      await em.flush()
+      return
+    }
+    const parkAt = new Date()
+    const previousStatus = instance.status
+    instance.status = 'PAUSED'
+    instance.pausedAt = parkAt
+    instance.errorMessage = reasonDetail
+    instance.metadata = {
+      ...(instance.metadata || {}),
+      attention: {
+        reason: 'NO_VALID_TRANSITION',
+        stepId: stepInstance.stepId,
+        error: reasonDetail,
+        at: parkAt.toISOString(),
+      },
+    }
+    instance.updatedAt = parkAt
+    await em.flush()
+    await eventLogger.logWorkflowEvent(em, {
+      workflowInstanceId: instance.id,
+      stepInstanceId: stepInstance.id,
+      eventType: 'ERROR_PARKED',
+      eventData: {
+        stepId: stepInstance.stepId,
+        reason: 'NO_VALID_TRANSITION',
+        error: reasonDetail,
+        source: 'condition',
+      },
+      userId: actorUserId,
+      tenantId: instance.tenantId,
+      organizationId: instance.organizationId,
+    })
+    await emitInstanceParkTransition(em, instance, previousStatus)
+  }
 
   if (autoTransitions.length === 0) {
-    await em.flush()
+    await parkNoValidTransition(`No outgoing automatic transition from WAIT_FOR_CONDITION step "${stepInstance.stepId}"`)
     return
   }
 
-  const transitionContext = { container, workflowContext: instance.context, userId }
+  const transitionContext = { container, workflowContext: instance.context, userId: actorUserId }
 
   const validTransitions = await transitionHandler.findValidTransitions(
     em,
@@ -503,7 +559,7 @@ async function continueAfterConditionWait(
   const firstValidTransition = validTransitions.find((candidate) => candidate.isValid)
 
   if (!firstValidTransition || !firstValidTransition.transition) {
-    await em.flush()
+    await parkNoValidTransition(`No valid outgoing automatic transition from WAIT_FOR_CONDITION step "${stepInstance.stepId}"`)
     return
   }
 
@@ -537,7 +593,7 @@ async function continueAfterConditionWait(
     }
   }
 
-  await workflowExecutor.executeWorkflow(em, container, instance.id, { userId })
+  await workflowExecutor.executeWorkflow(em, container, instance.id, { userId: actorUserId })
 }
 
 /**
@@ -740,6 +796,12 @@ export async function evaluateWaitCondition(
     if (!claimed) return { outcome: 'noop', reason: CLAIMED_BY_CONCURRENT_DELIVERY }
 
     if (failureMessage !== null) {
+      if (waiter.branch) {
+        const { cancelSiblings } = await import('./parallel-handler')
+        if (typeof cancelSiblings === 'function') {
+          await cancelSiblings(em, instance, waiter.branch)
+        }
+      }
       const workflowExecutor = container.resolve<typeof workflowExecutorModule>('workflowExecutor')
       await workflowExecutor.completeWorkflow(em, container, instance.id, 'FAILED', { error: failureMessage })
     } else {

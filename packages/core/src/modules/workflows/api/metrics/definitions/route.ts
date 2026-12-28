@@ -17,11 +17,13 @@
  * from a live one, and `computedAt` so they can tell how old.
  */
 
+import { reportErrorSafely } from '../../../lib/report-error-safely'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth } from '../../../lib/route-context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
@@ -39,7 +41,7 @@ import {
   type WorkflowRollupWindowKey,
 } from '../../../lib/metrics/definition-metrics'
 import {
-  computeDefinitionMetrics,
+  computeDefinitionMetricsBatch,
   type MetricsReadScope,
 } from '../../../lib/metrics/rollup-service'
 
@@ -91,11 +93,11 @@ function parseWorkflowIds(rawValue: string): string[] {
   )
 }
 
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
     const em = container.resolve('em') as EntityManager
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -149,29 +151,33 @@ export async function GET(request: NextRequest) {
 
     const freshestByWorkflowId = new Map<string, WorkflowDefinitionMetricRollup>()
     if (singleOrganizationId) {
-      const storedRows = await em.find(
+      const storedRows = await findWithDecryption(
+        em,
         WorkflowDefinitionMetricRollup,
         {
           tenantId,
           organizationId: singleOrganizationId,
           workflowId: { $in: workflowIds },
           windowKey,
+          computedAt: { $gte: new Date(now.getTime() - ROLLUP_FRESHNESS_MS), $lte: now },
+          windowEnd: { $gte: new Date(windowEndMs - ROLLUP_FRESHNESS_MS), $lte: windowEnd },
         },
-        { orderBy: { computedAt: 'DESC' } },
+        { orderBy: { computedAt: 'DESC' }, limit: workflowIds.length * 3 },
+        { tenantId, organizationId: singleOrganizationId },
       )
       for (const row of storedRows) {
         if (!freshestByWorkflowId.has(row.workflowId)) freshestByWorkflowId.set(row.workflowId, row)
       }
     }
 
-    const data: MetricsItem[] = []
+    const storedItems = new Map<string, MetricsItem>()
     for (const workflowId of workflowIds) {
       const stored = freshestByWorkflowId.get(workflowId)
       const isFresh = stored ? now.getTime() - stored.computedAt.getTime() <= ROLLUP_FRESHNESS_MS : false
       const validated = stored && isFresh ? workflowDefinitionMetricsSchema.safeParse(stored.metrics) : null
 
       if (stored && validated?.success) {
-        data.push({
+        storedItems.set(workflowId, {
           workflowId,
           window: windowKey,
           windowStart: stored.windowStart.toISOString(),
@@ -180,15 +186,19 @@ export async function GET(request: NextRequest) {
           source: 'rollup',
           metrics: validated.data,
         })
-        continue
       }
+    }
 
-      const metrics = await computeDefinitionMetrics(em, readScope, {
-        workflowId,
-        windowStart,
-        windowEnd,
-      })
-      data.push({
+    const missingIds = workflowIds.filter(id => !storedItems.has(id))
+    const liveMetrics = missingIds.length
+      ? await computeDefinitionMetricsBatch(em, readScope, { workflowIds: missingIds, windowStart, windowEnd })
+      : null
+    const data = workflowIds.map((workflowId): MetricsItem => {
+      const stored = storedItems.get(workflowId)
+      if (stored) return stored
+      const metrics = liveMetrics?.get(workflowId)
+      if (!metrics) throw new Error('Workflow metrics batch omitted a requested definition')
+      return {
         workflowId,
         window: windowKey,
         windowStart: windowStart.toISOString(),
@@ -196,12 +206,12 @@ export async function GET(request: NextRequest) {
         computedAt: now.toISOString(),
         source: 'live',
         metrics,
-      })
-    }
-
+      }
+    })
     return NextResponse.json({ data })
   } catch (error) {
     logger.error('Error reading workflow definition metrics', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.metrics_definitions.get' })
     return NextResponse.json({ error: 'Failed to read workflow definition metrics' }, { status: 500 })
   }
 }

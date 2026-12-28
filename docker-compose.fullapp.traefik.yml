@@ -82,7 +82,7 @@ services:
       - "traefik.docker.network=mercato-network-${DEPLOY_ENV:-local}-v2"
       # Platform router — known operator hostnames bypass the domain-check
       # middleware. Configure PLATFORM_PRIMARY_HOST in the deployment env.
-      - "traefik.http.routers.platform.rule=Host(`${PLATFORM_PRIMARY_HOST:-openmercato.com}`)"
+      - "traefik.http.routers.platform.rule=Host(`${PLATFORM_PRIMARY_HOST:?PLATFORM_PRIMARY_HOST must be set when the traefik overlay is used}`)"
       - "traefik.http.routers.platform.priority=100"
       - "traefik.http.routers.platform.entrypoints=websecure"
       - "traefik.http.routers.platform.tls=true"

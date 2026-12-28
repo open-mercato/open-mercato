@@ -38,6 +38,7 @@ type Row = {
   createdAt: Date
   updatedAt: Date
   deletedAt: Date | null
+  inputModeration: boolean | null
   loopDisabled: boolean | null
   loopMaxSteps: number | null
   loopMaxToolCalls: number | null
@@ -102,6 +103,7 @@ function mockEm() {
         createdAt: new Date(),
         updatedAt: new Date(),
         deletedAt: data.deletedAt ?? null,
+        inputModeration: data.inputModeration ?? null,
         loopDisabled: data.loopDisabled ?? null,
         loopMaxSteps: data.loopMaxSteps ?? null,
         loopMaxToolCalls: data.loopMaxToolCalls ?? null,
@@ -117,6 +119,7 @@ function mockEm() {
       em.__pendingRemove = row
       return em
     },
+    execute: jest.fn().mockResolvedValue([]),
     transactional: async (fn: (tx: any) => Promise<unknown>) => {
       return fn(em)
     },
@@ -616,4 +619,18 @@ describe('runtime override optimistic versions', () => {
     expect((await repository.getExact(scope))?.modelId).toBe('gpt-4o')
     expect((await repository.getExact(scope))?.baseUrl).toBeNull()
   })
+})
+
+it('inherits the tenant model for policy-only rows and keeps independent controls on clear', async () => {
+  const repository = new AiAgentRuntimeOverrideRepository(mockEm())
+  const scope = { tenantId: 't1', organizationId: 'o1' }
+  const agentId = 'catalog.assistant'
+  await repository.upsertDefault({ providerId: 'openai', modelId: 'tenant' }, scope)
+  await repository.upsertDefault({ agentId, loopDisabled: true, inputModeration: true, modelId: 'custom' }, scope)
+  expect((await repository.getDefault({ ...scope, agentId }))?.providerId).toBe('openai')
+  await repository.clearDefault({ ...scope, agentId })
+  expect(await repository.getExact({ ...scope, agentId })).toMatchObject({
+    loopDisabled: true, inputModeration: true, modelId: null, providerId: null,
+  })
+  expect((await repository.getDefault({ ...scope, agentId }))?.modelId).toBe('tenant')
 })

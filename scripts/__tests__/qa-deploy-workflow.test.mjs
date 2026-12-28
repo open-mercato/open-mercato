@@ -60,7 +60,9 @@ test('QA dispatch passes inputs as data and keeps PR association optional', () =
   }
   assert.equal(workflow.concurrency.group, 'dokploy-${{ github.event.inputs.slot }}')
   assert.equal(workflow.concurrency['cancel-in-progress'], false)
-  assert.deepEqual(workflow.permissions, {
+  assert.deepEqual(workflow.permissions, { contents: 'read' })
+  assert.equal(workflow.jobs.deploy.environment, 'dokploy-qa')
+  assert.deepEqual(workflow.jobs.deploy.permissions, {
     contents: 'read', packages: 'write', 'pull-requests': 'write', issues: 'write', actions: 'read',
   })
   const dokployEnv = {
@@ -137,13 +139,68 @@ test('QA labels and comments use literal values and the cleanup workflow reads t
   })
   assert.equal(comments.length, 1)
 
-  const cleanup = Object.values(readWorkflow('qa-stop-on-merge').jobs)
-    .flatMap((job) => job.steps)
-    .find((step) => step.id === 'expected')
-  assert.ok(cleanup)
-  const outputs = new Map()
-  const core = { info() {}, setOutput: (key, value) => outputs.set(key, value) }
-  const cleanupScript = cleanup.with.script.replace('${{ steps.slot.outputs.slot }}', env.QA_SLOT)
-  await vm.runInNewContext(`(async () => { ${cleanupScript} })()`, { context, github, core })
-  assert.deepEqual([...outputs], [['image', env.QA_IMAGE]])
+  const posted = { ...comments[0], user: { login: 'github-actions[bot]', type: 'Bot' } }
+  assert.deepEqual(await readExpectedImage([posted], env.QA_SLOT), { image: env.QA_IMAGE, failures: [] })
+})
+
+const stopWorkflow = readWorkflow('qa-stop-on-merge')
+
+async function readExpectedImage(comments, slot) {
+  const step = stopWorkflow.jobs['stop-qa'].steps.find((candidate) => candidate.id === 'expected')
+  assert.deepEqual(step.env, { SLOT: '${{ needs.detect-slot.outputs.slot }}' })
+  const failures = []
+  let image
+  await vm.runInNewContext(`(async () => { ${step.with.script} })()`, {
+    context: { repo: { owner: 'example', repo: 'mercato' }, payload: { pull_request: { number: 123 } } },
+    github: { rest: { issues: {} }, paginate: async () => comments },
+    core: {
+      info() {},
+      setOutput: (key, value) => { if (key === 'image') image = value },
+      setFailed: (message) => failures.push(message),
+    },
+    process: { env: { SLOT: slot } },
+  })
+  return { image, failures }
+}
+
+test('QA cleanup ignores deployment markers that the deploy workflow did not post', async () => {
+  const marker = (image, user) => ({ user, body: `<!-- dokploy-qa slot=qa2 image=${image} -->` })
+  const deployed = marker('ghcr.io/example/mercato:qa2-real', { login: 'github-actions[bot]', type: 'Bot' })
+  const spoofed = [
+    marker('ghcr.io/example/mercato:qa2-forged', { login: 'someone', type: 'User' }),
+    marker('ghcr.io/example/mercato:qa2-forged', { login: 'github-actions[bot]', type: 'User' }),
+    marker('ghcr.io/example/mercato:qa2-forged', { login: 'other-app[bot]', type: 'Bot' }),
+    marker('ghcr.io/example/mercato:qa2-forged', null),
+  ]
+
+  assert.deepEqual(await readExpectedImage([deployed, ...spoofed], 'qa2'), {
+    image: 'ghcr.io/example/mercato:qa2-real',
+    failures: [],
+  })
+  const withoutDeployment = await readExpectedImage(spoofed, 'qa2')
+  assert.equal(withoutDeployment.image, undefined)
+  assert.equal(withoutDeployment.failures.length, 1)
+})
+
+test('QA cleanup keeps the Dokploy key behind the environment and never checks out code', () => {
+  assert.deepEqual(stopWorkflow.on, { pull_request_target: { types: ['closed'] } })
+  assert.deepEqual(stopWorkflow.permissions, { contents: 'read', 'pull-requests': 'read', issues: 'read' })
+  assert.deepEqual(Object.keys(stopWorkflow.jobs), ['detect-slot', 'stop-qa'])
+
+  const { 'detect-slot': detect, 'stop-qa': stop } = stopWorkflow.jobs
+  assert.equal(detect.if, '${{ !github.event.repository.fork }}')
+  assert.equal(detect.environment, undefined)
+  assert.doesNotMatch(JSON.stringify(detect), /\bsecrets\b/)
+  assert.equal(stop.needs, 'detect-slot')
+  assert.equal(stop.if, "${{ needs.detect-slot.outputs.slot != '' }}")
+  assert.equal(stop.environment, 'dokploy-qa')
+
+  for (const job of [detect, stop]) {
+    assert.equal(job.permissions, undefined)
+    for (const step of job.steps) {
+      assert.doesNotMatch(step.uses ?? '', /^actions\/checkout@/)
+      assert.doesNotMatch(step.run ?? '', /\$\{\{|\bgit (?:clone|fetch|checkout)\b|\bgh pr checkout\b/)
+      assert.doesNotMatch(step.with?.script ?? '', /\$\{\{/)
+    }
+  }
 })

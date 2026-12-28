@@ -241,7 +241,7 @@ describe('CalendarEventEditor catalog host', () => {
     const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0]?.[1].body) as Record<string, unknown>
     expect(payload.interactionType).toBe('Site Visit')
     expect(payload.enforceSelectableType).toBe(true)
-    expect(payload.durationMinutes).toBeNull()
+    expect(payload).not.toHaveProperty('durationMinutes')
     expect(payload.location).toBeNull()
   })
 
@@ -393,6 +393,28 @@ describe('CalendarEventEditor catalog host', () => {
     } else {
       expect(payload).not.toHaveProperty('timezone')
       expect(payload).not.toHaveProperty('allDay')
+    }
+  })
+
+  it('submits a title-only series edit without a schedule or attendee response reset', async () => {
+    catalogState = { status: 'ready', items: [meetingType] }
+    const master = mapInteractionToCalendarItem({
+      id: 'series', title: 'Review', interactionType: 'meeting', status: 'completed',
+      scheduledAt: '2026-03-23T09:00:00.000Z', durationMinutes: 60, timezone: 'Europe/Warsaw',
+      recurrenceRule: 'FREQ=WEEKLY;COUNT=3', participants: [{ email: 'guest@example.org', status: 'accepted' }],
+    }, {})!
+    const item = { ...master, isRecurringOccurrence: true, start: new Date('2026-03-30T08:00:00Z'), end: new Date('2026-03-30T09:00:00Z') }
+    renderWithProviders(<CalendarEventEditor open mode="edit" item={item} onOpenChange={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save event' })).not.toBeDisabled())
+    const props = crudPropsMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    const initialValues = props.initialValues as Record<string, unknown>
+    expect(initialValues).toMatchObject({ date: '2026-03-23', startTime: '10:00', endTime: '11:00' })
+    const submit = props.onSubmit as (values: Record<string, unknown>) => Promise<void>
+    await act(async () => { await submit({ ...initialValues, title: 'Renamed' }) })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0]?.[1].body) as Record<string, unknown>
+    expect(payload).toMatchObject({ title: 'Renamed', id: 'series' })
+    for (const key of ['date', 'time', 'timezone', 'scheduledAt', 'allDay', 'durationMinutes', 'recurrenceRule', 'recurrenceEnd', 'status', 'participants']) {
+      expect(payload).not.toHaveProperty(key)
     }
   })
 

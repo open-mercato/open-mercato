@@ -43,6 +43,9 @@ export async function resolveLowStockVariantIds(
         b.warehouse_id,
         sum(
           case when l.type in (${nonReservablePlaceholders}) then 0
+          when l.id is null or l.deleted_at is not null or w.id is null or not w.is_active or w.deleted_at is not null then 0
+          when b.lot_id is not null and (lot.id is null or lot.deleted_at is not null
+            or lot.status <> 'available' or lot.expires_at <= now()) then 0
           else
             coalesce(b.quantity_on_hand, 0)
             - coalesce(b.quantity_reserved, 0)
@@ -54,6 +57,14 @@ export async function resolveLowStockVariantIds(
         on l.id = b.location_id
        and l.organization_id = b.organization_id
        and l.tenant_id = b.tenant_id
+      left join wms_warehouses w
+        on w.id = b.warehouse_id
+       and w.organization_id = b.organization_id
+       and w.tenant_id = b.tenant_id
+      left join wms_inventory_lots lot
+        on lot.id = b.lot_id
+       and lot.organization_id = b.organization_id
+       and lot.tenant_id = b.tenant_id
       where b.organization_id = ?
         and b.tenant_id = ?
         and b.deleted_at is null
