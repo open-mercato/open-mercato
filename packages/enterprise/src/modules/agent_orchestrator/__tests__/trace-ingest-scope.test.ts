@@ -3,7 +3,7 @@ import { Organization } from '@open-mercato/core/modules/directory/data/entities
 import { traceIngestSchema, TRACE_INGEST_MAX_COST_MINOR } from '../data/validators'
 import { assertTraceIngestOrganization, assertTraceIngestRun } from '../lib/trace/ingestScope'
 import { withTraceIngestAuthority } from '../lib/trace/ingestAuthority'
-import { AgentRun } from '../data/entities'
+import { AgentEvalAssertion, AgentRun } from '../data/entities'
 import type { IngestScope, IngestTraceOptions } from '../lib/trace/traceIngestionService'
 import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -18,6 +18,7 @@ jest.mock('../lib/trace/traceIngestionService', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (em: EntityManager, entity: typeof Organization, filter: { id: string }) => em.findOne(entity, filter),
+  findWithDecryption: (em: EntityManager, entity: typeof AgentEvalAssertion, filter: Record<string, unknown>) => em.find(entity, filter),
 }))
 jest.mock('../lib/trace/artifactStore', () => ({
   createArtifactResultOffloader: () => undefined,
