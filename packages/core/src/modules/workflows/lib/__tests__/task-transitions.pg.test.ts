@@ -189,8 +189,8 @@ describePostgres('persisted workflow task transitions', () => {
 
     const container = { resolve: () => ({ logWorkflowEvent }) } as unknown as AwilixContainer
     const deadlineAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
-    const fireAt1 = new Date(Date.now() + 30 * 60 * 1000).toISOString()
-    const fireAt2 = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    const fireAt1 = new Date(Date.now() - 2 * 60 * 1000).toISOString()
+    const fireAt2 = new Date(Date.now() - 60 * 1000).toISOString()
 
     jest.mocked(emitWorkflowsEvent).mockClear()
 

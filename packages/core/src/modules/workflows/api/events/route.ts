@@ -5,12 +5,14 @@
  * - GET /api/workflows/events - List all workflow events with filtering and pagination
  */
 
+import { reportErrorSafely } from '../../lib/report-error-safely'
+import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getWorkflowListPageBounds } from '../../data/pagination'
 import { workflowEventPageSchema } from '../../data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth } from '../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -22,7 +24,7 @@ const logger = createLogger('workflows')
 
 export const metadata = {
   requireAuth: true,
-  requireFeatures: ['workflows.instances.view'],
+  requireFeatures: ['workflows.events.view'],
 }
 
 /**
@@ -30,11 +32,11 @@ export const metadata = {
  *
  * List all workflow events with filtering and pagination
  */
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
     const em = container.resolve<EntityManager>('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -55,7 +57,7 @@ export async function GET(request: NextRequest) {
     const rbacService = container.resolve('rbacService')
     const hasPermission = await rbacService.userHasAllFeatures(
       auth.sub,
-      ['workflows.instances.view'],
+      ['workflows.events.view'],
       { tenantId, organizationId: orgFilter.rbacOrganizationId }
     )
 
@@ -90,6 +92,14 @@ export async function GET(request: NextRequest) {
     const sortField = searchParams.get('sortField') || 'occurredAt'
     const sortDir = (searchParams.get('sortDir') || 'desc').toLowerCase() as 'asc' | 'desc'
 
+    if (!['occurredAt', 'eventType', 'id', 'workflowInstanceId', 'userId'].includes(sortField)
+      || !['asc', 'desc'].includes(sortDir)
+      || [occurredAtFrom, occurredAtTo].some(value => value !== null && !Number.isFinite(Date.parse(value)))
+      || (occurredAtFrom && occurredAtTo && Date.parse(occurredAtFrom) > Date.parse(occurredAtTo))
+      || [workflowInstanceId, userId].some(value => value && !z.guid().safeParse(value).success)) {
+      return NextResponse.json({ error: 'Invalid workflow event filters' }, { status: 400 })
+    }
+
     // Build where clause
     const where: any = {
       tenantId,
@@ -119,23 +129,20 @@ export async function GET(request: NextRequest) {
     }
 
     // Query events
-    const [events, total] = await em.findAndCount(
-      WorkflowEvent,
-      where,
-      {
+    const [events, total] = await findAndCountWithDecryption(em, WorkflowEvent, where, {
         orderBy: { [sortField]: sortDir, id: sortDir },
         limit: pageSize,
         offset,
-      }
-    )
+      }, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })
 
     // Fetch related workflow instances for display
     const instanceIds = [...new Set(events.map(e => e.workflowInstanceId))]
-    const instances = await em.find(WorkflowInstance, {
+    const instances = await findWithDecryption(em, WorkflowInstance, {
+      deletedAt: null,
       id: { $in: instanceIds },
       tenantId,
       ...orgFilter.where,
-    })
+    }, undefined, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })
 
     const instanceMap = new Map(instances.map(i => [i.id, i]))
 
@@ -167,6 +174,7 @@ export async function GET(request: NextRequest) {
     })
   } catch (error) {
     logger.error('Error getting workflow events', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.events.get' })
     return NextResponse.json(
       { error: 'Failed to get workflow events' },
       { status: 500 }
@@ -188,7 +196,7 @@ export const openApi = {
         userId: z.string().optional(),
         occurredAtFrom: z.string().datetime().optional(),
         occurredAtTo: z.string().datetime().optional(),
-        sortField: z.enum(['occurredAt', 'eventType']).default('occurredAt').optional(),
+        sortField: z.enum(['occurredAt', 'eventType', 'id', 'workflowInstanceId', 'userId']).default('occurredAt').optional(),
         sortDir: z.enum(['asc', 'desc']).default('desc').optional(),
       }),
       responses: [

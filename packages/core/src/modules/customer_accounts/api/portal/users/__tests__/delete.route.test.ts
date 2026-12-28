@@ -18,16 +18,19 @@ const mockSoftDelete = jest.fn(async () => undefined)
 const mockRevokeAllUserSessions = jest.fn(async () => undefined)
 const mockEmitCustomerAccountsEvent = jest.fn().mockResolvedValue(undefined)
 
+const mockInvalidateUserCache = jest.fn(async () => undefined)
+
 const em = {
   findOne: jest.fn(),
   find: jest.fn(),
   nativeUpdate: jest.fn(async () => 1),
+  transactional: jest.fn(async (work: (manager: typeof em) => Promise<unknown>) => work(em)),
 }
 
 const container = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return em
-    if (token === 'customerRbacService') return { loadAcl: mockLoadAcl, invalidateUserCache: jest.fn(async () => undefined) }
+    if (token === 'customerRbacService') return { loadAcl: mockLoadAcl, invalidateUserCache: mockInvalidateUserCache }
     if (token === 'customerUserService') return { softDelete: mockSoftDelete }
     if (token === 'customerSessionService') return { revokeAllUserSessions: mockRevokeAllUserSessions }
     throw new Error(`Unexpected token: ${token}`)
@@ -82,7 +85,7 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
     mockFindWithDecryption.mockResolvedValue([])
     mockLoadAcl.mockImplementation(async (userId: string) => {
       if (userId === callerId) {
-        return { isPortalAdmin: false, features: ['portal.users.manage'] }
+        return { isPortalAdmin: false, features: ['portal.users.manage', 'portal.orders.view'] }
       }
       return { isPortalAdmin: false, features: ['portal.orders.view'] }
     })
@@ -134,9 +137,21 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
   })
 
   it('allows a non-portal-admin manager to delete a regular user holding only assignable roles', async () => {
+    const targetRecord = {
+      id: targetUserId,
+      email: 'target@example.com',
+      tenantId,
+      organizationId,
+      customerEntityId,
+    }
+    mockFindOneWithDecryption.mockResolvedValueOnce(targetRecord)
     mockFindWithDecryption.mockResolvedValueOnce([
       { role: { id: buyerRoleId, slug: 'buyer', customerAssignable: true } },
     ])
+    mockSoftDelete.mockImplementationOnce(async () => {
+      // Simulate MikroORM shared identity-map anonymization mutating the managed entity in place
+      targetRecord.email = `erased+${targetUserId}@erased.invalid`
+    })
 
     const res = await DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
 
@@ -152,12 +167,13 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
         organizationId,
         deletedAt: null,
       },
-      undefined,
+      expect.objectContaining({ refresh: true }),
       { tenantId, organizationId },
     )
     expect(em.findOne).not.toHaveBeenCalled()
-    expect(mockSoftDelete).toHaveBeenCalledWith(targetUserId, { tenantId, organizationId })
+    expect(mockSoftDelete).toHaveBeenCalledWith(targetUserId, { tenantId, organizationId }, { ownerTx: em })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
+    expect(mockInvalidateUserCache).toHaveBeenCalledWith(targetUserId, tenantId)
     expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
       'customer_accounts.user.deleted',
       { id: targetUserId, email: 'target@example.com', tenantId, organizationId },
@@ -273,12 +289,107 @@ describe('DELETE /api/customer_accounts/portal/users/[id] (#9121)', () => {
         organizationId,
         deletedAt: null,
       },
-      undefined,
+      expect.objectContaining({ refresh: true }),
       { tenantId, organizationId },
     )
     expect(em.findOne).not.toHaveBeenCalled()
-    expect(mockSoftDelete).toHaveBeenCalledWith(targetUserId, { tenantId, organizationId })
+    expect(mockSoftDelete).toHaveBeenCalledWith(targetUserId, { tenantId, organizationId }, { ownerTx: em })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(targetUserId)
+    expect(mockInvalidateUserCache).toHaveBeenCalledWith(targetUserId, tenantId)
+  })
+
+  it('refuses (403) deleting a colleague holding an active role in a sibling organization (#13952)', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([
+      {
+        role: {
+          id: buyerRoleId,
+          slug: 'sibling_org_role',
+          organizationId: '99999999-9999-4999-8999-999999999999',
+          customerAssignable: true,
+        },
+      },
+    ])
+
+    const res = await DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot delete a user with protected roles' })
+    expect(mockSoftDelete).not.toHaveBeenCalled()
+  })
+
+  it('refuses (403) deleting a colleague holding an org-scoped portal_admin:<orgId> role (#13952)', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([
+      {
+        role: {
+          id: portalAdminRoleId,
+          slug: `portal_admin:${organizationId}`,
+          organizationId,
+          customerAssignable: true,
+        },
+      },
+    ])
+
+    const res = await DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot delete a user with protected roles' })
+    expect(mockSoftDelete).not.toHaveBeenCalled()
+  })
+
+  it('refuses (403) deleting a colleague when CustomerUserAcl is restrictive but CustomerRoleAcl grants higher features (#13952)', async () => {
+    mockFindWithDecryption
+      .mockResolvedValueOnce([{ role: { id: buyerRoleId, slug: 'buyer', organizationId, customerAssignable: true } }])
+      .mockResolvedValueOnce([{ role: buyerRoleId, isPortalAdmin: false, featuresJson: ['portal.quotes.manage'] }])
+    mockLoadAcl.mockImplementation(async (userId: string) => {
+      if (userId === callerId) {
+        return { isPortalAdmin: false, features: ['portal.users.manage', 'portal.orders.view'] }
+      }
+      return { isPortalAdmin: false, features: ['portal.orders.view'] }
+    })
+
+    const res = await DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot delete a user with permissions you do not hold' })
+    expect(mockSoftDelete).not.toHaveBeenCalled()
+  })
+
+  it('refuses (403) deleting a colleague with permissions the caller does not hold (#13952)', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { role: { id: buyerRoleId, slug: 'buyer', customerAssignable: true } },
+    ])
+    mockLoadAcl.mockImplementation(async (userId: string) => {
+      if (userId === callerId) {
+        return { isPortalAdmin: false, features: ['portal.users.manage', 'portal.orders.view'] }
+      }
+      return { isPortalAdmin: false, features: ['portal.orders.view', 'portal.quotes.manage'] }
+    })
+
+    const res = await DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot delete a user with permissions you do not hold' })
+    expect(mockSoftDelete).not.toHaveBeenCalled()
+    expect(mockRevokeAllUserSessions).not.toHaveBeenCalled()
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+  })
+
+  it('refuses (403) deleting a colleague holding a wildcard feature when caller only holds a concrete feature (#13952)', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { role: { id: buyerRoleId, slug: 'orders_manager', customerAssignable: true } },
+    ])
+    mockLoadAcl.mockImplementation(async (userId: string) => {
+      if (userId === callerId) {
+        return { isPortalAdmin: false, features: ['portal.users.manage', 'portal.orders.view'] }
+      }
+      return { isPortalAdmin: false, features: ['portal.orders.*'] }
+    })
+
+    const res = await DELETE(makeDeleteRequest(), { params: { id: targetUserId } })
+
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ ok: false, error: 'Cannot delete a user with permissions you do not hold' })
+    expect(mockSoftDelete).not.toHaveBeenCalled()
   })
 
   it('still rejects self-deletion with 400', async () => {

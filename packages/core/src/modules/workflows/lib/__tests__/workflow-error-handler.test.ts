@@ -32,7 +32,7 @@ jest.mock('@open-mercato/queue', () => ({
 }))
 jest.mock('../../../business_rules/lib/rule-evaluator')
 jest.mock('../../../business_rules/lib/rule-engine')
-jest.mock('../activity-executor')
+jest.mock('../activity-executor', () => ({ getActivityQueue: () => ({ enqueue }) }))
 jest.mock('../step-handler')
 jest.mock('../compensation-handler', () => ({
   compensateWorkflow: jest.fn(),

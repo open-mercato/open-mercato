@@ -32,7 +32,7 @@ jest.mock('node:http', () => {
   return { ...actual, createServer: jest.fn(actual.createServer) }
 })
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({
+  createRequestContainer: async () => ({ dispose: jest.fn().mockResolvedValue(undefined),
     resolve: (key: string) => {
       if (key === 'em') return mockBaseEm
       if (key === 'accessLogService') {
@@ -431,8 +431,8 @@ describe('MCP development server per-request authentication (#2670)', () => {
     const secondEm = (mockAuthenticateMcpRequest.mock.calls[2][1] as { resolve: (name: string) => unknown }).resolve('em')
 
     expect(mockBaseEmFork).toHaveBeenCalledTimes(2)
-    expect(mockBaseEmFork).toHaveBeenNthCalledWith(1, { clear: true })
-    expect(mockBaseEmFork).toHaveBeenNthCalledWith(2, { clear: true })
+    expect(mockBaseEmFork).toHaveBeenNthCalledWith(1, { clear: true, freshEventManager: true })
+    expect(mockBaseEmFork).toHaveBeenNthCalledWith(2, { clear: true, freshEventManager: true })
     expect(secondEm).not.toBe(firstEm)
   })
 })

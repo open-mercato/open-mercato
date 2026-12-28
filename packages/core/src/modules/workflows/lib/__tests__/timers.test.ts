@@ -468,7 +468,7 @@ describe('WAIT_FOR_TIMER step', () => {
       ).rejects.toThrow(/not found/i)
     })
 
-    test('loads definition with tenant scope and deletedAt: null', async () => {
+    test('loads definition with tenant scope including pinned soft-deleted versions', async () => {
       const instance = makePausedInstance()
       mockFindOneWithDecryption
         .mockResolvedValueOnce(instance)
@@ -490,7 +490,6 @@ describe('WAIT_FOR_TIMER step', () => {
           id: definitionId,
           tenantId,
           organizationId,
-          deletedAt: null,
         }),
         undefined,
         expect.objectContaining({ tenantId, organizationId }),

@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NextRequest } from 'next/server'
 import { GET as listTasks } from '../tasks/route'
-import { serializeUserTask } from '../tasks/serialize'
+import { serializePortalUserTask, serializeUserTask } from '../tasks/serialize'
 import { userTaskRowSchema } from '../openapi'
 import { UserTask } from '../../data/entities'
 import {
@@ -623,6 +623,10 @@ describe('serializeUserTask', () => {
 
     expect(serialized.remindersSent).toEqual(remindersSent)
     expect(userTaskRowSchema.safeParse(serialized).success).toBe(true)
+
+    const portalSerialized = serializePortalUserTask(makeTask({ remindersSent }))
+    expect(portalSerialized.remindersSent).toBeNull()
+    expect(userTaskRowSchema.safeParse(portalSerialized).success).toBe(true)
   })
 
   test('exposes the reassignment audit and the optimistic-lock version', () => {

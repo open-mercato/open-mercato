@@ -25,8 +25,9 @@ import { z } from 'zod'
 import { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import type { JobContext, QueuedJob } from '@open-mercato/queue'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
 import '../../events'
-import { WorkflowInstance } from '../../data/entities'
+import { WorkflowEvent, WorkflowInstance } from '../../data/entities'
 import { createActivityWorkerHandler } from '../activity-worker-handler'
 import { registerActivityType } from '../activity-registry'
 import { logWorkflowEvent } from '../event-logger'
@@ -106,14 +107,14 @@ describe('Activity Worker Handler (registry dispatch)', () => {
       workflowId: 'test-workflow',
       version: 1,
       currentStepId: 'step-1',
-      status: 'RUNNING',
-      context: {},
+      status: 'WAITING_FOR_ACTIVITIES',
+      context: { _pendingAsyncActivities: [{ jobId: 'job-1' }] },
       tenantId: 'tenant-1',
       organizationId: 'org-1',
     } as WorkflowInstance
 
     mockEm = {
-      findOne: jest.fn(async () => mockInstance),
+      findOne: jest.fn(async (entity: unknown) => entity === WorkflowEvent ? null : mockInstance),
     } as unknown as jest.Mocked<EntityManager>
 
     mockContainer = {
@@ -360,5 +361,61 @@ describe('Activity Worker Handler (registry dispatch)', () => {
     } finally {
       runTaskSlaSpy.mockRestore()
     }
+  })
+
+  test('binds normalized cache tenant during workflow activity execution, ignores metadata._tenant, and fails closed on conflicts', async () => {
+    const tenantA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const tenantB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const observed: Array<string | null> = []
+
+    const send = jest.fn(async () => {
+      observed.push(getCurrentCacheTenant())
+    })
+    mockContainer.resolve.mockImplementation(((token: string) => {
+      if (token === 'emailService') return { send }
+      throw new Error(`not registered: ${token}`)
+    }) as AwilixContainer['resolve'])
+
+    const handler = createActivityWorkerHandler(mockEm, mockContainer)
+
+    await runWithCacheTenant(tenantA, async () => {
+      // Valid uppercase tenant UUID binds lowercase
+      await handler(
+        makeJob(makePayload({
+          tenantId: ` ${tenantB.toUpperCase()} `,
+          activityType: 'SEND_EMAIL',
+          activityConfig: { to: 'user@example.com', subject: 'Hello', body: 'Hi' },
+        })),
+        jobCtx,
+      )
+      // Non-UUID payload + observability metadata._tenant must clear outer tenant to null
+      await handler(
+        {
+          ...makeJob(makePayload({
+            tenantId: 'tenant-1',
+            activityType: 'SEND_EMAIL',
+            activityConfig: { to: 'user@example.com', subject: 'Hello', body: 'Hi' },
+          })),
+          metadata: { _tenant: tenantB },
+        },
+        jobCtx,
+      )
+      // Conflicting metadata.tenantId vs payload.tenantId fails closed to null
+      await handler(
+        {
+          ...makeJob(makePayload({
+            tenantId: tenantB,
+            activityType: 'SEND_EMAIL',
+            activityConfig: { to: 'user@example.com', subject: 'Hello', body: 'Hi' },
+          })),
+          metadata: { tenantId: tenantA },
+        },
+        jobCtx,
+      )
+      expect(getCurrentCacheTenant()).toBe(tenantA)
+    })
+
+    expect(observed).toEqual([tenantB, null, null])
+    expect(getCurrentCacheTenant()).toBeNull()
   })
 })

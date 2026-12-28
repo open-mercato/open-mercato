@@ -220,7 +220,7 @@ describe('runTaskSlaJob', () => {
     stepInstanceId,
     workflowInstanceId: instanceId,
     phase: 'breach' as const,
-    deadlineAt: '2026-07-28T14:00:00.000Z',
+    deadlineAt: new Date(Date.now() - 1_000).toISOString(),
     tenantId,
     organizationId,
   }
@@ -236,6 +236,7 @@ describe('runTaskSlaJob', () => {
     }
     mockEm = {
       findOne: jest.fn(),
+      transactional: jest.fn(async (callback: (em: EntityManager) => Promise<unknown>) => callback(mockEm)),
       nativeUpdate: jest.fn(),
       flush: jest.fn(),
     } as unknown as jest.Mocked<EntityManager>
@@ -341,7 +342,7 @@ describe('runTaskSlaJob', () => {
     ;(mockEm.findOne as jest.Mock).mockResolvedValue(task as never)
     ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(1 as never)
     const deadlineAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
-    const fireAt = new Date(Date.now() + 30 * 60 * 1000).toISOString()
+    const fireAt = new Date(Date.now() - 1_000).toISOString()
 
     const outcome = await runTaskSlaJob(mockEm, mockContainer as never, {
       ...jobOptions,
@@ -377,8 +378,8 @@ describe('runTaskSlaJob', () => {
     ;(mockEm.findOne as jest.Mock).mockResolvedValue(task as never)
     ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(1 as never)
     const deadlineAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
-    const firstFireAt = new Date(Date.now() + 30 * 60 * 1000).toISOString()
-    const secondFireAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    const firstFireAt = new Date(Date.now() - 2_000).toISOString()
+    const secondFireAt = new Date(Date.now() - 1_000).toISOString()
 
     expect(await runTaskSlaJob(mockEm, mockContainer as never, {
       ...jobOptions,
@@ -399,15 +400,44 @@ describe('runTaskSlaJob', () => {
     ;(mockEm.findOne as jest.Mock).mockResolvedValue(makeTask() as never)
     ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(0 as never)
     const deadlineAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    const fireAt = new Date(Date.now() - 1_000).toISOString()
 
     const outcome = await runTaskSlaJob(mockEm, mockContainer as never, {
       ...jobOptions,
       phase: 'reminder',
       deadlineAt,
-      fireAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+      fireAt,
     })
 
     expect(outcome).toBe('noop')
+    expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  test('a premature breach is rescheduled to the original deadline', async () => {
+    ;(mockEm.findOne as jest.Mock).mockResolvedValue(makeTask() as never)
+    ;(mockEm.nativeUpdate as jest.Mock).mockResolvedValue(0 as never)
+    const deadlineAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    await expect(runTaskSlaJob(mockEm, mockContainer as never, { ...jobOptions, deadlineAt })).resolves.toBe('noop')
+    expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ deadlineAt, fireAt: deadlineAt, phase: 'breach' }))
+    expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  test('a premature reminder is rescheduled to its fireAt timestamp without claiming', async () => {
+    ;(mockEm.findOne as jest.Mock).mockResolvedValue(makeTask() as never)
+    const deadlineAt = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+    const fireAt = new Date(Date.now() + 30 * 60 * 1000).toISOString()
+
+    const outcome = await runTaskSlaJob(mockEm, mockContainer as never, {
+      ...jobOptions,
+      phase: 'reminder',
+      deadlineAt,
+      fireAt,
+    })
+
+    expect(outcome).toBe('noop')
+    expect(mockEnqueue).toHaveBeenCalledWith(expect.objectContaining({ deadlineAt, fireAt, phase: 'reminder' }))
+    expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
     expect(mockLogWorkflowEvent).not.toHaveBeenCalled()
     expect(mockEmit).not.toHaveBeenCalled()
   })
@@ -474,7 +504,7 @@ describe('breach routing (spec §6.1 §4)', () => {
     stepInstanceId,
     workflowInstanceId: instanceId,
     phase: 'breach' as const,
-    deadlineAt: '2026-07-28T14:00:00.000Z',
+    deadlineAt: new Date(Date.now() - 1_000).toISOString(),
     tenantId,
     organizationId,
   }
@@ -534,10 +564,10 @@ describe('breach routing (spec §6.1 §4)', () => {
       findOne: jest.fn((entity: unknown) => {
         if (entity === UserTask) return Promise.resolve(task)
         if (entity === StepInstance) {
-          return Promise.resolve({ id: stepInstanceId, stepId, status: 'ACTIVE' })
+          return Promise.resolve({ id: stepInstanceId, stepId, status: 'ACTIVE', stepType: 'USER_TASK' })
         }
         if (entity === WorkflowInstance) {
-          return Promise.resolve({ id: instanceId, workflowId: 'order-approval', context: {} })
+          return Promise.resolve({ id: instanceId, workflowId: 'order-approval', context: {}, status: 'PAUSED', currentStepId: stepId, tenantId, organizationId })
         }
         return Promise.resolve(null)
       }),
@@ -570,7 +600,10 @@ describe('breach routing (spec §6.1 §4)', () => {
 
     expect(outcome).toBe('breached')
     expect(task.status).toBe('ESCALATED')
-    expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(1)
+    expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(2)
+    expect(mockEm.nativeUpdate).toHaveBeenCalledWith(WorkflowInstance, expect.objectContaining({
+      id: instanceId, status: 'PAUSED', currentStepId: stepId, tenantId, organizationId,
+    }), expect.objectContaining({ status: 'RUNNING' }))
     expect(mockEm.nativeUpdate).toHaveBeenCalledWith(UserTask, expect.objectContaining({
       id: taskId,
       tenantId,
@@ -776,7 +809,7 @@ describe('breach handling on a closed run', () => {
     stepInstanceId,
     workflowInstanceId: instanceId,
     phase: 'breach' as const,
-    deadlineAt: '2026-07-28T14:00:00.000Z',
+    deadlineAt: new Date(Date.now() - 1_000).toISOString(),
     tenantId,
     organizationId,
   }
@@ -871,7 +904,7 @@ describe('breach handling on a closed run', () => {
       findOne: jest.fn((entity: unknown) => {
         if (entity === UserTask) return Promise.resolve(task)
         if (entity === StepInstance) {
-          return Promise.resolve({ id: stepInstanceId, stepId, status: 'ACTIVE' })
+          return Promise.resolve({ id: stepInstanceId, stepId, status: 'ACTIVE', stepType: 'USER_TASK' })
         }
         if (entity === WorkflowInstance) return Promise.resolve(instance)
         return Promise.resolve(null)

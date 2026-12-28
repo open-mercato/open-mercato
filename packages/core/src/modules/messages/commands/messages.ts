@@ -16,6 +16,8 @@ import {
   type ComposeTransactionGuard,
   type MailboxComposeTransaction,
 } from '@open-mercato/shared/modules/messages/compose-payload'
+import { channelTypeRequiresExternalEmail } from '../lib/channel-sender-identity'
+import { resolveComposeSourceChannelType } from '../lib/composeSourceChannelType'
 import { ensureChannelInboxRecipient } from '../lib/channelInboxRecipient'
 import {
   Message,
@@ -77,6 +79,7 @@ import {
 import {
   MAILBOX_UNAVAILABLE_ERROR,
   planComposeExternalParticipants,
+  resolveDraftRouting,
   settleExternalParticipants,
   type ComposeExternalParticipantsPlan,
   type PlannedExternalParticipant,
@@ -94,6 +97,7 @@ type MessageSentEventPayload = {
   messageId: string
   senderUserId: string
   recipientUserIds: string[]
+  recipientUserId?: string
   sendViaEmail: boolean
   /**
    * The message arrived from an external channel (#6093). Its `senderUserId`
@@ -107,6 +111,37 @@ type MessageSentEventPayload = {
   replyTo?: string
   tenantId: string
   organizationId?: string | null
+}
+
+type RecipientAudienceEntry =
+  | { userId: string; type?: string | null }
+  | { recipientUserId: string; recipientType?: string | null }
+
+/**
+ * Omit BCC recipients from `clientBroadcast` payloads so browsers of `to`/`cc`
+ * recipients never receive BCC user IDs over SSE. When every recipient is BCC,
+ * scope the SSE audience strictly to the sender so an empty `recipientUserIds`
+ * list does not fall back to an organization-wide broadcast.
+ */
+function resolveBroadcastRecipientAudience(
+  recipients: readonly RecipientAudienceEntry[],
+  senderUserId: string,
+): { recipientUserIds: string[]; recipientUserId?: string } {
+  const visibleIds: string[] = []
+  let hasBccRecipients = false
+  for (const recipient of recipients) {
+    const userId = 'userId' in recipient ? recipient.userId : recipient.recipientUserId
+    const type = 'userId' in recipient ? recipient.type : recipient.recipientType
+    if (type === 'bcc') {
+      hasBccRecipients = true
+      continue
+    }
+    visibleIds.push(userId)
+  }
+  if (visibleIds.length === 0 && hasBccRecipients) {
+    return { recipientUserIds: [], recipientUserId: senderUserId }
+  }
+  return { recipientUserIds: visibleIds }
 }
 
 type ContainerWithResolve = {
@@ -124,12 +159,13 @@ async function emitMessageSentEvent(_container: ContainerWithResolve, payload: M
 async function emitDraftSentEvent(
   container: ContainerWithResolve,
   message: Message,
-  recipientUserIds: string[],
+  recipients: readonly RecipientAudienceEntry[],
 ) {
+  const sentAudience = resolveBroadcastRecipientAudience(recipients, message.senderUserId)
   await emitMessageSentEvent(container, {
     messageId: message.id,
     senderUserId: message.senderUserId,
-    recipientUserIds,
+    ...sentAudience,
     sendViaEmail: draftSendsViaEmail(message),
     externalEmail: message.externalEmail ?? null,
     tenantId: message.tenantId,
@@ -698,10 +734,11 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
         organizationId: input.organizationId,
       })
     } else if (!input.isDraft) {
+      const sentAudience = resolveBroadcastRecipientAudience(input.recipients, input.userId)
       await emitMessageSentEvent(ctx.container, {
         messageId,
         senderUserId: input.userId,
-        recipientUserIds: input.recipients.map((recipient) => recipient.userId),
+        ...sentAudience,
         sendViaEmail: input.sendViaEmail,
         inboundFromChannel: input.inboundFromChannel === true,
         externalEmail: responseExternalEmail,
@@ -763,7 +800,9 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
       await emitMessageGloballyDeletedEvent(ctx.container, {
         messageId: after.message.id,
         actorUserId: after.message.senderUserId,
-        recipientUserIds: after.recipients.map((recipient) => recipient.recipientUserId),
+        recipientUserIds: after.recipients
+          .filter((recipient) => recipient.recipientType !== 'bcc')
+          .map((recipient) => recipient.recipientUserId),
         tenantId: after.message.tenantId,
         organizationId: after.message.organizationId,
       })
@@ -837,6 +876,20 @@ function draftDelivery(
   }
 }
 
+async function requiresExternalAddress(
+  container: CommandRuntimeContext['container'],
+  scope: { tenantId: string; organizationId: string | null },
+  message: Message,
+  input?: UpdateDraftCommandInput,
+): Promise<boolean> {
+  const channelType = await resolveComposeSourceChannelType(container, scope, {
+    sourceEntityType: input?.sourceEntityType ?? message.sourceEntityType ?? undefined,
+    sourceEntityId: input?.sourceEntityId ?? message.sourceEntityId ?? undefined,
+    parentMessageId: message.parentMessageId ?? undefined,
+  })
+  return channelTypeRequiresExternalEmail(channelType)
+}
+
 function assertDraftOwner(message: Message, userId: string): void {
   if (message.senderUserId !== userId) throw new Error('Access denied')
   if (!isEditableDraft(message)) throw new Error(DRAFT_NOT_EDITABLE_ERROR)
@@ -868,12 +921,13 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     const isScheduling = input.scheduledAt instanceof Date
     if (isScheduling) assertSchedulingScope(message.organizationId)
     const isUnscheduling = input.scheduledAt === null && message.status === 'scheduled'
-    const senderChannelId = input.senderChannelId ?? message.senderChannelId ?? null
+    const { switchingToInternal, senderChannelId, externalEmail, externalEmails } = resolveDraftRouting(message, input)
     const statusBeforeSend = { status: message.status, scheduledAt: message.scheduledAt ?? null }
-    const draftAddressing = input.externalEmails !== undefined || input.externalEmail !== undefined
-      ? planComposeExternalParticipants({ externalEmail: input.externalEmail, externalEmails: input.externalEmails, isDraft: true })
+    const draftAddressing = externalEmails !== undefined || externalEmail !== undefined
+      ? planComposeExternalParticipants({ externalEmail, externalEmails, isDraft: true })
       : null
-    const delivery = isSending || isScheduling ? draftDelivery(input, message, draftAddressing) : undefined
+    const staysScheduled = message.status === 'scheduled' && input.scheduledAt === undefined
+    const delivery = isSending || isScheduling || staysScheduled ? draftDelivery(input, message, draftAddressing) : undefined
     if (delivery) {
       const requiresEmailFeature =
         delivery.visibility === 'public' || Boolean(senderChannelId) || delivery.sendViaEmail
@@ -887,7 +941,7 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       }
     }
 
-    if ((isSending || isScheduling) && input.actionData === undefined) {
+    if (delivery && input.actionData === undefined) {
       const storedActions = resolveMessageActionData(message)?.actions ?? []
       if (storedActions.some((action) => action.commandId != null)) {
         const { translate } = await resolveTranslations()
@@ -937,6 +991,14 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
           : (await findWithDecryption(em, MessageRecipient, recipientFilter, undefined, recipientScope)).length
       if (delivery.visibility !== 'public' && recipientCount === 0) {
         throw new Error('at least one recipient is required')
+      }
+      const postingToExistingThread = isSending && Boolean(message.threadId)
+      if (
+        delivery.visibility === 'public' && !delivery.externalEmail && !postingToExistingThread
+        && await requiresExternalAddress(ctx.container, recipientScope, message, input)
+      ) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(422, { error: translate('messages.errors.noExternalEmail', 'Please enter a valid external email.') })
       }
       if (!(input.subject ?? message.subject)?.trim()) throw new Error('subject is required')
       if (!(input.body ?? message.body)?.trim()) throw new Error('body is required')
@@ -1021,8 +1083,11 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       }
 
       const lockedDelivery = delivery ? draftDelivery(input, message, draftAddressing) : undefined
+      const lockedRouting = resolveDraftRouting(message, input)
       if (
         message.updatedAt.getTime() !== checkedVersionTime ||
+        lockedRouting.switchingToInternal !== switchingToInternal ||
+        lockedRouting.senderChannelId !== senderChannelId ||
         (delivery && lockedDelivery && (
           delivery.visibility !== lockedDelivery.visibility ||
           delivery.threadId !== lockedDelivery.threadId ||
@@ -1047,19 +1112,30 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       if (input.visibility !== undefined) message.visibility = input.visibility
       if (input.sourceEntityType !== undefined) message.sourceEntityType = input.sourceEntityType
       if (input.sourceEntityId !== undefined) message.sourceEntityId = input.sourceEntityId
-      if (draftAddressing) message.externalEmail = draftAddressing.externalEmail
-      if (input.sendSeparately !== undefined) message.emailSendSeparately = input.sendSeparately
-      if (input.externalName !== undefined) message.externalName = input.externalName
+      if (draftAddressing) {
+        message.externalEmail = draftAddressing.externalEmail ?? null
+        message.externalEmailHash = draftAddressing.participants[0]?.emailHash ?? null
+        if (!message.externalEmail) message.externalName = null
+      }
+      if (switchingToInternal) message.emailSendSeparately = false
+      else if (input.sendSeparately !== undefined) message.emailSendSeparately = input.sendSeparately
+      if (!switchingToInternal && input.externalName !== undefined) message.externalName = input.externalName
       if (input.subject !== undefined) message.subject = input.subject
       if (input.body !== undefined) message.body = input.body
       if (input.bodyFormat !== undefined) message.bodyFormat = input.bodyFormat
       if (input.priority !== undefined) message.priority = input.priority
       if (input.actionData !== undefined) message.actionData = input.actionData
       if (input.sendViaEmail !== undefined) message.sendViaEmail = input.sendViaEmail
-      if (input.senderChannelId !== undefined) message.senderChannelId = input.senderChannelId
+      if (switchingToInternal || input.senderChannelId !== undefined) message.senderChannelId = senderChannelId
+      if ((switchingToInternal || input.senderChannelId === null) && message.sourceEntityType === SEND_AS_USER_SOURCE_ENTITY_TYPE) {
+        message.sourceEntityType = null
+        message.sourceEntityId = null
+      }
     }, async () => {
       const participantScope = { messageId: message.id, tenantId: input.tenantId, organizationId: input.organizationId }
-      if (draftAddressing) {
+      if (switchingToInternal) {
+        await em.nativeDelete(MessageExternalParticipant, participantScope)
+      } else if (draftAddressing) {
         // The draft editor addresses only "to"; copies set by a mailbox or CRM send are kept.
         await em.nativeDelete(MessageExternalParticipant, { ...participantScope, role: 'to' })
         persistExternalParticipants(em, message.id, draftAddressing.participants, input)
@@ -1144,10 +1220,8 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
     })
 
     if (isSending) {
-      const recipientUserIds = input.recipients
-        ? input.recipients.map((recipient) => recipient.userId)
-        : (preloadedRecipients ?? []).map((recipient) => recipient.recipientUserId)
-      await emitDraftSentEvent(ctx.container, message, recipientUserIds)
+      const recipients = input.recipients ?? preloadedRecipients ?? []
+      await emitDraftSentEvent(ctx.container, message, recipients)
     } else if (input.scheduledAt instanceof Date) {
       await emitMessageScheduledEvent({
         messageId: message.id,
@@ -1293,16 +1367,17 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
       if (input.replyAll) {
         if (!originalSenderIsTechnical && isReplyRecipient(original.senderUserId)) recipientIds.add(original.senderUserId)
         for (const recipient of originalRecipients) {
+          if (recipient.recipientType === 'bcc') continue
           if (isReplyRecipient(recipient.recipientUserId)) recipientIds.add(recipient.recipientUserId)
         }
       } else if (!isOriginalAuthor && !originalSenderIsTechnical) {
         if (isReplyRecipient(original.senderUserId)) recipientIds.add(original.senderUserId)
       } else if (isOriginalAuthor) {
-        for (const recipient of originalRecipients) {
-          if (isReplyRecipient(recipient.recipientUserId)) {
-            recipientIds.add(recipient.recipientUserId)
-            break
-          }
+        const preferredRecipient = originalRecipients.find(
+          (recipient) => recipient.recipientType !== 'bcc' && isReplyRecipient(recipient.recipientUserId),
+        ) ?? originalRecipients.find((recipient) => isReplyRecipient(recipient.recipientUserId))
+        if (preferredRecipient) {
+          recipientIds.add(preferredRecipient.recipientUserId)
         }
       }
 
@@ -1479,7 +1554,9 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
     await emitMessageGloballyDeletedEvent(ctx.container, {
       messageId: after.message.id,
       actorUserId: after.message.senderUserId,
-      recipientUserIds: after.recipients.map((recipient) => recipient.recipientUserId),
+      recipientUserIds: after.recipients
+        .filter((recipient) => recipient.recipientType !== 'bcc')
+        .map((recipient) => recipient.recipientUserId),
       tenantId: after.message.tenantId,
       organizationId: after.message.organizationId,
     })
@@ -1633,10 +1710,11 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
       responseExternalEmail = newMessage.externalEmail ?? null
     })
 
+    const sentAudience = resolveBroadcastRecipientAudience(input.recipients, input.userId)
     await emitMessageSentEvent(ctx.container, {
       messageId: newMessageId,
       senderUserId: input.userId,
-      recipientUserIds: input.recipients.map((item) => item.userId),
+      ...sentAudience,
       sendViaEmail: input.sendViaEmail,
       externalEmail: responseExternalEmail,
       forwardedFrom: original.id,
@@ -1689,7 +1767,9 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
     await emitMessageGloballyDeletedEvent(ctx.container, {
       messageId: after.message.id,
       actorUserId: after.message.senderUserId,
-      recipientUserIds: after.recipients.map((recipient) => recipient.recipientUserId),
+      recipientUserIds: after.recipients
+        .filter((recipient) => recipient.recipientType !== 'bcc')
+        .map((recipient) => recipient.recipientUserId),
       tenantId: after.message.tenantId,
       organizationId: after.message.organizationId,
     })
@@ -1770,6 +1850,7 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
       message.deletedAt = new Date()
       await em.flush()
       const recipientUserIds = recipientRows
+        .filter((row) => row.recipientType !== 'bcc')
         .map((row) => row.recipientUserId)
         .filter((value): value is string => typeof value === 'string' && value.length > 0)
       await emitMessageGloballyDeletedEvent(ctx.container, {
@@ -1987,33 +2068,42 @@ type ReleaseScheduledResult = { released: string[]; reverted: string[]; returned
 
 type ReleaseContainer = CommandRuntimeContext['container']
 
-const SCHEDULED_SEND_BUDGET_EXCEEDED_BODY_KEY = 'messages.notifications.scheduledSendFailed.budgetExceeded'
+const SCHEDULED_SEND_FAILURE_KEYS = {
+  budgetExceeded: 'messages.notifications.scheduledSendFailed.budgetExceeded',
+  invalid: 'messages.notifications.scheduledSendFailed.invalid',
+} as const
+
+type ScheduledSendFailure = keyof typeof SCHEDULED_SEND_FAILURE_KEYS
 
 const isEmailAddress = (value: string) => z.string().email().safeParse(value).success
 
-/**
- * Charges the external email budget once for every external addressee of the
- * message (all "to", cc and bcc participants, so every "send separately" copy).
- * Returns false when the budget refuses; an unavailable budget throws so the
- * release is retried.
- */
-async function chargeReleasedMessageBudget(
+async function validateScheduledDelivery(
   container: ReleaseContainer,
   em: EntityManager,
-  messageId: string,
+  message: Message,
   scope: ScheduledReleaseScope,
-): Promise<boolean> {
-  const message = await findOneWithDecryption(em.fork(), Message, { id: messageId, ...scope, deletedAt: null }, undefined, scope)
-  if (!message?.externalEmail || (message.visibility !== 'public' && !message.sendViaEmail)) return true
+): Promise<'ready' | ScheduledSendFailure> {
+  if (!message.subject?.trim() || !message.body?.trim()) return 'invalid'
+  const messageId = message.id
+  if (message.visibility !== 'public') {
+    const recipients = await findWithDecryption(em.fork(), MessageRecipient, { messageId, deletedAt: null }, { limit: 1 }, scope)
+    if (!recipients.length) return 'invalid'
+    if (!message.sendViaEmail || !message.externalEmail) return 'ready'
+  }
+  if (!message.externalEmail) {
+    return await requiresExternalAddress(container, scope, message) ? 'invalid' : 'ready'
+  }
   const participants = await findWithDecryption(em.fork(), MessageExternalParticipant, { messageId, ...scope }, undefined, scope)
-  // Non-email channels (e.g. a phone number on a CRM channel send) are not part of the email budget.
+  const primaryEmail = message.externalEmail.trim().toLowerCase()
+  const addressees = participants.filter((participant) => participant.role === 'to')
+  if (addressees.length && !addressees.some((participant) => participant.email.trim().toLowerCase() === primaryEmail)) return 'invalid'
   const emails = [message.externalEmail, ...participants.map((participant) => participant.email)].filter(isEmailAddress)
-  if (!emails.length) return true
+  if (!emails.length) return 'ready'
   try {
     await assertExternalEmailBudget(container, { tenantId: scope.tenantId, userId: message.senderUserId }, emails)
-    return true
+    return 'ready'
   } catch (error) {
-    if (error instanceof ExternalEmailBudgetError && error.status === 429) return false
+    if (error instanceof ExternalEmailBudgetError && error.status === 429) return 'budgetExceeded'
     throw error
   }
 }
@@ -2043,11 +2133,12 @@ async function handOffReleasedMessage(
   em: EntityManager,
   claimed: ClaimedScheduledMessage,
   scope: ScheduledReleaseScope,
-): Promise<'released' | 'budgetExceeded' | 'superseded'> {
+): Promise<'released' | ScheduledSendFailure | 'superseded'> {
   const message = await findOneWithDecryption(em.fork(), Message, { ...releaseLeaseFilter(claimed, scope), deletedAt: null }, undefined, scope)
   if (!message) return 'superseded'
   // Charged before anything is delivered; a refusal delivers nothing.
-  if (!(await chargeReleasedMessageBudget(container, em, claimed.id, scope))) return 'budgetExceeded'
+  const delivery = await validateScheduledDelivery(container, em, message, scope)
+  if (delivery !== 'ready') return delivery
   const route = resolveEmailDeliveryRoute(message, draftSendsViaEmail(message))
   const markPending = message.senderChannelId
     ? await handOffReleasedToMailbox(container, em, message, message.senderChannelId, claimed, scope)
@@ -2102,7 +2193,7 @@ async function announceReleasedMessage(
       scope.tenantId,
       `command:${RELEASE_SCHEDULED_COMMAND_ID}:execute`,
     )
-    await emitDraftSentEvent(container, message, recipients.map((recipient) => recipient.recipientUserId))
+    await emitDraftSentEvent(container, message, recipients)
   } catch (error) {
     releaseLogger.warn('Released scheduled message could not be announced', { messageId, err: error })
     reportReleaseError(error, 'messages.scheduled_release_announce_failed', claimed)
@@ -2168,7 +2259,7 @@ async function notifyScheduledSendFailed(
   em: EntityManager,
   messageId: string,
   scope: ScheduledReleaseScope,
-  budgetExceeded: boolean,
+  reason?: ScheduledSendFailure,
 ) {
   const typeDef = notificationTypes.find((type) => type.type === 'messages.scheduled_send_failed')
   if (!typeDef) return
@@ -2176,7 +2267,7 @@ async function notifyScheduledSendFailed(
   if (!message) return
   const variables = { subject: message.subject ?? '' }
   await resolveNotificationService(container).createBatch(
-    buildBatchNotificationFromType(budgetExceeded ? { ...typeDef, bodyKey: SCHEDULED_SEND_BUDGET_EXCEEDED_BODY_KEY } : typeDef, {
+    buildBatchNotificationFromType(reason ? { ...typeDef, bodyKey: SCHEDULED_SEND_FAILURE_KEYS[reason] } : typeDef, {
       recipientUserIds: [message.senderUserId],
       titleVariables: variables,
       bodyVariables: variables,
@@ -2200,9 +2291,9 @@ async function revertFailedRelease(
   em: EntityManager,
   claimed: ClaimedScheduledMessage,
   scope: ScheduledReleaseScope,
-  budgetExceeded = false,
+  reason?: ScheduledSendFailure,
 ): Promise<'reverted' | 'returnedToDraft' | 'superseded'> {
-  const toDraft = budgetExceeded || claimed.attempts >= MAX_SCHEDULED_RELEASE_ATTEMPTS
+  const toDraft = reason !== undefined || claimed.attempts >= MAX_SCHEDULED_RELEASE_ATTEMPTS
   const reverted = await em.fork().transactional(async (trx) => {
     const updated = await trx.nativeUpdate(
       Message,
@@ -2222,7 +2313,7 @@ async function revertFailedRelease(
   if (!reverted) return 'superseded'
   if (!toDraft) return 'reverted'
   try {
-    await notifyScheduledSendFailed(container, em, claimed.id, scope, budgetExceeded)
+    await notifyScheduledSendFailed(container, em, claimed.id, scope, reason)
   } catch (error) {
     releaseLogger.warn('Failed to notify the author about a failed scheduled send', { messageId: claimed.id, err: error })
     reportReleaseError(error, 'messages.scheduled_release_notify_failed', claimed)
@@ -2248,7 +2339,10 @@ const releaseScheduledCommand: CommandHandler<unknown, ReleaseScheduledResult> =
     for (const item of claimed) {
       try {
         const outcome = await handOffReleasedMessage(ctx.container, em, item, scope)
-        record(outcome === 'budgetExceeded' ? await revertFailedRelease(ctx.container, em, item, scope, true) : outcome, item.id)
+        const finalOutcome = outcome === 'budgetExceeded' || outcome === 'invalid'
+          ? await revertFailedRelease(ctx.container, em, item, scope, outcome)
+          : outcome
+        record(finalOutcome, item.id)
       } catch (error) {
         releaseLogger.warn('Scheduled message hand-off failed', { messageId: item.id, attempts: item.attempts, err: error })
         reportReleaseError(error, 'messages.scheduled_release_handoff_failed', item)

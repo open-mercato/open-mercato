@@ -8,7 +8,7 @@ import {
 } from '@open-mercato/shared/lib/frontend/notificationEvents'
 import type { NotificationDto } from '@open-mercato/shared/modules/notifications/types'
 import { act, renderHook } from '@testing-library/react'
-import { apiCall } from '../../utils/apiCall'
+import { apiCall, apiCallOrThrow } from '../../utils/apiCall'
 import { APP_EVENT_DOM_NAME, BRIDGE_RECONNECTED_EVENT_ID } from '../../injection/useAppEvent'
 import { dispatchNotificationHandlers, getRequiredNotificationHandlerFeatures } from '../NotificationDispatcher'
 import { useNotificationsPoll } from '../useNotificationsPoll'
@@ -405,6 +405,278 @@ describe('useNotificationsPoll transport', () => {
 })
 
 describe('useNotificationsSse transport', () => {
+  it.each(['event', 'response'])('keeps an acknowledged read when an unread echo arrives with the %s first', async (first) => {
+    const newest = makeNotification('newest')
+    const original = makeNotification('older')
+    listItems = [newest, original]
+    unreadCountValue = 2
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const read = { ...original, status: 'read' as const, readAt: '2026-12-19T10:01:00.000Z' }
+    const response = deferApiResult()
+    jest.mocked(apiCallOrThrow).mockReturnValueOnce(response.promise)
+    const request = result.current.markAsRead(original.id)
+    await flushMicrotasks()
+    await act(async () => {
+      if (first === 'event') deliverNotification(read)
+      response.resolve({ ok: true, result: { ok: true } } as MockApiResult)
+      await request
+      if (first === 'response') deliverNotification(read)
+    })
+    const dispatchCount = mockDispatch.mock.calls.length
+
+    deliverNotification(original)
+    deliverNotification({ ...original, createdAt: '2026-12-19T09:59:00.000Z' })
+
+    expect(result.current.notifications).toEqual([newest, read])
+    expect(result.current.unreadCount).toBe(1)
+    expect(result.current.hasNew).toBe(false)
+    expect(mockDispatch).toHaveBeenCalledTimes(dispatchCount)
+  })
+
+  it('accepts a newer unread group once and ignores unread replays of its earlier generation', async () => {
+    const original = makeNotification('group')
+    listItems = [original]
+    unreadCountValue = 1
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const read = { ...original, status: 'read' as const, readAt: '2026-12-19T10:01:00.000Z' }
+    deliverNotification(read)
+    expect(result.current.unreadCount).toBe(0)
+    const updated = { ...original, title: 'Updated group', createdAt: '2026-12-19T10:02:00.000Z' }
+
+    deliverNotification(updated)
+    const dispatchCount = mockDispatch.mock.calls.length
+    deliverNotification(updated)
+    deliverNotification(original)
+
+    expect(result.current.notifications).toEqual([updated])
+    expect(result.current.unreadCount).toBe(1)
+    expect(mockDispatch).toHaveBeenCalledTimes(dispatchCount)
+  })
+
+  it.each(['event', 'response'])('applies a single read once in both tabs with the %s first', async (first) => {
+    listItems = [makeNotification('newest'), makeNotification('older')]
+    unreadCountValue = 2
+    const firstTab = renderHook(useNotificationsSse, { wrapper })
+    const secondTab = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const read = { ...makeNotification('older', 'read'), readAt: '2026-12-19T10:01:00.000Z' }
+    const response = deferApiResult()
+    jest.mocked(apiCallOrThrow).mockReturnValueOnce(response.promise)
+    const request = firstTab.result.current.markAsRead('older')
+    await flushMicrotasks()
+    expect(apiCallOrThrow).toHaveBeenCalledWith('/api/notifications/older/read', { method: 'PUT' })
+    await act(async () => {
+      if (first === 'event') deliverNotification(read)
+      response.resolve({ ok: true, result: { ok: true } } as MockApiResult)
+      await request
+      if (first === 'response') deliverNotification(read)
+    })
+    deliverNotification(read)
+    for (const tab of [firstTab, secondTab]) {
+      expect(tab.result.current.notifications).toEqual([listItems[0], read])
+      expect(tab.result.current.unreadCount).toBe(1)
+      expect(tab.result.current.hasNew).toBe(false)
+      tab.unmount()
+    }
+  })
+
+  it('retains the local read through an older list response before the read event arrives', async () => {
+    listItems = [makeNotification('newest'), makeNotification('older')]
+    unreadCountValue = 2
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const refresh = deferRefresh()
+    act(() => { result.current.refresh() })
+    await act(async () => { await result.current.markAsRead('older') })
+    await act(async () => {
+      refresh.list.resolve({ ok: true, result: { items: listItems } } as MockApiResult)
+      refresh.count.resolve({ ok: true, result: { unreadCount: 2 } } as MockApiResult)
+      refresh.confirmedCount.resolve({ ok: true, result: { unreadCount: 1 } } as MockApiResult)
+    })
+    expect(result.current.unreadCount).toBe(1)
+    const beforeEcho = result.current.notifications[1].status
+    const read = { ...makeNotification('older', 'read'), readAt: '2026-12-19T10:01:00.000Z' }
+    deliverNotification(read)
+    expect(result.current.unreadCount).toBe(1)
+    expect(beforeEcho).toBe('read')
+    expect(result.current.notifications).toEqual([listItems[0], read])
+  })
+
+  it('accepts a fresh unread result for an item that arrived while marking all as read', async () => {
+    const original = makeNotification('existing')
+    const arrived = makeNotification('arrival')
+    listItems = [original]
+    unreadCountValue = 1
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const response = deferApiResult()
+    jest.mocked(apiCallOrThrow).mockReturnValueOnce(response.promise)
+    const request = result.current.markAllRead()
+    await flushMicrotasks()
+    deliverNotification(arrived)
+    await act(async () => {
+      response.resolve({ ok: true, result: { ok: true } } as MockApiResult)
+      await request
+    })
+    expect(result.current.notifications[0]).toEqual(arrived)
+    expect(result.current.notifications[1].status).toBe('read')
+    expect(result.current.unreadCount).toBe(1)
+    listItems = [arrived, makeNotification('existing', 'read')]
+    act(() => { result.current.refresh() })
+    await flushMicrotasks()
+    expect(result.current.notifications).toEqual(listItems)
+    expect(result.current.unreadCount).toBe(1)
+  })
+
+  it('reconciles the global count when a burst during bulk read fills the visible page', async () => {
+    listItems = [makeNotification('existing')]
+    unreadCountValue = 1
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const response = deferApiResult()
+    jest.mocked(apiCallOrThrow).mockReturnValueOnce(response.promise)
+    const request = result.current.markAllRead()
+    await flushMicrotasks()
+    const arrivals = Array.from({ length: 51 }, (_, index) => makeNotification(`arrival-${index}`))
+    for (const notification of arrivals) deliverNotification(notification)
+    listItems = arrivals.slice().reverse().slice(0, 50)
+    unreadCountValue = arrivals.length
+    await act(async () => {
+      response.resolve({ ok: true, result: { ok: true } } as MockApiResult)
+      await request
+    })
+    expect(result.current.notifications).toEqual(listItems)
+    expect(result.current.unreadCount).toBe(51)
+  })
+
+  it('restores a notification after a fresh list reports the provisional action was rolled back', async () => {
+    const original = makeNotification('action', 'read')
+    listItems = [{ ...original, status: 'actioned', actionTaken: 'accepted' }]
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    expect(result.current.notifications[0].status).toBe('actioned')
+    listItems = [original]
+    act(() => { result.current.refresh() })
+    await flushMicrotasks()
+    expect(result.current.notifications).toEqual([original])
+    expect(result.current.unreadCount).toBe(0)
+  })
+
+  it('does not undo a completed action when its read arrives late', async () => {
+    const original = makeNotification('action')
+    const actioned = { ...original, status: 'actioned' as const, actionTaken: 'accepted' }
+    listItems = [actioned]
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    deliverNotification({ ...original, status: 'read', readAt: '2026-12-19T10:01:00.000Z' })
+    expect(result.current.notifications).toEqual([actioned])
+    expect(result.current.unreadCount).toBe(0)
+  })
+
+  it('accepts a refreshed group from the list when its earlier read arrived during the request', async () => {
+    const original = makeNotification('group')
+    listItems = [original]
+    unreadCountValue = 1
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const refresh = deferRefresh()
+    act(() => { result.current.refresh() })
+    deliverNotification({ ...original, status: 'read', readAt: '2026-12-19T10:01:00.000Z' })
+    const updated = { ...original, title: 'Updated group', createdAt: '2026-12-19T10:02:00.000Z' }
+    await act(async () => {
+      refresh.list.resolve({ ok: true, result: { items: [updated] } } as MockApiResult)
+      refresh.count.resolve({ ok: true, result: { unreadCount: 1 } } as MockApiResult)
+      refresh.confirmedCount.resolve({ ok: true, result: { unreadCount: 1 } } as MockApiResult)
+    })
+    expect(result.current.notifications).toEqual([updated])
+    expect(result.current.unreadCount).toBe(1)
+  })
+
+  it('preserves order and count when the read response and its echo overtake a stale refresh', async () => {
+    listItems = [makeNotification('newest'), makeNotification('older')]
+    unreadCountValue = 2
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const refresh = deferRefresh()
+    act(() => { result.current.refresh() })
+    await act(async () => { await result.current.markAsRead('older') })
+    const read = { ...makeNotification('older', 'read'), readAt: '2026-12-19T10:01:00.000Z' }
+    deliverNotification(read)
+    await act(async () => {
+      refresh.list.resolve({ ok: true, result: { items: listItems } } as MockApiResult)
+      refresh.count.resolve({ ok: true, result: { unreadCount: 2 } } as MockApiResult)
+      refresh.confirmedCount.resolve({ ok: true, result: { unreadCount: 1 } } as MockApiResult)
+    })
+    expect(result.current.notifications).toEqual([listItems[0], read])
+    expect(result.current.unreadCount).toBe(1)
+  })
+
+  it('keeps a refreshed group unread when the earlier read arrives late', async () => {
+    const original = makeNotification('group')
+    listItems = [original]
+    unreadCountValue = 1
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const response = deferApiResult()
+    jest.mocked(apiCallOrThrow).mockReturnValueOnce(response.promise)
+    const request = result.current.markAsRead(original.id)
+    await flushMicrotasks()
+    const updated = { ...original, title: 'Updated', createdAt: '2026-12-19T10:02:00.000Z' }
+    deliverNotification(updated)
+    deliverNotification({ ...original, status: 'read', readAt: '2026-12-19T10:01:00.000Z' })
+    await act(async () => {
+      response.resolve({ ok: true, result: { ok: true } } as MockApiResult)
+      await request
+    })
+    expect(result.current.notifications).toEqual([updated])
+    expect(result.current.unreadCount).toBe(1)
+  })
+
+  it('reconciles an off-page bulk read without displacing recent items or pulsing the bell', async () => {
+    const unread = Array.from({ length: 75 }, (_, index) => makeNotification(`item-${index}`))
+    listItems = unread.slice(0, 50)
+    unreadCountValue = unread.length
+    const { result } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    const updates = unread.map((item) => ({ ...item, status: 'read' as const, readAt: '2026-12-19T10:02:00.000Z' }))
+    listItems = updates.slice(0, 50)
+    unreadCountValue = 0
+    act(() => {
+      for (const notification of updates.reverse()) deliverNotification(notification)
+    })
+    await flushMicrotasks()
+    expect(result.current.hasNew).toBe(false)
+    expect(result.current.notifications).toEqual(listItems)
+    expect(result.current.unreadCount).toBe(0)
+    expect(mockApiCall.mock.calls.filter(([url]) => url === '/api/notifications?pageSize=50')).toHaveLength(2)
+    await act(async () => { jest.advanceTimersByTime(1000) })
+    expect(mockApiCall.mock.calls.filter(([url]) => url === '/api/notifications?pageSize=50')).toHaveLength(3)
+    expect(result.current.unreadCount).toBe(0)
+  })
+
+  it('updates the latest group and applies a remote read once without a new-item pulse', async () => {
+    listItems = [makeNotification('group', 'read')]
+    unreadCountValue = 0
+    const { result, unmount } = renderHook(useNotificationsSse, { wrapper })
+    await flushMicrotasks()
+    function emit(notification: NotificationDto) {
+      window.dispatchEvent(new CustomEvent(APP_EVENT_DOM_NAME, {
+        detail: { id: 'notifications.notification.created', payload: { notification } },
+      }))
+    }
+    const refreshed = { ...makeNotification('group', 'unread'), title: 'Updated', createdAt: '2026-12-19T10:02:00.000Z' }
+    act(() => { emit(refreshed); emit(refreshed) })
+    expect(result.current.notifications).toEqual([refreshed])
+    expect(result.current.unreadCount).toBe(1)
+    expect(result.current.hasNew).toBe(false)
+    act(() => { emit({ ...refreshed, status: 'read' }) })
+    expect(result.current.notifications[0].status).toBe('read')
+    expect(result.current.unreadCount).toBe(0)
+    unmount()
+  })
+
   it('keeps optimistic insert, deduplicates, pulses, avoids refetch loops, and falls back when payload lacks id', async () => {
     const counts: number[] = []
     const unsub = subscribeNotificationCountChanged((count) => counts.push(count))

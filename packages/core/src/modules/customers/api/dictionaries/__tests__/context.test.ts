@@ -82,6 +82,19 @@ describe('resolveDictionaryRouteContext all-organizations flag', () => {
       { selectedId: '__all__' },
     )
     expect(context.allOrganizationsSelected).toBe(true)
+    expect(context.organizationId).toBeNull()
+    expect(context.ctx.selectedOrganizationId).toBeNull()
+    expect(context.ctx.organizationIds).toEqual(['org-b'])
+    expect(context.readableOrganizationIds).toEqual(['org-b'])
+  })
+
+  it('limits dictionary reads to allowed organizations when no home or filter is available', async () => {
+    scope.mockResolvedValueOnce({
+      tenantId: 'tenant-1', selectedId: null, filterIds: null, allowedIds: ['org-b'],
+    })
+    const context = await resolveDictionaryRouteContext(new Request('http://localhost/api/customers/dictionaries/statuses'))
+    expect(context.organizationId).toBeNull()
+    expect(context.ctx.organizationIds).toEqual(['org-b'])
     expect(context.readableOrganizationIds).toEqual(['org-b'])
   })
 
