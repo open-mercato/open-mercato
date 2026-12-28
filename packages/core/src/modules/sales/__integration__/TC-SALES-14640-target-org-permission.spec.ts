@@ -197,9 +197,9 @@ test.describe('TC-SALES-14640: Sales note and document address target-organizati
     let orderBId: string | null = null
     let noteA1Id: string | null = null
     let noteA2Id: string | null = null
-    let noteBId: string | null = null
+    let createdNoteBId: string | null = null
     let addressAId: string | null = null
-    let addressBId: string | null = null
+    let createdAddressBId: string | null = null
 
     try {
       orgB = await createOrganizationFixture(request, superadminToken, {
@@ -219,8 +219,6 @@ test.describe('TC-SALES-14640: Sales note and document address target-organizati
 
       // Seed fixtures in Org B
       orderBId = await createOrderInOrg(request, superadminToken, orgB, `Order B Line ${suffix}`)
-      noteBId = await createNoteInOrg(request, superadminToken, orgB, orderBId, `Org B Note ${suffix}`)
-      addressBId = await createAddressInOrg(request, superadminToken, orgB, orderBId, `200 Org B Avenue ${suffix}`)
 
       // Roles matching issue #14640
       unrelatedRoleId = await createRoleFixture(request, superadminToken, {
@@ -405,7 +403,7 @@ test.describe('TC-SALES-14640: Sales note and document address target-organizati
         },
       })
       expect(createNoteBRes.status(), 'Dual user POST note in Org B must return 201').toBe(201)
-      const createdNoteBId = (await readJsonSafe<{ id?: string }>(createNoteBRes))?.id ?? null
+      createdNoteBId = (await readJsonSafe<{ id?: string }>(createNoteBRes))?.id ?? null
       expect(createdNoteBId).toBeTruthy()
 
       const updateNoteBRes = await apiRequest(request, 'PUT', '/api/sales/notes', {
@@ -422,6 +420,7 @@ test.describe('TC-SALES-14640: Sales note and document address target-organizati
         { token: dualToken, headers: selectB },
       )
       expect(deleteNoteBRes.status(), 'Dual user DELETE note in Org B must return 200').toBe(200)
+      createdNoteBId = null
 
       const createAddressBRes = await apiRequest(request, 'POST', '/api/sales/document-addresses', {
         token: dualToken,
@@ -434,7 +433,7 @@ test.describe('TC-SALES-14640: Sales note and document address target-organizati
         },
       })
       expect(createAddressBRes.status(), 'Dual user POST address in Org B must return 201').toBe(201)
-      const createdAddressBId = (await readJsonSafe<{ id?: string }>(createAddressBRes))?.id ?? null
+      createdAddressBId = (await readJsonSafe<{ id?: string }>(createAddressBRes))?.id ?? null
       expect(createdAddressBId).toBeTruthy()
 
       const updateAddressBRes = await apiRequest(request, 'PUT', '/api/sales/document-addresses', {
@@ -457,6 +456,7 @@ test.describe('TC-SALES-14640: Sales note and document address target-organizati
         { token: dualToken, headers: selectB },
       )
       expect(deleteAddressBRes.status(), 'Dual user DELETE address in Org B must return 200').toBe(200)
+      createdAddressBId = null
     } finally {
       await deleteUserIfExists(request, superadminToken, dualRoleUserId)
       await deleteUserIfExists(request, superadminToken, bOnlyUserId)
@@ -475,8 +475,8 @@ test.describe('TC-SALES-14640: Sales note and document address target-organizati
           headers: { Cookie: `om_selected_org=${encodeURIComponent(orgA)}` },
         }).catch(() => undefined)
       }
-      if (noteBId && orgB) {
-        await apiRequest(request, 'DELETE', `/api/sales/notes?id=${encodeURIComponent(noteBId)}`, {
+      if (createdNoteBId && orgB) {
+        await apiRequest(request, 'DELETE', `/api/sales/notes?id=${encodeURIComponent(createdNoteBId)}`, {
           token: superadminToken,
           headers: { Cookie: `om_selected_org=${encodeURIComponent(orgB)}` },
         }).catch(() => undefined)
@@ -492,11 +492,11 @@ test.describe('TC-SALES-14640: Sales note and document address target-organizati
           },
         ).catch(() => undefined)
       }
-      if (addressBId && orderBId && orgB) {
+      if (createdAddressBId && orderBId && orgB) {
         await apiRequest(
           request,
           'DELETE',
-          `/api/sales/document-addresses?id=${encodeURIComponent(addressBId)}&documentId=${encodeURIComponent(orderBId)}&documentKind=order`,
+          `/api/sales/document-addresses?id=${encodeURIComponent(createdAddressBId)}&documentId=${encodeURIComponent(orderBId)}&documentKind=order`,
           {
             token: superadminToken,
             headers: { Cookie: `om_selected_org=${encodeURIComponent(orgB)}` },

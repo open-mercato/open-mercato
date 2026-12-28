@@ -134,10 +134,13 @@ async function ensureDocumentAddressAccess(
     rbac = null
   }
 
+  const organizationId = targetScope && 'organizationId' in targetScope
+    ? (targetScope.organizationId ?? null)
+    : (ctx.selectedOrganizationId ?? auth.orgId ?? null)
   const ok = rbac
     ? await rbac.userHasAllFeatures(auth.sub, requiredFeatures, {
         tenantId: auth.isSuperAdmin ? (targetScope?.tenantId ?? auth.tenantId ?? null) : (auth.tenantId ?? null),
-        organizationId: targetScope?.organizationId ?? ctx.selectedOrganizationId ?? auth.orgId ?? null,
+        organizationId,
       })
     : false
   if (!ok) {

@@ -73,9 +73,12 @@ async function ensureNotePermission(
 
   const requiredFeatures = requiredNoteFeatures(action, contextType)
   const rbac = ctx.container.resolve<RbacService>('rbacService')
+  const organizationId = targetScope && 'organizationId' in targetScope
+    ? (targetScope.organizationId ?? null)
+    : (ctx.selectedOrganizationId ?? auth.orgId ?? null)
   const ok = await rbac.userHasAllFeatures(auth.sub, requiredFeatures, {
     tenantId: auth.isSuperAdmin ? (targetScope?.tenantId ?? auth.tenantId ?? null) : (auth.tenantId ?? null),
-    organizationId: targetScope?.organizationId ?? ctx.selectedOrganizationId ?? auth.orgId ?? null,
+    organizationId,
   })
 
   if (!ok) {
@@ -91,17 +94,23 @@ async function loadNoteForPermission(
   id: string,
   translate: (key: string, fallback?: string) => string
 ): Promise<SalesNote> {
-  if (!ctx.auth?.isSuperAdmin && !ctx.auth?.tenantId) {
+  const tenantId = ctx.auth?.tenantId ?? null
+  if (!ctx.auth?.isSuperAdmin && !tenantId) {
     throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
   }
   const em = ctx.container.resolve<EntityManager>('em')
-  const where = ctx.auth?.isSuperAdmin
-    ? { id }
-    : { id, tenantId: ctx.auth!.tenantId! }
-  const note = await findOneWithDecryption(em, SalesNote, where, {}, {
-    tenantId: ctx.auth?.tenantId ?? undefined,
-    organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined,
-  })
+  // Only tenant-less superadmins omit the tenant filter, matching ensureTenantScope in commands/notes.ts.
+  const where = tenantId ? { id, tenantId } : { id }
+  const note = await findOneWithDecryption(
+    em,
+    SalesNote,
+    where,
+    { fields: ['id', 'tenantId', 'organizationId', 'contextType'] },
+    {
+      tenantId: tenantId ?? undefined,
+      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined,
+    },
+  )
 
   if (!note) {
     throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
@@ -220,7 +229,7 @@ const crud = makeCrudRoute({
           parsed?.id ??
           parsed?.query?.id ??
           (ctx.request ? new URL(ctx.request.url).searchParams.get('id') : null)
-        if (!id) {
+        if (typeof id !== 'string' || id.trim().length === 0) {
           throw new CrudHttpError(400, { error: translate('sales.documents.detail.error', 'Document not found or inaccessible.') })
         }
         await ensureExistingNotePermission(ctx, id, 'manage', translate)

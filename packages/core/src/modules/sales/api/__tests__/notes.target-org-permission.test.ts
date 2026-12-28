@@ -25,6 +25,7 @@ const NOTE_A = '66666666-6666-4666-8666-666666666666'
 const NOTE_B = '77777777-7777-4777-8777-777777777777'
 
 function buildContext(options?: {
+  tenantId?: string | null
   selectedOrganizationId?: string | null
   homeOrganizationId?: string | null
   allowedIds?: string[] | null
@@ -35,18 +36,19 @@ function buildContext(options?: {
   const userHasAllFeatures = jest.fn(async (_sub: string, _features: string[], scope: { organizationId: string | null }) => (
     options?.isSuperAdmin === true || (scope.organizationId != null && permittedOrgs.has(scope.organizationId))
   ))
+  const tenantId = options?.tenantId === undefined ? TENANT_ID : options.tenantId
   const selectedOrganizationId = options?.selectedOrganizationId === undefined ? ORG_B : options.selectedOrganizationId
   const homeOrganizationId = options?.homeOrganizationId === undefined ? HOME_ORG : options.homeOrganizationId
   const ctx = {
     auth: {
       sub: 'staff-user-1',
-      tenantId: TENANT_ID,
+      tenantId,
       orgId: homeOrganizationId,
       ...(options?.isSuperAdmin ? { isSuperAdmin: true } : {}),
     },
     selectedOrganizationId,
     organizationScope: {
-      tenantId: TENANT_ID,
+      tenantId,
       selectedId: selectedOrganizationId,
       allowedIds: options?.allowedIds === undefined ? [ORG_A, ORG_B] : options.allowedIds,
       filterIds: selectedOrganizationId ? [selectedOrganizationId] : [ORG_A, ORG_B],
@@ -192,14 +194,15 @@ describe('sales notes target-organization permission checks (issue #14640)', () 
       expect.anything(),
       expect.anything(),
       { id: NOTE_A, tenantId: TENANT_ID },
-      {},
+      { fields: ['id', 'tenantId', 'organizationId', 'contextType'] },
       expect.objectContaining({ tenantId: TENANT_ID }),
     )
     expect(userHasAllFeatures).not.toHaveBeenCalled()
   })
 
-  it('allows superadmin note lookup without forcing actor tenantId and checks permission against note scope', async () => {
-    const { ctx, userHasAllFeatures } = buildContext({
+  it('omits tenant filter only for tenant-less superadmin lookup and scopes tenant-bound superadmin to actor tenant', async () => {
+    const tenantless = buildContext({
+      tenantId: null,
       selectedOrganizationId: ORG_B,
       allowedIds: null,
       isSuperAdmin: true,
@@ -212,8 +215,8 @@ describe('sales notes target-organization permission checks (issue #14640)', () 
     })
 
     const input = await updateMapInput({
-      raw: { id: NOTE_A, body: 'Superadmin edit' },
-      ctx,
+      raw: { id: NOTE_A, tenantId: FOREIGN_TENANT_ID, body: 'Superadmin edit' },
+      ctx: tenantless.ctx,
     } as never)
 
     expect(input).toMatchObject({ id: NOTE_A, body: 'Superadmin edit' })
@@ -221,13 +224,37 @@ describe('sales notes target-organization permission checks (issue #14640)', () 
       expect.anything(),
       expect.anything(),
       { id: NOTE_A },
-      {},
-      expect.objectContaining({ tenantId: TENANT_ID }),
+      { fields: ['id', 'tenantId', 'organizationId', 'contextType'] },
+      expect.objectContaining({ tenantId: undefined }),
     )
-    expect(userHasAllFeatures).toHaveBeenCalledWith('staff-user-1', ['sales.orders.manage'], {
+    expect(tenantless.userHasAllFeatures).toHaveBeenCalledWith('staff-user-1', ['sales.orders.manage'], {
       tenantId: FOREIGN_TENANT_ID,
       organizationId: ORG_A,
     })
+
+    const tenantBound = buildContext({
+      tenantId: TENANT_ID,
+      selectedOrganizationId: ORG_B,
+      allowedIds: null,
+      isSuperAdmin: true,
+    })
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(null)
+
+    await expect(
+      updateMapInput({
+        raw: { id: NOTE_A, body: 'Cross-tenant superadmin with bound tenant' },
+        ctx: tenantBound.ctx,
+      } as never),
+    ).rejects.toMatchObject({ status: 404 })
+
+    expect(findOneWithDecryption).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.anything(),
+      { id: NOTE_A, tenantId: TENANT_ID },
+      { fields: ['id', 'tenantId', 'organizationId', 'contextType'] },
+      expect.objectContaining({ tenantId: TENANT_ID }),
+    )
+    expect(tenantBound.userHasAllFeatures).not.toHaveBeenCalled()
   })
 
   it('keeps list permission check in the selected organization (distinct from home org)', async () => {
