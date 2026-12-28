@@ -319,6 +319,40 @@ describe('perspectives API routes authorized organization scoping', () => {
     expect(saveUserPerspectiveMock).not.toHaveBeenCalled()
     expect(saveRolePerspectivesMock).not.toHaveBeenCalled()
     expect(clearRolePerspectivesMock).not.toHaveBeenCalled()
+
+    const reqClearOrgA = makeRequest(`/api/perspectives/${encodeURIComponent(TABLE_ID)}`, {
+      method: 'POST',
+      selectedOrgId: ORG_A_ID,
+      body: {
+        name: 'Org A Clear Attempt',
+        settings: {},
+        clearRoleIds: [TARGET_ROLE_ID],
+      },
+    })
+    const resClearOrgA = await POST(reqClearOrgA, { params: { tableId: TABLE_ID } })
+    expect(resClearOrgA.status).toBe(403)
+    expect(clearRolePerspectivesMock).not.toHaveBeenCalled()
+
+    const reqPersonalOrgA = makeRequest(`/api/perspectives/${encodeURIComponent(TABLE_ID)}`, {
+      method: 'POST',
+      selectedOrgId: ORG_A_ID,
+      body: {
+        name: 'Org A Personal View',
+        settings: {},
+      },
+    })
+    const resPersonalOrgA = await POST(reqPersonalOrgA, { params: { tableId: TABLE_ID } })
+    expect(resPersonalOrgA.status).toBe(200)
+    expect(saveUserPerspectiveMock).toHaveBeenCalledWith(
+      expect.anything(),
+      null,
+      expect.objectContaining({
+        scope: expect.objectContaining({ userId: USER_ID, tenantId: TENANT_ID, organizationId: ORG_A_ID }),
+      }),
+    )
+    expect(mutationGuard.validateMutation).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: ORG_A_ID, resourceKind: 'perspectives.perspective' }),
+    )
   })
 
   it('scopes GET role_defaults capability and state loads to the selected organization', async () => {
@@ -460,6 +494,16 @@ describe('perspectives API routes authorized organization scoping', () => {
     expect(delRoleRes.headers.get('set-cookie')).toBeNull()
     expect(clearRolePerspectivesMock).not.toHaveBeenCalled()
     expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+
+    const malformedRes = await DELETE_ROLE(
+      makeRequest(`/api/perspectives/${encodeURIComponent(TABLE_ID)}/roles/${TARGET_ROLE_ID}`, {
+        method: 'DELETE',
+        selectedOrgId: 'not-a-uuid',
+      }),
+      { params: { tableId: TABLE_ID, roleId: TARGET_ROLE_ID } },
+    )
+    expect(malformedRes.status).toBe(422)
+    expect(clearRolePerspectivesMock).not.toHaveBeenCalled()
   })
 
   it('fails closed with 403 across all handlers when the caller has an explicitly empty organization scope', async () => {

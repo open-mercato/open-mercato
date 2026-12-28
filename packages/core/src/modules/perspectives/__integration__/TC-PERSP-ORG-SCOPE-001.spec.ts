@@ -231,6 +231,15 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
       expect(getOrgA.status()).toBe(200);
       expect((await readJsonSafe<PerspectivesStateResponse>(getOrgA))?.canApplyToRoles).toBe(false);
 
+      const getOrgB = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `/api/perspectives/${encodeURIComponent(tableId)}`,
+        { token: scopedUserToken, selectedOrgId: orgBId },
+      );
+      expect(getOrgB.status()).toBe(200);
+      expect((await readJsonSafe<PerspectivesStateResponse>(getOrgB))?.canApplyToRoles).toBe(true);
+
       const deleteRoleInOrgA = await apiRequestWithSelectedOrg(
         request,
         'DELETE',
@@ -254,6 +263,22 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
         },
       );
       expect(postRoleInOrgA.status(), 'POST applyToRoles in Org A must be 403').toBe(403);
+
+      const postClearRoleInOrgA = await apiRequestWithSelectedOrg(
+        request,
+        'POST',
+        `/api/perspectives/${encodeURIComponent(tableId)}`,
+        {
+          token: scopedUserToken,
+          selectedOrgId: orgAId,
+          data: {
+            name: `Blocked Org A Role Clear ${stamp}`,
+            settings: { pageSize: 10 },
+            clearRoleIds: [targetRoleId],
+          },
+        },
+      );
+      expect(postClearRoleInOrgA.status(), 'POST clearRoleIds in Org A must be 403').toBe(403);
 
       // Selecting Org B passes dispatcher RBAC on DELETE role perspective, but must ONLY clear Org B —
       // Org A's seeded role perspective must remain intact.
@@ -300,6 +325,31 @@ test.describe('TC-PERSP-ORG-SCOPE-001: perspectives routes enforce authorized or
       expect(
         (await fetchRolePerspectivesForRole(request, orgAMemberToken, orgAId, tableId, targetRoleId)).map((r) => r.name),
         'Org A still has only its original role perspective',
+      ).toEqual([`Org A Default ${stamp}`]);
+
+      // POST with clearRoleIds while Org B is selected clears ONLY Org B, leaving Org A untouched.
+      const clearRoleInOrgB = await apiRequestWithSelectedOrg(
+        request,
+        'POST',
+        `/api/perspectives/${encodeURIComponent(tableId)}`,
+        {
+          token: scopedUserToken,
+          selectedOrgId: orgBId,
+          data: {
+            name: `Scoped Org B Role View ${stamp}`,
+            settings: { pageSize: 55 },
+            clearRoleIds: [targetRoleId],
+          },
+        },
+      );
+      expect(clearRoleInOrgB.status(), 'POST clearRoleIds in Org B succeeds').toBe(200);
+      expect(
+        await fetchRolePerspectivesForRole(request, orgBMemberToken, orgBId, tableId, targetRoleId),
+        'Org B role perspective was cleared via clearRoleIds',
+      ).toHaveLength(0);
+      expect(
+        (await fetchRolePerspectivesForRole(request, orgAMemberToken, orgAId, tableId, targetRoleId)).map((r) => r.name),
+        'Org A role perspective still untouched after Org B clearRoleIds',
       ).toEqual([`Org A Default ${stamp}`]);
 
       // Personal perspectives are also isolated by selected organization.
