@@ -191,3 +191,150 @@ describe('extractUndoPayload', () => {
     ).toEqual({ channelId: 'ch-7', tenantId: 't-1' })
   })
 })
+
+describe('deleteChannelCommand authorizeReplay', () => {
+  const ADMIN_ID = '99999999-9999-4999-8999-999999999999'
+  const OTHER_TENANT_ID = '88888888-8888-4888-8888-888888888888'
+
+  function makeReplayCtx(options: {
+    sub?: string | null
+    tenantId?: string | null
+    isApiKey?: boolean
+    channel?: Record<string, unknown> | null
+  }) {
+    const em = {
+      findOne: jest.fn(async () => options.channel ?? null),
+      find: jest.fn(async () => (options.channel ? [options.channel] : [])),
+    }
+    return {
+      container: {
+        resolve: ((name: string) => (name === 'em' ? { fork: () => em } : null)) as <T>(name: string) => T,
+      },
+      auth: options.sub === null
+        ? null
+        : {
+            sub: options.sub ?? validInput.userId,
+            tenantId: options.tenantId === undefined ? validInput.scope.tenantId : options.tenantId,
+            orgId: null,
+            roles: ['admin'],
+            ...(options.isApiKey ? { isApiKey: true } : {}),
+          },
+      organizationScope: null,
+      selectedOrganizationId: null,
+      organizationIds: null,
+    } as never
+  }
+
+  const baseLogEntry = {
+    tenantId: validInput.scope.tenantId,
+    organizationId: null,
+    actorUserId: validInput.userId,
+    resourceId: validInput.channelId,
+    commandPayload: {
+      undo: {
+        channelId: validInput.channelId,
+        tenantId: validInput.scope.tenantId,
+        unidentifiedSiblingIds: [],
+      },
+    },
+  } as never
+
+  it('allows the owner on undo and redo of a soft-deleted personal channel', async () => {
+    const channel = {
+      id: validInput.channelId,
+      tenantId: validInput.scope.tenantId,
+      userId: validInput.userId,
+      deletedAt: new Date(),
+    }
+    await expect(
+      deleteChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: validInput.userId, channel }),
+        logEntry: baseLogEntry,
+      }),
+    ).resolves.toBeUndefined()
+
+    await expect(
+      deleteChannelCommand.authorizeReplay!({
+        operation: 'redo',
+        input: validInput,
+        ctx: makeReplayCtx({ sub: validInput.userId, channel }),
+        logEntry: baseLogEntry,
+      }),
+    ).resolves.toBeUndefined()
+  })
+
+  it('rejects an admin or other user with 403 on undo and redo', async () => {
+    const channel = {
+      id: validInput.channelId,
+      tenantId: validInput.scope.tenantId,
+      userId: validInput.userId,
+      deletedAt: new Date(),
+    }
+    await expect(
+      deleteChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: ADMIN_ID, channel }),
+        logEntry: baseLogEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      deleteChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: ADMIN_ID, channel }),
+        logEntry: { ...(baseLogEntry as Record<string, unknown>), actorUserId: null } as never,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      deleteChannelCommand.authorizeReplay!({
+        operation: 'redo',
+        input: validInput,
+        ctx: makeReplayCtx({ sub: ADMIN_ID, channel }),
+        logEntry: baseLogEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+  })
+
+  it('fails closed with 403 for shared channel, API key, missing auth, or cross-tenant replay', async () => {
+    await expect(
+      deleteChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: validInput.userId, channel: { id: validInput.channelId, tenantId: validInput.scope.tenantId, userId: null } }),
+        logEntry: baseLogEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      deleteChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: validInput.userId, isApiKey: true, channel: { id: validInput.channelId, tenantId: validInput.scope.tenantId, userId: validInput.userId } }),
+        logEntry: baseLogEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      deleteChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: null, channel: { id: validInput.channelId, tenantId: validInput.scope.tenantId, userId: validInput.userId } }),
+        logEntry: baseLogEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      deleteChannelCommand.authorizeReplay!({
+        operation: 'undo',
+        input: {} as never,
+        ctx: makeReplayCtx({ sub: validInput.userId, tenantId: OTHER_TENANT_ID, channel: { id: validInput.channelId, tenantId: validInput.scope.tenantId, userId: validInput.userId } }),
+        logEntry: baseLogEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+  })
+})
