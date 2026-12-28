@@ -2,6 +2,7 @@
 
 import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { WMS_INVENTORY_CACHE_TAG } from '../../lib/enricherCacheTags'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -18,9 +19,6 @@ jest.mock('../../events', () => ({
 }))
 
 const reportError = jest.fn()
-jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError }),
-}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (emInstance: { findOne: (...args: unknown[]) => unknown }, entity: unknown, filters: unknown) =>
@@ -107,10 +105,17 @@ describe('WMS location type change — cached inventory enrichment', () => {
     reportError.mockReset()
   }
 
+  let unregisterTelemetry: () => void
+
   beforeAll(async () => {
+    unregisterTelemetry = registerTelemetryRuntime({ reportError } as unknown as TelemetryRuntime)
     commandRegistry.clear?.()
     await import('../configuration')
     emitWmsEvent = (jest.requireMock('../../events') as { emitWmsEvent: jest.Mock }).emitWmsEvent
+  })
+
+  afterAll(() => {
+    unregisterTelemetry()
   })
 
   afterEach(async () => {
@@ -175,5 +180,31 @@ describe('WMS location type change — cached inventory enrichment', () => {
 
     expect(reportError).toHaveBeenCalledTimes(2)
     expect(reportError).toHaveBeenCalledWith(deliveryError, { module: 'wms', code: 'wms.location_updated_event_failed' })
+  })
+
+  it('keeps the committed update and its undo intact when the telemetry reporter itself throws', async () => {
+    useLocationOfType('bin')
+    emitWmsEvent.mockRejectedValue(new Error('event bus down'))
+    reportError.mockImplementation(() => {
+      throw new Error('telemetry sink down')
+    })
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const undo = await changeType(harness, 'dock')
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(harness.location.type).toBe('dock')
+
+      await undo()
+      await new Promise((resolve) => setImmediate(resolve))
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(harness.location.type).toBe('bin')
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+
+    expect(reportError).toHaveBeenCalledTimes(2)
+    expect(unhandled).toEqual([])
   })
 })

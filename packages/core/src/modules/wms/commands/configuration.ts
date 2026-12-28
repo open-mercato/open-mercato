@@ -101,7 +101,7 @@ import {
 } from './shared'
 import { emitWmsEvent } from '../events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { invalidateWmsInventoryEnricherCache } from '../lib/invalidateInventoryEnricherCache'
 
 const WAREHOUSE_FEATURES = [['wms.manage_warehouses']] as const
@@ -1858,7 +1858,7 @@ async function afterWarehouseLocationUpdated(
       organizationId: location.organizationId,
       err,
     })
-    getTelemetryRuntime()?.reportError(err, { module: 'wms', code: 'wms.location_updated_event_failed' })
+    reportTelemetryError(err, { module: 'wms', code: 'wms.location_updated_event_failed' })
   })
 }
 
