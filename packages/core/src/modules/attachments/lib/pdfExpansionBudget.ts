@@ -218,6 +218,7 @@ function decodePdfName(buf: Buffer, start: number, end: number): string {
 type PdfValue =
   | { kind: 'name'; value: string }
   | { kind: 'number'; value: number }
+  | { kind: 'bool'; value: boolean }
   | { kind: 'ref'; objNum: number; genNum: number }
   | { kind: 'string'; buf: Buffer; start: number; end: number }
   | { kind: 'array'; items: PdfValue[] }
@@ -744,9 +745,12 @@ function parsePdfValueWithStatus(
   if (tokenEnd === pos) return { status: 'invalid', consumed: Math.max(1, pos + 1 - start) }
   const text = buf.toString('latin1', pos, tokenEnd)
   if (text === 'null') return { status: 'ok', value: { kind: 'null' }, next: tokenEnd }
-  if (text === 'BI' && depth > 0) {
-    // `BI` inline images are invalid PDF syntax inside object dictionaries/arrays (ISO 32000-1 §8.9.7),
-    // and `XRef` parses object dicts with `knownCommands = null`. Always fail closed here.
+  if (text === 'true') return { status: 'ok', value: { kind: 'bool', value: true }, next: tokenEnd }
+  if (text === 'false') return { status: 'ok', value: { kind: 'bool', value: false }, next: tokenEnd }
+  if (text === 'BI') {
+    // `BI` inline images are invalid PDF syntax inside indirect objects, dictionaries, or arrays
+    // (ISO 32000-1 §8.9.7), yet pdfjs-dist `Parser.getObj()` still parses them as streams.
+    // Always fail closed at any depth (including depth === 0).
     return { status: 'bi_in_object', consumed: Math.max(1, tokenEnd - start) }
   }
 
@@ -757,13 +761,14 @@ function skipBalancedDictIterative(
   buf: Buffer,
   dictStart: number,
   end: number,
-): { closed: boolean; next: number; consumed: number; sawDictCloseFollowedByStream: boolean } {
+): { closed: boolean; next: number; consumed: number; sawDictCloseFollowedByStream: boolean; sawBiToken: boolean } {
   if (dictStart + 1 >= end || buf[dictStart] !== 0x3c || buf[dictStart + 1] !== 0x3c) {
-    return { closed: false, next: dictStart, consumed: 1, sawDictCloseFollowedByStream: false }
+    return { closed: false, next: dictStart, consumed: 1, sawDictCloseFollowedByStream: false, sawBiToken: false }
   }
   let cursor = dictStart + 2
   let dictDepth = 1
   let sawDictCloseFollowedByStream = false
+  let sawBiToken = false
   while (cursor < end && dictDepth > 0) {
     const byte = buf[cursor]
     if (byte === 0x25) {
@@ -798,13 +803,27 @@ function skipBalancedDictIterative(
       }
       continue
     }
-    cursor += 1
+    if (byte === 0x2f) {
+      cursor = readTokenEnd(buf, cursor + 1, end)
+      continue
+    }
+    if (isPdfWhitespace(byte) || isPdfDelimiter(byte)) {
+      cursor += 1
+      continue
+    }
+    const tokenEnd = readTokenEnd(buf, cursor, end)
+    if (tokenEnd === cursor + 2 && buf[cursor] === 0x42 && buf[cursor + 1] === 0x49) {
+      sawBiToken = true
+      break
+    }
+    cursor = tokenEnd > cursor ? tokenEnd : cursor + 1
   }
   return {
     closed: dictDepth === 0,
     next: cursor,
     consumed: Math.max(1, cursor - dictStart),
     sawDictCloseFollowedByStream,
+    sawBiToken,
   }
 }
 
@@ -1153,13 +1172,13 @@ function indexTraditionalXrefOffsets(
   objStmByKey: Map<string, PdfValue[]>,
   seenHeaderKeys: Set<string>,
   signal?: AbortSignal,
-): void {
+): IndirectResolutionFailure | null {
   const pdfHeaderOffset = findPdfHeaderOffset(buf)
   let pos = 0
   let activeEntries = 0
   let scannedRows = 0
-  while (pos < buf.length && activeEntries < MAX_XREF_ENTRIES) {
-    if (signal?.aborted) return
+  while (pos < buf.length) {
+    if (signal?.aborted) return 'aborted'
     const xrefIdx = buf.indexOf(XREF_TOKEN, pos)
     if (xrefIdx < 0) break
     pos = xrefIdx + XREF_TOKEN.length
@@ -1169,8 +1188,8 @@ function indexTraditionalXrefOffsets(
     if (lineScanner.isInsideComment(xrefIdx)) continue
 
     let cursor = skipWhitespaceAndComments(buf, pos, buf.length)
-    while (cursor < buf.length && activeEntries < MAX_XREF_ENTRIES) {
-      if (signal?.aborted) return
+    while (cursor < buf.length) {
+      if (signal?.aborted) return 'aborted'
       // Stop when we reach `trailer` or any non-numeric token.
       if (!isPdfNumChar(buf[cursor])) break
       const firstEnd = readPdfNumberTokenEnd(buf, cursor, buf.length)
@@ -1185,9 +1204,9 @@ function indexTraditionalXrefOffsets(
       if (count === null || !Number.isSafeInteger(count) || count < 0) break
       cursor = skipWhitespaceAndComments(buf, countEnd, buf.length)
 
-      for (let i = 0; i < count && cursor < buf.length && activeEntries < MAX_XREF_ENTRIES; i += 1) {
+      for (let i = 0; i < count && cursor < buf.length; i += 1) {
         scannedRows += 1
-        if ((scannedRows & 0x3ff) === 0 && signal?.aborted) return
+        if ((scannedRows & 0x3ff) === 0 && signal?.aborted) return 'aborted'
         const offStart = skipWhitespaceAndComments(buf, cursor, buf.length)
         if (offStart >= buf.length || !isPdfNumChar(buf[offStart])) break
         const offEnd = readPdfNumberTokenEnd(buf, offStart, buf.length)
@@ -1201,6 +1220,7 @@ function indexTraditionalXrefOffsets(
         cursor = flagStart + 1
         if (flag === 0x6e && offsetVal !== null && Number.isSafeInteger(offsetVal) && offsetVal >= 0) {
           activeEntries += 1
+          if (activeEntries > MAX_XREF_ENTRIES) return 'too_many_indirect_references'
           if (offsetVal > 0 && offsetVal < buf.length) {
             tryRegisterIndirectHeaderAtOffset(buf, offsetVal, headers, byKey, objStmByKey, seenHeaderKeys)
           }
@@ -1219,6 +1239,7 @@ function indexTraditionalXrefOffsets(
       cursor = skipWhitespaceAndComments(buf, cursor, buf.length)
     }
   }
+  return null
 }
 
 function buildIndirectObjectIndex(buf: Buffer, signal?: AbortSignal): IndirectObjectIndex {
@@ -1353,7 +1374,7 @@ function buildIndirectObjectIndex(buf: Buffer, signal?: AbortSignal): IndirectOb
 
   // Also index indirect headers at exact byte offsets declared in traditional `xref` tables
   // so digit-prefixed headers (`910 0 obj` with xref pointing at `10`) match `XRef.fetchUncompressed`.
-  indexTraditionalXrefOffsets(buf, lineScanner, headers, byKey, objStmByKey, seenHeaderKeys, signal)
+  const xrefFailure = indexTraditionalXrefOffsets(buf, lineScanner, headers, byKey, objStmByKey, seenHeaderKeys, signal)
   headers.sort((left, right) => left.headerStart - right.headerStart || left.bodyStart - right.bodyStart)
 
   return {
@@ -1361,12 +1382,12 @@ function buildIndirectObjectIndex(buf: Buffer, signal?: AbortSignal): IndirectOb
     objStmByKey,
     depthExceededObjKeys,
     headers,
-    aborted: false,
+    aborted: xrefFailure === 'aborted',
     signal,
     parsedOffsetCache,
     resolutionMemo,
     resolutionWorkUsed: 0,
-    resolutionFailure: null,
+    resolutionFailure: xrefFailure,
   }
 }
 
@@ -1411,6 +1432,8 @@ function fingerprintPdfValue(value: PdfValue, budget: { remaining: number }): st
     }
     case 'number':
       return `#:${Object.is(value.value, -0) ? '0' : String(value.value)}`
+    case 'bool':
+      return value.value ? 'b:1' : 'b:0'
     case 'ref':
       return `r:${value.objNum}:${value.genNum}`
     case 'array': {
@@ -1668,28 +1691,62 @@ function resolveFilterNamesFromEntry(
   return canonical
 }
 
+function isPdfJsInlineDictValueTruthy(val: PdfValue | undefined): boolean {
+  // Match pdfjs-dist `Parser.makeInlineImage`: `dictMap.F || dictMap.Filter` evaluates JS truthiness
+  // BEFORE `#fetchIfRef`, so non-empty strings, arrays (even `[]`), dicts (even `<<>>`), `true`,
+  // non-zero numbers, and ANY `Ref` (even one pointing to `null`) are truthy and suppress `/Filter`.
+  if (!val || val.kind === 'null') return false
+  if (val.kind === 'bool') return val.value
+  if (val.kind === 'number') return val.value !== 0 && !Number.isNaN(val.value)
+  if (val.kind === 'string') {
+    const decoded = decodePdfStringSpan(val.buf, val.start, val.end, 16)
+    return decoded === null || decoded.length > 0
+  }
+  return true
+}
+
 function resolveStreamFilterNames(
   buf: Buffer,
   dict: Map<string, PdfValue>,
   getIndex: () => IndirectObjectIndex,
+  isInlineImage = false,
 ): string[] | null {
-  // Match pdfjs-dist `dict.get("F", "Filter")`: check abbreviated `/F` before `/Filter`.
-  // In standard PDFs, `/F` can also be a file-specification string/dict; only treat
-  // name/array/unresolved-ref `/F` values as filter specifications.
-  const rawShortFilter = dict.get('F')
-  if (rawShortFilter !== undefined && rawShortFilter.kind !== 'null') {
+  if (isInlineImage) {
+    // Inline images use `Parser.makeInlineImage`: `this.#fetchIfRef(dictMap.F || dictMap.Filter)`.
+    const rawF = dict.get('F')
+    const selected = isPdfJsInlineDictValueTruthy(rawF) ? rawF : dict.get('Filter')
+    if (selected === undefined || selected.kind === 'null') return []
+    if (selected.kind === 'name' || selected.kind === 'array' || selected.kind === 'ref') {
+      return resolveFilterNamesFromEntry(buf, selected, getIndex)
+    }
+    return []
+  }
+
+  // Regular streams use `Parser.filter()` -> `dict.get("F", "Filter")`: `Dict.#getValue` ONLY
+  // falls back to `/Filter` when `/F` is absent. Whenever `/F` is present alongside `/Filter`
+  // with a non-filter value (file-spec string/dict, `null`, bool, etc.), pdfjs-dist ignores `/Filter`
+  // and executes the stream unfiltered — fail closed if both `/F` and `/Filter` are present,
+  // and allow standard external file-spec `/F (external.dat)` streams when `/Filter` is absent.
+  if (dict.has('F')) {
+    const rawShortFilter = dict.get('F')
+    if (rawShortFilter === undefined || rawShortFilter.kind === 'null') {
+      return dict.has('Filter') ? null : []
+    }
     const resolvedShort = resolveAllIndirectValues(buf, rawShortFilter, getIndex)
     if (resolvedShort.status !== 'ok' || resolvedShort.values.length === 0) return null
     const allFileSpecLike = resolvedShort.values.every(
       (candidate) =>
         candidate.kind === 'dict'
         || candidate.kind === 'string'
+        || candidate.kind === 'bool'
+        || candidate.kind === 'number'
         || candidate.kind === 'other'
         || candidate.kind === 'null',
     )
-    if (!allFileSpecLike) {
-      return resolveFilterNamesFromEntry(buf, rawShortFilter, getIndex)
+    if (allFileSpecLike) {
+      return dict.has('Filter') ? null : []
     }
+    return resolveFilterNamesFromEntry(buf, rawShortFilter, getIndex)
   }
   return resolveFilterNamesFromEntry(buf, dict.get('Filter'), getIndex)
 }
@@ -2301,27 +2358,20 @@ function skipPdfJsInlineImageInBufferDetailed(
   const rawF = entries.get('F')
   const rawFilter = entries.get('Filter')
   // Match pdfjs-dist `Parser.makeInlineImage`: `this.#fetchIfRef(dictMap.F || dictMap.Filter)`.
-  // Only prefer `/F` over `/Filter` when `/F` is truthy (a name, array, or indirect ref that
-  // resolves to a non-empty filter list; falsy values like `null` fall back to `/Filter`).
-  const fCanBeFilter =
-    rawF !== undefined && (rawF.kind === 'name' || rawF.kind === 'array' || rawF.kind === 'ref')
+  // Any JS-truthy `/F` (non-empty string, `[]`, `<<>>`, `true`, non-zero number, or any `Ref`)
+  // short-circuits `||` before `#fetchIfRef` and NEVER falls back to `/Filter`.
+  const selectedFilter = isPdfJsInlineDictValueTruthy(rawF) ? rawF : rawFilter
   if (filterResolver) {
-    let resolved: string[] | null = null
-    if (fCanBeFilter) {
-      const fResolved = filterResolver(new Map<string, PdfValue>([['F', rawF]]))
-      if (fResolved && fResolved.length > 0) resolved = fResolved
+    if (selectedFilter && (selectedFilter.kind === 'name' || selectedFilter.kind === 'array' || selectedFilter.kind === 'ref')) {
+      const resolved = filterResolver(new Map<string, PdfValue>([['Filter', selectedFilter]]))
+      if (resolved && resolved.length > 0) firstFilter = normalizeFilterName(resolved[0])
     }
-    if (!resolved && rawFilter) {
-      resolved = filterResolver(new Map<string, PdfValue>([['Filter', rawFilter]]))
-    }
-    if (resolved && resolved.length > 0) firstFilter = normalizeFilterName(resolved[0])
-  } else {
-    const selectedFilter = fCanBeFilter ? rawF : rawFilter
-    if (selectedFilter?.kind === 'ref') {
+  } else if (selectedFilter) {
+    if (selectedFilter.kind === 'ref') {
       hasIndirectFilter = true
-    } else if (selectedFilter?.kind === 'name') {
+    } else if (selectedFilter.kind === 'name') {
       firstFilter = normalizeFilterName(selectedFilter.value)
-    } else if (selectedFilter?.kind === 'array') {
+    } else if (selectedFilter.kind === 'array') {
       if (selectedFilter.items.some((item) => item.kind === 'ref')) {
         hasIndirectFilter = true
       } else if (selectedFilter.items[0]?.kind === 'name') {
@@ -4010,60 +4060,71 @@ function isXrefStreamDict(
   }
 }
 
-function reversePngPredictorForXref(raw: Buffer, rowBytes: number): Buffer | null {
-  const stride = rowBytes + 1
-  if (rowBytes <= 0 || raw.length < stride) return null
-  const numRows = Math.floor(raw.length / stride)
-  const out = Buffer.alloc(numRows * rowBytes)
-  for (let row = 0; row < numRows; row += 1) {
-    const srcOff = row * stride
-    const dstOff = row * rowBytes
-    const filterType = raw[srcOff]
-    for (let col = 0; col < rowBytes; col += 1) {
-      const x = raw[srcOff + 1 + col]
-      const left = col > 0 ? out[dstOff + col - 1] : 0
-      const up = row > 0 ? out[dstOff - rowBytes + col] : 0
-      const upLeft = row > 0 && col > 0 ? out[dstOff - rowBytes + col - 1] : 0
-      let val: number
-      if (filterType === 0) val = x
-      else if (filterType === 1) val = (x + left) & 0xff
-      else if (filterType === 2) val = (x + up) & 0xff
-      else if (filterType === 3) val = (x + ((left + up) >> 1)) & 0xff
-      else if (filterType === 4) {
-        const p = left + up - upLeft
-        const pa = Math.abs(p - left)
-        const pb = Math.abs(p - up)
-        const pc = Math.abs(p - upLeft)
-        const pr = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft
-        val = (x + pr) & 0xff
-      } else {
-        return null
-      }
-      out[dstOff + col] = val
-    }
-  }
-  return out
-}
-
-function reverseTiffPredictor2ForXref(
+function reverseStreamPredictorBuffer(
   raw: Buffer,
+  predictor: number,
   columns: number,
   colors: number,
   bpc: number,
 ): Buffer | null {
   if (bpc !== 8 || columns <= 0 || colors <= 0) return null
   const rowBytes = columns * colors
-  if (rowBytes <= 0 || raw.length < rowBytes) return null
-  const numRows = Math.floor(raw.length / rowBytes)
-  const out = Buffer.alloc(numRows * rowBytes)
-  for (let row = 0; row < numRows; row += 1) {
-    const rowOff = row * rowBytes
-    for (let col = 0; col < rowBytes; col += 1) {
-      const prev = col >= colors ? out[rowOff + col - colors] : 0
-      out[rowOff + col] = (raw[rowOff + col] + prev) & 0xff
+  if (!Number.isSafeInteger(rowBytes) || rowBytes <= 0) return null
+  if (raw.length === 0) return Buffer.alloc(0)
+
+  if (predictor === 2) {
+    const out = Buffer.alloc(raw.length)
+    for (let rowOff = 0; rowOff < raw.length; rowOff += rowBytes) {
+      const rowLen = Math.min(rowBytes, raw.length - rowOff)
+      for (let col = 0; col < rowLen; col += 1) {
+        const prev = col >= colors ? out[rowOff + col - colors] : 0
+        out[rowOff + col] = (raw[rowOff + col] + prev) & 0xff
+      }
     }
+    return out
   }
-  return out
+
+  if (predictor >= 10 && predictor <= 15) {
+    const pixBytes = colors
+    const stride = rowBytes + 1
+    if (raw.length < 2) return null
+    const fullRows = Math.floor(raw.length / stride)
+    const rem = raw.length % stride
+    const partialCols = rem > 1 ? rem - 1 : 0
+    const out = Buffer.alloc(fullRows * rowBytes + partialCols)
+    const numRows = fullRows + (partialCols > 0 ? 1 : 0)
+    for (let row = 0; row < numRows; row += 1) {
+      const srcOff = row * stride
+      const dstOff = row * rowBytes
+      const filterType = raw[srcOff]
+      const cols = row < fullRows ? rowBytes : partialCols
+      for (let col = 0; col < cols; col += 1) {
+        const x = raw[srcOff + 1 + col]
+        const left = col >= pixBytes ? out[dstOff + col - pixBytes] : 0
+        const up = row > 0 ? out[dstOff - rowBytes + col] : 0
+        const upLeft = row > 0 && col >= pixBytes ? out[dstOff - rowBytes + col - pixBytes] : 0
+        let val: number
+        if (filterType === 0) val = x
+        else if (filterType === 1) val = (x + left) & 0xff
+        else if (filterType === 2) val = (x + up) & 0xff
+        else if (filterType === 3) val = (x + ((left + up) >> 1)) & 0xff
+        else if (filterType === 4) {
+          const p = left + up - upLeft
+          const pa = Math.abs(p - left)
+          const pb = Math.abs(p - up)
+          const pc = Math.abs(p - upLeft)
+          const pr = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft
+          val = (x + pr) & 0xff
+        } else {
+          return null
+        }
+        out[dstOff + col] = val
+      }
+    }
+    return out
+  }
+
+  return null
 }
 
 function indexXrefStreamPayload(
@@ -4091,38 +4152,7 @@ function indexXrefStreamPayload(
   const entryWidth = w0 + w1 + w2
   if (entryWidth <= 0 || entryWidth > 24) return null
 
-  let decoded = payload
-  const dpCandidates = resolveDecodeParmsCandidates(ctx.buf, dict, ctx.getIndex)
-  if (dpCandidates) {
-    for (const candidate of dpCandidates) {
-      const stageDicts = candidate[candidate.length - 1] ?? candidate[0]
-      if (!stageDicts) continue
-      for (const stageDict of stageDicts) {
-        const predRes = resolveStrictMaxNonNegativeInt(ctx.buf, stageDict.get('Predictor'), ctx.getIndex)
-        if (predRes.kind !== 'value' || predRes.value <= 1) continue
-        const colsRes = resolveStrictMaxNonNegativeInt(ctx.buf, stageDict.get('Columns'), ctx.getIndex)
-        const colorsRes = resolveStrictMaxNonNegativeInt(ctx.buf, stageDict.get('Colors'), ctx.getIndex)
-        const bpcRes = resolveStrictMaxNonNegativeInt(ctx.buf, stageDict.get('BitsPerComponent'), ctx.getIndex)
-        const columns = colsRes.kind === 'value' && colsRes.value > 0 ? colsRes.value : entryWidth
-        const colors = colorsRes.kind === 'value' && colorsRes.value > 0 ? colorsRes.value : 1
-        const bpc = bpcRes.kind === 'value' && bpcRes.value > 0 ? bpcRes.value : 8
-        if (predRes.value >= 10 && predRes.value <= 15) {
-          const rowBytes = Math.ceil((columns * colors * bpc) / 8)
-          const unpredicted = reversePngPredictorForXref(payload, rowBytes)
-          if (!unpredicted) return 'unresolved_filter'
-          decoded = unpredicted
-          break
-        }
-        if (predRes.value === 2) {
-          const unpredicted = reverseTiffPredictor2ForXref(payload, columns, colors, bpc)
-          if (!unpredicted) return 'unresolved_filter'
-          decoded = unpredicted
-          break
-        }
-        return 'unresolved_filter'
-      }
-    }
-  }
+  const decoded = payload
 
   const readUint = (buf: Buffer, off: number, len: number): number => {
     let acc = 0
@@ -4150,11 +4180,28 @@ function indexXrefStreamPayload(
     added = true
     let targetStream = discoveredStreamByBodyStart.get(registered.bodyStart)
     if (!targetStream) {
-      const dictStart = skipWhitespaceAndComments(ctx.buf, registered.bodyStart, ctx.buf.length)
-      if (dictStart + 1 < ctx.buf.length && ctx.buf[dictStart] === 0x3c && ctx.buf[dictStart + 1] === 0x3c) {
-        const parsed = parsePdfValueWithStatus(ctx.buf, dictStart, Math.min(ctx.buf.length, dictStart + 256 * 1024), 0)
+      const valStart = skipWhitespaceAndComments(ctx.buf, registered.bodyStart, ctx.buf.length)
+      if (
+        valStart + 2 <= ctx.buf.length
+        && ctx.buf[valStart] === 0x42
+        && ctx.buf[valStart + 1] === 0x49
+        && isPdfBoundary(ctx.buf[valStart + 2])
+      ) {
+        return 'unresolved_filter'
+      }
+      if (valStart < ctx.buf.length && ctx.buf[valStart] === 0x5b) {
+        const parsedArr = parsePdfValueWithStatus(ctx.buf, valStart, Math.min(ctx.buf.length, valStart + 256 * 1024), 0)
+        if (parsedArr.status === 'bi_in_object') return 'unresolved_filter'
+      }
+      if (valStart + 1 < ctx.buf.length && ctx.buf[valStart] === 0x3c && ctx.buf[valStart + 1] === 0x3c) {
+        const scanEnd = Math.min(ctx.buf.length, valStart + 256 * 1024)
+        const parsed = parsePdfValueWithStatus(ctx.buf, valStart, scanEnd, 0)
         if (parsed.status === 'structural_depth_exceeded' || parsed.status === 'bi_in_object') {
           return 'unresolved_filter'
+        }
+        if (parsed.status === 'depth_exceeded') {
+          const skipped = skipBalancedDictIterative(ctx.buf, valStart, scanEnd)
+          if (skipped.sawBiToken || skipped.sawDictCloseFollowedByStream || !skipped.closed) return 'unresolved_filter'
         }
         if (parsed.status === 'ok' && parsed.value.kind === 'dict') {
           const afterDict = skipWhitespaceAndComments(ctx.buf, parsed.next, ctx.buf.length)
@@ -4269,6 +4316,9 @@ function objStmContainsNestedStreamToken(payload: Buffer): boolean {
       continue
     }
     const tokenEnd = readTokenEnd(payload, cursor, payload.length)
+    if (tokenEnd - cursor === 2 && payload[cursor] === 0x42 && payload[cursor + 1] === 0x49) {
+      return true
+    }
     if (
       prevWasDictClose
       && tokenEnd - cursor === STREAM_TOKEN.length
@@ -4385,7 +4435,7 @@ function inspectAndIndexObjStm(
     ) {
       if (entrySlice.includes(STREAM_TOKEN)) return 'invalid_compressed_stream'
       const skipped = skipBalancedDictIterative(payload, skipWhitespaceAndComments(payload, objOffset, scanLimit), scanLimit)
-      if (skipped.sawDictCloseFollowedByStream) return 'invalid_compressed_stream'
+      if (skipped.sawBiToken || skipped.sawDictCloseFollowedByStream) return 'invalid_compressed_stream'
       entryScanBudget -= skipped.consumed
       if (entryScanBudget <= 0) return 'invalid_compressed_stream'
       index.depthExceededObjKeys.add(`${entry.objNum}:0`)
@@ -4772,6 +4822,60 @@ async function evaluateStreamPayload(
       return ctx.isEncryptedPdf() ? 'encrypted_pdf' : 'invalid_compressed_stream'
     }
 
+    if ((isObjStm || isXrefStream) && (filter === 'FlateDecode' || filter === 'LZWDecode') && stageParmsList.length > 0) {
+      let predSpec: { predictor: number; columns: number; colors: number; bpc: number } | null = null
+      let sawNoPredictor = false
+      for (const stageParms of stageParmsList) {
+        const predRes = resolveStrictMaxNonNegativeInt(ctx.buf, stageParms.get('Predictor'), ctx.getIndex)
+        if (predRes.kind === 'failed') return predRes.reason
+        if (predRes.kind === 'invalid') return 'unresolved_filter'
+        const predictor = predRes.kind === 'value' ? predRes.value : 1
+        if (predictor <= 1) {
+          sawNoPredictor = true
+          continue
+        }
+        const colsRes = resolveStrictMaxNonNegativeInt(ctx.buf, stageParms.get('Columns'), ctx.getIndex)
+        const colorsRes = resolveStrictMaxNonNegativeInt(ctx.buf, stageParms.get('Colors'), ctx.getIndex)
+        const bpcRaw = stageParms.has('BPC') ? stageParms.get('BPC') : stageParms.get('BitsPerComponent')
+        const bpcRes = resolveStrictMaxNonNegativeInt(ctx.buf, bpcRaw, ctx.getIndex)
+        if (colsRes.kind === 'failed') return colsRes.reason
+        if (colorsRes.kind === 'failed') return colorsRes.reason
+        if (bpcRes.kind === 'failed') return bpcRes.reason
+        if (colsRes.kind === 'invalid' || colorsRes.kind === 'invalid' || bpcRes.kind === 'invalid') {
+          return 'unresolved_filter'
+        }
+        // Match pdfjs-dist `PredictorStream`: defaults Columns=1, Colors=1, BPC/BitsPerComponent=8.
+        const columns = colsRes.kind === 'value' && colsRes.value > 0 ? colsRes.value : 1
+        const colors = colorsRes.kind === 'value' && colorsRes.value > 0 ? colorsRes.value : 1
+        const bpc = bpcRes.kind === 'value' && bpcRes.value > 0 ? bpcRes.value : 8
+        if (
+          predSpec !== null
+          && (predSpec.predictor !== predictor
+            || predSpec.columns !== columns
+            || predSpec.colors !== colors
+            || predSpec.bpc !== bpc)
+        ) {
+          return 'unresolved_filter'
+        }
+        predSpec = { predictor, columns, colors, bpc }
+      }
+      if (predSpec !== null) {
+        if (sawNoPredictor || !stageResult.output) return 'unresolved_filter'
+        const unpredicted = reverseStreamPredictorBuffer(
+          stageResult.output,
+          predSpec.predictor,
+          predSpec.columns,
+          predSpec.colors,
+          predSpec.bpc,
+        )
+        if (!unpredicted) return 'unresolved_filter'
+        stageResult = {
+          ...stageResult,
+          output: unpredicted,
+        }
+      }
+    }
+
     streamExpandedBytes = stageResult.expandedBytes
     if (!isLastStage) {
       currentBuf = stageResult.output ?? Buffer.alloc(0)
@@ -4998,7 +5102,7 @@ async function scanInlineImagesInStream(
 
     if (!parseOk || dataStart < 0) continue
 
-    const filters = resolveStreamFilterNames(ctx.buf, entries, ctx.getIndex)
+    const filters = resolveStreamFilterNames(ctx.buf, entries, ctx.getIndex, true)
     const inlineResFailure = ctx.getIndex().resolutionFailure
     if (inlineResFailure) return inlineResFailure
     if (filters === null) return 'unresolved_filter'
@@ -6475,6 +6579,8 @@ function checkPdfFormInvocationBudget(
     return { ok: true, buffers }
   }
 
+  const daScanMemo = new WeakMap<Buffer, DoScanResult>()
+
   const evaluateDaBuffers = (
     daBuffers: readonly Buffer[],
     scope: ResourceScope,
@@ -6482,9 +6588,13 @@ function checkPdfFormInvocationBudget(
   ): { ok: true; cost: number } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
     let maxDaCost = 0
     for (const daBuf of daBuffers) {
-      const rescanFailure = consumeMultiStreamRescanBytes(daBuf.length)
-      if (rescanFailure) return { ok: false, reason: rescanFailure }
-      const scanned = scanDoOperatorsInBuffer(daBuf, false, inlineFilterResolver)
+      let scanned = daScanMemo.get(daBuf)
+      if (!scanned) {
+        const rescanFailure = consumeMultiStreamRescanBytes(daBuf.length)
+        if (rescanFailure) return { ok: false, reason: rescanFailure }
+        scanned = scanDoOperatorsInBuffer(daBuf, false, inlineFilterResolver)
+        daScanMemo.set(daBuf, scanned)
+      }
       const countRes = countOperatorInvocations(
         scanned.counts.size > 0 ? scanned.counts : null,
         scanned.unattributedDoCount,
@@ -7447,6 +7557,9 @@ export async function checkPdfExpansionBudget(
   if (indirectIndex.aborted) {
     return { ok: false, reason: 'aborted', streamCount: 0, compressedBytes: 0, expandedBytes: 0 }
   }
+  if (indirectIndex.resolutionFailure) {
+    return { ok: false, reason: indirectIndex.resolutionFailure, streamCount: 0, compressedBytes: 0, expandedBytes: 0 }
+  }
   const getIndex = () => indirectIndex
   let encryptedCache: boolean | null = null
   const isEncryptedPdf = () => {
@@ -7510,14 +7623,59 @@ export async function checkPdfExpansionBudget(
     }
     scan = idx
   }
+  let lastBiPos = -1
+  for (let scan = buf.length; scan > 0; ) {
+    const idx = buf.lastIndexOf('BI', scan - 1, 'latin1')
+    if (idx < 0) break
+    const beforeOk = idx === 0 || isPdfBoundary(buf[idx - 1])
+    if (beforeOk && isPdfBoundary(buf[idx + 2])) {
+      lastBiPos = idx
+      break
+    }
+    scan = idx
+  }
+  const phase0aScanUntil = Math.max(lastStreamKeywordPos, lastBiPos)
   let dictScanBudget = Math.max(8 * buf.length, 4 * 1024 * 1024)
   let failedNoDictCloseUntil = -1
 
   for (let i = 0; i < indirectIndex.headers.length; i += 1) {
     if ((i & 0x7f) === 0 && signal?.aborted) return fail('aborted')
     const header = indirectIndex.headers[i]
-    if (lastStreamKeywordPos < 0 || header.bodyStart >= lastStreamKeywordPos) break
+    if (phase0aScanUntil < 0 || header.bodyStart > phase0aScanUntil) break
     const dictStart = skipWhitespaceAndComments(buf, header.bodyStart, buf.length)
+    if (lastBiPos >= 0 && header.bodyStart <= lastBiPos) {
+      if (
+        dictStart + 2 <= buf.length
+        && buf[dictStart] === 0x42
+        && buf[dictStart + 1] === 0x49
+        && isPdfBoundary(buf[dictStart + 2])
+      ) {
+        ctx.streamCount += 1
+        return fail('unresolved_filter')
+      }
+      if (dictStart < buf.length && buf[dictStart] === 0x5b) {
+        const arrLimit = Math.min(buf.length, dictStart + dictScanBudget)
+        const arrParsed = parsePdfValueWithStatus(buf, dictStart, arrLimit, 0)
+        if (arrParsed.status === 'bi_in_object') {
+          ctx.streamCount += 1
+          return fail('unresolved_filter')
+        }
+        if (arrParsed.status === 'depth_exceeded' || arrParsed.status === 'structural_depth_exceeded') {
+          const skippedArr = skipBalancedValueIterative(buf, dictStart, arrLimit)
+          dictScanBudget -= Math.min(dictScanBudget, skippedArr.consumed)
+          if (dictScanBudget <= 0) return fail('invalid_compressed_stream')
+          if (!skippedArr.ok) {
+            ctx.streamCount += 1
+            return fail('unresolved_filter')
+          }
+          continue
+        }
+        const consumed = arrParsed.status === 'ok' ? Math.max(1, arrParsed.next - dictStart) : Math.max(1, arrParsed.consumed)
+        dictScanBudget -= Math.min(dictScanBudget, consumed)
+        if (dictScanBudget <= 0) return fail('invalid_compressed_stream')
+        continue
+      }
+    }
     if (dictStart < failedNoDictCloseUntil) continue
     if (dictStart + 1 >= buf.length || buf[dictStart] !== 0x3c || buf[dictStart + 1] !== 0x3c) {
       continue
@@ -7535,7 +7693,7 @@ export async function checkPdfExpansionBudget(
       const skipped = skipBalancedDictIterative(buf, dictStart, scanLimit)
       dictScanBudget -= Math.min(dictScanBudget, skipped.consumed)
       if (dictScanBudget <= 0) return fail('invalid_compressed_stream')
-      if (skipped.sawDictCloseFollowedByStream || (!skipped.closed && lastStreamKeywordPos > dictStart)) {
+      if (skipped.sawBiToken || skipped.sawDictCloseFollowedByStream || (!skipped.closed && lastStreamKeywordPos > dictStart)) {
         ctx.streamCount += 1
         return fail('unresolved_filter')
       }

@@ -3459,5 +3459,327 @@ describe('pdfExpansionBudget', () => {
         expect(Date.now() - t0).toBeLessThan(1_000)
       }
     })
+
+    it('closes Round 7 bypasses (depth-0/ObjStm/stream-less BI, regular /F+/Filter precedence, inline /F JS-truthiness, XRef/ObjStm Predictor reversal, decoy traditional xref cap, and memoized /DA scanning)', async () => {
+      const draws = Array.from({ length: 12 }, () => '/F1 Do').join('\n')
+      const f1Body = Array.from({ length: 12 }, () => '/F2 Do').join('\n')
+      const f2Body = Array.from({ length: 12 }, () => '/F3 Do').join('\n')
+      const bombForms: Array<{ objNum: number; body: Buffer }> = [
+        {
+          objNum: 5,
+          body: makeStreamBody(
+            '/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /F2 6 0 R >> >>',
+            Buffer.from(f1Body, 'latin1'),
+          ),
+        },
+        {
+          objNum: 6,
+          body: makeStreamBody(
+            '/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /F3 7 0 R >> >>',
+            Buffer.from(f2Body, 'latin1'),
+          ),
+        },
+        {
+          objNum: 7,
+          body: makeStreamBody(
+            '/Type /XObject /Subtype /Form /BBox [0 0 10 10]',
+            Buffer.from('BT (x) Tj ET', 'latin1'),
+          ),
+        },
+      ]
+
+      // B1a: Top-level depth-0 `BI ... ID <3 MB Flate bomb> EI` object (no `stream` keyword)
+      {
+        const compressed3Mb = deflateSync(Buffer.alloc(3 * 1024 * 1024, 0x20))
+        const biBody = Buffer.concat([
+          Buffer.from('BI /W 1 /H 1 /CS /G /BPC 8 /F /Fl ID ', 'latin1'),
+          compressed3Mb,
+          Buffer.from(' EI', 'latin1'),
+        ])
+        const b1aPdf = buildRawPdf([
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+          { objNum: 3, body: Buffer.from('<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>', 'latin1') },
+          { objNum: 4, body: biBody },
+        ])
+        const res = await checkPdfExpansionBudget(b1aPdf, 1024 * 1024)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('unresolved_filter')
+      }
+
+      // B1b: Stream-less dict `/Contents BI ... EI` (no `stream` keyword anywhere in PDF)
+      {
+        const compressed3Mb = deflateSync(Buffer.alloc(3 * 1024 * 1024, 0x20))
+        const pageBody = Buffer.concat([
+          Buffer.from('<< /Type /Page /Parent 2 0 R /Contents BI /W 1 /H 1 /CS /G /BPC 8 /F /Fl ID ', 'latin1'),
+          compressed3Mb,
+          Buffer.from(' EI >>', 'latin1'),
+        ])
+        const b1bPdf = buildRawPdf([
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+          { objNum: 3, body: pageBody },
+        ])
+        const res = await checkPdfExpansionBudget(b1bPdf, 1024 * 1024)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('unresolved_filter')
+      }
+
+      // B1c: `BI ... ID ... EI` inside `/Type /ObjStm`
+      {
+        const objStmPayload = Buffer.from(`4 0 BI /W 1 /H 1 /CS /G /BPC 8 ID ${draws} EI`, 'latin1')
+        const compressedObjStm = deflateSync(objStmPayload)
+        const b1cPdf = buildRawPdf([
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+          { objNum: 3, body: Buffer.from('<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /F1 5 0 R >> >> >>', 'latin1') },
+          ...bombForms,
+          { objNum: 10, body: makeStreamBody('/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode', compressedObjStm) },
+        ])
+        const res = await checkPdfExpansionBudget(b1cPdf, TEN_MB)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('invalid_compressed_stream')
+      }
+
+      // B2: Regular stream with non-filter `/F` + `/Filter /ASCIIHexDecode` fails closed
+      for (const fClause of ['/F (external.dat)', '/F << /Type /Filespec /F (a) >>', '/F true', '/F null']) {
+        const b2Pdf = buildRawPdf([
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+          { objNum: 3, body: Buffer.from('<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /F1 5 0 R >> >> >>', 'latin1') },
+          { objNum: 4, body: makeStreamBody(`${fClause} /Filter /ASCIIHexDecode`, Buffer.from(`> \n${draws}`, 'latin1')) },
+          ...bombForms,
+        ])
+        const res = await checkPdfExpansionBudget(b2Pdf, TEN_MB)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('unresolved_filter')
+      }
+
+      // B3: Inline image JS-truthy `/F` (`(x)`, `[]`, `<< >>`, `true`, `9 0 R` -> `null`) suppresses `/Filter`
+      for (const fClause of ['/F (x)', '/F []', '/F << >>', '/F true', '/F 9 0 R']) {
+        const contentBytes = Buffer.concat([
+          Buffer.from(`q BI /W 1 /H 1 /CS /G /BPC 8 ${fClause} /Filter /ASCII85Decode ID `, 'latin1'),
+          Buffer.from([0x00]),
+          Buffer.from(` EI\n${draws}\n% ~> EI Q\n`, 'latin1'),
+        ])
+        const b3Pdf = buildRawPdf([
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+          { objNum: 3, body: Buffer.from('<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /F1 5 0 R >> >> >>', 'latin1') },
+          { objNum: 4, body: makeStreamBody('', contentBytes) },
+          ...bombForms,
+          { objNum: 9, body: Buffer.from('null', 'latin1') },
+        ])
+        const res = await checkPdfExpansionBudget(b3Pdf, TEN_MB)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('too_many_form_invocations')
+      }
+
+      // B4a: `/Type /XRef` with `/Predictor 12 /Columns 3 /Colors 2` (PNG Sub with pixBytes=2) + `95 0 obj`
+      {
+        const parts: Buffer[] = [Buffer.from('%PDF-1.7\n', 'latin1')]
+        const offsets = new Map<number, number>()
+        const pushObj = (num: number, body: Buffer, prefix = '') => {
+          const curLen = parts.reduce((acc, p) => acc + p.length, 0)
+          const prefixBuf = Buffer.from(prefix, 'latin1')
+          offsets.set(num, curLen + prefixBuf.length)
+          parts.push(Buffer.concat([prefixBuf, Buffer.from(`${num} 0 obj\n`, 'latin1'), body, Buffer.from('\nendobj\n', 'latin1')]))
+        }
+        pushObj(1, Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1'))
+        pushObj(2, Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1'))
+        pushObj(3, Buffer.from('<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /F1 5 0 R >> >> >>', 'latin1'))
+        pushObj(4, makeStreamBody('', Buffer.from(draws, 'latin1')))
+        pushObj(5, bombForms[0].body, '9')
+        pushObj(6, bombForms[1].body)
+        pushObj(7, bombForms[2].body)
+        const xrefPos = parts.reduce((acc, p) => acc + p.length, 0)
+        offsets.set(8, xrefPos)
+        const rawRows = Buffer.alloc(9 * 6)
+        for (let i = 1; i <= 8; i += 1) {
+          rawRows.writeUInt8(1, i * 6)
+          rawRows.writeUInt32BE(offsets.get(i)!, i * 6 + 1)
+          rawRows.writeUInt8(0, i * 6 + 5)
+        }
+        // Encode PNG Sub (filterType=1) with rowBytes=6, pixBytes=Colors=2
+        const encoded = Buffer.alloc(9 * 7)
+        for (let row = 0; row < 9; row += 1) {
+          encoded[row * 7] = 1
+          for (let col = 0; col < 6; col += 1) {
+            const left = col >= 2 ? rawRows[row * 6 + col - 2] : 0
+            encoded[row * 7 + 1 + col] = (rawRows[row * 6 + col] - left) & 0xff
+          }
+        }
+        const compressedXref = deflateSync(encoded)
+        parts.push(
+          Buffer.concat([
+            Buffer.from(
+              `8 0 obj\n<< /Type /XRef /Size 9 /W [1 4 1] /Root 1 0 R /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 3 /Colors 2 >> /Length ${compressedXref.length} >>\nstream\n`,
+              'latin1',
+            ),
+            compressedXref,
+            Buffer.from(`\nendstream\nendobj\nstartxref\n${xrefPos}\n%%EOF\n`, 'latin1'),
+          ]),
+        )
+        const res = await checkPdfExpansionBudget(Buffer.concat(parts), TEN_MB)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('too_many_form_invocations')
+      }
+
+      // B4b: `/Type /XRef` with `/Predictor 12` and omitted `/Columns` (defaults to 1 in pdfjs-dist)
+      {
+        const parts: Buffer[] = [Buffer.from('%PDF-1.7\n', 'latin1')]
+        const offsets = new Map<number, number>()
+        const pushObj = (num: number, body: Buffer, prefix = '') => {
+          const curLen = parts.reduce((acc, p) => acc + p.length, 0)
+          const prefixBuf = Buffer.from(prefix, 'latin1')
+          offsets.set(num, curLen + prefixBuf.length)
+          parts.push(Buffer.concat([prefixBuf, Buffer.from(`${num} 0 obj\n`, 'latin1'), body, Buffer.from('\nendobj\n', 'latin1')]))
+        }
+        pushObj(1, Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1'))
+        pushObj(2, Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1'))
+        pushObj(3, Buffer.from('<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /F1 5 0 R >> >> >>', 'latin1'))
+        pushObj(4, makeStreamBody('', Buffer.from(draws, 'latin1')))
+        pushObj(5, bombForms[0].body, '9')
+        pushObj(6, bombForms[1].body)
+        pushObj(7, bombForms[2].body)
+        const xrefPos = parts.reduce((acc, p) => acc + p.length, 0)
+        offsets.set(8, xrefPos)
+        const rawRows = Buffer.alloc(9 * 5)
+        for (let i = 1; i <= 8; i += 1) {
+          rawRows.writeUInt8(1, i * 5)
+          const off = offsets.get(i)!
+          rawRows[i * 5 + 1] = (off >>> 16) & 0xff
+          rawRows[i * 5 + 2] = (off >>> 8) & 0xff
+          rawRows[i * 5 + 3] = off & 0xff
+          rawRows[i * 5 + 4] = 0
+        }
+        // Columns omitted -> Columns=1 -> stride=2 (filterType=0 + 1 data byte per row)
+        const encoded = Buffer.alloc(rawRows.length * 2)
+        for (let i = 0; i < rawRows.length; i += 1) {
+          encoded[i * 2] = 0
+          encoded[i * 2 + 1] = rawRows[i]
+        }
+        const compressedXref = deflateSync(encoded)
+        parts.push(
+          Buffer.concat([
+            Buffer.from(
+              `8 0 obj\n<< /Type /XRef /Size 9 /W [1 3 1] /Root 1 0 R /Filter /FlateDecode /DecodeParms << /Predictor 12 >> /Length ${compressedXref.length} >>\nstream\n`,
+              'latin1',
+            ),
+            compressedXref,
+            Buffer.from(`\nendstream\nendobj\nstartxref\n${xrefPos}\n%%EOF\n`, 'latin1'),
+          ]),
+        )
+        const res = await checkPdfExpansionBudget(Buffer.concat(parts), TEN_MB)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('too_many_form_invocations')
+      }
+
+      // B4c: `/Type /XRef` with `/Predictor 2 /Columns 3 /BPC 16` fails closed (`unresolved_filter`)
+      {
+        const compressedXref = deflateSync(Buffer.alloc(36, 0))
+        const b4cPdf = buildRawPdf([
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+          { objNum: 3, body: Buffer.from('<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>', 'latin1') },
+          { objNum: 4, body: makeStreamBody('', Buffer.from('', 'latin1')) },
+          {
+            objNum: 8,
+            body: makeStreamBody(
+              '/Type /XRef /Size 9 /W [1 4 1] /Root 1 0 R /Filter /FlateDecode /DecodeParms << /Predictor 2 /Columns 3 /BPC 16 >>',
+              compressedXref,
+            ),
+          },
+        ])
+        const res = await checkPdfExpansionBudget(b4cPdf, TEN_MB)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('unresolved_filter')
+      }
+
+      // B5: `/Type /ObjStm` with `/DecodeParms << /Predictor 12 /Columns 8 >>` encoding `/Type /Page` bomb
+      {
+        const pageObjText = '<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /F1 5 0 R >> >> >>'
+        const rawObjStm = Buffer.from(`3 0     ${pageObjText}`, 'latin1')
+        const paddedLen = Math.ceil(rawObjStm.length / 8) * 8
+        const padded = Buffer.alloc(paddedLen, 0x20)
+        rawObjStm.copy(padded)
+        const numRows = paddedLen / 8
+        const pngEncoded = Buffer.alloc(numRows * 9)
+        for (let row = 0; row < numRows; row += 1) {
+          const ft = row === 0 ? 0 : 1 // row 0 None, rows 1..N PNG Sub
+          pngEncoded[row * 9] = ft
+          for (let col = 0; col < 8; col += 1) {
+            const x = padded[row * 8 + col]
+            const left = ft === 1 && col > 0 ? padded[row * 8 + col - 1] : 0
+            pngEncoded[row * 9 + 1 + col] = (x - left) & 0xff
+          }
+        }
+        const compressedObjStm = deflateSync(pngEncoded)
+        const b5Pdf = buildRawPdf([
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+          { objNum: 4, body: makeStreamBody('', Buffer.from(draws, 'latin1')) },
+          ...bombForms,
+          {
+            objNum: 10,
+            body: makeStreamBody(
+              '/Type /ObjStm /N 1 /First 8 /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 8 >>',
+              compressedObjStm,
+            ),
+          },
+        ])
+        const res = await checkPdfExpansionBudget(b5Pdf, TEN_MB)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('too_many_form_invocations')
+      }
+
+      // B6: Decoy traditional `xref` with 65,536 entries inside earlier string fails closed (no silent truncation)
+      {
+        const parts: Buffer[] = [Buffer.from('%PDF-1.7\n', 'latin1')]
+        const offsets = new Map<number, number>()
+        const pushObj = (num: number, body: Buffer, prefix = '') => {
+          const curLen = parts.reduce((acc, p) => acc + p.length, 0)
+          const prefixBuf = Buffer.from(prefix, 'latin1')
+          offsets.set(num, curLen + prefixBuf.length)
+          parts.push(Buffer.concat([prefixBuf, Buffer.from(`${num} 0 obj\n`, 'latin1'), body, Buffer.from('\nendobj\n', 'latin1')]))
+        }
+        pushObj(9, Buffer.from(`(xref\n0 65536\n${'1 0 n\n'.repeat(65_536)})`, 'latin1'))
+        pushObj(1, Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1'))
+        pushObj(2, Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1'))
+        pushObj(3, Buffer.from('<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /F1 5 0 R >> >> >>', 'latin1'))
+        pushObj(4, makeStreamBody('', Buffer.from(draws, 'latin1')))
+        pushObj(5, bombForms[0].body, '9')
+        pushObj(6, bombForms[1].body)
+        pushObj(7, bombForms[2].body)
+        const xrefPos = parts.reduce((acc, p) => acc + p.length, 0)
+        let xrefStr = 'xref\n0 10\n0000000000 65535 f \n'
+        for (let i = 1; i <= 9; i += 1) {
+          const off = offsets.get(i)
+          xrefStr += off !== undefined ? `${String(off).padStart(10, '0')} 00000 n \n` : '0000000000 65535 f \n'
+        }
+        xrefStr += `trailer\n<< /Size 10 /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`
+        parts.push(Buffer.from(xrefStr, 'latin1'))
+        const res = await checkPdfExpansionBudget(Buffer.concat(parts), TEN_MB)
+        expect(res.ok).toBe(false)
+        if (!res.ok) expect(res.reason).toBe('too_many_indirect_references')
+      }
+
+      // M1: Benign PDF with 5,000 `/Annots` sharing a 500-byte literal `/DA 7 0 R` passes fast without false positive
+      {
+        const annotsList = Array.from({ length: 5_000 }, () => '6 0 R').join(' ')
+        const daLiteral = `(/Helv 12 Tf 0 g ${' '.repeat(480)})`
+        const m1Pdf = buildRawPdf([
+          { objNum: 1, body: Buffer.from('<< /Type /Catalog /Pages 2 0 R >>', 'latin1') },
+          { objNum: 2, body: Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'latin1') },
+          { objNum: 3, body: Buffer.from(`<< /Type /Page /Parent 2 0 R /Annots [${annotsList}] >>`, 'latin1') },
+          { objNum: 6, body: Buffer.from('<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [0 0 100 20] /DA 7 0 R >>', 'latin1') },
+          { objNum: 7, body: Buffer.from(daLiteral, 'latin1') },
+        ])
+        const t0 = Date.now()
+        const res = await checkPdfExpansionBudget(m1Pdf, TEN_MB)
+        expect(res.ok).toBe(true)
+        expect(Date.now() - t0).toBeLessThan(1_000)
+      }
+    })
   })
 })
