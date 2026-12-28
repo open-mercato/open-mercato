@@ -9,6 +9,8 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 export type FilterBarProps = {
   searchValue?: string
   onSearchChange?: (v: string) => void
+  /** Notify the host of a user edit before the debounced search runs. */
+  onSearchEdit?: () => void
   searchPlaceholder?: string
   searchAlign?: 'left' | 'right'
   filters?: FilterDef[]
@@ -38,6 +40,7 @@ export type FilterBarProps = {
 export function FilterBar({
   searchValue,
   onSearchChange,
+  onSearchEdit,
   searchPlaceholder,
   searchAlign = 'left',
   filters = [],
@@ -56,13 +59,19 @@ export function FilterBar({
   const resolvedSearchPlaceholder = searchPlaceholder ?? t('ui.filterBar.searchPlaceholder', 'Search')
   const [open, setOpen] = React.useState(false)
   const [searchDraft, setSearchDraft] = React.useState(searchValue ?? '')
-  const lastAppliedSearchRef = React.useRef(searchValue ?? '')
+  const searchInputRef = React.useRef<HTMLInputElement>(null)
+  const lastAppliedSearchRef = React.useRef<string | null>(null)
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const next = searchValue ?? ''
+    if (lastAppliedSearchRef.current === next) return
+    // The server-rendered input can already contain edits when React attaches.
+    // Adopt them once, then let later URL or saved-view changes replace the draft.
+    const draft = lastAppliedSearchRef.current === null ? searchInputRef.current?.value ?? next : next
     lastAppliedSearchRef.current = next
-    setSearchDraft((prev) => (prev === next ? prev : next))
-  }, [searchValue])
+    if (draft !== next) onSearchEdit?.()
+    setSearchDraft(draft)
+  }, [searchValue, onSearchEdit])
 
   React.useEffect(() => {
     if (!onSearchChange) return
@@ -93,8 +102,12 @@ export function FilterBar({
     <div className={`flex items-center gap-2 ${searchAlign === 'right' ? 'sm:ml-auto' : ''}`}>
       <div className="w-full sm:w-72 lg:w-80">
         <SearchInput
+          ref={searchInputRef}
           value={searchDraft}
-          onChange={setSearchDraft}
+          onChange={(value) => {
+            onSearchEdit?.()
+            setSearchDraft(value)
+          }}
           placeholder={resolvedSearchPlaceholder}
           suppressHydrationWarning
         />

@@ -331,6 +331,7 @@
   "customer_groups.groups.personTab.explainTerms.listLabel": "해결된 상거래 조건",
   "customer_groups.groups.personTab.explainTerms.loading": "해결된 조건을 불러오는 중…",
   "customer_groups.groups.personTab.explainTerms.notSet": "설정되지 않음",
+  "customer_groups.groups.personTab.explainTerms.scope": "여기에는 이 레코드의 조건만 표시됩니다. 구매자가 개인인 경우 영업에서는 해당 개인의 주 소속 회사 그룹도 고려합니다.",
   "customer_groups.groups.personTab.explainTerms.tenantDefault": "테넌트 기본값",
   "customer_groups.groups.personTab.explainTerms.title": "조건 설명",
   "customer_groups.groups.personTab.explainTerms.value.approvalPolicy.both": "구매자 및 판매자",

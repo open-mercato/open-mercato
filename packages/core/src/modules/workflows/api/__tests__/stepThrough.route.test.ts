@@ -80,7 +80,7 @@ describe('POST /api/workflows/instances/[id]/step-through', () => {
 
     const { createRequestContainer } = require('@open-mercato/shared/lib/di/container')
     createRequestContainer.mockResolvedValue({
-      resolve: (name: string) => (name === 'em' ? mockEm : name === 'rbacService' ? mockRbac : null),
+      resolve: (name: string) => (name === 'em' ? mockEm : name === 'rbacService' ? mockRbac : name === 'workflowExecutor' ? workflowExecutor : null),
     })
 
     const { getAuthFromRequest } = require('@open-mercato/shared/lib/auth/server')
@@ -177,7 +177,7 @@ describe('POST /api/workflows/instances/[id]/step-through', () => {
 
     expect(mockEm.findOne).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ id: testInstanceId, tenantId: testTenantId }),
+      expect.objectContaining({ id: testInstanceId, tenantId: testTenantId }), undefined,
     )
   })
 
@@ -306,7 +306,7 @@ describe('POST /api/workflows/instances/[id]/step-through', () => {
       const { createRequestContainer } = require('@open-mercato/shared/lib/di/container')
       createRequestContainer.mockImplementation(async () => {
         const requestEm = makeRequestEm()
-        return { resolve: (name: string) => (name === 'em' ? requestEm : name === 'rbacService' ? mockRbac : null) }
+        return { resolve: (name: string) => (name === 'em' ? requestEm : name === 'rbacService' ? mockRbac : name === 'workflowExecutor' ? workflowExecutor : null) }
       })
     })
 
@@ -345,7 +345,7 @@ describe('POST /api/workflows/instances/[id]/step-through', () => {
       requestEm.findOne.mockResolvedValue(parkedSnapshot)
       const { createRequestContainer } = require('@open-mercato/shared/lib/di/container')
       createRequestContainer.mockResolvedValue({
-        resolve: (name: string) => (name === 'em' ? requestEm : name === 'rbacService' ? mockRbac : null),
+        resolve: (name: string) => (name === 'em' ? requestEm : name === 'rbacService' ? mockRbac : name === 'workflowExecutor' ? workflowExecutor : null),
       })
 
       const response = await stepThrough(makeRequest({ action: 'continue' }), makeContext())

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { getAuthToken, apiRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api';
+import { apiRequest } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { readJsonSafe } from '@open-mercato/core/modules/core/__integration__/helpers/crmFixtures';
 import {
   submitTextExtraction,
@@ -7,6 +7,7 @@ import {
   deleteInboxEmail,
   fetchProposalDetail,
 } from '@open-mercato/core/modules/core/__integration__/helpers/inboxFixtures';
+import { createInboxGenerationUser } from './helpers/generationUser';
 
 /**
  * TC-INBOX-009: Translate proposal — language validation and cache behavior
@@ -20,6 +21,7 @@ import {
 test.describe('TC-INBOX-009: Translate proposal', () => {
   const FAKE_ID = '00000000-0000-4000-8000-000000000000';
   const LOCALES = ['en', 'de', 'es', 'pl'];
+  let actor: Awaited<ReturnType<typeof createInboxGenerationUser>>;
   let token: string;
   let proposalId: string | null = null;
   let proposalLanguage = 'en';
@@ -27,7 +29,8 @@ test.describe('TC-INBOX-009: Translate proposal', () => {
 
   test.beforeAll(async ({ request }) => {
     test.setTimeout(90000);
-    token = await getAuthToken(request, 'admin');
+    actor = await createInboxGenerationUser(request);
+    token = actor.token;
 
     const result = await submitTextExtraction(request, token, {
       text: [
@@ -45,6 +48,7 @@ test.describe('TC-INBOX-009: Translate proposal', () => {
       ].join('\n'),
       title: 'TC-INBOX-009 translate fixture',
     });
+    expect(result.ok, `Extraction returned ${result.status}`).toBe(true);
     if (result.emailId) createdEmailIds.push(result.emailId);
 
     const processed = await waitForEmailProcessed(request, token, result.emailId!, 45000);
@@ -56,8 +60,12 @@ test.describe('TC-INBOX-009: Translate proposal', () => {
   });
 
   test.afterAll(async ({ request }) => {
-    for (const emailId of createdEmailIds) {
-      await deleteInboxEmail(request, token, emailId);
+    try {
+      for (const emailId of createdEmailIds.splice(0)) {
+        await deleteInboxEmail(request, token, emailId);
+      }
+    } finally {
+      await actor?.cleanup(request);
     }
   });
 

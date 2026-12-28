@@ -103,7 +103,7 @@ function jwtSubject(token: string): string {
   return payload.sub
 }
 
-test.describe('TC-INBOX-021: inbound inbox_ops email message sender attribution (#14000)', () => {
+test.describe('TC-INBOX-022: inbound inbox_ops email message sender attribution (#14000)', () => {
   test('uses SYSTEM_SENDER_USER_ID and shows the external address without impersonating staff users', async ({
     appRuntime,
     page,

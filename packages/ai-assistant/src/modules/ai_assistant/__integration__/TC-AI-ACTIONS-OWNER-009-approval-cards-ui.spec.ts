@@ -18,6 +18,7 @@ import {
   readCatalogProductTitleInDb,
   readProductApprovalSnapshot,
 } from './helpers/aiAssistantFixtures';
+import { openPlaygroundApproval } from './helpers/playgroundApproval';
 
 export const integrationMeta = { dependsOnModules: ['catalog'] };
 
@@ -27,14 +28,11 @@ export const integrationMeta = { dependsOnModules: ['catalog'] };
  * Source: GitHub issue #3806 (UI QA follow-up on PR #7329).
  *
  * Pending actions have no public create route and no AI provider is needed:
- * rows are seeded via SQL and mounted through the playground's
- * `?uiPart=<card>&pendingActionId=<id>` debug seed. Everything after mount
- * (GET, confirm) goes through the real routes. The agents list is stubbed so
- * the playground deterministically opens a chat lane.
+ * rows are seeded via SQL and surfaced through a stubbed chat stream.
+ * The approval cards fetch, confirm and cancel through the real routes.
  */
 
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000';
-const PLAYGROUND = '/backend/config/ai-assistant/playground';
 const AGENT_ID = 'catalog.merchandising_assistant';
 const TOOL_NAME = 'catalog.update_product';
 const PASSWORD = 'QaSecret123!';
@@ -104,13 +102,6 @@ async function loginWithToken(page: Page, token: string): Promise<void> {
   });
 }
 
-async function openCard(page: Page, uiPart: string, pendingActionId: string): Promise<void> {
-  await page.goto(`${PLAYGROUND}?uiPart=${uiPart}&pendingActionId=${pendingActionId}`, {
-    waitUntil: 'domcontentloaded',
-  });
-  await expect(page.locator('[data-ai-playground]')).toBeVisible({ timeout: 60_000 });
-}
-
 test.describe('TC-AI-ACTIONS-OWNER-009: approval cards honour owner scope and the tool feature re-check', () => {
   test('an obsolete preview explains cancellation and can be cancelled without a write', async ({ page, request }, testInfo) => {
     const token = await getAuthToken(request, 'admin');
@@ -127,7 +118,7 @@ test.describe('TC-AI-ACTIONS-OWNER-009: approval cards honour owner scope and th
       });
       pendingActionId = row.id;
       await loginWithToken(page, token);
-      await openCard(page, 'mutation-preview-card', row.id);
+      await openPlaygroundApproval(page, { id: row.id, agentId: AGENT_ID, toolName: TOOL_NAME });
       const response = page.waitForResponse((response) => response.url().includes(`/ai/actions/${row.id}/confirm`) && response.request().method() === 'POST');
       await page.locator('[data-ai-mutation-preview-confirm]').click();
       expect((await response).status()).toBe(412);
@@ -185,18 +176,19 @@ test.describe('TC-AI-ACTIONS-OWNER-009: approval cards honour owner scope and th
 
       await loginWithToken(page, limited.token);
 
-      await openCard(page, 'mutation-preview-card', adminRow.id);
+      const adminAction = { id: adminRow.id, agentId: AGENT_ID, toolName: TOOL_NAME };
+      await openPlaygroundApproval(page, adminAction);
       await expect(page.locator('[data-ai-mutation-preview-unavailable]')).toBeVisible({ timeout: 15_000 });
       await expect(page.locator('[data-ai-mutation-preview-confirm]')).toHaveCount(0);
       await expect(page.locator('[data-ai-mutation-preview-cancel]')).toHaveCount(0);
       await expect(page.locator('[data-ai-mutation-preview-body]')).toHaveCount(0);
 
-      await openCard(page, 'confirmation-card', adminRow.id);
+      await openPlaygroundApproval(page, adminAction, 'confirmation-card');
       const confirmationCard = page.locator('[data-ai-confirmation-card]').first();
       await expect(confirmationCard).toHaveAttribute('data-ai-confirmation-status', 'unavailable', { timeout: 15_000 });
       await expect(page.locator('[data-ai-confirmation-cancel]')).toHaveCount(0);
 
-      await openCard(page, 'mutation-preview-card', limitedRow.id);
+      await openPlaygroundApproval(page, { id: limitedRow.id, agentId: AGENT_ID, toolName: TOOL_NAME });
       const confirmButton = page.locator('[data-ai-mutation-preview-confirm]');
       await expect(confirmButton).toBeVisible({ timeout: 15_000 });
       const confirmResponse = page.waitForResponse(

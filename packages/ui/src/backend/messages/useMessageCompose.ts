@@ -214,6 +214,15 @@ export function useMessageCompose({
   const [submitFieldErrors, setSubmitFieldErrors] = React.useState<Record<string, string> | null>(null)
   // Empty means the platform sender: the default the composer has always used.
   const [selectedSender, setSelectedSender] = React.useState<MessageSenderOption | null>(null)
+  const setSenderChannelId = React.useCallback<React.Dispatch<React.SetStateAction<string>>>((action) => {
+    setSelectedSender((current) => {
+      const id = typeof action === 'function' ? action(current?.id ?? '') : action
+      if (id === current?.id) return current
+      if (!id) return null
+      return senderOptions?.find((option) => option.id === id)
+        ?? { id, label: t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.') }
+    })
+  }, [senderOptions, t])
   // Tracks whether the composer is currently in the "open" lifecycle so the init
   // effect below only runs on the closed → open transition, not on every parent
   // re-render that produces a new `defaultValues` / `contextObject` reference
@@ -396,6 +405,7 @@ export function useMessageCompose({
     lockedType,
     normalizedRequiredActionMode,
     requiredActionConfig?.defaultActionType,
+    setSenderChannelId,
   ])
 
   React.useEffect(() => {
@@ -601,13 +611,6 @@ export function useMessageCompose({
     onCancel?.()
   }, [inline, onCancel, onOpenChange, submitting])
 
-  const setSenderChannelId = React.useCallback<React.Dispatch<React.SetStateAction<string>>>((action) => {
-    setSelectedSender((current) => {
-      const id = typeof action === 'function' ? action(current?.id ?? '') : action
-      if (id === current?.id) return current
-      return senderOptions?.find((option) => option.id === id) ?? null
-    })
-  }, [senderOptions])
   const resolvedSenderOptions = React.useMemo(() => {
     if (!isComposePublicVisibility) return []
     const available = senderOptions ?? []

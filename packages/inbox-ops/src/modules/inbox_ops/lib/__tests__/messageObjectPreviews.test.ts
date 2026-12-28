@@ -67,4 +67,31 @@ describe('loadInboxEmailPreview', () => {
       metadata: { from: 'buyer@external.example' },
     })
   })
+
+  it('reuses a provided EntityManager and projects only preview fields', async () => {
+    const providedEm = { tag: 'provided-em' } as never
+    mockFindOneWithDecryption.mockResolvedValue({
+      id: 'email-3',
+      subject: 'Order update',
+      forwardedByName: 'Vendor Rep',
+      forwardedByAddress: 'rep@vendor.example',
+      status: 'processed',
+    })
+
+    const preview = await loadInboxEmailPreview(
+      'email-3',
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+      providedEm,
+    )
+
+    expect(mockCreateRequestContainer).not.toHaveBeenCalled()
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      providedEm,
+      expect.anything(),
+      { id: 'email-3', tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null },
+      { fields: ['id', 'subject', 'forwardedByName', 'forwardedByAddress', 'status'] },
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(preview.subtitle).toBe('Vendor Rep <rep@vendor.example>')
+  })
 })

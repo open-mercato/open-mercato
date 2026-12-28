@@ -1466,7 +1466,7 @@ describe('TokenSearchStrategy H1 org-scoped custom_field_defs & M6 transaction s
         return [{ id: 7, name: entityId }]
       }
       const lowerSql = sqlText.toLowerCase()
-      if (lowerSql.includes('count(distinct combined.word_slot)') || lowerSql.includes('as matching_records')) {
+      if (lowerSql.includes('as match_count')) {
         // Every query word slot (and the combined outer ANY filter) passes a hash array parameter.
         // Return the written record only when every candidate hash array intersects the written rows.
         const hashArrays = parameters.filter(
