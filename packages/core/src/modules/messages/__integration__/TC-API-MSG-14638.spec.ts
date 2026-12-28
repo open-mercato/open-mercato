@@ -167,6 +167,10 @@ test.describe('TC-API-MSG-14638: cross-tenant message recipient isolation', () =
     expect(composeForeign.status(), await composeForeign.text()).toBe(400)
     expect(composeUnknown.status(), await composeUnknown.text()).toBe(400)
     const expectedErrorBody = await readJsonSafe<Record<string, unknown>>(composeForeign)
+    expect(expectedErrorBody).toEqual({
+      error: expect.any(String),
+      fieldErrors: { recipients: expect.any(String) },
+    })
     expect(await readJsonSafe<Record<string, unknown>>(composeUnknown)).toEqual(expectedErrorBody)
 
     // 2. Compose (draft): foreign vs unknown produce identical 400
@@ -238,6 +242,17 @@ test.describe('TC-API-MSG-14638: cross-tenant message recipient isolation', () =
     expect(await readJsonSafe<Record<string, unknown>>(patchForeign)).toEqual(expectedErrorBody)
     expect(await readJsonSafe<Record<string, unknown>>(patchUnknown)).toEqual(expectedErrorBody)
 
+    // Positive control: draft update with same-tenant recipient returns 200
+    const patchValid = await apiRequest(request, 'PATCH', `/api/messages/${draftId}`, {
+      token: senderToken,
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: draftUpdatedAt },
+      data: {
+        subject: `Valid draft updated ${stamp}`,
+        recipients: [{ userId: sameTenantRecipientId, type: 'to' }],
+      },
+    })
+    expect(patchValid.status(), await patchValid.text()).toBe(200)
+
     // 4. Positive control: compose with same-tenant recipient returns 201
     const composeValidRes = await apiRequest(request, 'POST', '/api/messages', {
       token: senderToken,
@@ -276,6 +291,19 @@ test.describe('TC-API-MSG-14638: cross-tenant message recipient isolation', () =
     expect(await readJsonSafe<Record<string, unknown>>(replyForeign)).toEqual(expectedErrorBody)
     expect(await readJsonSafe<Record<string, unknown>>(replyUnknown)).toEqual(expectedErrorBody)
 
+    // Positive control: reply with same-tenant recipient returns 201
+    const replyValid = await apiRequest(request, 'POST', `/api/messages/${validMessageId}/reply`, {
+      token: senderToken,
+      data: {
+        body: 'Reply to same-tenant colleague',
+        sendViaEmail: false,
+        recipients: [{ userId: sameTenantRecipientId, type: 'to' }],
+      },
+    })
+    expect(replyValid.status(), await replyValid.text()).toBe(201)
+    const replyId = expectId((await readJsonSafe<{ id?: string }>(replyValid))?.id, 'reply id')
+    createdMessages.push({ id: replyId, token: senderToken })
+
     // 6. Forward: foreign vs unknown produce identical 400
     const forwardForeign = await apiRequest(request, 'POST', `/api/messages/${validMessageId}/forward`, {
       token: senderToken,
@@ -295,6 +323,18 @@ test.describe('TC-API-MSG-14638: cross-tenant message recipient isolation', () =
     expect(forwardUnknown.status()).toBe(400)
     expect(await readJsonSafe<Record<string, unknown>>(forwardForeign)).toEqual(expectedErrorBody)
     expect(await readJsonSafe<Record<string, unknown>>(forwardUnknown)).toEqual(expectedErrorBody)
+
+    // Positive control: forward with same-tenant recipient returns 201
+    const forwardValid = await apiRequest(request, 'POST', `/api/messages/${validMessageId}/forward`, {
+      token: senderToken,
+      data: {
+        recipients: [{ userId: sameTenantRecipientId, type: 'to' }],
+        sendViaEmail: false,
+      },
+    })
+    expect(forwardValid.status(), await forwardValid.text()).toBe(201)
+    const forwardId = expectId((await readJsonSafe<{ id?: string }>(forwardValid))?.id, 'forward id')
+    createdMessages.push({ id: forwardId, token: senderToken })
   })
 
   test('forward preview and sent list do not resolve or distinguish legacy foreign-tenant recipient rows', async ({

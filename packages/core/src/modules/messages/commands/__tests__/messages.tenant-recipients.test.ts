@@ -3,8 +3,18 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Message, MessageObject, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
+import { SYSTEM_SENDER_USER_ID } from '@open-mercato/core/modules/messages/lib/constants'
 
 const emitMessagesEventMock = jest.fn(async () => {})
+const claimDueScheduledMessagesMock = jest.fn()
+
+jest.mock('@open-mercato/core/modules/messages/lib/scheduledRelease', () => ({
+  claimDueScheduledMessages: (...args: unknown[]) => claimDueScheduledMessagesMock(...args),
+}))
+
+jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', () => ({
+  resolveNotificationService: () => ({ createBatch: jest.fn(async () => []) }),
+}))
 
 jest.mock('@open-mercato/core/modules/messages/events', () => ({
   emitMessagesEvent: (...args: unknown[]) => emitMessagesEventMock(...args),
@@ -234,7 +244,7 @@ describe('messages commands — tenant-scoped recipient validation (#14638)', ()
     )
     expect(emFork.begin).not.toHaveBeenCalled()
 
-    // Legacy draft already holding a foreign recipient cannot be sent unchanged
+    // Legacy draft already holding a foreign recipient cannot be sent unchanged (internal OR switched to public)
     const legacyHarness = makeHarness({
       storedMessage: { isDraft: true, status: 'draft', sentAt: null },
       storedRecipients: [
@@ -243,6 +253,14 @@ describe('messages commands — tenant-scoped recipient validation (#14638)', ()
     })
     await expect(
       updateDraft.execute({ ...baseInput, isDraft: false }, legacyHarness.ctx),
+    ).rejects.toMatchObject({ status: 400 })
+    await expect(
+      updateDraft.execute({ ...baseInput, visibility: 'public', externalEmail: 'client@example.com', isDraft: false }, legacyHarness.ctx),
+    ).rejects.toMatchObject({ status: 400 })
+
+    // Sentinel system sender UUID is also rejected on draft update (must never be persisted into message_recipients)
+    await expect(
+      updateDraft.execute({ ...baseInput, recipients: [{ userId: SYSTEM_SENDER_USER_ID, type: 'to' }] }, ctx),
     ).rejects.toMatchObject({ status: 400 })
   })
 
@@ -285,6 +303,39 @@ describe('messages commands — tenant-scoped recipient validation (#14638)', ()
     ) as { recipientUserIds: string[] }
     expect(autoReply.recipientUserIds).toEqual([sameTenantUserId])
     expect(autoReply.recipientUserIds).not.toContain(foreignUserId)
+
+    // Non-replyAll author reply skips leading legacy foreign recipient and picks the next valid same-tenant recipient
+    const nonReplyAll = await reply.execute(
+      { ...baseInput, replyAll: false },
+      legacyHarness.ctx,
+    ) as { recipientUserIds: string[] }
+    expect(nonReplyAll.recipientUserIds).toEqual([sameTenantUserId])
+  })
+
+  it('release_scheduled returns a legacy scheduled message with a foreign-tenant recipient back to draft instead of sending it', async () => {
+    const release = commandRegistry.get('messages.messages.release_scheduled')!
+    const scheduledAt = new Date('2026-02-01T10:00:00Z')
+    const { emFork, ctx } = makeHarness({
+      storedMessage: {
+        isDraft: true,
+        status: 'releasing',
+        sentAt: null,
+        scheduledAt,
+        scheduledReleaseAttempts: 1,
+      },
+      storedRecipients: [
+        { messageId: existingMessageId, recipientUserId: foreignUserId, recipientType: 'to', deletedAt: null },
+      ],
+    })
+    emFork.nativeUpdate.mockResolvedValue(1)
+    emFork.transactional.mockImplementation(async (cb: (t: unknown) => Promise<unknown>) => cb(emFork))
+    claimDueScheduledMessagesMock.mockResolvedValueOnce([
+      { id: existingMessageId, attempts: 1, scheduledAt },
+    ])
+
+    const result = await release.execute({ tenantId, organizationId }, ctx)
+    expect(result).toEqual({ released: [], reverted: [], returnedToDraft: [existingMessageId] })
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
   })
 
   it('forward rejects foreign-tenant and unknown recipients identically before persisting', async () => {

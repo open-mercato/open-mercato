@@ -36,7 +36,7 @@ import {
   resendFailedSchema,
   updateDraftSchema,
 } from '../data/validators'
-import { conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -992,21 +992,18 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       }
     }
 
-    const explicitRecipientIds = (input.recipients ?? [])
-      .map((recipient) => recipient.userId)
-      .filter((userId) => userId !== SYSTEM_SENDER_USER_ID)
-    if (explicitRecipientIds.length > 0) {
+    if (input.recipients?.length) {
       await assertTenantRecipientUsers(
         em,
         input.tenantId,
-        explicitRecipientIds,
+        input.recipients.map((recipient) => recipient.userId),
       )
     }
 
     const recipientScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
     const recipientFilter = { messageId: message.id, deletedAt: null }
     if (delivery) {
-      const existingRecipients = !input.recipients && delivery.visibility !== 'public'
+      const existingRecipients = !input.recipients
         ? await findWithDecryption(em, MessageRecipient, recipientFilter, undefined, recipientScope)
         : undefined
       const recipientCount = input.recipients
@@ -1136,18 +1133,15 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       preloadedRecipients = delivery && !input.recipients
         ? await findWithDecryption(em, MessageRecipient, recipientFilter, undefined, recipientScope)
         : undefined
-      if (delivery && delivery.visibility !== 'public') {
-        const resolvedRecipients = input.recipients ?? preloadedRecipients ?? []
-        if (resolvedRecipients.length === 0) {
-          throw new Error('at least one recipient is required')
-        }
-        if (!input.recipients && preloadedRecipients?.length) {
-          await assertTenantRecipientUsers(
-            em,
-            input.tenantId,
-            preloadedRecipients.map((recipient) => recipient.recipientUserId),
-          )
-        }
+      if (delivery && delivery.visibility !== 'public' && (input.recipients ?? preloadedRecipients ?? []).length === 0) {
+        throw new Error('at least one recipient is required')
+      }
+      if (delivery && !input.recipients && preloadedRecipients?.length) {
+        await assertTenantRecipientUsers(
+          em,
+          input.tenantId,
+          preloadedRecipients.map((recipient) => recipient.recipientUserId),
+        )
       }
 
       if (input.type !== undefined) message.type = input.type
@@ -1426,15 +1420,23 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
       } else if (!isOriginalAuthor && !originalSenderIsTechnical) {
         if (isReplyRecipient(original.senderUserId)) recipientIds.add(original.senderUserId)
       } else if (isOriginalAuthor) {
-        const preferredRecipient = originalRecipients.find(
-          (recipient) => recipient.recipientType !== 'bcc' && isReplyRecipient(recipient.recipientUserId),
-        ) ?? originalRecipients.find((recipient) => isReplyRecipient(recipient.recipientUserId))
+        const eligibleRecipients = originalRecipients.filter((recipient) => isReplyRecipient(recipient.recipientUserId))
+        const tenantRecipientSet = new Set(
+          await filterTenantRecipientUserIds(
+            em,
+            input.tenantId,
+            eligibleRecipients.map((recipient) => recipient.recipientUserId),
+          ),
+        )
+        const tenantRecipients = eligibleRecipients.filter((recipient) => tenantRecipientSet.has(recipient.recipientUserId))
+        const preferredRecipient = tenantRecipients.find((recipient) => recipient.recipientType !== 'bcc')
+          ?? tenantRecipients[0]
         if (preferredRecipient) {
           recipientIds.add(preferredRecipient.recipientUserId)
         }
       }
 
-      if (recipientIds.size > 0) {
+      if (recipientIds.size > 0 && !(isOriginalAuthor && !input.replyAll)) {
         const tenantRecipientIds = await filterTenantRecipientUserIds(em, input.tenantId, Array.from(recipientIds))
         recipientIds.clear()
         for (const id of tenantRecipientIds) recipientIds.add(id)
@@ -2152,11 +2154,21 @@ async function validateScheduledDelivery(
 ): Promise<'ready' | ScheduledSendFailure> {
   if (!message.subject?.trim() || !message.body?.trim()) return 'invalid'
   const messageId = message.id
-  if (message.visibility !== 'public') {
-    const recipients = await findWithDecryption(em.fork(), MessageRecipient, { messageId, deletedAt: null }, { limit: 1 }, scope)
-    if (!recipients.length) return 'invalid'
-    if (!message.sendViaEmail || !message.externalEmail) return 'ready'
+  const recipients = await findWithDecryption(em.fork(), MessageRecipient, { messageId, deletedAt: null }, undefined, scope)
+  if (message.visibility !== 'public' && !recipients.length) return 'invalid'
+  if (recipients.length > 0) {
+    try {
+      await assertTenantRecipientUsers(
+        em.fork(),
+        scope.tenantId,
+        recipients.map((recipient) => recipient.recipientUserId),
+      )
+    } catch (error) {
+      if (isCrudHttpError(error)) return 'invalid'
+      throw error
+    }
   }
+  if (message.visibility !== 'public' && (!message.sendViaEmail || !message.externalEmail)) return 'ready'
   if (!message.externalEmail) {
     return await requiresExternalAddress(container, scope, message) ? 'invalid' : 'ready'
   }
