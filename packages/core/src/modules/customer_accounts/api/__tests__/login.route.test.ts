@@ -12,6 +12,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { DatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/login'
+import { CustomerSessionRejectedError } from '@open-mercato/core/modules/customer_accounts/lib/sessionEligibility'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
 import {
   PasswordHasherBusyError,
@@ -311,6 +312,53 @@ describe('POST /api/customer_accounts/login — lockout under concurrent attempt
 
     expect(res.status).toBe(200)
     expect(mockRehashPasswordIfNeeded).toHaveBeenCalledWith(user, 'Secret123!')
+    expect(mockCreateSession.mock.invocationCallOrder[0]).toBeLessThan(
+      mockRehashPasswordIfNeeded.mock.invocationCallOrder[0],
+    )
+  })
+
+  test('passes the pre-verification password session proof to createSession and returns generic 401 when rejected (#14644)', async () => {
+    const organizationId = '22222222-2222-4222-8222-222222222222'
+    const revokedAt = new Date('2026-04-01T10:00:00.000Z')
+    const user = {
+      id: 'u1',
+      email: 'probe@example.com',
+      tenantId,
+      organizationId,
+      isActive: true,
+      passwordHash: '$2a$10$old-hash',
+      sessionsRevokedAt: revokedAt,
+      emailVerifiedAt: new Date(),
+    }
+    mockFindByEmail.mockResolvedValueOnce(user)
+    mockVerifyPassword.mockResolvedValueOnce(true)
+    mockResetFailedAttemptsUnlessLocked.mockResolvedValueOnce(true)
+    mockCreateSession.mockRejectedValueOnce(new CustomerSessionRejectedError())
+
+    const res = await POST(makeRequest(baseBody()))
+    const body = await res.json()
+
+    expect(res.status).toBe(401)
+    expect(body).toEqual({ ok: false, error: 'Invalid email or password' })
+    expect(res.headers.get('set-cookie')).toBeNull()
+    expect(mockCreateSession).toHaveBeenCalledWith(
+      user,
+      [],
+      '127.0.0.1',
+      null,
+      {
+        kind: 'password',
+        passwordHash: '$2a$10$old-hash',
+        sessionsRevokedAt: revokedAt,
+      },
+    )
+    expect(mockRehashPasswordIfNeeded).not.toHaveBeenCalled()
+    expect(mockEmitCustomerAccountsEvent).toHaveBeenCalledWith(
+      'customer_accounts.login.failed',
+      { email: 'probe@example.com', reason: 'invalid_credentials', tenantId },
+      { tenantId, organizationId },
+    )
+    expect(mockEmitCustomerAccountsEvent.mock.calls.map(([eventId]) => eventId)).not.toContain('customer_accounts.login.success')
   })
 
   test('does not rehash when the password is wrong or the e-mail is unverified', async () => {
