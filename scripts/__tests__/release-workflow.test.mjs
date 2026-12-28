@@ -352,9 +352,9 @@ function createBackportConditionEvaluator() {
           },
         },
       },
-      (value, search) => value.includes(search),
+      (value, search) => String(value).toLowerCase().includes(String(search).toLowerCase()),
       (values, separator) => values.join(separator),
-      (value, prefix) => value.startsWith(prefix),
+      (value, prefix) => String(value).toLowerCase().startsWith(String(prefix).toLowerCase()),
     )
 }
 
@@ -375,7 +375,10 @@ test('backport accepts only PRs merged into protected release lines (main or rel
   const { parsed } = readWorkflow(backportPath)
   const eligible = createBackportConditionEvaluator()
   const triggerPatterns = parsed.on.pull_request_target.branches.map(
-    (pattern) => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '[^/]*')}$`),
+    (pattern) =>
+      new RegExp(
+        `^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*\*|\*/g, (wildcard) => (wildcard === '**' ? '.*' : '[^/]*'))}$`,
+      ),
   )
   const matchesTriggerBranches = (branch) => triggerPatterns.some((regex) => regex.test(branch))
 
@@ -410,11 +413,13 @@ test('backport accepts only PRs merged into protected release lines (main or rel
     )
   }
 
-  assert.equal(
-    matchesTriggerBranches('release/v0.11.x/nested'),
-    false,
-    'Trigger branch glob release/v* must not cross slash boundaries into nested branch names',
-  )
+  for (const baseRef of ['release/v0.11.x/nested', 'MAIN', 'Release/v0.11.x']) {
+    assert.equal(
+      matchesTriggerBranches(baseRef),
+      false,
+      `Trigger branch filter must reject nested or case-variant unprotected branch ${baseRef}`,
+    )
+  }
 })
 
 test('privileged backport job never executes contributor checkout content', () => {
