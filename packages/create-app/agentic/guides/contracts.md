@@ -1,6 +1,6 @@
 # Module and Data Contracts
 
-For entities, APIs, commands, scoping, compatibility, migrations, events, workers, search and cache. Resolve installed `customers` source as the CRUD reference.
+For module and data contracts, use installed `customers` as the CRUD reference. See [Privacy declarations](privacy.md) for table coverage.
 
 ## Entity and Scope Contract
 

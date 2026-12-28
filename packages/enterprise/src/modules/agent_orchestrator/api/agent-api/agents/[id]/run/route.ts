@@ -136,10 +136,15 @@ export async function POST(req: Request, ctx: RouteContext) {
       onBehalfOfUserId: claims.obo ?? null,
       grantId: claims.grantId,
     },
-    runAs: { agentUserId: claims.sub, onBehalfOfUserId: claims.obo ?? null },
+    runAs: {
+      agentPrincipalId: verified.agentPrincipalId,
+      agentUserId: claims.sub,
+      onBehalfOfUserId: claims.obo ?? null,
+    },
     entryPoint: 'agent_api',
     correlationId: resolveCorrelationId(req.headers.get(CORRELATION_ID_HEADER)),
     onRunPersisted: runIdObserver.onRunPersisted,
+    abortSignal: req.signal,
     ...(guarded.callSettings ? { callSettings: guarded.callSettings } : {}),
   }
 

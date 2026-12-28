@@ -14,12 +14,15 @@
  * `export` access-audit row is written per submission accessed.
  */
 
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthorizedFormsScope } from '../../../../authorized-scope'
+import { logDataExport } from '@open-mercato/shared/lib/crud/export-audit'
 import { buildJsonExportDisposition } from '../../../../../lib/export-filename'
 import { ExportService } from '../../../../../services/export-service'
 import {
@@ -51,7 +54,7 @@ export async function GET(
   if (!auth) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
   }
-  if (!auth.tenantId || !auth.orgId) {
+  if (!auth.tenantId) {
     return NextResponse.json({ error: 'Tenant scope required' }, { status: 403 })
   }
   const params = await Promise.resolve(context.params)
@@ -74,21 +77,23 @@ export async function GET(
   const locale = localeParam && /^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(localeParam) ? localeParam : undefined
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
   const service = container.resolve('formsExportService') as ExportService
   const auditor = container.resolve('formsAccessAuditLogger') as AccessAuditLogger
   const em = container.resolve('em') as EntityManager
 
   try {
     const { document, submissionIds } = await service.exportSubject({
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
+      organizationId: resolvedScope.organizationId,
+      tenantId: resolvedScope.tenantId,
       subjectType,
       subjectId,
       locale,
     })
     for (const submissionId of submissionIds) {
       await auditor.log(em, {
-        organizationId: auth.orgId,
+        organizationId: resolvedScope.organizationId,
         submissionId,
         accessedBy: resolveAccessAuditActorId(auth),
         accessPurpose: 'export',
@@ -98,7 +103,19 @@ export async function GET(
     }
     const filenameSubjectType = subjectType.replace(/[^a-zA-Z0-9._-]/g, '_')
     const filename = `forms-export-${filenameSubjectType}-${subjectId}.json`
-    return new NextResponse(JSON.stringify(document, null, 2), {
+    const body = JSON.stringify(document, null, 2)
+    await logDataExport({
+      container,
+      auth,
+      tenantId: resolvedScope.tenantId,
+      organizationId: resolvedScope.organizationId,
+      resourceKind: 'forms:form_submission',
+      format: 'json',
+      scope: 'full',
+      rowCount: submissionIds.length,
+      filtered: true,
+    })
+    return new NextResponse(body, {
       status: 200,
       headers: {
         'content-type': 'application/json; charset=utf-8',
@@ -106,10 +123,12 @@ export async function GET(
       },
     })
   } catch (error) {
-    return NextResponse.json(
-      { error: 'forms.errors.internal', message: error instanceof Error ? error.message : 'Unknown error' },
-      { status: 500 },
-    )
+    return toRouteErrorResponse(error, {
+      request: req,
+      module: 'forms',
+      code: 'forms.subject_export_failed',
+      body: (message) => ({ error: 'forms.errors.internal', message }),
+    })
   }
 }
 

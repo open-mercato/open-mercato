@@ -16,6 +16,7 @@ const makeCtx = (overrides: Partial<{
   orgId: string | null
   isSuperAdmin: boolean
   organizationIds: string[] | null
+  organizationScope: Ctx['organizationScope']
 }> = {}): Ctx => ({
   auth: {
     tenantId: overrides.tenantId === undefined ? 't1' : overrides.tenantId,
@@ -25,6 +26,9 @@ const makeCtx = (overrides: Partial<{
   organizationIds: Object.prototype.hasOwnProperty.call(overrides, 'organizationIds')
     ? overrides.organizationIds
     : ['o1'],
+  ...(Object.prototype.hasOwnProperty.call(overrides, 'organizationScope')
+    ? { organizationScope: overrides.organizationScope }
+    : {}),
 })
 
 describe('buildSchedulerJobsFilters — scope visibility (#815, #1587)', () => {
@@ -157,5 +161,91 @@ describe('buildSchedulerJobsFilters — scope visibility (#815, #1587)', () => {
     expect(filters.is_enabled).toEqual({ $eq: true })
     expect(filters.source_type).toEqual({ $eq: 'user' })
     expect(filters.source_module).toEqual({ $eq: 'ops' })
+  })
+
+  describe('all-organizations scope (#14172)', () => {
+    it('emits an all-orgs-in-tenant branch without leaking system scope for a non-superadmin', async () => {
+      const filters = await buildSchedulerJobsFilters(
+        {},
+        makeCtx({
+          orgId: null,
+          organizationIds: null,
+          organizationScope: { selectedId: null, allowedIds: null, filterIds: null },
+        }),
+      )
+
+      expect(filters.$or).toEqual([
+        { organization_id: { $ne: null }, tenant_id: { $eq: 't1' } },
+        { organization_id: { $eq: null }, tenant_id: { $eq: 't1' }, scope_type: { $eq: 'tenant' } },
+      ])
+    })
+
+    it('includes the system-scope branch alongside all-orgs visibility for superadmins', async () => {
+      const filters = await buildSchedulerJobsFilters(
+        {},
+        makeCtx({
+          orgId: null,
+          isSuperAdmin: true,
+          organizationIds: null,
+          organizationScope: { selectedId: null, allowedIds: null, filterIds: null },
+        }),
+      )
+
+      expect(filters.$or).toEqual([
+        { organization_id: { $ne: null }, tenant_id: { $eq: 't1' } },
+        { organization_id: { $eq: null }, tenant_id: { $eq: 't1' }, scope_type: { $eq: 'tenant' } },
+        { organization_id: { $eq: null }, tenant_id: { $eq: null }, scope_type: { $eq: 'system' } },
+      ])
+    })
+
+    it('distributes search across all-orgs and tenant visibility branches with tenant pinning', async () => {
+      const filters = await buildSchedulerJobsFilters(
+        { search: 'nightly' },
+        makeCtx({
+          orgId: null,
+          organizationIds: null,
+          organizationScope: { selectedId: null, allowedIds: null, filterIds: null },
+        }),
+      )
+
+      const or = filters.$or as Record<string, unknown>[]
+      expect(or).toEqual([
+        { organization_id: { $ne: null }, tenant_id: { $eq: 't1' }, name: { $ilike: '%nightly%' } },
+        { organization_id: { $ne: null }, tenant_id: { $eq: 't1' }, description: { $ilike: '%nightly%' } },
+        { organization_id: { $eq: null }, tenant_id: { $eq: 't1' }, scope_type: { $eq: 'tenant' }, name: { $ilike: '%nightly%' } },
+        { organization_id: { $eq: null }, tenant_id: { $eq: 't1' }, scope_type: { $eq: 'tenant' }, description: { $ilike: '%nightly%' } },
+      ])
+    })
+
+    it('does NOT widen to all organizations when allowedIds is restricted', async () => {
+      const filters = await buildSchedulerJobsFilters(
+        {},
+        makeCtx({
+          orgId: null,
+          organizationIds: null,
+          organizationScope: { selectedId: null, allowedIds: ['o1'], filterIds: null },
+        }),
+      )
+
+      expect(filters.$or).toEqual([
+        { organization_id: { $eq: null }, tenant_id: { $eq: 't1' }, scope_type: { $eq: 'tenant' } },
+      ])
+    })
+
+    it('does NOT widen to all organizations when selectedId is set', async () => {
+      const filters = await buildSchedulerJobsFilters(
+        {},
+        makeCtx({
+          orgId: 'o1',
+          organizationIds: null,
+          organizationScope: { selectedId: 'o1', allowedIds: null, filterIds: null },
+        }),
+      )
+
+      expect(filters.$or).toEqual([
+        { organization_id: { $eq: 'o1' }, tenant_id: { $eq: 't1' } },
+        { organization_id: { $eq: null }, tenant_id: { $eq: 't1' }, scope_type: { $eq: 'tenant' } },
+      ])
+    })
   })
 })

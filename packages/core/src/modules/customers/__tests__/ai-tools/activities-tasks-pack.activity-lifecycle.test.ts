@@ -142,6 +142,7 @@ jest.mock('../../commands/shared', () => ({
 
 import activitiesTasksAiTools from '../../ai-tools/activities-tasks-pack'
 import { CustomerActivity, CustomerDeal, CustomerDealPersonLink, CustomerEntity, CustomerInteraction } from '../../data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { POST, PUT, DELETE } from '../../api/activities/route'
 import { POST as canonicalPost, PUT as canonicalPut, DELETE as canonicalDelete } from '../../api/interactions/route'
@@ -209,7 +210,8 @@ function makeHarness() {
         : entity === CustomerEntity ? [person]
           : entity === CustomerDeal ? [deal]
             : entity === CustomerDealPersonLink ? [{ id: 'person-link', deal: DEAL_ID, person }]
-              : []
+              : entity === Organization ? [{ id: ORGANIZATION_ID, tenant: TENANT_ID, deletedAt: null }]
+                : []
     const result = records.filter((row) => matches(asRecord(row), where))
     if (options.orderBy) {
       const fields = Object.entries(options.orderBy)

@@ -78,6 +78,28 @@ services:
     networks:
       - mercato-network
 
+  apm-postgres:
+    image: pgvector/pgvector:pg17-trixie@sha256:7a7e9f22015b67edb4bef5c59daeebcd7e74bfa570df6ce60ae01237c8648a84
+    restart: unless-stopped
+    # Dedicated external database for Enterprise APM — opt in with `--profile apm`.
+    profiles:
+      - apm
+    environment:
+      POSTGRES_USER: ${APM_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${APM_POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${APM_POSTGRES_DB:-open-mercato-apm}
+    ports:
+      - "${INFRA_BIND_HOST:-127.0.0.1}:${APM_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - apm_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${APM_POSTGRES_USER:-postgres} -d ${APM_POSTGRES_DB:-open-mercato-apm}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - mercato-network
+
   redis:
     image: redis:7-alpine@sha256:892022f9f18c26c92c30e15194d132f90044af87b94a491a75429bbc3982eab1
     ports:
@@ -144,6 +166,7 @@ services:
 
 volumes:
   postgres_data:
+  apm_postgres_data:
   redis_data:
   meilisearch_data:
   localstack_data:

@@ -4,7 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import type { AwilixContainer } from 'awilix'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildFeatureNotificationFromType, buildNotificationFromType } from '../../notifications/lib/notificationBuilder'
 import type { NotificationService } from '../../notifications/lib/notificationService'
 import {
@@ -157,6 +157,10 @@ async function reserveSlaSignal(
         id: claim.id,
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
+        slaDueAt: claim.slaDueAt,
+        slaPausedAt: null,
+        deletedAt: null,
+        status: { $nin: [...SLA_EXCLUDED_STATUSES] },
         ...(eventId === 'warranty_claims.claim.sla_breached'
           ? { slaBreachedNotifiedAt: null }
           : { slaAtRiskNotifiedAt: null }),
@@ -165,13 +169,14 @@ async function reserveSlaSignal(
     )
     if (affected === 0) return null
 
+    // The claim update serializes reservations, including retries with a lost stamp.
+    const key = { ...scope, claimId: claim.id, eventId, cycleKey }
+    const existing = await findOneWithDecryption(tx, WarrantyClaimSlaSignal, key, { refresh: true }, scope)
+    if (existing) return existing.publishedAt ? null : existing
+
     const created = tx.create(WarrantyClaimSlaSignal, {
       id: randomUUID(),
-      claimId: claim.id,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-      eventId,
-      cycleKey,
+      ...key,
       payload: {
         ...claimEventPayload(claim, scope),
         progressPct: roundedPct(progressPct),
@@ -227,7 +232,7 @@ async function publishSlaSignal(em: EntityManager, signal: WarrantyClaimSlaSigna
     )
     const affected = await em.nativeUpdate(
       WarrantyClaimSlaSignal,
-      { id: signal.id, leaseToken, publishedAt: null },
+      { id: signal.id, tenantId: signal.tenantId, organizationId: signal.organizationId, leaseToken, publishedAt: null },
       { publishedAt: new Date(), leaseToken: null, leaseExpiresAt: null },
     )
     if (affected === 0) {
@@ -236,7 +241,7 @@ async function publishSlaSignal(em: EntityManager, signal: WarrantyClaimSlaSigna
   } catch (error) {
     await em.nativeUpdate(
       WarrantyClaimSlaSignal,
-      { id: signal.id, leaseToken, publishedAt: null },
+      { id: signal.id, tenantId: signal.tenantId, organizationId: signal.organizationId, leaseToken, publishedAt: null },
       { leaseToken: null, leaseExpiresAt: null },
     ).catch(() => undefined)
     throw error

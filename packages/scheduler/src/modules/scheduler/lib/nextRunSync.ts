@@ -1,7 +1,13 @@
 import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
+import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import type { EntityManager } from '@mikro-orm/core'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  getActiveSchedulerTriggerProvider,
+  isExplicitSchedulerTriggerProviderSelected,
+  resolveSchedulerTriggerSelection,
+} from '../../../trigger-provider/runtime.js'
 import { readBullmqNextRun, type BullmqNextRun } from './bullmqNextRun.js'
 import { parseInterval, resolveScheduleIntervalMs } from './intervalParser.js'
 
@@ -48,6 +54,13 @@ const UPDATE_RUNTIME_TIMESTAMPS_SQL = `update scheduled_jobs
    and organization_id is not distinct from ?
    and deleted_at is null`
 
+const CLEAR_NEXT_RUN_AT_SQL = `update scheduled_jobs
+   set next_run_at = null
+ where id = ?
+   and tenant_id is not distinct from ?
+   and organization_id is not distinct from ?
+   and deleted_at is null`
+
 export type ScheduleScopeTarget = {
   id: string
   tenantId?: string | null
@@ -86,6 +99,22 @@ export async function recordScheduleRuntimeTimestamps(
   await em.getConnection().execute(
     UPDATE_RUNTIME_TIMESTAMPS_SQL,
     [lastRunAt, nextRunAt, schedule.id, schedule.tenantId ?? null, schedule.organizationId ?? null],
+    'run',
+  )
+}
+
+/**
+ * Clears `next_run_at` to `null` via a scoped parameterized SQL column update
+ * without mutating `scheduled_jobs.updated_at`. Used to quarantine uncalculatable
+ * persisted rows so they cannot starve healthy due schedules.
+ */
+export async function clearScheduleNextRunAt(
+  em: EntityManager,
+  schedule: ScheduleScopeTarget,
+): Promise<void> {
+  await em.getConnection().execute(
+    CLEAR_NEXT_RUN_AT_SQL,
+    [schedule.id, schedule.tenantId ?? null, schedule.organizationId ?? null],
     'run',
   )
 }
@@ -141,6 +170,26 @@ export async function syncScheduleNextRunAt(
   timing: ScheduleTimingSnapshot,
 ): Promise<void> {
   if (resolveQueueStrategySetting() !== 'async') return
+  try {
+    if (isExternalQueueSelected('scheduler-execution')) return
+  } catch {
+    return
+  }
+  const activeProvider = getActiveSchedulerTriggerProvider()
+  if (activeProvider && activeProvider.capabilities.activeClock) return
+  if (isExplicitSchedulerTriggerProviderSelected()) {
+    try {
+      const selection = resolveSchedulerTriggerSelection()
+      if (
+        selection.providerId !== 'open-mercato/bullmq'
+        && selection.providerId !== '@open-mercato/scheduler-provider-bullmq'
+      ) {
+        return
+      }
+    } catch {
+      return
+    }
+  }
 
   try {
     const next = await readBullmqNextRun(timing.scheduleId)

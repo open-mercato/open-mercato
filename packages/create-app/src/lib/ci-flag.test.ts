@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { main, resolveCiProvider } from '../index.ts'
+import { main, resolveCiProvider, resolveTemplateFlags } from '../index.ts'
 
 const BASE_ARGS = ['app', '--preset', 'classic', '--agents', 'none', '--no-init-git']
 const ANSI_PATTERN = /\u001b\[[0-9;]*m/g
@@ -124,6 +124,32 @@ test('--ci with an unknown value fails before creating the target directory', as
   try {
     process.chdir(workDir)
     await assert.rejects(main([...BASE_ARGS, '--ci', 'bogus']), /Unknown --ci value "bogus"/)
+    assert.ok(!existsSync(join(workDir, 'app')))
+  } finally {
+    process.chdir(originalCwd)
+    rmSync(workDir, { recursive: true, force: true })
+  }
+})
+
+test('resolveTemplateFlags rejects --ci combined with --template (#9736)', () => {
+  for (const ci of ['github', 'none', 'bogus']) {
+    assert.throws(
+      () => resolveTemplateFlags({ template: 'owner/repo', ci }),
+      /--ci is not supported with --template\. App templates manage their own CI workflows\./,
+    )
+  }
+})
+
+test('--ci combined with --template fails before creating the target directory (#9736)', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'create-app-ci-template-'))
+  const originalCwd = process.cwd()
+
+  try {
+    process.chdir(workDir)
+    await assert.rejects(
+      main(['app', '--template', 'owner/repo', '--ci', 'none']),
+      /--ci is not supported with --template/,
+    )
     assert.ok(!existsSync(join(workDir, 'app')))
   } finally {
     process.chdir(originalCwd)

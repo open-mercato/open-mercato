@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { createHash } from 'node:crypto'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -74,6 +75,7 @@ const deactivateDeviceCommand: CommandHandler<
         if (device.userId !== parsed.userId || (device.organizationId ?? null) !== (parsed.organizationId ?? null)) {
           throw new CrudHttpError(403, { error: '[internal] Device scope mismatch' })
         }
+        if (parsed.expectedPushToken.provider !== undefined && device.pushProvider !== parsed.expectedPushToken.provider) return null
         const tokenHash = createHash('sha256').update(device.pushToken ?? '').digest('hex')
         const tokenUpdatedAt = device.pushTokenUpdatedAt?.getTime() ?? null
         const expectedUpdatedAt = parsed.expectedPushToken.updatedAt?.getTime() ?? null
@@ -106,7 +108,7 @@ const deactivateDeviceCommand: CommandHandler<
         userId: device.userId,
         deviceId: device.deviceId,
       },
-      { persistent: true },
+      { persistent: true, ...organizationEventScope(device) },
     )
 
     return parsed.expectedPushToken ? { id: device.id, deactivated: true } : { id: device.id }

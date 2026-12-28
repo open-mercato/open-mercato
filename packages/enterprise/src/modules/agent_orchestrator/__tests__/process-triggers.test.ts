@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import fs from 'node:fs'
 import path from 'node:path'
-import { readSquashMigrationSql } from './helpers/squashMigration'
+import { readMigrationsSql } from './helpers/migrations'
 import {
   PROCESS_TRIGGERS_MAX,
   processDefinitionCreateSchema,
@@ -203,8 +203,8 @@ describe('processRunTriggeredBySchema', () => {
   })
 })
 
-describe('the squashed migration', () => {
-  const migration = readSquashMigrationSql()
+describe('the module migrations', () => {
+  const migration = readMigrationsSql('up')
 
   it('creates the declared-trigger column with its jsonb default', () => {
     expect(migration).toContain(`"triggers" jsonb null default '[]'`)

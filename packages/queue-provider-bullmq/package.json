@@ -1,6 +1,6 @@
 {
   "name": "@open-mercato/queue-provider-bullmq",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Default BullMQ queue provider for Open Mercato",
   "license": "MIT",
   "type": "module",

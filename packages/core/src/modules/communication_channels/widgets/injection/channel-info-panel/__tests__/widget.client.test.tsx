@@ -80,12 +80,12 @@ describe('ChannelInfoPanelWidget assignee label', () => {
     await waitFor(() => expect(trigger.textContent).toContain('admin@acme.com'))
     expect(trigger.textContent).not.toContain(ASSIGNEE_ID)
     expect(apiCall).toHaveBeenCalledTimes(1)
-    expect((apiCall as jest.Mock).mock.calls[0][0]).toBe('/api/auth/users?page=1&pageSize=50')
+    expect((apiCall as jest.Mock).mock.calls[0][0]).toBe(`/api/auth/users?ids=${ASSIGNEE_ID}&pageSize=1`)
   })
 
-  it('does not refetch users when the dropdown opens while the mount request is pending', async () => {
+  it('requests the directory only on open, even while the selected label is pending', async () => {
     let resolveUsers: (value: unknown) => void = () => {}
-    ;(apiCall as jest.Mock).mockReturnValue(
+    ;(apiCall as jest.Mock).mockReturnValueOnce(
       new Promise((resolve) => {
         resolveUsers = resolve
       }),
@@ -101,7 +101,8 @@ describe('ChannelInfoPanelWidget assignee label', () => {
     })
 
     await waitFor(() => expect(trigger.textContent).toContain('admin@acme.com'))
-    expect(apiCall).toHaveBeenCalledTimes(1)
+    expect(apiCall).toHaveBeenCalledTimes(2)
+    expect((apiCall as jest.Mock).mock.calls[1][0]).toBe('/api/auth/users?page=1&pageSize=50')
   })
 
   it('does not fetch users when the viewer cannot reassign', async () => {
@@ -115,19 +116,22 @@ describe('ChannelInfoPanelWidget assignee label', () => {
     ;(apiCall as jest.Mock)
       .mockResolvedValueOnce({
         ok: true,
-        result: { items: [{ id: 'user-2', email: 'employee@acme.com' }] },
+        result: { items: [{ id: ASSIGNEE_ID, name: 'Selected colleague', email: 'admin@acme.com' }] },
       })
       .mockResolvedValueOnce({
         ok: true,
-        result: { items: [{ id: ASSIGNEE_ID, name: 'Selected colleague', email: 'admin@acme.com' }] },
+        result: { items: [{ id: 'user-2', email: 'employee@acme.com' }] },
       })
     renderPanel(['communication_channels.assign'])
 
     const trigger = screen.getByRole('combobox', { name: 'Assigned to' })
     await waitFor(() => expect(trigger.textContent).toContain('Selected colleague'))
-    expect(trigger.textContent).not.toContain(ASSIGNEE_ID)
+    expect(apiCall).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    await screen.findByText('employee@acme.com')
+    expect(trigger.textContent).toContain('Selected colleague')
     expect(apiCall).toHaveBeenCalledTimes(2)
-    expect((apiCall as jest.Mock).mock.calls[1]).toEqual([
+    expect((apiCall as jest.Mock).mock.calls[0]).toEqual([
       `/api/auth/users?ids=${ASSIGNEE_ID}&pageSize=1`,
       { headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' } },
     ])
@@ -135,21 +139,19 @@ describe('ChannelInfoPanelWidget assignee label', () => {
 
   it('retains the ID fallback when the selected-user lookup is refused', async () => {
     ;(apiCall as jest.Mock)
-      .mockResolvedValueOnce({ ok: true, result: { items: [] } })
       .mockResolvedValueOnce({ ok: false, status: 403 })
     renderPanel(['communication_channels.*'])
 
-    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
     expect(screen.getByRole('combobox', { name: 'Assigned to' }).textContent).toContain(ASSIGNEE_ID)
   })
 
   it('ignores a selected-user response for a different ID', async () => {
     ;(apiCall as jest.Mock)
-      .mockResolvedValueOnce({ ok: true, result: { items: [] } })
       .mockResolvedValueOnce({ ok: true, result: { items: [{ id: 'another-user', name: 'Unexpected colleague' }] } })
     renderPanel(['communication_channels.assign'])
 
-    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
     expect(screen.getByRole('combobox', { name: 'Assigned to' }).textContent).toContain(ASSIGNEE_ID)
     expect(screen.queryByText('Unexpected colleague')).toBeNull()
   })

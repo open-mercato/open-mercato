@@ -3,8 +3,8 @@
  *
  * Verifies on the three canonical CRM detail pages (people-v2, companies-v2, deals):
  * - neither panel renders as a detached card under the detail layout on landing
- * - both are reachable as tabs of the related-content workspace (inline or via the
- *   person page's More menu) and render their own heading once selected
+ * - both are reachable as tabs of the related-content workspace (inline or via More)
+ *   and render their own heading once selected
  * - selecting one does not break the built-in tabs
  * - on a phone-width person page the Related documents actions stay inside the viewport
  *
@@ -73,7 +73,7 @@ test.describe('TC-CRM-7488: work and documents inside the CRM detail workspace',
         await expect(page.getByRole('heading', { name: 'Related documents' }), `Related documents tab on ${route}`).toBeVisible({ timeout: 30_000 })
         await expect(page.getByRole('heading', { name: 'Pending work' })).toHaveCount(0)
 
-        await page.getByRole('tab', { name: ACTIVITY_TAB }).click()
+        await openWorkspaceTab(page, ACTIVITY_TAB)
         await expect(page.getByRole('tab', { name: ACTIVITY_TAB })).toHaveAttribute('aria-selected', 'true')
         await expect(page.getByRole('heading', { name: 'Related documents' })).toHaveCount(0)
       }

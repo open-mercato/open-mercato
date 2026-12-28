@@ -1,14 +1,55 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import crypto from 'node:crypto'
 import type { Readable } from 'node:stream'
-import type { DataExitBatch, DataExitContext, DataExitMode, DataExitScope } from '@open-mercato/shared/modules/data-exit'
+import type {
+  DataExitBatch,
+  DataExitContext,
+  DataExitMode,
+  DataExitProfile,
+  DataExitScope,
+} from '@open-mercato/shared/modules/data-exit'
 import { dataExitBatchSchema } from '@open-mercato/shared/modules/data-exit'
 import { DATA_EXIT_BATCH_SIZE } from './constants'
-import { isAlreadyCompressedMime, loadAttachmentRows, type AttachmentFileReader, type AttachmentFileRow } from './fileStreamer'
-import { buildIndex, buildManifest, buildReadme, chunkPath, type DataExitManifest, type ManifestFileChunk, type ManifestItem, type ManifestPartRef } from './manifest'
+import {
+  isAlreadyCompressedMime,
+  loadAttachmentRows,
+  type AttachmentFileReader,
+  type AttachmentFileRow,
+  type ExternalObjectReader,
+} from './fileStreamer'
+import {
+  buildSafeAttachmentMetadata,
+  externalObjectArchiveBasePath,
+  parseExternalStoragePath,
+  validateExternalObjectId,
+  validateExternalObjectPathScope,
+  validateSafePartitionCode,
+  validateSafeRelativeStoragePath,
+} from './gdprReturn'
+import {
+  buildIndex,
+  buildManifest,
+  buildReadme,
+  chunkPath,
+  type DataExitManifest,
+  type ManifestExternalObjectEntry,
+  type ManifestFileChunk,
+  type ManifestItem,
+  type ManifestPartRef,
+  type ManifestUnresolvedSource,
+  type ManifestUnresolvedSourceReason,
+} from './manifest'
 import { ATTACHMENT_ENTITY_ID, type DataExitPlan, type PlannedItem } from './planner'
-import { DataExitError, readTableBatch, toJsonValue, type RowDecryptor, type SqlExecutor } from './tableJsonExporter'
+import {
+  buildTenantSharedCountQuery,
+  DataExitError,
+  readTableBatch,
+  toJsonValue,
+  type RowDecryptor,
+  type SqlExecutor,
+} from './tableJsonExporter'
 import { ZipPartSet, type PartEntry, type SealedPart } from './zipPartWriter'
 import type { DataExitSubjectRequest } from '../data/entities'
 
@@ -40,6 +81,12 @@ export type ExecutorCheckpoint = {
   parts: ManifestPartRef[]
   startedAt: string
   subjectRequest?: DataExitSubjectRequest
+  writtenExternalObjectKeys?: string[]
+  completedExternalSources?: string[]
+  externalObjectResults?: ManifestExternalObjectEntry[]
+  runtimeUnresolvedSources?: ManifestUnresolvedSource[]
+  runtimeOmittedColumns?: Record<string, string[]>
+  runtimeOmittedNestedPaths?: Record<string, string[]>
 }
 
 export type ExecutorProgress = {
@@ -52,9 +99,12 @@ export type ExecutorProgress = {
 
 export type ExecutorDeps = {
   exec: SqlExecutor
+  em?: EntityManager | null
   decrypt?: RowDecryptor
   strategyContext: (item: PlannedItem & { kind: 'strategy' }, cursor: unknown | null, signal: AbortSignal) => DataExitContext
+  externalObjectContext?: (signal: AbortSignal) => DataExitContext
   readAttachment?: AttachmentFileReader
+  readExternalObject?: ExternalObjectReader
   onSeal: (part: SealedPart, checkpoint: ExecutorCheckpoint) => Promise<void>
   onProgress?: (progress: ExecutorProgress, items: readonly ExecutorItemState[]) => Promise<void>
   isCancelled?: () => Promise<boolean>
@@ -67,6 +117,7 @@ export type ExecutorInput = {
   runId: string
   scope: DataExitScope
   mode: DataExitMode
+  profile?: DataExitProfile
   includeFiles: boolean
   partSizeBytes: number
   plan: DataExitPlan
@@ -115,8 +166,92 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function parseTenantSharedCount(value: unknown, targetKey: string): number {
+  if (value === undefined || value === null) return 0
+  if (typeof value === 'bigint') {
+    if (value < 0n || value > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new DataExitError(
+        'tenant_shared_count_invalid',
+        `[internal] Invalid excluded tenant-shared count for ${targetKey}`,
+      )
+    }
+    return Number(value)
+  }
+  if (typeof value === 'number' || typeof value === 'string') {
+    const normalized = typeof value === 'string' ? value.trim() : value
+    if (normalized === '') {
+      throw new DataExitError(
+        'tenant_shared_count_invalid',
+        `[internal] Invalid excluded tenant-shared count for ${targetKey}`,
+      )
+    }
+    const parsed = Number(normalized)
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      throw new DataExitError(
+        'tenant_shared_count_invalid',
+        `[internal] Invalid excluded tenant-shared count for ${targetKey}`,
+      )
+    }
+    return parsed
+  }
+  throw new DataExitError(
+    'tenant_shared_count_invalid',
+    `[internal] Invalid excluded tenant-shared count for ${targetKey}`,
+  )
+}
+
+export async function countExcludedTenantShared(input: {
+  exec: SqlExecutor
+  plan: DataExitPlan
+  scope: DataExitScope
+  isCancelled?: () => Promise<boolean>
+}): Promise<Record<string, number>> {
+  if (input.scope.organizationId === null) return {}
+  const counts = new Map<string, number>()
+  for (const item of input.plan.items) {
+    if (item.kind !== 'table') continue
+    const query = buildTenantSharedCountQuery(item.plan, input.scope)
+    if (!query) continue
+    if (input.isCancelled && (await input.isCancelled())) break
+    const rows = await input.exec(query.sql, query.params)
+    const targetKey = item.entityId ?? item.plan.table.tableName
+    const count = parseTenantSharedCount(rows[0]?.count, targetKey)
+    if (count > 0) {
+      counts.set(targetKey, count)
+    }
+  }
+  const result: Record<string, number> = {}
+  for (const [key, count] of Array.from(counts.entries()).sort(([left], [right]) => left.localeCompare(right))) {
+    result[key] = count
+  }
+  return result
+}
+
+function mapExternalObjectReadError(error: unknown): ManifestUnresolvedSourceReason {
+  if (error instanceof DataExitError) {
+    if (error.code === 'storage_unavailable') return 'storage_unavailable'
+    if (error.code === 'invalid_object_id') return 'invalid_object_id'
+    if (error.code === 'invalid_storage_path') return 'invalid_storage_path'
+    if (error.code === 'out_of_scope_or_not_found') return 'out_of_scope_or_not_found'
+  }
+  if (error instanceof Error) {
+    const message = error.message
+    if (message.includes('agent_artifact_not_found')) return 'out_of_scope_or_not_found'
+    if (message.includes('agent_artifact_storage_boundary_violation')) return 'invalid_storage_path'
+    if (
+      message.includes('agent_artifact_storage_unavailable') ||
+      message.includes('agent_orchestrator_data_exit_service_unavailable')
+    ) {
+      return 'storage_unavailable'
+    }
+  }
+  return 'unreadable'
+}
+
 export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps): Promise<ExecutorResult> {
   const now = deps.now ?? (() => new Date())
+  const profile: DataExitProfile = input.profile ?? input.plan.profile ?? 'standard'
+  const isGdprReturn = profile === 'gdpr_return'
   const startedAt = input.resume?.startedAt ?? now().toISOString()
   const resumeStates = new Map((input.resume?.items ?? []).map((state) => [state.strategyId, state]))
   const states: ExecutorItemState[] = input.plan.items.map((item) => {
@@ -139,12 +274,48 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
   const parts: ManifestPartRef[] = [...(input.resume?.parts ?? [])]
   const pendingAttachmentIds: string[] = []
   const committedAttachmentIds: string[] = [...(input.resume?.pendingAttachmentIds ?? [])]
+  const writtenExternalObjectKeys = new Set(input.resume?.writtenExternalObjectKeys ?? [])
+  const completedExternalSources = new Set(input.resume?.completedExternalSources ?? [])
+  const externalObjectResults: ManifestExternalObjectEntry[] = (input.resume?.externalObjectResults ?? []).map((entry) => ({
+    ...entry,
+    failed: entry.failed.map((failure) => ({ ...failure })),
+  }))
+  const runtimeUnresolvedSources: ManifestUnresolvedSource[] = (input.resume?.runtimeUnresolvedSources ?? []).map((entry) => ({
+    ...entry,
+  }))
+  const omittedColumnsMap = new Map<string, Set<string>>()
+  const omittedNestedPathsMap = new Map<string, Set<string>>()
+  const mergeRecordSets = (target: Map<string, Set<string>>, source?: Readonly<Record<string, readonly string[]>>) => {
+    if (!source) return
+    for (const [key, values] of Object.entries(source)) {
+      if (!values.length) continue
+      const set = target.get(key) ?? new Set<string>()
+      for (const value of values) set.add(value)
+      target.set(key, set)
+    }
+  }
+  const serializeRecordSets = (source: Map<string, Set<string>>): Record<string, string[]> => {
+    const out: Record<string, string[]> = {}
+    for (const [key, set] of Array.from(source.entries()).sort(([a], [b]) => a.localeCompare(b))) {
+      if (set.size > 0) out[key] = Array.from(set).sort((a, b) => a.localeCompare(b))
+    }
+    return out
+  }
+  mergeRecordSets(omittedColumnsMap, input.plan.omittedColumns)
+  mergeRecordSets(omittedColumnsMap, input.resume?.runtimeOmittedColumns)
+  mergeRecordSets(omittedNestedPathsMap, input.plan.omittedNestedPaths)
+  mergeRecordSets(omittedNestedPathsMap, input.resume?.runtimeOmittedNestedPaths)
   const controller = new AbortController()
+
+  const nonAttachmentExternalFilesCount = (): number =>
+    externalObjectResults
+      .filter((entry) => entry.kind !== 'attachment')
+      .reduce((sum, entry) => sum + entry.ok, 0)
 
   const progress = (): ExecutorProgress => ({
     recordsDone: states.reduce((sum, state) => sum + state.recordsDone, 0),
     bytesDone: states.reduce((sum, state) => sum + state.bytesDone, 0),
-    filesDone: states.reduce((sum, state) => sum + state.filesDone, 0),
+    filesDone: states.reduce((sum, state) => sum + state.filesDone, 0) + (isGdprReturn ? written.size + nonAttachmentExternalFilesCount() : 0),
     partsSealed: parts.length,
     currentItem: states.find((state) => state.status === 'running')?.strategyId ?? null,
   })
@@ -156,7 +327,7 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
     startSeq: (input.resume?.partSeq ?? 0) + 1,
     filePrefix: input.runId,
     archivePassword: input.archivePassword,
-    readme: (seq) => buildReadme({ runId: input.runId, scope: input.scope, mode: input.mode, seq, archiveEncrypted }),
+    readme: (seq) => buildReadme({ runId: input.runId, scope: input.scope, mode: input.mode, profile, seq, archiveEncrypted }),
     onSeal: async (part) => {
       for (const id of part.attachmentIds) sealedWritten.add(id)
       parts.push({ seq: part.seq, file: part.fileName, sizeBytes: part.sizeBytes, sha256: part.sha256, oversize: part.oversize })
@@ -168,6 +339,19 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
         failedFiles: [...failedFiles],
         parts: [...parts],
         startedAt,
+        ...(isGdprReturn
+          ? {
+              writtenExternalObjectKeys: Array.from(writtenExternalObjectKeys),
+              completedExternalSources: Array.from(completedExternalSources),
+              externalObjectResults: externalObjectResults.map((entry) => ({
+                ...entry,
+                failed: entry.failed.map((failure) => ({ ...failure })),
+              })),
+              runtimeUnresolvedSources: runtimeUnresolvedSources.map((entry) => ({ ...entry })),
+              runtimeOmittedColumns: serializeRecordSets(omittedColumnsMap),
+              runtimeOmittedNestedPaths: serializeRecordSets(omittedNestedPathsMap),
+            }
+          : {}),
       })
     },
   })
@@ -290,6 +474,7 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
               after: cursor,
               limit: DATA_EXIT_BATCH_SIZE,
               decrypt: deps.decrypt,
+              em: deps.em,
             })
             for (const row of batch.rows) {
               const line = `${JSON.stringify(row)}\n`
@@ -299,7 +484,38 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
             }
             state.recordsDone += batch.rows.length
             cursor = batch.cursor
-            if (item.entityId === ATTACHMENT_ENTITY_ID) {
+            if (isGdprReturn) {
+              const targetKey = item.entityId ?? item.plan.table.tableName
+              if (batch.omittedFields?.length) {
+                const set = omittedColumnsMap.get(targetKey) ?? new Set<string>()
+                for (const field of batch.omittedFields) set.add(field)
+                omittedColumnsMap.set(targetKey, set)
+              }
+              if (batch.omittedNestedPaths?.length) {
+                const set = omittedNestedPathsMap.get(targetKey) ?? new Set<string>()
+                for (const nestedPath of batch.omittedNestedPaths) set.add(nestedPath)
+                omittedNestedPathsMap.set(targetKey, set)
+              }
+              if (batch.unresolvedSources?.length) {
+                for (const entry of batch.unresolvedSources) {
+                  const exists = runtimeUnresolvedSources.some(
+                    (existing) =>
+                      existing.kind === 'entity_projection' &&
+                      existing.moduleId === item.moduleId &&
+                      existing.target === entry.target &&
+                      existing.reason === entry.reason,
+                  )
+                  if (!exists) {
+                    runtimeUnresolvedSources.push({
+                      kind: 'entity_projection',
+                      moduleId: item.moduleId,
+                      target: entry.target,
+                      reason: entry.reason,
+                    })
+                  }
+                }
+              }
+            } else if (item.entityId === ATTACHMENT_ENTITY_ID) {
               for (const row of batch.rows) if (typeof row.id === 'string') pendingAttachmentIds.push(row.id)
             }
             if (chunk.bytes >= JSONL_CHUNK_FLUSH_BYTES || pendingAttachmentIds.length > 0 || batch.done) {
@@ -367,6 +583,202 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
       }
     }
 
+    if (!controller.signal.aborted && isGdprReturn && input.includeFiles) {
+      const recordUnresolved = (entry: ManifestUnresolvedSource) => {
+        const exists = runtimeUnresolvedSources.some(
+          (item) =>
+            item.kind === entry.kind &&
+            item.moduleId === entry.moduleId &&
+            item.target === entry.target &&
+            item.reason === entry.reason,
+        )
+        if (!exists) runtimeUnresolvedSources.push(entry)
+      }
+
+      for (const { moduleId, source } of input.plan.externalObjectSources ?? []) {
+        if (completedExternalSources.has(source.id)) continue
+        if (await checkCancelled()) break
+
+        let sourceSummary = externalObjectResults.find((entry) => entry.sourceId === source.id)
+        if (!sourceSummary) {
+          sourceSummary = { sourceId: source.id, moduleId, kind: source.kind, ok: 0, failed: [] }
+          externalObjectResults.push(sourceSummary)
+        }
+
+        const recordObjectFailure = (
+          objectId: string | null,
+          reason: ManifestUnresolvedSourceReason,
+          includeInFailedFiles: boolean,
+        ) => {
+          sourceSummary!.failed.push({ objectId, reason })
+          recordUnresolved({ kind: 'external_object', moduleId, target: source.id, reason })
+          if (includeInFailedFiles && objectId && !failedFiles.some((failure) => failure.attachmentId === objectId)) {
+            failedFiles.push({ attachmentId: objectId, reason })
+          }
+        }
+
+        let refs
+        try {
+          const ctx = deps.externalObjectContext
+            ? deps.externalObjectContext(controller.signal)
+            : deps.strategyContext(null as never, null, controller.signal)
+          refs = await source.enumerate(ctx)
+        } catch (error) {
+          try {
+            getTelemetryRuntime()?.reportError(error, {
+              module: 'data_exit',
+              code: 'data_exit.external_source_failed',
+              attributes: { runId: input.runId, sourceId: source.id },
+            })
+          } catch (telemetryError) {
+            logger.error('External source error reporting failed', { err: telemetryError })
+          }
+          recordUnresolved({
+            kind: 'external_object_source',
+            moduleId,
+            target: source.id,
+            reason: 'source_enumeration_failed',
+          })
+          completedExternalSources.add(source.id)
+          continue
+        }
+
+        for (const ref of refs) {
+          if (await checkCancelled()) break
+          const safeId = validateExternalObjectId(ref?.id, source.kind)
+          if (!safeId) {
+            recordObjectFailure(null, 'invalid_object_id', false)
+            continue
+          }
+          const objectKey = `${source.id}:${safeId}`
+          if (writtenExternalObjectKeys.has(objectKey)) continue
+
+          if (source.kind === 'attachment') {
+            if (typeof ref.path === 'string' && ref.path.length > 0 && !validateSafeRelativeStoragePath(ref.path)) {
+              recordObjectFailure(safeId, 'invalid_object_path', true)
+              continue
+            }
+            if (written.has(safeId)) {
+              writtenExternalObjectKeys.add(objectKey)
+              continue
+            }
+            const rows = await loadAttachmentRows(deps.exec, [safeId], input.scope.tenantId, input.scope.organizationId)
+            if (rows.length === 0) {
+              recordObjectFailure(safeId, 'out_of_scope_or_not_found', true)
+              continue
+            }
+            const row = rows[0]
+            if (
+              !validateSafePartitionCode(row.partition_code) ||
+              !validateSafeRelativeStoragePath(row.storage_path) ||
+              !validateExternalObjectPathScope(row.storage_path, input.scope)
+            ) {
+              recordObjectFailure(safeId, 'invalid_storage_path', true)
+              continue
+            }
+            if (!deps.readAttachment) {
+              recordObjectFailure(safeId, 'storage_unavailable', true)
+              continue
+            }
+            let stream: Readable
+            try {
+              stream = await deps.readAttachment(row)
+            } catch (error) {
+              getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.attachment_unreadable' })
+              recordObjectFailure(safeId, 'unreadable', true)
+              continue
+            }
+            const metadata = Buffer.from(JSON.stringify(toJsonValue(buildSafeAttachmentMetadata(row))), 'utf8')
+            await partSet.addGroup([
+              {
+                name: `files/${row.id}`,
+                source: async () => stream,
+                estimatedBytes: Math.max(0, row.file_size),
+                compress: !isAlreadyCompressedMime(row.mime_type),
+                attachmentId: row.id,
+              },
+              { name: `files/${row.id}.json`, source: metadata, estimatedBytes: metadata.length },
+            ])
+            written.add(row.id)
+            writtenExternalObjectKeys.add(objectKey)
+            sourceSummary.ok += 1
+          } else {
+            const parsedPath = parseExternalStoragePath(ref?.path)
+            if (!parsedPath) {
+              recordObjectFailure(safeId, 'invalid_object_path', false)
+              continue
+            }
+            if (!validateExternalObjectPathScope(parsedPath.storagePath, input.scope)) {
+              recordObjectFailure(safeId, 'out_of_scope_or_not_found', false)
+              continue
+            }
+            if (!deps.readExternalObject) {
+              recordObjectFailure(safeId, 'storage_unavailable', false)
+              continue
+            }
+            let stream: Readable
+            try {
+              stream = await deps.readExternalObject({
+                partitionCode: parsedPath.partitionCode,
+                storagePath: parsedPath.storagePath,
+                scope: input.scope,
+                moduleId,
+                sourceId: source.id,
+                kind: source.kind,
+                objectId: safeId,
+              })
+            } catch (error) {
+              getTelemetryRuntime()?.reportError(error, { module: 'data_exit', code: 'data_exit.external_object_unreadable' })
+              recordObjectFailure(safeId, mapExternalObjectReadError(error), false)
+              continue
+            }
+            const basePath = externalObjectArchiveBasePath(moduleId, source.id, safeId)
+            const metadata = Buffer.from(
+              JSON.stringify(
+                toJsonValue({
+                  id: safeId,
+                  sourceId: source.id,
+                  kind: source.kind,
+                  contentType: ref.contentType ?? null,
+                  sizeBytes: ref.sizeBytes ?? null,
+                }),
+              ),
+              'utf8',
+            )
+            await partSet.addGroup([
+              {
+                name: basePath,
+                source: async () => stream,
+                estimatedBytes: Math.max(0, Number(ref.sizeBytes ?? 0)),
+                compress: !isAlreadyCompressedMime(ref.contentType),
+              },
+              { name: `${basePath}.json`, source: metadata, estimatedBytes: metadata.length },
+            ])
+            writtenExternalObjectKeys.add(objectKey)
+            sourceSummary.ok += 1
+          }
+        }
+        if (!controller.signal.aborted) completedExternalSources.add(source.id)
+      }
+    }
+
+    if (controller.signal.aborted) {
+      await partSet.sealCurrent()
+      return finalizeResult('cancelled', null)
+    }
+
+    const excludedTenantShared =
+      input.excludedTenantShared !== undefined
+        ? input.excludedTenantShared
+        : isGdprReturn
+          ? await countExcludedTenantShared({
+              exec: deps.exec,
+              plan: input.plan,
+              scope: input.scope,
+              isCancelled: checkCancelled,
+            })
+          : {}
+
     if (controller.signal.aborted) {
       await partSet.sealCurrent()
       return finalizeResult('cancelled', null)
@@ -387,6 +799,25 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
         return item.kind === 'table' && item.unmapped ? true : undefined
       })(),
     }))
+    const mergedUnresolved: ManifestUnresolvedSource[] = []
+    if (isGdprReturn) {
+      const seen = new Set<string>()
+      for (const entry of [...(input.plan.unresolvedSources ?? []), ...runtimeUnresolvedSources]) {
+        const key = `${entry.kind}|${entry.moduleId}|${entry.target}|${entry.reason}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        mergedUnresolved.push(entry)
+      }
+      mergedUnresolved.sort(
+        (left, right) =>
+          left.moduleId.localeCompare(right.moduleId) ||
+          left.kind.localeCompare(right.kind) ||
+          left.target.localeCompare(right.target) ||
+          left.reason.localeCompare(right.reason),
+      )
+    }
+    const mergedOmittedColumns = isGdprReturn ? serializeRecordSets(omittedColumnsMap) : input.plan.omittedColumns
+    const mergedOmittedNestedPaths = isGdprReturn ? serializeRecordSets(omittedNestedPathsMap) : undefined
     const maps = input.mode === 'encrypted' && deps.encryptionMaps ? await deps.encryptionMaps() : null
     let manifest: DataExitManifest | null = null
     await partSet.finish((_sealedParts, finalSeq, oversize) => {
@@ -395,15 +826,24 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
         { seq: finalSeq, file: `part-${String(finalSeq).padStart(4, '0')}.zip`, sizeBytes: null, sha256: null, oversize, final: true },
       ]
       manifest = buildManifest({
+        profile,
         runId: input.runId,
         scope: input.scope,
         mode: input.mode,
         includeFiles: input.includeFiles,
         generatedAt: { startedAt, finishedAt },
         modules: manifestItems,
-        omittedColumns: input.plan.omittedColumns,
+        omittedColumns: mergedOmittedColumns,
+        ...(isGdprReturn
+          ? {
+              omittedNestedPaths: mergedOmittedNestedPaths,
+              policyExemptions: input.plan.policyExemptions ?? [],
+              unresolvedSources: mergedUnresolved,
+              externalObjects: externalObjectResults,
+            }
+          : {}),
         excludedTables: input.plan.skipped,
-        excludedTenantShared: input.excludedTenantShared ?? {},
+        excludedTenantShared,
         files: { ok: written.size, failed: failedFiles },
         oversizeParts: partRefs.filter((part) => part.oversize).map((part) => part.seq),
         restartedItems: states.filter((state) => state.restarted).map((state) => state.strategyId),
@@ -436,7 +876,7 @@ export async function executeDataExit(input: ExecutorInput, deps: ExecutorDeps):
       parts,
       totals: {
         records: current.recordsDone,
-        files: written.size,
+        files: written.size + (isGdprReturn ? nonAttachmentExternalFilesCount() : 0),
         bytes: parts.reduce((sum, part) => sum + (part.sizeBytes ?? 0), 0),
         parts: parts.length,
       },

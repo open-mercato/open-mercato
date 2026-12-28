@@ -142,6 +142,10 @@ function ProgressJobCard({ job, t, onCancel }: { job: ProgressJobDto; t: Transla
 
   const isFailed = job.status === 'failed'
   const isCompleted = job.status === 'completed'
+  const isCancelled = job.status === 'cancelled'
+  const progressCountLabel = job.totalCount && job.totalCount > 0
+    ? `${job.processedCount.toLocaleString()} / ${job.totalCount.toLocaleString()}`
+    : `${job.processedCount.toLocaleString()} ${t('progress.processed', 'processed')}`
 
   return (
     <div className={cn(
@@ -155,6 +159,7 @@ function ProgressJobCard({ job, t, onCancel }: { job: ProgressJobDto; t: Transla
             {isActive && <Loader2 className="h-4 w-4 animate-spin text-primary flex-shrink-0" />}
             {isCompleted && <CheckCircle className="h-4 w-4 text-status-success-icon flex-shrink-0" />}
             {isFailed && <XCircle className="h-4 w-4 text-destructive flex-shrink-0" />}
+            {isCancelled && <XCircle className="h-4 w-4 text-muted-foreground flex-shrink-0" />}
             <span className="font-medium truncate">{job.name}</span>
           </div>
 
@@ -190,15 +195,21 @@ function ProgressJobCard({ job, t, onCancel }: { job: ProgressJobDto; t: Transla
             <IndeterminateProgressBar className="h-2" />
           )}
           <div className="flex justify-between text-xs text-muted-foreground">
-            <span>
-              {job.totalCount
-                ? `${job.processedCount.toLocaleString()} / ${job.totalCount.toLocaleString()}`
-                : `${job.processedCount.toLocaleString()} ${t('progress.processed', 'processed')}`
-              }
-            </span>
+            <span>{progressCountLabel}</span>
             {job.etaSeconds != null && job.etaSeconds > 0 && (
               <span>{formatEta(job.etaSeconds, t)}</span>
             )}
+          </div>
+        </div>
+      )}
+
+      {isCancelled && (
+        <div className="mt-2 space-y-1">
+          {job.totalCount && job.totalCount > 0 ? (
+            <Progress value={job.progressPercent} className="h-2" />
+          ) : null}
+          <div className="flex justify-between text-xs text-muted-foreground">
+            <span>{progressCountLabel}</span>
           </div>
         </div>
       )}

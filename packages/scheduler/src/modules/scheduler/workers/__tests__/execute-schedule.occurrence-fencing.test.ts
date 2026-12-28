@@ -8,6 +8,12 @@ const mockEmitSchedulerEvent = jest.fn()
 const mockIsDatabaseRuntimeEnabled = jest.fn()
 const mockResolveScheduleDatabaseContext = jest.fn()
 
+jest.mock('../../lib/executionHistory', () => ({
+  beginScheduleExecution: jest.fn(async () => ({ runId: 'schedule-run', token: 'history-write-token' })),
+  finishScheduleExecution: jest.fn(async () => undefined),
+  pruneScheduleExecutionHistory: jest.fn(async () => undefined),
+}))
+
 jest.mock('@open-mercato/shared/lib/db/runtime', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/db/runtime'),
   isDatabaseRuntimeEnabled: () => mockIsDatabaseRuntimeEnabled(),

@@ -20,7 +20,8 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import {
   listPaymentProviders,
@@ -28,6 +29,7 @@ import {
 } from '../lib/providers'
 import { isRecord } from '@open-mercato/shared/lib/utils'
 import { renderProviderFieldInput } from './ProviderFieldInput'
+import { localizePaymentMethodName } from '../lib/paymentMethodLabels'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('sales')
@@ -135,6 +137,7 @@ function createPaymentProviderSettingsRenderer(params: {
 
 export function PaymentMethodsSettings() {
   const t = useT()
+  const locale = useLocale()
   const scopeVersion = useOrganizationScopeVersion()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const providers = React.useMemo(() => listPaymentProviders(), [])
@@ -289,7 +292,8 @@ export function PaymentMethodsSettings() {
   }, [])
 
   const deleteEntry = React.useCallback(async (entry: PaymentMethodRow) => {
-    const message = translations.actions.deleteConfirm.replace('{{name}}', entry.name)
+    const displayName = localizePaymentMethodName(t, entry.name, entry.code) || entry.name
+    const message = translations.actions.deleteConfirm.replace('{{name}}', displayName)
     const confirmed = await confirm({
       title: message,
       variant: 'destructive',
@@ -314,7 +318,7 @@ export function PaymentMethodsSettings() {
         err instanceof Error ? err.message : translations.errors.delete
       flash(message, 'error')
     }
-  }, [confirm, loadEntries, translations.actions.deleteConfirm, translations.errors.delete, translations.messages.deleted])
+  }, [confirm, loadEntries, t, translations.actions.deleteConfirm, translations.errors.delete, translations.messages.deleted])
 
   const handleSubmit = React.useCallback(async (values: PaymentFormValues) => {
     if (!dialog) return
@@ -382,7 +386,9 @@ export function PaymentMethodsSettings() {
       header: translations.table.name,
       cell: ({ row }) => (
         <div className="flex flex-col">
-          <span className="font-medium">{row.original.name}</span>
+          <span className="font-medium">
+            {localizePaymentMethodName(t, row.original.name, row.original.code) || row.original.name}
+          </span>
           <span className="text-xs text-muted-foreground">{row.original.code}</span>
         </div>
       ),
@@ -410,23 +416,26 @@ export function PaymentMethodsSettings() {
       header: translations.table.updatedAt,
       cell: ({ row }) => (
         <span className="text-xs text-muted-foreground">
-          {row.original.updatedAt ? new Date(row.original.updatedAt).toLocaleString() : '—'}
+          {formatDisplayDateTime(row.original.updatedAt, locale) ?? '—'}
         </span>
       ),
     },
-  ], [translations])
+  ], [locale, t, translations])
 
   const filteredEntries = React.useMemo(() => {
     if (!search.trim()) return entries
     const term = search.trim().toLowerCase()
-    return entries.filter(
-      (entry) =>
+    return entries.filter((entry) => {
+      const displayName = localizePaymentMethodName(t, entry.name, entry.code)
+      return (
+        displayName.toLowerCase().includes(term) ||
         entry.name.toLowerCase().includes(term) ||
         entry.code.toLowerCase().includes(term) ||
         (entry.providerLabel ?? '').toLowerCase().includes(term) ||
         (entry.providerKey ?? '').toLowerCase().includes(term)
-    )
-  }, [entries, search])
+      )
+    })
+  }, [entries, search, t])
 
   return (
     <section className="rounded border bg-card text-card-foreground shadow-sm">

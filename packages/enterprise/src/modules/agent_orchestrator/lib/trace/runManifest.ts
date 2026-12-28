@@ -9,7 +9,6 @@ export const RUN_MANIFEST_TOOL_ACL_DENIED_MAX = 25
 
 export type RunManifestRuntime = 'native' | 'opencode' | 'external'
 export type RunManifestAgentSource = 'code' | 'file' | 'ui'
-export type RunManifestInvokerKind = 'user' | 'api_key' | 'workflow' | 'agent_token' | 'integration'
 export type RunManifestEntryPoint =
   | 'run_api'
   | 'rerun'
@@ -23,25 +22,15 @@ export type RunManifestChannel = 'chat' | 'playground' | 'run-object' | 'mcp' | 
 export type RunManifestCaptureLevel = 'off' | 'metadata' | 'full'
 export type RunManifestCaptureSource = 'agent' | 'tenant' | 'deployment'
 
-export type RunManifestInvoker = {
-  kind: RunManifestInvokerKind
-  userId: string | null
-  apiKeyId: string | null
-  ownerUserId: string | null
-}
-
-export type RunManifestPrincipal = {
-  agentPrincipalId?: string | null
-  agentUserId: string
-  onBehalfOfUserId?: string | null
-}
-
 export type RunManifestCapture = {
   level: RunManifestCaptureLevel
   source: RunManifestCaptureSource
   retentionDays: number
   redactPii: boolean
 }
+
+/** The capture policy snapshot kept on the manifest; the level itself lives on `agent_runs.capture_level`. */
+export type RunManifestCapturePolicy = Omit<RunManifestCapture, 'level'>
 
 export type RunManifestToolAclInput = {
   mode: 'intersect'
@@ -66,9 +55,7 @@ export type RunManifestSkill = {
 export type RunManifestInput = {
   runtime: RunManifestRuntime
   agentId: string
-  definitionHash: string
   agentSource: RunManifestAgentSource
-  ctx: { userId: string }
   promptOverride?: { id: string; version: number } | null
   systemPromptSha256?: string | null
   skills?: readonly RunManifestSkill[]
@@ -78,14 +65,8 @@ export type RunManifestInput = {
   modelResolved?: string | null
   provider?: string | null
   observation?: Pick<RunObservationSnapshot, 'knowledge'> | null
-  invoker?: RunManifestInvoker | null
-  entryPoint?: RunManifestEntryPoint | null
-  channel?: RunManifestChannel | null
-  correlationId?: string | null
-  runAs?: RunManifestPrincipal | null
   capture?: Partial<RunManifestCapture> | null
   traceparent?: string | null
-  integrityRawOutputKey?: string | null
   toolAcl?: RunManifestToolAclInput | null
 }
 
@@ -93,7 +74,6 @@ export type RunManifestAttributes = {
   'om.manifest.version': number
   'om.runtime': RunManifestRuntime
   'om.agent.id': string
-  'om.agent.definition_hash': string
   'om.agent.source': RunManifestAgentSource
   'om.prompt.override'?: { id: string; version: number }
   'om.prompt.system.sha256'?: string
@@ -104,18 +84,8 @@ export type RunManifestAttributes = {
   'om.model.resolved'?: string
   'om.provider'?: string
   'om.knowledge': Record<string, string>
-  'om.invoker': RunManifestInvoker
-  'om.entry_point'?: RunManifestEntryPoint
-  'om.channel'?: RunManifestChannel
-  'om.correlation_id': string | null
-  'om.principal'?: {
-    agentPrincipalId: string | null
-    agentUserId: string | null
-    onBehalfOfUserId: string | null
-  }
-  'om.capture'?: RunManifestCapture
+  'om.capture'?: RunManifestCapturePolicy
   'om.platform_trace'?: { traceparent: string }
-  'om.integrity.raw_output_key'?: string
   'om.tool_acl'?: RunManifestToolAcl
   'om.manifest.truncated'?: true
 }
@@ -126,8 +96,6 @@ const DEFAULT_CAPTURE: RunManifestCapture = {
   retentionDays: 30,
   redactPii: false,
 }
-
-const CHANNEL_ENTRY_POINTS: ReadonlySet<RunManifestEntryPoint> = new Set(['ai_assistant', 'tool'])
 
 function compareCodePoints(left: string, right: string): number {
   if (left < right) return -1
@@ -149,18 +117,6 @@ export function computeManifestSha256(value: string): string {
 
 export function measureRunManifest(attributes: RunManifestAttributes): number {
   return JSON.stringify(attributes).length
-}
-
-function resolveInvoker(input: RunManifestInput): RunManifestInvoker {
-  if (input.invoker) {
-    return {
-      kind: input.invoker.kind,
-      userId: input.invoker.userId ?? null,
-      apiKeyId: input.invoker.apiKeyId ?? null,
-      ownerUserId: input.invoker.ownerUserId ?? null,
-    }
-  }
-  return { kind: 'user', userId: input.ctx.userId, apiKeyId: null, ownerUserId: null }
 }
 
 function resolveKnowledge(input: RunManifestInput): Record<string, string> {
@@ -198,15 +154,15 @@ function buildUntrimmed(input: RunManifestInput): RunManifestAttributes {
     'om.manifest.version': RUN_MANIFEST_VERSION,
     'om.runtime': input.runtime,
     'om.agent.id': input.agentId,
-    'om.agent.definition_hash': normalizeManifestSha256(input.definitionHash),
     'om.agent.source': input.agentSource,
     'om.skills': resolveSkills(input),
     'om.tools.names': resolveToolNames(input),
     'om.knowledge': resolveKnowledge(input),
-    'om.invoker': resolveInvoker(input),
-    'om.correlation_id': input.correlationId ?? null,
   }
-  if (input.capture) attributes['om.capture'] = { ...DEFAULT_CAPTURE, ...input.capture }
+  if (input.capture) {
+    const { source, retentionDays, redactPii } = { ...DEFAULT_CAPTURE, ...input.capture }
+    attributes['om.capture'] = { source, retentionDays, redactPii }
+  }
   if (input.promptOverride) {
     attributes['om.prompt.override'] = { id: input.promptOverride.id, version: input.promptOverride.version }
   }
@@ -217,19 +173,7 @@ function buildUntrimmed(input: RunManifestInput): RunManifestAttributes {
   if (input.modelDeclared) attributes['om.model.declared'] = input.modelDeclared
   if (input.modelResolved) attributes['om.model.resolved'] = input.modelResolved
   if (input.provider) attributes['om.provider'] = input.provider
-  if (input.entryPoint) {
-    attributes['om.entry_point'] = input.entryPoint
-    if (input.channel && CHANNEL_ENTRY_POINTS.has(input.entryPoint)) attributes['om.channel'] = input.channel
-  }
-  if (input.runAs) {
-    attributes['om.principal'] = {
-      agentPrincipalId: input.runAs.agentPrincipalId ?? null,
-      agentUserId: input.runAs.agentUserId ?? null,
-      onBehalfOfUserId: input.runAs.onBehalfOfUserId ?? null,
-    }
-  }
   if (input.traceparent) attributes['om.platform_trace'] = { traceparent: input.traceparent }
-  if (input.integrityRawOutputKey) attributes['om.integrity.raw_output_key'] = input.integrityRawOutputKey
   if (input.toolAcl?.mode === 'intersect') attributes['om.tool_acl'] = resolveToolAcl(input.toolAcl)
   return attributes
 }

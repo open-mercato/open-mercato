@@ -35,8 +35,8 @@ const UPDATED_FIXED_PRICE = '1.123456789012345679'
 const UPDATED_FIXED_ORIGINAL_PRICE = '2.987654321098765433'
 const CUSTOM_MIN = '0.000000000000000001'
 const CUSTOM_MAX = '9.999999999999999999'
-const SUBMITTED_AMOUNT = '1.1234567890123456785'
-const CHARGED_AMOUNT = '1.123456789012345679'
+const OVER_PRECISION_AMOUNT = '1.1234567890123456785'
+const SUBMITTED_AMOUNT = '1.123456789012345678'
 const PAY_PAGE_FIXED_PRICE = '1234.567890123456789012'
 const PAY_PAGE_PRICE_ITEM = '0.123456789012345678'
 const PAY_PAGE_CUSTOM_MIN = '1.000000000000000001'
@@ -173,6 +173,29 @@ test.describe('TC-CHKT-PRECISION-001: 18-decimal currency checkout amounts', () 
       expect(publicLink.customAmountMinExact).toBe(CUSTOM_MIN)
       expect(publicLink.customAmountMaxExact).toBe(CUSTOM_MAX)
 
+      const rejectedSubmitResponse = await submitExactAmount(request, customLinkSlug, OVER_PRECISION_AMOUNT)
+      const rejectedSubmitBody = await readJson(rejectedSubmitResponse)
+      expect(
+        rejectedSubmitResponse.status(),
+        `over-precision submit should return 400, got: ${JSON.stringify(rejectedSubmitBody)}`,
+      ).toBe(400)
+      expect(String(rejectedSubmitBody.error ?? '')).toContain('18')
+      expect(rejectedSubmitBody.transactionId).toBeUndefined()
+
+      const linkAfterRejection = await readCheckoutEntity(request, token, 'links', customLinkId)
+      expect(linkAfterRejection.activeReservationCount).toBe(0)
+      expect(linkAfterRejection.completionCount).toBe(0)
+      const txListResponse = await apiRequest(
+        request,
+        'GET',
+        `/api/checkout/transactions?linkId=${encodeURIComponent(customLinkId)}`,
+        { token },
+      )
+      expect(txListResponse.status(), 'GET /api/checkout/transactions should be 200').toBe(200)
+      const txListBody = await readJson(txListResponse)
+      expect(txListBody.total).toBe(0)
+      expect(txListBody.items).toEqual([])
+
       const submitResponse = await submitExactAmount(request, customLinkSlug, SUBMITTED_AMOUNT)
       const submitBody = await readJson(submitResponse)
       expect(submitResponse.status(), `submit failed: ${JSON.stringify(submitBody)}`).toBe(201)
@@ -182,8 +205,8 @@ test.describe('TC-CHKT-PRECISION-001: 18-decimal currency checkout amounts', () 
       const transactionBody = await readCheckoutEntity(request, token, 'transactions', transactionId)
       const transaction = (transactionBody.transaction ?? {}) as JsonRecord
       expect(transaction.currencyCode).toBe(currency.code)
-      expect(transaction.amountExact).toBe(CHARGED_AMOUNT)
-      expect(transaction.amount).toBe(Number(CHARGED_AMOUNT))
+      expect(transaction.amountExact).toBe(SUBMITTED_AMOUNT)
+      expect(transaction.amount).toBe(Number(SUBMITTED_AMOUNT))
 
       const templateLink = await createCheckoutEntity(request, token, 'links', {
         templateId,

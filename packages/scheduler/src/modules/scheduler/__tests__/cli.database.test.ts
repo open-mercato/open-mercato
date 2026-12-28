@@ -39,6 +39,13 @@ jest.mock('../data/entities', () => ({ ScheduledJob: class {} }))
 jest.mock('@open-mercato/shared/lib/commands', () => ({ CommandBus: class {} }))
 
 import commands from '../cli'
+import {
+  defineSchedulerTriggerProviderRegistration,
+  resetSchedulerTriggerProviderRuntimeForTests,
+  setSchedulerTriggerProviderManifestLoader,
+} from '../../../trigger-provider'
+import { createLocalSchedulerTriggerProvider } from '@open-mercato/scheduler-provider-local'
+import localProviderMetadata from '@open-mercato/scheduler-provider-local/package.json'
 
 beforeEach(() => {
   jest.clearAllMocks(); scopes.length = 0
@@ -103,4 +110,73 @@ test('status runs inside a fresh maintenance context and reports baseline strate
   expect(rendered).toContain('Enabled: 2')
   expect(rendered).toContain('Due Now: 0')
   expect(dispose).toHaveBeenCalledTimes(1)
+})
+
+test('explicit local provider controls the CLI poll cadence and batch size and stops on shutdown', async () => {
+  const selector = process.env.OM_SCHEDULER_TRIGGER_PROVIDER
+  const envInterval = process.env.SCHEDULER_POLL_INTERVAL_MS
+  const existingSignalHandlers = new Set(process.listeners('SIGTERM'))
+  const lifecycle: {
+    start?: jest.SpyInstance
+    stop?: jest.SpyInstance
+    close?: jest.SpyInstance
+  } = {}
+  process.env.QUEUE_STRATEGY = 'local'
+  process.env.OM_SCHEDULER_TRIGGER_PROVIDER = 'open-mercato/local'
+  process.env.SCHEDULER_POLL_INTERVAL_MS = '30000'
+  await resetSchedulerTriggerProviderRuntimeForTests()
+  setSchedulerTriggerProviderManifestLoader(async () => ({
+    schedulerProviders: [defineSchedulerTriggerProviderRegistration({
+      packageMetadata: localProviderMetadata,
+      settings: () => ({ pollIntervalMs: 100, batchSize: 13 }),
+      load: async () => {
+        const { schedulerTriggerProvider } = await import('@open-mercato/scheduler-provider-local')
+        return {
+          ...schedulerTriggerProvider,
+          createProvider(options) {
+            const provider = createLocalSchedulerTriggerProvider(
+              options?.settings as Parameters<typeof createLocalSchedulerTriggerProvider>[0],
+              options?.env,
+            )
+            lifecycle.start = jest.spyOn(provider, 'start')
+            lifecycle.stop = jest.spyOn(provider, 'stop')
+            lifecycle.close = jest.spyOn(provider, 'close')
+            return provider
+          },
+        }
+      },
+    })],
+  }))
+
+  jest.useFakeTimers()
+  const running = commands.find((command) => command.command === 'start')!.run([])
+  const signalCli = () => {
+    for (const listener of process.listeners('SIGTERM')) {
+      if (!existingSignalHandlers.has(listener)) listener('SIGTERM')
+    }
+  }
+  try {
+    await jest.advanceTimersByTimeAsync(0)
+    expect(lifecycle.start).toHaveBeenCalledTimes(1)
+    expect(syncQuery).toHaveBeenCalledTimes(1)
+    expect(syncQuery).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ limit: 13 }))
+    await jest.advanceTimersByTimeAsync(99)
+    expect(syncQuery).toHaveBeenCalledTimes(1)
+    await jest.advanceTimersByTimeAsync(1)
+    expect(syncQuery).toHaveBeenCalledTimes(2)
+    signalCli()
+    await running
+    expect(lifecycle.stop).toHaveBeenCalledTimes(1)
+    expect(lifecycle.close).toHaveBeenCalledTimes(1)
+    expect(new Set(process.listeners('SIGTERM'))).toEqual(existingSignalHandlers)
+  } finally {
+    signalCli()
+    await running
+    await resetSchedulerTriggerProviderRuntimeForTests()
+    jest.useRealTimers()
+    if (selector === undefined) delete process.env.OM_SCHEDULER_TRIGGER_PROVIDER
+    else process.env.OM_SCHEDULER_TRIGGER_PROVIDER = selector
+    if (envInterval === undefined) delete process.env.SCHEDULER_POLL_INTERVAL_MS
+    else process.env.SCHEDULER_POLL_INTERVAL_MS = envInterval
+  }
 })

@@ -46,7 +46,10 @@ function makeCtx(
     container: {
       resolve: (name: string) => {
         if (name === 'searchIndexer') return searchIndexer
-        if (name === 'em' || name === 'rbacService') throw new Error(`${name} not mocked`)
+        if (name === 'rbacService') return {
+          loadAcl: async () => ({ isSuperAdmin: overrides.isSuperAdmin ?? false, features: ctx.userFeatures, organizations: null }),
+        }
+        if (name === 'em') throw new Error('em not mocked')
         return { query: mockQuery }
       },
     },
@@ -190,13 +193,56 @@ it.each([HOME_ORG_ID, null])('direct and query tools preserve actor organization
     const { ctx, filterSpy } = makeCtx([{ id: VISIBLE_ID }], onlyVisible)
     Object.assign(ctx, { organizationId: actorOrg })
     await getTool.handler({ entityType: SECTION_ENTITY, recordId: VISIBLE_ID }, ctx)
-    expect(filterSpy?.mock.calls[0][0]).toMatchObject({ organizationId: selectedOrg, viewer: { auth: { orgId: actorOrg } } })
+    expect(filterSpy?.mock.calls[0][0]).toMatchObject({ organizationIds: [selectedOrg], viewer: { auth: { orgId: actorOrg } } })
     const search = jest.fn().mockResolvedValue([])
     const resolveOriginal = ctx.container.resolve
     const queryCtx = { ...ctx, container: { resolve: (name: string) => name === 'searchService' ? { search } : resolveOriginal(name) } }
     const queryTool = aiTools.find((tool) => tool.name === 'search_query')!
     await queryTool.handler({ query: 'example' }, queryCtx)
-    expect(search.mock.calls[0][1]).toMatchObject({ organizationId: selectedOrg, viewer: { auth: { orgId: actorOrg } } })
+    expect(search.mock.calls[0][1]).toMatchObject({ organizationIds: [selectedOrg], viewer: { auth: { orgId: actorOrg } } })
+  } finally {
+    scopeSpy.mockRestore()
+  }
+})
+
+it('applies the canonical descendant scope and visibility before record reads and aggregates', async () => {
+  const childOrg = '20000000-0000-4000-8000-000000000002'
+  const restrictedOrg = '20000000-0000-4000-8000-000000000003'
+  const unrelatedOrg = '20000000-0000-4000-8000-000000000004'
+  const scopeIds = [HOME_ORG_ID, childOrg, restrictedOrg]
+  const scopeSpy = jest.spyOn(organizationScope, 'resolveOrganizationScopeForRequest').mockResolvedValue({
+    tenantId: 'tenant-1', selectedId: HOME_ORG_ID, filterIds: scopeIds, allowedIds: scopeIds,
+  })
+  const { ctx, mockQuery, filterSpy } = makeCtx([
+    { id: VISIBLE_ID, tenant_id: 'tenant-1', organization_id: childOrg, text: 'shared' },
+    { id: HIDDEN_ID, tenant_id: 'tenant-1', organization_id: childOrg, text: 'hidden' },
+    { id: 'restricted', tenant_id: 'tenant-1', organization_id: restrictedOrg, text: 'restricted' },
+    { id: 'unrelated', tenant_id: 'tenant-1', organization_id: unrelatedOrg, text: 'unrelated' },
+    { id: 'foreign-tenant', tenant_id: 'tenant-2', organization_id: childOrg, text: 'foreign-tenant' },
+  ], onlyVisible)
+  const resolveOriginal = ctx.container.resolve
+  ctx.container.resolve = (name: string) => name === 'rbacService'
+    ? {
+      loadOrganizationAcls: async () => new Map(scopeIds.map((id) => [id, {
+        isSuperAdmin: false, features: id === restrictedOrg ? [] : ['attachments.view'], organizations: [id],
+      }])),
+    }
+    : resolveOriginal(name)
+
+  try {
+    await expect(getTool.handler({ entityType: SECTION_ENTITY, recordId: VISIBLE_ID }, ctx)).resolves.toMatchObject({ found: true })
+    await expect(getTool.handler({ entityType: SECTION_ENTITY, recordId: 'unrelated' }, ctx)).resolves.toMatchObject({ found: false })
+    await expect(aggregateTool.handler({ entityType: SECTION_ENTITY, groupBy: 'text', limit: 10 }, ctx))
+      .resolves.toMatchObject({ total: 1, buckets: [{ value: 'shared', count: 1, percentage: 100 }] })
+    for (const [, options] of mockQuery.mock.calls) {
+      expect(options).toMatchObject({
+        tenantId: 'tenant-1',
+        organizationIds: [HOME_ORG_ID, childOrg],
+        accessSubject: { effectiveOrganizationId: HOME_ORG_ID },
+      })
+      expect(options.organizationId).toBeUndefined()
+    }
+    expect(filterSpy?.mock.calls.at(-1)?.[0].results.map((result) => result.recordId)).toEqual([VISIBLE_ID, HIDDEN_ID])
   } finally {
     scopeSpy.mockRestore()
   }

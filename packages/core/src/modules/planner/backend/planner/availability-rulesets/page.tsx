@@ -10,6 +10,7 @@ import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { markdownToPlainText } from '@open-mercato/ui/backend/markdown/markdownToPlainText'
 import { DataTable, withDataTableNamespaces } from '@open-mercato/ui/backend/DataTable'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
+import { tourAnchorProps } from '@open-mercato/shared/lib/guided-tours/anchor'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { deleteCrud } from '@open-mercato/ui/backend/utils/crud'
@@ -20,7 +21,7 @@ import { normalizeCrudServerError } from '@open-mercato/ui/backend/utils/serverE
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
-import { formatDateTime } from '@open-mercato/shared/lib/time'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('planner').child({ component: 'availability-rulesets-page' })
@@ -196,7 +197,7 @@ export default function PlannerAvailabilityRuleSetsPage() {
       header: labels.table.updatedAt,
       meta: { priority: 3 },
       cell: ({ row }) => row.original.updatedAt
-        ? <span className="text-xs text-muted-foreground">{formatDateTime(row.original.updatedAt)}</span>
+        ? <span className="text-xs text-muted-foreground">{formatDisplayDateTime(row.original.updatedAt)}</span>
         : <span className="text-xs text-muted-foreground">-</span>,
     },
   ], [labels.table.name, labels.table.timezone, labels.table.updatedAt])
@@ -205,6 +206,7 @@ export default function PlannerAvailabilityRuleSetsPage() {
     <Page>
       <PageBody>
         <DataTable<RuleSetRow>
+          tourAnchor={{ anchor: 'planner.rulesets.row' }}
         title={labels.title}
         titleHeadingLevel={1}
           data={rows}
@@ -215,7 +217,7 @@ export default function PlannerAvailabilityRuleSetsPage() {
           searchPlaceholder={labels.table.search}
           emptyState={<p className="py-8 text-center text-sm text-muted-foreground">{labels.table.empty}</p>}
           actions={(
-            <Button asChild size="sm">
+            <Button asChild size="sm" {...tourAnchorProps('planner.rulesets.create-button')}>
               <Link href="/backend/planner/availability-rulesets/create">
                 {labels.actions.add}
               </Link>

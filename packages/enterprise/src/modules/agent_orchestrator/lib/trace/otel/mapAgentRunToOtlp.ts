@@ -170,21 +170,22 @@ function runParentSpanId(bundle: MapAgentRunBundle): string | null {
   return null
 }
 
-function applyManifestAttributes(attributes: MutableAttributes, bundle: MapAgentRunBundle, options: MapAgentRunToOtlpOptions): void {
-  const manifest = bundle.manifest
-  if (!manifest) return
-  setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.agentDefinitionHash, manifest['om.agent.definition_hash'])
-  setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.promptOverrideVersion, manifest['om.prompt.override']?.version)
-  setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.toolsSha256, manifest['om.tools.sha256'])
-  for (const [key, value] of Object.entries(manifest['om.knowledge'] ?? {})) {
-    setAttribute(attributes, `${OM_OTEL_RUN_ATTRIBUTES.knowledgePrefix}${key}`, value)
+function applyRunFactAttributes(attributes: MutableAttributes, bundle: MapAgentRunBundle, options: MapAgentRunToOtlpOptions): void {
+  const { run, manifest } = bundle
+  setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.agentDefinitionHash, run.definitionHash)
+  if (manifest) {
+    setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.promptOverrideVersion, manifest['om.prompt.override']?.version)
+    setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.toolsSha256, manifest['om.tools.sha256'])
+    for (const [key, value] of Object.entries(manifest['om.knowledge'] ?? {})) {
+      setAttribute(attributes, `${OM_OTEL_RUN_ATTRIBUTES.knowledgePrefix}${key}`, value)
+    }
   }
-  setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.entryPoint, manifest['om.entry_point'])
-  setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.channel, manifest['om.channel'])
-  setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.correlationId, manifest['om.correlation_id'])
-  setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.invokerKind, manifest['om.invoker']?.kind)
+  setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.entryPoint, run.entryPoint)
+  setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.channel, run.channel)
+  setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.correlationId, run.correlationId)
+  setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.invokerKind, run.invokerKind)
   if (options.exportUserIds) {
-    setAttribute(attributes, OTEL_STANDARD_ATTRIBUTES.endUserId, manifest['om.invoker']?.userId)
+    setAttribute(attributes, OTEL_STANDARD_ATTRIBUTES.endUserId, run.invokerUserId)
   }
 }
 
@@ -260,7 +261,7 @@ function buildRunSpan(
   setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.costCurrency, run.currency)
   setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.workflowStepId, run.stepId)
   setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.invocationId, run.invocationId)
-  applyManifestAttributes(attributes, bundle, options)
+  applyRunFactAttributes(attributes, bundle, options)
   const links = buildRunLinks(bundle)
   if (run.rerunOfRunId && !hasRerunLink(links)) {
     setAttribute(attributes, OM_OTEL_RUN_ATTRIBUTES.rerunOf, run.rerunOfRunId)

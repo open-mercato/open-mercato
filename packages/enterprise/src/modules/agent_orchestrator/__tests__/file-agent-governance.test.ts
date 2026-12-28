@@ -86,4 +86,15 @@ describe('listOpenCodeUnsupportedGovernance', () => {
     )
     expect(listOpenCodeUnsupportedGovernance(target)).toEqual([])
   })
+
+  it('parses outputRepair boolean opt-out and rejects non-boolean values', () => {
+    const target = entry()
+    applyFileAgentGovernance(target, { outputRepair: false }, { hasSkills: false })
+    expect(target.outputRepair).toBe(false)
+
+    const bad = entry()
+    expect(() =>
+      applyFileAgentGovernance(bad, { outputRepair: 'no' }, { hasSkills: false }),
+    ).toThrow(/invalid outputRepair/)
+  })
 })

@@ -1,6 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Notification } from '../data/entities'
-import { NOTIFICATION_EVENTS } from '../lib/events'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { deliverNotificationOnce } from '../lib/deliveryState'
+import { NOTIFICATION_EVENTS, type NotificationCreatedPayload } from '../lib/events'
 import { DEFAULT_NOTIFICATION_DELIVERY_CONFIG, resolveNotificationDeliveryConfig, resolveNotificationPanelUrl } from '../lib/deliveryConfig'
 import { getNotificationDeliveryStrategies, type NotificationDeliveryContext } from '../lib/deliveryStrategies'
 import { resolveEffectiveChannels } from '../lib/shouldDeliver'
@@ -24,13 +26,6 @@ export const metadata = {
 
 function debug(message: string, ...details: unknown[]): void {
   logger.debug(message, details.length ? { details } : undefined)
-}
-
-type NotificationCreatedPayload = {
-  notificationId: string
-  recipientUserId: string
-  tenantId: string
-  organizationId?: string | null
 }
 
 type ResolverContext = {
@@ -79,6 +74,36 @@ const resolveRecipient = async (
 }
 
 /**
+ * A recipient that was deactivated (`isConfirmed = false`) or deleted after the notification row was
+ * written must not receive it on any channel — the row may have been queued before the account was
+ * switched off (issue #13980). Checked by id + tenant only so cross-organization recipients keep
+ * their in-app/push delivery.
+ */
+const isRecipientActive = async (
+  em: EntityManager,
+  notification: Notification,
+  encryptionService?: TenantDataEncryptionService | null,
+): Promise<boolean> => {
+  const record = await findOneWithDecryption(
+    em,
+    User,
+    {
+      id: notification.recipientUserId,
+      tenantId: notification.tenantId,
+      deletedAt: null,
+      isConfirmed: true,
+    },
+    undefined,
+    {
+      tenantId: notification.tenantId,
+      organizationId: notification.organizationId ?? null,
+      encryptionService: encryptionService ?? null,
+    },
+  )
+  return Boolean(record)
+}
+
+/**
  * Dispatches a created notification across every registered delivery channel. This is a pure
  * "resolve copy → loop strategies" loop with NO channel-specific branches: in-app, email, and push
  * are all first-class strategies on the seam. Per-channel opt-out / `nonOptOut` / `silent` /
@@ -87,9 +112,10 @@ const resolveRecipient = async (
  * strategy's technical short-circuits (`supports`, `isConfigured`). `notification.channels === null`
  * means "all channels" (legacy rows + pre-Phase-7 behavior).
  */
-export default async function handle(payload: NotificationCreatedPayload, ctx: ResolverContext) {
+export default async function handle(payload: Omit<NotificationCreatedPayload, 'type' | 'title'>, ctx: ResolverContext) {
+  if (payload.refreshed === true) return
+
   debug('deliver notification event', payload)
-  const deliveryConfig = await resolveNotificationDeliveryConfig(ctx, { defaultValue: DEFAULT_NOTIFICATION_DELIVERY_CONFIG })
 
   const em = ctx.resolve('em') as EntityManager
   const notification = await findOneWithDecryption(
@@ -112,11 +138,21 @@ export default async function handle(payload: NotificationCreatedPayload, ctx: R
     return
   }
 
+  const deliveryConfig = await resolveNotificationDeliveryConfig(ctx, {
+    defaultValue: DEFAULT_NOTIFICATION_DELIVERY_CONFIG,
+    tenantId: notification.tenantId,
+  })
+
   let encryptionService: TenantDataEncryptionService | null = null
   try {
     encryptionService = ctx.resolve<TenantDataEncryptionService>('tenantEncryptionService')
   } catch {
     encryptionService = null
+  }
+
+  if (!(await isRecipientActive(em, notification, encryptionService))) {
+    debug('recipient inactive or deleted; skipping delivery', notification.recipientUserId)
+    return
   }
 
   try {
@@ -216,6 +252,7 @@ export default async function handle(payload: NotificationCreatedPayload, ctx: R
         debug('failed to persist recomputed channels', err)
       }
     }
+    const failures: unknown[] = []
     for (const strategy of strategies) {
       if (targetChannels && !targetChannels.includes(strategy.id)) {
         debug('channel not targeted', strategy.id)
@@ -249,13 +286,14 @@ export default async function handle(payload: NotificationCreatedPayload, ctx: R
           debug('strategy not configured', strategy.id)
           continue
         }
-        await strategy.deliver(context)
+        await deliverNotificationOnce(em, notification, strategy.id, () => strategy.deliver(context))
       } catch (error) {
-        logger.error('Delivery strategy failed', { strategyId: strategy.id, err: error })
+        failures.push(error)
       }
     }
+    if (failures.length) throw new AggregateError(failures, '[internal] Notification delivery failed')
   } catch (err) {
-    logger.error('Failed to deliver notification', { notificationId: payload.notificationId, recipientUserId: notification.recipientUserId, err })
+    getTelemetryRuntime()?.reportError(err, { module: 'notifications', code: 'notifications.delivery_failed' })
     throw err
   }
 

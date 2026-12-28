@@ -3,6 +3,7 @@
  */
 import * as React from 'react'
 import { act, screen, waitFor } from '@testing-library/react'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import PromotionDetailPage from '../page'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -19,6 +20,7 @@ type RuleTreeBuilderCapturedProps = {
 const crudFormPropsCapture: { current: CrudFormCapturedProps | null } = { current: null }
 const ruleTreeBuilderPropsCapture: { current: RuleTreeBuilderCapturedProps | null } = { current: null }
 const apiCallMock = jest.fn()
+const summariesCallMock = jest.fn()
 const updateCrudMock = jest.fn()
 
 jest.mock('@open-mercato/ui/backend/Page', () => ({
@@ -58,11 +60,18 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
-  apiCall: (...args: unknown[]) => apiCallMock(...args),
+  apiCall: (path: string, ...args: unknown[]) => path.startsWith('/api/promotions/summaries?')
+    ? summariesCallMock(path, ...args)
+    : apiCallMock(path, ...args),
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
   flash: jest.fn(),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: jest.fn(),
 }))
 
 function makeRecord(updatedAt: string, dates: { startsAt?: string | null; endsAt?: string | null } = {}) {
@@ -89,8 +98,10 @@ describe('PromotionDetailPage', () => {
     crudFormPropsCapture.current = null
     ruleTreeBuilderPropsCapture.current = null
     apiCallMock.mockReset()
+    summariesCallMock.mockReset().mockResolvedValue({ ok: true, status: 200, result: { items: [] } })
     updateCrudMock.mockReset()
     jest.mocked(flash).mockClear()
+    jest.mocked(reportTelemetryError).mockClear()
   })
 
   it('refreshes record.updatedAt after a CrudForm save, and signals RuleTreeBuilder to refresh its own version', async () => {
@@ -118,6 +129,7 @@ describe('PromotionDetailPage', () => {
     })
     expect(apiCallMock).toHaveBeenCalledTimes(2)
     expect(ruleTreeBuilderPropsCapture.current?.refreshSignal).not.toBe(refreshSignalBeforeSubmit)
+    await waitFor(() => expect(summariesCallMock).toHaveBeenCalledTimes(2))
   })
 
   it('refreshes record.updatedAt after RuleTreeBuilder reports its own save via onSaved', async () => {
@@ -139,6 +151,7 @@ describe('PromotionDetailPage', () => {
       expect(crudFormPropsCapture.current?.initialValues?.updatedAt).toBe('v2')
     })
     expect(apiCallMock).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(summariesCallMock).toHaveBeenCalledTimes(2))
   })
 
   it('keeps metadata submission pending until the refreshed version arrives', async () => {
@@ -209,6 +222,40 @@ describe('PromotionDetailPage', () => {
       expect(screen.getByText('form')).toBeInTheDocument()
       expect(screen.getByText('tree')).toBeInTheDocument()
     })
+  })
+
+  it('reports an unexpected summary request failure and keeps the editor usable', async () => {
+    const error = new Error('Summary transport unavailable')
+    apiCallMock.mockResolvedValue({ ok: true, status: 200, result: makeRecord('v1') })
+    summariesCallMock.mockRejectedValueOnce(error)
+
+    renderWithProviders(<PromotionDetailPage params={{ id: 'promotion-1' }} />)
+
+    expect(await screen.findByText('Usage and details unavailable')).toBeInTheDocument()
+    expect(screen.getByText('form')).toBeInTheDocument()
+    expect(reportTelemetryError).toHaveBeenCalledWith(error, {
+      module: 'promotions', code: 'promotions.summary_load_failed',
+    })
+  })
+
+  it('does not report summary cancellation when the editor unmounts', async () => {
+    const canceled = jest.fn()
+    apiCallMock.mockResolvedValue({ ok: true, status: 200, result: makeRecord('v1') })
+    summariesCallMock.mockImplementationOnce((_url: string, { signal }: { signal: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          canceled()
+          reject(new DOMException('Aborted', 'AbortError'))
+        }, { once: true })
+      }),
+    )
+
+    const { unmount } = renderWithProviders(<PromotionDetailPage params={{ id: 'promotion-1' }} />)
+    await waitFor(() => expect(summariesCallMock).toHaveBeenCalledTimes(1))
+    await act(async () => unmount())
+
+    expect(canceled).toHaveBeenCalledTimes(1)
+    expect(reportTelemetryError).not.toHaveBeenCalled()
   })
 
   it('passes API timestamps to date-only fields without a timezone shift', async () => {

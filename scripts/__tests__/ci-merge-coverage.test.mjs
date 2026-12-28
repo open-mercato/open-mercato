@@ -27,8 +27,8 @@ test('coverage aggregation explicitly overrides skipped-ancestor propagation', (
   assert.equal(evaluateJobCondition(coverageJob, { audit: 'skipped' }), true)
 })
 
-test('coverage aggregation requires every direct dependency to succeed', () => {
-  for (const dependency of coverageJob.needs) {
+test('coverage aggregation requires the existing test and integration jobs to succeed', () => {
+  for (const dependency of coverageJob.needs.filter((job) => job !== 'integration-profile-checks')) {
     for (const result of ['failure', 'cancelled', 'skipped']) {
       assert.equal(evaluateJobCondition(coverageJob, { [dependency]: result }), false, `${dependency}: ${result}`)
     }
@@ -82,29 +82,42 @@ test('integration steps read the shard from env, never by interpolating it into 
   }
 })
 
-function evaluateRateLimitCondition(shard, { runAuthRateLimit = 'true' } = {}) {
-  const condition = integrationStep('Verify staff and portal auth rate limits').if
-  const expression = condition
-    .replace(/steps\.shard-meta\.outputs\.shard_index/g, JSON.stringify(runShardMeta(shard).shard_index))
-    .replace(/==/g, '===')
-    .replace(/!=/g, '!==')
-  return vm.runInNewContext(expression, {
-    needs: { prepare: { outputs: { run_auth_rate_limit: runAuthRateLimit } } },
-  }, { timeout: 1000 })
-}
+const profileChecks = workflow.jobs['integration-profile-checks']
 
-test('the auth rate-limit check runs on exactly one shard of any matrix', () => {
-  for (const count of [1, 4, 15]) {
-    const matches = Array.from({ length: count }, (_, index) => `${index + 1}/${count}`).filter((shard) => evaluateRateLimitCondition(shard))
-    assert.deepEqual(matches, [`1/${count}`])
+test('profile checks can start alongside the shard matrix', () => {
+  assert.deepEqual(profileChecks.needs, integrationJob.needs)
+  assert.equal(profileChecks.strategy, undefined)
+  assert.match(profileChecks.if, /needs\.prepare\.outputs\.skip_integration != 'true'/)
+  for (const [name, flag] of [
+    ['Verify staff and portal auth rate limits', 'run_auth_rate_limit'],
+    ['Verify Entities settings with Configs omitted', 'run_configs_omitted'],
+  ]) {
+    assert.equal(integrationStep(name), undefined)
+    assert.equal(profileChecks.steps.find((step) => step.name === name).if, `needs.prepare.outputs.${flag} != 'false'`)
+    assert.equal(evaluateJobCondition(profileChecks, {}, { prepareOutputs: { [flag]: '' } }), true)
   }
 })
 
-test('the auth rate-limit check respects run_auth_rate_limit and fails open when unset', () => {
-  assert.equal(evaluateRateLimitCondition('1/1', { runAuthRateLimit: 'false' }), false)
-  assert.equal(evaluateRateLimitCondition('1/1', { runAuthRateLimit: 'true' }), true)
-  assert.equal(evaluateRateLimitCondition('1/1', { runAuthRateLimit: '' }), true)
-  assert.equal(evaluateRateLimitCondition('2/2', { runAuthRateLimit: 'true' }), false)
+test('coverage fails when in-scope profile checks fail, are cancelled, or skip', () => {
+  const gate = { ...coverageJob, if: coverageJob.steps[0].if }
+  const skipped = { 'integration-profile-checks': 'skipped' }
+  const bothOutOfScope = { run_auth_rate_limit: 'false', run_configs_omitted: 'false' }
+  assert.equal(evaluateJobCondition(profileChecks, {}, { prepareOutputs: bothOutOfScope }), false)
+  assert.equal(evaluateJobCondition(coverageJob, skipped, { prepareOutputs: bothOutOfScope }), true)
+  assert.equal(evaluateJobCondition(gate, skipped, { prepareOutputs: bothOutOfScope }), false)
+  for (const flag of Object.keys(bothOutOfScope)) {
+    const prepareOutputs = { ...bothOutOfScope, [flag]: '' }
+    assert.equal(evaluateJobCondition(profileChecks, {}, { prepareOutputs }), true)
+    assert.equal(evaluateJobCondition(coverageJob, skipped, { prepareOutputs }), true)
+    assert.equal(evaluateJobCondition(gate, skipped, { prepareOutputs }), true)
+  }
+  for (const result of ['failure', 'cancelled']) {
+    const overrides = { 'integration-profile-checks': result, 'ephemeral-integration': 'failure' }
+    assert.equal(evaluateJobCondition(coverageJob, overrides), true)
+    assert.equal(evaluateJobCondition(gate, overrides), true)
+  }
+  assert.equal(evaluateJobCondition(gate), false)
+  assert.equal(spawnSync('bash', ['-e', '-c', coverageJob.steps[0].run]).status, 1)
 })
 
 test('no integration step special-cases an unsharded run', () => {
@@ -138,15 +151,17 @@ test('package-scoped required jobs are still scheduled when prepare marks them o
 
 const auditGatedJobNames = ['test', 'documents-multi-instance']
 
-test('ordinary CI jobs reject unsuccessful dependencies except an intentionally skipped audit', () => {
+test('ordinary CI jobs reject unsuccessful dependencies unless handled by a gate or fallback', () => {
   for (const jobName of cancellableJobNames) {
     const job = workflow.jobs[jobName]
     for (const dependency of job.needs) {
       for (const result of ['failure', 'cancelled', 'skipped']) {
         const auditGateRuns = auditGatedJobNames.includes(jobName) && dependency === 'audit' && result !== 'skipped'
+        const optionalDependency = dependency === 'audit' && result === 'skipped'
+        const profileGateRuns = jobName === 'merge-coverage' && dependency === 'integration-profile-checks'
         assert.equal(
           evaluateJobCondition(job, { [dependency]: result }),
-          (dependency === 'audit' && result === 'skipped') || auditGateRuns,
+          optionalDependency || auditGateRuns || profileGateRuns,
           `${jobName}: ${dependency} ${result}`,
         )
       }

@@ -42,9 +42,10 @@ export class AttachmentTargetAccessService {
 
     const partition = await resolveAttachmentPartition(this.em, attachment.partitionCode, attachment)
     if (!partition) return false
+    const accessContext = this.resolveAccessContext?.()
     const access = await evaluateAttachmentAccess({
       auth: input.auth, attachment, partition, action: 'read',
-      context: this.resolveAccessContext?.(), requireAuthForPublic: true,
+      context: accessContext, em: this.em, requireAuthForPublic: true, requireParentEntityAccess: Boolean(accessContext),
     })
     if (!access.ok) return false
 

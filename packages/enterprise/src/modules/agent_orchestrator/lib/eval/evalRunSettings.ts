@@ -6,13 +6,6 @@ import {
 import { z } from 'zod'
 import { aggregateEvalToolMode, type EvalCaseToolOutcome, type EvalToolMode } from './toolFixtures'
 
-export const EVAL_RUN_SUMMARY_KEY = '__evalRun' as const
-
-export type EvalRunSettings = {
-  callSettings?: AiAgentCallSettings
-  tools?: EvalRunToolSummary
-}
-
 const evalToolModeSchema = z.enum(['live', 'replay', 'record', 'mixed', 'unsupported_runtime'])
 
 const caseModeCountsSchema = z.object({
@@ -36,7 +29,7 @@ export type EvalRunToolSummary = z.infer<typeof evalRunToolSummarySchema>
 
 /**
  * Normalizes eval-run call settings to the declared keys only. Returns null when
- * nothing is set, so a run without overrides stores no `__evalRun` entry and
+ * nothing is set, so a run without overrides stores a null `call_settings` and
  * keeps the agent's `modelSettings` as the effective settings.
  */
 export function normalizeEvalRunCallSettings(
@@ -47,23 +40,14 @@ export function normalizeEvalRunCallSettings(
   return Object.keys(picked).length ? picked : null
 }
 
-export function buildEvalRunSettings(
-  callSettings: AiAgentCallSettings | null | undefined,
-): EvalRunSettings | null {
-  const normalized = normalizeEvalRunCallSettings(callSettings)
-  return normalized ? { callSettings: normalized } : null
-}
-
 /**
- * Reads the eval-run call settings stored on a suite run summary. A malformed
- * entry yields null rather than throwing: replay then falls back to the agent's
- * own `modelSettings` instead of failing every case.
+ * Reads a suite run's `call_settings` column. A malformed value yields null
+ * rather than throwing: replay then falls back to the agent's own
+ * `modelSettings` instead of failing every case.
  */
-export function readEvalRunCallSettings(summary: unknown): AiAgentCallSettings | null {
-  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return null
-  const entry = (summary as Record<string, unknown>)[EVAL_RUN_SUMMARY_KEY]
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null
-  const parsed = aiAgentCallSettingsSchema.safeParse((entry as Record<string, unknown>).callSettings)
+export function readEvalRunCallSettings(callSettings: unknown): AiAgentCallSettings | null {
+  if (callSettings === null || callSettings === undefined) return null
+  const parsed = aiAgentCallSettingsSchema.safeParse(callSettings)
   if (!parsed.success) return null
   return normalizeEvalRunCallSettings(parsed.data)
 }
@@ -126,7 +110,7 @@ export function parseEvalCliOperator(flag: string | undefined, envValue: string 
 }
 
 /**
- * Builds the `__evalRun.tools` entry a record/replay suite run stores: the
+ * Builds the `tool_summary` a record/replay suite run stores: the
  * requested mode, the effective suite mode (`mixed` when any case fell back to
  * live tools) and per-mode case counts. Only counts, never tool names or args.
  */
@@ -146,33 +130,18 @@ export function buildEvalRunToolSummary(
   }
 }
 
-export function readEvalRunToolSummary(summary: unknown): EvalRunToolSummary | null {
-  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return null
-  const entry = (summary as Record<string, unknown>)[EVAL_RUN_SUMMARY_KEY]
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null
-  const parsed = evalRunToolSummarySchema.safeParse((entry as Record<string, unknown>).tools)
+/** Reads a suite run's `tool_summary` column; a malformed value reads as none. */
+export function readEvalRunToolSummary(toolSummary: unknown): EvalRunToolSummary | null {
+  const parsed = evalRunToolSummarySchema.safeParse(toolSummary)
   return parsed.success ? parsed.data : null
 }
 
 /** The suite run's tool mode for the report; runs without record/replay are `live`. */
-export function readEvalRunToolMode(summary: unknown): EvalToolMode {
-  return readEvalRunToolSummary(summary)?.mode ?? 'live'
+export function readEvalRunToolMode(toolSummary: unknown): EvalToolMode {
+  return readEvalRunToolSummary(toolSummary)?.mode ?? 'live'
 }
 
-/** Writes the tool summary into `summary.__evalRun`, keeping its other entries (call settings). */
-export function withEvalRunToolSummary(summary: unknown, tools: EvalRunToolSummary): Record<string, unknown> {
-  const base = summary && typeof summary === 'object' && !Array.isArray(summary)
-    ? (summary as Record<string, unknown>)
-    : {}
-  const existing = base[EVAL_RUN_SUMMARY_KEY]
-  const current = existing && typeof existing === 'object' && !Array.isArray(existing)
-    ? (existing as Record<string, unknown>)
-    : {}
-  return { ...base, [EVAL_RUN_SUMMARY_KEY]: { ...current, tools } }
-}
-
-export function readEvalRunModelMode(summary: unknown): 'live' | 'scripted' {
-  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return 'live'
-  const entry = (summary as Record<string, unknown>)[EVAL_RUN_SUMMARY_KEY]
-  return entry && typeof entry === 'object' && 'modelMode' in entry && entry.modelMode === 'scripted' ? 'scripted' : 'live'
+/** The suite run's model mode for the report: `scripted` only when every case replayed a model fixture. */
+export function readEvalRunModelMode(modelMode: unknown): 'live' | 'scripted' {
+  return modelMode === 'scripted' ? 'scripted' : 'live'
 }

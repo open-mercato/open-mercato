@@ -86,8 +86,14 @@ describe('deliver-notification subscriber', () => {
     organizationId: 'org-1',
   }
 
+  function buildDeliveryEm(nativeUpdate = jest.fn(async () => 1)) {
+    const transaction = { flush: jest.fn(async () => undefined) }
+    const transactional = async (callback: (manager: typeof transaction) => Promise<unknown>) => callback(transaction)
+    return { fork: () => ({ nativeUpdate, transactional }) }
+  }
+
   function buildCtx() {
-    const em = {}
+    const em = buildDeliveryEm()
     return {
       resolve: (name: string) => {
         if (name === 'em') return em
@@ -96,8 +102,25 @@ describe('deliver-notification subscriber', () => {
     }
   }
 
+  it('resolves delivery settings using the persisted notification tenant', async () => {
+    const { default: handle } = await import('../deliver-notification')
+    const ctx = buildCtx()
+    await handle(basePayload, ctx)
+    expect(resolveNotificationDeliveryConfigMock).toHaveBeenCalledWith(
+      ctx, expect.objectContaining({ tenantId: baseNotification.tenantId }),
+    )
+  })
+
+  it('does not resolve configuration when the scoped notification does not exist', async () => {
+    findOneWithDecryptionMock.mockResolvedValue(null)
+    const { default: handle } = await import('../deliver-notification')
+    await handle(basePayload, buildCtx())
+    expect(resolveNotificationDeliveryConfigMock).not.toHaveBeenCalled()
+  })
+
   beforeEach(() => {
     jest.clearAllMocks()
+    Object.assign(baseNotification, { deliveryState: null })
     resolveNotificationDeliveryConfigMock.mockResolvedValue({
       strategies: { email: { enabled: false }, custom: {} },
     })
@@ -143,7 +166,7 @@ describe('deliver-notification subscriber', () => {
     await expect(handle(basePayload, buildCtx() as never)).rejects.toThrow('database connection lost')
   })
 
-  it('does not throw when email send fails (inner catch absorbs it)', async () => {
+  it('retries the failed strategy without repeating another handoff or a successful email', async () => {
     resolveNotificationDeliveryConfigMock.mockResolvedValue({
       strategies: {
         email: {
@@ -156,11 +179,15 @@ describe('deliver-notification subscriber', () => {
       },
     })
     resolveNotificationPanelUrlMock.mockReturnValue('https://app.example.com/notifications')
-    getNotificationDeliveryStrategiesMock.mockReturnValue([emailDeliveryStrategy])
-    sendEmailMock.mockRejectedValue(new Error('SMTP connection refused'))
-
-    await expect(handle(basePayload, buildCtx() as never)).resolves.toBeUndefined()
-    expect(sendEmailMock).toHaveBeenCalledTimes(1)
+    const push = jest.fn()
+    getNotificationDeliveryStrategiesMock.mockReturnValue([emailDeliveryStrategy, { id: 'push', defaultEnabled: true, deliver: push }])
+    sendEmailMock.mockRejectedValueOnce(new Error('SMTP connection refused')).mockResolvedValue(undefined)
+    const context = buildCtx()
+    await expect(handle(basePayload, context as never)).rejects.toThrow('Notification delivery failed')
+    await handle(basePayload, context as never)
+    await handle(basePayload, context as never)
+    expect(sendEmailMock).toHaveBeenCalledTimes(2)
+    expect(push).toHaveBeenCalledTimes(1)
   })
 
   describe('null channels snapshot (legacy / pre-bootstrap rows)', () => {
@@ -208,7 +235,7 @@ describe('deliver-notification subscriber', () => {
       // the row null ⇒ "visible everywhere".
       resolveEffectiveChannelsMock.mockResolvedValue(['push', 'email'])
       const nativeUpdate = jest.fn(async () => 1)
-      const em = { fork: () => ({ nativeUpdate }) }
+      const em = buildDeliveryEm(nativeUpdate)
       const ctx = {
         resolve: (name: string) => {
           if (name === 'em') return em
@@ -230,7 +257,7 @@ describe('deliver-notification subscriber', () => {
     it('does not persist channels when the recompute returns null (legacy all-channels preserved)', async () => {
       resolveEffectiveChannelsMock.mockResolvedValue(null)
       const nativeUpdate = jest.fn(async () => 1)
-      const em = { fork: () => ({ nativeUpdate }) }
+      const em = buildDeliveryEm(nativeUpdate)
       const ctx = {
         resolve: (name: string) => {
           if (name === 'em') return em
@@ -248,7 +275,7 @@ describe('deliver-notification subscriber', () => {
       // HIDE the row. Skip the recompute entirely so the row stays null (legacy visible-everywhere).
       getNotificationDeliveryStrategiesMock.mockReturnValue([])
       const nativeUpdate = jest.fn(async () => 1)
-      const em = { fork: () => ({ nativeUpdate }) }
+      const em = buildDeliveryEm(nativeUpdate)
       const ctx = {
         resolve: (name: string) => {
           if (name === 'em') return em
@@ -269,7 +296,7 @@ describe('deliver-notification subscriber', () => {
       // persisted on the failing attempt (recompute runs before any strategy fires).
       resolveEffectiveChannelsMock.mockRejectedValue(new Error('overrides service unavailable'))
       const nativeUpdate = jest.fn(async () => 1)
-      const em = { fork: () => ({ nativeUpdate }) }
+      const em = buildDeliveryEm(nativeUpdate)
       const ctx = {
         resolve: (name: string) => {
           if (name === 'em') return em

@@ -27,6 +27,7 @@ import type { SubscriberHandler } from '@open-mercato/events'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CRUD_QUERY_INDEX_MANAGED_PAYLOAD_KEY } from '@open-mercato/shared/lib/crud/types'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { databaseTenantInferred } from '@open-mercato/shared/lib/events/organization-scope'
 import { QueryIndexScopeError } from '../lib/subscriber-scope'
 import { register, setupQueryIndexCrudBridge } from '../di'
 import { getProcessDiRegistrar, runProcessEventSetups } from '@open-mercato/shared/lib/di/process-registrar'
@@ -166,9 +167,17 @@ describe('query_index DI CRUD bridge', () => {
     expect(handler).toBeDefined()
     await handler!({ id: 'org-1', organizationId: 'org-1' }, { resolve: container.resolve })
 
-    expect(emitEvent).toHaveBeenCalledWith(`query_index.${targetEvent}`, {
-      entityType, recordId: 'org-1', organizationId: 'org-1', tenantId: 'tenant-1',
-    })
+    if (action === 'deleted') {
+      expect(emitEvent).toHaveBeenCalledWith(`query_index.${targetEvent}`, {
+        entityType, recordId: 'org-1', organizationId: 'org-1', tenantId: 'tenant-1',
+      }, {
+        organizationId: 'org-1', tenantId: 'tenant-1',
+      })
+    } else {
+      expect(emitEvent).toHaveBeenCalledWith(`query_index.${targetEvent}`, {
+        entityType, recordId: 'org-1', organizationId: 'org-1', tenantId: 'tenant-1',
+      })
+    }
     expect(mockRecordIndexerError).not.toHaveBeenCalled()
   })
 
@@ -305,6 +314,50 @@ describe('query_index DI CRUD bridge', () => {
       recordId: 'person-1',
       organizationId: 'row-org',
       tenantId: 'row-tenant',
+    }, {
+      organizationId: 'row-org',
+      tenantId: 'row-tenant',
+    })
+  })
+
+  it('forwards trusted eventScope on delete events when eventScope matches payload and is not database-inferred', async () => {
+    const entityType = 'customers:customer_person'
+    const { handlers, emitEvent, container } = createBridgeHarness({
+      entityType,
+      metadata: scopedMetadata,
+    })
+    register(container as never)
+    await flushRegistration()
+
+    const handler = handlers.get('customers.customer_person.deleted')
+    expect(handler).toBeDefined()
+    await handler!({ id: 'person-1', organizationId: 'org-1', tenantId: 'tenant-1' }, {
+      resolve: container.resolve,
+      eventScope: { tenantId: 'tenant-1', organizationId: 'org-1' },
+    })
+
+    expect(emitEvent).toHaveBeenLastCalledWith('query_index.delete_one', {
+      entityType,
+      recordId: 'person-1',
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+    }, {
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
+    })
+
+    // Inferred tenant context must NEVER fabricate trusted scope options.
+    emitEvent.mockClear()
+    await handler!({ id: 'person-1', organizationId: 'org-1', tenantId: 'tenant-1' }, {
+      resolve: container.resolve,
+      eventScope: { tenantId: 'tenant-1', organizationId: 'org-1' },
+      ...databaseTenantInferred,
+    })
+    expect(emitEvent).toHaveBeenLastCalledWith('query_index.delete_one', {
+      entityType,
+      recordId: 'person-1',
+      organizationId: 'org-1',
+      tenantId: 'tenant-1',
     })
   })
 
@@ -397,12 +450,24 @@ describe('query_index DI CRUD bridge', () => {
     })
 
     expect(db.selectFrom).not.toHaveBeenCalledWith('feature_toggles')
-    expect(emitEvent).toHaveBeenCalledWith(`query_index.${targetEvent}`, {
-      entityType,
-      recordId: 'toggle-1',
-      organizationId: null,
-      tenantId: null,
-    })
+    if (action === 'deleted') {
+      expect(emitEvent).toHaveBeenCalledWith(`query_index.${targetEvent}`, {
+        entityType,
+        recordId: 'toggle-1',
+        organizationId: null,
+        tenantId: null,
+      }, {
+        organizationId: null,
+        tenantId: null,
+      })
+    } else {
+      expect(emitEvent).toHaveBeenCalledWith(`query_index.${targetEvent}`, {
+        entityType,
+        recordId: 'toggle-1',
+        organizationId: null,
+        tenantId: null,
+      })
+    }
     expect(mockRecordIndexerError).not.toHaveBeenCalled()
   })
 

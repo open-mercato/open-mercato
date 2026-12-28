@@ -76,7 +76,7 @@ Route-side, gate a project id with `assertProjectAccess(access, projectId)` from
 
 | Route | Owner | Notes |
 |-------|-------|-------|
-| `GET /api/staff/team-members/assignable` | staff | Canonical URL for listing assignable staff candidates from customer flows. RBAC is customer-driven (`customers.roles.view` page guard + `customers.roles.manage` OR `customers.activities.manage` handler check) — see the route file for details. |
+| `GET /api/staff/team-members/assignable` | staff | Canonical URL for listing assignable staff candidates from customer flows. RBAC is customer-driven and checked in the handler per authorized organization: `customers.interactions.manage` (calendar participant picker), or `customers.roles.view` with `customers.roles.manage` OR `customers.activities.manage` — see the route file for details. |
 
 Replaces the deprecated `GET /api/customers/assignable-staff`, which now returns `308 Permanent Redirect` and will be removed no earlier than the next major release.
 
@@ -180,7 +180,7 @@ the same `targetEntity` and it composes with these rather than replacing them.
 | `staff:staff_time_task` | `staff.timesheets-tasks-rollup` | `ownMinutes`, `loggedMinutes`, `childCount`, `doneChildCount` (top level, by spec) |
 | `staff:staff_time_task` | `staff.timesheets-tasks-tags` | `tagIds`, `tags` |
 | `staff:staff_time_task` | `staff.timesheets-tasks-context` | `_staff`: project name/code/colour, status, assignee |
-| `staff:staff_time_entry` | `staff.timesheets-time-entries` | `description` alias, `roundedMinutes`, `isLocked`, `lockedReportId`, `tags`, plus `cost`/`currencyCode` |
+| `staff:staff_time_entry` | `staff.timesheets-time-entries` | `description` alias, `roundedMinutes`, `isLocked`, `lockedReportId`, `staffMemberName`, `tags`, plus `cost`/`currencyCode` |
 | `staff:staff_time_report` | `staff.timesheets-reports` | `_staff`: freeze state, frozen entry count, export history, totals |
 
 Money (`hourlyRate`, `cost`, `currencyCode`, `totalAmount`) is **added** for a holder of
@@ -844,6 +844,23 @@ Design of record: [`.ai/specs/2026-10-06-staff-helpdesk-support-tickets.md`](../
 - **Events**: `staff.support_ticket.created|customer_replied` are server-side only (they name the customer); `activity_recorded` is the id-only client broadcast (also emitted with `kind: attachment_added|attachment_removed` plus the changed `attachmentId` — which keeps rapid uploads distinct for the browser bridge's 500 ms duplicate filter — by the portal attachments route via `lib/support/supportActivity.ts`, so an open TaskDrawer refetches "Ticket files", whose list is a drawer query invalidated with task/comments); `portal_updated` is emitted only by `lib/support/portalBroadcast.ts` with pinned `recipientUserIds` and never with an empty list. `staff.timesheets.time_task.assignee_changed` (client broadcast, ids only, `changeKind`) is emitted by claim/release/manual edits and the portal default assignee.
 - **Assigners and default assignee**: `staff_time_project_members.is_assigner` (requires a linked user) grants claim (`POST /api/staff/timesheets/tasks/{id}/claim`, conditional update, 409 on a lost race) and release. `staff_time_projects.default_assignee_staff_member_id` applies to portal tickets ONLY — staff task creation keeps US-C1 (omitted or `null` → creator).
 - **Notification chain** (`lib/time-tracking/workRecipients.ts`): type audience → active assigners → owner → `createForFeature('staff.timesheets.projects.manage', restrictRecipientsToOrganization: true)`. The actor is excluded in steps 1–3 only. A support notification that reaches nobody sets `staff_support_tickets.unnotified_at` (cleared on assignment).
+
+## Performance Fixture Seeding (`seed-perf`)
+
+Generate deterministic standalone `perf-v1` datasets (`XS`/`S`/`M`/`L`) covering teams, roles, members, addresses, job histories, comments, activities, encrypted leave requests, custom fields, time-tracking projects/statuses/tasks/support tickets (with encrypted `customer_request_snapshot` JSONB), entries/segments/tags, and draft/closed billing reports:
+
+```bash
+yarn mercato staff seed-perf --tenant <tenantId> --org <organizationId> --tier XS --dry-run
+yarn mercato staff seed-perf --tenant <tenantId> --org <organizationId> --tier XS [--owners-file owners.json] [--scale 0.1] [--out-dir .mercato/perf-seed/staff/XS]
+yarn mercato staff seed-perf --tenant <tenantId> --org <organizationId> --tier XS --resume
+```
+
+After seeding, rebuild search and query indexes so `$ilike` filters and global search see the inserted rows:
+
+```bash
+yarn mercato search reindex --tenant <tenantId> --org <organizationId> --force
+yarn mercato query_index reindex --tenant <tenantId> --force
+```
 
 ## Internal-Only Surfaces (NOT public contract)
 

@@ -11,9 +11,9 @@ const recorded: Array<{ kind: string; props: RecordedProps }> = []
 jest.mock('recharts', () => {
   const Passthrough = ({ children }: { children?: React.ReactNode }) => <div>{children}</div>
   const Empty = () => null
-  const record = (kind: string) => (props: RecordedProps) => {
+  const record = (kind: string) => ({ children, ...props }: RecordedProps) => {
     recorded.push({ kind, props })
-    return null
+    return <>{children as React.ReactNode}</>
   }
   return {
     ResponsiveContainer: Passthrough,
@@ -24,10 +24,12 @@ jest.mock('recharts', () => {
     YAxis: Empty,
     CartesianGrid: Empty,
     Tooltip: Empty,
-    Legend: Empty,
+    Legend: record('legend'),
+    LabelList: Empty,
     Line: record('line'),
     Area: record('area'),
     Bar: record('bar'),
+    Cell: record('cell'),
     ReferenceLine: record('referenceLine'),
   }
 })
@@ -74,8 +76,9 @@ describe('chart series styles', () => {
     expect(lines.map((props) => props.stroke)).toEqual(['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)'])
     for (const props of lines) {
       expect(props.strokeDasharray).toBeUndefined()
-      expect(props.legendType).toBeUndefined()
+      expect(props.legendType).toBe('circle')
     }
+    expect(propsOf('legend')[0]).toMatchObject({ iconSize: 8 })
     expect(propsOf('referenceLine')).toEqual([])
   })
 
@@ -90,9 +93,14 @@ describe('chart series styles', () => {
       />,
     )
     const [lastYear, actual, plan] = propsOf('line')
-    expect(plan).toMatchObject({ strokeDasharray: SERIES_DASH_ARRAY, legendType: 'plainline' })
+    expect(plan).toMatchObject({ strokeDasharray: SERIES_DASH_ARRAY, strokeLinecap: 'butt', legendType: 'plainline' })
+    expect(actual).toMatchObject({ strokeLinecap: 'round', legendType: 'circle' })
     expect(actual.strokeDasharray).toBeUndefined()
     expect(lastYear.strokeDasharray).toBeUndefined()
+    // `iconType` on the legend would replace the dashed icon of the plan series.
+    const [legend] = propsOf('legend')
+    expect(legend.iconType).toBeUndefined()
+    expect(legend.iconSize).toBe(14)
   })
 
   it('dashes an area series', () => {
@@ -155,6 +163,18 @@ describe('chart series styles', () => {
       legendType: 'plainline',
     })
     expect(plan.fillOpacity).toBeLessThan(1)
+    expect(propsOf('legend')[0].iconType).toBeUndefined()
+  })
+
+  it('keeps a highlighted dashed bar light enough to show its dashes', () => {
+    const props = { data, index: 'day', categories: ['plan'], valueFormatter, highlight: 'last' as const }
+    render(<BarChartImpl {...props} />)
+    expect(propsOf('cell').map((cell) => cell.fillOpacity)).toEqual([0.3, 1])
+    recorded.length = 0
+    render(<BarChartImpl {...props} seriesStyles={{ plan: { dashed: true } }} />)
+    const [faded, highlighted] = propsOf('cell').map((cell) => Number(cell.fillOpacity))
+    expect(highlighted).toBe(0.2)
+    expect(faded).toBeLessThan(highlighted)
   })
 })
 

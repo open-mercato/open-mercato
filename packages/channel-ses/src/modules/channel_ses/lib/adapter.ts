@@ -1,3 +1,5 @@
+import { outboundStatusHints } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
+import { resolveDefaultEmailFromAddress } from '@open-mercato/shared/lib/email/config'
 import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2'
 import nodemailer from 'nodemailer'
 import type {
@@ -10,6 +12,8 @@ import type {
   NormalizedInboundMessage,
   SendMessageInput,
   SendMessageResult,
+  ValidateCredentialsInput,
+  ValidateCredentialsResult,
   VerifyWebhookInput,
 } from '@open-mercato/core/modules/communication_channels/lib/adapter'
 import {
@@ -19,7 +23,12 @@ import {
   toAddressList,
 } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
 import { sesCapabilities } from '../capabilities'
-import { sesCredentialsSchema } from './credentials'
+import {
+  SES_SERVER_IDENTITY_DISABLED_MESSAGE,
+  isSesServerIdentityAllowed,
+  sesCredentialsSchema,
+} from './credentials'
+import { validateSesCredentials } from './validate-credentials'
 
 type SesAttachment = {
   filename: string
@@ -46,6 +55,11 @@ type SesMailOptions = Parameters<ReturnType<typeof nodemailer.createTransport>['
   }
 }
 
+function headerOrUndefined(value: unknown): string | undefined {
+  const text = stringOrUndefined(value)
+  return text === undefined ? undefined : sanitizeHeaderValue(text)
+}
+
 function attachmentsFromMeta(value: unknown): SesAttachment[] | undefined {
   if (!Array.isArray(value)) return undefined
   const attachments = value.flatMap((item): SesAttachment[] => {
@@ -68,32 +82,62 @@ function attachmentsFromMeta(value: unknown): SesAttachment[] | undefined {
 class SesChannelAdapter implements ChannelAdapter {
   readonly providerKey = 'ses'
   readonly channelType = 'email'
+  readonly channelScope = 'tenant' as const
   readonly capabilities = sesCapabilities
 
+  async validateCredentials(input: ValidateCredentialsInput): Promise<ValidateCredentialsResult> {
+    return validateSesCredentials(input.credentials)
+  }
+
   async sendMessage(input: SendMessageInput): Promise<SendMessageResult> {
-    const credentials = sesCredentialsSchema.parse(input.credentials)
+    if (!isSesServerIdentityAllowed()) {
+      return {
+        externalMessageId: '',
+        status: 'failed',
+        error: `[internal] ${SES_SERVER_IDENTITY_DISABLED_MESSAGE}`,
+        transient: false,
+      }
+    }
+
+    const parsedCredentials = sesCredentialsSchema.safeParse(input.credentials ?? {})
+    if (!parsedCredentials.success) {
+      return {
+        externalMessageId: '',
+        status: 'failed',
+        error: `[internal] Amazon SES credentials invalid: ${parsedCredentials.error.issues[0]?.message ?? 'unknown validation error'}`,
+        transient: false,
+      }
+    }
+    const credentials = parsedCredentials.data
     const meta = (input.metadata ?? {}) as Record<string, unknown>
     const to = toAddressList(meta.to).map(sanitizeHeaderValue)
     if (to.length === 0) {
       return { externalMessageId: '', status: 'failed', error: '[internal] Email send requires at least one recipient' }
     }
-    const subject = stringOrUndefined(meta.subject)
+    const subject = headerOrUndefined(meta.subject)
     if (!subject) {
       return { externalMessageId: '', status: 'failed', error: '[internal] Email send requires a subject' }
     }
 
+    const operatorFrom = sesCredentialsSchema.shape.fromAddress.safeParse(resolveDefaultEmailFromAddress())
+    if (!operatorFrom.success) {
+      return { externalMessageId: '', status: 'failed', error: '[internal] Operator email sender is not configured or invalid' }
+    }
+    const from = operatorFrom.data
+
+    const replyTo = headerOrUndefined(meta.replyTo)
     const sesClient = new SESv2Client({ region: credentials.region })
     const transporter = nodemailer.createTransport({
       SES: { sesClient, SendEmailCommand },
     } as Parameters<typeof nodemailer.createTransport>[0] & SesTransportOptions)
     const configurationSetName = stringOrUndefined(credentials.configurationSetName)
     const options: SesMailOptions = {
-      from: stringOrUndefined(meta.from) ?? credentials.fromAddress,
+      from,
       to,
       subject,
       ...(input.content.text ? { text: input.content.text } : {}),
       ...(input.content.html ? { html: input.content.html } : {}),
-      ...(stringOrUndefined(meta.replyTo) ? { replyTo: stringOrUndefined(meta.replyTo) } : {}),
+      ...(replyTo ? { replyTo } : {}),
       ...(attachmentsFromMeta(meta.attachments)?.length ? { attachments: attachmentsFromMeta(meta.attachments) } : {}),
       ...(configurationSetName ? { ses: { ConfigurationSetName: configurationSetName } } : {}),
     }
@@ -108,7 +152,9 @@ class SesChannelAdapter implements ChannelAdapter {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
-      return { externalMessageId: '', status: 'failed', error: `SES_SEND_FAILED: ${message}` }
+      const metadata = error && typeof error === 'object' && '$metadata' in error ? error.$metadata : undefined
+      const status = metadata && typeof metadata === 'object' && 'httpStatusCode' in metadata ? metadata.httpStatusCode : undefined
+      return { externalMessageId: '', status: 'failed', error: `SES_SEND_FAILED: ${message}`, ...outboundStatusHints(status) }
     }
   }
 
@@ -127,7 +173,7 @@ class SesChannelAdapter implements ChannelAdapter {
   async convertOutbound(input: ConvertOutboundInput): Promise<ChannelNativeContent> {
     const meta = (input.channelMetadata ?? {}) as Record<string, unknown>
     const to = toAddressList(meta.to).map(sanitizeHeaderValue)
-    const subject = stringOrUndefined(meta.subject)
+    const subject = headerOrUndefined(meta.subject)
     const html = input.bodyFormat === 'html' ? input.body : undefined
     const text = input.bodyFormat === 'html' ? htmlToText(input.body) : input.body
     return {
@@ -139,8 +185,8 @@ class SesChannelAdapter implements ChannelAdapter {
       metadata: {
         to,
         subject,
-        from: stringOrUndefined(meta.from),
-        replyTo: stringOrUndefined(meta.replyTo),
+        from: headerOrUndefined(meta.from),
+        replyTo: headerOrUndefined(meta.replyTo),
         attachments: attachmentsFromMeta(meta.attachments),
       },
     }

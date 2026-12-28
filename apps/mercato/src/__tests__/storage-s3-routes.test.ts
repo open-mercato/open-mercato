@@ -1,5 +1,6 @@
 const getAuthFromRequestMock = jest.fn()
 const credentialsResolveMock = jest.fn()
+const resolveAuthorizedOrganizationMock = jest.fn()
 
 const putObjectMock = jest.fn()
 const getBucketMock = jest.fn(() => 'test-bucket')
@@ -15,6 +16,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
     t: (key: string, fallback?: string) => translateMock(key, fallback),
   }),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) => resolveAuthorizedOrganizationMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -44,8 +49,14 @@ import { POST as upload } from '../../../../packages/storage-s3/src/modules/stor
 describe('storage_s3 upload/download routes', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    getAuthFromRequestMock.mockResolvedValue({ tenantId: 'tenant-1', orgId: 'org-1' })
-    credentialsResolveMock.mockResolvedValue({ bucket: 'bucket' })
+    getAuthFromRequestMock.mockResolvedValue({ tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' })
+    resolveAuthorizedOrganizationMock.mockResolvedValue('org-1')
+    credentialsResolveMock.mockResolvedValue({
+      bucket: 'bucket',
+      region: 'eu-central-1',
+      accessKeyId: 'tenant-key',
+      secretAccessKey: 'tenant-secret',
+    })
     listObjectsMock.mockResolvedValue({ files: [], truncated: false, nextContinuationToken: undefined })
     putObjectMock.mockResolvedValue(undefined)
     readMock.mockResolvedValue({ buffer: Buffer.from('body'), contentType: 'image/png' })
@@ -90,6 +101,19 @@ describe('storage_s3 upload/download routes', () => {
       contentType: 'image/png',
       size: pngBuffer.length,
     }))
+  })
+
+  it('resolves credentials and objects under the authorized organization', async () => {
+    resolveAuthorizedOrganizationMock.mockResolvedValue('org-selected')
+    const key = 'uploads/org_org-selected/tenant_tenant-1/report.txt'
+    const response = await download(new Request(`http://test/api/storage-providers/s3/download?key=${key}`))
+
+    expect(response.status).toBe(200)
+    expect(credentialsResolveMock).toHaveBeenCalledWith('storage_s3', {
+      tenantId: 'tenant-1',
+      organizationId: 'org-selected',
+    })
+    expect(readMock).toHaveBeenCalledWith('', key)
   })
 
   it('rejects uploads that exceed tenant quota', async () => {

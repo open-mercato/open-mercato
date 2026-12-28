@@ -5,6 +5,15 @@ const CustomerNewCustomersWidget = lazyDashboardWidget(() => import('./widget.cl
 const widget: DashboardWidgetModule<CustomerNewCustomersSettings> = {
   metadata: {
     id: 'customers.dashboard.newCustomers',
+    visualization: 'list',
+    intent: {
+      answers: ['Who are the most recent customers?'],
+      whenToUse: 'CRM and onboarding goals where names matter.',
+      whenNotToUse: 'When only the count matters; use the new customers KPI.',
+      alternativeTo: ['dashboards.analytics.newCustomersKpi'],
+      maxPerView: 1,
+      placement: 'bottom',
+    },
     title: 'New Customers',
     description: 'Track the most recently added customers to follow up quickly.',
     features: ['dashboards.view', 'customers.widgets.new-customers'],

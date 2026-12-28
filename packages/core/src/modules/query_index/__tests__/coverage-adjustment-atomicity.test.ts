@@ -1,4 +1,6 @@
 import {
+  type CompiledQuery,
+  type QueryResult,
   DummyDriver,
   Kysely,
   PostgresAdapter,
@@ -7,30 +9,29 @@ import {
 } from 'kysely'
 import { applyCoverageAdjustments, createCoverageAdjustments } from '../lib/coverage'
 
-/**
- * `entity_index_coverage` carries one hot row per (entity type, tenant, organization), and
- * every indexed write adjusts it. Computing the new totals in JavaScript — read the row, add
- * the delta, write the total back — makes two overlapping adjustments read the same row and
- * write the same total, so one is silently lost and coverage drifts below the real count
- * (#5604). These tests pin the adjustment to a single statement that increments in SQL.
- *
- * A real Kysely instance on `DummyDriver` compiles the queries without a database, so the
- * assertions are about the SQL actually sent rather than about a hand-written fake's shape.
- *
- * What this file can and cannot prove: `DummyDriver` answers every statement with no rows, so
- * it pins the *shape* of what is sent and nothing about the counters that come back. It
- * therefore cannot catch a statement that is well-formed but matches the wrong rows — which is
- * exactly how the NULL-tenant conflict-target defect survived the first version of this suite.
- * `__integration__/TC-QIDX-5613-coverage-accumulation.spec.ts` asserts the resulting totals
- * against a real Postgres; the two are complements, not alternatives.
- */
-function createRecordingDb() {
+function createRecordingDb({ missing = false } = {}) {
+  class CoverageDriver extends DummyDriver {
+    override async acquireConnection() {
+      const connection = await super.acquireConnection()
+      const executeQuery = connection.executeQuery.bind(connection)
+      connection.executeQuery = async <Row>(query: CompiledQuery): Promise<QueryResult<Row>> => {
+        if (query.sql.includes('information_schema')) {
+          return { rows: [{ present: 1 } as unknown as Row] }
+        }
+        if (!missing && query.sql.startsWith('update "entity_index_coverage"')) {
+          return { rows: [{ id: 'existing' } as unknown as Row] }
+        }
+        return executeQuery<Row>(query)
+      }
+      return connection
+    }
+  }
   const statements: string[] = []
   const queries: Array<{ sql: string; parameters: readonly unknown[] }> = []
   const db = new Kysely<any>({
     dialect: {
       createAdapter: () => new PostgresAdapter(),
-      createDriver: () => new DummyDriver(),
+      createDriver: () => new CoverageDriver(),
       createIntrospector: (instance: Kysely<any>) => new PostgresIntrospector(instance),
       createQueryCompiler: () => new PostgresQueryCompiler(),
     },
@@ -90,7 +91,7 @@ describe('applyCoverageAdjustments (#5604)', () => {
   })
 
   it('serializes a null-tenant scope before taking row locks', async () => {
-    const { db, statements } = createRecordingDb()
+    const { db, statements } = createRecordingDb({ missing: true })
 
     await applyCoverageAdjustments(
       createEm(db),
@@ -98,7 +99,7 @@ describe('applyCoverageAdjustments (#5604)', () => {
     )
 
     const updateIndexes = statements.flatMap((statement, index) => (
-      statement.startsWith('update "entity_index_coverage"') ? [index] : []
+      statement.startsWith('update "entity_index_coverage" set "base_count" = greatest') ? [index] : []
     ))
     const lockIndex = statements.findIndex((statement) => statement.includes('pg_advisory_xact_lock'))
     const insertIndex = statements.findIndex((statement) => statement.startsWith('insert into "entity_index_coverage"'))
@@ -184,22 +185,24 @@ describe('applyCoverageAdjustments (#5604)', () => {
     expect(updates).toHaveLength(1)
   })
 
-  it('falls back to an incrementing insert when the scope has no row yet', async () => {
+  it('recounts a missing snapshot on the supplied executor', async () => {
     const { db, statements } = createRecordingDb()
+    const { db: otherDb, statements: otherStatements } = createRecordingDb({ missing: true })
 
-    // `DummyDriver` returns no rows for the update, which is exactly the "scope not stored yet"
-    // case: the insert then has to seed the row and still increment on conflict, so a racing
-    // first adjustment for a scope the constraint *can* see is not lost either.
-    await applyCoverageAdjustments(
+    await otherDb.transaction().execute((trx) => applyCoverageAdjustments(
       createEm(db),
-      createCoverageAdjustments({ ...scope, baseDelta: 1, indexDelta: 1 })
-    )
+      createCoverageAdjustments({ ...scope, baseDelta: 1, indexDelta: 1 }),
+      { trx },
+    ))
 
-    const insert = statements.find((sql) => sql.startsWith('insert into "entity_index_coverage"'))
+    expect(statements).toEqual([])
+    expect(otherStatements).toEqual(expect.arrayContaining([
+      expect.stringContaining('select count(*) as "count" from "products"'),
+      expect.stringContaining('select count(*) as "count" from "entity_indexes"'),
+    ]))
+    const insert = otherStatements.find((statement) => statement.startsWith('insert into "entity_index_coverage"'))
     expect(insert).toBeDefined()
-    expect(insert).toContain('on conflict')
-    expect(insert).toContain('"entity_index_coverage"."base_count" +')
-    expect(insert).toContain('greatest')
+    expect(insert).not.toContain('"entity_index_coverage"."base_count" +')
   })
 
   it('skips the database entirely when every delta cancels out', async () => {

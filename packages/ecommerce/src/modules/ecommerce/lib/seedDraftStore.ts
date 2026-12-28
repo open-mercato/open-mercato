@@ -7,7 +7,7 @@ import { slugify } from '@open-mercato/shared/lib/slugify'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { EcommerceStore } from '../data/entities'
-import { ecommerceStoreCreateSchema } from '../data/validators'
+import { ecommerceStoreCreateSchema, ecommerceStoreSettingsSchema } from '../data/validators'
 import { buildStoreEventPayload } from './crudEvents'
 import { emitEcommerceEvent } from '../events'
 
@@ -108,7 +108,7 @@ export async function seedDraftStore(
         supportedLocales: input.supportedLocales,
         defaultCurrencyCode: input.defaultCurrencyCode,
         isPrimary: false,
-        settings: input.settings,
+        settings: ecommerceStoreSettingsSchema.parse(input.settings),
       })
       tem.persist(created)
       await tem.flush()

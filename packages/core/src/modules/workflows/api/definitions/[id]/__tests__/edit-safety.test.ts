@@ -74,6 +74,7 @@ const mockRbacService = { userHasAllFeatures: jest.fn(async () => true) }
 const commandBus = new CommandBus()
 const dataEngine = { markOrmEntityChange: jest.fn(), flushOrmEntityChanges: jest.fn() }
 const mockContainer = {
+  hasRegistration: (token: string) => ['em', 'commandBus', 'dataEngine', 'rbacService'].includes(token),
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
     if (token === 'commandBus') return commandBus

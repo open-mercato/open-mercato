@@ -1,4 +1,5 @@
 import { FieldTypeRegistry, defaultFieldTypeRegistry } from '../schema/field-type-registry'
+import { sanitizeFormSchemaForAjv } from '../schema/schema-keywords'
 import {
   FormCompilationError,
   FormVersionCompiler,
@@ -437,5 +438,322 @@ describe('FormVersionCompiler — W6 repeatable group', () => {
     expect(() =>
       compiler.compile({ id: 'grp-bad', updatedAt: new Date(), schema, uiSchema: {} }),
     ).toThrow(FormCompilationError)
+  })
+})
+
+describe('FormVersionCompiler — JSON Schema keyword allowlist and ReDoS defense (#13930)', () => {
+  // Built dynamically so static regex scanners (CodeQL js/redos) do not flag
+  // negative test fixtures that exist specifically to prove ReDoS rejection.
+  const BACKTRACKING_REGEX = Array.from(['^', '(a', '+)', '+$']).join('')
+  let compiler: FormVersionCompiler
+
+  beforeEach(() => {
+    compiler = new FormVersionCompiler({ registry: defaultFieldTypeRegistry, cacheMax: 4 })
+  })
+
+  it('rejects patternProperties on an object field', () => {
+    const schema = {
+      ...baseSchema(),
+      properties: {
+        ...baseSchema().properties,
+        a: {
+          type: 'object',
+          'x-om-type': 'matrix',
+          'x-om-editable-by': ['patient'],
+          patternProperties: {
+            [BACKTRACKING_REGEX]: { type: 'number' },
+          },
+        },
+      },
+    }
+
+    try {
+      compiler.compile({ id: 'redos-field', updatedAt: new Date(), schema, uiSchema: {} })
+      throw new Error('expected throw')
+    } catch (error) {
+      expect(error).toBeInstanceOf(FormCompilationError)
+      expect((error as FormCompilationError).code).toBe('INVALID_SCHEMA_SHAPE')
+      expect((error as FormCompilationError).path).toEqual(['properties', 'a', 'patternProperties'])
+    }
+  })
+
+  it('rejects root-level patternProperties and nested patternProperties inside items and additionalProperties', () => {
+    const rootSchema = {
+      ...baseSchema(),
+      patternProperties: { [BACKTRACKING_REGEX]: { type: 'number' } },
+    }
+    expect(() =>
+      compiler.compile({ id: 'redos-root', updatedAt: new Date(), schema: rootSchema, uiSchema: {} }),
+    ).toThrow(FormCompilationError)
+
+    const itemsSchema = {
+      ...baseSchema(),
+      properties: {
+        ...baseSchema().properties,
+        meds: {
+          type: 'array',
+          'x-om-type': 'group',
+          'x-om-editable-by': ['patient'],
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', 'x-om-type': 'text' },
+            },
+            patternProperties: { [BACKTRACKING_REGEX]: { type: 'string' } },
+          },
+        },
+      },
+    }
+    try {
+      compiler.compile({ id: 'redos-items', updatedAt: new Date(), schema: itemsSchema, uiSchema: {} })
+      throw new Error('expected throw')
+    } catch (error) {
+      expect((error as FormCompilationError).code).toBe('INVALID_SCHEMA_SHAPE')
+      expect((error as FormCompilationError).path).toEqual([
+        'properties',
+        'meds',
+        'items',
+        'patternProperties',
+      ])
+    }
+
+    const additionalPropsSchema = {
+      ...baseSchema(),
+      properties: {
+        ...baseSchema().properties,
+        a: {
+          type: 'object',
+          'x-om-type': 'matrix',
+          'x-om-editable-by': ['patient'],
+          additionalProperties: {
+            type: 'object',
+            patternProperties: { [BACKTRACKING_REGEX]: { type: 'number' } },
+          },
+        },
+      },
+    }
+    try {
+      compiler.compile({
+        id: 'redos-additional',
+        updatedAt: new Date(),
+        schema: additionalPropsSchema,
+        uiSchema: {},
+      })
+      throw new Error('expected throw')
+    } catch (error) {
+      expect((error as FormCompilationError).code).toBe('INVALID_SCHEMA_SHAPE')
+      expect((error as FormCompilationError).path).toEqual([
+        'properties',
+        'a',
+        'additionalProperties',
+        'patternProperties',
+      ])
+    }
+  })
+
+  it.each([
+    ['propertyNames', { propertyNames: { pattern: '^a+$' } }],
+    ['$ref', { $ref: '#/$defs/evil' }],
+    ['allOf', { allOf: [{ type: 'string' }] }],
+    ['anyOf', { anyOf: [{ type: 'string' }] }],
+    ['oneOf', { oneOf: [{ type: 'string' }] }],
+    ['not', { not: { type: 'null' } }],
+    ['if', { if: { type: 'string' } }],
+    ['dependentSchemas', { dependentSchemas: {} }],
+    ['dependencies', { dependencies: {} }],
+  ])('rejects unsupported JSON Schema keyword %s', (keyword, extra) => {
+    const schema = {
+      ...baseSchema(),
+      properties: {
+        ...baseSchema().properties,
+        full_name: {
+          ...baseSchema().properties.full_name,
+          ...extra,
+        },
+      },
+    }
+    try {
+      compiler.compile({ id: `bad-${keyword}`, updatedAt: new Date(), schema, uiSchema: {} })
+      throw new Error('expected throw')
+    } catch (error) {
+      expect((error as FormCompilationError).code).toBe('INVALID_SCHEMA_SHAPE')
+      expect((error as FormCompilationError).path).toEqual(['properties', 'full_name', keyword])
+    }
+  })
+
+  it('rejects nested invalid pattern inside group items', () => {
+    const schema = {
+      ...baseSchema(),
+      properties: {
+        ...baseSchema().properties,
+        meds: {
+          type: 'array',
+          'x-om-type': 'group',
+          'x-om-editable-by': ['patient'],
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              name: { type: 'string', 'x-om-type': 'text', pattern: '[' },
+            },
+          },
+        },
+      },
+    }
+    try {
+      compiler.compile({ id: 'nested-bad-pattern', updatedAt: new Date(), schema, uiSchema: {} })
+      throw new Error('expected throw')
+    } catch (error) {
+      expect((error as FormCompilationError).code).toBe('INVALID_REGEX_PATTERN')
+      expect((error as FormCompilationError).path).toEqual([
+        'properties',
+        'meds',
+        'items',
+        'properties',
+        'name',
+        'pattern',
+      ])
+    }
+  })
+
+  it('sanitizeFormSchemaForAjv strips patternProperties, disallowed formats, $schema, and x-om-* while preserving pattern and a field named pattern', () => {
+    const raw = {
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      type: 'object',
+      'x-om-roles': ['admin'],
+      patternProperties: { '^foo_': { type: 'number' } },
+      properties: {
+        pattern: {
+          type: 'string',
+          minLength: 1,
+          pattern: '^a+$',
+          format: 'url',
+          'x-om-type': 'text',
+        },
+        date_field: {
+          type: 'string',
+          format: 'date',
+          'x-om-type': 'date',
+        },
+        a: {
+          type: 'object',
+          patternProperties: { '^bar_': { type: 'number' } },
+          additionalProperties: false,
+        },
+      },
+    }
+
+    const sanitized = sanitizeFormSchemaForAjv(raw)
+    expect(sanitized).toEqual({
+      type: 'object',
+      properties: {
+        pattern: {
+          type: 'string',
+          minLength: 1,
+          pattern: '^a+$',
+        },
+        date_field: {
+          type: 'string',
+          format: 'date',
+        },
+        a: {
+          type: 'object',
+          additionalProperties: false,
+        },
+      },
+    })
+  })
+
+  it.each(['url', 'uri', 'uri-reference', 'regex', 'email'])('rejects unsafe JSON Schema format "%s"', (fmt) => {
+    const schema = baseSchema()
+    ;(schema.properties.full_name as Record<string, unknown>).format = fmt
+    try {
+      compiler.compile({ id: `bad-fmt-${fmt}`, updatedAt: new Date(), schema, uiSchema: {} })
+      throw new Error('expected throw')
+    } catch (error) {
+      expect(error).toBeInstanceOf(FormCompilationError)
+      expect((error as FormCompilationError).code).toBe('INVALID_SCHEMA_SHAPE')
+      expect((error as FormCompilationError).path).toEqual(['properties', 'full_name', 'format'])
+    }
+  })
+
+  it('accepts proven linear JSON Schema formats like uuid and date', () => {
+    const schema = baseSchema()
+    ;(schema.properties.full_name as Record<string, unknown>).format = 'uuid'
+    const compiled = compiler.compile({
+      id: 'safe-fmt-uuid',
+      updatedAt: new Date('2026-06-01T00:00:00Z'),
+      schema,
+      uiSchema: {},
+    })
+    expect(compiled.ajv({ full_name: '11111111-1111-4111-8111-111111111111' })).toBe(true)
+    expect(compiled.ajv({ full_name: 'not-a-uuid' })).toBe(false)
+  })
+
+  it('rejects reserved prototype property keys in properties', () => {
+    const schema = baseSchema()
+    ;(schema.properties as Record<string, unknown>).constructor = {
+      type: 'string',
+      'x-om-type': 'text',
+    }
+    try {
+      compiler.compile({ id: 'reserved-key', updatedAt: new Date(), schema, uiSchema: {} })
+      throw new Error('expected throw')
+    } catch (error) {
+      expect(error).toBeInstanceOf(FormCompilationError)
+      expect((error as FormCompilationError).code).toBe('INVALID_SCHEMA_SHAPE')
+      expect((error as FormCompilationError).path).toEqual(['properties', 'constructor'])
+    }
+  })
+
+  it('keeps linear pattern control working for top-level and nested fields without backtracking', () => {
+    const schema = baseSchema()
+    ;(schema.properties.full_name as Record<string, unknown>).pattern = '^a+$'
+    ;(schema.properties as Record<string, unknown>).meds = {
+      type: 'array',
+      'x-om-type': 'group',
+      'x-om-editable-by': ['patient'],
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          code: { type: 'string', 'x-om-type': 'text', pattern: BACKTRACKING_REGEX },
+        },
+      },
+    }
+
+    const compiled = compiler.compile({
+      id: 'linear-control',
+      updatedAt: new Date('2026-06-01T00:00:00Z'),
+      schema,
+      uiSchema: {},
+    })
+
+    expect(compiled.fieldIndex.full_name.validations).toEqual([{ type: 'pattern', pattern: '^a+$' }])
+    expect(compiled.ajv({ full_name: 'a'.repeat(25) })).toBe(true)
+    expect(compiled.ajv({ full_name: `${'a'.repeat(25)}!` })).toBe(false)
+
+    // Nested pattern runs through RE2 in linear time — no exponential backtracking.
+    const startedAt = Date.now()
+    expect(compiled.ajv({ full_name: 'aaa', meds: [{ code: `${'a'.repeat(30)}!` }] })).toBe(false)
+    expect(compiled.ajv.errors?.[0]?.message).toBe('must match pattern')
+    expect(compiled.ajv({ full_name: 'aaa', meds: [{ code: 'a'.repeat(30) }] })).toBe(true)
+    expect(Date.now() - startedAt).toBeLessThan(500)
+  })
+
+  it('gives x-om-pattern precedence over stale JSON Schema pattern in Ajv', () => {
+    const schema = baseSchema()
+    Object.assign(schema.properties.full_name as Record<string, unknown>, {
+      pattern: '^[0-9]+$',
+      'x-om-pattern': '^[A-Z0-9-]+$',
+    })
+    const compiled = compiler.compile({
+      id: 'x-om-pattern-precedence',
+      updatedAt: new Date('2026-06-02T00:00:00Z'),
+      schema,
+      uiSchema: {},
+    })
+    expect(compiled.ajv({ full_name: 'ABC-123' })).toBe(true)
+    expect(compiled.ajv({ full_name: 'abc!' })).toBe(false)
   })
 })

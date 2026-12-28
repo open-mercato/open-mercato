@@ -5,6 +5,7 @@ const WelcomeWidgetClient = lazyDashboardWidget(() => import('./widget.client'))
 const widget: DashboardWidgetModule<WelcomeSettings> = {
   metadata: {
     id: 'example.dashboard.welcome',
+    visualization: 'text',
     title: 'Welcome message',
     description: 'Greets the current user with a configurable headline and message.',
     features: ['dashboards.view', 'example.widgets.welcome'],

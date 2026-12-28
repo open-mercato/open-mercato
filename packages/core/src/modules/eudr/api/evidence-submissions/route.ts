@@ -1,6 +1,6 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
@@ -9,6 +9,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { E } from '#generated/entities.ids.generated'
 import { EudrEvidenceSubmission } from '../../data/entities'
+import { labelIdFilter } from '../../lib/list-search'
 import { resolveDetailReadScope } from '../../lib/detail-read-scope'
 import { computeHarvestCutoffWarning } from '../../lib/completeness'
 import {
@@ -115,7 +116,7 @@ function resolveDeleteInput(parsed: unknown, ctx: { request?: Request }, transla
   return { id }
 }
 
-function buildFilters(query: EvidenceSubmissionListQuery): Record<string, unknown> {
+function buildFilters(query: EvidenceSubmissionListQuery, ctx: CrudCtx): Record<string, unknown> {
   const filters: Record<string, unknown> = {}
   if (query.id) filters.id = { $eq: query.id }
   if (query.commodity) filters.commodity = { $eq: query.commodity }
@@ -126,6 +127,7 @@ function buildFilters(query: EvidenceSubmissionListQuery): Record<string, unknow
   if (search) {
     const searchPattern = buildIlikeTerm(search)
     filters.$or = [
+      { id: labelIdFilter(ctx, 'eudr_evidence_submissions', searchPattern) },
       { commodity: { $ilike: searchPattern } },
       { status: { $ilike: searchPattern } },
       { origin_country: { $ilike: searchPattern } },
@@ -179,9 +181,13 @@ const crud = makeCrudRoute({
   indexer: { entityType: E.eudr.eudr_evidence_submission },
   list: {
     schema: listSchema,
+    // Plot and document subscribers update completeness and the edit version
+    // outside this CRUD route. Both the form and lists need that fresh version.
+    disableListCache: true,
     entityId: E.eudr.eudr_evidence_submission,
     fields: (query) => (typeof query.id === 'string' && query.id.length ? allFields : gridFields),
     sortFieldMap: {
+      id: 'id',
       created_at: 'created_at',
       createdAt: 'created_at',
       updated_at: 'updated_at',
@@ -246,8 +252,6 @@ const crud = makeCrudRoute({
       if (typeof ctx.query.id !== 'string' || ctx.query.id.length === 0) return
       const items: unknown[] = Array.isArray(payload?.items) ? payload.items : []
       if (!items.length) return
-      // Fails closed: without tenant + organization scope the re-fetch is skipped
-      // rather than widened to the whole tenant.
       const scope = resolveDetailReadScope(ctx)
       if (!scope) return
       const ids = items
@@ -259,7 +263,7 @@ const crud = makeCrudRoute({
         id: { $in: ids },
         deletedAt: null,
         tenantId: scope.tenantId,
-        organizationId: scope.organizationFilter,
+        ...(scope.organizationFilter === null ? {} : { organizationId: scope.organizationFilter }),
       }
       const decrypted = await findWithDecryption(
         em,

@@ -10,6 +10,7 @@
 // exactly the decision the row lock exists to make correct under real concurrency.
 
 import { randomUUID } from 'crypto'
+import { LockMode } from '@mikro-orm/core'
 import { createMemoryStrategy, runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { buildCollectionTags, buildRecordTag } from '@open-mercato/shared/lib/crud/cache'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -22,6 +23,10 @@ import {
   type PromotionCodeServiceContainer,
   type PromotionsCodeScope,
 } from '../code-service'
+import { createPostCommitEffects } from '../post-commit-effects'
+
+jest.mock('../../events', () => ({ emitPromotionsEvent: jest.fn(async () => {}) }))
+const { emitPromotionsEvent } = require('../../events') as { emitPromotionsEvent: jest.Mock }
 
 // `isCrudCacheEnabled()` memoizes the flag on first use, so it is set before any test
 // runs. Containers without a `cache` registration resolve no cache and stay no-ops.
@@ -687,6 +692,117 @@ describe('PromotionCodeService.extendReservation', () => {
 })
 
 describe('PromotionCodeService.useCode', () => {
+  it.each(['unknown', 'missing-parent', 'different-parent', 'static-collision'])('rejects invalid dynamic resolver identity (%s) before replay or mutation', async (scenario) => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { type: 'dynamic', code: null })
+    const voucher = seedGeneratedCode(tables, { codeId: code.id, code: 'VOUCHER1', active: true })
+    const inputCodeId = scenario === 'different-parent' ? 'other-parent' : String(code.id)
+    if (scenario === 'different-parent') seedCode(tables, { id: inputCodeId, type: 'dynamic', code: null })
+    if (scenario === 'missing-parent') tables.set(Code, [])
+    if (scenario === 'static-collision') seedCode(tables, { code: 'VOUCHER1' })
+    seedCodeUsage(tables, { codeId: inputCodeId, generatedCodeId: String(voucher.id), cartId: 'cart-1', orderId: 'order-1' })
+    const reads = jest.spyOn(em, 'findOne')
+    const service = new PromotionCodeService(fakeContainer())
+
+    await expectCrudError(service.useCode(
+      em as unknown as import('@mikro-orm/postgresql').EntityManager,
+      { codeId: inputCodeId, codeString: scenario === 'unknown' ? 'UNKNOWN' : ' voucher1 ', cartId: 'cart-1', orderId: 'order-1', customerId: null, type: 'dynamic' },
+      SCOPE,
+    ), 422, CODE_INVALID_REASON)
+
+    expect(reads.mock.calls.some(([entity]) => entity === CodeUsage)).toBe(false)
+    expect(em.flushCalls).toBe(0)
+    expect(voucher.active).toBe(true)
+    expect(tables.get(CodeUsage)).toHaveLength(1)
+    expect(emitPromotionsEvent).not.toHaveBeenCalled()
+  })
+
+  it('replays a consumed generated voucher after its batch is soft-deleted without admitting a new use', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { type: 'dynamic', code: null })
+    const voucher = seedGeneratedCode(tables, { codeId: code.id, code: 'VOUCHER1', active: true })
+    const unused = seedGeneratedCode(tables, { codeId: code.id, code: 'UNUSED1', active: true })
+    const service = new PromotionCodeService(fakeContainer())
+    const typedEm = em as unknown as import('@mikro-orm/postgresql').EntityManager
+    const input = { codeId: String(code.id), codeString: ' voucher1 ', cartId: 'cart-1', orderId: 'order-1', customerId: null, type: 'dynamic' as const }
+    await service.useCode(typedEm, input, SCOPE)
+    code.deletedAt = new Date()
+    const flushes = em.flushCalls
+    await expect(service.useCode(typedEm, input, SCOPE)).resolves.toEqual({ ok: true })
+    expect(em.flushCalls).toBe(flushes)
+    expect(tables.get(CodeUsage)).toHaveLength(1)
+    expect(voucher.active).toBe(false)
+    await expectCrudError(service.useCode(typedEm, { ...input, cartId: 'new-cart' }, SCOPE), 422, CODE_INVALID_REASON)
+    await expectCrudError(service.useCode(typedEm, { ...input, codeString: 'UNUSED1', cartId: 'new-cart' }, SCOPE), 422, CODE_INVALID_REASON)
+    expect(unused.active).toBe(true)
+    expect(tables.get(CodeUsage)).toHaveLength(1)
+  })
+
+  it.each([undefined, 'order-1'])('consumes both vouchers from one batch on the same cart (order %s), and replays each once', async (orderId) => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { type: 'dynamic', code: null })
+    const first = seedGeneratedCode(tables, { codeId: code.id, code: 'VOUCHER1', active: true })
+    const second = seedGeneratedCode(tables, { codeId: code.id, code: 'VOUCHER2', active: true })
+    const service = new PromotionCodeService(fakeContainer())
+    const typedEm = em as unknown as import('@mikro-orm/postgresql').EntityManager
+    const input = { codeId: String(code.id), cartId: 'cart-1', orderId, customerId: 'cust-1', type: 'dynamic' as const }
+
+    await expect(service.useCode(typedEm, { ...input, codeString: 'VOUCHER1' }, SCOPE)).resolves.toEqual({ ok: true })
+    expect(first.active).toBe(false)
+    expect(second.active).toBe(true)
+    await expect(service.useCode(typedEm, { ...input, codeString: 'VOUCHER2' }, SCOPE)).resolves.toEqual({ ok: true })
+    expect(second.active).toBe(false)
+    expect(tables.get(CodeUsage)?.map((usage) => usage.generatedCodeId)).toEqual([first.id, second.id])
+
+    for (const codeString of [' voucher1 ', ' voucher2 ']) {
+      await expect(service.useCode(typedEm, { ...input, codeString }, SCOPE)).resolves.toEqual({ ok: true })
+    }
+    expect(tables.get(CodeUsage)).toHaveLength(2)
+    expect(code.used).toBe(0)
+  })
+
+  it.each([false, true])('distinguishes vouchers in the under-lock replay check (same voucher: %s)', async (sameVoucher) => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { type: 'dynamic', code: null })
+    const first = seedGeneratedCode(tables, { codeId: code.id, code: 'VOUCHER1', active: true })
+    const second = seedGeneratedCode(tables, { codeId: code.id, code: 'VOUCHER2', active: true })
+    const service = new PromotionCodeService(fakeContainer())
+    const originalFindOne = em.findOne.bind(em)
+    let committed = false
+    em.findOne = async (entity, where, options) => {
+      if (entity === Code && options && !committed) {
+        committed = true
+        first.active = false
+        seedCodeUsage(tables, { codeId: String(code.id), generatedCodeId: String(first.id), cartId: 'cart-1', orderId: 'order-1' })
+      }
+      return originalFindOne(entity, where, options)
+    }
+
+    await expect(service.useCode(
+      em as unknown as import('@mikro-orm/postgresql').EntityManager,
+      { codeId: String(code.id), codeString: sameVoucher ? 'VOUCHER1' : 'VOUCHER2', cartId: 'cart-1', orderId: 'order-1', customerId: null, type: 'dynamic' },
+      SCOPE,
+    )).resolves.toEqual({ ok: true })
+    expect(second.active).toBe(sameVoucher)
+    expect(tables.get(CodeUsage)).toHaveLength(sameVoucher ? 1 : 2)
+  })
+
+  it('enforces the batch per-customer limit for a different voucher on the same cart', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { type: 'dynamic', code: null, usagePerCustomer: 1 })
+    seedGeneratedCode(tables, { codeId: code.id, code: 'VOUCHER1', active: true })
+    const second = seedGeneratedCode(tables, { codeId: code.id, code: 'VOUCHER2', active: true })
+    const service = new PromotionCodeService(fakeContainer())
+    const typedEm = em as unknown as import('@mikro-orm/postgresql').EntityManager
+    const input = { codeId: String(code.id), cartId: 'cart-1', customerId: 'cust-1', type: 'dynamic' as const }
+    await service.useCode(typedEm, { ...input, codeString: 'VOUCHER1' }, SCOPE)
+
+    await expectCrudError(service.useCode(typedEm, { ...input, codeString: 'VOUCHER2' }, SCOPE), 422, CODE_INVALID_REASON)
+    expect(second.active).toBe(true)
+    expect(tables.get(CodeUsage)).toHaveLength(1)
+    await expect(service.useCode(typedEm, { ...input, codeString: 'VOUCHER1' }, SCOPE)).resolves.toEqual({ ok: true })
+  })
+
   it('increments Code.used and deactivates a static code once exhausted, writes CodeUsage, deletes the reservation', async () => {
     const { em, tables } = createFakeEm()
     const code = seedCode(tables, { code: 'USEDONCE', usage: 'single', used: 0 })
@@ -1039,6 +1155,28 @@ describe('PromotionCodeService — post-commit cache repair on replay', () => {
     expect(await readCodeCache(cache, String(code.id))).toEqual({ list: null, record: null })
     expect(code.used).toBe(0)
   })
+  it('revertCodeUse: with a postCommit collector the invalidation waits for flush', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { code: 'ONCE', usage: 'single', used: 1, active: false })
+    seedCodeUsage(tables, { codeId: String(code.id), customerId: 'cust-1', cartId: 'cart-1', orderId: 'order-1' })
+    const { cache } = flakyCache()
+    await primeCodeCache(cache, String(code.id), { id: code.id, used: 1, active: false })
+    const service = new PromotionCodeService(fakeContainer(undefined, cache))
+    const postCommit = createPostCommitEffects()
+
+    await expect(
+      service.revertCodeUse(EM(em), { orderId: 'order-1' }, SCOPE, { postCommit: postCommit.effects }),
+    ).resolves.toEqual({ ok: true, revertedCount: 1 })
+    expect(code.used).toBe(0)
+    expect(await readCodeCache(cache, String(code.id))).toEqual({
+      list: { items: [{ id: code.id, used: 1, active: false }] },
+      record: { id: code.id, used: 1, active: false },
+    })
+
+    await postCommit.flush()
+
+    expect(await readCodeCache(cache, String(code.id))).toEqual({ list: null, record: null })
+  })
 })
 
 describe('PromotionCodeService.releaseCode', () => {
@@ -1341,5 +1479,274 @@ describe('PromotionCodeService.revertCodeUse', () => {
     expect(otherTenantUsage.revertedAt).toBeNull()
     expect(code.used).toBe(1)
     expect(code.active).toBe(false)
+  })
+})
+
+describe('PromotionCodeService.reinstateCodeUse', () => {
+  const EM = (em: FakeEm) => em as unknown as import('@mikro-orm/postgresql').EntityManager
+  const REVERTED_AT = new Date('2026-12-01T00:00:00.000Z')
+
+  beforeEach(() => {
+    emitPromotionsEvent.mockClear()
+  })
+
+  function exhaustedEmits(): unknown[] {
+    return emitPromotionsEvent.mock.calls.filter(([id]) => id === 'promotions.code.exhausted').map(([, payload]) => payload)
+  }
+
+  it('re-applies the static flip: increments Code.used, deactivates it at the cap, clears revertedAt', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { code: 'ONCE', usage: 'single', used: 0, active: true })
+    const usage = seedCodeUsage(tables, { codeId: code.id as string, orderId: 'order-1', revertedAt: REVERTED_AT })
+
+    const result = await new PromotionCodeService(fakeContainer()).reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 1, blockedCount: 0 })
+    expect(code.used).toBe(1)
+    expect(code.active).toBe(false)
+    expect(usage.revertedAt).toBeNull()
+    expect(emitPromotionsEvent).not.toHaveBeenCalled()
+  })
+
+  it('keeps a multi-use code active while headroom remains', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { code: 'MULTI5', usage: 'multiple', usageAmount: 5, used: 1 })
+    seedCodeUsage(tables, { codeId: code.id as string, orderId: 'order-1', revertedAt: REVERTED_AT })
+
+    await new PromotionCodeService(fakeContainer()).reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(code.used).toBe(2)
+    expect(code.active).toBe(true)
+  })
+
+  it('deactivates the specific GeneratedCode again for a dynamic use, without touching Code.used', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { type: 'dynamic', code: null, used: 0 })
+    const generatedCode = seedGeneratedCode(tables, { codeId: code.id as string, code: 'DYNAMIC-ABC', active: true })
+    const usage = seedCodeUsage(tables, {
+      codeId: code.id as string,
+      orderId: 'order-1',
+      generatedCodeId: generatedCode.id as string,
+      revertedAt: REVERTED_AT,
+    })
+
+    const result = await new PromotionCodeService(fakeContainer()).reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 1, blockedCount: 0 })
+    expect(generatedCode.active).toBe(false)
+    expect(code.used).toBe(0)
+    expect(usage.revertedAt).toBeNull()
+  })
+
+  it('refuses a generated code another order claimed meanwhile and emits code.exhausted with the parent code name', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { type: 'dynamic', code: null })
+    const generatedCode = seedGeneratedCode(tables, { codeId: code.id as string, code: 'DYNAMIC-ABC', active: false })
+    seedCodeUsage(tables, { codeId: code.id as string, orderId: 'order-2', generatedCodeId: generatedCode.id as string })
+    const usage = seedCodeUsage(tables, {
+      codeId: code.id as string,
+      orderId: 'order-1',
+      generatedCodeId: generatedCode.id as string,
+      revertedAt: REVERTED_AT,
+    })
+
+    const result = await new PromotionCodeService(fakeContainer()).reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 0, blockedCount: 1 })
+    expect(usage.revertedAt).toBe(REVERTED_AT)
+    expect(generatedCode.active).toBe(false)
+    expect(exhaustedEmits()).toEqual([
+      {
+        organizationId: ORG,
+        tenantId: TENANT,
+        codeId: code.id,
+        codeName: 'Test code',
+        orderId: 'order-1',
+        generatedCodeId: generatedCode.id,
+        reason: 'generated_code_claimed',
+      },
+    ])
+  })
+
+  it('reinstates a voucher left inactive by deleting its parent code, since no other use holds it (D-R5-PR9)', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { type: 'dynamic', code: null, deletedAt: new Date() })
+    const generatedCode = seedGeneratedCode(tables, { codeId: code.id as string, code: 'DYNAMIC-DEL', active: false })
+    const usage = seedCodeUsage(tables, {
+      codeId: code.id as string,
+      orderId: 'order-1',
+      generatedCodeId: generatedCode.id as string,
+      revertedAt: REVERTED_AT,
+    })
+
+    const result = await new PromotionCodeService(fakeContainer()).reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 1, blockedCount: 0 })
+    expect(usage.revertedAt).toBeNull()
+    expect(generatedCode.active).toBe(false)
+    expect(exhaustedEmits()).toEqual([])
+  })
+
+  it('refuses a static code with no global use left and leaves its counter alone', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { code: 'ONCE', usage: 'single', used: 1, active: false })
+    seedCodeUsage(tables, { codeId: code.id as string, orderId: 'order-2' })
+    const usage = seedCodeUsage(tables, { codeId: code.id as string, orderId: 'order-1', revertedAt: REVERTED_AT })
+
+    const result = await new PromotionCodeService(fakeContainer()).reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 0, blockedCount: 1 })
+    expect(usage.revertedAt).toBe(REVERTED_AT)
+    expect(code.used).toBe(1)
+    expect(exhaustedEmits()).toEqual([
+      expect.objectContaining({ codeId: code.id, codeName: 'Test code', orderId: 'order-1', generatedCodeId: null, reason: 'code_cap_exceeded' }),
+    ])
+  })
+
+  it('counts the uses it already reinstated in this call against the cap', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { code: 'TWICE', usage: 'multiple', usageAmount: 2, used: 1 })
+    const first = seedCodeUsage(tables, { codeId: code.id as string, orderId: 'order-1', cartId: 'cart-a', revertedAt: REVERTED_AT })
+    const second = seedCodeUsage(tables, { codeId: code.id as string, orderId: 'order-1', cartId: 'cart-b', revertedAt: REVERTED_AT })
+    const [lower, higher] = String(first.id) < String(second.id) ? [first, second] : [second, first]
+
+    const result = await new PromotionCodeService(fakeContainer()).reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 1, blockedCount: 1 })
+    expect(code.used).toBe(2)
+    expect(code.active).toBe(false)
+    expect(lower.revertedAt).toBeNull()
+    expect(higher.revertedAt).toBe(REVERTED_AT)
+  })
+
+  it('does not re-check the per-customer limit or an admin deactivation since the original use', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { code: 'PERCUST', usage: 'multiple', usageAmount: 10, used: 1, usagePerCustomer: 1, active: false })
+    seedCodeUsage(tables, { codeId: code.id as string, customerId: 'cust-1', orderId: 'order-2' })
+    const usage = seedCodeUsage(tables, { codeId: code.id as string, customerId: 'cust-1', orderId: 'order-1', revertedAt: REVERTED_AT })
+
+    const result = await new PromotionCodeService(fakeContainer()).reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 1, blockedCount: 0 })
+    expect(usage.revertedAt).toBeNull()
+    expect(code.used).toBe(2)
+    expect(code.active).toBe(false)
+  })
+
+  it('skips a row another caller reinstated between the lookup and the row lock, without counting a refusal', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { code: 'ONCE', usage: 'single', used: 0 })
+    const usage = seedCodeUsage(tables, { codeId: code.id as string, orderId: 'order-1', revertedAt: REVERTED_AT })
+    const originalFind = em.find.bind(em)
+    em.find = (async (entity: Function, where: Row, options?: unknown) => {
+      if (entity === CodeUsage && (options as { lockMode?: unknown } | undefined)?.lockMode) {
+        usage.revertedAt = null
+        code.used = 1
+      }
+      return originalFind(entity, where, options)
+    }) as FakeEm['find']
+
+    const result = await new PromotionCodeService(fakeContainer()).reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 0, blockedCount: 0 })
+    expect(code.used).toBe(1)
+    expect(emitPromotionsEvent).not.toHaveBeenCalled()
+  })
+
+  it('locks the parent Codes, then the usage rows, then the GeneratedCodes, each in one ordered query', async () => {
+    const { em, tables } = createFakeEm()
+    const staticCode = seedCode(tables, { id: 'code-b', code: 'MULTIB', usage: 'multiple', usageAmount: 5 })
+    const dynamicCode = seedCode(tables, { id: 'code-a', type: 'dynamic', code: null })
+    const generatedCode = seedGeneratedCode(tables, { id: 'generated-1', codeId: 'code-a', active: true })
+    seedCodeUsage(tables, { codeId: String(staticCode.id), orderId: 'order-1', revertedAt: REVERTED_AT })
+    seedCodeUsage(tables, { codeId: String(dynamicCode.id), orderId: 'order-1', generatedCodeId: String(generatedCode.id), revertedAt: REVERTED_AT })
+    const lockedReads: Array<{ entity: string; options: unknown }> = []
+    const originalFind = em.find.bind(em)
+    const individualReads = jest.spyOn(em, 'findOne')
+    em.find = (async (entity: Function, where: Row, options?: unknown) => {
+      if ((options as { lockMode?: unknown } | undefined)?.lockMode) lockedReads.push({ entity: entity.name, options })
+      return originalFind(entity, where, options)
+    }) as FakeEm['find']
+
+    const result = await new PromotionCodeService(fakeContainer()).reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 2, blockedCount: 0 })
+    expect(lockedReads).toEqual([
+      { entity: 'Code', options: { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' } } },
+      { entity: 'CodeUsage', options: { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' }, refresh: true } },
+      { entity: 'GeneratedCode', options: { lockMode: LockMode.PESSIMISTIC_WRITE, orderBy: { id: 'ASC' } } },
+    ])
+    expect(individualReads).not.toHaveBeenCalled()
+    expect(generatedCode.active).toBe(false)
+    expect(staticCode.used).toBe(1)
+  })
+
+  it('invalidates the code cache again on a redelivery that finds nothing reverted', async () => {
+    const { em, tables } = createFakeEm()
+    const cache = createMemoryStrategy()
+    const code = seedCode(tables, { code: 'MULTI5', usage: 'multiple', usageAmount: 5, used: 1 })
+    seedCodeUsage(tables, { codeId: code.id as string, orderId: 'order-1' })
+    await runWithCacheTenant(TENANT, () =>
+      cache.set(`promotions-code-${String(code.id)}`, { used: 0 }, { tags: [buildRecordTag('promotions.code', TENANT, String(code.id))] }),
+    )
+
+    const result = await new PromotionCodeService(fakeContainer(undefined, cache)).reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 0, blockedCount: 0 })
+    expect(code.used).toBe(1)
+    expect(await runWithCacheTenant(TENANT, () => cache.get(`promotions-code-${String(code.id)}`))).toBeNull()
+  })
+
+  it("never reinstates another tenant's or organization's reverted row on the same order id", async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { code: 'MULTI5', usage: 'multiple', usageAmount: 5, used: 0 })
+    const otherTenant = seedCodeUsage(tables, { codeId: code.id as string, orderId: 'order-1', tenantId: 'tenant-2', organizationId: 'org-2', revertedAt: REVERTED_AT })
+    const otherOrganization = seedCodeUsage(tables, { codeId: code.id as string, orderId: 'order-1', organizationId: 'org-2', revertedAt: REVERTED_AT })
+
+    const result = await new PromotionCodeService(fakeContainer()).reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 0, blockedCount: 0 })
+    expect(otherTenant.revertedAt).toBe(REVERTED_AT)
+    expect(otherOrganization.revertedAt).toBe(REVERTED_AT)
+    expect(code.used).toBe(0)
+  })
+
+  it('is a no-op on redelivery once the use is live again', async () => {
+    const { em, tables } = createFakeEm()
+    const code = seedCode(tables, { code: 'MULTI5', usage: 'multiple', usageAmount: 5, used: 0 })
+    seedCodeUsage(tables, { codeId: code.id as string, orderId: 'order-1', revertedAt: REVERTED_AT })
+    const service = new PromotionCodeService(fakeContainer())
+
+    await service.reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+    const second = await service.reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE)
+
+    expect(second).toEqual({ ok: true, reinstatedCount: 0, blockedCount: 0 })
+    expect(code.used).toBe(1)
+  })
+
+  it('with a postCommit collector the cache invalidation and the code.exhausted emit wait for flush', async () => {
+    const { em, tables } = createFakeEm()
+    const cache = createMemoryStrategy()
+    const open = seedCode(tables, { code: 'MULTI5', usage: 'multiple', usageAmount: 5, used: 0 })
+    const capped = seedCode(tables, { code: 'ONCE', usage: 'single', used: 1, active: false })
+    seedCodeUsage(tables, { codeId: open.id as string, orderId: 'order-1', revertedAt: REVERTED_AT })
+    seedCodeUsage(tables, { codeId: capped.id as string, orderId: 'order-1', revertedAt: REVERTED_AT })
+    await runWithCacheTenant(TENANT, () =>
+      cache.set(`promotions-code-${String(open.id)}`, { used: 0 }, { tags: [buildRecordTag('promotions.code', TENANT, String(open.id))] }),
+    )
+    const postCommit = createPostCommitEffects()
+
+    const result = await new PromotionCodeService(fakeContainer(undefined, cache)).reinstateCodeUse(EM(em), { orderId: 'order-1' }, SCOPE, {
+      postCommit: postCommit.effects,
+    })
+
+    expect(result).toEqual({ ok: true, reinstatedCount: 1, blockedCount: 1 })
+    expect(emitPromotionsEvent).not.toHaveBeenCalled()
+    expect(await runWithCacheTenant(TENANT, () => cache.get(`promotions-code-${String(open.id)}`))).toEqual({ used: 0 })
+
+    await postCommit.flush()
+
+    expect(exhaustedEmits()).toEqual([expect.objectContaining({ codeId: capped.id, reason: 'code_cap_exceeded' })])
+    expect(await runWithCacheTenant(TENANT, () => cache.get(`promotions-code-${String(open.id)}`))).toBeNull()
   })
 })

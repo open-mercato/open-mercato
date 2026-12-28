@@ -1,0 +1,95 @@
+<!--meta
+{
+  "id": "s01", "order": 1, "label": "01 Pulpit finansowy",
+  "title": "Pulpit finansowy",
+  "task": "Główna księgowa zaczyna dzień od stanu środków, listy rzeczy do zrobienia i skrótów do najczęstszych operacji.",
+  "nav": "dashboard", "crumb": "Pulpit finansowy", "url": "/backend/finance",
+  "refs": ["SPEC-024 §Overview", "Figma 14:32838"],
+  "notes": [
+    "Wybór miesiąca w nagłówku przelicza wszystkie liczby na pulpicie (ekran 01a). Kafelki \"Do zrobienia\" prowadzą do kolejek: kontrola faktur, paczka płatności, uzgodnienie banku.",
+    "Wykres przepływów to statyczna ilustracja; w implementacji dane przychodzą z zapisów księgowych za wybrany zakres."
+  ],
+  "height": 964
+}
+meta-->
+<div class="fin-head">
+  <div class="fin-head-text"><div><h1>Pulpit finansowy</h1><p>Stan na 25 września 2026</p></div></div>
+  <div class="fin-head-actions">
+    <button class="btn btn-outline" type="button" data-goto="s01-okres"><span>Wrzesień 2026</span><svg><use href="#ic-chevron-down"/></svg></button>
+    <a class="btn btn-outline" href="#s02" data-goto="s02">Nowy zapis</a>
+  </div>
+</div>
+
+<section class="fin-hero">
+  <div class="fin-hero-wave" aria-hidden="true">
+    <svg viewBox="0 0 1168 112" preserveAspectRatio="none">
+      <path class="fill" d="M0 112 L0 96 C120 92 240 84 360 78 C480 72 600 68 720 60 C840 52 960 40 1080 28 L1168 20 L1168 112 Z"/>
+      <path class="line" d="M0 96 C120 92 240 84 360 78 C480 72 600 68 720 60 C840 52 960 40 1080 28 L1168 20"/>
+    </svg>
+    <span class="caption">Saldo rachunków od stycznia</span>
+  </div>
+  <div class="fin-hero-main">
+    <div class="fin-hero-label">Środki na rachunkach <small>25 wrz 2026</small></div>
+    <div class="fin-hero-value num">1 284 360 zł</div>
+    <div class="fin-hero-delta"><b class="num">+61 000 zł</b> we wrześniu</div>
+    <div class="fin-hero-stats">
+      <div class="fin-stat"><span class="l">Zaległe zobowiązania</span><span class="v num">218 450 zł</span></div>
+      <div class="fin-stat"><span class="l">Do zapłaty w 7 dni</span><span class="v num">342 870 zł</span></div>
+      <div class="fin-stat"><span class="l">Wpływy we wrześniu</span><span class="v num">286 000 zł</span></div>
+    </div>
+    <a class="fin-link u" href="#s18" data-goto="s18">Rachunki i salda <svg><use href="#ic-arrow-up-right"/></svg></a>
+  </div>
+  <aside class="fin-hero-aside">
+    <h2>Do zrobienia <span class="fin-count">6</span></h2>
+    <a class="fin-todo" href="#s07" data-goto="s07"><span class="n">2</span><span class="tx">Sprawdź faktury</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+    <a class="fin-todo" href="#s10" data-goto="s10"><span class="n">3</span><span class="tx">Zaakceptuj płatności</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+    <a class="fin-todo" href="#s04" data-goto="s04"><span class="n">1</span><span class="tx">Uzgodnij operację</span><svg class="trail"><use href="#ic-chevron-right"/></svg></a>
+  </aside>
+</section>
+
+<div class="fin-quick">
+  <a class="btn btn-primary" href="#s02" data-goto="s02"><svg><use href="#ic-file-plus"/></svg> Nowy zapis</a>
+  <a class="btn btn-outline" href="#s03" data-goto="s03"><svg><use href="#ic-file-text"/></svg> Faktury KSeF</a>
+  <a class="btn btn-outline" href="#s10" data-goto="s10"><svg><use href="#ic-credit-card"/></svg> Płatności</a>
+  <a class="btn btn-outline" href="#s04" data-goto="s04"><svg><use href="#ic-landmark"/></svg> Uzgodnij bank</a>
+  <a class="btn btn-outline" href="#s11" data-goto="s11"><svg><use href="#ic-chart-no-axes-combined"/></svg> Raporty</a>
+</div>
+
+<div class="fin-grid-main-aside">
+  <div>
+    <div class="fin-chart-head">
+      <h2>Przepływy pieniężne</h2>
+      <button class="fin-select" type="button" style="width:auto;min-width:11.5rem"><span>2026 do września</span><svg><use href="#ic-chevron-down"/></svg></button>
+    </div>
+    <div class="fin-stats" style="margin-top:1rem">
+      <div class="fin-stat"><span class="l">Wpływy we wrześniu</span><span class="v num">286 000 zł</span></div>
+      <div class="fin-stat"><span class="l">Wydatki we wrześniu</span><span class="v num">225 000 zł</span></div>
+      <div class="fin-stat"><span class="l">Bilans września</span><span class="v num accent">+61 000 zł</span></div>
+    </div>
+    <div class="fin-bars" style="margin-top:1.5rem" role="img" aria-label="Wpływy i wydatki po miesiącach, kwoty w tys. zł">
+      <div class="y"><span>300</span><span>200</span><span>100</span><span>0</span></div>
+      <div class="plot">
+        <div class="g"><i class="a" style="height:66%"></i><i class="b" style="height:58%"></i></div>
+        <div class="g"><i class="a" style="height:74%"></i><i class="b" style="height:63%"></i></div>
+        <div class="g"><i class="a" style="height:80%"></i><i class="b" style="height:70%"></i></div>
+        <div class="g"><i class="a" style="height:70%"></i><i class="b" style="height:63%"></i></div>
+        <div class="g"><i class="a" style="height:82%"></i><i class="b" style="height:66%"></i></div>
+        <div class="g"><i class="a" style="height:88%"></i><i class="b" style="height:72%"></i></div>
+        <div class="g"><i class="a" style="height:97%"></i><i class="b" style="height:76%"></i></div>
+        <div class="g"><i class="a" style="height:100%"></i><i class="b" style="height:66%"></i></div>
+        <div class="g"><i class="a" style="height:92%"></i><i class="b" style="height:65%"></i></div>
+      </div>
+      <div class="x"><span>sty</span><span>lut</span><span>mar</span><span>kwi</span><span>maj</span><span>cze</span><span>lip</span><span>sie</span><b>wrz</b></div>
+    </div>
+    <div class="fin-legend"><span><i class="a"></i> Wpływy</span><span><i class="b"></i> Wydatki</span><span>Kwoty w tys. zł</span></div>
+  </div>
+  <aside class="fin-rail">
+    <div class="fin-between"><h2>Ostatnie operacje</h2><a class="fin-link u" href="#s04" data-goto="s04">Zobacz bank <svg><use href="#ic-arrow-up-right"/></svg></a></div>
+    <div class="fin-list">
+      <div><div><div class="t">Wpłata od klienta</div><div class="s">FS/2026/091</div></div><div class="r"><b class="num">+34 720 zł</b><small>25 wrz</small></div></div>
+      <div><div><div class="t">Zapłata za usługi IT</div><div class="s">FV/88/09/2026</div></div><div class="r"><b class="num">−12 300 zł</b><small>25 wrz</small></div></div>
+      <div><div><div class="t">Wpłata od klienta</div><div class="s">FS/2026/088</div></div><div class="r"><b class="num">+8 400 zł</b><small>24 wrz</small></div></div>
+      <div><div><div class="t">Opłata bankowa</div><div class="s">Rachunek operacyjny</div></div><div class="r"><b class="num">−42 zł</b><small>23 wrz</small></div></div>
+    </div>
+  </aside>
+</div>

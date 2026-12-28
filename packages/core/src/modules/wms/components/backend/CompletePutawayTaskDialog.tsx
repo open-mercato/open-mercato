@@ -4,7 +4,11 @@ import * as React from 'react'
 import { z } from 'zod'
 import { useQueryClient } from '@tanstack/react-query'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { flashMutationError } from '../../lib/flashMutationError'
+import {
+  flashMutationError,
+  readWmsErrorCode,
+  resolveWmsErrorCodeMessage,
+} from '../../lib/flashMutationError'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { ComboboxInput } from '@open-mercato/ui/backend/inputs/ComboboxInput'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
@@ -62,6 +66,13 @@ const formSchema = z.object({
   targetLocationId: z.string().uuid('wms.backend.putaway.complete.errors.targetRequired'),
 })
 
+const COMPLETE_ERROR_CODE_FIELDS: Record<string, 'confirmedQuantity' | 'targetLocationId'> = {
+  invalid_putaway_quantity: 'confirmedQuantity',
+  putaway_quantity_exceeds_task: 'confirmedQuantity',
+  putaway_complete_quantity_conflict: 'confirmedQuantity',
+  invalid_putaway_target_location: 'targetLocationId',
+}
+
 export function CompletePutawayTaskDialog({
   open,
   onOpenChange,
@@ -100,7 +111,32 @@ export function CompletePutawayTaskDialog({
 
   const warehouseId = task?.warehouseId?.trim() || ''
   const expectedSerial = task?.serialNumber?.trim() ?? ''
-  const locationScope = `${open}:${access.tenantId}:${access.organizationId}:${warehouseId}:${locationRetryVersion}`
+  // Ignore the initial null -> concrete scope hydration from OrganizationSwitcher
+  // so opening the dialog right after navigation does not remount the combobox
+  // (dropping focus, typed text, and in-flight suggestions). Only real scope
+  // switches after hydration increment the generation and reset the combobox.
+  const normalizedTenantId = access.tenantId ?? null
+  const normalizedOrganizationId = access.organizationId ?? null
+  const [scopeState, setScopeState] = React.useState(() => ({
+    hydrated: Boolean(normalizedTenantId || normalizedOrganizationId),
+    tenantId: normalizedTenantId,
+    organizationId: normalizedOrganizationId,
+    generation: 0,
+  }))
+  if (
+    scopeState.tenantId !== normalizedTenantId
+    || scopeState.organizationId !== normalizedOrganizationId
+  ) {
+    const isInitialHydration = !scopeState.hydrated && Boolean(normalizedTenantId || normalizedOrganizationId)
+    setScopeState({
+      hydrated: scopeState.hydrated || Boolean(normalizedTenantId || normalizedOrganizationId),
+      tenantId: normalizedTenantId,
+      organizationId: normalizedOrganizationId,
+      generation: isInitialHydration ? scopeState.generation : scopeState.generation + 1,
+    })
+  }
+
+  const locationScope = `${open}:${scopeState.generation}:${warehouseId}:${locationRetryVersion}`
   const locationScopeRef = React.useRef(locationScope)
   locationScopeRef.current = locationScope
 
@@ -262,6 +298,10 @@ export function CompletePutawayTaskDialog({
         closeDialog()
         onSuccess?.()
       } catch (error) {
+        const errorCode = readWmsErrorCode(error)
+        const fieldKey = errorCode ? COMPLETE_ERROR_CODE_FIELDS[errorCode] : undefined
+        const fieldMessage = fieldKey ? resolveWmsErrorCodeMessage(error, t) : null
+        if (fieldKey && fieldMessage) setFieldErrors({ [fieldKey]: fieldMessage })
         flashMutationError(
           error,
           t('wms.backend.putaway.complete.errors.submit', 'Failed to complete putaway task.'),
@@ -370,7 +410,7 @@ export function CompletePutawayTaskDialog({
               error={fieldErrors.targetLocationId}
             >
               <ComboboxInput
-                key={`${access.tenantId}:${access.organizationId}:${warehouseId}`}
+                key={`${scopeState.generation}:${warehouseId}`}
                 value={targetLocationId}
                 onChange={setTargetLocationId}
                 loadSuggestions={loadTargetLocationSuggestions}

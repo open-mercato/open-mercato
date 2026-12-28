@@ -1,9 +1,10 @@
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { z } from 'zod'
 import { sendSignalByCorrelationKeyWithResults } from '../../lib/signal-handler'
 import {
@@ -37,11 +38,11 @@ const sendSignalByKeySchema = z.object({
  *
  * Send signal to workflows by correlation key
  */
-export async function POST(request: NextRequest) {
+export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -49,7 +50,7 @@ export async function POST(request: NextRequest) {
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json(
@@ -70,8 +71,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
 
-    const body = await request.json()
-    const input = sendSignalByKeySchema.parse(body)
+    const body = await readJsonSafe(request)
+    const parsed = sendSignalByKeySchema.safeParse(body)
+    if (!parsed.success) return NextResponse.json({ error: 'Invalid request body', details: parsed.error.issues }, { status: 400 })
+    const input = parsed.data
 
     const refusal = await resolveExternalSignalInputRefusal(input.signalName, input.payload)
     if (refusal) return NextResponse.json(refusal, { status: 400 })
@@ -97,10 +100,11 @@ export async function POST(request: NextRequest) {
     const refusal = await resolveExternalSignalErrorRefusal(error)
     if (refusal) return NextResponse.json(refusal, { status: 400 })
     logger.error('Signal error', { err: error })
-    return NextResponse.json(
-      { error: error.message || 'Failed to send signal' },
-      { status: 500 }
-    )
+    return toRouteErrorResponse(error, {
+      request,
+      module: 'workflows',
+      code: 'workflows.signal_send_failed',
+    })
   }
 }
 
@@ -122,6 +126,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Missing tenant or organization context, an engine-internal signal name (`RESERVED_SIGNAL_NAME`), or a payload carrying reserved workflow context keys (`RESERVED_SIGNAL_PAYLOAD_KEY`, `reservedKeys`)', schema: workflowErrorSchema },
         { status: 401, description: 'Unauthorized', schema: workflowErrorSchema },
         { status: 403, description: 'Insufficient permissions', schema: workflowErrorSchema },
+        { status: 422, description: 'Too many workflows matched the correlation key', schema: workflowErrorSchema },
         { status: 500, description: 'Internal server error', schema: workflowErrorSchema },
       ],
     },

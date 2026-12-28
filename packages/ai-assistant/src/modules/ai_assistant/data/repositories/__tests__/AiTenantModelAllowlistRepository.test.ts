@@ -63,6 +63,7 @@ function mockEm() {
       store.push(row)
       return row
     },
+    execute: jest.fn().mockResolvedValue([]),
     transactional: async (fn: (tx: any) => Promise<unknown>) => fn(em),
     __pendingPersist: null as Row | null,
     __store: store,
@@ -125,6 +126,7 @@ describe('AiTenantModelAllowlistRepository', () => {
     )
     const snapshot = await repo.getSnapshot({ tenantId: 't1' })
     expect(snapshot).toEqual({
+      updatedAt: expect.any(String),
       allowedProviders: ['openai'],
       allowedModelsByProvider: { openai: ['gpt-5-mini'] },
     })
@@ -178,4 +180,16 @@ describe('AiTenantModelAllowlistRepository', () => {
     ).rejects.toThrow(/tenantId/)
     expect(em.__store.length).toBe(0)
   })
+})
+
+it('serializes competing writes and rejects stale versions', async () => {
+  const em = mockEm()
+  const repository = new AiTenantModelAllowlistRepository(em)
+  const scope = { tenantId: 't1', organizationId: 'o1' }
+  const input = { allowedProviders: ['openai'] }
+  await repository.upsert({ ...input }, scope)
+  await expect(repository.upsert({ ...input }, { ...scope, expectedUpdatedAt: '2001-01-01T00:00:00.000Z' }))
+    .rejects.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+  expect(em.execute).toHaveBeenCalledTimes(2)
+  expect(em.execute.mock.calls[0]).toEqual(em.execute.mock.calls[1])
 })

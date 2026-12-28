@@ -12,6 +12,8 @@ export type TruncatedCellProps = {
   className?: string
   /** Tooltip content - if not provided, will try to extract text from children */
   tooltipContent?: React.ReactNode
+  /** Prefer the displayed label over a raw accessor value when truncated. */
+  preferRenderedText?: boolean
   /** Disable truncation and tooltip */
   disabled?: boolean
 }
@@ -64,20 +66,22 @@ export function TruncatedCell({
   maxWidth = 'max-w-[150px]',
   className,
   tooltipContent,
+  preferRenderedText = false,
   disabled = false,
 }: TruncatedCellProps) {
   const contentRef = React.useRef<HTMLDivElement>(null)
-  const [isTruncated, setIsTruncated] = React.useState(false)
-
-  // Get tooltip content - prefer explicit tooltipContent, fall back to extracting from children
-  const resolvedTooltipContent = tooltipContent ?? extractTextContent(children)
+  const [truncatedLabel, setTruncatedLabel] = React.useState<string | null>(null)
+  const isTruncated = truncatedLabel !== null
+  const resolvedTooltipContent = truncatedLabel || (tooltipContent ?? extractTextContent(children))
 
   // Check if content is truncated after render and on resize
   React.useEffect(() => {
     const checkTruncation = () => {
       const el = contentRef.current
       if (el) {
-        setIsTruncated(el.scrollWidth > el.clientWidth)
+        const overflows = el.scrollWidth > el.clientWidth
+        const label = overflows && preferRenderedText ? (el.innerText ?? el.textContent ?? '').trim() : ''
+        setTruncatedLabel(overflows ? label : null)
       }
     }
 
@@ -91,7 +95,7 @@ export function TruncatedCell({
       observer.observe(el)
       return () => observer.disconnect()
     }
-  }, [children, maxWidth])
+  }, [children, maxWidth, preferRenderedText, isTruncated, disabled])
 
   if (disabled) {
     return <>{children}</>
@@ -106,7 +110,7 @@ export function TruncatedCell({
     <div
       ref={contentRef}
       className={cn(
-        'overflow-hidden text-ellipsis whitespace-nowrap',
+        'overflow-hidden text-ellipsis whitespace-nowrap *:max-w-full',
         classMaxWidth,
         className
       )}

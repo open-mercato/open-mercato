@@ -232,3 +232,22 @@ export function resolveSeriesColors(
     return resolveChartColor(colors?.[idx], paletteIndex++)
   })
 }
+
+const LEGEND_ICON_SIZE = 8
+const DASHED_LEGEND_ICON_SIZE = 14
+
+/**
+ * Legend icon for one series: a line with the series dash, or the default dot. Set it per series;
+ * `iconType` on the Recharts `<Legend>` would override it for all of them.
+ */
+export function resolveSeriesLegendType(style: ChartSeriesStyle | undefined): 'plainline' | 'circle' {
+  return style?.dashed ? 'plainline' : 'circle'
+}
+
+/** The icon size is shared by the whole legend; a dashed icon needs more room for its dashes to show. */
+export function resolveLegendIconSize(
+  categories: string[],
+  seriesStyles: Record<string, ChartSeriesStyle> | undefined,
+): number {
+  return categories.some((category) => seriesStyles?.[category]?.dashed) ? DASHED_LEGEND_ICON_SIZE : LEGEND_ICON_SIZE
+}

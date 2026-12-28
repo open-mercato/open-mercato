@@ -107,7 +107,7 @@ describe('messages.message.deleted event audience', () => {
     expect(emitMessagesEventMock).toHaveBeenCalledTimes(1)
     const [eventName, payload, options] = emitMessagesEventMock.mock.calls[0]
     expect(eventName).toBe('messages.message.deleted')
-    expect(options).toEqual({ persistent: true })
+    expect(options).toEqual({ persistent: true, tenantId, organizationId })
     expect(payload).toMatchObject({
       messageId,
       actorUserId: senderUserId,

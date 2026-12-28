@@ -61,6 +61,8 @@ export async function adoptProviderConversationRef(
     channelId: string
     providerConversationRef: string | null | undefined
     scope: { tenantId: string; organizationId: string | null }
+    /** Optional fence check run inside the adoption transaction before flushing. */
+    guard?: (tx: EntityManager) => Promise<void>
   },
 ): Promise<AdoptProviderConversationRefResult> {
   const nextRef = typeof args.providerConversationRef === 'string' ? args.providerConversationRef.trim() : ''
@@ -73,6 +75,7 @@ export async function adoptProviderConversationRef(
   let result: AdoptProviderConversationRefResult
   try {
     result = await isolated.transactional(async (tx) => {
+      if (args.guard) await args.guard(tx)
       const conversation = await findOneWithDecryption(
         tx,
         ExternalConversation,

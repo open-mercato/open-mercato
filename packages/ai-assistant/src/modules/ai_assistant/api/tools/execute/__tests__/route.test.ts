@@ -82,6 +82,7 @@ describe('POST /api/ai_assistant/tools/execute — audit', () => {
 
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ success: true, result: { id: 'p-1' } })
+    expect(executeToolMock.mock.calls[0][2].abortSignal).toBeInstanceOf(AbortSignal)
     expect(accessLogEntries).toHaveLength(1)
     expect(accessLogEntries[0]).toMatchObject({
       tenantId: 'tenant-1',
@@ -365,5 +366,39 @@ describe('POST /api/ai_assistant/tools/execute — mutation tools', () => {
     expect(executeToolMock.mock.calls[0][3]).toMatchObject({
       requester: { userId: 'owner-1', apiKeyId: 'key-1' },
     })
+  })
+})
+
+describe('POST /api/ai_assistant/tools/execute — external-runtime channel cannot be selected', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    accessLogEntries.length = 0
+    authMock.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    getToolMock.mockReturnValue({ name: 'customers.get_person', isMutation: false })
+    resolveToolPrincipalIdsMock.mockResolvedValue({})
+    executeToolMock.mockResolvedValue({ success: true, result: {} })
+  })
+
+  it('ignores channel, externalScope and explicitDirectMode supplied in the request body', async () => {
+    const response = await POST(
+      buildRequest({
+        toolName: 'customers.get_person',
+        args: { personId: 'p-1' },
+        channel: 'external-runtime',
+        externalScope: { runId: 'run-1', runtimeKey: 'elevenlabs', subject: { entityType: 'customers:person', id: 'p-1' } },
+        explicitDirectMode: true,
+        mutationMode: 'direct',
+      }),
+    )
+
+    expect(response.status).toBe(200)
+    expect(executeToolMock).toHaveBeenCalledTimes(1)
+    const [, , context, options] = executeToolMock.mock.calls[0]
+    expect(options.channel).toBe('tools-api')
+    expect(options).not.toHaveProperty('externalScope')
+    expect(options).not.toHaveProperty('explicitDirectMode')
+    expect(context).not.toHaveProperty('externalScope')
+    expect(context).not.toHaveProperty('channel')
+    expect(accessLogEntries[0].context).toMatchObject({ channel: 'tools-api', principal: 'session' })
   })
 })

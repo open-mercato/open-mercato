@@ -207,10 +207,10 @@ test('classic and reinstall wrappers keep their semantics and forward --no-infra
   fs.writeFileSync(path.join(app.appDir, '.env'), 'DATABASE_URL=postgres://fixture:pw@localhost/original\n')
   try {
     fs.writeFileSync(path.join(app.appDir, '.env'), 'DATABASE_URL=postgres://fixture:password@localhost:5432/default_db\n')
-    const run = await runScript(app, 'setup.mjs', ['--reinstall', '--classic', '--verbose', '--no-infra', '--database-name=review_db'])
+    const run = await runScript(app, 'setup.mjs', ['--reinstall', '--yes', '--classic', '--verbose', '--no-infra', '--database-name=review_db'])
     assert.equal(run.code, 0, run.output)
     assert.deepEqual(run.dockerCalls, [])
-    assert.deepEqual(run.devArgs, ['--setup', '--reinstall', '--classic', '--verbose', '--no-infra', '--database-name=review_db'])
+    assert.deepEqual(run.devArgs, ['--setup', '--reinstall', '--yes', '--classic', '--verbose', '--no-infra', '--database-name=review_db'])
   } finally {
     fs.rmSync(app.appDir, { recursive: true, force: true })
   }

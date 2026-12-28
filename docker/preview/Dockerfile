@@ -26,7 +26,6 @@ COPY scripts/ ./scripts/
 RUN yarn install
 
 # Copy other necessary files
-COPY newrelic.js ./
 COPY jest.config.cjs jest.setup.ts jest.dom.setup.ts ./
 COPY eslint.config.mjs ./
 
@@ -52,13 +51,13 @@ COPY apps/ ./apps/
 COPY scripts/ ./scripts/
 RUN yarn install
 
-COPY newrelic.js ./
 COPY jest.config.cjs jest.setup.ts jest.dom.setup.ts ./
 COPY eslint.config.mjs ./
 
 RUN yarn build:packages
 
 COPY docker/preview/preview-entrypoint.sh /app/docker/preview/preview-entrypoint.sh
+COPY docker/preview/preview-preflight.mjs /app/docker/preview/preview-preflight.mjs
 RUN chmod +x /app/docker/preview/preview-entrypoint.sh
 
 CMD ["/bin/sh", "/app/docker/preview/preview-entrypoint.sh"]

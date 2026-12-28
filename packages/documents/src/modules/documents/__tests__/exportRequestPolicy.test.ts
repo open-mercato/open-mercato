@@ -184,6 +184,28 @@ describe('document PDF export request policy', () => {
     expect(html).toContain('<tbody><tr><td>A</td><td>1</td></tr></tbody>')
   })
 
+  it('AC-1: promotes table header rows in linear time when a header row also holds data cells', () => {
+    const headerCells = '<th><p>H</p></th>'.repeat(26)
+    const mixedRow = `<tr>${headerCells}<td><p>D</p></td></tr>`
+    const startedAt = performance.now()
+    const html = sanitizePdfExportContent(
+      `<table><tbody>${mixedRow}<tr><td><p>A</p></td></tr></tbody></table>`,
+    )
+    const elapsedMs = performance.now() - startedAt
+
+    expect(elapsedMs).toBeLessThan(250)
+    expect(html).not.toContain('<thead>')
+    expect(html).toContain(headerCells)
+  })
+
+  it('AC-2: does not stretch a header cell across rows to build a header', () => {
+    const html = sanitizePdfExportContent(
+      '<table><tbody><tr><th><p>H</p></th><td><p>D</p></td></tr><tr><th><p>X</p></th></tr></tbody></table>',
+    )
+
+    expect(html).not.toContain('<thead>')
+  })
+
   it('enforces the decoded aggregate raster bound before rendering', () => {
     const minimalPngLength = makePng().length
     const firstPayload = makePng({

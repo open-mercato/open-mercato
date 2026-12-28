@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildIsolatedOcrCommand, type OcrCliIsolation } from './cli-isolation'
 import { parseBooleanWithDefault } from '../boolean'
+import { readBoundedResponse, ResponseBodyTooLargeError } from '../http/readBoundedResponse'
 import { createLogger } from '../logger'
 import { getTelemetryRuntime } from '../telemetry/runtime'
 import { safeOutboundFetch, UnsafeOutboundUrlError } from '../url-safety'
@@ -632,32 +633,14 @@ export async function readBoundedResponseText(
   maxBytes: number = DEFAULT_OCR_MAX_RESPONSE_BYTES,
 ): Promise<string> {
   const cap = Math.min(Math.max(1024, Math.floor(maxBytes)), MAX_OCR_RESPONSE_BYTES)
-  if (!response.body) {
-    const text = await response.text()
-    if (Buffer.byteLength(text, 'utf8') > cap) {
+  try {
+    return Buffer.from(await readBoundedResponse(response, { maxBytes: cap })).toString('utf8')
+  } catch (error) {
+    if (error instanceof ResponseBodyTooLargeError) {
       throw new OcrProviderError('transient', '[ocr] Provider response exceeded maximum allowed size.')
     }
-    return text
+    throw error
   }
-  const reader = response.body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value) continue
-      total += value.byteLength
-      if (total > cap) {
-        await reader.cancel().catch(() => undefined)
-        throw new OcrProviderError('transient', '[ocr] Provider response exceeded maximum allowed size.')
-      }
-      chunks.push(value)
-    }
-  } finally {
-    reader.releaseLock()
-  }
-  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8')
 }
 
 /** Map non-2xx HTTP statuses into sanitized OcrProviderError without leaking response text. */

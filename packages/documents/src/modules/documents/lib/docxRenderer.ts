@@ -203,7 +203,7 @@ function blockNodes(nodes) {
         type: child.tag === 'ol' ? 'orderedList' : 'bulletList',
         content: child.children.filter((item) => item && typeof item === 'object' && item.tag === 'li').map((item) => ({
           type: 'listItem',
-          content: blockNodes(item.children).length ? blockNodes(item.children) : [{ type: 'paragraph', content: inlineNodes(item.children, []) }],
+          content: containerContent(item.children),
         })),
       })
     } else if (child.tag === 'blockquote') {
@@ -224,7 +224,7 @@ function blockNodes(nodes) {
               type: 'tableRow',
               content: entry.children.filter((cell) => cell && typeof cell === 'object' && ['td', 'th'].includes(cell.tag)).map((cell) => ({
                 type: cell.tag === 'th' ? 'tableHeader' : 'tableCell',
-                content: blockNodes(cell.children).length ? blockNodes(cell.children) : [{ type: 'paragraph', content: inlineNodes(cell.children, []) }],
+                content: containerContent(cell.children),
               })),
             })
           } else visitRows(entry.children)
@@ -235,10 +235,18 @@ function blockNodes(nodes) {
     } else {
       const nested = blockNodes(child.children)
       if (nested.length) result.push(...nested)
-      else if (inlineNodes(child.children, []).length) result.push({ type: 'paragraph', content: inlineNodes(child.children, []) })
+      else {
+        const inline = inlineNodes(child.children, [])
+        if (inline.length) result.push({ type: 'paragraph', content: inline })
+      }
     }
   }
   return result
+}
+
+function containerContent(children) {
+  const blocks = blockNodes(children)
+  return blocks.length ? blocks : [{ type: 'paragraph', content: inlineNodes(children, []) }]
 }
 
 function htmlToDocumentJson(html) {

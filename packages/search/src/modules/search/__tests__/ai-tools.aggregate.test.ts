@@ -54,7 +54,7 @@ function makeCtx(
         }
         if (name === 'rbacService') {
           if (overrides.orgScope) return overrides.orgScope.rbacService
-          throw new Error('rbacService not mocked')
+          return { loadAcl: async () => ({ isSuperAdmin: overrides.isSuperAdmin ?? false, features: ['customers.deals.view', 'catalog.products.view'], organizations: null }) }
         }
         return { query: mockQuery }
       },
@@ -77,12 +77,16 @@ function makeOrgScopeResolver(options: { aclOrganizations: string[] | null; isSu
       return ids.filter((id) => known.has(id)).map((id) => ({ id, descendantIds: [] }))
     }),
   }
+  const acl = {
+    isSuperAdmin: options.isSuperAdmin ?? false,
+    features: ['customers.deals.view'],
+    organizations: options.aclOrganizations,
+  }
   const rbacService = {
-    loadAcl: jest.fn(async () => ({
-      isSuperAdmin: options.isSuperAdmin ?? false,
-      features: [],
-      organizations: options.aclOrganizations,
-    })),
+    loadAcl: jest.fn(async () => acl),
+    loadOrganizationAcls: jest.fn(async (_user, _tenant, ids: string[] | null) =>
+      new Map((ids ?? [null]).map((id) => [id, acl])),
+    ),
   }
   return { em, rbacService }
 }

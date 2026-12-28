@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
+import { readRetentionDays } from '@open-mercato/shared/lib/retention/windows'
 
 /**
  * TC-DBUSAGE-001: Installation-wide Database Usage API authorization, overview, detail & refresh
@@ -82,7 +83,7 @@ test.describe('TC-DBUSAGE-001: Database Usage API contracts and authorization', 
       expect(detail.retention.triggerKind).toBe('write_triggered')
     }
 
-    // ActionLog must stay unsupported (distinct from AccessLog)
+    // ActionLog surfaces scheduled-worker operational retention (distinct from AccessLog's write_triggered)
     const actionLog = overview.items.find((item) => item.entityName === 'audit_logs.ActionLog')
     if (actionLog) {
       const actionRes = await apiRequest(
@@ -93,9 +94,32 @@ test.describe('TC-DBUSAGE-001: Database Usage API contracts and authorization', 
       )
       expect(actionRes.status()).toBe(200)
       const actionDetail = (await actionRes.json()) as {
+        retention: { status: string; triggerKind: string }
+      }
+      const expectedActionLogDays = readRetentionDays('OM_AUDIT_LOGS_ACTION_LOGS_RETENTION_DAYS', 365)
+      if (expectedActionLogDays === null) {
+        expect(actionDetail.retention.status).toBe('disabled')
+        expect(actionDetail.retention.triggerKind).toBe('none')
+      } else {
+        expect(actionDetail.retention.status).toBe('active')
+        expect(actionDetail.retention.triggerKind).toBe('scheduled_worker')
+      }
+    }
+
+    // auth.Session stays unsupported (manual-only)
+    const authSession = overview.items.find((item) => item.entityName === 'auth.Session')
+    if (authSession) {
+      const sessionRes = await apiRequest(
+        request,
+        'GET',
+        `/api/database_usage/entities/${encodeURIComponent(authSession.id)}`,
+        { token: superadminToken },
+      )
+      expect(sessionRes.status()).toBe(200)
+      const sessionDetail = (await sessionRes.json()) as {
         retention: { status: string }
       }
-      expect(actionDetail.retention.status).toBe('unsupported')
+      expect(sessionDetail.retention.status).toBe('unsupported')
     }
 
     // Reject non-empty POST /refresh body

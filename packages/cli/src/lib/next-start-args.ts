@@ -15,5 +15,8 @@ export function buildNextStartArgs(
   nextBinary: string,
   environment: NodeJS.ProcessEnv = process.env,
 ): string[] {
-  return [nextBinary, 'start', '--keepAliveTimeout', String(resolveNextKeepAliveTimeoutMs(environment))]
+  const args = [nextBinary, 'start', '--keepAliveTimeout', String(resolveNextKeepAliveTimeoutMs(environment))]
+  const hostname = environment.OM_SERVER_HOSTNAME?.trim()
+  if (hostname) args.push('--hostname', hostname)
+  return args
 }

@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 type ManifestEntry = {
   kind: 'module' | 'json'
   moduleId: string
+  targetModuleId?: string
   package: string
   oldSpecifier: string
   newSpecifier: string
@@ -57,6 +58,8 @@ const movedModules = [
   { moduleId: 'customer_groups', packageName: '@open-mercato/customer-groups' },
   { moduleId: 'availability', packageName: '@open-mercato/availability' },
   { moduleId: 'assisted_selling', packageName: '@open-mercato/assisted-selling' },
+  { moduleId: 'ledger', packageName: '@open-mercato/ledger' },
+  { moduleId: 'sales_invoices_gl_posting', packageName: '@open-mercato/ledger', targetModuleId: 'ledger_invoices' },
 ]
 
 const identitySubpaths = [
@@ -67,15 +70,17 @@ const identitySubpaths = [
   'customer_groups/events',
   'availability/events',
   'ecommerce/lib/constants',
+  'ledger/data/entities',
+  'sales_invoices_gl_posting/data/validators',
 ]
 
 describe('moved eCommerce modules keep their deprecated @open-mercato/core import paths', () => {
   it('lists every moved module in the manifest', () => {
     const listed = new Set(manifest.map((entry) => entry.moduleId))
     expect([...listed].sort()).toEqual(movedModules.map((entry) => entry.moduleId).sort())
-    for (const { moduleId, packageName } of movedModules) {
+    for (const { moduleId, packageName, targetModuleId } of movedModules) {
       const rootEntry = manifest.find((entry) => entry.oldSpecifier === `@open-mercato/core/modules/${moduleId}`)
-      expect(rootEntry?.newSpecifier).toBe(`${packageName}/modules/${moduleId}/index`)
+      expect(rootEntry?.newSpecifier).toBe(`${packageName}/modules/${targetModuleId ?? moduleId}/index`)
     }
   })
 
@@ -87,7 +92,7 @@ describe('moved eCommerce modules keep their deprecated @open-mercato/core impor
       expect(existsSync(shimPath)).toBe(true)
       expect(existsSync(targetPath)).toBe(true)
       expect(entry.oldSpecifier.startsWith(`@open-mercato/core/modules/${entry.moduleId}`)).toBe(true)
-      expect(entry.newSpecifier.startsWith(`${entry.package}/modules/${entry.moduleId}/`)).toBe(true)
+      expect(entry.newSpecifier.startsWith(`${entry.package}/modules/${entry.targetModuleId ?? entry.moduleId}/`)).toBe(true)
 
       const shim = readFileSync(shimPath, 'utf8')
       const target = readFileSync(targetPath, 'utf8')
@@ -135,7 +140,8 @@ describe('moved eCommerce modules keep their deprecated @open-mercato/core impor
       expect(jsonEntries.some((entry) => entry.moduleId === moduleId && entry.oldSpecifier.endsWith('/i18n/en.json'))).toBe(true)
     }
     for (const entry of jsonEntries) {
-      expect(entry.oldSpecifier).toBe(`@open-mercato/core/modules/${entry.newSpecifier.slice(`${entry.package}/modules/`.length)}`)
+      const movedPath = entry.newSpecifier.slice(`${entry.package}/modules/${entry.targetModuleId ?? entry.moduleId}/`.length)
+      expect(entry.oldSpecifier).toBe(`@open-mercato/core/modules/${entry.moduleId}/${movedPath}`)
       expect(entry.shimFile.startsWith('src/compat/modules/')).toBe(false)
       expect(entry.shimFile.split('/')).not.toContain('i18n')
       expect(readFileSync(join(coreRoot, entry.shimFile))).toEqual(readFileSync(join(coreRoot, entry.targetFile)))

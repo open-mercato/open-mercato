@@ -1,4 +1,5 @@
 import { buildInventoryCsv } from '../inventoryCsvExport'
+import { parseCsvText } from '../inventoryImportCsv'
 
 describe('buildInventoryCsv', () => {
   it('neutralizes formula-leading location, warehouse and lot labels', () => {
@@ -19,8 +20,9 @@ describe('buildInventoryCsv', () => {
     ['+1+1', "'+1+1"],
     ['-1+1', "'-1+1"],
     ['@SUM(A1)', "'@SUM(A1)"],
-    ['\t=1+1', "'\t=1+1"],
-    ['\n=1+1', `"'\n=1+1"`],
+    ['\t=1+1', "'\t'=1+1"],
+    ['\n=1+1', `"'\n'=1+1"`],
+    ['x;=1+1;y', `"x;'=1+1;y"`],
     ['A-01-03', 'A-01-03'],
   ])('renders the location code %j as %j', (code, expected) => {
     expect(buildInventoryCsv([[code]])).toBe(expected)
@@ -33,4 +35,15 @@ describe('buildInventoryCsv', () => {
   it('quotes delimiters and line breaks in ordinary codes', () => {
     expect(buildInventoryCsv([['A,01', 'say "x"', 'a\rb']])).toBe('"A,01","say ""x""","a\rb"')
   })
+  it('preserves safe punctuation in headers and labels through a comma round trip', () => {
+    const csv = buildInventoryCsv([
+      ['Warehouse', 'Location; Zone', 'On hand'],
+      ['Main', 'North; Annex', -2],
+    ])
+    expect(parseCsvText(csv)).toEqual({
+      headers: ['Warehouse', 'Location; Zone', 'On hand'],
+      rows: [['Main', 'North; Annex', '-2']],
+    })
+  })
+
 })

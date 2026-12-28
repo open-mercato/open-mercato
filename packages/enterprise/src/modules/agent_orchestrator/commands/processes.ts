@@ -118,6 +118,7 @@ export const startProcessExecutionCommand: CommandHandler<StartProcessExecutionI
         ...scope,
         processDefinitionId: definition.id,
         idempotencyKey: input.idempotencyKey,
+        deletedAt: null,
       }, { fields: ['id'] })
       if (existing) {
         await tryPublishProcessStart(ctx.container, { id: existing.id, ...scope })
@@ -144,6 +145,8 @@ export const startProcessExecutionCommand: CommandHandler<StartProcessExecutionI
       sourceEntityType: input.sourceEntityType ?? null,
       sourceEntityId: input.sourceEntityId ?? null,
       triggeredBy: input.triggeredBy,
+      triggeredByKind: input.triggeredBy.kind,
+      triggeredByRef: input.triggeredBy.ref ?? null,
       idempotencyKey: input.idempotencyKey ?? null,
       startPublishAfter: now,
       openedAt: now,
@@ -160,6 +163,7 @@ export const startProcessExecutionCommand: CommandHandler<StartProcessExecutionI
           ...scope,
           processDefinitionId: definition.id,
           idempotencyKey: input.idempotencyKey,
+          deletedAt: null,
         }, { fields: ['id'] })
         if (winner) {
           await tryPublishProcessStart(ctx.container, { id: winner.id, ...scope })

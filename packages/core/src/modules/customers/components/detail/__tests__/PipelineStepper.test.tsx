@@ -7,7 +7,7 @@ import { PipelineStepper } from '../PipelineStepper'
 
 describe('PipelineStepper', () => {
   const formatTransitionDate = (value: string) =>
-    new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+    new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(new Date(value))
 
   it('labels every stage, keeps dates off the strip and shows the current stage date in the compact view', () => {
     const qualificationDate = formatTransitionDate('2026-03-12T09:00:00.000Z')
@@ -234,4 +234,17 @@ describe('PipelineStepper', () => {
     const progressbar = screen.getByRole('progressbar')
     expect(progressbar.getAttribute('aria-valuetext')).toMatch(/won/i)
   })
+})
+
+
+it('hides configured Unicode terminal stages from the normal pipeline steps', () => {
+  renderWithProviders(<PipelineStepper
+    vocabulary={{ won: ['승인'], lost: ['거절'], closed: ['종료'] }}
+    stages={[{ id: 'open', label: '진행', order: 0 }, { id: 'won', label: '승인', order: 1 }]}
+    transitions={[]}
+    currentStageId="won"
+    closureOutcome="won"
+  />)
+  expect(screen.queryByText('승인')).not.toBeInTheDocument()
+  expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuemax', '1')
 })

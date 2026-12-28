@@ -9,7 +9,7 @@ on:
         type: string
         default: main
       auto_delete_after_hours:
-        description: "Delete preview this many hours after creation, regardless of activity (whole hours, 1–8760)"
+        description: "Delete preview this many hours after creation, regardless of activity (whole hours, 1–168)"
         required: true
         type: number
         default: 24
@@ -24,11 +24,9 @@ jobs:
   deploy:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 120
-    outputs:
-      sandbox_id: ${{ steps.sandbox.outputs.sandbox_id }}
-      preview_url: ${{ steps.preview.outputs.preview_url }}
-      admin_email: ${{ steps.preview.outputs.admin_email }}
-      admin_password: ${{ steps.preview.outputs.admin_password }}
+    # Dispatch from main only. The environment's branch policy is the real boundary (CONTRIBUTING.md § Releasing).
+    if: github.ref == 'refs/heads/main'
+    environment: preview-sandbox
     env:
       MERCATO_API_TOKEN: ${{ secrets.MERCATO_API_TOKEN }}
       BRANCH: ${{ inputs.branch }}
@@ -39,17 +37,17 @@ jobs:
 
     steps:
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
 
       - name: Prepare CLI
         run: |
           set -euo pipefail
-          : "${MERCATO_API_TOKEN:?Set the MERCATO_API_TOKEN repository secret with sandbox:read and sandbox:write scopes}"
+          : "${MERCATO_API_TOKEN:?Set the MERCATO_API_TOKEN secret of the preview-sandbox environment with sandbox:read and sandbox:write scopes}"
           git check-ref-format "refs/heads/$BRANCH"
-          if [[ ! "$AUTO_DELETE_AFTER_HOURS" =~ ^[1-9][0-9]{0,3}$ ]] || (( AUTO_DELETE_AFTER_HOURS > 8760 )); then
-            echo "::error::auto_delete_after_hours must be a whole number from 1 to 8760"
+          if [[ ! "$AUTO_DELETE_AFTER_HOURS" =~ ^[1-9][0-9]{0,2}$ ]] || (( AUTO_DELETE_AFTER_HOURS > 168 )); then
+            echo "::error::auto_delete_after_hours must be a whole number from 1 to 168"
             exit 1
           fi
           printf 'AUTO_DELETE_MINUTES=%s\n' "$((AUTO_DELETE_AFTER_HOURS * 60))" >> "$GITHUB_ENV"
@@ -81,9 +79,12 @@ jobs:
             --json)
           sandbox_id=$(jq -er '.id | select(type == "string" and length > 0)' <<< "$sandbox")
 
+          # The preview hostname contains the sandbox ID, so the run shows only the sandbox name.
+          echo "::add-mask::$sandbox_id"
           echo "sandbox_id=$sandbox_id" >> "$GITHUB_OUTPUT"
           echo "SANDBOX_ID=$sandbox_id" >> "$GITHUB_ENV"
-          printf 'Created sandbox %s (%s)\n' "$sandbox_name" "$sandbox_id"
+          echo "SANDBOX_NAME=$sandbox_name" >> "$GITHUB_ENV"
+          printf 'Created sandbox %s\n' "$sandbox_name"
 
       - name: Clean custom template and clone selected branch
         run: |
@@ -102,17 +103,23 @@ jobs:
           mercato sandbox port expose "$SANDBOX_ID" 3000 > /dev/null
           share=$(mercato sandbox share "$SANDBOX_ID" --mode restricted --no-password --json)
           preview_url=$(jq -er '.shareUrl | select(type == "string" and startswith("https://"))' <<< "$share")
+          # The share link carries an access token in its query string, so it is a credential too.
+          echo "::add-mask::$preview_url"
           app_host=${preview_url#https://}
-          app_url="https://${app_host%%[/?#]*}"
+          app_host=${app_host%%[/?#]*}
+          echo "::add-mask::$app_host"
+          share_token=$(sed -nE 's/.*[?&]_sandbox_share_token=([^&#]+).*/\1/p' <<< "$preview_url")
+          if [[ -n "$share_token" ]]; then
+            echo "::add-mask::$share_token"
+          fi
+          app_url="https://$app_host"
 
           admin_email=preview@example.com
           admin_password="Preview-$(openssl rand -hex 16)!"
-          {
-            echo "PREVIEW_URL=$preview_url"
-            echo "PREVIEW_ADMIN_EMAIL=$admin_email"
-            echo "PREVIEW_ADMIN_PASSWORD=$admin_password"
-          } >> "$GITHUB_ENV"
+          echo "::add-mask::$admin_password"
 
+          # Keep these values out of GITHUB_ENV: the runner logs its content with every later step.
+          # Maintainers read them from the sandbox, see .github/QA-DEPLOYMENT.md.
           sandbox_exec bash -euo pipefail -c '
             cd /workspace/apps/mercato
             umask 077
@@ -139,7 +146,14 @@ jobs:
           AUTO_SPAWN_WORKERS=true
           AUTO_SPAWN_SCHEDULER=true
           EOF
-          ' bash "$app_url" "$admin_email" "$admin_password"
+
+            cat > /workspace/.preview-access <<EOF
+          URL: $4
+          Email: $2
+          Password: $3
+          EOF
+            chmod 600 /workspace/.preview-access
+          ' bash "$app_url" "$admin_email" "$admin_password" "$preview_url"
 
       - name: Install dependencies
         run: |
@@ -147,7 +161,7 @@ jobs:
           sandbox_exec timeout --kill-after=10s 840s bash -euo pipefail -c '
             cd /workspace
             corepack enable
-            yarn install --immutable
+            bash scripts/ci/yarn-retry-on-install-crash.sh yarn install --immutable
           '
 
       - name: Build Open Mercato
@@ -196,21 +210,15 @@ jobs:
           jq -e '.status == "ok"' <<< "$health" > /dev/null
           echo "Preview healthcheck passed"
 
-      - name: Return shared preview config
-        id: preview
+      - name: Summarize preview
         run: |
           set -euo pipefail
-          echo "preview_url=$PREVIEW_URL" >> "$GITHUB_OUTPUT"
-          echo "admin_email=$PREVIEW_ADMIN_EMAIL" >> "$GITHUB_OUTPUT"
-          echo "admin_password=$PREVIEW_ADMIN_PASSWORD" >> "$GITHUB_OUTPUT"
-
           {
             echo "## Preview Data"
-            printf -- '- Sandbox ID: `%s`\n' "$SANDBOX_ID"
-            printf -- '- Shared preview: %s\n' "$PREVIEW_URL"
-            printf -- '- Superadmin email: `%s`\n' "$PREVIEW_ADMIN_EMAIL"
-            printf -- '- Superadmin password: `%s`\n' "$PREVIEW_ADMIN_PASSWORD"
+            printf -- '- Sandbox name: `%s`\n' "$SANDBOX_NAME"
             printf -- '- Preview will be deleted %s hours after creation.\n' "$AUTO_DELETE_AFTER_HOURS"
+            printf -- '- Address and sign-in details stay in the sandbox. Maintainers read them as described in [QA-DEPLOYMENT.md](%s).\n' \
+              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/.github/QA-DEPLOYMENT.md#on-demand-sandbox-previews"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Cleanup failed preview

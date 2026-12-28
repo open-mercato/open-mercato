@@ -82,6 +82,7 @@ jest.mock('@open-mercato/telemetry/browser/server', () => ({
   resolveBrowserTelemetryConfig: () => null,
 }))
 jest.mock('@/components/DemoFeedbackWidget', () => ({ DemoFeedbackWidget: () => null }))
+jest.mock('@/components/EnterpriseGdprNotice', () => ({ EnterpriseGdprNotice: () => null }))
 jest.mock('@/components/BackendHeaderChrome', () => ({ BackendHeaderChrome: () => null }))
 
 const TENANT_UUID = '11111111-1111-4111-8111-111111111111'
@@ -178,7 +179,7 @@ describe('Server-side branding shells and single-container construction', () => 
     const invalidHtml = renderToStaticMarkup(invalidTree as React.ReactElement)
     expect(mockCreateRequestContainer).not.toHaveBeenCalled()
     expect(invalidHtml).not.toContain('id="om-tenant-brand"')
-    expect(loginPagePropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ branding: null }))
+    expect(loginPagePropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ branding: null, demoMode: false }))
 
     // Valid ?tenant=<uuid> → one container, surface 'auth', style rendered
     const queryTree = await LoginRoutePage({ searchParams: Promise.resolve({ tenant: TENANT_UUID }) })
@@ -191,7 +192,7 @@ describe('Server-side branding shells and single-container construction', () => 
       host: 'acme.local',
     })
     expect(queryHtml).toContain('id="om-tenant-brand"')
-    expect(loginPagePropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ branding: sampleBranding }))
+    expect(loginPagePropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ branding: sampleBranding, demoMode: false }))
 
     // Valid om_login_tenant cookie when query absent → one more container
     mockCookies.mockResolvedValueOnce({

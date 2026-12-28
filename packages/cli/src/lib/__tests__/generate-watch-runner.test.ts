@@ -12,6 +12,7 @@ jest.mock('../generators', () => ({
   generateModuleRegistries: jest.fn(),
   generateModuleEntities: jest.fn(),
   generateModuleDi: jest.fn(),
+  generateModuleInstrumentation: jest.fn(),
   generateModulePackageSources: jest.fn(),
   generateWebResearchAdapters: jest.fn(),
   generateCacheProviders: jest.fn(),
@@ -19,12 +20,18 @@ jest.mock('../generators', () => ({
   generateOcrProviders: jest.fn(),
   generateQueueProviders: jest.fn(),
   generateBackupStorageProviders: jest.fn(),
+  generateStorageProviders: jest.fn(),
   generateSearchTokenProviders: jest.fn(),
+  generateFulltextProviders: jest.fn(),
   generateSchedulerProviders: jest.fn(),
+  generateRateLimitAdmissionProviders: jest.fn(),
+  generateRateLimitProviders: jest.fn(),
+  generateEventTransportProviders: jest.fn(),
+  generateVectorProviders: jest.fn(),
   generateOpenApi: jest.fn(),
 }))
 
-const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'search-token-providers', 'scheduler-providers', 'openapi']
+const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'instrumentation', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'storage-providers', 'search-token-providers', 'fulltext-providers', 'scheduler-providers', 'rate-limit-admission-providers', 'rate-limit-providers', 'event-transport-providers', 'vector-providers', 'openapi']
 const calls: GenerateWatchGroup[] = []
 const unchanged = { filesWritten: [], filesUnchanged: ['unchanged'], errors: [] }
 
@@ -41,6 +48,7 @@ describe('runGenerateWatchSuite', () => {
     jest.mocked(generators.generateModuleRegistries).mockImplementation(async () => { calls.push('registry'); return [unchanged] })
     jest.mocked(generators.generateModuleEntities).mockImplementation(async () => { calls.push('entities'); return unchanged })
     jest.mocked(generators.generateModuleDi).mockImplementation(async () => { calls.push('di'); return unchanged })
+    jest.mocked(generators.generateModuleInstrumentation).mockImplementation(async () => { calls.push('instrumentation'); return unchanged })
     jest.mocked(generators.generateModulePackageSources).mockImplementation(async () => { calls.push('package-sources'); return unchanged })
     jest.mocked(generators.generateWebResearchAdapters).mockImplementation(async () => { calls.push('web-research-adapters'); return unchanged })
     jest.mocked(generators.generateCacheProviders).mockImplementation(async () => { calls.push('cache-providers'); return unchanged })
@@ -48,8 +56,14 @@ describe('runGenerateWatchSuite', () => {
     jest.mocked(generators.generateOcrProviders).mockImplementation(async () => { calls.push('ocr-providers'); return unchanged })
     jest.mocked(generators.generateQueueProviders).mockImplementation(async () => { calls.push('queue-providers'); return unchanged })
     jest.mocked(generators.generateBackupStorageProviders).mockImplementation(async () => { calls.push('backup-storage-providers'); return unchanged })
+    jest.mocked(generators.generateStorageProviders).mockImplementation(async () => { calls.push('storage-providers'); return unchanged })
     jest.mocked(generators.generateSearchTokenProviders).mockImplementation(async () => { calls.push('search-token-providers'); return unchanged })
+    jest.mocked(generators.generateFulltextProviders).mockImplementation(async () => { calls.push('fulltext-providers'); return unchanged })
     jest.mocked(generators.generateSchedulerProviders).mockImplementation(async () => { calls.push('scheduler-providers'); return unchanged })
+    jest.mocked(generators.generateRateLimitAdmissionProviders).mockImplementation(async () => { calls.push('rate-limit-admission-providers'); return unchanged })
+    jest.mocked(generators.generateRateLimitProviders).mockImplementation(async () => { calls.push('rate-limit-providers'); return unchanged })
+    jest.mocked(generators.generateEventTransportProviders).mockImplementation(async () => { calls.push('event-transport-providers'); return unchanged })
+    jest.mocked(generators.generateVectorProviders).mockImplementation(async () => { calls.push('vector-providers'); return unchanged })
     jest.mocked(generators.generateOpenApi).mockImplementation(async () => { calls.push('openapi'); return unchanged })
   })
 
@@ -65,8 +79,14 @@ describe('runGenerateWatchSuite', () => {
     ['cache-providers', generators.generateCacheProviders],
     ['queue-providers', generators.generateQueueProviders],
     ['backup-storage-providers', generators.generateBackupStorageProviders],
+    ['storage-providers', generators.generateStorageProviders],
     ['search-token-providers', generators.generateSearchTokenProviders],
+    ['fulltext-providers', generators.generateFulltextProviders],
     ['scheduler-providers', generators.generateSchedulerProviders],
+    ['rate-limit-admission-providers', generators.generateRateLimitAdmissionProviders],
+    ['rate-limit-providers', generators.generateRateLimitProviders],
+    ['event-transport-providers', generators.generateEventTransportProviders],
+    ['vector-providers', generators.generateVectorProviders],
   ] as const)('regenerates only the %s registry when the manifest appears or disappears', async (group, generate) => {
     jest.mocked(generate).mockResolvedValueOnce({
       ...unchanged,

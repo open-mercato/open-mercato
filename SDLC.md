@@ -39,8 +39,10 @@ requirements in the PR workflow, including both approval and self-verification l
 QA evidence records `QA head: <sha>` and identifies the scenario, environment,
 test data, result and negative cases. For UI changes, exercise default, empty,
 loading, error, no-permission, long-content and narrow-viewport states, and check
-the design contract when `.uxproof/` exists. Automated self-QA sign-off is limited
-to changes below `risk-high`; higher-risk work needs independent QA evidence.
+the design contract when `.uxproof/` exists. Automated self-QA sign-off applies to
+`needs-qa` regardless of `risk-*` (never on a narrower `qaGateLabel` such as
+`needs-human-qa`); in Batch QA, agent-applied `qa-approved` + `qa-self-verified`
+never counts as human QA.
 
 Use `om-prepare-test-env` to start or reuse the test environment, `om-auto-qa-pr`
 to exercise the change and capture evidence, and `om-integration-tests` to retain

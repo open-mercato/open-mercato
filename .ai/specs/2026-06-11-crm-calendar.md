@@ -112,7 +112,7 @@ Data flow is read-mostly; the only writes go through the existing interactions A
 - `CalendarEventEditor` uses the same `fetchCalendarCandidates` range read and recurrence expansion as the grid, then applies `findEditorConflictItems` for its candidate-vs-existing warning. The older `/api/customers/interactions/conflicts` endpoint remains unchanged for `ScheduleActivityDialog`.
 ### Supporting reads
 - Activity-type dictionary: same endpoint/hook the detail pages use for `activity-types` (labels + colors for tabs/pills/legend).
-- Participant/owner names for avatars: `participants[].name` (stored) with `/api/staff/team-members/assignable` (existing `fetchAssignableStaffMembers`) only inside the dialog's participant picker — the grid renders avatars from stored participant names (no N+1 lookups).
+- Participant/owner names for avatars: the grid uses stored `participants[].name`. The dialog's participant picker combines customer people and active staff linked to auth users from `/api/staff/team-members/assignable`. If Staff is disabled, the picker uses customer people. A failed lookup shows a load error alongside any results from the other source.
 
 ## Internationalization (i18n)
 All new strings under `customers.calendar.*` in `packages/core/src/modules/customers/i18n/{en,de,es,pl}.json`. Key groups: `nav` (sidebar/breadcrumb), `header` (title formats, subtitle counts — ICU-style plurals via existing t() params), `toolbar` (today, presets, search placeholder, filter), `tabs`, `views` (day/week/month/agenda), `grid` (allDay lane, more count), `cards` (join, seeConflict, cancelled, conflictedCount, daysLater), `agenda` (today/tomorrow markers, eventsCount), `dialog` (field labels, validation), `shortcuts` (legend + help dialog), `footer.timezone`, `empty` states, `errors`. No hardcoded user-facing strings; internal throws prefixed `[internal]`.
@@ -227,6 +227,7 @@ None. No env vars, no settings.
 - **Seeds**: additive `event` entry in `activity-types` dictionary defaults (skipped when present).
 - **BC surfaces** (per `BACKWARD_COMPATIBILITY.md` categories): no type/signature/import-path/event-id/spot-id/DB/DI/CLI changes. Additive only: new backend page route `/backend/calendar` (new surface), new i18n keys, new module-internal components, and the optional `recurrenceMasters` query field on the existing interactions list API. Omitting the field preserves the previous SQL filters and response shape byte-for-byte. Existing `MiniWeekCalendar`/detail pages remain untouched.
 - **RBAC**: page gated by existing `customers.interactions.view`; dialog mutations already gated by `customers.interactions.manage` server-side (CTA hidden without it via existing feature-check helpers).
+- **Assignable staff**: the existing roster route also accepts `customers.interactions.manage` in the authorized tenant and organization scope. It retains the legacy `customers.roles.view` plus `customers.roles.manage` or `customers.activities.manage` authorization paths and the same response schema.
 
 ## Implementation Plan
 Reference implementations: page+meta `backend/customer-tasks/page.{tsx,meta.ts}`; screen composition `backend/customers/deals/page.tsx`; data calls `apiCall`; appearance colors: activity timeline components.
@@ -339,7 +340,7 @@ Self-contained Playwright specs in `packages/core/src/modules/customers/__integr
 #### Timezone display vs stored timestamps
 - **Scenario**: Users in different timezones see shifted blocks and blame data.
 - **Severity**: Low
-- **Mitigation**: All rendering uses the browser timezone and says so in the footer (mockup behavior). Storage stays UTC.
+- **Mitigation**: Calendar rendering uses the viewer’s configured display time zone, falling back to the browser zone. The footer names the active zone. Storage stays UTC.
 - **Residual risk**: No per-user tz preference exists platform-wide — out of scope here.
 
 ## Final Compliance Report — 2026-06-11
@@ -394,9 +395,19 @@ None.
 
 ## Changelog
 
+### 2026-12-16 — Issue #12418: contain rejected-save scrolling
+
+- The calendar editor opts its existing body into error-reveal scrolling. The helper scrolls that body directly, preserving error focus and scroll margin without scrolling the dialog shell or outer ancestors. Other forms retain their existing behavior. The shell clips overflow and its body can shrink inside the viewport; header and footer remain outside the scrolling region.
+- `TC-CAL-12418-validation-scroll.spec.ts` covers missing title and missing customer (Email, which still requires a customer), repeated button/keyboard rejection, viewport-visible close/save controls, focused errors, and usable wheel scrolling at desktop/mobile sizes. Validation performs no successful writes. No API, mutation guard, optimistic version, or public component signature changes.
+
+### 2026-11-22 — Issue #6683: assignable staff in the event editor
+
+- Calendar managers can find and save staff attendees without customer role-management permissions. All-organizations reads filter staff by the caller's organization grants. The browser regression covers mixed staff and customer results and verifies that the selected staff participant persists after save.
+
 ### 2026-11-22 — Issue #8644: configurable calendar window limit
 
 - Calendar hosts can set a positive safe integer `maxItems`. The built-in calendar keeps its 500-item budget and notice. Both cursor streams and the deduplicated result use the effective budget.
+
 ### 2026-11-16 — Issue #9620: full event title on hover
 - Time-grid event blocks (day and week views) carry a native `title` with the full event title and time range, the same text as their accessible name. Hovering a block whose title is cut by a narrow overlap column now shows it without opening the event. Callers can override it through the block's `title` prop.
 
@@ -443,4 +454,15 @@ None.
 
 - Added an explicit IANA timezone selector and nullable `customer_interactions.timezone` storage. `scheduledAt` remains an instant; null-zone legacy records retain browser-local behavior, while explicit zones restore local editor fields and preserve recurrence wall time across DST.
 - Visit reuses the standard Customers type panel and adds module-owned availability feedback. Weekly availability templates are evaluated before their next-occurrence DTSTART anchor without changing dated one-off schedules or existing planner caller defaults.
-- Integration coverage: TC-CAL-014 exercises API zone persistence/validation, editor restoration and changing zone, and Warsaw DST recurrence; TC-EXAMPLE-018 covers staff/resource weekly and dated availability, direct-save rejection, and metadata-only updates. Live execution is pending the approved timezone migration and test gate.
+- Integration coverage: TC-CAL-014 exercises API zone persistence/validation, editor restoration and changing zone, Warsaw DST recurrence, and configured display-zone placement across the browser’s day boundary; TC-EXAMPLE-018 covers staff/resource weekly and dated availability, direct-save rejection, and metadata-only updates. Live execution is pending the approved timezone migration and test gate.
+
+### 2026-12-15 — Calendar Sync Hub extension points & meeting fields
+
+- Implemented Part A of `.ai/specs/2026-11-19-calendar-sync-hub-google-calendar.md` (PR #12649): `CustomerInteraction` meeting fields (`meetingUrl`, `meetingProvider`, `meetingDetails`) with TDE encryption and `isAllowedMeetingEntryPointUri` scheme allowlist (`@open-mercato/shared/lib/url/meetingEntryPoint`), `includeLinked=true` filter backed by a GIN index on `linked_entities`, `customerPersonEmailMatcher` & `customerInteractionAccess` services, `calendar:customers.item-sources` and `section:customers.calendar-peek.external-details` extension points, external item rendering/conflict checks/peek details, participant "Create person", and email-only composer channel filters.
+- Integration coverage added: `TC-CAL-016-meeting-fields.spec.ts` and `TC-CAL-017-external-calendar-items.spec.ts`.
+
+### 2026-12-18 — Calendar footer hydration (#13094)
+
+- Defer the display-only timezone label until the screen mounts. Server HTML and the initial client render both leave the label empty, including when nullable settings resolve to different runtime timezones. After mounting, the label follows the resolved display timezone and updates when settings change.
+- Calendar timezone resolution, configured timezone precedence and date/range arithmetic remain unchanged; no API, schema or public contract changes.
+- Regression: `CalendarScreen.hydration.test.tsx` renders the actual screen/footer with real date-locale providers, simulates UTC server/Warsaw browser defaults, and hydrates null, Warsaw and fractional-offset Kolkata settings without recoverable errors. It also checks updates to New York after hydration. Other screen regions and network hooks are isolated; full application/browser QA remains a separate gate.

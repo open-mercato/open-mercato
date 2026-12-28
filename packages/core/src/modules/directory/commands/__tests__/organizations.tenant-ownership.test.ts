@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { RawQueryFragment } from '@mikro-orm/core'
+
 jest.mock('@open-mercato/shared/lib/commands/flush', () => ({
   withAtomicFlush: async (
     _em: unknown,
@@ -96,12 +98,19 @@ function tenantIdOf(organization: TestOrganization): string {
   return String(organization.tenant.id)
 }
 
-function matchesFilter(organization: TestOrganization, filter: Record<string, unknown>): boolean {
+function matchesFilter(organization: TestOrganization, filter: Record<PropertyKey, unknown>): boolean {
   if (filter.id && typeof filter.id === 'string' && String(organization.id) !== filter.id) return false
   const idFilter = filter.id
   if (idFilter && typeof idFilter === 'object' && '$in' in idFilter) {
     const ids = (idFilter as { $in: string[] }).$in.map(String)
     if (!ids.includes(String(organization.id))) return false
+  }
+  if (idFilter && typeof idFilter === 'object' && '$ne' in idFilter && organization.id === idFilter.$ne) return false
+  if (Array.isArray(filter.$or) && !filter.$or.some((part) => matchesFilter(organization, part))) return false
+  for (const key of Object.getOwnPropertySymbols(filter)) {
+    if (RawQueryFragment.getKnownFragment(key)?.sql.endsWith('.slug)') && organization.slug?.toLowerCase() !== filter[key]) {
+      return false
+    }
   }
   if (typeof filter.tenant === 'string' && tenantIdOf(organization) !== filter.tenant) return false
   if (typeof filter.parentId === 'string' && organization.parentId !== filter.parentId) return false
@@ -115,6 +124,9 @@ function makeHarness(organizations: TestOrganization[], generatedIds: readonly s
   const logs: Array<Record<string, unknown>> = []
   let generatedIdIndex = 0
   const em = {
+    count: jest.fn(async (_entity: unknown, filter: Record<PropertyKey, unknown>) => (
+      records.filter((organization) => matchesFilter(organization, filter)).length
+    )),
     findOne: jest.fn(async (_entity: unknown, filter: Record<string, unknown>) => {
       return records.find((organization) => matchesFilter(organization, filter)) ?? null
     }),
@@ -214,6 +226,7 @@ function makeContext(
       }
   return {
     container: {
+      hasRegistration: (token: string) => ['em', 'dataEngine', 'actionLogService', 'rbacService', 'tenantEncryptionService'].includes(token),
       resolve: (token: string) => {
         if (token === 'em') return harness.em
         if (token === 'dataEngine') return harness.dataEngine
@@ -942,8 +955,21 @@ describe('directory organization command tenant ownership', () => {
     const lockOrder = firstCallOrder(jest.mocked(lockOrganizationHierarchyForTenant))
     expect(lockOrder).toBeLessThan(firstCallOrder(harness.em.findOne))
     expect(lockOrder).toBeLessThan(firstCallOrder(harness.em.find))
+    expect(lockOrder).toBeLessThan(firstCallOrder(harness.em.count))
     expect(created.slug).toBe('acme-1')
     expect(created.parentId).toBe(PARENT_ID)
+  })
+
+  it('allocates the next available slug across live organizations and same-tenant reservations', async () => {
+    const harness = makeHarness([
+      makeOrganization(PARENT_ID, FOREIGN_TENANT_ID, { slug: 'Acme' }),
+      makeOrganization(TARGET_ID, ACTOR_TENANT_ID, { slug: 'acme-1', deletedAt: new Date() }),
+      makeOrganization(CHILD_ID, FOREIGN_TENANT_ID, { slug: 'acme-2', deletedAt: new Date() }),
+    ])
+
+    const created = await createHandler.execute({ name: 'Acme' }, makeContext(harness))
+
+    expect(created.slug).toBe('acme-2')
   })
 
   it.each([
@@ -1017,8 +1043,18 @@ describe('directory organization command tenant ownership', () => {
     const lockOrder = firstCallOrder(jest.mocked(lockOrganizationHierarchyForTenant))
     expect(harness.em.findOne.mock.invocationCallOrder.filter((order) => order < lockOrder)).toHaveLength(1)
     expect(firstCallOrder(harness.em.find)).toBeGreaterThan(lockOrder)
+    expect(firstCallOrder(harness.em.count)).toBeGreaterThan(lockOrder)
     expect(target.slug).toBe('renamed')
     expect(child.parentId).toBe(TARGET_ID)
+  })
+
+  it('preserves the updating organization’s own slug', async () => {
+    const target = makeOrganization(TARGET_ID, ACTOR_TENANT_ID, { slug: 'acme' })
+    const harness = makeHarness([target])
+
+    await updateHandler.execute({ id: TARGET_ID, slug: 'acme' }, makeContext(harness))
+
+    expect(target.slug).toBe('acme')
   })
 
   it.each(commandScenarios)('rejects an out-of-scope same-tenant $label through CommandBus before snapshots or writes', async (scenario) => {
@@ -1551,6 +1587,133 @@ describe('directory organization command tenant ownership', () => {
     await bus.undo(String(logEntry.undoToken), makeContext(harness, { aclOrganizations: [TARGET_ID] }))
     expect(target.deletedAt).toBeNull()
     expect(harness.actionLogService.markUndone).toHaveBeenCalled()
+  })
+
+  describe('feature-scoped organization management and permission cache invalidation (#13872)', () => {
+    function makeFeatureScopedContext(
+      harness: ReturnType<typeof makeHarness>,
+      options: { managedOrganizationIds: string[] | null; invalidateTenantCache?: jest.Mock },
+    ) {
+      const invalidateTenantCache = options.invalidateTenantCache ?? jest.fn(async () => undefined)
+      const resolveAccess = jest.fn(async () => {
+        if (options.managedOrganizationIds === null) {
+          return { unrestricted: true, filterOrganizationIds: (c: Array<{ id: string }>) => c.map((x) => x.id) }
+        }
+        const allowed = new Set(options.managedOrganizationIds)
+        return {
+          unrestricted: false,
+          filterOrganizationIds: (candidates: Array<{ id: string; ancestorIds?: string[] }>) =>
+            candidates
+              .filter((c) => allowed.has(c.id) || (c.ancestorIds ?? []).some((anc) => allowed.has(anc)))
+              .map((c) => c.id),
+        }
+      })
+      const loadAcl = jest.fn(async () => ({
+        isSuperAdmin: false,
+        organizations: null,
+        features: ['dashboards.view', 'directory.organizations.manage'],
+      }))
+      return {
+        invalidateTenantCache,
+        ctx: {
+          container: {
+            hasRegistration: () => false,
+            resolve: (token: string) => {
+              if (token === 'em') return harness.em
+              if (token === 'dataEngine') return harness.dataEngine
+              if (token === 'actionLogService') return harness.actionLogService
+              if (token === 'rbacService') {
+                return {
+                  loadAcl,
+                  loadAclWithEntityManager: loadAcl,
+                  resolveFeatureOrganizationAccess: resolveAccess,
+                  resolveFeatureOrganizationAccessWithEntityManager: resolveAccess,
+                  invalidateTenantCache,
+                }
+              }
+              if (token === 'tenantEncryptionService') return undefined
+              throw new Error(`[internal] Unexpected DI token: ${token}`)
+            },
+          },
+          auth: { sub: 'user-1', tenantId: ACTOR_TENANT_ID, orgId: PARENT_ID, isSuperAdmin: false },
+          // Simulate an unnarrowed/broad scope (e.g., direct command call or broad employee role).
+          organizationScope: {
+            tenantId: ACTOR_TENANT_ID,
+            selectedId: PARENT_ID,
+            allowedIds: null,
+            filterIds: [PARENT_ID],
+          },
+          selectedOrganizationId: PARENT_ID,
+          organizationIds: [PARENT_ID],
+          systemActor: false,
+        } as unknown as Parameters<CommandHandler['execute']>[1],
+      }
+    }
+
+    it('blocks renaming or moving an unmanaged org via parentId or childIds even with a broad non-manage role', async () => {
+      const orgA = makeOrganization(TARGET_ID, ACTOR_TENANT_ID)
+      const orgB = makeOrganization(PARENT_ID, ACTOR_TENANT_ID)
+      const harness = makeHarness([orgA, orgB])
+      const { ctx, invalidateTenantCache } = makeFeatureScopedContext(harness, { managedOrganizationIds: [PARENT_ID] })
+
+      await expect(updateHandler.execute({ id: TARGET_ID, name: 'Renamed A' }, ctx)).rejects.toMatchObject({ status: 404 })
+      await expect(updateHandler.execute({ id: TARGET_ID, parentId: PARENT_ID }, ctx)).rejects.toMatchObject({ status: 404 })
+      await expect(updateHandler.execute({ id: PARENT_ID, childIds: [TARGET_ID] }, ctx)).rejects.toMatchObject({ status: 404 })
+      await expect(createHandler.execute({ name: 'Child of B', parentId: PARENT_ID, childIds: [TARGET_ID] }, ctx))
+        .rejects.toMatchObject({ status: 404 })
+      await expect(createHandler.execute({ name: 'New Root', parentId: null }, ctx))
+        .rejects.toMatchObject({ status: 404 })
+
+      expect(orgA.name).toBe(`Organization ${TARGET_ID}`)
+      expect(orgA.parentId).toBeNull()
+      expect(invalidateTenantCache).not.toHaveBeenCalled()
+    })
+
+    it('blocks reparenting a child whose current parent lacks directory.organizations.manage for both parentId and childIds', async () => {
+      const orgA = makeOrganization(TARGET_ID, ACTOR_TENANT_ID, { childIds: [CHILD_ID] })
+      const orgB = makeOrganization(PARENT_ID, ACTOR_TENANT_ID)
+      const childOfA = makeOrganization(CHILD_ID, ACTOR_TENANT_ID, { parentId: TARGET_ID })
+      const harness = makeHarness([orgA, orgB, childOfA])
+      const { ctx } = makeFeatureScopedContext(harness, { managedOrganizationIds: [PARENT_ID, CHILD_ID] })
+
+      await expect(updateHandler.execute({ id: CHILD_ID, parentId: PARENT_ID }, ctx)).rejects.toMatchObject({ status: 404 })
+      await expect(updateHandler.execute({ id: PARENT_ID, childIds: [CHILD_ID] }, ctx)).rejects.toMatchObject({ status: 404 })
+      await expect(createHandler.execute({ name: 'Child of B', parentId: PARENT_ID, childIds: [CHILD_ID] }, ctx))
+        .rejects.toMatchObject({ status: 404 })
+      expect(childOfA.parentId).toBe(TARGET_ID)
+    })
+
+    it('clears the tenant permission cache immediately after create, update, delete, and undo mutations', async () => {
+      const orgB = makeOrganization(PARENT_ID, ACTOR_TENANT_ID)
+      const childB = makeOrganization(CHILD_ID, ACTOR_TENANT_ID, { parentId: PARENT_ID, ancestorIds: [PARENT_ID] })
+      const harness = makeHarness([orgB, childB])
+      const { ctx, invalidateTenantCache } = makeFeatureScopedContext(harness, { managedOrganizationIds: [PARENT_ID] })
+      const bus = new CommandBus()
+
+      await bus.execute('directory.organizations.create', {
+        input: { name: 'Created under B', parentId: PARENT_ID },
+        ctx,
+      })
+      expect(invalidateTenantCache).toHaveBeenCalledWith(ACTOR_TENANT_ID)
+
+      invalidateTenantCache.mockClear()
+      const { logEntry } = await bus.execute('directory.organizations.update', {
+        input: { id: CHILD_ID, name: 'Renamed child' },
+        ctx,
+      })
+      expect(invalidateTenantCache).toHaveBeenCalledWith(ACTOR_TENANT_ID)
+
+      invalidateTenantCache.mockClear()
+      await bus.undo(String(logEntry?.undoToken), ctx)
+      expect(invalidateTenantCache).toHaveBeenCalledWith(ACTOR_TENANT_ID)
+
+      invalidateTenantCache.mockClear()
+      await bus.execute('directory.organizations.delete', {
+        input: { body: { id: CHILD_ID }, query: {} },
+        ctx,
+      })
+      expect(invalidateTenantCache).toHaveBeenCalledWith(ACTOR_TENANT_ID)
+    })
   })
 
 })

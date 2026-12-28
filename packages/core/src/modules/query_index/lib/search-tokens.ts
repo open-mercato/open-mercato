@@ -9,9 +9,14 @@ import {
 } from '@open-mercato/shared/lib/search/config'
 import {
   DEFAULT_SEARCH_NON_SEARCHABLE_METADATA_FIELDS,
+  extractSearchTokenTexts,
+  isHashOnlySearchField,
+  isKnownNumericSearchField,
   isLongTextSearchField,
+  isTokenExcludedSearchField,
   normalizeSearchPolicyFieldName,
   resolveEntitySearchFieldPolicy,
+  resolveJsonTokenPathsForField,
   type ResolvedEntitySearchFieldPolicy,
 } from '@open-mercato/shared/lib/search/fieldPolicy'
 import {
@@ -43,6 +48,7 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { isIndexDocEnrichedKey } from './doc-enrichers'
 import { isAddressValuesIndexField } from '@open-mercato/core/modules/entities/lib/addressCustomFieldPolicy'
 import { AGGREGATE_SEARCH_FIELD } from './document'
+import { isQueryIndexEntityExcluded } from './entity-exclusions'
 
 const logger = createLogger('query_index').child({ component: 'search-tokens' })
 
@@ -73,7 +79,9 @@ export async function runReadCommittedTransaction<T>(
 }
 
 export function isTokenExcludedEntityType(entityType: string): boolean {
-  return TOKEN_EXCLUDED_ENTITY_TYPES.has(entityType) || isReservedSystemEntityType(entityType)
+  return TOKEN_EXCLUDED_ENTITY_TYPES.has(entityType)
+    || isReservedSystemEntityType(entityType)
+    || isQueryIndexEntityExcluded(entityType)
 }
 
 const warnedNonUuidEntityTypes = new Set<string>()
@@ -476,25 +484,35 @@ function buildParentCopiedFieldSet(
   return set
 }
 
-function shouldIndexField(
+function hasIdentifierSuffix(field: string): boolean {
+  return field.endsWith('_id') || field.endsWith('.id')
+}
+
+function isExcludedIdentifier(field: string, entityType: string | null): boolean {
+  if (field === 'id' || field === 'tenant_id' || field === 'organization_id') return true
+  return hasIdentifierSuffix(field) && (!entityType || !isHashOnlySearchField(entityType, field))
+}
+
+function extractIndexableFieldValues(
   field: string,
   value: unknown,
   config: SearchConfig,
   entityType: string | null,
   fieldContext?: FieldPolicyCheckContext,
-): boolean {
-  if (typeof value !== 'string' && !Array.isArray(value)) return false
+): string[] {
+  if (value === null || value === undefined) return []
   const lower = field.toLowerCase()
-  if (lower === AGGREGATE_SEARCH_FIELD) return false
-  if (lower === 'id' || lower.endsWith('_id') || lower.endsWith('.id')) return false
-  if (lower.endsWith('_at')) return false
-  if (['created_at', 'updated_at', 'deleted_at', 'tenant_id', 'organization_id'].includes(lower)) return false
-  if (isSearchFieldBlocklisted(field, entityType, config)) return false
-  if (isAddressValuesIndexField(entityType, field)) return false
-  if (isIndexDocEnrichedKey(entityType, field)) return false
-  if (fieldContext?.parentCopiedFields?.has(lower)) return false
+  if (lower === AGGREGATE_SEARCH_FIELD) return []
+  if (isExcludedIdentifier(lower, entityType)) return []
+  if (lower.endsWith('_at')) return []
+  if (['created_at', 'updated_at', 'deleted_at', 'tenant_id', 'organization_id'].includes(lower)) return []
+  if (isSearchFieldBlocklisted(field, entityType, config)) return []
+  if (isAddressValuesIndexField(entityType, field)) return []
+  if (isIndexDocEnrichedKey(entityType, field)) return []
+  if (fieldContext?.parentCopiedFields?.has(lower)) return []
   const policy = fieldContext?.policy ?? (entityType ? resolveEntitySearchFieldPolicy(entityType, config) : undefined)
   if (policy) {
+    if (isTokenExcludedSearchField(policy, field)) return []
     const isEnumOrMeta = policy.enumFields.has(lower) || policy.nonSearchableMetadataFields.has(lower)
     if (isEnumOrMeta) {
       const encryptedFields = fieldContext?.encryptedFields
@@ -502,14 +520,29 @@ function shouldIndexField(
         // Explicit fail-closed sentinel — keep tokens rather than dropping encrypted fields.
       } else if (encryptedFields === undefined) {
         if (!isTenantDataEncryptionEnabled()) {
-          return false
+          return []
         }
       } else if (!isEncryptedSearchField(field, fieldContext?.normalizedEncryptedFields ?? buildNormalizedEncryptedFieldSet(encryptedFields))) {
-        return false
+        return []
       }
     }
   }
-  return collectTextValues(value).some((text) => text.length > 0)
+  const jsonPaths = resolveJsonTokenPathsForField(policy, field)
+  if (typeof value !== 'string' && !Array.isArray(value)) {
+    if (typeof value !== 'object' || !jsonPaths?.length) return []
+  }
+  const suppressDecimalStrings = isKnownNumericSearchField(field, policy)
+  return extractSearchTokenTexts(value, jsonPaths, { suppressDecimalStrings })
+}
+
+function shouldIndexField(
+  field: string,
+  value: unknown,
+  config: SearchConfig,
+  entityType: string | null,
+  fieldContext?: FieldPolicyCheckContext,
+): boolean {
+  return extractIndexableFieldValues(field, value, config, entityType, fieldContext).some((text) => text.length > 0)
 }
 
 export function collectNormalizedSearchTokens(params: BuildTokenOptions): NormalizedSearchToken[] {
@@ -540,14 +573,14 @@ export function collectNormalizedSearchTokens(params: BuildTokenOptions): Normal
     if (collected.length >= recordLimit) break
     if (guardedFields.has(field)) continue
     if (isAccessExcludedSearchField(field, normalizedAccessExcludedFields)) continue
-    if (!shouldIndexField(field, rawValue, config, params.entityType, fieldContext)) continue
+    const values = extractIndexableFieldValues(field, rawValue, config, params.entityType, fieldContext)
+    if (!values.some((text) => text.length > 0)) continue
     const lowerField = field.toLowerCase()
     const domain: SearchTokenKeyDomain = isEncryptedSearchField(field, normalizedEncryptedFields)
       ? 'encrypted'
       : 'plaintext'
     const isLongText = isLongTextSearchField(policy, field) || Boolean(params.multilineCustomFields?.has(lowerField))
-    const enablePartials = isLongText ? longTextPartials : config.enablePartials
-    const values = collectTextValues(rawValue)
+    const enablePartials = !hasIdentifierSuffix(lowerField) && (isLongText ? longTextPartials : config.enablePartials)
     const seen = new Set<string>()
     let fieldTokenCount = 0
     for (const text of values) {
@@ -649,7 +682,7 @@ export function buildSearchTokenRows(params: BuildTokenOptions): SearchTokenRow[
       tenant_id: scope.tenantId,
       field,
       token_hash: hash,
-      token: config.storeRawTokens ? token : null,
+      token: config.storeRawTokens && !hasIdentifierSuffix(field.toLowerCase()) ? token : null,
     })
     if (capturePairs) {
       debugPairs.push({ field, hash })
@@ -677,7 +710,7 @@ function isUnconditionallyNonIndexableSearchField(
 ): boolean {
   const lower = field.toLowerCase()
   if (lower === AGGREGATE_SEARCH_FIELD) return true
-  if (lower === 'id' || lower.endsWith('_id') || lower.endsWith('.id')) return true
+  if (isExcludedIdentifier(lower, entityType)) return true
   if (lower.endsWith('_at')) return true
   if (['created_at', 'updated_at', 'deleted_at', 'tenant_id', 'organization_id'].includes(lower)) return true
   if (isSearchFieldBlocklisted(field, entityType, config)) return true

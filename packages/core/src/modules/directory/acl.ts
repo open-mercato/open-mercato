@@ -13,6 +13,11 @@ export const features = [
         module: 'directory',
         dependsOn: ['directory.organizations.view'],
     },
+    {
+        id: 'directory.legal_entity.manage',
+        title: 'Manage legal entity identity',
+        module: 'directory',
+    },
 ]
 
 export default features

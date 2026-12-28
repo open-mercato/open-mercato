@@ -1,7 +1,7 @@
 import type { SearchIndexer } from '../search-indexer'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { SearchDeletePayload } from '@open-mercato/shared/modules/search'
-import { searchDebugWarn, searchError } from '../../lib/debug'
+import { reportSearchError, searchDebugWarn, searchError } from '../../lib/debug'
 
 /**
  * Event subscriber metadata.
@@ -19,6 +19,8 @@ export function createSearchDeleteSubscriber(indexer: SearchIndexer) {
     const entityId = String(payload?.entityId || '') as EntityId
     const recordId = String(payload?.recordId || '')
     const tenantId = String(payload?.tenantId || '')
+    const requireAcknowledgement = payload && typeof payload === 'object'
+      && 'requireAcknowledgement' in payload && payload.requireAcknowledgement === true
 
     if (!entityId || !recordId || !tenantId) {
       searchDebugWarn('search.delete_record', 'Missing required fields', {
@@ -26,6 +28,7 @@ export function createSearchDeleteSubscriber(indexer: SearchIndexer) {
         recordId,
         tenantId,
       })
+      if (requireAcknowledgement) throw new Error('[internal] Incomplete acknowledged search deletion payload')
       return
     }
 
@@ -34,8 +37,10 @@ export function createSearchDeleteSubscriber(indexer: SearchIndexer) {
         entityId,
         recordId,
         tenantId,
+        ...(requireAcknowledgement ? { requireAcknowledgement } : {}),
       })
     } catch (error) {
+      reportSearchError('search.delete_record', error, 'search.delete_record_failed')
       searchError('search.delete_record', 'Failed to delete record', {
         entityId,
         recordId,

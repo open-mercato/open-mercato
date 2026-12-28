@@ -1,34 +1,65 @@
 import { resolveAttachmentPartition } from '../../../../lib/partitionScope'
 import { withAttachmentStorageErrors } from '@open-mercato/core/modules/attachments/lib/storageErrors'
-import { assertAttachmentStoragePartitionExists } from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
+import {
+  assertAttachmentStoragePartitionExists,
+  isAttachmentStorageConfigurationError,
+} from '@open-mercato/core/modules/attachments/lib/drivers/storageValidation'
+import { isStorageDriverError } from '@open-mercato/shared/lib/storage/storage-driver'
 import { createAttachmentAccessContext, evaluateAttachmentAccess } from '../../../../lib/access-runner'
 import { attachmentAccessErrorResponse } from '../../../../lib/access-errors'
 import { NextRequest, NextResponse } from 'next/server'
-import sharp, { type ResizeOptions } from 'sharp'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { Attachment } from '@open-mercato/core/modules/attachments/data/entities'
-import {
-  buildThumbnailCacheKey,
-  readThumbnailCache,
-  writeThumbnailCache,
-} from '@open-mercato/core/modules/attachments/lib/thumbnailCache'
+import { renderImageRendition } from '@open-mercato/core/modules/attachments/lib/imageRendition'
 import { canRenderInlineAttachment } from '@open-mercato/core/modules/attachments/lib/security'
 import { checkAttachmentAccess, isSuperAdminAuth } from '@open-mercato/core/modules/attachments/lib/access'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { attachmentsTag, imageQuerySchema, attachmentErrorSchema } from '../../../openapi'
-import {
-  MAX_IMAGE_SOURCE_PIXELS,
-  validateImageDimensions,
-  validateImageMagicBytes,
-} from '@open-mercato/core/modules/attachments/lib/imageSafety'
 import { StorageDriverFactory } from '../../../../lib/drivers'
 import { resolveAttachmentRequestScope } from '@open-mercato/core/modules/attachments/lib/requestScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { isIP } from 'node:net'
+import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitErrorSchema,
+  rateLimitUnavailableResponse,
+  RATE_LIMIT_ERROR_FALLBACK,
+  RATE_LIMIT_ERROR_KEY,
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
+import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+import { readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
 
 const logger = createLogger('attachments').child({ component: 'image' })
+const imageRateLimit = { keyPrefix: 'attachments:image', points: 120, duration: 60 }
+const anonymousImageRateLimit = { keyPrefix: 'attachments:image:anonymous', points: 600, duration: 60 }
+
+const MISSING_STORAGE_OBJECT_CODES = new Set([
+  'ENOENT',
+  'NoSuchKey',
+  'NotFound',
+  'BlobNotFound',
+  'object_not_found',
+])
+
+function isMissingStorageObjectError(error: unknown): boolean {
+  if (isStorageDriverError(error) && error.code === 'object_not_found') return true
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as {
+    code?: unknown
+    Code?: unknown
+    name?: unknown
+    details?: { errorCode?: unknown }
+  }
+  const values = [candidate.code, candidate.Code, candidate.name, candidate.details?.errorCode]
+  return values.some((value) => typeof value === 'string' && MISSING_STORAGE_OBJECT_CODES.has(value))
+}
 
 const querySchema = z.object({
   width: z.coerce.number().int().min(1).max(4000).optional(),
@@ -38,6 +69,40 @@ const querySchema = z.object({
 
 export const metadata = {
   GET: { requireAuth: false },
+}
+
+async function checkImageRequestBudget(
+  req: NextRequest,
+  auth: AuthContext,
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+) {
+  if (!readRateLimitEnabled()) return null
+  const rateLimiter = container.resolve<RateLimiterService>('rateLimiterService', { allowUnregistered: true })
+  if (!rateLimiter) {
+    const { t } = await resolveTranslations()
+    return rateLimitUnavailableResponse(t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK))
+  }
+
+  const ip = getClientIp(req, rateLimiter.trustProxyDepth)
+  const principal = auth?.sub || auth?.userId
+  const clientKey = principal
+    ? `principal:${auth?.tenantId ?? ''}:${principal}`
+    : ip && isIP(ip) ? `ip:${ip}` : null
+  const response = await checkRateLimit(
+    rateLimiter,
+    clientKey ? imageRateLimit : anonymousImageRateLimit,
+    clientKey ?? 'anonymous',
+    RATE_LIMIT_ERROR_FALLBACK,
+    { failClosed: true, unavailableMessage: RATE_LIMIT_UNAVAILABLE_FALLBACK },
+  )
+  if (!response) return null
+  const { t } = await resolveTranslations()
+  const message = response.status === 503
+    ? t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK)
+    : t(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK)
+  const headers = new Headers(response.headers)
+  headers.delete('content-length')
+  return NextResponse.json({ error: message }, { status: response.status, headers })
 }
 
 async function readAttachmentImage(
@@ -58,6 +123,9 @@ async function readAttachmentImage(
   const { width, height, cropType } = parsedQuery.data
 
   const container = await createRequestContainer()
+  const rejection = await checkImageRequestBudget(req, auth, container)
+  if (rejection) return rejection
+
   const em = container.resolve('em') as EntityManager
   const storageDriverFactory =
     (container.resolve('storageDriverFactory') as StorageDriverFactory | null) ?? new StorageDriverFactory(em)
@@ -69,8 +137,12 @@ async function readAttachmentImage(
   const scopedAuth = auth ? { ...auth, orgId: requestScope.organizationId } : auth
   const findFilter: Record<string, unknown> = { id }
   if (scopedAuth && !isSuperAdminAuth(scopedAuth)) {
-    if (scopedAuth.tenantId) findFilter.tenantId = scopedAuth.tenantId
-    if (scopedAuth.orgId) findFilter.organizationId = scopedAuth.orgId
+    const scopedBranch: Record<string, unknown> = {}
+    if (scopedAuth.tenantId) scopedBranch.tenantId = scopedAuth.tenantId
+    if (scopedAuth.orgId) scopedBranch.organizationId = scopedAuth.orgId
+    if (Object.keys(scopedBranch).length > 0) {
+      findFilter.$or = [scopedBranch, { tenantId: null, organizationId: null }]
+    }
   }
   const attachment = await em.findOne(Attachment, findFilter)
   if (!attachment) {
@@ -82,61 +154,38 @@ async function readAttachmentImage(
     return NextResponse.json({ error: 'Partition misconfigured' }, { status: 500 })
   }
   const access = await evaluateAttachmentAccess({
-    auth: scopedAuth, attachment, partition, requirePrivateReadFeature: true, action: 'render', context: createAttachmentAccessContext(container),
+    auth: scopedAuth, attachment, partition, requirePrivateReadFeature: true, allowOrganizationLogoRender: true,
+    requireParentEntityAccess: !partition.isPublic, action: 'render',
+    context: createAttachmentAccessContext(container), em,
   })
   if (!access.ok) return attachmentAccessErrorResponse(access)
   if (!canRenderInlineAttachment(attachment.mimeType)) {
     return NextResponse.json({ error: 'Unsupported media type' }, { status: 400 })
   }
 
-  const driver = await storageDriverFactory.resolveForPartition(attachment.partitionCode, {
+  const storageScope = {
     tenantId: attachment.tenantId ?? '',
     organizationId: attachment.organizationId ?? '',
-  })
-  const cacheKey = buildThumbnailCacheKey(width, height, cropType)
+  }
+  const driver = typeof storageDriverFactory.resolveForAttachmentRecord === 'function'
+    ? await storageDriverFactory.resolveForAttachmentRecord(
+        { partitionCode: attachment.partitionCode, storageDriver: attachment.storageDriver },
+        storageScope,
+      )
+    : await storageDriverFactory.resolveForPartition(attachment.partitionCode, storageScope)
   try {
-    let buffer: Buffer | null = null
-    if (cacheKey) {
-      buffer = await readThumbnailCache(attachment.partitionCode, attachment.id, cacheKey)
+    const rendition = await renderImageRendition({
+      attachment,
+      readSource: async () => (await driver.read(attachment.partitionCode, attachment.storagePath)).buffer,
+      size: { width, height, cropType },
+    })
+    if (!rendition.ok) {
+      const error = 'reason' in rendition
+        ? (await resolveTranslations()).t('attachments.errors.imageDecodeFailed', 'Image could not be rendered')
+        : rendition.error
+      return NextResponse.json({ error }, { status: rendition.status })
     }
-    if (!buffer) {
-      const { buffer: input } = await driver.read(attachment.partitionCode, attachment.storagePath)
-      const magicBytesValidation = validateImageMagicBytes(input, attachment.mimeType)
-      if (!magicBytesValidation.ok) {
-        return NextResponse.json({ error: magicBytesValidation.error }, { status: magicBytesValidation.status })
-      }
-
-      const dimensionsValidation = await validateImageDimensions(input)
-      if (!dimensionsValidation.ok) {
-        return NextResponse.json({ error: dimensionsValidation.error }, { status: dimensionsValidation.status })
-      }
-
-      let transformer = sharp(input, {
-        failOn: 'error',
-        limitInputPixels: MAX_IMAGE_SOURCE_PIXELS,
-      })
-      if (width || height) {
-        const resizeOptions: ResizeOptions = {
-          width: width || undefined,
-          height: height || undefined,
-          fit: cropType === 'contain' ? 'contain' : 'cover',
-        }
-        if (cropType === 'contain') {
-          resizeOptions.background = { r: 0, g: 0, b: 0, alpha: 0 }
-        }
-        transformer = transformer.resize(resizeOptions)
-      }
-      buffer = await transformer.toBuffer()
-      if (cacheKey) {
-        void writeThumbnailCache(attachment.partitionCode, attachment.id, cacheKey, buffer).catch((cacheError) => {
-          logger.error('Thumbnail cache write failed', { err: cacheError })
-        })
-      }
-    }
-    if (!buffer) {
-      return NextResponse.json({ error: 'Failed to render image' }, { status: 500 })
-    }
-    const responseBody = new Uint8Array(buffer)
+    const responseBody = new Uint8Array(rendition.buffer)
 
     return new NextResponse(responseBody, {
       headers: {
@@ -146,6 +195,16 @@ async function readAttachmentImage(
       },
     })
   } catch (error) {
+    if (isAttachmentStorageConfigurationError(error)) throw error
+    if (isMissingStorageObjectError(error)) {
+      logger.warn('Attachment image missing from storage', {
+        attachmentId: attachment.id,
+        partitionCode: attachment.partitionCode,
+        storagePath: attachment.storagePath,
+        err: error,
+      })
+      return NextResponse.json({ error: 'File not available', code: 'STORAGE_FILE_MISSING' }, { status: 404 })
+    }
     logger.error('Image read failed', { err: error })
     return NextResponse.json({ error: 'Failed to render image' }, { status: 500 })
   }
@@ -168,11 +227,13 @@ export const openApi: OpenApiRouteDoc = {
         },
       ],
       errors: [
-        { status: 503, description: 'Attachment storage configuration rejected by policy', schema: attachmentErrorSchema },
+        { status: 503, description: 'Attachment storage configuration rejected by policy or request budget unavailable', schema: attachmentErrorSchema },
         { status: 400, description: 'Invalid parameters, missing ID, or non-image attachment', schema: attachmentErrorSchema },
         { status: 401, description: 'Unauthorized - authentication required for private partitions', schema: attachmentErrorSchema },
         { status: 403, description: 'Forbidden - insufficient permissions', schema: attachmentErrorSchema },
         { status: 404, description: 'Image not found', schema: attachmentErrorSchema },
+        { status: 422, description: 'Stored image cannot be decoded', schema: attachmentErrorSchema },
+        { status: 429, description: 'Image request budget exceeded', schema: rateLimitErrorSchema },
         { status: 500, description: 'Partition misconfigured or image rendering failed', schema: attachmentErrorSchema },
         { status: 504, description: 'Owner authorization timed out', schema: attachmentErrorSchema },
       ],

@@ -170,6 +170,26 @@ describe('Records API CRUD operations', () => {
       expect(mockDataEngine.createCustomEntityRecord).not.toHaveBeenCalled()
     })
 
+    it('rejects a value outside the configured select options before writing the record', async () => {
+      const [definition] = mockActiveCustomFieldDefs(['status'])
+      mockEm.find.mockResolvedValueOnce([{
+        ...definition,
+        kind: 'select',
+        configJson: { options: ['open', 'closed'] },
+      }])
+      const response = await POST(new Request('http://x/api/entities/records', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ entityId: 'user:qa_entity', values: { status: 'pending' } }),
+      }))
+
+      expect(response.status).toBe(400)
+      expect(await response.json()).toMatchObject({
+        fields: { cf_status: 'entities.customFields.validation.invalidOption' },
+      })
+      expect(mockDataEngine.createCustomEntityRecord).not.toHaveBeenCalled()
+    })
+
     it('rejects missing entityId with 400', async () => {
       const req = new Request('http://x/api/entities/records', {
         method: 'POST',

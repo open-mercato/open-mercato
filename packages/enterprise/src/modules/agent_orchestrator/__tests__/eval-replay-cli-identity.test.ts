@@ -49,6 +49,11 @@ function createFakeEm(seed: Map<unknown, Row[]>) {
     })
   const em = {
     fork: () => em,
+    async nativeUpdate(entity: unknown, where: Row, data: Row) {
+      const rows = storeFor(entity).filter((row) => matches(row, where))
+      for (const row of rows) Object.assign(row, data)
+      return rows.length
+    },
     async flush() {
       return undefined
     },
@@ -130,7 +135,7 @@ describe('eval replay identity for the CLI gate', () => {
     const { ctx, container } = await replayOnce('ci')
     expect(ctx.userId).toBe(PRINCIPAL_USER)
     expect(ctx.invoker).toEqual({ kind: 'user', userId: PRINCIPAL_USER })
-    expect(ctx.runAs).toEqual({ agentUserId: PRINCIPAL_USER, onBehalfOfUserId: null })
+    expect(ctx.runAs).toEqual({ agentPrincipalId: 'principal-1', agentUserId: PRINCIPAL_USER, onBehalfOfUserId: null })
 
     const entry = getAgentEntry(AGENT_ID)
     await expect(enforceAgentInvocable(container, entry!, ctx)).resolves.toBeUndefined()
@@ -144,14 +149,18 @@ describe('eval replay identity for the CLI gate', () => {
     const { ctx } = await replayOnce(OPERATOR)
     expect(ctx.userId).toBe(OPERATOR)
     expect(ctx.invoker).toEqual({ kind: 'user', userId: OPERATOR })
-    expect(ctx.runAs).toEqual({ agentUserId: PRINCIPAL_USER, onBehalfOfUserId: OPERATOR })
+    expect(ctx.runAs).toEqual({ agentPrincipalId: 'principal-1', agentUserId: PRINCIPAL_USER, onBehalfOfUserId: OPERATOR })
   })
 
   it('an API-key operator keeps its own identity and never borrows the principal as caller', async () => {
     const { ctx } = await replayOnce(API_KEY_OPERATOR)
     expect(ctx.userId).toBe(API_KEY_OPERATOR)
     expect(ctx.invoker).toEqual({ kind: 'user', userId: API_KEY_OPERATOR })
-    expect(ctx.runAs).toEqual({ agentUserId: PRINCIPAL_USER, onBehalfOfUserId: API_KEY_OPERATOR })
+    expect(ctx.runAs).toEqual({
+      agentPrincipalId: 'principal-1',
+      agentUserId: PRINCIPAL_USER,
+      onBehalfOfUserId: API_KEY_OPERATOR,
+    })
   })
 
   it("without --user and without a principal the 'ci' identity is kept and nothing is bound", async () => {

@@ -29,6 +29,7 @@ export const integrationMeta = { dependsOnModules: ['dictionaries'] }
  *   - POST   /api/entities/entities                          (runtime entity)
  *   - POST   /api/entities/definitions                       (runtime field defs)
  *   - POST   /api/entities/records                           (create + rejection)
+ *   - PUT    /api/entities/records                           (update + rejection)
  *   - GET    /api/entities/records?entityId=                 (list + rejection)
  *   - GET    /api/entities/records?entityId=&id=<recordId>   (by-id read)
  *   - DELETE /api/entities/records?entityId=&recordId=       (cleanup)
@@ -201,6 +202,20 @@ test.describe('TC-ENT-2055-RECORD-READBACK', () => {
       expect(detail!.assignee, 'multi-select listbox field').toEqual(['charlie']);
       expect(detail!.regions, 'multi dictionary field').toEqual(['north', 'south']);
       expect(detail!.description, 'multiline field').toBe('TC-ENT-2055 round-trip');
+
+      const refusedUpdate = await apiRequest(request, 'PUT', '/api/entities/records', {
+        token,
+        data: {
+          entityId: RUNTIME_ENTITY_ID,
+          recordId,
+          values: { assignee: ['alice', 'unsupported'], description: 'Should not be written' },
+        },
+      });
+      expect(refusedUpdate.status(), 'unsupported static multi-select option is rejected').toBe(400);
+      expect(await refusedUpdate.json()).toMatchObject({
+        fields: { cf_assignee: expect.any(String) },
+      });
+      expect(await readById(request, token, recordId as string)).toEqual(detail);
 
       const update = await apiRequest(request, 'PUT', '/api/entities/records', {
         token,

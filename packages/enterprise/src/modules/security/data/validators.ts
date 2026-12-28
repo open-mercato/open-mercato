@@ -22,6 +22,8 @@ export const changePasswordSchema = z.object({
   newPassword: passwordSchema,
 })
 
+export const mfaChallengeIdSchema = z.string().trim().uuid()
+
 export const mfaVerifySchema = z.object({
   challengeId: z.string().min(1),
   methodType: z.string().min(1),

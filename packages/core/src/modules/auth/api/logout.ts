@@ -5,6 +5,15 @@ import { verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { buildSafeRedirectResponse } from '@open-mercato/core/modules/auth/lib/requestRedirect'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
+import {
+  STAFF_AUTH_COOKIE_NAME,
+  STAFF_SESSION_COOKIE_NAME,
+  buildClearSessionCookieOptions,
+  getStaffAuthCookieName,
+  getStaffSessionCookieName,
+  readUniqueSessionCookieFromHeader,
+} from '@open-mercato/shared/lib/auth/cookies'
 
 type AuthTokenClaims = {
   userId: string | null
@@ -19,17 +28,6 @@ const emptyAuthTokenClaims: AuthTokenClaims = Object.freeze({
   tenantId: null,
   organizationId: null,
 })
-
-function parseCookie(req: Request, name: string): string | null {
-  const cookie = req.headers.get('cookie') || ''
-  const m = cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'))
-  if (!m) return null
-  try {
-    return decodeURIComponent(m[1])
-  } catch {
-    return null
-  }
-}
 
 function readStringClaim(payload: Record<string, unknown>, key: string): string | null {
   const value = payload[key]
@@ -53,45 +51,69 @@ function extractAuthTokenClaims(token: string | null): AuthTokenClaims {
 }
 
 export async function POST(req: Request) {
-  const sessToken = parseCookie(req, 'session_token')
+  const cookieHeader = req.headers.get('cookie') || ''
+  const sessRead = readUniqueSessionCookieFromHeader(cookieHeader, STAFF_SESSION_COOKIE_NAME, { decodeFallback: 'null' })
+  const authRead = readUniqueSessionCookieFromHeader(cookieHeader, STAFF_AUTH_COOKIE_NAME, { decodeFallback: 'null' })
+  const sessToken = sessRead.status === 'present' ? sessRead.value : null
   const authorization = (req.headers.get('authorization') || '').trim()
   const bearerToken = authorization.toLowerCase().startsWith('bearer ')
     ? authorization.slice(7).trim()
     : null
-  const authToken = bearerToken || parseCookie(req, 'auth_token')
-  if (!sessToken && !authToken) return buildSafeRedirectResponse(req, '/login', 303)
-  const claims = extractAuthTokenClaims(authToken)
+  const authToken = bearerToken || (authRead.status === 'present' ? authRead.value : null)
+  const hasAnySessionCredential = Boolean(bearerToken) || sessRead.status !== 'missing' || authRead.status !== 'missing'
+  if (!hasAnySessionCredential) return buildSafeRedirectResponse(req, '/login', 303)
+  const accessClaims = extractAuthTokenClaims(authToken)
+  let refreshClaims: AuthTokenClaims | null = null
   let sessionRevoked = false
-  if (sessToken || claims.sessionId) {
+  if (sessToken || accessClaims.sessionId) {
     try {
       const c = await createRequestContainer()
       const auth = c.resolve<AuthService>('authService')
-      if (claims.sessionId) {
-        await auth.deleteSessionById(claims.sessionId)
+      if (!accessClaims.userId && sessToken) {
+        try {
+          const refreshSession = await auth.refreshFromSessionToken(sessToken)
+          if (refreshSession) {
+            refreshClaims = {
+              userId: refreshSession.user.id,
+              sessionId: refreshSession.session.id,
+              tenantId: refreshSession.user.tenantId ?? null,
+              organizationId: refreshSession.user.organizationId ?? null,
+            }
+          }
+        } catch (error) {
+          getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.logout_identity_failed' })
+        }
       }
-      if (sessToken) {
-        await auth.deleteSessionByToken(sessToken)
+      if (accessClaims.sessionId) {
+        await auth.deleteSessionById(accessClaims.sessionId)
       }
-      sessionRevoked = true
+      if (sessToken && refreshClaims) {
+        sessionRevoked = await auth.deleteSessionByTokenWithResult(sessToken)
+      } else {
+        if (sessToken) await auth.deleteSessionByToken(sessToken)
+        sessionRevoked = true
+      }
     } catch (error) {
       getTelemetryRuntime()?.reportError(error, { module: 'auth', code: 'auth.logout_revoke_failed' })
     }
   }
-  if (claims.userId) {
+  const claims = refreshClaims ?? accessClaims
+  if (claims.userId && (!refreshClaims || sessionRevoked)) {
+    const scope = { tenantId: claims.tenantId, organizationId: claims.organizationId }
     void emitAuthEvent('auth.logout', {
       id: claims.userId,
-      tenantId: claims.tenantId,
-      organizationId: claims.organizationId,
+      ...scope,
       sessionId: claims.sessionId,
       sessionRevoked,
       at: new Date().toISOString(),
-    }, { persistent: true }).catch(() => undefined)
+    }, { persistent: true, ...scope }).catch(() => undefined)
   }
   const res = buildSafeRedirectResponse(req, '/login', 303)
-  res.cookies.set('auth_token', '', { path: '/', maxAge: 0 })
-  res.cookies.set('session_token', '', { path: '/', maxAge: 0 })
-  res.cookies.set('om_selected_org', '', { path: '/', maxAge: 0 })
-  res.cookies.set('om_selected_tenant', '', { path: '/', maxAge: 0 })
+  const clearOptions = buildClearSessionCookieOptions()
+  res.cookies.set(getStaffAuthCookieName(), '', clearOptions)
+  res.cookies.set(getStaffSessionCookieName(), '', clearOptions)
+  res.cookies.set(SELECTED_ORGANIZATION_COOKIE, '', { path: '/', maxAge: 0 })
+  res.cookies.set(SELECTED_TENANT_COOKIE, '', { path: '/', maxAge: 0 })
   return res
 }
 

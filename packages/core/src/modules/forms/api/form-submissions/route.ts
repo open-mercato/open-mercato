@@ -14,7 +14,8 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
-import { SubmissionService } from '../../services/submission-service'
+import { executeSubmissionCommand, submissionContext } from '../../lib/submission-commands'
+import type { SubmissionService } from '../../services/submission-service'
 import {
   resolvePrefillSeed,
   type PrefillResolver,
@@ -96,9 +97,10 @@ export async function POST(req: NextRequest) {
       prefill = null
     }
 
-    const view = await service.start({
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
+    const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
+    const ctx = submissionContext(container, req, { ...scope, source: 'customer', principal: auth.sub })
+    const view = await executeSubmissionCommand(ctx, 'start', {
+      ...scope,
       formKey: parsed.data.form_key,
       subjectType: parsed.data.subject_type,
       subjectId: parsed.data.subject_id,

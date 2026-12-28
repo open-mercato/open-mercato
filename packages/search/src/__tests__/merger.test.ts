@@ -43,7 +43,7 @@ describe('merger', () => {
           createResult({
             source: 'fulltext',
             score: 0.9,
-            presenter: { title: 'Acme Corp', badge: 'Company' },
+            presenter: { title: 'Acme Corp', subtitle: 'Company' },
             url: '/backend/customers/record-1',
             links: [{ href: '/backend/customers/record-1/edit', label: 'Edit' }],
           }),
@@ -59,7 +59,7 @@ describe('merger', () => {
       expect(merged).toHaveLength(1)
       expect(merged[0]).toMatchObject({
         source: 'tokens',
-        presenter: { title: 'Acme Corp', badge: 'Company' },
+        presenter: { title: 'Acme Corp', subtitle: 'Company' },
         url: '/backend/customers/record-1',
         links: [{ href: '/backend/customers/record-1/edit', label: 'Edit' }],
       })

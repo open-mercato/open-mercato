@@ -1,3 +1,4 @@
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -15,6 +16,7 @@ import { StaffTimeEntry, StaffTimeEntrySegment } from '../../../../../../data/en
 import { staffTimeEntrySegmentUpdateSchema } from '../../../../../../data/validators'
 import { assertTimeEntryUnlocked } from '../../../../../../commands/timesheets-entries'
 import { getOwnStaffMemberIds } from '../../../../../../lib/staffMemberResolver'
+import { assertTimeEntrySegmentRangeOrdered } from '../../../../../../lib/timesheets/timeEntrySegmentRange'
 import { emitStaffEvent } from '../../../../../../events'
 import { runTimesheetInterceptors } from '../../../../_shared/withTimesheetInterceptors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -160,6 +162,15 @@ export async function PATCH(req: Request) {
 
       assertTimeEntryUnlocked(lockedEntry, translate)
 
+      if (parsed.data.startedAt !== undefined || parsed.data.endedAt !== undefined) {
+        assertTimeEntrySegmentRangeOrdered(
+          parsed.data.startedAt ?? lockedSegment.startedAt,
+          parsed.data.endedAt !== undefined ? parsed.data.endedAt : lockedSegment.endedAt,
+          parsed.data.endedAt === undefined ? 'startedAt' : 'endedAt',
+          translate,
+        )
+      }
+
       if (parsed.data.startedAt !== undefined) {
         lockedSegment.startedAt = parsed.data.startedAt
       }
@@ -198,7 +209,7 @@ export async function PATCH(req: Request) {
     timeEntryId: updatedSegment.timeEntryId,
     tenantId,
     organizationId,
-  }, { persistent: true }).catch((err) => {
+  }, { persistent: true, ...organizationEventScope({ tenantId, organizationId }) }).catch((err) => {
     logger.error('staff.timesheets emit time_entry_segment.updated failed', { err })
   })
 
@@ -245,7 +256,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Segment updated successfully', schema: segmentResponseSchema },
       ],
       errors: [
-        { status: 400, description: 'Invalid payload or missing segment id', schema: errorSchema },
+        { status: 400, description: 'Invalid payload, missing segment id, or an endedAt earlier than startedAt', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 404, description: 'Segment not found', schema: errorSchema },
       ],

@@ -190,6 +190,32 @@ export function MutationResultCard(props: MutationResultCardProps) {
     )
   }
 
+  // A lost claim race (`invalid_status` returned by confirm after another
+  // actor or TTL expiry already resolved the row) is not an execution error:
+  // surface the server's localized message in a warning alert without the
+  // misleading "Fix with AI" retry button.
+  if (result?.error?.code === 'invalid_status') {
+    const resolvedMessage =
+      result.error.message?.trim() ||
+      t(
+        'ai_assistant.chat.mutation_cards.confirmation.invalidStatusBody',
+        'This action has already been confirmed, cancelled, or executed.',
+      )
+    return (
+      <Alert status="warning" data-ai-mutation-result="already-resolved">
+        <AlertTitle>
+          {t(
+            'ai_assistant.chat.mutation_cards.confirmation.invalidStatusTitle',
+            'Action already resolved',
+          )}
+        </AlertTitle>
+        <div className="text-sm leading-relaxed">
+          <p>{resolvedMessage}</p>
+        </div>
+      </Alert>
+    )
+  }
+
   // Render the failure alert when the action is in a failure status OR when
   // the dispatcher already captured an `executionResult.error` (the row may
   // not yet have transitioned out of `executing` in the polling snapshot,

@@ -77,7 +77,8 @@ import { crudFormExtensionSpotId } from '@open-mercato/shared/modules/widgets/ex
 import { useSalesChannelsEnabled } from '../useSalesChannelsEnabled'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { SalesOrderDraftLines, createSalesOrderLineDraft, type SalesOrderLineDraft } from './SalesOrderDraftLines'
-import { normalizeAddressDraft } from './normalizeAddressDraft'
+import { SalesDocumentNoteField } from './SalesDocumentNoteField'
+import { customerAddressInput, normalizeAddressDraft } from './normalizeAddressDraft'
 import { asAddressValues, selectAddressValuesForCopy } from './addressCustomValueClient'
 
 const logger = createLogger('sales')
@@ -139,6 +140,9 @@ export type SalesDocumentFormValues = {
 } & Record<string, unknown>
 
 type InboxPreFill = {
+  creationKey?: string
+  beforeCreate?: () => Promise<void>
+  createFailed?: (error: unknown) => Promise<void>
   customerEntityId?: string
   currencyCode?: string
   channelId?: string
@@ -769,6 +773,7 @@ function BillingAddressSectionField({ values, setFormValue, t, customersEnabled,
                 t={t}
                 onChange={(next) => updateValue('billingAddressDraft', next)}
                 hidePrimaryToggle
+                showRecipientNameField
                 showPhoneField
                 showTaxIdField
                 addressTypesEnabled={customersEnabled}
@@ -794,9 +799,28 @@ function CustomerGroupComponent({ values, setValue, t, customersEnabled, custome
   const emailValue = typeof values.customerEmail === 'string' ? values.customerEmail : ''
   const emailFieldId = React.useId()
   const nameFieldId = React.useId()
-  // The e-mail the form filled in from the picked customer. Clearing that customer takes
-  // it away again, so the duplicate check does not offer the customer the user just removed.
-  const autoFilledEmailRef = React.useRef<string | null>(null)
+  const emailRevision = React.useRef(0)
+  const manualRecipient = React.useRef(false)
+  React.useEffect(() => () => { emailRevision.current += 1 }, [])
+
+  const selectCustomer = (next: string | null, option?: Pick<CustomerOption, 'primaryEmail' | 'kind'>) => {
+    if (next === values.customerEntityId) return
+    const revision = ++emailRevision.current
+    resetAddressFormState(setValue)
+    setValue('customerEntityId', next)
+    const email = option?.primaryEmail?.trim()
+    if (next || !manualRecipient.current) setValue('customerEmail', email || '')
+    manualRecipient.current = false
+    if (next && !email) {
+      void fetchCustomerEmail(next, option?.kind).then((email) => {
+        if (email && emailRevision.current === revision) setValue('customerEmail', email)
+      })
+    }
+    loadAddresses(next).then((addresses) => {
+      const primary = addresses.find((address) => address.isPrimary)
+      if (primary) setValue('shippingAddressId', primary.id)
+    }).catch((err) => { logger.error('sales.documents.autoSelectAddress', { err }) })
+  }
   const { duplicate, checking } = useEmailDuplicateCheck(emailValue, {
     disabled: !customersEnabled,
     debounceMs: 400,
@@ -807,44 +831,7 @@ function CustomerGroupComponent({ values, setValue, t, customersEnabled, custome
       {customersEnabled && <div className="space-y-3">
         <LookupSelect
           value={typeof values.customerEntityId === 'string' ? values.customerEntityId : null}
-          onChange={(next) => {
-            if (next !== values.customerEntityId) {
-              resetAddressFormState(setValue)
-            }
-            setValue('customerEntityId', next)
-            if (!next) {
-              if (autoFilledEmailRef.current && autoFilledEmailRef.current === values.customerEmail) {
-                setValue('customerEmail', '')
-              }
-              autoFilledEmailRef.current = null
-            }
-            loadAddresses(next).then((addrs) => {
-              const primary = addrs.find((addr) => addr.isPrimary)
-              if (primary) {
-                setValue('shippingAddressId', primary.id)
-              }
-            }).catch((err) => { logger.error('sales.documents.autoSelectAddress', { err }) })
-            if (next) {
-              const match = customers.find((entry) => entry.id === next)
-              const possibleEmail =
-                typeof match?.primaryEmail === 'string' && match.primaryEmail.length
-                  ? match.primaryEmail
-                  : null
-              if (possibleEmail) {
-                autoFilledEmailRef.current = possibleEmail
-                setValue('customerEmail', possibleEmail)
-              } else {
-                fetchCustomerEmail(next, match?.kind)
-                  .then((email) => {
-                    if (email) {
-                      autoFilledEmailRef.current = email
-                      setValue('customerEmail', email)
-                    }
-                  })
-                  .catch(() => {})
-              }
-            }
-          }}
+          onChange={(next) => selectCustomer(next, customers.find(entry => entry.id === next))}
           fetchItems={async (query) => {
             const options = await loadCustomers(query)
             return options.map<LookupSelectItem>((opt) => ({
@@ -877,18 +864,7 @@ function CustomerGroupComponent({ values, setValue, t, customersEnabled, custome
                   }
                   return [next, ...prev]
                 })
-                setValue('customerEntityId', id)
-                resetAddressFormState(setValue)
-                loadAddresses(id).then((addrs) => {
-                  const primary = addrs.find((addr) => addr.isPrimary)
-                  if (primary) {
-                    setValue('shippingAddressId', primary.id)
-                  }
-                }).catch((err) => { logger.error('sales.documents.autoSelectAddress', { err }) })
-                if (email && !values.customerEmail) {
-                  autoFilledEmailRef.current = email
-                  setValue('customerEmail', email)
-                }
+                selectCustomer(id, { kind, primaryEmail: !values.customerEntityId && emailValue ? emailValue : email })
               }}
             />
           }
@@ -916,7 +892,11 @@ function CustomerGroupComponent({ values, setValue, t, customersEnabled, custome
         <EmailInput
           id={emailFieldId}
           value={emailValue}
-          onChange={(event) => setValue('customerEmail', event.target.value)}
+          onChange={(event) => {
+            emailRevision.current += 1
+            manualRecipient.current = true
+            setValue('customerEmail', event.target.value)
+          }}
           placeholder={t('sales.documents.form.email.placeholder', 'Email used for the document')}
           spellCheck={false}
         />
@@ -929,6 +909,7 @@ function CustomerGroupComponent({ values, setValue, t, customersEnabled, custome
               <LinkButton
                 type="button"
                 onClick={() => {
+                  emailRevision.current += 1
                   setValue('customerEntityId', duplicate.id)
                   resetAddressFormState(setValue)
                   loadAddresses(duplicate.id)
@@ -1063,7 +1044,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         const item = call.result.items[0]
         const email =
           (typeof item?.primary_email === 'string' && item.primary_email) ||
-          (typeof (item as any)?.primaryEmail === 'string' && (item as any).primaryEmail) ||
+          (typeof item?.primaryEmail === 'string' && item.primaryEmail) ||
           null
         if (email) {
           setCustomers((prev) =>
@@ -1175,6 +1156,8 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
             postalCode: typeof item.postal_code === 'string' ? item.postal_code : null,
             country: typeof item.country === 'string' ? item.country : null,
             companyName: typeof item.company_name === 'string' ? item.company_name : null,
+            recipientName: typeof item.recipient_name === 'string' ? item.recipient_name : null,
+            phone: typeof item.phone === 'string' ? item.phone : null,
           }
           const name = typeof item.name === 'string' ? item.name.trim() : ''
           const summary = formatAddressString(value, addressFormat)
@@ -1256,7 +1239,9 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
     let cancelled = false
     async function fetchAddressFormat() {
       try {
-        const call = await apiCall<{ addressFormat?: string }>('/api/customers/settings/address-format')
+        const call = await apiCall<{ addressFormat?: string }>('/api/customers/settings/address-format', {
+          headers: { 'x-om-forbidden-redirect': '0' },
+        })
         const format = typeof call.result?.addressFormat === 'string' ? call.result.addressFormat : null
         if (!cancelled && (format === 'street_first' || format === 'line_first')) {
           setAddressFormat(format)
@@ -1290,8 +1275,10 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
     [],
   )
 
-  // The order lines card only exists for orders; CrudForm cannot read the live
+  // Inbox quotes also submit the reviewed lines. CrudForm cannot read the live
   // document kind from its own values, so the toggle mirrors it here.
+  const linkedToInbox = Boolean(inboxPreFill?.creationKey)
+  const hasPrefilledComments = typeof inboxPreFill?.comments === 'string' && inboxPreFill.comments.length > 0
   const [documentKindState, setDocumentKindState] = React.useState<DocumentKind>(initialKind === 'order' ? 'order' : 'quote')
 
   const fields = React.useMemo<CrudField[]>(() => [
@@ -1312,6 +1299,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
                   <Button
                     key={kind}
                     type="button"
+                    disabled={linkedToInbox && current !== kind}
                     variant={current === kind ? 'default' : 'ghost'}
                     onClick={() => {
                       setValue(kind)
@@ -1478,6 +1466,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
                   t={t}
                   onChange={(next) => updateValue('shippingAddressDraft', next)}
                   hidePrimaryToggle
+                  showRecipientNameField
                   showPhoneField
                   showTaxIdField
                   addressTypesEnabled={customersEnabled}
@@ -1530,19 +1519,38 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         />
       ),
     },
-    {
-      id: 'comments',
-      label: t('sales.documents.form.comments', 'Comments'),
-      type: 'textarea',
-    },
+    hasPrefilledComments
+      ? {
+          id: 'comments',
+          label: t('sales.documents.form.comments', 'Document note'),
+          type: 'custom',
+          description: t(
+            'sales.documents.form.comments.description',
+            'Saved with this document and editable in Details. Use Team notes for dated notes.'
+          ),
+          component: (props) => <SalesDocumentNoteField {...props} t={t} />,
+        }
+      : {
+          id: 'comments',
+          label: t('sales.documents.form.comments', 'Document note'),
+          type: 'richtext',
+          editor: 'uiw',
+          description: t(
+            'sales.documents.form.comments.description',
+            'Saved with this document and editable in Details. Use Team notes for dated notes.'
+          ),
+        },
     {
       id: 'lines',
       label: '',
       type: 'custom',
       rendersOwnError: true,
-      component: ({ value, error, values, setValue }) => values?.documentKind === 'order' ? (
+      component: ({ value, error, values, setValue }) => values && (values.documentKind === 'order' || linkedToInbox) ? (
         <SalesOrderDraftLines
+          helpText={values.documentKind === 'quote' ? t('inbox_ops.quote.review_lines', 'Review the lines before creating the quote.') : undefined}
           currencyCode={typeof values.currencyCode === 'string' ? values.currencyCode : defaultCurrency}
+          customerId={typeof values.customerEntityId === 'string' ? values.customerEntityId : null}
+          channelId={typeof values.channelId === 'string' ? values.channelId : null}
           organizationId={organizationId ?? null}
           tenantId={tenantId ?? null}
           lines={Array.isArray(value) ? value as SalesOrderLineDraft[] : []}
@@ -1565,6 +1573,8 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
     customersEnabled,
     currencyLabels,
     defaultCurrency,
+    hasPrefilledComments,
+    linkedToInbox,
     organizationId,
     tenantId,
     fetchCurrencyOptions,
@@ -1633,7 +1643,8 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         return createSalesOrderLineDraft({
           kind: item.kind || (item.productId ? 'product' : 'service'),
           productId: typeof item.productId === 'string' ? item.productId : undefined,
-          productVariantId: typeof item.productVariantId === 'string' ? item.productVariantId : undefined,
+          productVariantId: typeof item.productVariantId === 'string' ? item.productVariantId
+            : typeof item.variantId === 'string' ? item.variantId : undefined,
           name: item.productName || item.name || `Line ${index + 1}`,
           quantity: Number.isFinite(quantity) ? quantity : 1,
           currencyCode: inboxPreFill?.currencyCode || defaultCurrency,
@@ -1692,10 +1703,13 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         }
         payload[documentKind === 'order' ? 'orderNumber' : 'quoteNumber'] = documentNumber
       }
-      if (documentKind === 'order') {
+      if (inboxPreFill?.creationKey) payload.creationKey = inboxPreFill.creationKey
+      if (documentKind === 'order' || linkedToInbox) {
         const lines = Array.isArray(base.lines) ? base.lines : []
-        if (lines.length === 0) {
-          const message = t('sales.orders.linesRequired', 'Add at least one line item before creating the order.')
+        if (lines.length === 0 && (documentKind === 'order' || inboxPreFill?.lineItems?.length)) {
+          const message = documentKind === 'order'
+            ? t('sales.orders.linesRequired', 'Add at least one line item before creating the order.')
+            : t('inbox_ops.quote.lines_required', 'Add at least one line item before creating the quote.')
           throw withErrorFocusTarget(createCrudFormError(message, { lines: message }), linesErrorRef)
         }
         payload.lines = lines.map((line) => {
@@ -1765,41 +1779,22 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         throw createCrudFormError(t('entities.customFields.errors.validation', 'Please fix validation errors'), invalidAddressInputs)
       }
 
+      await inboxPreFill?.beforeCreate?.()
       try {
         let shippingId = payload.shippingAddressId as string | undefined
         let billingId = payload.billingAddressId as string | undefined
         if (customersEnabled && base.customerEntityId && shippingSnapshot && base.saveShippingAddress) {
-          const res = await createCrud<{ id?: string }>('customers/addresses', {
-            entityId: base.customerEntityId,
-            addressLine1: shippingSnapshot.addressLine1 ?? shippingSnapshot.name ?? 'Address',
-            name: shippingSnapshot.name ?? undefined,
-            addressLine2: shippingSnapshot.addressLine2 ?? undefined,
-            buildingNumber: shippingSnapshot.buildingNumber ?? undefined,
-            flatNumber: shippingSnapshot.flatNumber ?? undefined,
-            city: shippingSnapshot.city ?? undefined,
-            region: shippingSnapshot.region ?? undefined,
-            postalCode: shippingSnapshot.postalCode ?? undefined,
-            country: shippingSnapshot.country ?? undefined,
-            purpose: shippingSnapshot.purpose ?? undefined,
-            isPrimary: shippingSnapshot.isPrimary ?? undefined,
-          })
+          const res = await createCrud<{ id?: string }>(
+            'customers/addresses',
+            customerAddressInput(base.customerEntityId, shippingSnapshot, t('sales.documents.detail.addresses.itemLabel')),
+          )
           if (res?.result?.id) shippingId = res.result.id
         }
         if (customersEnabled && base.customerEntityId && billingSnapshot && base.saveBillingAddress) {
-          const res = await createCrud<{ id?: string }>('customers/addresses', {
-            entityId: base.customerEntityId,
-            addressLine1: billingSnapshot.addressLine1 ?? billingSnapshot.name ?? 'Address',
-            name: billingSnapshot.name ?? undefined,
-            addressLine2: billingSnapshot.addressLine2 ?? undefined,
-            buildingNumber: billingSnapshot.buildingNumber ?? undefined,
-            flatNumber: billingSnapshot.flatNumber ?? undefined,
-            city: billingSnapshot.city ?? undefined,
-            region: billingSnapshot.region ?? undefined,
-            postalCode: billingSnapshot.postalCode ?? undefined,
-            country: billingSnapshot.country ?? undefined,
-            purpose: billingSnapshot.purpose ?? undefined,
-            isPrimary: billingSnapshot.isPrimary ?? undefined,
-          })
+          const res = await createCrud<{ id?: string }>(
+            'customers/addresses',
+            customerAddressInput(base.customerEntityId, billingSnapshot, t('sales.documents.detail.addresses.itemLabel')),
+          )
           if (res?.result?.id) billingId = res.result.id
         }
         if (!base.useCustomShipping && shippingId) payload.shippingAddressId = shippingId
@@ -1819,8 +1814,9 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
           throw createCrudFormError(t('sales.documents.form.errors.id', 'Document id missing after create.'))
         }
         flash(t('sales.documents.form.success', 'Sales document created.'), 'success')
-        onCreated({ id: newId, kind: documentKind })
+        await onCreated({ id: newId, kind: documentKind })
       } catch (err) {
+        await inboxPreFill?.createFailed?.(err)
         const { fieldErrors } = normalizeCrudServerError(err)
         if (fieldErrors) {
           const generic = getAddressCustomFieldErrors(addressCustomFields.target, err)
@@ -1841,7 +1837,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
         throw createCrudFormError(t('sales.documents.form.errors.submit', 'Failed to create document.'))
       }
     },
-    [addressCustomFields, addressOptions, canEditDocumentNumber, customersEnabled, onCreated, t],
+    [addressCustomFields, addressOptions, canEditDocumentNumber, customersEnabled, inboxPreFill, linkedToInbox, onCreated, t],
   )
 
   const cancelHref = initialKind === 'order' ? '/backend/sales/orders' : '/backend/sales/quotes'
@@ -1858,7 +1854,7 @@ function ScopedSalesDocumentForm({ onCreated, isSubmitting = false, initialKind,
       submitLabel={t('sales.documents.form.submit', 'Create')}
       cancelHref={cancelHref}
       onSubmit={handleSubmit}
-      hiddenGroupIds={documentKindState === 'order' ? undefined : ['lines']}
+      hiddenGroupIds={documentKindState === 'order' || linkedToInbox ? undefined : ['lines']}
     />
   )
 }

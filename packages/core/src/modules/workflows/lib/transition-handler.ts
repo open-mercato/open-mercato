@@ -12,7 +12,6 @@
 
 import { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
-import { reportError } from '@open-mercato/telemetry'
 import {
   WorkflowInstance,
   WorkflowEvent,
@@ -24,7 +23,9 @@ import type { ActivityDefinition } from './activity-executor'
 import * as stepHandler from './step-handler'
 import { findDefinitionForInstance } from './find-definition'
 import { resolveDefinitionInterpolationMode } from './interpolation-pipeline'
+import { reportErrorSafely } from './report-error-safely'
 import { buildSetVariableContextPatch, isSetVariableOutput } from './set-variable'
+import { isReservedTaskFieldName } from './task-form-schema'
 import {
   resolveStepFailureHandling,
   type StepFailureHandling,
@@ -139,6 +140,8 @@ export interface TransitionExecutionResult {
   }
   activitiesExecuted?: activityExecutor.ActivityExecutionResult[]
   error?: string
+  /** The failed step's `StepExecutionResult.details`, when it carries any. */
+  details?: unknown
   errorCode?: activityExecutor.ActivityExecutionResult['errorCode']
   // Error routing (spec 5.9). Set only when the failure carries error handling
   // the executor must apply: `errorRoute` names the wired error transition to
@@ -149,6 +152,11 @@ export interface TransitionExecutionResult {
   parkForAttention?: boolean
   // Definition-level handler step to jump to before failing (spec 5.9).
   errorHandlerStepId?: string
+  // True when the cursor already advanced and the target step itself failed:
+  // the run sits AT that failed step, so the caller must apply the failure
+  // contract (`handleTransitionFailure`) instead of merely reporting it.
+  // Absent on every failure that leaves the cursor where it was.
+  stepExecutionFailed?: boolean
 }
 
 export class TransitionError extends Error {
@@ -632,7 +640,14 @@ export async function executeTransitionForToken(
             )
           } else {
             const key = result.activityName || result.activityType
-            activityOutputs[key] = result.output
+            if (
+              !isReservedTaskFieldName(key) &&
+              key !== '__proto__' &&
+              key !== 'constructor' &&
+              key !== 'prototype'
+            ) {
+              activityOutputs[key] = result.output
+            }
           }
         }
       })
@@ -679,10 +694,49 @@ export async function executeTransitionForToken(
         organizationId: instance.organizationId,
       })
 
+      // Outside an enclosing transaction (e.g. signal/task/timer/condition
+      // handlers), an async job enqueued above may finish and see the
+      // pre-flush RUNNING status before `em.flush()` commits
+      // WAITING_FOR_ACTIVITIES. Reconcile once now that the wait state is
+      // persisted; the pessimistic lock ensures only one caller resumes.
+      const hasTransactionProbe =
+        typeof (em as { isInTransaction?: unknown }).isInTransaction === 'function' ||
+        typeof (em as { getContext?: unknown }).getContext === 'function'
+      const inTransaction =
+        typeof (em as { isInTransaction?: () => boolean }).isInTransaction === 'function'
+          ? (em as { isInTransaction: () => boolean }).isInTransaction()
+          : Boolean(
+              (em as { getContext?: (create?: boolean) => { getTransactionContext?: () => unknown } | undefined })
+                .getContext?.(false)?.getTransactionContext?.(),
+            )
+      let pausedForActivities = true
+      if (hasTransactionProbe && !inTransaction && pendingJobIds.length > 0) {
+        const { reconcileWorkflowAfterActivities } = await import('./workflow-executor')
+        const reconcile = await reconcileWorkflowAfterActivities(
+          em,
+          container,
+          instance.id,
+          branchInstanceId,
+        )
+        pausedForActivities = !reconcile.waitCleared && reconcile.outcome !== 'not_waiting'
+        if (reconcile.error !== undefined) {
+          logger.error('Failed to reconcile async activities after parking transition', {
+            instanceId: instance.id,
+            branchInstanceId,
+            waitCleared: reconcile.waitCleared,
+            err: reconcile.error,
+          })
+          reportErrorSafely(reconcile.error, {
+            module: 'workflows',
+            code: 'workflows.async_activity_reconcile_failed',
+          })
+        }
+      }
+
       // Return WITHOUT executing step
       return {
         success: true,
-        pausedForActivities: true,
+        pausedForActivities,
         nextStepId: toStepId,
         conditionsEvaluated: {
           preConditions: true,
@@ -750,8 +804,10 @@ export async function executeTransitionForToken(
         return {
           success: false,
           error: stepExecutionResult.error || 'Step execution failed',
+          ...(stepExecutionResult.details !== undefined ? { details: stepExecutionResult.details } : {}),
           ...(stepExecutionResult.errorCode ? { errorCode: stepExecutionResult.errorCode } : {}),
           ...buildFailureRouting(failureHandling, toStepId),
+          stepExecutionFailed: true,
         }
       }
     }
@@ -1013,7 +1069,7 @@ async function evaluateNamedTransitionRules(
     return { allowed: errors.length === 0, executedRules, errors: errors.length ? errors : undefined }
   } catch (error) {
     logger.error(isPreCondition ? 'Error evaluating pre-conditions' : 'Error evaluating post-conditions', { err: error })
-    reportError(error, { module: 'workflows', code: 'workflows.named_transition_rule_failed' })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.named_transition_rule_failed' })
     return {
       allowed: false,
       executedRules: [],

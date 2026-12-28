@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import de from '../modules/onboarding/i18n/de.json'
 import en from '../modules/onboarding/i18n/en.json'
 import es from '../modules/onboarding/i18n/es.json'
+import ko from '../modules/onboarding/i18n/ko.json'
 import pl from '../modules/onboarding/i18n/pl.json'
 
 type LocaleMessages = Record<string, string>
@@ -9,48 +12,68 @@ const locales: Record<string, LocaleMessages> = {
   de: de as LocaleMessages,
   en: en as LocaleMessages,
   es: es as LocaleMessages,
+  ko: ko as LocaleMessages,
   pl: pl as LocaleMessages,
 }
 
 const consentKeys = ['onboarding.form.marketingLabel', 'demoFeedback.form.marketingLabel']
-const controllerName = 'Open Mercato sp. z o.o.'
-const supersededController = 'CT Tornado'
-const registrationIdentifiers = ['0001253104', 'PL8982336029', '545230330']
-const shareCapitalByLocale: Record<string, string> = {
-  de: '80.000,00 PLN',
-  en: 'PLN 80,000.00',
-  es: '80.000,00 PLN',
-  pl: '80 000,00 zł',
-}
+const forbiddenVendorMarkers = [
+  'Open Mercato sp. z o.o.',
+  '오픈 메르카토 sp. z o.o.',
+  'CT Tornado',
+  'catchthetornado',
+  '0001253104',
+  'PL8982336029',
+  '545230330',
+  'Wyspa Słodowa',
+  '80,000.00',
+  '80.000,00',
+  '80 000,00',
+]
 
-describe('marketing consent controller identity', () => {
+describe('marketing consent neutral defaults across all shipped locales', () => {
   for (const [locale, messages] of Object.entries(locales)) {
     describe(locale, () => {
       for (const key of consentKeys) {
-        it(`names the current controller in ${key}`, () => {
+        it(`tokenizes controller name and omits vendor identity in ${key}`, () => {
           const label = messages[key]
           expect(typeof label).toBe('string')
-          expect(label).toContain(controllerName)
-          expect(label).not.toContain(supersededController)
+          expect(label).toContain('{controllerName}')
+          expect(label).toContain('{termsLink}')
+          expect(label).toContain('{privacyLink}')
+          for (const marker of forbiddenVendorMarkers) {
+            expect(label).not.toContain(marker)
+          }
         })
       }
 
-      it('discloses the controller registration details', () => {
+      it('provides a neutral controllerFallback without vendor identity', () => {
+        const fallback = messages['onboarding.form.controllerFallback']
+        expect(typeof fallback).toBe('string')
+        expect(fallback.trim().length).toBeGreaterThan(0)
+        for (const marker of forbiddenVendorMarkers) {
+          expect(fallback).not.toContain(marker)
+        }
+      })
+
+      it('uses a neutral tokenized legalEntity disclosure template without vendor details', () => {
         const disclosure = messages['onboarding.form.legalEntity']
         expect(typeof disclosure).toBe('string')
-        expect(disclosure).toContain(controllerName)
-        for (const identifier of registrationIdentifiers) {
-          expect(disclosure).toContain(identifier)
+        expect(disclosure).toContain('{details}')
+        for (const marker of forbiddenVendorMarkers) {
+          expect(disclosure).not.toContain(marker)
         }
-        expect(disclosure).toContain(shareCapitalByLocale[locale])
       })
     })
   }
 
-  it('keeps the legal entity disclosure present in every shipped locale', () => {
-    const missing = Object.entries(locales)
-      .filter(([, messages]) => !messages['onboarding.form.legalEntity'])
-      .map(([locale]) => locale)
-    expect(missing).toEqual([])
+  it('contains no hardcoded vendor entity strings in OnboardingPageClient.tsx', () => {
+    const source = readFileSync(
+      resolve(__dirname, '../modules/onboarding/frontend/onboarding/OnboardingPageClient.tsx'),
+      'utf8',
+    )
+    for (const marker of forbiddenVendorMarkers) {
+      expect(source).not.toContain(marker)
+    }
   })
 })

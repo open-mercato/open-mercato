@@ -1,17 +1,20 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import { registerCommand, type CommandHandler, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { Message, MessageObject, MessageRecipient } from '../data/entities'
 import { emitMessagesEvent } from '../events'
 import { MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND } from '../lib/constants'
 import {
   findResolvedMessageActionById,
+  hasDisallowedMessageActionCommand,
   isMessageSafeCommandId,
   isTerminalMessageAction,
   resolveActionCommandInput,
@@ -19,6 +22,10 @@ import {
   resolveMessageActionData,
 } from '../lib/actions'
 import { getMessageType } from '../lib/message-types-registry'
+import {
+  resolveMessageObjectPresentationWithVisibility,
+  resolveMessageViewerFeatures,
+} from '../lib/objectPresentation'
 import { assertOrganizationAccess, type MessageScopeInput } from './shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -87,6 +94,7 @@ async function requireActionTarget(em: EntityManager, input: RecordTerminalActio
   )
   if (!message) throw new Error('Message not found')
   assertOrganizationAccess(input as MessageScopeInput, message)
+  if (message.isDraft) throw new Error('Access denied')
 
   const recipient = await em.findOne(MessageRecipient, {
     messageId: input.messageId,
@@ -111,6 +119,7 @@ async function requireActionMessage(em: EntityManager, input: ExecuteActionInput
   )
   if (!message) throw new Error('Message not found')
   assertOrganizationAccess(input as MessageScopeInput, message)
+  if (message.isDraft) throw new Error('Access denied')
   const recipient = await em.findOne(MessageRecipient, {
     messageId: input.messageId,
     recipientUserId: input.userId,
@@ -127,6 +136,71 @@ function snapshotActionState(message: Message): ActionStateSnapshot {
     actionTakenAt: toIso(message.actionTakenAt),
     actionResult: message.actionResult ?? null,
   }
+}
+
+async function isTargetCommandUndoable(commandId: string): Promise<boolean> {
+  const trimmed = commandId.trim()
+  if (!trimmed || !isMessageSafeCommandId(trimmed)) return false
+  try {
+    const handler = commandRegistry.get(trimmed) ?? await commandRegistry.load(trimmed)
+    return Boolean(handler && handler.isUndoable !== false && typeof handler.undo === 'function')
+  } catch (err) {
+    logger.warn('Failed to resolve command handler while checking terminal action undoability', {
+      commandId: trimmed,
+      err,
+    })
+    getTelemetryRuntime()?.reportError(
+      err instanceof Error ? err : new Error('[internal] Failed to resolve terminal action command handler'),
+      {
+        module: 'messages',
+        code: 'messages.terminal_action_undoability_lookup_failed',
+        attributes: { commandId: trimmed },
+      },
+    )
+    return false
+  }
+}
+
+async function isTerminalActionUndoable(
+  em: EntityManager,
+  message: Message,
+  actionId: string,
+): Promise<boolean> {
+  const objects = await em.find(MessageObject, { messageId: message.id })
+  const action = findResolvedMessageActionById(message, objects, actionId)
+  if (!action) return false
+  if (hasDisallowedMessageActionCommand(action)) return false
+  if (typeof action.commandId === 'string' && action.commandId.trim().length > 0) {
+    return isTargetCommandUndoable(action.commandId)
+  }
+  return typeof action.href === 'string' && action.href.trim().length > 0
+}
+
+function readRecordedActionId(
+  logEntry: CommandUndoLogEntry,
+  undo: UndoPayload<ActionStateSnapshot> | null | undefined,
+): string | null {
+  const fromAfter = undo?.after?.actionTaken
+  if (typeof fromAfter === 'string' && fromAfter.trim().length > 0) return fromAfter.trim()
+  const snapshotAfter = logEntry.snapshotAfter
+  if (snapshotAfter && typeof snapshotAfter === 'object' && !Array.isArray(snapshotAfter)) {
+    const fromSnapshot = (snapshotAfter as Record<string, unknown>).actionTaken
+    if (typeof fromSnapshot === 'string' && fromSnapshot.trim().length > 0) return fromSnapshot.trim()
+  }
+  const commandPayload = logEntry.commandPayload
+  if (commandPayload && typeof commandPayload === 'object' && !Array.isArray(commandPayload)) {
+    const redoInput = (commandPayload as Record<string, unknown>).__redoInput
+    if (redoInput && typeof redoInput === 'object' && !Array.isArray(redoInput)) {
+      const fromInput = (redoInput as Record<string, unknown>).actionId
+      if (typeof fromInput === 'string' && fromInput.trim().length > 0) return fromInput.trim()
+    }
+  }
+  return null
+}
+
+async function terminalActionNotUndoableError() {
+  const { translate } = await resolveTranslations()
+  return conflict(translate('messages.errors.terminalActionNotUndoable', 'This action cannot be undone.'))
 }
 
 const recordTerminalActionCommand: CommandHandler<unknown, { ok: true }> = {
@@ -180,7 +254,7 @@ const recordTerminalActionCommand: CommandHandler<unknown, { ok: true }> = {
     const message = await requireActionTarget(em, input)
     return snapshotActionState(message)
   },
-  buildLog: async ({ input, snapshots }) => {
+  buildLog: async ({ input, ctx, snapshots }) => {
     const parsed = recordTerminalActionSchema.parse(input)
     // When the action was pre-claimed by `messages.actions.execute`, the
     // prepare-captured snapshot already reflects the claimed state, so prefer
@@ -189,12 +263,17 @@ const recordTerminalActionCommand: CommandHandler<unknown, { ok: true }> = {
       (parsed.previousState as ActionStateSnapshot | undefined) ??
       (snapshots.before as ActionStateSnapshot | undefined) ??
       null
+    // Isolated fork so the undoability check does not touch the caller's unit of work.
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const message = await requireActionTarget(em, parsed)
+    const replayable = await isTerminalActionUndoable(em, message, parsed.actionId)
     return {
       actionLabel: 'Execute message terminal action',
       resourceKind: 'messages.message',
       resourceId: parsed.messageId,
       tenantId: parsed.tenantId,
       organizationId: parsed.organizationId,
+      ...(replayable ? {} : { replayable: false }),
       payload: {
         undo: {
           before,
@@ -207,13 +286,36 @@ const recordTerminalActionCommand: CommandHandler<unknown, { ok: true }> = {
   },
   undo: async ({ logEntry, ctx }) => {
     const undo = extractUndoPayload<UndoPayload<ActionStateSnapshot>>(logEntry)
-    const before = undo?.before
-    if (!before) return
     const messageId = logEntry?.resourceId as string | null
     if (!messageId) return
+    const tenantId = logEntry?.tenantId ?? null
+    if (!tenantId || (ctx.auth && tenantId !== ctx.auth.tenantId)) {
+      throw await terminalActionNotUndoableError()
+    }
+    const organizationId = logEntry?.organizationId ?? null
+    // Isolated fork so loading/checking the message stays scoped to this undo run.
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const message = await findOneWithDecryption(em, Message, { id: messageId })
+    const message = await findOneWithDecryption(
+      em,
+      Message,
+      { id: messageId, tenantId, deletedAt: null },
+      undefined,
+      { tenantId, organizationId },
+    )
     if (!message) return
+    if ((message.organizationId ?? null) !== organizationId) {
+      throw await terminalActionNotUndoableError()
+    }
+    const actionId = readRecordedActionId(logEntry, undo)
+    if (!actionId || !(await isTerminalActionUndoable(em, message, actionId))) {
+      throw await terminalActionNotUndoableError()
+    }
+    const currentActionTaken = message.actionTaken ?? null
+    if (currentActionTaken !== null && currentActionTaken !== actionId) {
+      throw await terminalActionNotUndoableError()
+    }
+    const before = undo?.before
+    if (!before) return
     message.actionTaken = before.actionTaken
     message.actionTakenByUserId = before.actionTakenByUserId
     message.actionTakenAt = toDate(before.actionTakenAt)
@@ -250,11 +352,48 @@ const executeActionCommand: CommandHandler<
       throw new Error('Action not found')
     }
 
-    // Confused-deputy guard: a composer-controlled action must not dispatch an
-    // arbitrary registered command with the recipient's auth. Only command ids
-    // declared by code-side message types / object types are dispatchable.
-    if (action.commandId && !isMessageSafeCommandId(action.commandId)) {
+    // Confused-deputy guard: commands may come only from the message type's
+    // default actions or from an attached, visible object — never from
+    // composer-controlled `actionData`. Enforced at click time so stored
+    // messages are covered too (#13916).
+    if (hasDisallowedMessageActionCommand(action)) {
       throw new Error('Action command is not allowed')
+    }
+
+    const actionCommandId = typeof action.commandId === 'string' ? action.commandId.trim() : ''
+    if (actionCommandId.length > 0) {
+      if (
+        (action.source !== 'type_default' && action.source !== 'object')
+        || !isMessageSafeCommandId(actionCommandId)
+      ) {
+        throw new Error('Action command is not allowed')
+      }
+
+      if (action.source === 'object') {
+        const attachedObject = action.objectRef
+          ? objects.find((item) => item.id === action.objectRef?.objectId)
+          : null
+        const objectEntityId = action.objectRef?.entityId?.trim() ?? ''
+        if (!attachedObject || !objectEntityId) {
+          throw new Error('Action command is not allowed')
+        }
+        const viewerScope = {
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          userId: input.userId,
+        }
+        const grantedFeatures = await resolveMessageViewerFeatures(ctx.container, viewerScope)
+        const presentation = await resolveMessageObjectPresentationWithVisibility(
+          attachedObject,
+          viewerScope,
+          ctx.container,
+          grantedFeatures,
+          { loadPreview: false, allowRecordAuthorization: !!ctx.auth && !ctx.auth.isApiKey },
+        )
+        if (!presentation.visible) {
+          throw new Error('Action command is not allowed')
+        }
+      }
     }
 
     if (message.actionTaken) {
@@ -334,7 +473,7 @@ const executeActionCommand: CommandHandler<
     let result: Record<string, unknown> = {}
     let operationLogEntry: unknown | null = null
 
-    if (action.commandId) {
+    if (actionCommandId.length > 0) {
       try {
         const actionInput = resolveActionCommandInput(
           action,
@@ -347,14 +486,11 @@ const executeActionCommand: CommandHandler<
           input.payload ?? {},
         )
 
-        if (actionInput.id == null) {
-          const fallbackId = action.objectRef?.entityId ?? message.sourceEntityId ?? null
-          if (typeof fallbackId === 'string' && fallbackId.trim().length > 0) {
-            actionInput.id = fallbackId
-          }
+        if (action.source === 'object') {
+          actionInput.id = action.objectRef!.entityId.trim()
         }
 
-        const commandResult = await commandBus.execute(action.commandId, {
+        const commandResult = await commandBus.execute(actionCommandId, {
           input: actionInput,
           ctx: {
             container: ctx.container,
@@ -395,7 +531,8 @@ const executeActionCommand: CommandHandler<
       })
       if (!safeRedirect) {
         await releaseTerminalClaim()
-        throw new Error('Action has an unsafe redirect target')
+        const { translate } = await resolveTranslations()
+        throw conflict(translate('messages.errors.actionLinkUnavailable', 'This action link is unavailable.'))
       }
       result = { redirect: safeRedirect }
     } else {
@@ -436,7 +573,11 @@ const executeActionCommand: CommandHandler<
           tenantId: input.tenantId,
           organizationId: input.organizationId,
         },
-        { persistent: true }
+        {
+          persistent: true,
+          tenantId: message.tenantId,
+          organizationId: message.organizationId ?? null,
+        }
       )
     }
 

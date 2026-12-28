@@ -9,6 +9,7 @@
   "api_keys.errors.organizationOutOfScope": "조직이 범위를 벗어났습니다",
   "api_keys.errors.roleNotFound": "역할 {identifier}을(를) 찾을 수 없습니다",
   "api_keys.errors.roleWrongTenant": "역할 {role}은(는) 다른 테넌트에 속합니다",
+  "api_keys.errors.tenantMustMatchCreator": "API 키는 계정의 테넌트를 대상으로 해야 합니다. 사용 가능한 키를 만들려면 해당 테넌트의 계정으로 전환하세요.",
   "api_keys.errors.tenantRequired": "테넌트 컨텍스트가 필요합니다",
   "api_keys.form.description": "설명",
   "api_keys.form.descriptionHint": "팀원이 이 키가 사용되는 위치를 이해하는 데 도움이 되는 선택적 메모입니다.",

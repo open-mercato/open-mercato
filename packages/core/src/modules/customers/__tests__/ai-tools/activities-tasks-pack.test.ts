@@ -168,3 +168,24 @@ describe('customers comment listings', () => {
     },
   )
 })
+
+describe('customers multi-operation mutation tools isDestructive classification (#13893)', () => {
+  it.each([
+    'customers.manage_deal_comment',
+    'customers.manage_deal_activity',
+    'customers.manage_record_comment',
+    'customers.manage_record_activity',
+  ])('%s marks delete and malformed inputs as destructive while create/update are non-destructive', (name) => {
+    const tool = findTool(name)
+    expect(tool.isMutation).toBe(true)
+    expect(typeof tool.isDestructive).toBe('function')
+    const predicate = tool.isDestructive as (input: unknown) => boolean
+    expect(predicate({ operation: 'delete' })).toBe(true)
+    expect(predicate({ operation: 'create' })).toBe(false)
+    expect(predicate({ operation: 'update' })).toBe(false)
+    expect(predicate({ operation: 'unknown' })).toBe(true)
+    expect(predicate({})).toBe(true)
+    expect(predicate(null)).toBe(true)
+    expect(predicate(undefined)).toBe(true)
+  })
+})

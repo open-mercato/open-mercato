@@ -45,6 +45,7 @@ import {
 import {
   requireServiceWriteDek,
   resolveServiceReadDeks,
+  runWithServiceWritePin,
   type WriteKeyService,
 } from '@open-mercato/shared/lib/encryption/serviceKeys'
 
@@ -140,6 +141,32 @@ function secretNames(fields: readonly AdapterSecretField[] | undefined): string[
   return (fields ?? []).filter((field) => field.secret === true).map((field) => field.name)
 }
 
+/** Whether any declared-secret option in `adapterOptions` holds a non-empty string, i.e. a save must seal it. */
+export function adapterOptionsCarrySecret(adapterOptions: unknown, fieldsByAdapter: AdapterSecretFields): boolean {
+  if (typeof adapterOptions !== 'object' || adapterOptions === null) return false
+  return Object.entries(adapterOptions as Record<string, unknown>).some(([adapterId, rawOptions]) => {
+    if (typeof rawOptions !== 'object' || rawOptions === null) return false
+    const values = rawOptions as Record<string, unknown>
+    return secretNames(fieldsByAdapter[adapterId]).some((name) => typeof values[name] === 'string' && (values[name] as string).length > 0)
+  })
+}
+
+/**
+ * Runs `fn` with the tenant's write key pinned, so a save that seals adapter
+ * credentials inside its row lock answers `requireWriteDek` from the pin instead
+ * of provisioning or fetching the key from the KMS while the lock is held. Under
+ * `reject` with no key it throws before `fn` runs, as the sealing step would.
+ */
+export async function runWithAdapterSecretWritePin<T>(
+  container: AwilixContainer,
+  tenantId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const service = resolveEncryptionService(container)
+  if (!service) return fn()
+  return runWithServiceWritePin(service, tenantId, fn)
+}
+
 /**
  * Encrypt every declared-secret option value in place.
  *
@@ -162,12 +189,7 @@ export async function encryptAdapterSecrets(
   fieldsByAdapter: AdapterSecretFields,
   retainedAdapterOptions: Record<string, unknown> = {},
 ): Promise<EncryptAdapterSecretsResult> {
-  const hasSecretValue = Object.entries(adapterOptions).some(([adapterId, rawOptions]) => {
-    if (typeof rawOptions !== 'object' || rawOptions === null) return false
-    const values = rawOptions as Record<string, unknown>
-    return secretNames(fieldsByAdapter[adapterId]).some((name) => typeof values[name] === 'string' && (values[name] as string).length > 0)
-  })
-  if (!hasSecretValue) return { adapterOptions, encrypted: true }
+  if (!adapterOptionsCarrySecret(adapterOptions, fieldsByAdapter)) return { adapterOptions, encrypted: true }
   const dek = await resolveDek(container, tenantId, { createIfMissing: true })
   if (!dek) return { adapterOptions, encrypted: false }
   const readKeys = [dek, ...(await resolveReadDeks(container, tenantId)).filter((key) => key !== dek)]

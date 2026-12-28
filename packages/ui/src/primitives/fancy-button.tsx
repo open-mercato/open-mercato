@@ -3,7 +3,7 @@ import { Slot } from '@radix-ui/react-slot'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '@open-mercato/shared/lib/utils'
 
-export type FancyButtonType = 'neutral' | 'basic' | 'primary' | 'destructive'
+export type FancyButtonType = 'neutral' | 'basic' | 'primary' | 'ai' | 'destructive'
 
 const sheenGradient =
   'linear-gradient(180deg, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0) 100%)'
@@ -29,6 +29,13 @@ const fancyTypeStyles: Record<
     style: {
       backgroundImage:
         'linear-gradient(161.7deg, var(--brand-lime, #B4F372) 0%, var(--brand-yellow, #EEFB63) 35.36%, var(--brand-violet, #BC9AFF) 70.72%)',
+    },
+  },
+  ai: {
+    className: 'rounded-full text-brand-violet-foreground ring-1 ring-white/50 shadow-xs hover:shadow-md hover:brightness-105',
+    style: {
+      backgroundImage:
+        'linear-gradient(110deg, color-mix(in oklab, var(--brand-violet, #BC9AFF) 55%, white) 0%, color-mix(in oklab, var(--brand-lime, #B4F372) 40%, white) 60%, color-mix(in oklab, var(--brand-yellow, #EEFB63) 55%, white) 100%)',
     },
   },
   destructive: {

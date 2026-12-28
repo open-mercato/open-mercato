@@ -1,11 +1,15 @@
 import { Suspense } from 'react'
 import { cookies, headers } from 'next/headers'
 import LoginPage from '@open-mercato/core/modules/auth/frontend/login'
+import { isDemoInstance } from '@open-mercato/core/modules/auth/lib/demoAccounts'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runInOwnedRequestScope } from '@open-mercato/shared/lib/di/request-scope'
 import { resolveTenantBranding, type TenantBranding } from '@open-mercato/shared/lib/branding/tenantBranding'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { ENTERPRISE_GDPR_NOTICE_ACK_COOKIE } from '@open-mercato/shared/lib/enterprise/gdpr-warning'
+import { resolveEnterpriseGdprWarningState } from '@open-mercato/shared/lib/enterprise/gdpr-warning-server'
 import { TenantBrandStyle } from '@open-mercato/ui/theme/TenantBrandStyle'
+import { EnterpriseGdprNotice } from '@/components/EnterpriseGdprNotice'
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const LOGIN_TENANT_COOKIE = 'om_login_tenant'
@@ -59,12 +63,18 @@ export default async function LoginRoutePage({ searchParams }: LoginRoutePagePro
     }
   }
 
+  const demoMode = isDemoInstance()
+  const enterpriseGdprWarningState = resolveEnterpriseGdprWarningState({ env: process.env })
+  const enterpriseGdprNoticeAcknowledged = Boolean(cookieStore.get(ENTERPRISE_GDPR_NOTICE_ACK_COOKIE)?.value)
+  const showEnterpriseGdprNotice = enterpriseGdprWarningState.shouldWarn && !enterpriseGdprNoticeAcknowledged
+
   return (
     <>
       <TenantBrandStyle branding={branding} nonce={nonce} />
       <Suspense fallback={null}>
-        <LoginPage branding={branding} />
+        <LoginPage branding={branding} demoMode={demoMode} />
       </Suspense>
+      {showEnterpriseGdprNotice ? <EnterpriseGdprNotice /> : null}
     </>
   )
 }

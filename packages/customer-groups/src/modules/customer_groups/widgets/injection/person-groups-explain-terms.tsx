@@ -244,6 +244,9 @@ export function PersonGroupsExplainTerms({
   return (
     <div className="space-y-3 border-t border-border pt-3">
       <SectionHeader title={t('customer_groups.groups.personTab.explainTerms.title', 'Explain terms')} />
+      <p className="text-sm text-muted-foreground">
+        {t('customer_groups.groups.personTab.explainTerms.scope', 'These terms cover this record only. When the buyer is a person, Sales also considers the groups of their primary company.')}
+      </p>
       <ul
         className="space-y-2"
         aria-label={t('customer_groups.groups.personTab.explainTerms.listLabel', 'Resolved commercial terms')}

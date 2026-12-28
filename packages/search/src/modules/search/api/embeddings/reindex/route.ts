@@ -1,15 +1,21 @@
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { SearchIndexer } from '../../../../../indexer/search-indexer'
 import type { EmbeddingService } from '../../../../../vector'
+import type { VectorStoreResolver } from '../../../../../vector/provider'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { Kysely } from 'kysely'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { resolveEmbeddingConfig } from '../../../lib/embedding-config'
+import { resolveEmbeddingRuntimeConfig } from '../../../lib/embedding-config'
+import { UnsafeOllamaBaseUrlError } from '../../../../../vector/lib/ollama-url-safety'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { searchDebug, searchDebugWarn, searchError } from '../../../../../lib/debug'
 import { acquireReindexLock, clearReindexLock, getReindexLockStatus } from '../../../lib/reindex-lock'
@@ -28,7 +34,7 @@ export const metadata = {
 export async function POST(req: Request) {
   const { t } = await resolveTranslations()
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
+  if (!auth?.sub || !auth.tenantId) {
     return NextResponse.json({ error: t('api.errors.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
@@ -43,6 +49,57 @@ export async function POST(req: Request) {
   const purgeFirst = payload?.purgeFirst === true
 
   const container = await createRequestContainer()
+  const disposeContainer = async () => {
+    const disposable = container as unknown as { dispose?: () => Promise<void> }
+    if (typeof disposable.dispose === 'function') {
+      await disposable.dispose()
+    }
+  }
+
+  let organizationId: string | null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+  } catch (error) {
+    await disposeContainer()
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(
+        error.body,
+        { status: error.status, ...(error.headers ? { headers: error.headers } : {}) },
+      )
+    }
+    throw error
+  }
+  if (!organizationId && !isSuperAdminAuth(auth)) {
+    await disposeContainer()
+    return organizationScopeRequiredResponse()
+  }
+
+  // Validate active vector store readiness and required capabilities BEFORE acquiring
+  // any lock or queueing background work.
+  const vectorStoreResolver = tryResolve<VectorStoreResolver>(container, 'vectorStoreResolver')
+  if (vectorStoreResolver) {
+    if (purgeFirst && !vectorStoreResolver.hasCapability('purge')) {
+      await disposeContainer()
+      return NextResponse.json(
+        { error: t('search.api.errors.vectorPurgeUnsupported', 'The active vector store does not support purging index entries.') },
+        { status: 409 },
+      )
+    }
+    const storeDescriptor = await vectorStoreResolver.getActiveStoreDescriptor()
+    if (storeDescriptor.status === 'unavailable') {
+      await disposeContainer()
+      return NextResponse.json(
+        { error: t('search.api.errors.vectorStoreUnavailable', 'The active vector store is currently unavailable.') },
+        { status: 503 },
+      )
+    }
+  }
+
   const em = container.resolve('em') as EntityManager
   const progressService = tryResolve<ProgressService>(container, 'progressService')
   const db = (em as unknown as { getKysely: () => Kysely<any> }).getKysely()
@@ -50,6 +107,7 @@ export async function POST(req: Request) {
   // Check if another vector reindex operation is already in progress
   const existingLock = await getReindexLockStatus(db, auth.tenantId, { type: 'vector' })
   if (existingLock) {
+    await disposeContainer()
     const startedAt = new Date(existingLock.startedAt)
     return NextResponse.json(
       {
@@ -67,15 +125,59 @@ export async function POST(req: Request) {
     )
   }
 
+  // Validate and configure the provider before taking the reindex lock.
+  try {
+    const { config: embeddingConfig, source } = await resolveEmbeddingRuntimeConfig(container, {
+      defaultValue: null,
+      scope: { tenantId: auth.tenantId },
+    })
+    if (embeddingConfig) {
+      const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
+      embeddingService.updateConfig(embeddingConfig, { enforceTenantDestinationPolicy: source === 'tenant' })
+      searchDebug('search.embeddings.reindex', 'using embedding config', {
+        providerId: embeddingConfig.providerId,
+        model: embeddingConfig.model,
+        dimension: embeddingConfig.dimension,
+      })
+    }
+  } catch (err) {
+    if (err instanceof UnsafeOllamaBaseUrlError) {
+      await disposeContainer()
+      return NextResponse.json(
+        {
+          error: t(
+            'search.api.errors.invalidOllamaBaseUrl',
+            'Ollama base URL is not allowed. Set OLLAMA_BASE_URL in the environment, or add the host to OM_SEARCH_OLLAMA_BASE_URL_ALLOWLIST.',
+          ),
+          reason: err.reason,
+        },
+        { status: 400 },
+      )
+    }
+    searchDebugWarn('search.embeddings.reindex', 'failed to load embedding config, using defaults', {
+      error: err instanceof Error ? err.message : err,
+    })
+  }
+
+  const searchIndexer = tryResolve<SearchIndexer>(container, 'searchIndexer')
+  if (!searchIndexer) {
+    await disposeContainer()
+    return NextResponse.json(
+      { error: t('search.api.errors.indexUnavailable', 'Search indexer unavailable') },
+      { status: 503 },
+    )
+  }
+
   // Acquire lock before starting the operation
   const { acquired: lockAcquired } = await acquireReindexLock(db, {
     type: 'vector',
     action: entityId ? `reindex:${entityId}` : 'reindex:all',
     tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
+    organizationId,
   })
 
   if (!lockAcquired) {
+    await disposeContainer()
     return NextResponse.json(
       { error: t('search.api.errors.lockFailed', 'Failed to acquire reindex lock') },
       { status: 409 }
@@ -83,42 +185,6 @@ export async function POST(req: Request) {
   }
 
   try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let em: any = null
-    try {
-      em = container.resolve('em')
-    } catch {
-      // em not available
-    }
-
-    let searchIndexer: SearchIndexer
-    try {
-      searchIndexer = container.resolve('searchIndexer') as SearchIndexer
-    } catch {
-      return NextResponse.json(
-        { error: t('search.api.errors.indexUnavailable', 'Search indexer unavailable') },
-        { status: 503 }
-      )
-    }
-
-    // Load saved embedding config and update the embedding service
-    try {
-      const embeddingConfig = await resolveEmbeddingConfig(container, { defaultValue: null })
-      if (embeddingConfig) {
-        const embeddingService = container.resolve<EmbeddingService>('vectorEmbeddingService')
-        embeddingService.updateConfig(embeddingConfig)
-        searchDebug('search.embeddings.reindex', 'using embedding config', {
-          providerId: embeddingConfig.providerId,
-          model: embeddingConfig.model,
-          dimension: embeddingConfig.dimension,
-        })
-      }
-    } catch (err) {
-      searchDebugWarn('search.embeddings.reindex', 'failed to load embedding config, using defaults', {
-        error: err instanceof Error ? err.message : err,
-      })
-    }
-
     await recordIndexerLog(
       { em: em ?? undefined },
       {
@@ -129,7 +195,7 @@ export async function POST(req: Request) {
           : 'Vector reindex requested for all entities',
         entityType: entityId ?? null,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         details: { purgeFirst },
       },
     ).catch(() => undefined)
@@ -141,14 +207,14 @@ export async function POST(req: Request) {
       result = await searchIndexer.reindexEntityToVector({
         entityId: entityId as EntityId,
         tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         purgeFirst,
         useQueue: true,
       })
     } else {
       result = await searchIndexer.reindexAllToVector({
         tenantId: auth.tenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         purgeFirst,
         useQueue: true,
       })
@@ -159,7 +225,7 @@ export async function POST(req: Request) {
       progressService,
       type: 'vector',
       tenantId: auth.tenantId,
-      organizationId: auth.orgId ?? null,
+      organizationId,
       userId: auth.sub ?? null,
       totalCount: result.recordsIndexed,
       description: entityId
@@ -174,7 +240,7 @@ export async function POST(req: Request) {
           progressService,
           type: 'vector',
           tenantId: auth.tenantId,
-          organizationId: auth.orgId ?? null,
+          organizationId,
           resultSummary: {
             entitiesProcessed: result.entitiesProcessed,
             recordsIndexed: result.recordsIndexed,
@@ -188,11 +254,11 @@ export async function POST(req: Request) {
           progressService,
           type: 'vector',
           tenantId: auth.tenantId,
-          organizationId: auth.orgId ?? null,
+          organizationId,
           errorMessage: result.errors[0]?.error ?? 'Vector reindex failed before queueing work',
         })
       }
-      await clearReindexLock(db, auth.tenantId, 'vector', auth.orgId ?? null)
+      await clearReindexLock(db, auth.tenantId, 'vector', organizationId)
     }
 
     await recordIndexerLog(
@@ -205,7 +271,7 @@ export async function POST(req: Request) {
           : `Vector reindex completed for ${entityId ?? 'all entities'}`,
         entityType: entityId ?? null,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId,
         details: {
           purgeFirst,
           recordsIndexed: result.recordsIndexed,
@@ -237,7 +303,7 @@ export async function POST(req: Request) {
       progressService,
       type: 'vector',
       tenantId: auth.tenantId,
-      organizationId: auth.orgId ?? null,
+      organizationId,
       errorMessage: error instanceof Error ? error.message : 'Vector reindex failed',
     })
     return NextResponse.json(
@@ -245,13 +311,8 @@ export async function POST(req: Request) {
       { status: status >= 400 ? status : 500 }
     )
   } finally {
-    // Do NOT clear lock here - vector reindex always uses queue mode
-    // Workers update heartbeat and stale detection handles cleanup when done
-
-    const disposable = container as unknown as { dispose?: () => Promise<void> }
-    if (typeof disposable.dispose === 'function') {
-      await disposable.dispose()
-    }
+    // Queued workers own the lock until completion.
+    await disposeContainer()
   }
 }
 
