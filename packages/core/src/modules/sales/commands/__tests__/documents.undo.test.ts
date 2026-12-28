@@ -200,7 +200,7 @@ describe('sales document create undo', () => {
     })
 
     await expect(undo('org-2', document.tenantId)).rejects.toMatchObject({ status: 403 })
-    await expect(undo(document.organizationId, 'tenant-2')).rejects.toMatchObject({ status: 403 })
+    await expect(undo(document.organizationId, 'tenant-2')).rejects.toMatchObject({ status: 404 })
     expect(tx.nativeDelete).not.toHaveBeenCalled()
     expect(tx.remove).not.toHaveBeenCalled()
 

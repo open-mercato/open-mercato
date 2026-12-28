@@ -154,9 +154,17 @@
   "catalog.commercialLookups.loading": "Loading sales and customer options…",
   "catalog.config.nav.catalog": "Catalog",
   "catalog.config.omnibus.errors.storageUnavailable": "Omnibus settings cannot be saved because the configs module is not enabled.",
+  "catalog.errors.categoryNotFound": "Catalog category not found",
+  "catalog.errors.categorySuggestionNotFound": "Catalog category suggestion not found",
   "catalog.errors.id_required": "Record identifier is required.",
   "catalog.errors.offerDuplicateChannel": "This product already has an offer in this channel.",
+  "catalog.errors.optionSchemaNotFound": "Option schema not found",
   "catalog.errors.organization_required": "Organization context is required.",
+<<<<<<< HEAD
+=======
+  "catalog.errors.priceKindNotFound": "Catalog price kind not found",
+  "catalog.errors.redoConflict": "This product changed after the update was undone, in a field the update also changes. Redo was refused and the current version was kept. Reload the product and apply your change again.",
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   "catalog.errors.tenant_required": "Tenant context is required.",
   "catalog.merchandising_assistant.agents.merchandising.description": "Draft copy, normalize attributes, and propose price changes for the current selection.",
   "catalog.merchandising_assistant.agents.merchandising.label": "Merchandising Assistant",

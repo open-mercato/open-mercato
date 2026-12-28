@@ -98,6 +98,7 @@ import {
   requireId,
   requireWarehouse,
   resolveScope,
+  translateWarehouseLocationNotFound,
   runInTransaction,
   setNumeric,
   toNumber,
@@ -287,8 +288,9 @@ async function requireLocation(em: EntityManager, ctx: CommandRuntimeContext, lo
     undefined,
     resolvedScope,
   )
-  if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
-  ensureTenantScope(ctx, location.tenantId)
+  const locationNotFoundMsg = await translateWarehouseLocationNotFound()
+  if (!location) throw new CrudHttpError(404, { error: locationNotFoundMsg })
+  ensureTenantScope(ctx, location.tenantId, locationNotFoundMsg)
   ensureOrganizationScope(ctx, location.organizationId)
   return location
 }
@@ -312,7 +314,7 @@ async function requireLot(em: EntityManager, ctx: CommandRuntimeContext, lotId: 
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(404, { error: translate('wms.backend.lot.errors.notFound') })
   }
-  ensureTenantScope(ctx, lot.tenantId)
+  ensureTenantScope(ctx, lot.tenantId, 'wms.backend.lot.errors.notFound')
   ensureOrganizationScope(ctx, lot.organizationId)
   return lot
 }

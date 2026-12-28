@@ -186,9 +186,9 @@ describe('deal undo/redo with a since-deleted pipeline stage', () => {
   })
 
   it.each([
-    { name: 'tenant', tenantId: 'foreign-tenant', organizationId: 'org-1' },
-    { name: 'organization', tenantId: 'tenant-1', organizationId: 'foreign-org' },
-  ])('rejects a foreign $name snapshot before any scoped lookup', async ({ tenantId, organizationId }) => {
+    { name: 'tenant', tenantId: 'foreign-tenant', organizationId: 'org-1', expectedStatus: 404 },
+    { name: 'organization', tenantId: 'tenant-1', organizationId: 'foreign-org', expectedStatus: 403 },
+  ])('rejects a foreign $name snapshot before any scoped lookup', async ({ tenantId, organizationId, expectedStatus }) => {
     const em = makeEm(makeDeal())
     const before = dealSnapshot(LIVE_STAGE_ID, 'Marketing Qualified Lead')
     before.deal.tenantId = tenantId
@@ -197,7 +197,7 @@ describe('deal undo/redo with a since-deleted pipeline stage', () => {
     await expect(handler('customers.deals.update').undo!(replayParams(em, {
       resourceId: DEAL_ID,
       commandPayload: { undo: { before } },
-    }))).rejects.toMatchObject({ status: 403 })
+    }))).rejects.toMatchObject({ status: expectedStatus })
 
     expect(em.findOne).not.toHaveBeenCalled()
     expect(em.find).not.toHaveBeenCalled()

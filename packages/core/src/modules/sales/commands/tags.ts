@@ -4,6 +4,11 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+<<<<<<< HEAD
+=======
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { E } from '#generated/entities.ids.generated'
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
 import { SalesDocumentTag, SalesDocumentTagAssignment } from '../data/entities'
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
 import {
@@ -44,8 +49,10 @@ const updateTagCommand: CommandHandler<SalesTagUpdateInput, { tagId: string }> =
     const parsed = salesTagUpdateSchema.parse(rawInput ?? {})
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const tag = await em.findOne(SalesDocumentTag, { id: parsed.id })
-    if (!tag) throw notFound('Tag not found')
-    ensureTenantScope(ctx, tag.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('sales.errors.tagNotFound', 'Tag not found')
+    if (!tag) throw notFound(notFoundMsg)
+    ensureTenantScope(ctx, tag.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, tag.organizationId)
     if (parsed.slug && parsed.slug !== tag.slug) {
       const conflict = await em.findOne(SalesDocumentTag, {
@@ -73,8 +80,10 @@ const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
     if (!id) throw new CrudHttpError(400, { error: 'Tag id is required' })
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const tag = await em.findOne(SalesDocumentTag, { id })
-    if (!tag) throw notFound('Tag not found')
-    ensureTenantScope(ctx, tag.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('sales.errors.tagNotFound', 'Tag not found')
+    if (!tag) throw notFound(notFoundMsg)
+    ensureTenantScope(ctx, tag.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, tag.organizationId)
     await em.nativeDelete(SalesDocumentTagAssignment, { tag: tag.id })
     em.remove(tag)

@@ -154,9 +154,17 @@
   "catalog.commercialLookups.loading": "Wczytywanie opcji sprzedaży i klientów…",
   "catalog.config.nav.catalog": "Katalog",
   "catalog.config.omnibus.errors.storageUnavailable": "Nie można zapisać ustawień Omnibus, ponieważ moduł configs nie jest włączony.",
+  "catalog.errors.categoryNotFound": "Nie znaleziono kategorii katalogu",
+  "catalog.errors.categorySuggestionNotFound": "Nie znaleziono propozycji kategorii katalogu",
   "catalog.errors.id_required": "Wymagany jest identyfikator rekordu.",
   "catalog.errors.offerDuplicateChannel": "Ten produkt ma już ofertę w tym kanale.",
+  "catalog.errors.optionSchemaNotFound": "Nie znaleziono schematu opcji",
   "catalog.errors.organization_required": "Wymagany jest kontekst organizacji.",
+<<<<<<< HEAD
+=======
+  "catalog.errors.priceKindNotFound": "Nie znaleziono rodzaju ceny katalogu",
+  "catalog.errors.redoConflict": "Ten produkt został zmieniony po cofnięciu aktualizacji, w polu, które ta aktualizacja również zmienia. Ponowienie zostało odrzucone i zachowano bieżącą wersję. Odśwież produkt i wprowadź zmianę ponownie.",
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   "catalog.errors.tenant_required": "Wymagany jest kontekst dzierżawy.",
   "catalog.merchandising_assistant.agents.merchandising.description": "Przygotuj treści, uporządkuj atrybuty i zaproponuj zmiany cen dla bieżącego wyboru.",
   "catalog.merchandising_assistant.agents.merchandising.label": "Asystent merchandisingu",

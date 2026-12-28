@@ -154,9 +154,17 @@
   "catalog.commercialLookups.loading": "판매 및 고객 옵션을 불러오는 중…",
   "catalog.config.nav.catalog": "카탈로그",
   "catalog.config.omnibus.errors.storageUnavailable": "configs 모듈이 활성화되어 있지 않아 Omnibus 설정을 저장할 수 없습니다.",
+  "catalog.errors.categoryNotFound": "카탈로그 카테고리를 찾을 수 없습니다",
+  "catalog.errors.categorySuggestionNotFound": "카탈로그 카테고리 제안을 찾을 수 없습니다",
   "catalog.errors.id_required": "레코드 식별자가 필요합니다.",
   "catalog.errors.offerDuplicateChannel": "이 상품에는 이미 이 채널의 오퍼가 있습니다.",
+  "catalog.errors.optionSchemaNotFound": "옵션 스키마를 찾을 수 없습니다",
   "catalog.errors.organization_required": "조직 컨텍스트가 필요합니다.",
+<<<<<<< HEAD
+=======
+  "catalog.errors.priceKindNotFound": "카탈로그 가격 유형을 찾을 수 없습니다",
+  "catalog.errors.redoConflict": "업데이트를 실행 취소한 후 이 업데이트가 변경하는 필드에서 제품이 변경되었습니다. 다시 실행이 거부되었으며 현재 버전이 유지되었습니다. 제품을 다시 불러온 후 변경 사항을 다시 적용하세요.",
+>>>>>>> 540d45783e (fix(shared,auth): return 404 on cross-tenant write scope mismatch and unknown user ACL (#13964) (#14598))
   "catalog.errors.tenant_required": "테넌트 컨텍스트가 필요합니다.",
   "catalog.merchandising_assistant.agents.merchandising.description": "초안 사본을 작성하고, 속성을 정규화하고, 현재 선택 사항에 대한 가격 변경을 제안합니다.",
   "catalog.merchandising_assistant.agents.merchandising.label": "머천다이징 어시스턴트",
