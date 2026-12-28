@@ -174,7 +174,9 @@ export class SsoService {
     try {
       ;({ user } = await this.accountLinkingService.resolveUser(config, idpPayload, config.tenantId ?? '', configUpdatedAt))
     } catch (err) {
-      if (isSsoRolesRevokedError(err)) await this.rbacService.invalidateUserCache(err.userId)
+      if (isSsoRolesRevokedError(err)) {
+        await this.rbacService.invalidateUserCache(err.userId, config.tenantId ?? null)
+      }
       throw err
     }
 
@@ -212,8 +214,8 @@ export class SsoService {
 
   private async issueLinkedAccountSession(account: User, config: SsoConfig, configUpdatedAt: number) {
     const subject = String(account.id)
-    await this.rbacService.invalidateUserCache(subject)
     const tenantId = account.tenantId ?? null
+    await this.rbacService.invalidateUserCache(subject, tenantId ?? config.tenantId ?? null)
     const roles = await this.authService.getUserRoles(account, tenantId || null)
     await this.authService.updateLastLoginAt(account)
 
