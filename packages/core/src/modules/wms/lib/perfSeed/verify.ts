@@ -27,6 +27,7 @@ import {
   WarehouseZone,
 } from '../../data/entities'
 import { verifyBalances } from '../inventoryReconciliation'
+import { verifyEncryptedWmsInventory } from './reconcileEncrypted'
 import {
   buildAsnRows,
   buildAssignmentRows,
@@ -659,18 +660,15 @@ export async function verifyWmsSeed(input: {
       || movFields.map(toSnakeCase).includes('serial_number')
   }
 
-  // Note: when serial_number is encrypted at rest with per-row IVs, raw SQL equality joins on serial_number
-  // cannot match ciphertexts; verifyBalances (via findWithDecryption) handles decrypted serial parity below.
-  if (!serialNumberEncrypted) {
+  if (serialNumberEncrypted) {
+    await verifyEncryptedWmsInventory({ em, scope: plan.scope, warehouseIds: seededWarehouseIds, service, failures })
+  } else {
     await verifyMovementToBalanceSql(db, plan.scope, seededWarehouseIds, failures)
-  }
-
-  if (reservationMetadataEncrypted) {
-    if (!serialNumberEncrypted) {
+    if (reservationMetadataEncrypted) {
       await verifyReservationToBalanceChunkedDecrypted(db, em, service, plan.scope, seededWarehouseIds, failures)
+    } else {
+      await verifyReservationToBalanceSqlUnencrypted(db, plan.scope, seededWarehouseIds, failures)
     }
-  } else if (!serialNumberEncrypted) {
-    await verifyReservationToBalanceSqlUnencrypted(db, plan.scope, seededWarehouseIds, failures)
   }
 
   // 3. Direct verifyBalances() call: full per-warehouse when MAX movements in any single warehouse <= 25,000

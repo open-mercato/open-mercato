@@ -71,7 +71,7 @@ function unwrapJsonbString(value: unknown): string {
 }
 
 test.describe('TC-WMS-SEED-PERF-001: mercato wms seed-perf', () => {
-  test('seeds standalone WMS fixtures under text+jsonb encryption, resumes cleanly, verifies balances, and serves WMS read APIs', async ({
+  test('seeds standalone WMS fixtures under text+jsonb+serial encryption, resumes cleanly, verifies balances, and serves WMS read APIs', async ({
     request,
   }) => {
     test.slow();
@@ -97,7 +97,9 @@ test.describe('TC-WMS-SEED-PERF-001: mercato wms seed-perf', () => {
         await client.query(
           `insert into encryption_maps (id, entity_id, tenant_id, organization_id, fields_json, is_active, created_at, updated_at)
            values ($1, 'wms:warehouse', $2, $3, $4::jsonb, true, now(), now()),
-                  ($5, 'wms:inventory_reservation', $2, $3, $6::jsonb, true, now(), now())`,
+                  ($5, 'wms:inventory_reservation', $2, $3, $6::jsonb, true, now(), now()),
+                  ($7, 'wms:inventory_balance', $2, $3, $8::jsonb, true, now(), now()),
+                  ($9, 'wms:inventory_movement', $2, $3, $10::jsonb, true, now(), now())`,
           [
             randomUUID(),
             tenantId,
@@ -105,6 +107,10 @@ test.describe('TC-WMS-SEED-PERF-001: mercato wms seed-perf', () => {
             JSON.stringify([{ field: 'name' }]),
             randomUUID(),
             JSON.stringify([{ field: 'metadata' }]),
+            randomUUID(),
+            JSON.stringify([{ field: 'serialNumber' }]),
+            randomUUID(),
+            JSON.stringify([{ field: 'serialNumber' }]),
           ],
         );
       });
@@ -167,6 +173,14 @@ test.describe('TC-WMS-SEED-PERF-001: mercato wms seed-perf', () => {
           'select id, metadata from wms_inventory_reservations where tenant_id = $1 and organization_id = $2 and deleted_at is null order by id limit 5',
           [tenantId, organizationId],
         );
+        const serialBalances = await client.query<{ serial_number: string }>(
+          'select serial_number from wms_inventory_balances where tenant_id = $1 and organization_id = $2 and deleted_at is null and serial_number is not null limit 10',
+          [tenantId, organizationId],
+        );
+        const serialMovements = await client.query<{ serial_number: string }>(
+          'select serial_number from wms_inventory_movements where tenant_id = $1 and organization_id = $2 and deleted_at is null and serial_number is not null limit 10',
+          [tenantId, organizationId],
+        );
         const badAvailable = await client.query<{ total: string }>(
           `select count(*) as total from wms_inventory_balances
            where tenant_id = $1 and organization_id = $2 and deleted_at is null
@@ -188,6 +202,8 @@ test.describe('TC-WMS-SEED-PERF-001: mercato wms seed-perf', () => {
         return {
           warehouses: wh.rows,
           reservations: res.rows,
+          serialBalances: serialBalances.rows,
+          serialMovements: serialMovements.rows,
           badAvailableCount: Number(badAvailable.rows[0]?.total ?? 0),
           balanceCount: Number(balCount.rows[0]?.total ?? 0),
           uomValues: new Set(uomEntries.rows.map((r) => r.normalized_value)),
@@ -200,6 +216,10 @@ test.describe('TC-WMS-SEED-PERF-001: mercato wms seed-perf', () => {
       expect(
         dbSnapshot.reservations.every((row) => isEncryptedPayloadShape(unwrapJsonbString(row.metadata))),
       ).toBe(true);
+      expect(dbSnapshot.serialBalances.length).toBeGreaterThan(0);
+      expect(dbSnapshot.serialMovements.length).toBeGreaterThan(0);
+      expect(dbSnapshot.serialBalances.every((row) => isEncryptedPayloadShape(row.serial_number))).toBe(true);
+      expect(dbSnapshot.serialMovements.every((row) => isEncryptedPayloadShape(row.serial_number))).toBe(true);
       expect(dbSnapshot.badAvailableCount).toBe(0);
       expect(dbSnapshot.balanceCount).toBe(manifest.counts.wms_inventory_balances);
       for (const code of ['pc', 'kg', 'l', 'm', 'm2', 'm3', 'box', 'pallet']) {

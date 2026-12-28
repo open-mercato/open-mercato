@@ -11,6 +11,12 @@ jest.mock('../../inventoryReconciliation', () => ({
 }))
 
 import { verifyBalances } from '../../inventoryReconciliation'
+import { verifyEncryptedWmsInventory } from '../reconcileEncrypted'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+
+jest.mock('../reconcileEncrypted', () => ({
+  verifyEncryptedWmsInventory: jest.fn(async () => undefined),
+}))
 
 const SCOPE = {
   tenantId: '11111111-1111-4111-8111-111111111111',
@@ -195,6 +201,40 @@ describe('wms perfSeed verify', () => {
 
     const diff = compareWmsCounts(plan.counts, emptyWmsManifestCounts(), plan.counts)
     expect(diff.every((d) => d.actual === d.expected)).toBe(true)
+  })
+
+  it('uses full decrypted reconciliation when serial numbers are encrypted', async () => {
+    process.env.TENANT_DATA_ENCRYPTION = 'yes'
+    const plan = buildWmsDatasetPlan({
+      profile: PROFILE,
+      tier: 'XS',
+      seed: 42,
+      anchor: ANCHOR,
+      scale: 0.05,
+      scope: SCOPE,
+      owners: OWNERS,
+      referenceMode: 'standalone',
+    })
+    const { db } = createVerifyKysely(WMS_SEED_TABLES.map((table) => ({ rows: [{ total: plan.counts[table] }] })))
+    const fakeEm = { fork: () => fakeEm } as unknown as EntityManager
+    const service = {
+      getEncryptedFieldNames: jest.fn()
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce(['serial_number'])
+        .mockResolvedValueOnce(['serial_number'])
+        .mockResolvedValue([]),
+    } as unknown as TenantDataEncryptionService
+
+    const result = await verifyWmsSeed({ plan, db, em: fakeEm, service, expected: plan.counts, baseline: emptyWmsManifestCounts() })
+
+    expect(result.ok).toBe(true)
+    expect(verifyEncryptedWmsInventory).toHaveBeenCalledWith({
+      em: fakeEm,
+      service,
+      scope: SCOPE,
+      warehouseIds: plan.warehouses.map((warehouse) => warehouse.id),
+      failures: [],
+    })
   })
 
   it('fails closed when tenant encryption is enabled but TenantDataEncryptionService is unavailable', async () => {
