@@ -95,7 +95,7 @@ The extraction engine needs an AI model to parse emails. Configure whichever pro
 
 ```env
 # Provider: anthropic, openai, or google
-OPENCODE_PROVIDER=anthropic
+OM_AI_PROVIDER=anthropic
 
 # Set the API key for your chosen provider
 ANTHROPIC_API_KEY=sk-ant-api03-...
@@ -191,7 +191,7 @@ Send a test email to verify everything works end-to-end:
 | HTTP 503 from webhook | Signing secret not set | Add `RESEND_WEBHOOK_SIGNING_SECRET` to `.env` and restart |
 | HTTP 400 from webhook | Signing secret mismatch | Ensure `RESEND_WEBHOOK_SIGNING_SECRET` matches exactly (including `whsec_` prefix) |
 | "Failed to fetch Resend email" in logs | `RESEND_API_KEY` missing or invalid | Verify `RESEND_API_KEY` is set and has permission to read receiving emails |
-| Email received but stuck in "received" status | AI provider not configured or API key invalid | Check `OPENCODE_PROVIDER` and the corresponding API key |
+| Email received but stuck in "received" status | AI provider not configured or API key invalid | Check `OM_AI_PROVIDER` and the corresponding API key |
 | Proposal created but no products matched | Your catalog is empty or product names differ | Add products to the catalog; the system does fuzzy matching on names and SKUs |
 | HTTP 429 from webhook | Rate limit exceeded | Default limits: 10/min, 100/hour, 1000/day per inbox address |
 | Same email not processed twice | Deduplication by message ID or content hash | This is intentional — each unique email is only processed once |
@@ -352,7 +352,7 @@ RESEND_WEBHOOK_SIGNING_SECRET=whsec_filled_in_after_step_d
 INBOX_OPS_DOMAIN=eldaaelkia.resend.app
 
 # AI provider — pick one
-OPENCODE_PROVIDER=anthropic
+OM_AI_PROVIDER=anthropic
 ANTHROPIC_API_KEY=sk-ant-api03-...
 # OPENAI_API_KEY=sk-...
 # GOOGLE_GENERATIVE_AI_API_KEY=AI...
@@ -429,7 +429,7 @@ Use this table in addition to the general [Troubleshooting](#troubleshooting) ta
 | Resend webhook log shows **400** with `invalid signature` | Signing secret mismatch — common after recreating the webhook in Resend. | Copy the **current** signing secret from **Webhooks &rarr; Edit &rarr; Signing secret**, replace it in `.env`, and restart the dev server. |
 | Dev server logs `Failed to fetch Resend email` after a 200 webhook | `RESEND_API_KEY` is missing, expired, or lacks permission to read received emails. | Regenerate the key in Resend with full access, paste it into `.env`, and restart. |
 | Dev server logs `Inbox address not found` right after a valid signature | The email was sent to a `@<domain>` that is not the tenant's configured `inbox_address`. | Either send the test email to the address shown on **Inbox Ops &rarr; Settings**, or rewrite `inbox_settings.inbox_address` to match the domain you are actually using. |
-| Email lands but stays stuck at status `received`; no extraction runs | AI provider misconfigured — no `OPENCODE_PROVIDER` or the matching API key is empty. | Set `OPENCODE_PROVIDER` and its API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GOOGLE_GENERATIVE_AI_API_KEY`), restart, then click **Reprocess** on the proposal. |
+| Email lands but stays stuck at status `received`; no extraction runs | AI provider misconfigured — no `OM_AI_PROVIDER` or the matching API key is empty. | Set `OM_AI_PROVIDER` and its API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GOOGLE_GENERATIVE_AI_API_KEY`), restart, then click **Reprocess** on the proposal. |
 | Forwarding the same email twice does nothing the second time | Deduplication by message ID / content hash is intentional. | Change the email body (even a single character) before re-forwarding, or reprocess the existing proposal from the admin UI. |
 | ngrok shows the request but the dev server logs nothing | Dev server is not bound to `localhost:3000`, or you tunnelled the wrong port. | Confirm the port in the `yarn dev` output and restart `ngrok http <port>` accordingly. |
 

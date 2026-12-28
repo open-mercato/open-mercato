@@ -32,7 +32,6 @@ import {
   AgentRun,
   AgentRunArtifact,
   AgentRunReview,
-  AgentRunSession,
   AgentSpan,
   AgentToolCall,
   ProcessInstance,
@@ -79,7 +78,6 @@ export type ProcessTreeData = {
   proposals: AgentProposal[]
   corrections: AgentCorrection[]
   reviews: AgentRunReview[]
-  sessions: AgentRunSession[]
   artifacts: AgentRunArtifact[]
   evalCaseRuns: AgentEvalCaseRun[]
   evalResults: AgentEvalResult[]
@@ -104,7 +102,6 @@ export async function loadProcessTree(
       proposals: [],
       corrections: [],
       reviews: [],
-      sessions: [],
       artifacts: [],
       evalCaseRuns: [],
       evalResults: [],
@@ -165,7 +162,6 @@ export async function loadProcessTree(
     proposals,
     corrections,
     reviews,
-    sessions,
     artifacts,
     evalCaseRuns,
     evalResults,
@@ -178,12 +174,11 @@ export async function loadProcessTree(
         findWithDecryption(em, AgentProposal, { ...scopeWhere(scope), runId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentCorrection, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentRunReview, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
-        findWithDecryption(em, AgentRunSession, { ...scopeWhere(scope), runId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentRunArtifact, { ...scopeWhere(scope), runId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentEvalCaseRun, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
         findWithDecryption(em, AgentEvalResult, { ...scopeWhere(scope), agentRunId: { $in: runIds } }, undefined, decryptScope),
       ])
-    : [[], [], [], [], [], [], [], [], [], [], []]
+    : [[], [], [], [], [], [], [], [], [], []]
 
   const sourceIds = [...runIds, ...corrections.map((correction) => correction.id)]
   const evalCases =
@@ -211,7 +206,6 @@ export async function loadProcessTree(
     proposals,
     corrections,
     reviews,
-    sessions,
     artifacts,
     evalCaseRuns,
     evalResults,
@@ -261,7 +255,6 @@ export async function deleteProcessTree(
   await removeIds(AgentEvalSetSnapshot, tree.evalSetSnapshots)
   evictEvalSetManifests(tree.evalSetSnapshots)
   await removeIds(AgentRunArtifact, tree.artifacts)
-  await removeIds(AgentRunSession, tree.sessions)
   await removeIds(AgentRunReview, tree.reviews)
   await removeIds(AgentCorrection, tree.corrections)
   await removeIds(AgentGuardrailCheck, tree.guardrailChecks)
@@ -506,7 +499,6 @@ export function createAgentOrchestratorPrivacyHandler(
         ...tree.proposals.map((row) => ({ entityType: 'agent_orchestrator:agent_proposal', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.corrections.map((row) => ({ entityType: 'agent_orchestrator:agent_correction', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.reviews.map((row) => ({ entityType: 'agent_orchestrator:agent_run_review', recordId: row.id, organizationId: row.organizationId ?? null })),
-        ...tree.sessions.map((row) => ({ entityType: 'agent_orchestrator:agent_run_session', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.artifacts.map((row) => ({ entityType: 'agent_orchestrator:agent_run_artifact', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.evalCases.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_case', recordId: row.id, organizationId: row.organizationId ?? null })),
         ...tree.evalCaseRuns.map((row) => ({ entityType: 'agent_orchestrator:agent_eval_case_run', recordId: row.id, organizationId: row.organizationId ?? null })),
@@ -618,7 +610,6 @@ export function createAgentOrchestratorPrivacyHandler(
         tree.proposals.length +
         tree.corrections.length +
         tree.reviews.length +
-        tree.sessions.length +
         tree.artifacts.length +
         tree.evalCases.length +
         tree.evalCaseRuns.length +

@@ -2,7 +2,7 @@
  * Minimal per-model pricing config (data-honesty spec §3.2, gate decision Q8).
  *
  * Cost shown in the cockpit is an ESTIMATE computed from this table at run
- * completion (native) or trace ingestion (OpenCode/external), Langfuse-style —
+ * completion (native) or trace ingestion (external), Langfuse-style —
  * stored on the run row, never recomputed at read time. The table is a
  * code-shipped default for the models this module actually routes to, with a
  * deploy-time override:

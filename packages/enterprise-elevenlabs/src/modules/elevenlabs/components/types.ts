@@ -72,6 +72,8 @@ export type ToolCandidate = {
   description: string
   isMutation: boolean
   mutationAllowed: boolean
+  writeActive?: boolean
+  effectiveMutationMode?: 'deny' | 'approval' | 'direct' | null
   requiredFeatures: string[]
   timeoutMs: number
 }
