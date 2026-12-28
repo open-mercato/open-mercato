@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { conflict, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
@@ -87,6 +88,12 @@ export async function PATCH(req: Request) {
 
   const container = await createRequestContainer()
   try {
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId,
+      features: ['notifications.manage'],
+    })
     const em = container.resolve('em') as EntityManager
     await syncNotificationTypes(em)
     const row = await em.findOne(NotificationType, {
@@ -108,7 +115,7 @@ export async function PATCH(req: Request) {
       container,
       {
         tenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId: null,
         userId: auth.sub ?? null,
       },
       req,
@@ -224,6 +231,10 @@ export const openApi = {
       },
       401: {
         description: 'Unauthorized',
+        content: { 'application/json': { schema: errorResponseSchema } },
+      },
+      403: {
+        description: 'Forbidden — tenant-wide notifications.manage access across all organizations is required',
         content: { 'application/json': { schema: errorResponseSchema } },
       },
       404: {
