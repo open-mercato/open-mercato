@@ -1,6 +1,10 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { runAiAgentObject } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-runtime'
+import {
+  defineAiAgent,
+  type AiAgentDefinition,
+} from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
 import { createModelFactory } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import type { AiChatRequestContext } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/attachment-bridge-types'
 import type {
@@ -646,6 +650,27 @@ export class NativeAgentRunner {
       let repairReason: StructuredOutputRepairReason | null = null
       let primaryRawText: string | undefined
 
+      const uiAgentDefinition: AiAgentDefinition | undefined =
+        entry.definitionSource === 'ui'
+          ? defineAiAgent({
+              id: entry.id,
+              moduleId: entry.moduleId || 'agent_orchestrator',
+              label: entry.label,
+              description: entry.description,
+              systemPrompt: entry.effectiveInstructions ?? entry.instructions,
+              allowedTools: entry.effectiveTools ?? entry.tools,
+              executionMode: 'object',
+              readOnly: true,
+              mutationPolicy: 'read-only',
+              ...(entry.defaultProvider ? { defaultProvider: entry.defaultProvider } : {}),
+              ...(entry.defaultModel ? { defaultModel: entry.defaultModel } : {}),
+              ...(entry.modelSettings ? { modelSettings: entry.modelSettings } : {}),
+              ...(entry.loop ? { loop: entry.loop } : {}),
+              output: { schemaName: entry.id.replace(/\W+/g, '_'), schema: entry.modelSchema ?? entry.schema },
+              ...(entry.requiredFeatures ? { requiredFeatures: entry.requiredFeatures } : {}),
+            })
+          : undefined
+
       try {
         // Bind this run's id as the current in-process run so a `delegate_agent`
         // tool call (from a sub-agent-capable agent) can stamp `parent_run_id` on
@@ -660,6 +685,7 @@ export class NativeAgentRunner {
                 runWithProviderBudget({ providerId, deadlineAtMs, abortSignal: runAbort.signal }, async () => {
                   const objectResult = await runAiAgentObject({
                     agentId,
+                    ...(uiAgentDefinition ? { agentDefinition: uiAgentDefinition } : {}),
                     input: renderedInput,
                     authContext,
                     container: this.container,
@@ -864,6 +890,7 @@ export class NativeAgentRunner {
                   runWithProviderBudget({ providerId, deadlineAtMs, abortSignal: runAbort.signal }, async () => {
                     const repairResult = await runAiAgentObject({
                       agentId,
+                      ...(uiAgentDefinition ? { agentDefinition: uiAgentDefinition } : {}),
                       input: repairPrompt,
                       authContext,
                       container: this.container,
