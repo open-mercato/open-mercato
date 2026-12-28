@@ -1,0 +1,38 @@
+[
+  {
+    "file": "people-en.png",
+    "bytes": 89657,
+    "width": 1440,
+    "height": 900,
+    "sha256": "6a56ac48eedb7c56b76359dd2829ac4dc0d9ce57f5750696343c4dc1327a42f1",
+    "visuallyInspected": true,
+    "publicSafe": true
+  },
+  {
+    "file": "person-en.png",
+    "bytes": 124694,
+    "width": 1440,
+    "height": 1270,
+    "sha256": "1f511d98f1595b15c042af7e9408832a539a8c832a91b51d4a0435baef2a0853",
+    "visuallyInspected": true,
+    "publicSafe": true
+  },
+  {
+    "file": "person-pl-mobile.png",
+    "bytes": 102119,
+    "width": 390,
+    "height": 1998,
+    "sha256": "01e8b51ae3b0859efd392729496cb9c58786059436e8ba318793aa5d3dc3ea0f",
+    "visuallyInspected": true,
+    "publicSafe": true
+  },
+  {
+    "file": "policy-denied-en.png",
+    "bytes": 41368,
+    "width": 390,
+    "height": 844,
+    "sha256": "fdf7dd6e9a58aa827e62ae6c13ec3b2f4e587878c764cd0ade8dc499388bd776",
+    "visuallyInspected": true,
+    "publicSafe": true
+  }
+]
