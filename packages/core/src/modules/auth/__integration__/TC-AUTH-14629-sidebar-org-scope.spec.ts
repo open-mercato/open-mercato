@@ -189,6 +189,14 @@ test.describe('TC-AUTH-14629: auth sidebar routes authorized selected-organizati
         const seedVariantBody = await readJsonSafe<{ variant?: { id?: string } }>(seedVariant)
         orgAVariantId = seedVariantBody?.variant?.id ?? ''
         expect(orgAVariantId).toBeTruthy()
+
+        // Seed an auto-named variant in Org A so cross-org auto-naming in Org B must pick the next index.
+        const seedAutoVariant = await apiRequest(iso, 'POST', '/api/auth/sidebar/variants', {
+          token: userToken,
+          headers: orgCookieHeader(orgA),
+          data: { isActive: false, settings: { hiddenItems: [orgAHidden] } },
+        })
+        expect(seedAutoVariant.status(), 'seeding Org A auto-named variant should succeed').toBe(200)
       })
 
       // Revoke `auth.sidebar.manage` from Role A (Org A); user now holds `auth.sidebar.manage` ONLY in Org B.
@@ -279,6 +287,25 @@ test.describe('TC-AUTH-14629: auth sidebar routes authorized selected-organizati
         orgBVariantId = orgBVariantBody?.variant?.id ?? ''
         expect(orgBVariantId).toBeTruthy()
         expect(orgBVariantBody?.variant?.isActive).toBe(true)
+
+        // Blank-name variant creation in Org B must avoid colliding with Org A's auto-named variant.
+        const orgBAutoVariant = await apiRequest(iso, 'POST', '/api/auth/sidebar/variants', {
+          token: userToken,
+          headers: orgCookieHeader(orgB),
+          data: { isActive: false, settings: { hiddenItems: [orgBHidden] } },
+        })
+        expect(orgBAutoVariant.status(), 'auto-named variant in Org B must not collide with Org A').toBe(200)
+        const orgBAutoVariantBody = await readJsonSafe<{ variant?: { id?: string; name?: string } }>(orgBAutoVariant)
+        expect(orgBAutoVariantBody?.variant?.name).toBe('My preferences 2')
+
+        // Renaming an Org B variant to an Org A variant name must return 409 duplicate_name (not 500).
+        const renameCollision = await apiRequest(iso, 'PUT', `/api/auth/sidebar/variants/${orgBVariantId}`, {
+          token: userToken,
+          headers: orgCookieHeader(orgB),
+          data: { name: orgAVariantName },
+        })
+        expect(renameCollision.status(), 'rename collision with existing user+tenant variant name must return 409').toBe(409)
+        expect((await readJsonSafe<{ code?: string }>(renameCollision))?.code).toBe('duplicate_name')
 
         // Confirm Org A variant is still present, unchanged, and still active.
         const orgAVariantVerify = await apiRequest(iso, 'GET', `/api/auth/sidebar/variants/${orgAVariantId}`, {

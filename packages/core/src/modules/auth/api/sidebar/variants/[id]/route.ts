@@ -5,6 +5,8 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { SIDEBAR_PREFERENCES_VERSION } from '@open-mercato/shared/modules/navigation/sidebarPreferences'
 import {
@@ -18,6 +20,8 @@ import {
   updateSidebarVariantInputSchema,
 } from '../../../../data/validators'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+
+const logger = createLogger('auth').child({ component: 'sidebar-variants' })
 
 export const metadata = {
   GET: { requireAuth: true },
@@ -140,23 +144,38 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Invalid payload', details: parsed.error.flatten() }, { status: 400 })
   }
 
-  const { locale } = await resolveTranslations()
-  const em = container.resolve('em') as EntityManager
+  try {
+    const { locale } = await resolveTranslations()
+    const em = container.resolve('em') as EntityManager
 
-  const variant = await updateSidebarVariant(em, {
-    userId: effectiveUserId,
-    tenantId: auth.tenantId ?? null,
-    organizationId,
-    locale,
-  }, id, {
-    name: parsed.data.name,
-    settings: parsed.data.settings ?? null,
-    isActive: parsed.data.isActive,
-  })
+    const variant = await updateSidebarVariant(em, {
+      userId: effectiveUserId,
+      tenantId: auth.tenantId ?? null,
+      organizationId,
+      locale,
+    }, id, {
+      name: parsed.data.name,
+      settings: parsed.data.settings ?? null,
+      isActive: parsed.data.isActive,
+    })
 
-  if (!variant) return NextResponse.json({ error: 'Variant not found' }, { status: 404 })
+    if (!variant) return NextResponse.json({ error: 'Variant not found' }, { status: 404 })
 
-  return NextResponse.json({ locale, variant: serializeVariant(variant) })
+    return NextResponse.json({ locale, variant: serializeVariant(variant) })
+  } catch (err) {
+    if (err instanceof Error && err.constructor?.name === 'UniqueConstraintViolationException') {
+      return NextResponse.json(
+        { error: 'A variant with this name already exists. Choose a different name.', code: 'duplicate_name' },
+        { status: 409 },
+      )
+    }
+    logger.error('Sidebar variant update failed', { err })
+    return toRouteErrorResponse(err, {
+      request: req,
+      module: 'auth',
+      code: 'auth.sidebar_variant_update_failed',
+    })
+  }
 }
 
 export async function DELETE(req: Request) {
@@ -204,7 +223,7 @@ export const openApi: OpenApiRouteDoc = {
     },
     PUT: {
       summary: 'Update a sidebar variant',
-      description: 'Updates the variant\'s name, settings, and/or isActive flag. Setting `isActive: true` deactivates other variants in the same scope (only one active per user/tenant/locale).',
+      description: 'Updates the variant\'s name, settings, and/or isActive flag. Setting `isActive: true` deactivates other variants in the same organization scope (only one active per user/tenant/organization).',
       requestBody: { contentType: 'application/json', schema: updateSidebarVariantInputSchema },
       responses: [
         { status: 200, description: 'Variant updated', schema: variantResponseSchema },
@@ -212,6 +231,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 404, description: 'Variant not found', schema: errorSchema },
+        { status: 409, description: 'Variant name already exists', schema: errorSchema },
         { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },

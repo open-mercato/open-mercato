@@ -158,7 +158,7 @@ export async function POST(req: Request) {
     })
   } catch (err) {
     // MikroORM throws UniqueConstraintViolationException for unique conflicts.
-    // The constraint name embeds the columns: (user_id, tenant_id, locale, name).
+    // `sidebar_variants_active_name_unique_idx` enforces (user_id, tenant_id, name) on live rows.
     if (err instanceof Error && err.constructor?.name === 'UniqueConstraintViolationException') {
       return NextResponse.json(
         { error: 'A variant with this name already exists. Choose a different name.', code: 'duplicate_name' },
@@ -180,7 +180,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'List sidebar variants',
-      description: 'Returns the named sidebar variants saved by the current user for the current tenant + locale.',
+      description: 'Returns the named sidebar variants saved by the current user for the authorized tenant and organization.',
       responses: [
         { status: 200, description: 'Variant list', schema: variantListResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },

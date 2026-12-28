@@ -540,9 +540,18 @@ export async function PUT(req: Request) {
     const role = roleMap.get(roleId)
     return role ? [`nav:sidebar:role:${role.name}`] : []
   })
-  await invalidateSidebarCache(cache, auth.tenantId ?? null, [
+  const userCacheTags = [
     `nav:sidebar:user:${auth.sub}`,
     `nav:sidebar:scope:${auth.sub}:${auth.tenantId ?? 'null'}:${organizationId ?? 'null'}:${locale}`,
+  ]
+  if (effectiveUserId && effectiveUserId !== auth.sub) {
+    userCacheTags.push(
+      `nav:sidebar:user:${effectiveUserId}`,
+      `nav:sidebar:scope:${effectiveUserId}:${auth.tenantId ?? 'null'}:${organizationId ?? 'null'}:${locale}`,
+    )
+  }
+  await invalidateSidebarCache(cache, auth.tenantId ?? null, [
+    ...userCacheTags,
     ...roleTags,
   ])
 

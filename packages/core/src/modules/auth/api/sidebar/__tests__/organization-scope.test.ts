@@ -270,13 +270,13 @@ describe('auth sidebar routes — authorized selected-organization scoping (issu
       )
     })
 
-    it('PUT and DELETE fail closed on unauthorized organization scope (403 / 422)', async () => {
+    it('PUT and DELETE fail closed on unauthorized organization scope (403 / 422) before body parsing', async () => {
       resolveAuthorizedOrganizationIdForRequestMock.mockRejectedValueOnce(forbidden())
       const putForbidden = await preferencesRoute.PUT(
         new Request('http://localhost/api/auth/sidebar/preferences', {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ version: 1 }),
+          body: '{invalid-json',
         }),
       )
       expect(putForbidden.status).toBe(403)
@@ -290,6 +290,32 @@ describe('auth sidebar routes — authorized selected-organization scoping (issu
       )
       expect(deleteInvalid.status).toBe(422)
       expect(nativeDeleteMock).not.toHaveBeenCalled()
+    })
+
+    it('PUT via API key invalidates nav cache tags for both auth.sub and effectiveUserId under resolved Org B', async () => {
+      const apiKeySub = 'api_key:key-1'
+      getAuthFromRequestMock.mockResolvedValueOnce({
+        sub: apiKeySub,
+        isApiKey: true,
+        userId: USER_ID,
+        tenantId: TENANT_ID,
+        orgId: ORG_A,
+      })
+
+      const res = await preferencesRoute.PUT(
+        new Request('http://localhost/api/auth/sidebar/preferences', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json', cookie: `om_selected_org=${ORG_B}` },
+          body: JSON.stringify({ version: 1, hiddenItems: ['/backend/orders'] }),
+        }),
+      )
+      expect(res.status).toBe(200)
+      expect(deleteByTagsMock).toHaveBeenCalledWith([
+        `nav:sidebar:user:${apiKeySub}`,
+        `nav:sidebar:scope:${apiKeySub}:${TENANT_ID}:${ORG_B}:en`,
+        `nav:sidebar:user:${USER_ID}`,
+        `nav:sidebar:scope:${USER_ID}:${TENANT_ID}:${ORG_B}:en`,
+      ])
     })
 
     it('DELETE checks canApplyToRoles against resolved Org B instead of home Org A', async () => {
@@ -354,7 +380,7 @@ describe('auth sidebar routes — authorized selected-organization scoping (issu
         new Request('http://localhost/api/auth/sidebar/variants', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name: 'Blocked' }),
+          body: '{invalid-json',
         }),
       )
       expect(postInvalid.status).toBe(422)
@@ -421,7 +447,7 @@ describe('auth sidebar routes — authorized selected-organization scoping (issu
         new Request(`http://localhost/api/auth/sidebar/variants/${VARIANT_ID}`, {
           method: 'PUT',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name: 'Blocked' }),
+          body: '{invalid-json',
         }),
       )
       expect(putInvalid.status).toBe(422)
@@ -433,6 +459,21 @@ describe('auth sidebar routes — authorized selected-organization scoping (issu
       )
       expect(delForbidden.status).toBe(403)
       expect(deleteSidebarVariantMock).not.toHaveBeenCalled()
+    })
+
+    it('PUT maps UniqueConstraintViolationException on rename collision to 409 duplicate_name', async () => {
+      class UniqueConstraintViolationException extends Error {}
+      updateSidebarVariantMock.mockRejectedValueOnce(new UniqueConstraintViolationException('duplicate key'))
+
+      const res = await variantByIdRoute.PUT(
+        new Request(`http://localhost/api/auth/sidebar/variants/${VARIANT_ID}`, {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json', cookie: `om_selected_org=${ORG_B}` },
+          body: JSON.stringify({ name: 'Existing Name' }),
+        }),
+      )
+      expect(res.status).toBe(409)
+      expect(await res.json()).toMatchObject({ code: 'duplicate_name' })
     })
   })
 
