@@ -670,7 +670,11 @@ export class SudoChallengeService {
     const organization = await findOneWithDecryption(
       em,
       Organization,
-      { id: organizationId, tenant: tenantId, deletedAt: null } as FilterQuery<Organization>,
+      {
+        id: organizationId,
+        tenant: { id: tenantId, deletedAt: null },
+        deletedAt: null,
+      } as FilterQuery<Organization>,
       { fields: ['id'] },
       { tenantId, organizationId },
     )

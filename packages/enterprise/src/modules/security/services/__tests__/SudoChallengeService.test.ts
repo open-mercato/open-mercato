@@ -55,6 +55,7 @@ type SessionRecord = {
 type OrganizationRecord = {
   id: string
   tenant: string
+  tenantDeletedAt?: Date | null
   deletedAt: Date | null
 }
 
@@ -93,10 +94,16 @@ function createServiceContext(
   const configs: ConfigRecord[] = []
   const sessions: SessionRecord[] = []
   const organizations: OrganizationRecord[] = [
-    { id: 'org-1', tenant: 'tenant-1', deletedAt: null },
-    { id: 'org-2', tenant: 'tenant-1', deletedAt: null },
-    { id: 'org-foreign', tenant: 'tenant-2', deletedAt: null },
-    { id: 'org-deleted', tenant: 'tenant-1', deletedAt: new Date('2026-01-01T00:00:00.000Z') },
+    { id: 'org-1', tenant: 'tenant-1', tenantDeletedAt: null, deletedAt: null },
+    { id: 'org-2', tenant: 'tenant-1', tenantDeletedAt: null, deletedAt: null },
+    { id: 'org-foreign', tenant: 'tenant-2', tenantDeletedAt: null, deletedAt: null },
+    { id: 'org-deleted', tenant: 'tenant-1', tenantDeletedAt: null, deletedAt: new Date('2026-01-01T00:00:00.000Z') },
+    {
+      id: 'org-of-deleted-tenant',
+      tenant: 'tenant-deleted',
+      tenantDeletedAt: new Date('2026-01-01T00:00:00.000Z'),
+      deletedAt: null,
+    },
   ]
   const connectionExecute = jest.fn(async () => [])
   const transactional = jest.fn()
@@ -155,7 +162,17 @@ function createServiceContext(
       if (entity === Organization) {
         return organizations.find((organization) => {
           if (query.id !== undefined && organization.id !== query.id) return false
-          if (query.tenant !== undefined && organization.tenant !== query.tenant) return false
+          if (query.tenant !== undefined) {
+            if (typeof query.tenant === 'string') {
+              if (organization.tenant !== query.tenant) return false
+            } else if (typeof query.tenant === 'object' && query.tenant !== null) {
+              const tenantQuery = query.tenant as { id?: string; deletedAt?: Date | null }
+              if (tenantQuery.id !== undefined && organization.tenant !== tenantQuery.id) return false
+              if ('deletedAt' in tenantQuery && (organization.tenantDeletedAt ?? null) !== tenantQuery.deletedAt) {
+                return false
+              }
+            }
+          }
           if ('deletedAt' in query && organization.deletedAt !== query.deletedAt) return false
           return true
         }) ?? null
@@ -857,6 +874,92 @@ describe('SudoChallengeService', () => {
       ).resolves.toMatchObject({ tenantId: 'tenant-1', organizationId: null })
       await expect(service.deleteConfig('legacy-foreign-2', unrestrictedTenantAdmin)).resolves.toBeUndefined()
       expect(configs.find((row) => row.id === 'legacy-foreign-2')?.deletedAt).toBeInstanceOf(Date)
+    })
+
+    test('rejects an organization whose parent tenant is soft-deleted', async () => {
+      const { service, configs } = createServiceContext()
+      await expect(
+        service.createConfig(
+          { ...policy, tenantId: 'tenant-deleted', organizationId: 'org-of-deleted-tenant' },
+          'platform-admin',
+          platformAdmin,
+        ),
+      ).rejects.toMatchObject(notFound)
+
+      const existing = await service.createConfig(
+        { ...policy, tenantId: 'tenant-1', organizationId: 'org-1' },
+        'platform-admin',
+        platformAdmin,
+      )
+      await expect(
+        service.updateConfig(
+          existing.id,
+          { tenantId: 'tenant-deleted', organizationId: 'org-of-deleted-tenant' },
+          'platform-admin',
+          platformAdmin,
+        ),
+      ).rejects.toMatchObject(notFound)
+      expect(configs.filter((row) => row.targetIdentifier === policy.targetIdentifier)).toHaveLength(1)
+    })
+
+    test('rejects superadmin partial update changing tenantId while leaving an organization from the previous tenant', async () => {
+      const { service } = createServiceContext()
+      const config = await service.createConfig(
+        { ...policy, tenantId: 'tenant-1', organizationId: 'org-1' },
+        'platform-admin',
+        platformAdmin,
+      )
+
+      await expect(
+        service.updateConfig(config.id, { tenantId: 'tenant-2' }, 'platform-admin', platformAdmin),
+      ).rejects.toMatchObject(notFound)
+      expect(config).toMatchObject({ tenantId: 'tenant-1', organizationId: 'org-1' })
+
+      await expect(
+        service.updateConfig(
+          config.id,
+          { tenantId: 'tenant-2', organizationId: 'org-foreign' },
+          'platform-admin',
+          platformAdmin,
+        ),
+      ).resolves.toMatchObject({ tenantId: 'tenant-2', organizationId: 'org-foreign' })
+    })
+
+    test('rejects updating non-scope fields on a legacy row that still references a foreign organization', async () => {
+      const { service, configs } = createServiceContext()
+      const unrestrictedTenantAdmin = { tenantId: 'tenant-1', organizationId: null, allowedOrganizationIds: null }
+      configs.push({
+        id: 'legacy-foreign-readonly',
+        tenantId: 'tenant-1',
+        organizationId: 'org-foreign',
+        label: 'Legacy row',
+        targetIdentifier: 'legacy.target.readonly',
+        isEnabled: true,
+        isDeveloperDefault: false,
+        ttlSeconds: 300,
+        challengeMethod: ChallengeMethod.PASSWORD,
+        configuredBy: 'user-1',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        deletedAt: null,
+      })
+
+      await expect(
+        service.updateConfig('legacy-foreign-readonly', { isEnabled: false }, 'user-1', unrestrictedTenantAdmin),
+      ).rejects.toMatchObject(notFound)
+      expect(configs.find((row) => row.id === 'legacy-foreign-readonly')?.isEnabled).toBe(true)
+    })
+
+    test('rejects foreign or nonexistent organizations even when direct createConfig omits scope', async () => {
+      const { service, configs } = createServiceContext()
+
+      await expect(
+        service.createConfig({ ...policy, tenantId: 'tenant-1', organizationId: 'org-foreign' }, 'internal'),
+      ).rejects.toMatchObject(notFound)
+      await expect(
+        service.createConfig({ ...policy, tenantId: 'tenant-1', organizationId: 'org-missing' }, 'internal'),
+      ).rejects.toMatchObject(notFound)
+      expect(configs.some((row) => row.targetIdentifier === policy.targetIdentifier)).toBe(false)
     })
   })
 

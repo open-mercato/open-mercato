@@ -13,8 +13,8 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { createSuperadminApiToken, fetchJson, loginViaApi } from './helpers/securityFixtures'
-import { deleteSudoFixtures, initiateSudoChallenge, verifySudoChallenge } from './helpers/sudoFixtures'
+import { clearFixtureCredentials, fetchJson, loginViaApi } from './helpers/securityFixtures'
+import { createSudoTestContext, deleteSudoFixtures, initiateSudoChallenge, verifySudoChallenge } from './helpers/sudoFixtures'
 
 type SudoConfigListItem = {
   id: string
@@ -51,14 +51,17 @@ async function obtainPasswordSudoToken(
   token: string,
   password: string,
   targetIdentifier: string,
+  createdSessionIds: string[],
 ): Promise<string> {
   const initiated = await initiateSudoChallenge(request, { token, targetIdentifier })
   expect(initiated.status, `sudo challenge init for ${targetIdentifier}`).toBe(200)
   expect(initiated.body.required).toBe(true)
   expect(initiated.body.method).toBe('password')
+  const sessionId = expectId(initiated.body.sessionId, 'sudo sessionId')
+  createdSessionIds.push(sessionId)
   const verified = await verifySudoChallenge(request, {
     token,
-    sessionId: expectId(initiated.body.sessionId, 'sudo sessionId'),
+    sessionId,
     targetIdentifier,
     password,
   })
@@ -68,26 +71,32 @@ async function obtainPasswordSudoToken(
 
 test('TC-SEC-028: sudo config create/update reject foreign-tenant organizations and list scopes organization names by tenant (#14667)', async ({ request }) => {
   test.slow()
-  const superadminToken = await createSuperadminApiToken(request)
+  const superadminCtx = await createSudoTestContext(request)
+  const superadminToken = superadminCtx.token
   const { tenantId: ownTenantId } = getTokenContext(superadminToken)
   const stamp = randomUUID()
   const password = `Qa1!${stamp}`
 
   const ownOrgAName = `qa-sec-14667-own-a-${stamp}`
   const ownOrgBName = `qa-sec-14667-own-b-${stamp}`
+  const deletedOwnOrgName = `qa-sec-14667-deleted-own-${stamp}`
   const foreignOrgName = `qa-sec-14667-secret-foreign-org-${stamp}`
 
   let ownOrgAId: string | null = null
   let ownOrgBId: string | null = null
+  let deletedOwnOrgId: string | null = null
   let foreignTenantId: string | null = null
   let foreignOrgId: string | null = null
   let unrestrictedRoleId: string | null = null
   let tenantAdminUserId: string | null = null
   const createdSudoConfigIds: string[] = []
+  const createdSudoSessionIds: string[] = []
 
   try {
     ownOrgAId = await createOrganizationFixture(request, superadminToken, { name: ownOrgAName, tenantId: ownTenantId })
     ownOrgBId = await createOrganizationFixture(request, superadminToken, { name: ownOrgBName, tenantId: ownTenantId })
+    deletedOwnOrgId = await createOrganizationFixture(request, superadminToken, { name: deletedOwnOrgName, tenantId: ownTenantId })
+    await deleteOrganizationIfExists(request, superadminToken, deletedOwnOrgId)
     foreignTenantId = await createTenantFixture(request, superadminToken, `qa-sec-14667-foreign-tenant-${stamp}`)
     foreignOrgId = await createOrganizationFixture(request, superadminToken, { name: foreignOrgName, tenantId: foreignTenantId })
 
@@ -113,7 +122,7 @@ test('TC-SEC-028: sudo config create/update reject foreign-tenant organizations 
 
     // 1. Create with a foreign tenant's organization id returns 404 and persists nothing.
     const foreignTarget = `qa.issue14667.foreign.${stamp}`
-    const sudoToken1 = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage')
+    const sudoToken1 = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage', createdSudoSessionIds)
     const foreignCreate = await fetchJson<{ id?: string; error?: string }>(request, 'POST', '/api/security/sudo/configs', {
       token: adminSession.token,
       headers: { 'x-sudo-token': sudoToken1 },
@@ -138,9 +147,9 @@ test('TC-SEC-028: sudo config create/update reject foreign-tenant organizations 
     })
     expect(storedForeignRows, 'no sudo config row should be stored for a foreign organization').toHaveLength(0)
 
-    // 2. Create with a nonexistent random organization id also returns 404 (no existence oracle).
+    // 2. Create with a nonexistent random organization id or soft-deleted own organization also returns 404 (no existence oracle).
     const nonexistentTarget = `qa.issue14667.missing.${stamp}`
-    const sudoToken2 = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage')
+    const sudoToken2 = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage', createdSudoSessionIds)
     const missingCreate = await fetchJson<{ id?: string; error?: string }>(request, 'POST', '/api/security/sudo/configs', {
       token: adminSession.token,
       headers: { 'x-sudo-token': sudoToken2 },
@@ -156,9 +165,24 @@ test('TC-SEC-028: sudo config create/update reject foreign-tenant organizations 
     expect(missingCreate.status, 'creating a sudo rule with a nonexistent organization must return 404').toBe(404)
     expect(missingCreate.body.error).toBe(foreignCreate.body.error)
 
+    const sudoTokenDeleted = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage', createdSudoSessionIds)
+    const deletedOrgCreate = await fetchJson<{ id?: string; error?: string }>(request, 'POST', '/api/security/sudo/configs', {
+      token: adminSession.token,
+      headers: { 'x-sudo-token': sudoTokenDeleted },
+      data: {
+        tenantId: ownTenantId,
+        organizationId: deletedOwnOrgId,
+        targetIdentifier: `qa.issue14667.deleted.${stamp}`,
+        isEnabled: true,
+        ttlSeconds: 300,
+        challengeMethod: 'password',
+      },
+    })
+    expect(deletedOrgCreate.status, 'creating a sudo rule with a soft-deleted own organization must return 404').toBe(404)
+
     // 3. Control: create for an organization of the own tenant returns 201 and resolves its real name in the list.
     const ownTarget = `qa.issue14667.own.${stamp}`
-    const sudoToken3 = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage')
+    const sudoToken3 = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage', createdSudoSessionIds)
     const ownCreate = await fetchJson<{ id?: string }>(request, 'POST', '/api/security/sudo/configs', {
       token: adminSession.token,
       headers: { 'x-sudo-token': sudoToken3 },
@@ -195,8 +219,8 @@ test('TC-SEC-028: sudo config create/update reject foreign-tenant organizations 
     expect(ownListEntry?.organizationName).toBe(ownOrgAName)
     expect(JSON.stringify(listAfterOwnCreate.body)).not.toContain(foreignOrgName)
 
-    // 4. Update existing own-tenant rule to the foreign organization id returns 404 and leaves the row unchanged.
-    const sudoToken4 = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage')
+    // 4. Update existing own-tenant rule to foreign or soft-deleted organization id returns 404 and leaves the row unchanged.
+    const sudoToken4 = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage', createdSudoSessionIds)
     const foreignUpdate = await fetchJson<{ error?: string }>(
       request,
       'PUT',
@@ -212,6 +236,22 @@ test('TC-SEC-028: sudo config create/update reject foreign-tenant organizations 
     )
     expect(foreignUpdate.status, 'updating a sudo rule to another tenant organization must return 404').toBe(404)
 
+    const sudoTokenDeletedUpdate = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage', createdSudoSessionIds)
+    const deletedOrgUpdate = await fetchJson<{ error?: string }>(
+      request,
+      'PUT',
+      `/api/security/sudo/configs/${ownConfigId}`,
+      {
+        token: adminSession.token,
+        headers: {
+          'x-sudo-token': sudoTokenDeletedUpdate,
+          [OPTIMISTIC_LOCK_HEADER_NAME]: ownDetailBefore.body.updatedAt,
+        },
+        data: { organizationId: deletedOwnOrgId },
+      },
+    )
+    expect(deletedOrgUpdate.status, 'updating a sudo rule to a soft-deleted own organization must return 404').toBe(404)
+
     const ownDetailAfterRejectedUpdate = await fetchJson<SudoConfigListItem>(
       request,
       'GET',
@@ -223,7 +263,7 @@ test('TC-SEC-028: sudo config create/update reject foreign-tenant organizations 
     expect(ownDetailAfterRejectedUpdate.body.updatedAt).toBe(ownDetailBefore.body.updatedAt)
 
     // 5. Control: update existing own-tenant rule to another active organization in the own tenant returns 200.
-    const sudoToken5 = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage')
+    const sudoToken5 = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage', createdSudoSessionIds)
     const ownUpdate = await fetchJson<{ ok?: boolean; updatedAt?: string }>(
       request,
       'PUT',
@@ -238,6 +278,7 @@ test('TC-SEC-028: sudo config create/update reject foreign-tenant organizations 
       },
     )
     expect(ownUpdate.status, 'updating a sudo rule to another own-tenant organization should return 200').toBe(200)
+    const updatedVersionAfterOwnUpdate = expectId(ownUpdate.body.updatedAt, 'updatedAt after own-org update')
 
     const listAfterOwnUpdate = await fetchJson<{ items: SudoConfigListItem[] }>(
       request,
@@ -248,7 +289,59 @@ test('TC-SEC-028: sudo config create/update reject foreign-tenant organizations 
     expect(listAfterOwnUpdate.status).toBe(200)
     expect(listAfterOwnUpdate.body.items.find((item) => item.id === ownConfigId)?.organizationName).toBe(ownOrgBName)
 
-    // 6. Listing defense-in-depth: even if a legacy pre-fix row pairs ownTenantId with foreignOrgId,
+    // 6. Superadmin platform branch: cannot create cross-tenant (ownTenantId, foreignOrgId) pair or change tenantId leaving an org from the old tenant.
+    const superadminSudoCreate = await obtainPasswordSudoToken(
+      request,
+      superadminToken,
+      superadminCtx.password,
+      'security.sudo.manage',
+      createdSudoSessionIds,
+    )
+    const superadminForeignCreate = await fetchJson<{ id?: string; error?: string }>(
+      request,
+      'POST',
+      '/api/security/sudo/configs',
+      {
+        token: superadminToken,
+        headers: { 'x-sudo-token': superadminSudoCreate },
+        data: {
+          tenantId: ownTenantId,
+          organizationId: foreignOrgId,
+          targetIdentifier: `qa.issue14667.superadmin.${stamp}`,
+          isEnabled: true,
+          ttlSeconds: 300,
+          challengeMethod: 'password',
+        },
+      },
+    )
+    expect(superadminForeignCreate.status, 'superadmin must not create a mismatched tenant/organization pair').toBe(404)
+
+    const superadminSudoUpdate = await obtainPasswordSudoToken(
+      request,
+      superadminToken,
+      superadminCtx.password,
+      'security.sudo.manage',
+      createdSudoSessionIds,
+    )
+    const superadminPartialTenantMove = await fetchJson<{ error?: string }>(
+      request,
+      'PUT',
+      `/api/security/sudo/configs/${ownConfigId}`,
+      {
+        token: superadminToken,
+        headers: {
+          'x-sudo-token': superadminSudoUpdate,
+          [OPTIMISTIC_LOCK_HEADER_NAME]: updatedVersionAfterOwnUpdate,
+        },
+        data: { tenantId: foreignTenantId },
+      },
+    )
+    expect(
+      superadminPartialTenantMove.status,
+      'superadmin changing tenantId while leaving previous tenant organizationId must return 404',
+    ).toBe(404)
+
+    // 7. Listing defense-in-depth: even if a legacy pre-fix row pairs ownTenantId with foreignOrgId,
     //    GET /api/security/sudo/configs never resolves the foreign organization's name.
     const legacyConfigId = randomUUID()
     createdSudoConfigIds.push(legacyConfigId)
@@ -284,7 +377,7 @@ test('TC-SEC-028: sudo config create/update reject foreign-tenant organizations 
     expect(JSON.stringify(listWithLegacy.body)).not.toContain(foreignOrgName)
 
     // Tenant admin can still delete the legacy row to remediate it.
-    const sudoToken6 = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage')
+    const sudoToken6 = await obtainPasswordSudoToken(request, adminSession.token, password, 'security.sudo.manage', createdSudoSessionIds)
     const deleteLegacy = await fetchJson<{ ok?: boolean }>(
       request,
       'DELETE',
@@ -299,13 +392,20 @@ test('TC-SEC-028: sudo config create/update reject foreign-tenant organizations 
     )
     expect(deleteLegacy.status, 'tenant admin should still be able to delete a legacy mis-scoped rule').toBe(200)
   } finally {
-    if (createdSudoConfigIds.length > 0) {
-      await deleteSudoFixtures({ configIds: createdSudoConfigIds }).catch(() => undefined)
+    if (createdSudoConfigIds.length > 0 || createdSudoSessionIds.length > 0) {
+      await deleteSudoFixtures({
+        configIds: createdSudoConfigIds,
+        sessionIds: createdSudoSessionIds,
+      }).catch(() => undefined)
+    }
+    if (tenantAdminUserId) {
+      clearFixtureCredentials(tenantAdminUserId)
     }
     await deleteUserIfExists(request, superadminToken, tenantAdminUserId)
     await deleteRoleIfExists(request, superadminToken, unrestrictedRoleId)
     await deleteOrganizationIfExists(request, superadminToken, ownOrgAId)
     await deleteOrganizationIfExists(request, superadminToken, ownOrgBId)
+    await deleteOrganizationIfExists(request, superadminToken, deletedOwnOrgId)
     await deleteOrganizationIfExists(request, superadminToken, foreignOrgId)
     await deleteTenantIfExists(request, superadminToken, foreignTenantId)
   }

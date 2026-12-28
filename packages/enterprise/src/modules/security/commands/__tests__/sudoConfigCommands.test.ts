@@ -57,7 +57,14 @@ function createContext(
       if (entity === Organization) {
         return organizations.find((organization) => {
           if (query.id !== undefined && organization.id !== query.id) return false
-          if (query.tenant !== undefined && organization.tenant !== query.tenant) return false
+          if (query.tenant !== undefined) {
+            if (typeof query.tenant === 'string') {
+              if (organization.tenant !== query.tenant) return false
+            } else if (typeof query.tenant === 'object' && query.tenant !== null) {
+              const tenantQuery = query.tenant as { id?: string; deletedAt?: Date | null }
+              if (tenantQuery.id !== undefined && organization.tenant !== tenantQuery.id) return false
+            }
+          }
           if ('deletedAt' in query && organization.deletedAt !== query.deletedAt) return false
           return true
         }) ?? null
