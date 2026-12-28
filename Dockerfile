@@ -655,12 +655,20 @@ RUN chmod +x /app/docker/scripts/railway-entrypoint.sh \
 COPY docker/scripts/init-storage.sh /usr/local/sbin/om-init-storage
 
 # The server writes its start lock into .mercato and optimized images into
-# .mercato/next/cache. Keep these chowns non-recursive: a recursive one would
-# copy the whole build cache into a new layer.
+# .mercato/next/cache. Pre-create named-volume mount points (/tmp/init-marker,
+# /run/mcp-shared) and /app/node_modules/.cache with omuser ownership so fresh
+# Docker named volumes inherit writable permissions without running as root.
+# Keep these chowns non-recursive: a recursive one would copy the whole build
+# cache into a new layer.
 RUN adduser -D -u 1001 omuser \
  && mkdir -p /app/apps/mercato/.mercato/next/cache \
+ && mkdir -p /app/node_modules/.cache /tmp/init-marker /run/mcp-shared \
  && chown omuser:omuser /app/apps/mercato/.mercato /app/apps/mercato/.mercato/next/cache \
  && chown omuser:omuser /app/apps/mercato/.mercato/generated \
+ && chown omuser:omuser /app/node_modules/.cache /tmp/init-marker \
+ && chmod 0750 /tmp/init-marker \
+ && chown 1001:54817 /run/mcp-shared \
+ && chmod 0750 /run/mcp-shared \
  && chown -R omuser:omuser /app/apps/mercato/storage \
  && chown root:root /usr/local/sbin/om-init-storage \
  && chmod 0755 /usr/local/sbin/om-init-storage \
