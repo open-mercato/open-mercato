@@ -25,6 +25,7 @@ function resolveCompose(file, password, extraEnv = {}) {
       JWT_SECRET: 'test-only-compose-jwt-secret',
       POSTGRES_PASSWORD: 'test-only-compose-postgres-password',
       MEILISEARCH_MASTER_KEY: 'test-only-compose-meilisearch-key',
+      PLATFORM_PORTAL_BASE_URL: 'http://localhost:3000',
       ...(password ? { OPENCODE_PASSWORD: password } : {}),
       ...extraEnv,
     },
