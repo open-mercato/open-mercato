@@ -38,8 +38,8 @@ Pass target `tenantId` when invalidating per-user RBAC cache entries so cross-te
 
 ### Phase 1: Add optional tenant hint to RBAC cache invalidation and wire callers
 
-- [ ] 1.1 Add optional tenantId parameter to RbacService.invalidateUserCache and invalidateOrganizationCache
-- [ ] 1.2 Forward target tenantId in auth, directory, api_keys, and sso cache invalidation callers
+- [x] 1.1 Add optional tenantId parameter to RbacService.invalidateUserCache and invalidateOrganizationCache — 5f852d6fead
+- [x] 1.2 Forward target tenantId in auth, directory, api_keys, and sso cache invalidation callers — 518da9e1e16
 
 ### Phase 2: Regression tests and validation
 
