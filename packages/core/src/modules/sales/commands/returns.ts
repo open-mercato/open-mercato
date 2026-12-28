@@ -361,7 +361,9 @@ async function lockReturnOrder(
  * `returnedQuantity`, drop the return's line-scoped credit adjustments, remove
  * the return header + lines, and recalculate the order totals. Shared by the
  * create command's undo and the delete command's execute — both need the exact
- * same teardown. No-op when the order is gone.
+ * same teardown. No-op when the order is gone; throws 404 when the return is
+ * already gone under the order lock so concurrent deletes or delete + undo
+ * cannot double-reverse `returnedQuantity`.
  *
  * The line reversals, adjustment/return removals, and the order-total recompute
  * interleave queries on the same EntityManager with scalar mutations, so they
@@ -376,24 +378,37 @@ async function reverseReturnEffects(
   salesCalculationService: SalesCalculationService,
   snapshot: ReturnSnapshot,
 ): Promise<void> {
+  const scope = {
+    tenantId: snapshot.tenantId,
+    organizationId: snapshot.organizationId,
+  }
   let order: SalesOrder | null = null
+  let header: SalesReturn | null = null
   let lines: SalesOrderLine[] = []
   await withAtomicFlush(
     em,
     [
       async () => {
-        order = await lockReturnOrder(em, snapshot.orderId, {
-          tenantId: snapshot.tenantId,
-          organizationId: snapshot.organizationId,
-        })
+        order = await lockReturnOrder(em, snapshot.orderId, scope)
         if (!order) return
+        header = await findOneWithDecryption(
+          em,
+          SalesReturn,
+          { id: snapshot.id, order: order.id, deletedAt: null, ...scope },
+          { refresh: true },
+          scope,
+        )
+        if (!header) {
+          const { translate } = await resolveTranslations()
+          throw notFound(translate('sales.returns.notFound', 'Return not found.'))
+        }
         await assertOrderRecurrenceUnlocked(em, order, 'return')
         lines = await findWithDecryption(
           em,
           SalesOrderLine,
-          { order: order.id, deletedAt: null },
-          {},
-          { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId },
+          { order: order.id, deletedAt: null, ...scope },
+          { refresh: true },
+          scope,
         )
         const lineMap = new Map(lines.map((line) => [line.id, line]))
         snapshot.lines.forEach((entry) => {
@@ -406,41 +421,34 @@ async function reverseReturnEffects(
         })
       },
       async () => {
-        if (!order) return
+        if (!order || !header) return
         if (snapshot.adjustmentIds.length) {
           const adjustments = await findWithDecryption(
             em,
             SalesOrderAdjustment,
-            { id: { $in: snapshot.adjustmentIds }, deletedAt: null },
+            { id: { $in: snapshot.adjustmentIds }, deletedAt: null, ...scope },
             {},
-            { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId },
+            scope,
           )
           adjustments.forEach((adj) => em.remove(adj))
         }
 
-        const header = await findOneWithDecryption(
-          em,
-          SalesReturn,
-          { id: snapshot.id, deletedAt: null },
-          {},
-          { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId },
-        )
         const returnLines = await findWithDecryption(
           em,
           SalesReturnLine,
-          { salesReturn: snapshot.id, deletedAt: null },
+          { salesReturn: snapshot.id, deletedAt: null, ...scope },
           {},
-          { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId },
+          scope,
         )
         returnLines.forEach((line) => em.remove(line))
-        if (header) em.remove(header)
+        em.remove(header)
 
         const existingAdjustments = await findWithDecryption(
           em,
           SalesOrderAdjustment,
-          { order: order.id, deletedAt: null },
+          { order: order.id, deletedAt: null, ...scope },
           { orderBy: { position: 'asc' } },
-          { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId },
+          scope,
         )
         const lineSnapshots: SalesLineSnapshot[] = lines.map(mapOrderLineEntityToSnapshot)
         const adjustmentDrafts: SalesAdjustmentDraft[] = existingAdjustments.map(mapOrderAdjustmentToDraft)
