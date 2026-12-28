@@ -380,11 +380,61 @@ const deliverOutboundMessageCommand: CommandHandler<
       }
     }
 
+<<<<<<< HEAD
     if (!adapter) {
       const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = link.channelMetadata ?? {}
       const error = 'email_delivery_disabled'
       link.deliveryStatus = 'failed'
       link.channelMetadata = {
+=======
+    // Participants are the source of truth for addressing: one for a separate
+    // link, all still-pending ones for a joint link. The claim pushes their
+    // `next_attempt_at` past a lock window so a retry-tick duplicate cannot send
+    // twice. Legacy messages without status-bearing participant rows keep the
+    // recipients stored on the link.
+    const participantScope = {
+      messageId: message.id,
+      tenantId: input.scope.tenantId,
+      organizationId: input.scope.organizationId ?? null,
+    }
+    const linkParticipantFilter = {
+      ...participantScope,
+      ...(link.externalParticipantId ? { id: link.externalParticipantId } : {}),
+    }
+    const claimNow = new Date()
+    const claimUntil = new Date(claimNow.getTime() + PARTICIPANT_CLAIM_LOCK_MS)
+    const claimedCount = await em.nativeUpdate(
+      MessageExternalParticipant,
+      {
+        ...linkParticipantFilter,
+        deliveryStatus: 'pending',
+        $or: [{ nextAttemptAt: null }, { nextAttemptAt: { $lte: claimNow } }],
+      },
+      { nextAttemptAt: claimUntil },
+    )
+    const claimedUntil = claimedCount > 0 ? claimUntil : null
+    if (!claimedUntil && (await em.count(MessageExternalParticipant, { ...linkParticipantFilter, deliveryStatus: { $ne: null } })) > 0) {
+      return { status: 'not_due', messageId: message.id, channelLinkId: link.id }
+    }
+    const participants = await findWithDecryption(
+      em,
+      MessageExternalParticipant,
+      claimedUntil ? { ...linkParticipantFilter, deliveryStatus: 'pending', nextAttemptAt: claimedUntil } : linkParticipantFilter,
+      { orderBy: { createdAt: 'asc' } },
+      dscope,
+    )
+    const participantAddresses = (role: MessageExternalParticipant['role']) =>
+      participants.filter((participant) => participant.role === role).map((participant) => participant.email)
+    const participantRouting = participants.length > 0
+      ? { to: participantAddresses('to'), cc: participantAddresses('cc'), bcc: participantAddresses('bcc') }
+      : null
+
+    if (!adapter || (adapter.channelScope === 'tenant' && channel.userId)) {
+      const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
+      const error = !adapter ? 'email_delivery_disabled' : 'provider_is_tenant_scoped'
+      const deliveryFailureId = participants.length ? randomUUID() : undefined
+      const disabledMetadata = {
+>>>>>>> e4b9521c4c (fix(channel_ses): restrict SES to tenant scope, require server identity opt-in, and budget test-send (#13915) (#14188))
         ...previousMetadata,
         lastError: error,
         lastErrorAt: new Date().toISOString(),
