@@ -2,9 +2,11 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { dismissRecordConflict, getRecordConflictForTest, showRecordConflict } from '@open-mercato/ui/backend/conflicts'
+import { asnReceiveLineSchema } from '../../../data/validators'
 import { ReceiveAsnLineDialog } from '../ReceiveAsnLineDialog'
 
 const mockApiCall = jest.fn()
@@ -12,7 +14,8 @@ const mockRunMutation = jest.fn()
 const mockInvalidateQueries = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
-  useT: () => (key: string, fallback?: string) => fallback ?? key,
+  useT: () => (key: string, fallback?: string, values?: Record<string, number>) =>
+    (fallback ?? key).replace(/\{(\w+)\}/g, (match, name: string) => String(values?.[name] ?? match)),
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
@@ -142,6 +145,7 @@ const line = {
 
 describe('ReceiveAsnLineDialog', () => {
   beforeEach(() => {
+    dismissRecordConflict()
     jest.clearAllMocks()
     mockApiCall.mockReset()
     mockRunMutation.mockReset()
@@ -211,6 +215,31 @@ describe('ReceiveAsnLineDialog', () => {
     await waitFor(() => expect(mockHasStagingLocations).toHaveBeenCalled())
     await Promise.resolve()
     expect(screen.queryByTestId('wms-staging-location-missing-hint')).toBeNull()
+  })
+
+  it('derives fractional remaining and target quantities accepted by the receipt schema', async () => {
+    mockApiCall.mockResolvedValueOnce(receiveOk(0.3, ['movement-1'], 0.2))
+    const asnId = '11111111-1111-4111-8111-111111111111'
+    render(
+      <ReceiveAsnLineDialog
+        open
+        onOpenChange={jest.fn()}
+        access={{
+          ...access,
+          organizationId: '44444444-4444-4444-8444-444444444444',
+          tenantId: '55555555-5555-4555-8555-555555555555',
+          userId: '66666666-6666-4666-8666-666666666666',
+        }}
+        asnId={asnId}
+        warehouseId="22222222-2222-4222-8222-222222222222"
+        line={{ ...line, lineId: '77777777-7777-4777-8777-777777777777', expectedQty: 0.3, receivedQty: 0.1 }}
+      />,
+    )
+    expect(screen.getByTestId('receive-asn-qty')).toHaveValue(0.2)
+    fireEvent.click(screen.getByTestId('receive-asn-submit'))
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(1))
+    const body = JSON.parse(mockApiCall.mock.calls[0][1].body)
+    expect(asnReceiveLineSchema.parse({ ...body, asnId })).toMatchObject({ receivedQty: 0.2, targetReceivedQty: 0.3 })
   })
 
   it('disables receipt fields while the submit request is pending', async () => {
@@ -321,6 +350,56 @@ describe('ReceiveAsnLineDialog', () => {
 
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(3))
     expect(mockApiCall.mock.calls[2][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe(freshUpdatedAt)
+    await waitFor(() => expect(getRecordConflictForTest()).toBeNull())
+  })
+
+  it('removes its own conflict when leaving an unresolved receipt', async () => {
+    mockApiCall
+      .mockResolvedValueOnce(conflict('2026-08-22T10:05:00.000Z'))
+      .mockResolvedValueOnce(lineReload(3))
+    const { unmount } = render(
+      <ReceiveAsnLineDialog
+        open
+        onOpenChange={jest.fn()}
+        access={access}
+        asnId="11111111-1111-1111-1111-111111111111"
+        warehouseId="22222222-2222-2222-2222-222222222222"
+        line={line}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('receive-asn-submit'))
+    await screen.findByText(/Received: 3/)
+    expect(getRecordConflictForTest()?.onRefresh).toEqual(expect.any(Function))
+    unmount()
+    expect(getRecordConflictForTest()).toBeNull()
+  })
+
+  it('preserves a newer conflict belonging to another operation on retry', async () => {
+    mockApiCall
+      .mockResolvedValueOnce(conflict('2026-08-22T10:05:00.000Z'))
+      .mockResolvedValueOnce(lineReload(3))
+      .mockResolvedValueOnce(receiveOk(10))
+
+    render(
+      <ReceiveAsnLineDialog
+        open
+        onOpenChange={jest.fn()}
+        access={access}
+        asnId="11111111-1111-1111-1111-111111111111"
+        warehouseId="22222222-2222-2222-2222-222222222222"
+        line={line}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('receive-asn-submit'))
+    await screen.findByText(/Received: 3/)
+    expect(getRecordConflictForTest()?.onRefresh).toEqual(expect.any(Function))
+    act(() => showRecordConflict({ message: 'Another operation', onRefresh: jest.fn() }))
+    const newer = getRecordConflictForTest()
+    fireEvent.click(screen.getByTestId('receive-asn-submit'))
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(3))
+    await waitFor(() => expect(screen.getByTestId('receive-asn-submit')).not.toBeDisabled())
+    expect(getRecordConflictForTest()).toBe(newer)
+    act(() => dismissRecordConflict())
   })
 
   it('retryLastMutation reuses the closed operation with a fresh If-Match from the lock ref', async () => {
@@ -453,6 +532,64 @@ describe('ReceiveAsnLineDialog', () => {
       })
       expect(onOpenChange).not.toHaveBeenCalledWith(false)
       expect(flash).not.toHaveBeenCalledWith(expect.any(String), 'success')
+    },
+  )
+
+  it.each(['passed', 'failed'] as const)(
+    'reports a partially applied %s retry and offers only the unrecorded amount',
+    async (qcStatus) => {
+      const onOpenChange = jest.fn()
+      const onSuccess = jest.fn()
+      mockApiCall
+        .mockResolvedValueOnce(conflict('2026-08-22T10:04:00.000Z'))
+        .mockResolvedValueOnce(lineReload(3))
+        .mockResolvedValueOnce(receiveOk(5, qcStatus === 'passed' ? ['mov-1'] : [], 2))
+        .mockResolvedValueOnce(receiveOk(6, qcStatus === 'passed' ? ['mov-2'] : [], 1))
+
+      render(
+        <ReceiveAsnLineDialog
+          open
+          onOpenChange={onOpenChange}
+          onSuccess={onSuccess}
+          access={access}
+          asnId="11111111-1111-1111-1111-111111111111"
+          warehouseId="22222222-2222-2222-2222-222222222222"
+          line={{ ...line, receivedQty: 2, expectedQty: 5, qcStatus, rejectionReason: 'Damaged carton' }}
+        />,
+      )
+
+      fireEvent.click(screen.getByTestId('receive-asn-submit'))
+      await screen.findByText(/Received: 3/)
+      expect(getRecordConflictForTest()?.currentUpdatedAt).toBe('2026-08-22T10:04:00.000Z')
+      await waitFor(() => expect(screen.getByTestId('receive-asn-submit')).not.toBeDisabled())
+      fireEvent.click(screen.getByTestId('receive-asn-submit'))
+      await waitFor(() => expect(flash).toHaveBeenCalledWith(
+        'Recorded 2 of 3. Check the remaining 1 before submitting again.',
+        'warning',
+      ))
+      expect(flash).not.toHaveBeenCalledWith(expect.anything(), 'success')
+      expect(screen.getByTestId('receive-asn-qty')).toHaveValue(1)
+      expect(getRecordConflictForTest()).toBeNull()
+      expect(onOpenChange).not.toHaveBeenCalledWith(false)
+      expect(onSuccess).not.toHaveBeenCalled()
+      expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-putaway-queue'] })
+      const first = JSON.parse(String(mockApiCall.mock.calls[0][1].body)) as { idempotencyKey: string }
+      expect(JSON.parse(String(mockApiCall.mock.calls[2][1].body))).toMatchObject({
+        idempotencyKey: first.idempotencyKey,
+        receivedQty: 3,
+        targetReceivedQty: 5,
+      })
+
+      fireEvent.click(screen.getByTestId('receive-asn-submit'))
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+      expect(JSON.parse(String(mockApiCall.mock.calls[3][1].body))).toMatchObject({
+        idempotencyKey: expect.not.stringMatching(first.idempotencyKey),
+        receivedQty: 1,
+        targetReceivedQty: 6,
+        qcStatus,
+      })
+      expect(mockApiCall.mock.calls[3][1].headers[OPTIMISTIC_LOCK_HEADER_NAME]).toBe('2026-08-22T10:05:00.000Z')
+      expect(onSuccess).toHaveBeenCalledWith(expect.objectContaining({ receivedQty: 6 }))
     },
   )
 

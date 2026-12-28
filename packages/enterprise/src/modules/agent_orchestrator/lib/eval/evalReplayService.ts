@@ -393,7 +393,6 @@ async function deterministicAssertionsFor(
   const assertions = await em.find(AgentEvalAssertion, {
     ...scope,
     type: 'deterministic',
-    enabled: true,
     deletedAt: null,
     appliesTo: { $in: [agentId, '*'] },
   })

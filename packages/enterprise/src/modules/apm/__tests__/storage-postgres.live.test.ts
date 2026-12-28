@@ -5,7 +5,14 @@ import { sortEndpoints } from '../components/apmFormatters'
 import { loadApmConfig } from '../lib/config'
 import { evaluateApmOverview } from '../lib/health'
 import { createEmptyHistogram, observeHistogramMs } from '../lib/histogram'
+import { createEmptyHll, estimateHllCardinality, Hll64 } from '../lib/hll'
 import { lookupTenantNamesBestEffort } from '../lib/overviewService'
+import {
+  computeRlBucketKey,
+  RL_TAIL_OFFENDER_SENTINEL,
+  RL_UNSCOPED_SENTINEL,
+} from '../lib/rateLimitCollector'
+import { buildResolvedRateLimitHashKey, resolveRateLimitHashKey } from '../lib/rateLimitHashKey'
 import { createPostgresApmStorage } from '../lib/storage/postgres'
 import { ApmStartupFatalError } from '../lib/storage/types'
 
@@ -733,6 +740,286 @@ describeLive('Enterprise APM live PostgreSQL storage, guards, and rollups', () =
       await lockHolder.query(`SELECT pg_advisory_unlock_all()`).catch(() => undefined)
       await lockHolder.end()
       await storage.close()
+    }
+  })
+
+  it('migrates 002 idempotently, resolves main-DB module_configs key atomically, merges HLL across pods, catches up >6h across UTC midnight, and preserves persistent hourly heavy hitters & disjoint reads', async () => {
+    const env: NodeJS.ProcessEnv = {
+      NODE_ENV: 'development',
+      OM_ENABLE_ENTERPRISE_MODULES: 'true',
+      OM_ENABLE_ENTERPRISE_MODULES_APM: 'true',
+      OM_APM_DATABASE_URL: TEST_APM_URL!,
+      DATABASE_URL: TEST_APP_URL!,
+      OM_APM_DATABASE_SSL: 'false',
+      OM_APM_ALLOW_SHARED_PG_CLUSTER: 'true',
+    }
+    const config = loadApmConfig(env)
+    const storage = createPostgresApmStorage({ config, env })
+
+    const mainSetupClient = new Client({ connectionString: TEST_APP_URL! })
+    await mainSetupClient.connect()
+    try {
+      await mainSetupClient.query(`
+        CREATE TABLE IF NOT EXISTS public.module_configs (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          module_id text NOT NULL,
+          name text NOT NULL,
+          value_json json NULL,
+          organization_id uuid NULL,
+          tenant_id uuid NULL,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now()
+        )
+      `)
+      await mainSetupClient.query(`
+        CREATE UNIQUE INDEX IF NOT EXISTS module_configs_global_unique
+        ON public.module_configs (module_id, name)
+        WHERE tenant_id IS NULL
+      `)
+      await mainSetupClient.query(
+        `DELETE FROM public.module_configs WHERE module_id = 'apm' AND name = 'rl_hash_key_v1' AND tenant_id IS NULL`,
+      )
+    } finally {
+      await mainSetupClient.end()
+    }
+
+    try {
+      await storage.verifyIsolation({ deferOnUnavailable: false })
+      const mig = await storage.migrate({ mode: 'blocking' })
+      expect(mig.lockAcquired).toBe(true)
+
+      // Atomic main-DB module_configs hash key init & idempotent re-read (never v1: KMS ciphertext)
+      const [keyA, keyB] = await Promise.all([
+        resolveRateLimitHashKey({ config: loadApmConfig({}), env }),
+        resolveRateLimitHashKey({ config: loadApmConfig({}), env }),
+      ])
+      expect(keyA?.source).toBe('main_db')
+      expect(keyB?.source).toBe('main_db')
+      expect(Buffer.from(keyA!.secret).toString('utf8')).toBe(Buffer.from(keyB!.secret).toString('utf8'))
+      expect(Buffer.from(keyA!.secret).toString('utf8').startsWith('v1:')).toBe(false)
+
+      // Seed >6h downtime crossing UTC midnight: 2026-12-23T21:00Z .. 2026-12-24T03:37Z
+      const key = buildResolvedRateLimitHashKey('live-test-key-0123456789abcdef', 'env')
+      const hllPod1 = new Hll64()
+      const hllPod2 = new Hll64()
+      for (let i = 0; i < 15; i += 1) hllPod1.addKeyed(key.sipHashSubkey, `ip:198.51.100.${i}`)
+      for (let i = 10; i < 25; i += 1) hllPod2.addKeyed(key.sipHashSubkey, `ip:198.51.100.${i}`)
+
+      const bucketKey = computeRlBucketKey('POST /auth/login', 'login_ip', 'store', RL_UNSCOPED_SENTINEL, RL_UNSCOPED_SENTINEL)
+
+      // Hour 2026-12-23T22:00Z: persistent hourly heavy hitter sits at rank #101 in every 5m slice (101 noise offenders per slice)
+      // yet accumulates 12 * 5 = 60 hits across the hour so it surfaces at rank #1 in apm_rl_offenders_1h!
+      const persistentHash = 'aaaa1111bbbb2222'
+      for (let slice = 0; slice < 12; slice += 1) {
+        const tsIso = new Date(Date.UTC(2026, 11, 23, 22, slice * 5, 0)).toISOString()
+        const offenders = [
+          {
+            bucketTs: tsIso,
+            instanceId: 'server:rl-pod-1:1:1111',
+            clientHash: persistentHash,
+            clientKind: 'ip' as const,
+            clientHint: null,
+            topRouteKey: 'POST /auth/login',
+            topPolicyKey: 'login_ip',
+            topSource: 'store' as const,
+            tenantId: RL_UNSCOPED_SENTINEL,
+            orgId: RL_UNSCOPED_SENTINEL,
+            limited429Count: 5,
+            failClosed503Count: 0,
+            estError: 0,
+            partial: false,
+          },
+        ]
+        // 101 unique short-lived offenders with count 6 in THIS 5m slice only -> persistentHash is rank #102 in _5m!
+        for (let k = 0; k < 101; k += 1) {
+          offenders.push({
+            bucketTs: tsIso,
+            instanceId: 'server:rl-pod-1:1:1111',
+            clientHash: `${slice.toString(16).padStart(2, '0')}ff${k.toString(16).padStart(4, '0')}00000000`,
+            clientKind: 'ip' as const,
+            clientHint: null,
+            topRouteKey: 'POST /auth/login',
+            topPolicyKey: 'login_ip',
+            topSource: 'store' as const,
+            tenantId: RL_UNSCOPED_SENTINEL,
+            orgId: RL_UNSCOPED_SENTINEL,
+            limited429Count: 6,
+            failClosed503Count: 0,
+            estError: 0,
+            partial: false,
+          })
+        }
+        await storage.writeWindow({
+          httpBuckets: [],
+          signalBuckets: [],
+          tenantHealthBuckets: [],
+          rlBuckets: [
+            {
+              bucketTs: tsIso,
+              instanceId: 'server:rl-pod-1:1:1111',
+              bucketKey,
+              routeKey: 'POST /auth/login',
+              moduleId: 'auth',
+              policyKey: 'login_ip',
+              source: 'store',
+              tenantId: RL_UNSCOPED_SENTINEL,
+              orgId: RL_UNSCOPED_SENTINEL,
+              limited429Count: 611,
+              failClosed503Count: 0,
+              failOpenDegradedCount: 0,
+              maxRetryAfterSec: 60,
+              clientHll: hllPod1.toBuffer(),
+              partial: false,
+            },
+            {
+              bucketTs: tsIso,
+              instanceId: 'server:rl-pod-2:1:2222',
+              bucketKey,
+              routeKey: 'POST /auth/login',
+              moduleId: 'auth',
+              policyKey: 'login_ip',
+              source: 'store',
+              tenantId: RL_UNSCOPED_SENTINEL,
+              orgId: RL_UNSCOPED_SENTINEL,
+              limited429Count: 10,
+              failClosed503Count: 0,
+              failOpenDegradedCount: 0,
+              maxRetryAfterSec: 60,
+              clientHll: hllPod2.toBuffer(),
+              partial: false,
+            },
+          ],
+          rlOffenders: offenders,
+          completeness: null,
+          heartbeat: {
+            instanceId: 'server:rl-pod-1:1:1111',
+            role: 'server',
+            hostname: 'rl-pod-1',
+            pid: 1,
+            appVersion: '0.12.0',
+            startedAt: tsIso,
+            lastSeenAt: tsIso,
+            stoppedAt: null,
+          },
+        })
+      }
+
+      // Also write a bucket after UTC midnight (2026-12-24T02:10Z) and current mid-hour (04:20Z)
+      for (const tsIso of ['2026-12-24T02:10:00.000Z', '2026-12-24T04:20:00.000Z']) {
+        await storage.writeWindow({
+          httpBuckets: [],
+          signalBuckets: [],
+          tenantHealthBuckets: [],
+          rlBuckets: [
+            {
+              bucketTs: tsIso,
+              instanceId: 'server:rl-pod-1:1:1111',
+              bucketKey,
+              routeKey: 'POST /auth/login',
+              moduleId: 'auth',
+              policyKey: 'login_ip',
+              source: 'store',
+              tenantId: RL_UNSCOPED_SENTINEL,
+              orgId: RL_UNSCOPED_SENTINEL,
+              limited429Count: 25,
+              failClosed503Count: 2,
+              failOpenDegradedCount: 0,
+              maxRetryAfterSec: 60,
+              clientHll: createEmptyHll(),
+              partial: false,
+            },
+          ],
+          rlOffenders: [
+            {
+              bucketTs: tsIso,
+              instanceId: 'server:rl-pod-1:1:1111',
+              clientHash: persistentHash,
+              clientKind: 'ip',
+              clientHint: null,
+              topRouteKey: 'POST /auth/login',
+              topPolicyKey: 'login_ip',
+              topSource: 'store',
+              tenantId: RL_UNSCOPED_SENTINEL,
+              orgId: RL_UNSCOPED_SENTINEL,
+              limited429Count: 25,
+              failClosed503Count: 2,
+              estError: 0,
+              partial: false,
+            },
+          ],
+          completeness: null,
+          heartbeat: {
+            instanceId: 'server:rl-pod-1:1:1111',
+            role: 'server',
+            hostname: 'rl-pod-1',
+            pid: 1,
+            appVersion: '0.12.0',
+            startedAt: tsIso,
+            lastSeenAt: tsIso,
+            stoppedAt: null,
+          },
+        })
+      }
+
+      // Seed watermark at 2026-12-23T21:00Z (simulating >7h maintenance outage across UTC midnight)
+      const adminClient = new Client({ connectionString: TEST_APM_URL! })
+      await adminClient.connect()
+      try {
+        await adminClient.query(
+          `INSERT INTO apm_rl_rollup_state (id, buckets_5m_through, buckets_1h_through, offenders_1h_through, last_1h_rollup_at)
+           VALUES (1, '2026-12-23T21:00:00.000Z', '2026-12-23T21:00:00.000Z', '2026-12-23T21:00:00.000Z', '2026-12-23T21:00:00.000Z')
+           ON CONFLICT (id) DO UPDATE SET
+             buckets_5m_through = EXCLUDED.buckets_5m_through,
+             buckets_1h_through = EXCLUDED.buckets_1h_through,
+             offenders_1h_through = EXCLUDED.offenders_1h_through,
+             last_1h_rollup_at = EXCLUDED.last_1h_rollup_at`,
+        )
+
+        // Two maintenance ticks catch up across UTC midnight with zero 23514 errors
+        const now1 = Date.parse('2026-12-24T04:37:00.000Z')
+        const m1 = await storage.runMaintenance(now1)
+        expect(m1.lockAcquired).toBe(true)
+        const now2 = now1 + 6 * 60_000
+        const m2 = await storage.runMaintenance(now2)
+        expect(m2.lockAcquired).toBe(true)
+
+        // Persistent hourly heavy hitter is #1 in apm_rl_offenders_1h despite being #102 in every 5m slice!
+        const off1h = await adminClient.query(
+          `SELECT client_hash, limited_429_count FROM apm_rl_offenders_1h
+           WHERE bucket_ts = '2026-12-23T22:00:00.000Z'
+           ORDER BY CASE WHEN client_hash = '${RL_TAIL_OFFENDER_SENTINEL}' THEN 1 ELSE 0 END, limited_429_count DESC`,
+        )
+        expect(off1h.rows[0]?.client_hash).toBe(persistentHash)
+        expect(Number(off1h.rows[0]?.limited_429_count)).toBe(60)
+        // Exact count conservation in _1h (12 slices * (5 + 101*6) = 7332)
+        const total1h = off1h.rows.reduce((sum, r) => sum + Number(r.limited_429_count), 0)
+        expect(total1h).toBe(7_332)
+
+        // Multi-pod HLL merge in apm_rl_buckets_1h reflects ~25 distinct clients
+        const b1h = await adminClient.query(
+          `SELECT client_hll, limited_429_count FROM apm_rl_buckets_1h WHERE bucket_ts = '2026-12-23T22:00:00.000Z'`,
+        )
+        expect(Number(b1h.rows[0]?.limited_429_count)).toBe(12 * 621)
+        const estMerged = estimateHllCardinality(b1h.rows[0]?.client_hll)
+        expect(estMerged).toBeGreaterThanOrEqual(18)
+        expect(estMerged).toBeLessThanOrEqual(35)
+
+        // Disjoint mid-hour (04:37Z) query via queryRateLimits has zero double-counting
+        const rlData = await storage.queryRateLimits('24h', undefined, now2)
+        expect(rlData.schemaReady).toBe(true)
+        const topPersistent = rlData.topOffenders.find((o) => o.clientHash === persistentHash)
+        expect(topPersistent?.limited429).toBe(60 + 25 + 25)
+      } finally {
+        await adminClient.end()
+      }
+    } finally {
+      await storage.close()
+      const mainCleanupClient = new Client({ connectionString: TEST_APP_URL! })
+      await mainCleanupClient.connect().catch(() => undefined)
+      await mainCleanupClient
+        .query(`DELETE FROM public.module_configs WHERE module_id = 'apm' AND name = 'rl_hash_key_v1' AND tenant_id IS NULL`)
+        .catch(() => undefined)
+      await mainCleanupClient.end().catch(() => undefined)
     }
   })
 })

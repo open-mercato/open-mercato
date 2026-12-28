@@ -266,6 +266,7 @@ export type ModuleConfigService = {
   getTenantRecords?(
     tenantId: string,
     keys: readonly ModuleConfigKeyRef[],
+    options?: { em?: EntityManager },
   ): Promise<ModuleConfigRecord[]>
   getValue<T = unknown>(
     moduleId: string,
@@ -481,11 +482,14 @@ async function loadTenantEntitiesForKeys(
     names.add(key.name)
     allowedPairs.add(pairKey(key.moduleId, key.name))
   }
-  const rows = await targetEm.getRepository(ModuleConfig).find({
-    tenantId,
-    moduleId: { $in: Array.from(moduleIds) },
-    name: { $in: Array.from(names) },
-  })
+  const rows = await targetEm.getRepository(ModuleConfig).find(
+    {
+      tenantId,
+      moduleId: { $in: Array.from(moduleIds) },
+      name: { $in: Array.from(names) },
+    },
+    { refresh: true },
+  )
   return rows.filter((row) => allowedPairs.has(pairKey(row.moduleId, row.name)))
 }
 
@@ -874,13 +878,17 @@ export function createModuleConfigService(container: AppContainer): ModuleConfig
   const getTenantRecords = async (
     rawTenantId: string,
     keys: readonly ModuleConfigKeyRef[],
+    options?: { em?: EntityManager },
   ): Promise<ModuleConfigRecord[]> => {
     const tenantId = normalizeTenantId(rawTenantId)
     const normalizedKeys = normalizeKeyRefs(keys)
     if (normalizedKeys.length === 0) return []
-    const em = resolveEm(container)
-    if (!em) return []
-    const rows = await loadTenantEntitiesForKeys(forkIsolatedEm(em), tenantId, normalizedKeys)
+    const targetEm = options?.em ?? (() => {
+      const em = resolveEm(container)
+      return em ? forkIsolatedEm(em) : null
+    })()
+    if (!targetEm) return []
+    const rows = await loadTenantEntitiesForKeys(targetEm, tenantId, normalizedKeys)
     return rows.map((row) => toRecord(row, 'tenant'))
   }
 

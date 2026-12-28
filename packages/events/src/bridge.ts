@@ -34,7 +34,8 @@ import {
 import type { EmitOptions, EventPayload } from './types'
 
 const MAX_MESSAGE_BYTES = 7_000
-const BROWSER_TRANSPORT_RETRY_DELAY_MS = 2_000
+const TRANSPORT_RETRY_BASE_DELAY_MS = 2_000
+const TRANSPORT_RETRY_MAX_DELAY_MS = 60_000
 const BRIDGE_CONNECTION_TIMEOUT_MS = 5_000
 const TRUNCATED_ENTITY_REF_KEYS = ['id', 'entityId', 'entityType'] as const
 const TRUNCATED_AUDIENCE_SCALAR_KEYS = ['tenantId', 'organizationId', 'recipientUserId', 'recipientRoleId'] as const
@@ -85,10 +86,13 @@ type EnvelopeSource = 'postgres' | 'browser-transport'
 type BridgeState = {
   postgresSubscription: EventTransportSubscriptionHandle | null
   postgresSubscribePromise: Promise<void> | null
+  postgresSubscribeRetryTimer: ReturnType<typeof setTimeout> | null
+  postgresSubscribeRetryAttempt: number
   listeners: Map<CrossProcessEventListener, CrossProcessBridgeLane>
   browserSubscription: EventTransportSubscriptionHandle | null
   browserSubscribePromise: Promise<void> | null
   browserSubscribeRetryTimer: ReturnType<typeof setTimeout> | null
+  browserSubscribeRetryAttempt: number
   beforeCloseHookRegistered: boolean
   shutdownHookRegistered: boolean
 }
@@ -109,9 +113,12 @@ function getBridgeState(): BridgeState {
     }
     if (existing.postgresSubscription === undefined) existing.postgresSubscription = null
     if (existing.postgresSubscribePromise === undefined) existing.postgresSubscribePromise = null
+    if (existing.postgresSubscribeRetryTimer === undefined) existing.postgresSubscribeRetryTimer = null
+    if (typeof existing.postgresSubscribeRetryAttempt !== 'number') existing.postgresSubscribeRetryAttempt = 0
     if (existing.browserSubscription === undefined) existing.browserSubscription = null
     if (existing.browserSubscribePromise === undefined) existing.browserSubscribePromise = null
     if (existing.browserSubscribeRetryTimer === undefined) existing.browserSubscribeRetryTimer = null
+    if (typeof existing.browserSubscribeRetryAttempt !== 'number') existing.browserSubscribeRetryAttempt = 0
     if (existing.beforeCloseHookRegistered === undefined) existing.beforeCloseHookRegistered = false
     if (existing.shutdownHookRegistered === undefined) existing.shutdownHookRegistered = false
     return existing as BridgeState
@@ -119,15 +126,23 @@ function getBridgeState(): BridgeState {
   const created: BridgeState = {
     postgresSubscription: null,
     postgresSubscribePromise: null,
+    postgresSubscribeRetryTimer: null,
+    postgresSubscribeRetryAttempt: 0,
     listeners: new Map(),
     browserSubscription: null,
     browserSubscribePromise: null,
     browserSubscribeRetryTimer: null,
+    browserSubscribeRetryAttempt: 0,
     beforeCloseHookRegistered: false,
     shutdownHookRegistered: false,
   }
   globalStore[CROSS_PROCESS_BRIDGE_STATE_KEY] = created
   return created
+}
+
+function computeRetryBackoffMs(attempt: number): number {
+  const boundedAttempt = Math.max(0, Math.min(attempt, 10))
+  return Math.min(TRANSPORT_RETRY_MAX_DELAY_MS, TRANSPORT_RETRY_BASE_DELAY_MS * (2 ** boundedAttempt))
 }
 
 function classifyBridgeEvent(event: string): BridgeEventClass {
@@ -249,6 +264,11 @@ async function dispatchScopedEnvelope(
         await Promise.resolve(listener(envelope))
       } catch (error) {
         logger.error('Cross-process listener error', { event: envelope.event, err: error })
+        reportTelemetryError(error, {
+          module: 'events',
+          code: 'events.cross_process_listener_failed',
+          attributes: { event: envelope.event },
+        })
       }
     }
   }
@@ -270,16 +290,29 @@ function clearBrowserSubscribeRetryTimer(): void {
   state.browserSubscribeRetryTimer = null
 }
 
+function clearPostgresSubscribeRetryTimer(): void {
+  const state = getBridgeState()
+  if (!state.postgresSubscribeRetryTimer) return
+  clearTimeout(state.postgresSubscribeRetryTimer)
+  state.postgresSubscribeRetryTimer = null
+}
+
 async function closePostgresSubscription(): Promise<void> {
+  clearPostgresSubscribeRetryTimer()
   const state = getBridgeState()
   const handle = state.postgresSubscription
   state.postgresSubscription = null
   state.postgresSubscribePromise = null
+  state.postgresSubscribeRetryAttempt = 0
   if (!handle) return
   try {
     await handle.unsubscribe()
-  } catch {
-    // Ignore shutdown errors.
+  } catch (error) {
+    logger.warn('Failed to unsubscribe PostgreSQL cross-process listener', { err: error })
+    reportTelemetryError(new Error('Failed to unsubscribe PostgreSQL cross-process listener'), {
+      module: 'events',
+      code: 'events.postgres_unsubscribe_failed',
+    })
   }
 }
 
@@ -289,6 +322,7 @@ async function closeBrowserSubscription(): Promise<void> {
   const handle = state.browserSubscription
   state.browserSubscription = null
   state.browserSubscribePromise = null
+  state.browserSubscribeRetryAttempt = 0
   clearBrowserEventTransportSubscriptionState()
   if (handle) await unsubscribeBrowserTransport(handle)
 }
@@ -316,12 +350,27 @@ function isPermanentBrowserTransportError(error: unknown): boolean {
 function scheduleBrowserTransportSubscribeRetry(): void {
   const state = getBridgeState()
   if (state.browserSubscribeRetryTimer || !hasBrowserTransportListeners(state)) return
+  const delayMs = computeRetryBackoffMs(state.browserSubscribeRetryAttempt)
+  state.browserSubscribeRetryAttempt += 1
   const timer = setTimeout(() => {
     getBridgeState().browserSubscribeRetryTimer = null
     void ensureBrowserTransportListener()
-  }, BROWSER_TRANSPORT_RETRY_DELAY_MS)
+  }, delayMs)
   if (typeof timer.unref === 'function') timer.unref()
   state.browserSubscribeRetryTimer = timer
+}
+
+function schedulePostgresSubscribeRetry(): void {
+  const state = getBridgeState()
+  if (state.postgresSubscribeRetryTimer || !hasPgListeners(state)) return
+  const delayMs = computeRetryBackoffMs(state.postgresSubscribeRetryAttempt)
+  state.postgresSubscribeRetryAttempt += 1
+  const timer = setTimeout(() => {
+    getBridgeState().postgresSubscribeRetryTimer = null
+    void ensureCrossProcessListener()
+  }, delayMs)
+  if (typeof timer.unref === 'function') timer.unref()
+  state.postgresSubscribeRetryTimer = timer
 }
 
 async function ensureBrowserTransportListener(): Promise<void> {
@@ -384,6 +433,8 @@ async function ensureBrowserTransportListener(): Promise<void> {
         return
       }
       currentState.browserSubscription = handle
+      currentState.browserSubscribeRetryAttempt = 0
+      clearBrowserSubscribeRetryTimer()
       reportBrowserEventTransportSubscriptionState(
         handle.state,
         handle.state === 'unavailable' ? 'connecting' : undefined,
@@ -437,6 +488,10 @@ async function ensureCrossProcessListener(): Promise<void> {
           })
         } catch (error) {
           logger.warn('Failed to parse cross-process bridge payload', { err: error })
+          reportTelemetryError(new Error('Failed to parse cross-process bridge payload'), {
+            module: 'events',
+            code: 'events.postgres_payload_parse_failed',
+          })
         }
       },
       onStateChange: () => {
@@ -450,9 +505,16 @@ async function ensureCrossProcessListener(): Promise<void> {
       return
     }
     currentState.postgresSubscription = handle
+    currentState.postgresSubscribeRetryAttempt = 0
+    clearPostgresSubscribeRetryTimer()
   })()
     .catch((error) => {
       logger.warn('Cross-process event bridge listener failed', { err: error })
+      reportTelemetryError(new Error('Cross-process event bridge listener failed'), {
+        module: 'events',
+        code: 'events.postgres_listener_init_failed',
+      })
+      schedulePostgresSubscribeRetry()
     })
     .finally(() => {
       if (state.postgresSubscribePromise === subscribePromise) {

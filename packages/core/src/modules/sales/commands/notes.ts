@@ -280,7 +280,7 @@ const updateNoteCommand: CommandHandler<NoteUpdateInput, { noteId: string }> = {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const note = await findOneWithDecryption(em, SalesNote, { id: parsed.id }, {})
     if (!note) throw notFound('sales.notes.not_found')
-    ensureTenantScope(ctx, note.tenantId)
+    ensureTenantScope(ctx, note.tenantId, 'sales.notes.not_found')
     ensureOrganizationScope(ctx, note.organizationId)
 
     if (parsed.body !== undefined) note.body = parsed.body
@@ -414,7 +414,7 @@ const deleteNoteCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       const note = await findOneWithDecryption(em, SalesNote, { id }, {})
       if (!note) throw notFound('sales.notes.not_found')
-      ensureTenantScope(ctx, note.tenantId)
+      ensureTenantScope(ctx, note.tenantId, 'sales.notes.not_found')
       ensureOrganizationScope(ctx, note.organizationId)
       em.remove(note)
       await em.flush()

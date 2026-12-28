@@ -311,4 +311,101 @@ describe('wms.asns.create without selected organization (#13617)', () => {
     ).rejects.toMatchObject({ status: 403 })
     expect(findOneWithDecryption).not.toHaveBeenCalled()
   })
+
+  it('returns identical 404 envelopes for foreign-tenant and unknown ASN/line on QC-fail receive', async () => {
+    const em = createEm()
+    const OTHER_TENANT = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+    const ctx = createUnselectedOrgCtx(em, {
+      auth: {
+        sub: '99999999-9999-4999-8999-999999999999',
+        tenantId: TENANT,
+        orgId: ORG_A,
+        isSuperAdmin: false,
+      },
+      organizationScope: {
+        tenantId: TENANT,
+        selectedId: ORG_A,
+        filterIds: [ORG_A],
+        allowedIds: [ORG_A],
+      },
+      selectedOrganizationId: ORG_A,
+      organizationIds: [ORG_A],
+    })
+    const handler = commandRegistry.get('wms.asns.receive-line') as CommandHandler<Record<string, unknown>, unknown>
+    expect(handler).toBeDefined()
+
+    const payload = {
+      tenantId: TENANT,
+      organizationId: ORG_A,
+      asnId: ASN_ID,
+      lineId: LINE_ID,
+      receivedQty: 1,
+      targetReceivedQty: 1,
+      qcStatus: 'failed' as const,
+      performedBy: '99999999-9999-4999-8999-999999999999',
+    }
+
+    const capture = async () => {
+      try {
+        await handler.execute(payload, ctx)
+        return null
+      } catch (err) {
+        return err as CrudHttpError
+      }
+    }
+
+    // 1. ASN: foreign-tenant vs unknown
+    findOneWithDecryption.mockResolvedValueOnce({
+      id: ASN_ID,
+      tenantId: OTHER_TENANT,
+      organizationId: ORG_B,
+      status: 'open',
+      deletedAt: null,
+    })
+    const foreignAsnErr = await capture()
+
+    findOneWithDecryption.mockResolvedValueOnce(null)
+    const unknownAsnErr = await capture()
+
+    expect(foreignAsnErr).toBeInstanceOf(CrudHttpError)
+    expect(unknownAsnErr).toBeInstanceOf(CrudHttpError)
+    expect(foreignAsnErr?.status).toBe(404)
+    expect(unknownAsnErr?.status).toBe(404)
+    expect(foreignAsnErr?.body).toEqual(unknownAsnErr?.body)
+
+    // 2. Receiving line: foreign-tenant vs unknown
+    findOneWithDecryption
+      .mockResolvedValueOnce({
+        id: ASN_ID,
+        tenantId: TENANT,
+        organizationId: ORG_A,
+        status: 'open',
+        deletedAt: null,
+      })
+      .mockResolvedValueOnce({
+        id: LINE_ID,
+        tenantId: OTHER_TENANT,
+        organizationId: ORG_B,
+        asn: ASN_ID,
+        deletedAt: null,
+      })
+    const foreignLineErr = await capture()
+
+    findOneWithDecryption
+      .mockResolvedValueOnce({
+        id: ASN_ID,
+        tenantId: TENANT,
+        organizationId: ORG_A,
+        status: 'open',
+        deletedAt: null,
+      })
+      .mockResolvedValueOnce(null)
+    const unknownLineErr = await capture()
+
+    expect(foreignLineErr).toBeInstanceOf(CrudHttpError)
+    expect(unknownLineErr).toBeInstanceOf(CrudHttpError)
+    expect(foreignLineErr?.status).toBe(404)
+    expect(unknownLineErr?.status).toBe(404)
+    expect(foreignLineErr?.body).toEqual(unknownLineErr?.body)
+  })
 })

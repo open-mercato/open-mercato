@@ -51,17 +51,25 @@ function wrap(em: EntityManager, overrides: Partial<Record<keyof EntityManager, 
   })
 }
 
-function heldAfterTaskRead(em: EntityManager, bothRead: Promise<void>, arrive: () => void): EntityManager {
+// The completion now runs inside a transaction. Intercept its entity manager
+// so the rendezvous and injected writes happen on the real transaction.
+function withTransactionHooks(em: EntityManager, decorate: (tx: EntityManager) => EntityManager): EntityManager {
   return wrap(em, {
+    transactional: <T>(run: (tx: EntityManager) => Promise<T>) => em.transactional(tx => run(decorate(tx))),
+  })
+}
+
+function heldAfterTaskRead(em: EntityManager, bothRead: Promise<void>, arrive: () => void): EntityManager {
+  return withTransactionHooks(em, tx => wrap(tx, {
     findOne: async (...args: Parameters<EntityManager['findOne']>) => {
-      const found = await em.findOne(...args)
+      const found = await tx.findOne(...args)
       if (args[0] === UserTask) {
         arrive()
         await bothRead
       }
       return found
     },
-  })
+  }))
 }
 
 maybe('completeUserTask double submit against PostgreSQL', () => {
@@ -121,9 +129,19 @@ maybe('completeUserTask double submit against PostgreSQL', () => {
       ...scope,
     } as never)
     await em.persist(instance).flush()
+    const step = em.create(StepInstance, {
+      workflowInstanceId: instance.id,
+      stepId: 'review',
+      stepName: 'Review',
+      stepType: 'USER_TASK',
+      status: 'ACTIVE',
+      enteredAt: new Date(),
+      ...scope,
+    })
+    await em.persist(step).flush()
     const task = em.create(UserTask, {
       workflowInstanceId: instance.id,
-      stepInstanceId: randomUUID(),
+      stepInstanceId: step.id,
       taskName: 'Review',
       status: 'PENDING',
       assignedTo: USER_ID,
@@ -172,6 +190,7 @@ maybe('completeUserTask double submit against PostgreSQL', () => {
       submit(heldAfterTaskRead(orm.em.fork(), bothRead, arrive), seeded.taskId),
     ])
 
+    expect(arrived).toBe(2)
     const refused = outcomes.filter((outcome) => outcome !== null)
     expect(refused).toHaveLength(1)
     expect(refused[0]).toBeInstanceOf(UserTaskError)
@@ -183,13 +202,27 @@ maybe('completeUserTask double submit against PostgreSQL', () => {
     expect(executeWorkflow).toHaveBeenCalledTimes(1)
   })
 
+  it('refuses an open task whose step is no longer active without treating it as a duplicate', async () => {
+    const seeded = await seedPausedTask()
+    const em = orm.em.fork()
+    await em.nativeUpdate(StepInstance, { workflowInstanceId: seeded.instanceId }, { status: 'CANCELLED' })
+    expect(await submit(em, seeded.taskId)).toMatchObject({
+      status: 409, body: { code: 'TASK_STEP_MISMATCH' },
+    })
+    const state = await readState(seeded)
+    expect(state.task.status).toBe('PENDING')
+    expect(state.events).toBe(0)
+    expect(transitionHandler.executeTransition).not.toHaveBeenCalled()
+    expect(executeWorkflow).not.toHaveBeenCalled()
+  })
+
   it.each(['assignedTo', 'claimedBy'] as const)('refuses a completion when %s changes after its read', async (field) => {
     const seeded = await seedPausedTask()
     const reader = orm.em.fork()
     const concurrentWriter = orm.em.fork()
-    const staleReader = wrap(reader, {
+    const staleReader = withTransactionHooks(reader, tx => wrap(tx, {
       findOne: async (...args: Parameters<EntityManager['findOne']>) => {
-        const found = await reader.findOne(...args)
+        const found = await tx.findOne(...args)
         if (args[0] === UserTask && found) {
           await concurrentWriter.nativeUpdate(UserTask, { id: seeded.taskId }, {
             [field]: '55555555-5555-4555-8555-555555555555',
@@ -197,7 +230,7 @@ maybe('completeUserTask double submit against PostgreSQL', () => {
         }
         return found
       },
-    })
+    }))
 
     expect(await submit(staleReader, seeded.taskId)).toMatchObject({ code: 'TASK_NOT_FOUND' })
     const state = await readState(seeded)
@@ -210,11 +243,12 @@ maybe('completeUserTask double submit against PostgreSQL', () => {
 
   it('leaves the task open after a failed completion write and completes it once on retry', async () => {
     const seeded = await seedPausedTask()
-    const failing = wrap(orm.em.fork(), {
-      nativeUpdate: async () => {
+    const failing = withTransactionHooks(orm.em.fork(), tx => wrap(tx, {
+      nativeUpdate: async (...args: Parameters<EntityManager['nativeUpdate']>) => {
+        await tx.nativeUpdate(...args)
         throw new Error('[internal] injected write failure')
       },
-    })
+    }))
 
     expect(await submit(failing, seeded.taskId)).toMatchObject({ message: '[internal] injected write failure' })
     const afterFailure = await readState(seeded)

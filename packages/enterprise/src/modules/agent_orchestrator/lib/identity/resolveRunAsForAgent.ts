@@ -4,7 +4,8 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AgentPrincipal } from '../../data/entities'
-import { getAgentEntry, type AgentRegistryEntry } from '../sdk/defineAgent'
+import type { AgentRegistryEntry } from '../sdk/defineAgent'
+import { resolveAgentRegistry } from '../sdk/agentRegistry'
 import type { AgentInvoker, AgentRunAs, AgentRunCtx } from '../runtime/persistence'
 import { AgentPrincipalMissingError } from '../runtime/errors'
 import { resolveInvoker } from '../access/agentInvokeAccess'
@@ -83,7 +84,13 @@ export async function resolveRunAsForAgent(
   options: ResolveRunAsForAgentOptions = {},
 ): Promise<AgentRunAs | null> {
   const { agentId, ctx } = input
-  const entry = input.entry === undefined ? getAgentEntry(agentId) : input.entry
+  const entry =
+    input.entry === undefined
+      ? await resolveAgentRegistry(container).get(agentId, {
+          tenantId: ctx.tenantId,
+          organizationId: ctx.organizationId,
+        })
+      : input.entry
   let principal: AgentPrincipal | null = null
   try {
     principal = await findEnabledPrincipal(container, agentId, ctx, options.em)
