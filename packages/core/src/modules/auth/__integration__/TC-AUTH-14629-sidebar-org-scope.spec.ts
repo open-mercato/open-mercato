@@ -434,6 +434,19 @@ test.describe('TC-AUTH-14629: auth sidebar routes authorized selected-organizati
         })
         expect(roleDelete.status()).toBe(200)
 
+        // 4. Superadmin parity: concrete selected org and __all__ both succeed.
+        const superAdminOrgB = await apiRequest(iso, 'GET', '/api/auth/sidebar/preferences', {
+          token: superadminToken,
+          headers: orgCookieHeader(orgB),
+        })
+        expect(superAdminOrgB.status(), 'superadmin GET preferences in Org B must succeed').toBe(200)
+
+        const superAdminAllOrgs = await apiRequest(iso, 'GET', '/api/auth/sidebar/preferences', {
+          token: superadminToken,
+          headers: orgCookieHeader('__all__'),
+        })
+        expect(superAdminAllOrgs.status(), 'superadmin GET preferences under __all__ must succeed').toBe(200)
+
         // Cleanup Org B variant via API while authorized in Org B.
         if (orgBVariantId) {
           const delB = await apiRequest(iso, 'DELETE', `/api/auth/sidebar/variants/${orgBVariantId}`, {

@@ -435,4 +435,59 @@ describe('auth sidebar routes — authorized selected-organization scoping (issu
       expect(deleteSidebarVariantMock).not.toHaveBeenCalled()
     })
   })
+
+  describe('superadmin organization scope parity (all-organizations vs selected organization)', () => {
+    it('passes null organizationId when superadmin views all organizations and selected Org B when concrete org is selected', async () => {
+      const superAdminAllOrgsAuth = {
+        sub: USER_ID,
+        tenantId: TENANT_ID,
+        orgId: null,
+        actorOrgId: ORG_A,
+        isSuperAdmin: true,
+        roles: ['superadmin'],
+      }
+      getAuthFromRequestMock.mockResolvedValueOnce(superAdminAllOrgsAuth)
+      resolveAuthorizedOrganizationIdForRequestMock.mockResolvedValueOnce(null)
+
+      const allOrgsRes = await preferencesRoute.GET(
+        new Request('http://localhost/api/auth/sidebar/preferences', {
+          method: 'GET',
+          headers: { cookie: 'om_selected_org=__all__' },
+        }),
+      )
+      expect(allOrgsRes.status).toBe(200)
+      expect(resolveAuthorizedOrganizationIdForRequestMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ auth: superAdminAllOrgsAuth, allowAllOrganizations: true }),
+      )
+      expect(findSidebarPreferenceMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ userId: USER_ID, tenantId: TENANT_ID, organizationId: null }),
+      )
+
+      const superAdminOrgBAuth = {
+        sub: USER_ID,
+        tenantId: TENANT_ID,
+        orgId: ORG_B,
+        actorOrgId: ORG_A,
+        isSuperAdmin: true,
+        roles: ['superadmin'],
+      }
+      getAuthFromRequestMock.mockResolvedValueOnce(superAdminOrgBAuth)
+      resolveAuthorizedOrganizationIdForRequestMock.mockResolvedValueOnce(ORG_B)
+
+      const orgBRes = await variantsRoute.POST(
+        new Request('http://localhost/api/auth/sidebar/variants', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie: `om_selected_org=${ORG_B}` },
+          body: JSON.stringify({ name: 'Superadmin Org B Variant' }),
+        }),
+      )
+      expect(orgBRes.status).toBe(200)
+      expect(createSidebarVariantMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ userId: USER_ID, tenantId: TENANT_ID, organizationId: ORG_B }),
+        expect.objectContaining({ name: 'Superadmin Org B Variant' }),
+      )
+    })
+  })
 })

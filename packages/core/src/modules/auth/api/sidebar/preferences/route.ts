@@ -302,6 +302,11 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Cannot save preferences: no user associated with this API key' }, { status: 403 })
   }
 
+  const container = await createRequestContainer()
+  const orgScope = await resolveSidebarOrganizationId(container, auth, req)
+  if (!orgScope.ok) return orgScope.response
+  const organizationId = orgScope.organizationId
+
   let parsedBody: unknown
   try {
     parsedBody = await req.json()
@@ -372,11 +377,6 @@ export async function PUT(req: Request) {
       return out
     })(),
   }
-
-  const container = await createRequestContainer()
-  const orgScope = await resolveSidebarOrganizationId(container, auth, req)
-  if (!orgScope.ok) return orgScope.response
-  const organizationId = orgScope.organizationId
 
   const { locale } = await resolveTranslations()
   const em = container.resolve('em') as EntityManager
@@ -633,8 +633,9 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Current sidebar configuration', schema: sidebarPreferencesResponseSchema },
         { status: 401, description: 'Unauthorized', schema: sidebarErrorSchema },
-        { status: 403, description: 'Missing features for role-scope read', schema: sidebarErrorSchema },
+        { status: 403, description: 'Forbidden (empty organization scope or missing features for role-scope read)', schema: sidebarErrorSchema },
         { status: 404, description: 'Role not found in current tenant scope', schema: sidebarErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: sidebarErrorSchema },
       ],
     },
     PUT: {
@@ -648,8 +649,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Preferences saved', schema: sidebarPreferencesUpdateResponseSchema },
         { status: 400, description: 'Invalid payload', schema: sidebarErrorSchema },
         { status: 401, description: 'Unauthorized', schema: sidebarErrorSchema },
-        { status: 403, description: 'Missing features for role-wide updates', schema: sidebarErrorSchema },
+        { status: 403, description: 'Forbidden (empty organization scope or missing features for role-wide updates)', schema: sidebarErrorSchema },
         { status: 404, description: 'Role not found in current tenant scope', schema: sidebarErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: sidebarErrorSchema },
       ],
     },
     DELETE: {
@@ -659,8 +661,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Variant deleted (or never existed)', schema: sidebarPreferencesDeleteResponseSchema },
         { status: 400, description: 'Missing roleId query parameter', schema: sidebarErrorSchema },
         { status: 401, description: 'Unauthorized', schema: sidebarErrorSchema },
-        { status: 403, description: 'Missing features', schema: sidebarErrorSchema },
+        { status: 403, description: 'Forbidden (empty organization scope or missing features)', schema: sidebarErrorSchema },
         { status: 404, description: 'Role not found in current tenant scope', schema: sidebarErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: sidebarErrorSchema },
       ],
     },
   },

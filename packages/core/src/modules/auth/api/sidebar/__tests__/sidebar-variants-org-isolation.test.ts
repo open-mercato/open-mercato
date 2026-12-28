@@ -145,7 +145,8 @@ describe('sidebarPreferencesService — variant organization isolation (issue #1
     findWithMock.mockResolvedValueOnce([{ name: 'My preferences' }])
     const name = await nextVariantAutoName(makeMockEm() as never, scopeB)
     expect(name).toBe('My preferences 2')
-    const [, , filter] = findWithMock.mock.calls[0]
+    const [, , filter, , decryptScope] = findWithMock.mock.calls[0]
     expect(filter).toEqual({ user: USER_ID, tenantId: TENANT_ID, deletedAt: null })
+    expect(decryptScope).toEqual({ tenantId: TENANT_ID, organizationId: null })
   })
 })

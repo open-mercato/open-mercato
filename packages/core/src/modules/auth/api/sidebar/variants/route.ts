@@ -120,6 +120,11 @@ export async function POST(req: Request) {
   const effectiveUserId = auth.isApiKey ? auth.userId : auth.sub
   if (!effectiveUserId) return NextResponse.json({ error: 'No user context' }, { status: 403 })
 
+  const container = await createRequestContainer()
+  const orgScope = await resolveSidebarOrganizationId(container, auth, req)
+  if (!orgScope.ok) return orgScope.response
+  const organizationId = orgScope.organizationId
+
   let parsedBody: unknown
   try {
     parsedBody = await req.json()
@@ -133,11 +138,6 @@ export async function POST(req: Request) {
   }
 
   try {
-    const container = await createRequestContainer()
-    const orgScope = await resolveSidebarOrganizationId(container, auth, req)
-    if (!orgScope.ok) return orgScope.response
-    const organizationId = orgScope.organizationId
-
     const { locale } = await resolveTranslations()
     const em = container.resolve('em') as EntityManager
 
@@ -184,6 +184,8 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Variant list', schema: variantListResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
     POST: {
@@ -194,6 +196,8 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Variant created', schema: variantCreateResponseSchema },
         { status: 400, description: 'Invalid payload', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },

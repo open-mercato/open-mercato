@@ -123,6 +123,11 @@ export async function PUT(req: Request) {
   const id = extractIdFromUrl(req)
   if (!id) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
 
+  const container = await createRequestContainer()
+  const orgScope = await resolveSidebarOrganizationId(container, auth, req)
+  if (!orgScope.ok) return orgScope.response
+  const organizationId = orgScope.organizationId
+
   let parsedBody: unknown
   try {
     parsedBody = await req.json()
@@ -134,11 +139,6 @@ export async function PUT(req: Request) {
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid payload', details: parsed.error.flatten() }, { status: 400 })
   }
-
-  const container = await createRequestContainer()
-  const orgScope = await resolveSidebarOrganizationId(container, auth, req)
-  if (!orgScope.ok) return orgScope.response
-  const organizationId = orgScope.organizationId
 
   const { locale } = await resolveTranslations()
   const em = container.resolve('em') as EntityManager
@@ -197,7 +197,9 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Variant', schema: variantResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 404, description: 'Variant not found', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
     PUT: {
@@ -208,7 +210,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Variant updated', schema: variantResponseSchema },
         { status: 400, description: 'Invalid payload', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 404, description: 'Variant not found', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
     DELETE: {
@@ -217,7 +221,9 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Variant deleted', schema: deleteResponseSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 404, description: 'Variant not found', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },
