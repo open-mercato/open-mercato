@@ -47,7 +47,7 @@ Implement Phase 1 (Steps 1.1–1.6) of the UI-defined agents specification: add 
 
 ### Phase 1: Data Model, Draft Isolation, Privacy & Migration
 
-- [ ] 1.1 Add AgentDefinition entity, draft run/proposal source isolation, encryption/privacy/data-exit updates, migration, and upgrade note
+- [x] 1.1 Add AgentDefinition entity, draft run/proposal source isolation, encryption/privacy/data-exit updates, migration, and upgrade note — e4d55774c80
 
 ### Phase 2: Pure Compiler, Live Enforcement & Registry Integration
 
