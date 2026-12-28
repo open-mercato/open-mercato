@@ -6,6 +6,7 @@ jest.mock('../../lib/outbound-routing', () => ({
 
 import '@open-mercato/core/modules/messages/commands/messages'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Message, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
 import { ChannelThreadMapping } from '../../data/entities'
 import { resolveChannelThreadAccessSafely } from '../../lib/channel-thread-access'
@@ -55,7 +56,16 @@ describe('outbound bridge — delivery intent across the messages seam (#5645 re
   const operatorUserId = '66666666-6666-4666-8666-666666666666'
   const colleagueUserId = '99999999-9999-4999-8999-999999999999'
   const systemUserId = '00000000-0000-0000-0000-000000000000'
+  const tenantUserIds = new Set([operatorUserId, colleagueUserId, systemUserId])
   const externalConversationId = '77777777-7777-4777-8777-777777777777'
+
+  function findTenantUsers(where?: Record<string, unknown>) {
+    if (!where || where.tenantId !== tenantId) return []
+    const requestedIds = (where.id as { $in?: string[] } | undefined)?.$in ?? []
+    return requestedIds
+      .filter((id) => tenantUserIds.has(id))
+      .map((id) => ({ id, tenantId }))
+  }
 
   function inboundMessage(overrides: Record<string, unknown> = {}) {
     return {
@@ -98,7 +108,10 @@ describe('outbound bridge — delivery intent across the messages seam (#5645 re
       }),
       persist: jest.fn(function persist(this: unknown) { return this }),
       flush: jest.fn(async () => {}),
-      find: jest.fn(async () => []),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) return findTenantUsers(where)
+        return []
+      }),
       // `messages.messages.compose` resolves the parent inside the transaction to
       // inherit its thread; reply and forward resolve it on the outer fork.
       findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => (
@@ -116,7 +129,8 @@ describe('outbound bridge — delivery intent across the messages seam (#5645 re
         }
         return null
       }),
-      find: jest.fn(async (entity: unknown) => {
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) return findTenantUsers(where)
         if (entity === ChannelThreadMapping && options.channelThreadLookup === 'failed') {
           throw new Error('[internal] channel thread lookup connection terminated')
         }
