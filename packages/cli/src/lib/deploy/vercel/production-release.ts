@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { Client } from 'pg'
+import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { binding, checkVercelPreviewQueueIsolation, projectBindings } from './production-config'
 import { vercelCredentialStore } from './preview-credentials'
 import { requiredVercelWorkerBindings } from './queue-worker'
@@ -26,7 +27,12 @@ const secretKeys = new Set(['LOOKUP_HASH_PEPPER', 'TENANT_DATA_ENCRYPTION_FALLBA
   'FORMS_ENCRYPTION_MASTER_KEY', 'VAULT_TOKEN', 'OM_SEARCH_TOKEN_INSTANCE_KEY', 'REDIS_URL', 'QUEUE_REDIS_URL'])
 
 async function inspectDatabase(url: URL) {
-  const client = new Client({ connectionString: url.toString(), connectionTimeoutMillis: 10_000, statement_timeout: 15_000 })
+  const client = new Client({
+    connectionString: url.toString(),
+    ...getPgSessionConfig(),
+    connectionTimeoutMillis: 10_000,
+    statement_timeout: 15_000,
+  })
   try {
     await client.connect()
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')

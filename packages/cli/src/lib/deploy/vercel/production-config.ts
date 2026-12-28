@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { Client, escapeIdentifier, escapeLiteral } from 'pg'
 import { z } from 'zod'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { hasIncompleteInitialization } from '../../init-existing-database'
 import { resolveNeonDatabasePair } from './release'
 import { requiredVercelWorkerBindings, validateVercelWorkerBindings } from './queue-worker'
@@ -135,7 +136,12 @@ async function checkProject(ctx: Project, run: Run, readiness: boolean, withWork
 }
 
 async function inspect(pair: ReturnType<typeof resolveNeonDatabasePair>, readiness: boolean, target: Target) {
-  const client = new Client({ connectionString: pair.direct.toString(), connectionTimeoutMillis: 10_000, statement_timeout: 15_000 })
+  const client = new Client({
+    connectionString: pair.direct.toString(),
+    ...getPgSessionConfig(),
+    connectionTimeoutMillis: 10_000,
+    statement_timeout: 15_000,
+  })
   const journals = new Map<string, Set<string>>()
   try {
     await client.connect()

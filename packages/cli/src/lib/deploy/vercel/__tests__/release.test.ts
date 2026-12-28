@@ -28,6 +28,14 @@ it('uses only Preview release secrets, the direct TLS connection and production-
   for (const name of ['JWT_SECRET', 'NODE_OPTIONS', 'PGHOST', 'VERCEL_TOKEN']) expect(env[name]).toBeUndefined()
 })
 
+it('forwards the database time zone to the release worker without allowing arbitrary Postgres options', () => {
+  const input = options()
+  input.runtimeEnv = { ...input.runtimeEnv, OM_DB_DEFAULT_TIMEZONE: 'Europe/Warsaw', PGOPTIONS: '-c TimeZone=UTC' }
+  const env = previewReleaseEnvironment(input)
+  expect(env.OM_DB_DEFAULT_TIMEZONE).toBe('Europe/Warsaw')
+  expect(env.PGOPTIONS).toBeUndefined()
+})
+
 it('passes the namespaced Redis provider binding into the isolated Preview release', () => {
   const input = options()
   const profile = { CACHE_PROVIDER: 'open-mercato/redis', CACHE_PROVIDER_NAMESPACE: 'shop-preview', REDIS_URL: 'rediss://default:fixture@cache.test:6379' }

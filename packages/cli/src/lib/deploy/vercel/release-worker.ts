@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { Client } from 'pg'
+import { getPgSessionConfig } from '@open-mercato/shared/lib/db/session'
 import { initLockLostExit, observeInitPhases, type InitDiagnostic, type InitFailure } from './release-init-diagnostics'
 import { inspectReleaseDatabase } from './release-state'
 import type { ReleaseStage } from './release'
@@ -33,7 +34,12 @@ async function main() {
     await checkPreviewQueueBroker(process.cwd())
   }
   if (checkQueue || checkCache) await stage('connection')
-  const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 10_000, keepAlive: true })
+  const client = new Client({
+    connectionString: process.env.DATABASE_URL,
+    ...getPgSessionConfig(),
+    connectionTimeoutMillis: 10_000,
+    keepAlive: true,
+  })
   let initializing = false
   const connectionLost = () => process.exit(initializing ? initLockLostExit : 1)
   client.on('error', connectionLost)
