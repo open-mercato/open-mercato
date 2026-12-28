@@ -31,15 +31,15 @@ The server runs in one of two modes depending on how you intend to use it:
 | Key source | `.mcp.json` → `mcpServers.open-mercato.headers.x-api-key` (no env fallback) | `MCP_SERVER_API_KEY` env var + session tokens |
 
 :::caution Loopback by default — think before widening it
-Both servers bind to `127.0.0.1` unless you explicitly override the host. The one exception is `yarn dev` on native Linux, which binds `0.0.0.0` so the OpenCode container can reach the host over the bridge IP (Docker Desktop keeps loopback); `MCP_HTTP_HOST` overrides either way. The dev server especially: it authenticates a single API key **once** at startup and reuses that same superadmin-equivalent context for every request afterward, with no per-request ACL re-check. Exposing either server beyond loopback (a LAN, a misconfigured firewall, a cloud security group) turns a leaked or brute-forced key into admin-equivalent access to tenant data. Only widen the bind address for a deployment topology that genuinely needs it (e.g. a Docker bridge address), and pair it with a firewall and a strong, rotated `MCP_SERVER_API_KEY`.
+Both servers bind to `127.0.0.1` by default on every platform (including `yarn dev` on Linux) unless you explicitly override the host with `MCP_HTTP_HOST`. The dev server especially: it authenticates a single API key **once** at startup and reuses that same superadmin-equivalent context for every request afterward, with no per-request ACL re-check. Exposing either server beyond loopback (a LAN, a misconfigured firewall, a cloud security group) turns a leaked or brute-forced key into admin-equivalent access to tenant data. Only widen the bind address for a deployment topology that genuinely needs it (e.g. a Docker bridge address), and pair it with a firewall and a strong, rotated `MCP_SERVER_API_KEY`.
 :::
 
 :::note
-You do **not** need `MCP_SERVER_API_KEY` for `mcp:dev`. The `MCP_SERVER_API_KEY not set` message on the in-app AI Assistant **Settings page** is only a status badge for the production/web-chat path — it does **not** block Claude Code connecting via `mcp:dev`.
+You do **not** need `MCP_SERVER_API_KEY` for `mcp:dev`. The `MCP_SERVER_API_KEY not set` message on the in-app AI Assistant **Settings page** is only a status badge for the `mcp:serve-http` path — it does **not** block Claude Code connecting via `mcp:dev`.
 :::
 
 :::note Managed MCP during `yarn dev`
-The root and standalone `yarn dev` launchers manage `mcp:serve-http` separately from the direct commands above. `MCP_PORT` is their preferred port: when another process already owns it, the launcher selects a free port and prints the resulting endpoint. That endpoint is propagated to the managed app and to a running OpenCode compose service. Explicit external `MCP_URL` and `OPENCODE_MCP_URL` values are never replaced.
+The root and standalone `yarn dev` launchers manage `mcp:serve-http` separately from the direct commands above. `MCP_PORT` is their preferred port: when another process already owns it, the launcher selects a free port and prints the resulting endpoint. That endpoint is propagated to the managed app. An explicit external `MCP_URL` value is never replaced.
 :::
 
 :::info Route modules outside Next.js
@@ -434,7 +434,7 @@ The list principal is:
 
 Without the header, a server key that carries no features lists only `context_whoami`. Custom clients that act for a user can send the header to filter discovery by that user’s ACL. Include `_sessionToken` separately in each tool call.
 
-OpenCode (the web chat and command palette) does **not** send the header: its MCP config is static and carries only `x-api-key`, so its tool list is the server key's own ACL. That key must therefore carry roles. The key that `mercato ai_assistant mcp:ensure-api-key` provisions copies its owner's roles, so the default setup works. If you set `MCP_SERVER_API_KEY` by hand, give that key the roles the web chat needs; a key with no roles lists only `context_whoami` and the chat cannot call any other tool. At startup, `mcp:serve-http` logs a non-blocking diagnostic warning (without printing the key secret, ID, or prefix) if the configured transport key holds `isSuperAdmin` or the global `*` wildcard, recommending least-privilege roles for `tools/list`.
+Clients whose static MCP config carries only `x-api-key` (without `x-om-session-token`) receive the tool list permitted by the server key's own ACL. The key that `mercato ai_assistant mcp:ensure-api-key` provisions copies its owner's roles, so the default setup works. If you set `MCP_SERVER_API_KEY` by hand, give that key the roles your MCP client needs; a key with no roles lists only `context_whoami`. At startup, `mcp:serve-http` logs a non-blocking diagnostic warning (without printing the key secret, ID, or prefix) if the configured transport key holds `isSuperAdmin` or the global `*` wildcard, recommending least-privilege roles for `tools/list`.
 
 `GET /health` on the HTTP server reports the exposure in effect (counts and mode, never tool names):
 

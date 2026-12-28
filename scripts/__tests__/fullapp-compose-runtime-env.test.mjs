@@ -163,7 +163,6 @@ function renderComposeConfig(relPath, overrides = {}) {
     {
       env: {
         PATH: process.env.PATH,
-        OPENCODE_PASSWORD: randomBytes(16).toString('hex'),
         JWT_SECRET: randomBytes(16).toString('hex'),
         POSTGRES_PASSWORD: randomBytes(32).toString('hex'),
         MEILISEARCH_MASTER_KEY: randomBytes(32).toString('hex'),

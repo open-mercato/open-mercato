@@ -74,11 +74,15 @@ function makeJob(attempt = 1): QueuedJob<SystemEmailDeliveryJob> {
   }
 }
 
-function makeCtx(flush: jest.Mock = jest.fn(async () => undefined), claim = jest.fn(async () => 1)) {
+function makeCtx(
+  flush: jest.Mock = jest.fn(async () => undefined),
+  claim = jest.fn(async () => 1),
+  settled = 1,
+) {
   const nativeUpdate = async (_entity: unknown, _where: unknown, changes: { status?: string }) => {
     if (!changes.status) return claim()
     await flush()
-    return 1
+    return settled
   }
   return {
     jobId: 'job-1',
@@ -172,6 +176,49 @@ describe('system-email-delivery worker', () => {
     expectContentPurged(row)
     expect(flush).toHaveBeenCalledTimes(1)
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('emits the sent event with the provider message id so the caller can link delivery statuses', async () => {
+    findOneWithDecryptionMock.mockResolvedValue(makeRow())
+    deliverSystemEmailMock.mockResolvedValue({ providerKey: 'resend', externalMessageId: 'em_1' })
+
+    await handler(makeJob(), makeCtx())
+
+    expect(emitMock).toHaveBeenCalledWith(
+      'communication_channels.system_email.sent',
+      {
+        deliveryId: DELIVERY_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORGANIZATION_ID,
+        providerKey: 'resend',
+        externalMessageId: 'em_1',
+        attempts: 1,
+      },
+      { persistent: true },
+    )
+  })
+
+  it('keeps the row sent and reports it when the sent event cannot be emitted', async () => {
+    const row = makeRow()
+    findOneWithDecryptionMock.mockResolvedValue(row)
+    deliverSystemEmailMock.mockResolvedValue({ providerKey: 'resend' })
+    emitMock.mockRejectedValueOnce(new Error('bus down'))
+
+    await expect(handler(makeJob(), makeCtx())).resolves.toBeUndefined()
+
+    expect(row.status).toBe('sent')
+    expect(reportErrorMock).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({
+      code: 'communication_channels.system_email_sent_event_failed',
+    }))
+  })
+
+  it('does not emit the sent event when settlement fails because the lease was lost', async () => {
+    findOneWithDecryptionMock.mockResolvedValue(makeRow())
+    deliverSystemEmailMock.mockResolvedValue({ providerKey: 'resend', externalMessageId: 'em_1' })
+
+    await handler(makeJob(), makeCtx(jest.fn(async () => undefined), jest.fn(async () => 1), 0))
+
+    expect(emitMock).not.toHaveBeenCalled()
   })
 
   it('renews ownership during a slow send and stops after settlement', async () => {
