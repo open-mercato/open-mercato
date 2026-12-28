@@ -14,7 +14,7 @@ const productionFiles = [
   'packages/create-app/template/docker-compose.fullapp.yml',
 ]
 const consumers = ['app', 'mcp', 'documents-collab']
-const cleanEnv = { PATH: process.env.PATH, POSTGRES_PASSWORD: randomBytes(32).toString('hex'), MEILISEARCH_MASTER_KEY: randomBytes(32).toString('hex'), JWT_SECRET: randomBytes(32).toString('hex'), APP_URL: 'https://app.example.test' }
+const cleanEnv = { PATH: process.env.PATH, POSTGRES_PASSWORD: randomBytes(32).toString('hex'), MEILISEARCH_MASTER_KEY: randomBytes(32).toString('hex'), JWT_SECRET: randomBytes(32).toString('hex'), APP_URL: 'https://app.example.test', PLATFORM_PORTAL_BASE_URL: 'https://portal.example.test' }
 const dockerAvailable = spawnSync('docker', ['compose', 'version'], { encoding: 'utf8', timeout: 10_000 }).status === 0
 const publishedDevelopmentKey = fs.readFileSync(path.join(root, 'starters/docker/compose.fullapp.dev.yml'), 'utf8')
   .match(/TENANT_DATA_ENCRYPTION_FALLBACK_KEY:\s*\$\{TENANT_DATA_ENCRYPTION_FALLBACK_KEY:-([^}]+)\}/)?.[1]
@@ -354,12 +354,12 @@ for (const filename of productionFiles) {
 }
 
 for (const filename of developmentFiles) {
-  test(`${filename}: renders with empty env (no .env / JWT_SECRET required) and wires app <-> mcp`, { skip: !dockerAvailable }, () => {
+  test(`${filename}: renders with the required portal URL (no .env / JWT_SECRET required) and wires app <-> mcp`, { skip: !dockerAvailable }, () => {
     const result = spawnSync('docker', ['compose', '--project-directory', root, '--env-file', '/dev/null', '-f',
       path.join(root, filename), 'config', '--format', 'json'], {
-      env: { PATH: process.env.PATH }, encoding: 'utf8', timeout: 10_000,
+      env: { PATH: process.env.PATH, PLATFORM_PORTAL_BASE_URL: 'http://localhost:3000' }, encoding: 'utf8', timeout: 10_000,
     })
-    assert.equal(result.status, 0, `${filename} must render without .env: ${result.stderr}`)
+    assert.equal(result.status, 0, `${filename} must render with its required portal URL: ${result.stderr}`)
     const { services } = JSON.parse(result.stdout)
     assert.equal(services.mcp.environment.JWT_SECRET, services.app.environment.JWT_SECRET)
     assert.equal(services.mcp.image, services.app.image)

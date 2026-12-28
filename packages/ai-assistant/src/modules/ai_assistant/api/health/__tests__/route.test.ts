@@ -5,6 +5,13 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { checkMcpHealth } from '../../../lib/mcp-health'
 import { GET } from '../route'
 
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => {
+    const { createFallbackTranslator } = jest.requireActual('@open-mercato/shared/lib/i18n/translate')
+    return { translate: createFallbackTranslator(jest.requireActual('../../../i18n/en.json')) }
+  },
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => ({ sub: 'staff' })),
 }))
@@ -72,15 +79,15 @@ describe('GET /api/ai_assistant/health', () => {
     expect(body).toEqual({
       status: 'ok',
       healthy: true,
-      mcpUrl: 'https://mcp.internal.example:4443',
-      mcpHealth: { healthy: true, status: 'ok', tools: 42 },
+      mcpHealth: { healthy: true, tools: 42 },
       search: {
         available: true,
         driver: 'meilisearch',
-        url: 'http://meili.internal:7700',
       },
     })
-    expect(Object.keys(body).sort()).toEqual(['healthy', 'mcpHealth', 'mcpUrl', 'search', 'status'])
+    expect(Object.keys(body).sort()).toEqual(['healthy', 'mcpHealth', 'search', 'status'])
+    expect(JSON.stringify(body)).not.toContain('mcp.internal.example')
+    expect(JSON.stringify(body)).not.toContain('meili.internal')
   })
 
   it('returns 200 with healthy: true when MCP is unreachable and awaits false fulltext availability', async () => {
@@ -101,12 +108,10 @@ describe('GET /api/ai_assistant/health', () => {
     expect(await response.json()).toEqual({
       status: 'ok',
       healthy: true,
-      mcpUrl: 'http://localhost:3001',
       mcpHealth: { healthy: false },
       search: {
         available: false,
         driver: null,
-        url: 'http://localhost:7700',
       },
     })
   })
@@ -131,12 +136,10 @@ describe('GET /api/ai_assistant/health', () => {
     expect(await response.json()).toEqual({
       status: 'ok',
       healthy: true,
-      mcpUrl: 'http://localhost:3001',
       mcpHealth: { healthy: false },
       search: {
         available: false,
         driver: null,
-        url: null,
       },
     })
   })
@@ -165,7 +168,6 @@ describe('GET /api/ai_assistant/health', () => {
     expect((await response.json()).search).toEqual({
       available: false,
       driver: null,
-      url: null,
     })
   })
 
@@ -201,7 +203,6 @@ describe('GET /api/ai_assistant/health', () => {
     expect((await response.json()).search).toEqual({
       available: false,
       driver: null,
-      url: null,
     })
   })
 

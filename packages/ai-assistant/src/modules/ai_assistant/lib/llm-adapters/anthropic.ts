@@ -16,6 +16,7 @@ import type {
   LlmModelInfo,
   LlmProvider,
 } from '@open-mercato/shared/lib/ai/llm-provider'
+import { createHardenedAiFetch } from '../llm-fetch'
 
 const DEFAULT_MODEL = 'claude-haiku-4-5-20251001'
 
@@ -104,6 +105,7 @@ export function createAnthropicAdapter(): LlmProvider {
       const anthropic = createAnthropic({
         apiKey: options.apiKey,
         ...(options.baseURL ? { baseURL: options.baseURL } : {}),
+        fetch: createHardenedAiFetch(),
       })
       return anthropic(options.modelId)
     },

@@ -38,6 +38,8 @@ function composeConfig(files, env = {}, profiles = ['documents-collab']) {
       POSTGRES_PASSWORD: 'compose-regression-postgres-password',
       MEILISEARCH_MASTER_KEY: 'compose-regression-meili-master-key',
       DOMAIN_CHECK_SECRET: 'compose-regression-domain-secret-not-for-deployment',
+      PLATFORM_PORTAL_BASE_URL: 'https://portal.example.test',
+      PLATFORM_PRIMARY_HOST: 'app.example.test',
       ...env,
     },
     encoding: 'utf8',

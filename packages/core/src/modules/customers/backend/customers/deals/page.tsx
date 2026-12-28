@@ -91,6 +91,8 @@ import {
   fetchAssignableStaffMembers,
   mapAssignableStaffToFilterOptions,
 } from '../../../lib/assignableStaff'
+import { expandCreatedAtDayRules } from '../../../lib/createdAtDayFilter'
+import { getUserTimeZone } from '../../../lib/localDay'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { UserCircle2 } from 'lucide-react'
 import { ReassignOwnerDialog } from './components/ReassignOwnerDialog'
@@ -148,7 +150,7 @@ type DealRow = {
   pipelineStage?: string | null
   pipelineStageId?: string | null
   pipelineId?: string | null
-  valueAmount?: number | null
+  valueAmount?: number | string | null
   valueCurrency?: string | null
   probability?: number | null
   expectedCloseAt?: string | null
@@ -197,9 +199,9 @@ function coerceStatusBadgeVariant(
 
 const groupedAmountFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 })
 
-function formatGroupedAmount(amount: number | null | undefined): string | null {
-  if (typeof amount !== 'number' || Number.isNaN(amount)) return null
-  return groupedAmountFormatter.format(amount)
+function formatGroupedAmount(amount: number | string | null | undefined): string | null {
+  if (amount == null || !Number.isFinite(Number(amount))) return null
+  return groupedAmountFormatter.format(Number(amount))
 }
 
 export default function CustomersDealsPage() {
@@ -371,7 +373,7 @@ export default function CustomersDealsPage() {
     if (selectedCompanyIds.length) params.set('companyId', selectedCompanyIds.join(','))
     if (needsAttentionOnly) params.set('needsAttention', 'true')
     if (hasExpectedCloseAt !== null) params.set('hasExpectedCloseAt', hasExpectedCloseAt ? 'true' : 'false')
-    const advancedParams = serializeTree(advancedFilterState)
+    const advancedParams = serializeTree(expandCreatedAtDayRules(advancedFilterState, getUserTimeZone()))
     for (const [key, val] of Object.entries(advancedParams)) {
       params.set(key, val)
     }
@@ -1565,7 +1567,7 @@ function mapDeal(item: Record<string, unknown>): DealRow | null {
     typeof valueAmountRaw === 'number'
       ? valueAmountRaw
       : typeof valueAmountRaw === 'string' && valueAmountRaw.trim()
-        ? Number(valueAmountRaw)
+        ? valueAmountRaw.trim()
         : null
   const valueCurrency =
     typeof item.value_currency === 'string' && item.value_currency.trim().length

@@ -692,17 +692,12 @@ Request → Check x-api-key header → Validate against the api_keys table (find
 | **Value** | MUST be a valid, non-expired `omk_` API-key secret from the `api_keys` table |
 | **Provisioning** | `MCP_SERVER_API_KEY` env var when set (wins); otherwise the file at `MCP_SERVER_API_KEY_FILE` — the containerized stacks' `mcp` service provisions it idempotently via `mercato ai_assistant mcp:ensure-api-key` (`0600` mode) into the `mcp_shared` volume |
 | **Validation** | Prefix-indexed lookup + bcrypt verification (`findApiKeyBySecret`) |
+| **Discovery** | The configured, owner-verified, roleless `__mcp_server__` key lists schemas within exposure and mutation policy. A session header applies its ACL. |
 | **Result** | Grants transport access only; tool calls fail closed (`UNAUTHORIZED`) without `_sessionToken` — no fallback (#5173) |
 
 **Code reference**: `packages/ai-assistant/src/modules/ai_assistant/lib/http-server.ts`
 
 ### Tier 2: User-Level Authentication (Session Tokens)
-
-Use this tier to identify the actual user and load their permissions for each tool call.
-
-```
-Tool call → Extract _sessionToken → Lookup in DB → Load ACL → Check permissions
-```
 
 | Aspect | MUST rules |
 |--------|------------|

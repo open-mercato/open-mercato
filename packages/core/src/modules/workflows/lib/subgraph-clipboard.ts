@@ -119,6 +119,13 @@ export function parseWorkflowSubgraph(text: string): SubgraphClipboardParseResul
     return { ok: false, code: 'unsupportedFormat' }
   }
   if (steps.length === 0) return { ok: false, code: 'empty' }
+  const validId = (id: unknown): id is string => typeof id === 'string' && id.trim().length > 0
+  if (steps.some((step) => !validId(step?.stepId) || !validId(step.stepType))
+    || transitions.some((edge) => !validId(edge?.transitionId) || !validId(edge.fromStepId) || !validId(edge.toStepId))
+    || new Set(steps.map((step) => step.stepId)).size !== steps.length
+    || new Set(transitions.map((edge) => edge.transitionId)).size !== transitions.length) {
+    return { ok: false, code: 'unsupportedFormat' }
+  }
 
   return {
     ok: true,
@@ -174,19 +181,34 @@ export function pasteWorkflowSubgraph(
     stepIdMap.set(step.stepId, nextId)
   }
 
-  const rebasedSteps = payload.steps.map((step) => ({
-    ...step,
-    stepId: stepIdMap.get(step.stepId) as string,
-  }))
-
+  const transitionIdMap = new Map<string, string>()
   const rebasedTransitions = payload.transitions
     .filter((transition) => stepIdMap.has(transition.fromStepId) && stepIdMap.has(transition.toStepId))
-    .map((transition) => ({
-      ...transition,
-      transitionId: generateTransitionId(),
-      fromStepId: stepIdMap.get(transition.fromStepId) as string,
-      toStepId: stepIdMap.get(transition.toStepId) as string,
-    }))
+    .map((transition) => {
+      const transitionId = generateTransitionId()
+      transitionIdMap.set(transition.transitionId, transitionId)
+      return {
+        ...transition,
+        transitionId,
+        fromStepId: stepIdMap.get(transition.fromStepId) as string,
+        toStepId: stepIdMap.get(transition.toStepId) as string,
+      }
+    })
+
+  const rebasedSteps = payload.steps.map((step) => {
+    const copy = { ...step, stepId: stepIdMap.get(step.stepId) as string }
+    const decisions = step.userTaskConfig?.decisions
+    if (Array.isArray(decisions)) {
+      copy.userTaskConfig = {
+        ...step.userTaskConfig,
+        decisions: decisions.map((decision: { transitionId?: string }) => {
+          if (!decision?.transitionId) return decision
+          return { ...decision, transitionId: transitionIdMap.get(decision.transitionId) }
+        }),
+      }
+    }
+    return copy
+  })
 
   const graph = definitionToGraph({
     steps: rebasedSteps,

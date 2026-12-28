@@ -15,7 +15,7 @@ import { getTokenScope } from '@open-mercato/core/helpers/integration/generalFix
  * TC-AI-HEALTH-AND-LEGACY-REMOVAL-001:
  * Verifies that removed legacy chat/routing endpoints return 404, that
  * GET /api/ai_assistant/health returns the narrowed contract (status, healthy,
- * mcpUrl, mcpHealth, search) with no legacy keys, and that Settings → Connections
+ * mcpHealth, search) without internal URLs or legacy keys, and that Settings → Connections
  * renders MCP Server and Meilisearch cards cleanly in both connected and
  * disconnected MCP states.
  */
@@ -46,23 +46,24 @@ test.describe('TC-AI-HEALTH-AND-LEGACY-REMOVAL-001: removed legacy routes, live 
     const body = (await res.json()) as {
       status: string
       healthy: boolean
-      mcpUrl: string
       mcpHealth: { healthy: boolean; status?: string; tools?: number }
-      search: { available: boolean; driver: string | null; url: string | null }
+      search: { available: boolean; driver: string | null }
     }
 
-    expect(Object.keys(body).sort()).toEqual(['healthy', 'mcpHealth', 'mcpUrl', 'search', 'status'])
+    expect(Object.keys(body).sort()).toEqual(['healthy', 'mcpHealth', 'search', 'status'])
     expect(body.status).toBe('ok')
     expect(body.healthy).toBe(true)
-    expect(typeof body.mcpUrl).toBe('string')
+    expect(body).not.toHaveProperty('mcpUrl')
+    expect(body.search).not.toHaveProperty('url')
     expect(typeof body.mcpHealth?.healthy).toBe('boolean')
     expect(typeof body.search?.available).toBe('boolean')
 
     // Probe the reported MCP server directly when reachable on loopback
     // (skip non-loopback Compose-internal hostnames such as http://mcp:3001)
+    const mcpUrl = process.env.MCP_URL?.trim() || `http://localhost:${process.env.MCP_DEV_PORT?.trim() || '3001'}`
     let mcpHostname: string | null = null
     try {
-      mcpHostname = new URL(body.mcpUrl).hostname
+      mcpHostname = new URL(mcpUrl).hostname
     } catch {
       mcpHostname = null
     }
@@ -74,7 +75,7 @@ test.describe('TC-AI-HEALTH-AND-LEGACY-REMOVAL-001: removed legacy routes, live 
     ) {
       let mcpDirectHealthy = false
       try {
-        const probe = await request.get(`${body.mcpUrl.replace(/\/+$/, '')}/health`, { timeout: 3_000 })
+        const probe = await request.get(`${mcpUrl.replace(/\/+$/, '')}/health`, { timeout: 3_000 })
         if (probe.ok()) {
           const probeJson = (await probe.json()) as { status?: string }
           mcpDirectHealthy = probeJson.status === 'ok'
@@ -144,9 +145,8 @@ test.describe('TC-AI-HEALTH-AND-LEGACY-REMOVAL-001: removed legacy routes, live 
         body: JSON.stringify({
           status: 'ok',
           healthy: true,
-          mcpUrl: 'http://localhost:3001',
           mcpHealth: { healthy: true, status: 'ok', tools: 18 },
-          search: { available: true, driver: 'meilisearch', url: 'http://localhost:7700' },
+          search: { available: true, driver: 'meilisearch' },
         }),
       })
     })
@@ -169,9 +169,8 @@ test.describe('TC-AI-HEALTH-AND-LEGACY-REMOVAL-001: removed legacy routes, live 
         body: JSON.stringify({
           status: 'ok',
           healthy: true,
-          mcpUrl: 'http://localhost:3001',
           mcpHealth: { healthy: false },
-          search: { available: false, driver: null, url: null },
+          search: { available: false, driver: null },
         }),
       })
     })

@@ -14,9 +14,10 @@ The infra compose file (`starters/docker/compose.infra.yml`, wrapped by `yarn in
 
 ### Full app in dev mode (with watch)
 
-Run the entire stack in Docker with live reload:
+Run the entire stack in Docker with live reload. Set your portal base URL in the repository-root `.env` or export it before starting:
 
 ```bash
+export PLATFORM_PORTAL_BASE_URL="http://localhost:3000"
 docker compose --project-directory . -f starters/docker/compose.fullapp.dev.yml up --build
 ```
 
@@ -48,6 +49,7 @@ Operational note: after restarting only the `app` container (which re-runs insta
 - Recreate LocalStack from the updated full-app Compose file. The host mapping now uses loopback. Services in the same Compose network can continue to use the internal endpoint.
 - Fresh production Compose, Railway, and standalone-template boots run `yarn mercato init --no-examples --no-demo-users`, creating only the requested bootstrap operator and required module defaults (no module example data, sample portal accounts, or derived `admin@`/`employee@` demo accounts). Existing deployments are not modified automatically; audit and disable or remove previously seeded example portal or demo staff accounts and revoke their active sessions. To opt into demo data in a dedicated local or demo installation, run `yarn mercato init` (or `yarn initialize`) without `--no-examples --no-demo-users`; when `NODE_ENV=production`, also supply `OM_INIT_PORTAL_DEMO_PASSWORD` with a unique random secret of at least 24 characters and at most 72 UTF-8 bytes to seed sample portal accounts (production rejects the public example credentials and omits them from the admin demo-account view).
 - The bundled Traefik HTTPS routers send a host-scoped HSTS policy. On deployments that terminate TLS elsewhere, configure HSTS at that proxy.
+- The full-app Compose files (`compose.fullapp.yml` and `compose.fullapp.dev.yml`) no longer default `PLATFORM_PORTAL_BASE_URL` or `PLATFORM_DOMAINS` to `openmercato.com`, and the Traefik overlay (`compose.fullapp.traefik.yml`) no longer defaults `PLATFORM_PRIMARY_HOST` to `openmercato.com`. Set `PLATFORM_PORTAL_BASE_URL` (and `PLATFORM_PRIMARY_HOST` when using the Traefik overlay) in the Compose `.env` before recreating containers.
 
 ## Quick Start
 

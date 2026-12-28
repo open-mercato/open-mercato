@@ -139,6 +139,7 @@ describe('RateFetchingService - Error Handling', () => {
       // Assert
       expect(result.totalFetched).toBe(0)
       expect(result.errors).toEqual([])
+      expect(result.byProvider.TEST).toEqual({ count: 0, reason: 'no_pairs' })
       // Provider should still be called, just with empty currency set
       expect(provider.fetchRates).toHaveBeenCalledWith(TEST_DATE, TEST_SCOPE, new Set([]))
     })
@@ -161,7 +162,7 @@ describe('RateFetchingService - Error Handling', () => {
       
       // Assert
       expect(result.totalFetched).toBe(0)
-      expect(result.byProvider['EMPTY']).toEqual({ count: 0 })
+      expect(result.byProvider['EMPTY']).toEqual({ count: 0, reason: 'no_pairs' })
       expect(result.errors).toEqual([])
     })
 

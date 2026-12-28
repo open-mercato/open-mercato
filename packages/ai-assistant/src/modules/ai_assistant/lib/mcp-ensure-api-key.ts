@@ -15,11 +15,13 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readHybridMcpFile, writeHybridMcpFile } from './hybrid-mcp-file'
+import { reportAiAssistantError } from './report-ai-assistant-error'
 import { getUserRoleIds } from './user-role-ids'
+import { DEFAULT_MCP_KEY_NAME, isRolelessMcpTransportKey } from './mcp-transport-key'
 
 const logger = createLogger('ai_assistant')
 
-export const DEFAULT_MCP_KEY_NAME = '__mcp_server__'
+export { DEFAULT_MCP_KEY_NAME } from './mcp-transport-key'
 export const DEFAULT_MCP_KEY_OWNER_EMAIL = 'superadmin@acme.com'
 
 export type EnsureMcpApiKeyOptions = {
@@ -98,8 +100,8 @@ async function tightenSecretFilePermissions(filePath: string): Promise<void> {
  * in `filePath`. The DB only holds a bcrypt hash, so the secret file is the
  * idempotency anchor: when it still resolves to a live key of the expected
  * name, nothing changes. Otherwise stale keys with that name are soft-deleted
- * and a fresh key is created, owned by the superadmin user so header-only MCP
- * calls resolve an ACL context via `createdBy`.
+ * and a fresh key is created. The transport key carries no feature roles.
+ * Only a verified session supplies access to business tools.
  */
 export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<EnsureMcpApiKeyResult> {
   const keyName = options.keyName?.trim() || DEFAULT_MCP_KEY_NAME
@@ -109,7 +111,7 @@ export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<
   const existingKey = existingSecret?.startsWith('omk_') && !options.rotate
     ? await findApiKeyBySecret(options.em, existingSecret)
     : null
-  if (!hybrid && existingKey?.name === keyName) {
+  if (!hybrid && existingKey && isRolelessMcpTransportKey(existingKey, keyName)) {
     // Best-effort tighten existing writable secret files (e.g., upgraded from
     // legacy 0644 volumes) without rejecting a valid key on read-only or
     // other-owner mounts (EROFS/EPERM).
@@ -123,6 +125,7 @@ export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<
           error: error instanceof Error ? error.message : String(error),
         },
       )
+      reportAiAssistantError(error, 'ai_assistant.mcp_key_permissions_failed')
     }
     return { status: 'valid', keyId: existingKey.id, keyPrefix: existingKey.keyPrefix }
   }
@@ -157,7 +160,8 @@ export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<
     )
   }
 
-  const roleIds = await getUserRoleIds(options.em, owner.id, owner.tenantId ?? null)
+  if (!owner.tenantId || !owner.organizationId) throw new Error('[internal] MCP key owner must belong to a tenant and organization.')
+  const roleIds = hybrid ? await getUserRoleIds(options.em, owner.id, owner.tenantId) : []
   if (hybrid && existingKey?.name === keyName
     && existingKey.createdBy === owner.id && existingKey.sessionUserId === owner.id
     && existingKey.tenantId === owner.tenantId
@@ -184,8 +188,8 @@ export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<
       name: keyName,
       description: 'MCP server key provisioned by mcp:ensure-api-key',
       tenantId: owner.tenantId ?? null,
-      organizationId: hybrid ? owner.organizationId ?? null : null,
-      ...(hybrid ? { sessionUserId: owner.id } : {}),
+      organizationId: owner.organizationId,
+      sessionUserId: owner.id,
       roles: roleIds,
       createdBy: owner.id,
     },

@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { EntityName, FilterQuery } from '@mikro-orm/core'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -21,6 +22,15 @@ export function resolveWriteScope(ctx: CrudCtx): EcommerceWriteScope {
 }
 
 export function resolveScopeOrganizationId(ctx: CrudCtx): string | null {
+  if (ctx.organizationScope) {
+    return resolveSingleOrganizationIdOrDeny(
+      {
+        ...ctx.organizationScope,
+        selectedId: ctx.organizationScope.selectedId ?? ctx.selectedOrganizationId ?? null,
+      },
+      ctx.auth,
+    )
+  }
   return ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
 }
 
