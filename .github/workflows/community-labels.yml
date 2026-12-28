@@ -10,8 +10,6 @@ on:
 # contributor-supplied code ever reaches this job.
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
 
 jobs:
   add-label:
@@ -19,6 +17,10 @@ jobs:
       github.event.issue.pull_request &&
       startsWith(github.event.comment.body, '/label ')
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
 
     steps:
       - name: Check out the certified partner registry
