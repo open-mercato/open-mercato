@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
@@ -182,25 +182,30 @@ async function resolveQuoteCreatorUserId(
   quote: QuoteAcceptanceRecipientQuote,
 ): Promise<string | null> {
   if (!isAuditLogsModuleEnabled()) return null
-  if (!em || typeof em.findOne !== 'function') return null
+  if (!em || typeof em.find !== 'function') return null
   if (typeof em.getMetadata === 'function' && !em.getMetadata()?.find?.(ActionLog)) return null
   try {
-    const creationLog = await em.findOne(
+    const scope = { tenantId: quote.tenantId, organizationId: quote.organizationId }
+    const logs = await findWithDecryption(
+      em,
       ActionLog,
       {
         tenantId: quote.tenantId,
         organizationId: quote.organizationId,
         resourceKind: 'sales.quote',
         resourceId: quote.id,
-        commandId: 'sales.quotes.create',
         executionState: { $in: ['done', 'redone'] },
         deletedAt: null,
+        $or: [{ actionType: 'create' }, { actionType: null }],
       },
       {
         orderBy: { createdAt: 'desc' },
-        fields: ['actorUserId', 'onBehalfOfUserId'],
+        limit: 20,
+        fields: ['id', 'tenantId', 'organizationId', 'commandId', 'actorUserId', 'onBehalfOfUserId'],
       },
+      scope,
     )
+    const creationLog = logs.find((entry) => entry.commandId === 'sales.quotes.create')
     return normalizeUuid(creationLog?.onBehalfOfUserId) ?? normalizeUuid(creationLog?.actorUserId)
   } catch (err) {
     logger.warn('sales.quotes.accept creator lookup failed', { err, quoteId: quote.id })

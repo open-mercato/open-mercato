@@ -195,30 +195,39 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
       return { isSuperAdmin: false, features: [], organizations: [] }
     })
     const em = {
-      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>, options?: Record<string, unknown>) => {
+      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
         if (entity === User && where.id === SENDER_ID) {
           return { id: SENDER_ID, email: 'other-org@tenant-a.test', organizationId: OTHER_ORG_ID }
         }
+        if (entity === User && where.id === OBO_ID) {
+          return { id: OBO_ID, email: 'owner@tenant-a.test', organizationId: ORG_ID }
+        }
+        return null
+      }),
+      find: jest.fn(async (entity: unknown, where: Record<string, unknown>, options?: Record<string, unknown>) => {
         if (entity === ActionLog) {
           expect(where).toEqual({
             tenantId: TENANT_ID,
             organizationId: ORG_ID,
             resourceKind: 'sales.quote',
             resourceId: QUOTE_ID,
-            commandId: 'sales.quotes.create',
             executionState: { $in: ['done', 'redone'] },
             deletedAt: null,
+            $or: [{ actionType: 'create' }, { actionType: null }],
           })
+          expect(where).not.toHaveProperty('commandId')
           expect(options).toEqual({
             orderBy: { createdAt: 'desc' },
-            fields: ['actorUserId', 'onBehalfOfUserId'],
+            limit: 20,
+            fields: ['id', 'tenantId', 'organizationId', 'commandId', 'actorUserId', 'onBehalfOfUserId'],
           })
-          return { actorUserId: CREATOR_ID, onBehalfOfUserId: OBO_ID }
+          return [
+            { commandId: 'iv:ciphertext:tag:v1', actorUserId: SENDER_ID, onBehalfOfUserId: null },
+            { commandId: 'sales.quotes.lines.create', actorUserId: SENDER_ID, onBehalfOfUserId: null },
+            { commandId: 'sales.quotes.create', actorUserId: CREATOR_ID, onBehalfOfUserId: OBO_ID },
+          ]
         }
-        if (entity === User && where.id === OBO_ID) {
-          return { id: OBO_ID, email: 'owner@tenant-a.test', organizationId: ORG_ID }
-        }
-        return null
+        return []
       }),
     }
     const container = {
@@ -244,8 +253,13 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
     const em = {
       findOne: jest.fn(async (entity: unknown) => {
         if (entity === User) return { id: SENDER_ID, email: 'same@tenant-a.test', organizationId: ORG_ID }
-        if (entity === ActionLog) return { actorUserId: SENDER_ID, onBehalfOfUserId: null }
         return null
+      }),
+      find: jest.fn(async (entity: unknown) => {
+        if (entity === ActionLog) {
+          return [{ commandId: 'sales.quotes.create', actorUserId: SENDER_ID, onBehalfOfUserId: null }]
+        }
+        return []
       }),
     }
     const container = {
@@ -262,13 +276,43 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
     expect(loadAcl).toHaveBeenCalledTimes(1)
   })
 
+  test('ignores non-create or undecrypted ActionLog rows and falls back to active SalesChannel contactEmail', async () => {
+    const em = {
+      find: jest.fn(async (entity: unknown) => {
+        if (entity === ActionLog) {
+          return [
+            { commandId: 'iv:ciphertext:tag:v1', actorUserId: CREATOR_ID, onBehalfOfUserId: null },
+            { commandId: 'sales.quotes.lines.create', actorUserId: CREATOR_ID, onBehalfOfUserId: null },
+          ]
+        }
+        return []
+      }),
+      findOne: jest.fn(async (entity: unknown) => {
+        if (entity === SalesChannel) return { id: CHANNEL_ID, contactEmail: 'channel-only@tenant-a.test' }
+        return null
+      }),
+    }
+    const container = { resolve: () => null }
+
+    const email = await resolveQuoteAcceptanceRecipientEmail({
+      em: em as never,
+      container,
+      quote: makeQuote({ channelId: CHANNEL_ID }),
+    })
+
+    expect(email).toBe('channel-only@tenant-a.test')
+  })
+
   test('skips ActionLog query when audit_logs module is disabled and falls back to active SalesChannel contactEmail', async () => {
     registerModules([{ id: 'auth' }, { id: 'sales' }])
     const em = {
-      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      find: jest.fn(async (entity: unknown) => {
         if (entity === ActionLog) {
           throw new Error('ActionLog should not be queried when audit_logs is disabled')
         }
+        return []
+      }),
+      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
         if (entity === SalesChannel) {
           expect(where).toEqual({
             id: CHANNEL_ID,
@@ -296,8 +340,11 @@ describe('resolveQuoteAcceptanceRecipientEmail', () => {
   test('reports telemetry error when ActionLog lookup throws and still falls back to SalesChannel contactEmail', async () => {
     const actionLogError = new Error('action_logs read timeout')
     const em = {
-      findOne: jest.fn(async (entity: unknown) => {
+      find: jest.fn(async (entity: unknown) => {
         if (entity === ActionLog) throw actionLogError
+        return []
+      }),
+      findOne: jest.fn(async (entity: unknown) => {
         if (entity === SalesChannel) return { id: CHANNEL_ID, contactEmail: 'fallback@tenant-a.test' }
         return null
       }),
