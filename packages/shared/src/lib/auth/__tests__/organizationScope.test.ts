@@ -126,6 +126,41 @@ describe('resolveSingleOrganizationIdOrDeny', () => {
   })
 
   it.each([
+<<<<<<< HEAD
+=======
+    { selectedId: null, allowedIds: [selectedOrgId] },
+    { selectedId: null, filterIds: [selectedOrgId], allowedIds: [accountOrgId, selectedOrgId] },
+    { selectedId: selectedOrgId, allowedIds: [accountOrgId] },
+    { selectedId: selectedOrgId, filterIds: [accountOrgId] },
+    { selectedId: null, selectionRejected: true, allowedIds: [selectedOrgId] },
+    { selectedId: '   ', filterIds: [selectedOrgId], allowedIds: [selectedOrgId] },
+  ])('denies a selected or fallback organization outside the effective scope %p', (scope) => {
+    expect(() => resolveSingleOrganizationIdOrDeny(scope, auth)).toThrow(
+      expect.objectContaining({ status: 403, body: { error: 'Forbidden' } }),
+    )
+  })
+
+  it('normalizes blank selectedId and auth.orgId without bypassing restricted scope checks', () => {
+    expect(resolveSingleOrganizationIdOrDeny(
+      { selectedId: '   ', filterIds: null, allowedIds: null },
+      auth,
+    )).toBe(accountOrgId)
+    expect(resolveSingleOrganizationIdOrDeny(
+      { selectedId: ` ${selectedOrgId} `, filterIds: [selectedOrgId], allowedIds: [selectedOrgId] },
+      auth,
+    )).toBe(selectedOrgId)
+    expect(resolveSingleOrganizationIdOrDeny(
+      { selectedId: null, filterIds: [selectedOrgId], allowedIds: [selectedOrgId] },
+      { orgId: '   ' },
+    )).toBeNull()
+    expect(resolveSingleOrganizationIdOrDeny(
+      { selectedId: null, filterIds: [selectedOrgId], allowedIds: [selectedOrgId] },
+      { orgId: selectedOrgId },
+    )).toBe(selectedOrgId)
+  })
+
+  it.each([
+>>>>>>> e9e14fb3ef (fix(auth): deny out-of-scope home organization fallback across inline routes (#13898) (#14597))
     { selectedId: null, filterIds: [], allowedIds: [] },
     { selectedId: null, filterIds: [], allowedIds: null },
     { selectedId: null, filterIds: null, allowedIds: [] },
