@@ -19,7 +19,6 @@ export const privacy: PrivacyModuleDeclaration = {
         'agent_proposals',
         'agent_corrections',
         'agent_run_reviews',
-        'agent_run_sessions',
         'agent_run_artifacts',
         'agent_eval_cases',
         'agent_eval_case_runs',

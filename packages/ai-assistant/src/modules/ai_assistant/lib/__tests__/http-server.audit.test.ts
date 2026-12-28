@@ -37,6 +37,7 @@ const loggerMock = jest
 const mockRegisteredTools = new Map<string, McpToolDefinition>()
 const mockFindApiKeyBySecret = jest.fn()
 const mockLookupSessionApiKey = jest.fn()
+const mockIsStaffTenantActive = jest.fn()
 const mockExecuteTool = jest.fn<Promise<ToolExecutionResult>, [string, unknown, unknown, unknown?]>()
 
 jest.mock('../tool-registry', () => ({
@@ -67,7 +68,7 @@ jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
-  isStaffTenantActive: jest.fn(async () => true),
+  isStaffTenantActive: (...args: unknown[]) => mockIsStaffTenantActive(...args),
 }))
 
 const originalDelegationKey = process.env.MCP_SERVER_API_KEY
@@ -166,6 +167,8 @@ describe('MCP HTTP server — tools/call audit', () => {
     accessLogEntries.length = 0
     mockFindApiKeyBySecret.mockReset()
     mockLookupSessionApiKey.mockReset()
+    mockIsStaffTenantActive.mockReset()
+    mockIsStaffTenantActive.mockResolvedValue(true)
     mockExecuteTool.mockReset()
     loggerMock.warn.mockClear()
     resetTransportAuthRejectionLogStateForTests()
@@ -927,6 +930,58 @@ describe('MCP HTTP server — tools/call audit', () => {
       expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain('cd'.repeat(24))
     })
 
+    it('records a rate-limited tenant-scoped access-log row when the verified API key belongs to an inactive tenant', async () => {
+      mockIsStaffTenantActive.mockResolvedValue(false)
+      const baseUrl = await startHandler()
+
+      const first = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'x-api-key': SERVER_SECRET,
+          'x-correlation-id': 'corr-tenant-inactive-1',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      })
+      const second = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'x-api-key': SERVER_SECRET,
+          'x-correlation-id': 'corr-tenant-inactive-2',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      })
+
+      expect(first.status).toBe(401)
+      expect(await first.json()).toEqual({ error: 'Invalid or expired API key' })
+      expect(second.status).toBe(401)
+      expect(await second.json()).toEqual({ error: 'Invalid or expired API key' })
+      expect(accessLogEntries).toHaveLength(1)
+      expect(accessLogEntries[0]).toEqual({
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        actorUserId: 'user-1',
+        resourceKind: MCP_TRANSPORT_AUTH_AUDIT_RESOURCE_KIND,
+        resourceId: SERVER_KEY_ID,
+        accessType: MCP_TRANSPORT_AUTH_AUDIT_ACCESS_TYPE,
+        context: {
+          channel: 'mcp',
+          mcpServer: 'http',
+          apiKeyId: SERVER_KEY_ID,
+          principal: 'api_key',
+          outcome: 'denied',
+          reason: 'tenant_inactive',
+          correlationId: 'corr-tenant-inactive-1',
+          suppressedCount: 0,
+        },
+      })
+      expect(loggerMock.warn).not.toHaveBeenCalled()
+      expect(JSON.stringify(accessLogEntries[0])).not.toContain(SERVER_SECRET)
+    })
+
     it('records one tenant-scoped access-log row without the token when x-om-session-token is invalid', async () => {
       const invalidSessionToken = 'sess_invalid_header_token_secret'
       const baseUrl = await startHandler()
@@ -960,6 +1015,7 @@ describe('MCP HTTP server — tools/call audit', () => {
           outcome: 'denied',
           reason: 'session_token_invalid',
           correlationId: 'corr-bad-session-header',
+          suppressedCount: 0,
         },
       })
       expect(JSON.stringify(accessLogEntries[0])).not.toContain(invalidSessionToken)

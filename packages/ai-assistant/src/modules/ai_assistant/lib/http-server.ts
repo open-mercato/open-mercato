@@ -100,12 +100,11 @@ export type McpHttpServerOptions = {
   exposureConfig?: McpExposureConfig
   cliArgs?: Record<string, unknown>
   /**
-   * Bind address. Defaults to loopback (`127.0.0.1`) — the only intended client is OpenCode
-   * running in Docker, which reaches host loopback via `host.docker.internal` on Docker Desktop.
-   * On native Linux `host-gateway` is the bridge IP, so `yarn dev` passes a wider host there
-   * (see `resolveDevMcpHost` in `scripts/dev-mcp.mjs`). Omitting a host to `net.Server.listen` binds every interface
-   * (`0.0.0.0`/`::`), which exposes the server (and its shared API key) off-host; pass this
-   * explicitly to opt into that, paired with a firewall and a strong, rotated key.
+   * Bind address. Defaults to loopback (`127.0.0.1`) so the server (and its shared API key)
+   * is not exposed off-host. Omitting a host to `net.Server.listen` binds every interface
+   * (`0.0.0.0`/`::`), which exposes the server off-host; pass this explicitly to opt into
+   * non-loopback access (for example container-to-container traffic in Docker Compose),
+   * paired with network isolation/firewall rules and a strong, rotated key.
    */
   host?: string
   /**
@@ -982,7 +981,20 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       res,
       req.headers['accept-language'],
       {
-        onReject: (reason) => {
+        onReject: async (reason, verifiedApiKey) => {
+          if (reason === 'tenant_inactive' && verifiedApiKey) {
+            await recordMcpTransportAuthFailure(container, {
+              tenantId: verifiedApiKey.tenantId ?? null,
+              organizationId: verifiedApiKey.organizationId ?? null,
+              apiKeyId: verifiedApiKey.id,
+              apiKeySessionUserId: verifiedApiKey.sessionUserId ?? null,
+              apiKeyCreatedBy: verifiedApiKey.createdBy ?? null,
+              reason: 'tenant_inactive',
+              correlationId,
+              mcpServer: 'http',
+            })
+            return
+          }
           logTransportAuthRejection({
             reason,
             keyPrefix: extractSafeApiKeyPrefix(providedApiKey),

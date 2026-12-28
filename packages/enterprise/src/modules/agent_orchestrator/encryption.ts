@@ -34,14 +34,6 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     ],
   },
   {
-    // Cross-process run session holds the validated outcome submitted by the
-    // model before the runner collects it — same PII boundary as agent_run.output.
-    entityId: 'agent_orchestrator:agent_run_session',
-    fields: [
-      { field: 'outcome' },
-    ],
-  },
-  {
     // Eval-case input/expected are promoted from corrections and golden runs,
     // so they inherit the same PII as the run/proposal they were drafted from.
     entityId: 'agent_orchestrator:agent_eval_case',

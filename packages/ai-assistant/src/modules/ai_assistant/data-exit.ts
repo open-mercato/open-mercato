@@ -134,9 +134,7 @@ const AI_AGENT_RUN_MODEL_PARAMS_ALLOWED_PATHS = [
  *   its own and declares no `externalObjects` to avoid duplicate or cross-module
  *   file enumeration.
  * - Unsupported external runtime sources outside Open Mercato storage (not
- *   enumerable by Data Exit): headless OpenCode server sessions
- *   (`lib/opencode-client.ts`, whose session linkage lives on excluded
- *   `api_keys.opencode_session_id`), transient third-party LLM/moderation
+ *   enumerable by Data Exit): transient third-party LLM/moderation
  *   provider API state, and unmigrated browser `localStorage` chat drafts.
  */
 export const dataExit: DataExitModuleDeclaration = {

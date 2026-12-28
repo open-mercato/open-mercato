@@ -423,6 +423,8 @@ function resolveDebugVerbosity(): boolean {
 }
 
 type AnyDb = Kysely<any>
+const DEFERRED_PAGE_ALIAS = '__om_page'
+const DEFERRED_PAGE_ORDER_ALIAS = '__om_page_ord'
 type CoverageReadObservation = { sequence: number; executor?: AnyDb }
 type AnyBuilder = any
 type IndexDocSource = {
@@ -2099,15 +2101,70 @@ export class HybridQueryEngine implements QueryEngine {
         }
       } else {
         const dataRoot = db.selectFrom(`${baseTable} as b` as any)
-        let dataBuilder = await applyQueryShape(dataRoot)
-        dataBuilder = applySelection(dataBuilder)
-        if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
-        dataBuilder = applySort(dataBuilder)
-        dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
+        const hasCfSelect = selectFields.some((field) => field.startsWith('cf:'))
+        const canDeferEntityIndexes =
+          cfSortKeys.length === 0
+          && !needsIndexRowset
+          && preparedCfSources.length === 0
+        const canUseDeferredJoin =
+          canDeferEntityIndexes
+          && hasCfSelect
+          && hasOrganizationColumn
+          && columns.has('id')
+          && !columns.has(DEFERRED_PAGE_ORDER_ALIAS)
+
+        let dataShape: 'pruned' | 'deferred' | 'legacy'
+        let dataBuilder: AnyBuilder
+
+        if (canDeferEntityIndexes && !hasCfSelect) {
+          // Path A — projection pruning: no cf:* fields requested and no index-dependent
+          // filters/sorts, so omit LEFT JOIN entity_indexes completely.
+          dataShape = 'pruned'
+          dataBuilder = await applyCountShape(dataRoot)
+          dataBuilder = applySelection(dataBuilder)
+          if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
+          dataBuilder = applySort(dataBuilder)
+          dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
+        } else if (canUseDeferredJoin) {
+          // Path B1 — deferred join (late materialization): compute the ordered, bounded
+          // page on the base table first, number the page with row_number() OVER () to
+          // preserve exact sort order across the outer LEFT JOIN entity_indexes, then
+          // hydrate cf:* fields and evaluate inlineCount in the outer SELECT.
+          dataShape = 'deferred'
+          const innerFieldSet = new Set<string>(
+            selectFields.filter((field) => !field.startsWith('cf:') && columns.has(field)),
+          )
+          innerFieldSet.add('id')
+          if (hasOrganizationColumn) innerFieldSet.add('organization_id')
+          if (hasTenantColumn) innerFieldSet.add('tenant_id')
+
+          let innerPage = await applyCountShape(dataRoot)
+          innerPage = applySelection(innerPage, Array.from(innerFieldSet))
+          innerPage = applySort(innerPage)
+          innerPage = innerPage.limit(pageSize).offset((page - 1) * pageSize)
+
+          const numberedPage = db
+            .selectFrom(innerPage.as(DEFERRED_PAGE_ALIAS) as any)
+            .selectAll(DEFERRED_PAGE_ALIAS as any)
+            .select(sql<number>`row_number() over ()`.as(DEFERRED_PAGE_ORDER_ALIAS))
+
+          dataBuilder = db.selectFrom(numberedPage.as('b') as any)
+          dataBuilder = applyEntityIndexesJoin(dataBuilder)
+          dataBuilder = applySelection(dataBuilder)
+          if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
+          dataBuilder = dataBuilder.orderBy(qualify(DEFERRED_PAGE_ORDER_ALIAS), SortDir.Asc)
+        } else {
+          dataShape = 'legacy'
+          dataBuilder = await applyQueryShape(dataRoot)
+          dataBuilder = applySelection(dataBuilder)
+          if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
+          dataBuilder = applySort(dataBuilder)
+          dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
+        }
 
         if (debugEnabled && sqlDebugEnabled) {
           const compiled = dataBuilder.compile()
-          this.debug('query:sql:data', { entity, sql: compiled.sql, bindings: compiled.parameters, page, pageSize })
+          this.debug('query:sql:data', { entity, sql: compiled.sql, bindings: compiled.parameters, page, pageSize, dataShape })
         }
         const itemsRaw = await this.captureSqlTiming(
           'query:sql:data', entity,
@@ -2120,7 +2177,7 @@ export class HybridQueryEngine implements QueryEngine {
             }
             return dataBuilder.execute()
           },
-          { page, pageSize }, profiler,
+          { page, pageSize, dataShape }, profiler,
         ) as Record<string, unknown>[]
         if (inlineCount) counted = inlineCount.result(takeListCount(itemsRaw) ?? await inlineCount.run())
         items = await mapWithConcurrency(itemsRaw, DECRYPT_CONCURRENCY, decryptRow)
