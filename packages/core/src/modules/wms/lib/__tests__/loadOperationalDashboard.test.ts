@@ -622,6 +622,14 @@ describe('loadOperationalDashboard helpers', () => {
     const lowStockSql = String(lowStockCall?.[0])
     expect(lowStockSql).toContain('from wms_inventory_balances b')
     expect(lowStockSql).toContain('left join wms_warehouse_locations l')
+    expect(lowStockSql).toContain('l.deleted_at is not null')
+    expect(lowStockSql).toContain('left join wms_warehouses w')
+    expect(lowStockSql).toContain('w.is_active is false')
+    expect(lowStockSql).toContain('w.deleted_at is not null')
+    expect(lowStockSql).toContain('left join wms_inventory_lots lot')
+    expect(lowStockSql).toContain("lot.status is distinct from 'available'")
+    expect(lowStockSql).toContain('lot.deleted_at is not null')
+    expect(lowStockSql).toContain('lot.expires_at <= ?')
     expect(lowStockSql).toContain('left join wms_product_inventory_profiles vp')
     expect(lowStockSql).toContain('left join catalog_product_variants v')
     expect(lowStockSql).toContain('left join wms_product_inventory_profiles pp')
@@ -629,6 +637,7 @@ describe('loadOperationalDashboard helpers', () => {
     expect(lowStockCall?.[1]).toEqual([
       'staging',
       'dock',
+      now,
       orgId,
       tenantId,
       warehouseId,

@@ -6,8 +6,14 @@ import {
   estimatePayloadBytes,
   type ApmCollector,
 } from './collector'
+import { createEmptyHll, mergeHllInPlace } from './hll'
+import {
+  computeRlBucketKey,
+  RL_SHED_BUCKET_SENTINEL,
+  RL_UNSCOPED_SENTINEL,
+} from './rateLimitCollector'
 import { sanitizeApmError } from './redact'
-import type { ApmStorage, ApmWindowPayload } from './storage/types'
+import type { ApmRlBucketInput, ApmStorage, ApmWindowPayload } from './storage/types'
 
 const logger = createLogger('apm').child({ component: 'flusher' })
 
@@ -97,6 +103,7 @@ export class ApmFlusher {
 
   private ring: RingEntry[] = []
   private ringBytes = 0
+  private lastFlushDurationMs = 0
   private consecutiveFailures = 0
   private breakerOpen = false
   private breakerOpenedAtMs: number | null = null
@@ -136,6 +143,10 @@ export class ApmFlusher {
 
   getRingBytes(): number {
     return this.ringBytes
+  }
+
+  getLastFlushDurationMs(): number {
+    return this.lastFlushDurationMs
   }
 
   getCurrentBackoffMs(): number {
@@ -203,8 +214,104 @@ export class ApmFlusher {
     }
   }
 
+  private applyRlPriorityShedding(
+    payload: ApmWindowPayload,
+    approxBytes: number,
+    options: { projectedRingLen: number; projectedRingBytes: number },
+  ): { payload: ApmWindowPayload; approxBytes: number } {
+    const rlBuckets = payload.rlBuckets ?? []
+    const rlOffenders = payload.rlOffenders ?? []
+    if (rlBuckets.length === 0 && rlOffenders.length === 0) {
+      return { payload, approxBytes }
+    }
+
+    const level2 = options.projectedRingLen >= 4 || options.projectedRingBytes > this.maxRingBytes
+    const level1 = level2 || options.projectedRingLen >= 2 || this.lastFlushDurationMs >= 1_500
+
+    if (!level1) {
+      return { payload, approxBytes }
+    }
+
+    let shedRows = 0
+    let nextBuckets = rlBuckets
+    let nextOffenders = rlOffenders
+
+    if (rlOffenders.length > 0) {
+      shedRows += rlOffenders.length
+      nextOffenders = []
+    }
+
+    if (level2 && rlBuckets.length > 0) {
+      const alreadyShedOnly = rlBuckets.every((b) => b.routeKey === RL_SHED_BUCKET_SENTINEL && b.policyKey === RL_SHED_BUCKET_SENTINEL)
+      if (!alreadyShedOnly) {
+        const bySource = new Map<ApmRlBucketInput['source'], ApmRlBucketInput>()
+        for (const row of rlBuckets) {
+          let acc = bySource.get(row.source)
+          if (!acc) {
+            acc = {
+              bucketTs: row.bucketTs,
+              instanceId: row.instanceId,
+              bucketKey: computeRlBucketKey(
+                RL_SHED_BUCKET_SENTINEL,
+                RL_SHED_BUCKET_SENTINEL,
+                row.source,
+                RL_UNSCOPED_SENTINEL,
+                RL_UNSCOPED_SENTINEL,
+              ),
+              routeKey: RL_SHED_BUCKET_SENTINEL,
+              moduleId: '',
+              policyKey: RL_SHED_BUCKET_SENTINEL,
+              source: row.source,
+              tenantId: RL_UNSCOPED_SENTINEL,
+              orgId: RL_UNSCOPED_SENTINEL,
+              limited429Count: 0,
+              failClosed503Count: 0,
+              failOpenDegradedCount: 0,
+              maxRetryAfterSec: 0,
+              clientHll: createEmptyHll(),
+              partial: row.partial,
+            }
+            bySource.set(row.source, acc)
+          }
+          acc.limited429Count += row.limited429Count
+          acc.failClosed503Count += row.failClosed503Count
+          acc.failOpenDegradedCount += row.failOpenDegradedCount
+          if (row.maxRetryAfterSec > acc.maxRetryAfterSec) {
+            acc.maxRetryAfterSec = row.maxRetryAfterSec
+          }
+          mergeHllInPlace(acc.clientHll, row.clientHll)
+          acc.partial = acc.partial || row.partial
+        }
+        const collapsed = Array.from(bySource.values())
+        shedRows += Math.max(0, rlBuckets.length - collapsed.length)
+        nextBuckets = collapsed
+      }
+    }
+
+    if (shedRows === 0) {
+      return { payload, approxBytes }
+    }
+
+    this.collector.recordNextWindowCompleteness({ rlShedRows: shedRows })
+    const nextPayload: ApmWindowPayload = {
+      ...payload,
+      rlBuckets: nextBuckets,
+      rlOffenders: nextOffenders,
+    }
+    return {
+      payload: nextPayload,
+      approxBytes: estimatePayloadBytes(nextPayload),
+    }
+  }
+
   private enqueueWindow(payload: ApmWindowPayload): void {
-    const approxBytes = estimatePayloadBytes(payload)
+    const initialBytes = estimatePayloadBytes(payload)
+    const shed = this.applyRlPriorityShedding(payload, initialBytes, {
+      projectedRingLen: this.ring.length + 1,
+      projectedRingBytes: this.ringBytes + initialBytes,
+    })
+    const finalPayload = shed.payload
+    const approxBytes = shed.approxBytes
     // Drop oldest windows while ring exceeds count or 4 MB budget
     while (
       this.ring.length > 0
@@ -218,7 +325,7 @@ export class ApmFlusher {
         })
       }
     }
-    this.ring.push({ payload, approxBytes })
+    this.ring.push({ payload: finalPayload, approxBytes })
     this.ringBytes += approxBytes
   }
 
@@ -370,12 +477,23 @@ export class ApmFlusher {
       while (this.ring.length > 0 && !this.breakerOpen) {
         const next = this.ring[0]
         if (!next) break
+        const prepared = this.applyRlPriorityShedding(next.payload, next.approxBytes, {
+          projectedRingLen: this.ring.length,
+          projectedRingBytes: this.ringBytes,
+        })
+        if (prepared.payload !== next.payload) {
+          this.ringBytes = Math.max(0, this.ringBytes - next.approxBytes + prepared.approxBytes)
+          next.payload = prepared.payload
+          next.approxBytes = prepared.approxBytes
+        }
+        const writeStartedAt = this.now()
         try {
           const result = await withTimeout(
             this.storage.writeWindow(next.payload),
             this.flushTimeoutMs,
             'APM writeWindow',
           )
+          this.lastFlushDurationMs = Math.max(0, this.now() - writeStartedAt)
           this.ring.shift()
           this.ringBytes = Math.max(0, this.ringBytes - next.approxBytes)
           this.consecutiveFailures = 0
@@ -385,6 +503,7 @@ export class ApmFlusher {
             })
           }
         } catch (error) {
+          this.lastFlushDurationMs = Math.max(0, this.now() - writeStartedAt)
           this.consecutiveFailures += 1
           this.collector.recordNextWindowCompleteness({ flushFailures: 1 })
           const scrubbed = sanitizeApmError(error, 'apm_flush_failed')

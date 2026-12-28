@@ -45,7 +45,10 @@ export async function ssoErrorResponse(
 
 export async function handleSsoAdminApiError(err: unknown, label: string): Promise<NextResponse> {
   if (isCrudHttpError(err)) {
-    return NextResponse.json(err.body, { status: err.status })
+    return NextResponse.json(
+      err.body,
+      { status: err.status, ...(err.headers ? { headers: err.headers } : {}) },
+    )
   }
   if (isSsoHttpError(err)) {
     const message = await resolveSsoHttpErrorMessage(err)

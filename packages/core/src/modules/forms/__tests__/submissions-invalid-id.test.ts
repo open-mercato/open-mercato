@@ -3,7 +3,10 @@ import { NextRequest } from 'next/server'
 const mockGetAuth = jest.fn()
 const mockCreateContainer = jest.fn()
 const mockListSubmissions = jest.fn()
-const mockResolve = jest.fn(() => ({ listSubmissionsByForm: mockListSubmissions }))
+const mockResolve = jest.fn((name: string) => {
+  if (name === 'formsSubmissionService') return { listSubmissionsByForm: mockListSubmissions }
+  throw new Error(`Unexpected dependency: ${name}`)
+})
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuth(...args),
@@ -57,17 +60,23 @@ describe('form submissions id validation', () => {
     expect(mockCreateContainer).not.toHaveBeenCalled()
   })
 
-  it.each([{ tenantId: null, orgId: ORGANIZATION_ID }, { tenantId: TENANT_ID, orgId: null }])(
-    'requires tenant and organization scope before rejecting a malformed id',
-    async (scope) => {
-      mockGetAuth.mockResolvedValue({ sub: 'user', ...scope })
+  it('requires tenant scope before rejecting a malformed id', async () => {
+    mockGetAuth.mockResolvedValue({ sub: 'user', tenantId: null, orgId: ORGANIZATION_ID })
 
-      const response = await getSubmissions('abc')
+    const response = await getSubmissions('abc')
 
-      expect(response.status).toBe(403)
-      expect(mockCreateContainer).not.toHaveBeenCalled()
-    },
-  )
+    expect(response.status).toBe(403)
+    expect(mockCreateContainer).not.toHaveBeenCalled()
+  })
+
+  it('requires authorized organization scope for a valid form id', async () => {
+    mockGetAuth.mockResolvedValue({ sub: 'user', tenantId: TENANT_ID, orgId: null })
+
+    const response = await getSubmissions(FORM_ID)
+
+    expect(response.status).toBe(400)
+    expect(mockListSubmissions).not.toHaveBeenCalled()
+  })
 
   it('keeps valid UUID queries scoped to the tenant and organization', async () => {
     const response = await getSubmissions(FORM_ID, '?page=2&pageSize=10&status=submitted')

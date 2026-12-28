@@ -17,7 +17,7 @@ jest.mock('@open-mercato/ui/backend/modules/useModuleEnabled', () => ({
 }))
 jest.mock('../ComposeEmailDialog', () => ({
   ComposeEmailDialog: ({ onSend }: { onSend: (value: unknown) => Promise<void> }) => (
-    <button type="button" onClick={() => { void onSend({ to: ['test@example.org'], subject: 'Test', body: 'Hello' }) }}>
+    <button type="button" onClick={() => { void onSend({ userChannelId: 'ch-1', to: ['test@example.org'], subject: 'Test', body: 'Hello' }) }}>
       Send test
     </button>
   ),
@@ -92,6 +92,53 @@ describe('email reconciliation', () => {
   })
 
   afterEach(() => { jest.useRealTimers() })
+
+  it('waits for automatic retries and submits a terminal failure once, without resending the compose form', async () => {
+    mockRead.mockImplementation(async (url) => String(url).endsWith('/emails')
+      ? { ...response(), result: { messageId: 'message-1', threadId: 'thread-1' } }
+      : response())
+    renderWithProviders(<PersonEmailThreadsTab personId="first" />)
+    await advance(10)
+    await act(async () => { fireEvent.click(screen.getByText('Send test')) })
+    const notify = async (id: string, extra: Record<string, unknown>) => {
+      const handler = jest.mocked(useAppEvent).mock.calls.find(([event]) => event === id)?.[1]
+      if (!handler) throw new Error('Missing delivery listener')
+      await act(async () => {
+        handler({ id, payload: { messageId: 'message-1', ...extra }, timestamp: Date.now(), organizationId: 'org-1' })
+      })
+    }
+    const posts = () => mockRead.mock.calls.filter(([, options]) => options?.method === 'POST')
+    await notify('communication_channels.message.delivery_failed', { transient: true })
+    expect(screen.getByText('Delivery will retry automatically')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    await notify('communication_channels.message.sent', { retryScheduled: true, deliveryFailureId: 'failure-1' })
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    expect(posts()).toHaveLength(1)
+    await notify('communication_channels.message.delivery_failed', {
+      retryScheduled: false, transient: true, deliveryFailureId: 'failure-2', partial: true,
+    })
+    expect(screen.getByText('Some recipients did not receive this email')).toBeInTheDocument()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })) })
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    expect(posts()).toHaveLength(2)
+    expect(JSON.parse(String(posts()[1][1]?.body))).toEqual({
+      userChannelId: 'ch-1', retryMessageId: 'message-1', deliveryFailureId: 'failure-2',
+    })
+    await notify('communication_channels.message.sent', { retryScheduled: false })
+    expect(screen.queryByText('Some recipients did not receive this email')).not.toBeInTheDocument()
+  })
+
+  it('shows retry state after the first successful recipient has linked the email', async () => {
+    const linked = response('Test')
+    Object.assign(linked.result.threads[0].messages[0], {
+      messageId: 'message-1', authoredByViewer: true, delivery: { userChannelId: 'ch-1', retryScheduled: true, deliveryFailureId: 'failure-1' },
+    })
+    mockRead.mockResolvedValue(linked)
+    renderWithProviders(<PersonEmailThreadsTab personId="first" />)
+    await advance(10)
+    expect(screen.getByText('Delivery will retry automatically')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+  })
 
   it('coalesces repeated events into one trailing read and discards late results after navigation', async () => {
     let finish!: (value: ReturnType<typeof response>) => void

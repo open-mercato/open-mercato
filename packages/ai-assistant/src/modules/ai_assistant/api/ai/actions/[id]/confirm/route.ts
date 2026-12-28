@@ -1,14 +1,14 @@
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { AiPendingActionRepository } from '../../../../../data/repositories/AiPendingActionRepository'
 import { hasRequiredFeatures } from '../../../../../lib/auth'
-import { serializePendingActionForClient } from '../../../../../lib/pending-action-client'
+import { serializeExecutionResult, serializePendingActionForClient } from '../../../../../lib/pending-action-client'
 import { AI_PENDING_ACTION_APPROVE_FEATURE } from '../../../../../lib/pending-action-types'
 import { getAgent, loadAgentRegistry } from '../../../../../lib/agent-registry'
 import { toolRegistry } from '../../../../../lib/tool-registry'
@@ -93,6 +93,11 @@ interface RouteContext {
   params: Promise<{ id: string }>
 }
 
+async function executionInProgressResponse() {
+  const { t } = await resolveTranslations()
+  return jsonError(409, t('ai_assistant.errors.executionInProgress'), 'execution_still_active')
+}
+
 function jsonError(
   status: number,
   message: string,
@@ -107,7 +112,7 @@ function fromRecheckFailure(result: PendingActionRecheckResult & { ok: false }):
 }
 
 export async function POST(req: NextRequest, context: RouteContext): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
@@ -129,7 +134,7 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
   const pendingActionId = paramResult.data.id
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const rbacService = container.resolve<RbacService>('rbacService')
     const acl = await rbacService.loadAcl(auth.sub, {
       tenantId: auth.tenantId,
@@ -171,8 +176,11 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
     }
 
     // Idempotency short-circuit — a prior confirm already ran.
+    if (row.status === 'executing' || (row.status === 'confirmed' && !row.executionResult)) {
+      return executionInProgressResponse()
+    }
     if (row.status === 'confirmed' || row.status === 'failed') {
-      const executionResult = row.executionResult ?? null
+      const executionResult = serializeExecutionResult(row.executionResult)
       return NextResponse.json({
         ok: row.status === 'confirmed',
         pendingAction: serializePendingActionForClient(row),
@@ -235,10 +243,13 @@ export async function POST(req: NextRequest, context: RouteContext): Promise<Res
       failedRecords: recheckResult.failedRecords ?? null,
     }, recheckResult.executionPlan)
 
+    if (!executed.ok && executed.executionResult.error?.code === 'execution_still_active') {
+      return executionInProgressResponse()
+    }
     return NextResponse.json({
       ok: executed.ok,
       pendingAction: serializePendingActionForClient(executed.action),
-      mutationResult: executed.executionResult,
+      mutationResult: serializeExecutionResult(executed.executionResult),
     })
   } catch (error) {
     logger.error('AI Pending Action CONFIRM — Failure', { err: error })

@@ -786,19 +786,25 @@ describeWithPostgres('availability.reserve and availability.release on real Post
     const otherOrganization = { tenantId: scope.tenantId, organizationId: randomUUID() }
     const input = reserveInput(scope, [itemFor(variant, 1)])
 
-    for (const outsider of [otherTenant, otherOrganization]) {
+    for (const [outsider, expectedStatus] of [
+      [otherTenant, 404],
+      [otherOrganization, 403],
+    ] as const) {
       const refusedReserve = await settle(reserve.execute(input, callerCtx(outsider)))
-      expect(refusedReserve).toEqual({ ok: false, error: expect.objectContaining({ status: 403 }) })
+      expect(refusedReserve).toEqual({ ok: false, error: expect.objectContaining({ status: expectedStatus }) })
     }
     expect(await holdRows(scope)).toHaveLength(0)
 
     const reserved = await reserve.execute(input, callerCtx(scope))
     expect(reserved.reserved).toBe(true)
-    for (const outsider of [otherTenant, otherOrganization]) {
+    for (const [outsider, expectedStatus] of [
+      [otherTenant, 404],
+      [otherOrganization, 403],
+    ] as const) {
       const refusedRelease = await settle(release.execute(releaseInput(scope, input.idempotencyKey), callerCtx(outsider)))
-      expect(refusedRelease).toEqual({ ok: false, error: expect.objectContaining({ status: 403 }) })
+      expect(refusedRelease).toEqual({ ok: false, error: expect.objectContaining({ status: expectedStatus }) })
       const refusedCommit = await settle(commit.execute(commitInput(scope, input.idempotencyKey), callerCtx(outsider)))
-      expect(refusedCommit).toEqual({ ok: false, error: expect.objectContaining({ status: 403 }) })
+      expect(refusedCommit).toEqual({ ok: false, error: expect.objectContaining({ status: expectedStatus }) })
     }
     const [hold] = await holdRows(scope)
     expect(hold.status).toBe('active')
