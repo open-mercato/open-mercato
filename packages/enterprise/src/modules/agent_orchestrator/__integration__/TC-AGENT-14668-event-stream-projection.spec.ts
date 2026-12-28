@@ -10,7 +10,7 @@ import {
   deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
-import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
+import { resolveIntegrationDatabaseUrl, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { FIXTURE_PASSWORD, uniqueStamp } from './helpers/agentAccessFixtures'
 
@@ -47,58 +47,76 @@ async function openStaffEventStream(token: string): Promise<StaffEventStream> {
     },
     signal: controller.signal,
   })
-  expect(response.status, 'authenticated staff user can open /api/events/stream').toBe(200)
-  expect(response.headers.get('content-type') ?? '').toContain('text/event-stream')
+  const reader = response.body?.getReader() ?? null
+  let pump: Promise<void> = Promise.resolve()
 
-  const events: SseEventFrame[] = []
-  let connected = false
-  const reader = response.body!.getReader()
-  const decoder = new TextDecoder()
+  const close = async () => {
+    controller.abort()
+    await reader?.cancel().catch(() => undefined)
+    await pump
+  }
 
-  const pump = (async () => {
-    let buffer = ''
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) return
-      buffer += decoder.decode(value, { stream: true })
-      const frames = buffer.split('\n\n')
-      buffer = frames.pop() ?? ''
-      for (const frame of frames) {
-        if (frame.split('\n').some((line) => line.startsWith(': connected'))) connected = true
-        const data = frame
-          .split('\n')
-          .filter((line) => line.startsWith('data: '))
-          .map((line) => line.slice(6))
-          .join('\n')
-        if (!data || data === ':heartbeat') continue
-        try {
-          const parsed = JSON.parse(data) as Omit<SseEventFrame, 'raw'>
-          events.push({ ...parsed, raw: data })
-        } catch {
-          continue
+  try {
+    expect(response.status, 'authenticated staff user can open /api/events/stream').toBe(200)
+    expect(response.headers.get('content-type') ?? '').toContain('text/event-stream')
+    expect(reader, 'SSE stream provides a readable body').toBeTruthy()
+
+    const events: SseEventFrame[] = []
+    let connected = false
+    const decoder = new TextDecoder()
+
+    pump = (async () => {
+      let buffer = ''
+      for (;;) {
+        const { value, done } = await reader!.read()
+        if (done) return
+        buffer += decoder.decode(value, { stream: true })
+        const frames = buffer.split('\n\n')
+        buffer = frames.pop() ?? ''
+        for (const frame of frames) {
+          if (frame.split('\n').some((line) => line.startsWith(': connected'))) connected = true
+          const data = frame
+            .split('\n')
+            .filter((line) => line.startsWith('data: '))
+            .map((line) => line.slice(6))
+            .join('\n')
+          if (!data || data === ':heartbeat') continue
+          try {
+            const parsed = JSON.parse(data) as Omit<SseEventFrame, 'raw'>
+            events.push({ ...parsed, raw: data })
+          } catch {
+            continue
+          }
         }
       }
-    }
-  })().catch(() => undefined)
+    })().catch(() => undefined)
 
-  await expect
-    .poll(() => connected, { timeout: 15_000, message: 'staff SSE stream flushes its connected comment' })
-    .toBe(true)
+    await expect
+      .poll(() => connected, { timeout: 15_000, message: 'staff SSE stream flushes its connected comment' })
+      .toBe(true)
 
-  return {
-    events,
-    close: async () => {
-      controller.abort()
-      await reader.cancel().catch(() => undefined)
-      await pump
-    },
+    return { events, close }
+  } catch (error) {
+    await close()
+    throw error
   }
 }
 
+/**
+ * Publishes a cross-process browser bridge envelope over the default PostgreSQL
+ * `LISTEN/NOTIFY` transport (`om_event_bridge`). Carries `options.tenantId` and
+ * `options.organizationId` so strict database-runtime / RLS bridge validation
+ * accepts the envelope and enforces organization scoping.
+ */
 async function publishBridgeEnvelope(event: string, payload: Record<string, unknown>): Promise<void> {
+  const options = {
+    ...(typeof payload.tenantId === 'string' ? { tenantId: payload.tenantId } : {}),
+    ...(typeof payload.organizationId === 'string' ? { organizationId: payload.organizationId } : {}),
+  }
   const envelope = JSON.stringify({
     event,
     payload,
+    ...(Object.keys(options).length > 0 ? { options } : {}),
     originPid: process.pid,
     originInstanceId: `tc-agent-14668-${randomUUID()}`,
   })
@@ -154,7 +172,7 @@ test.describe('TC-AGENT-14668: agent_orchestrator SSE stream projects away sensi
     request,
   }) => {
     test.slow()
-    expect(process.env.DATABASE_URL?.trim(), 'integration runner must provide DATABASE_URL').toBeTruthy()
+    expect(resolveIntegrationDatabaseUrl(), 'integration runner must provide DATABASE_URL').toBeTruthy()
 
     const superadminToken = await getAuthToken(request, 'superadmin')
     const adminToken = await getAuthToken(request, 'admin')
@@ -166,9 +184,9 @@ test.describe('TC-AGENT-14668: agent_orchestrator SSE stream projects away sensi
       request,
       'GET',
       '/api/events?module=agent_orchestrator&excludeTriggerExcluded=false',
-      { token: adminToken },
+      { token: superadminToken },
     )
-    expect(eventsResponse.status(), 'GET /api/events succeeds for admin').toBe(200)
+    expect(eventsResponse.status(), 'GET /api/events succeeds for superadmin').toBe(200)
     const eventsBody = await readJsonSafe<{
       data?: Array<{ id?: string; clientBroadcast?: boolean; clientPayloadFields?: string[] }>
     }>(eventsResponse)

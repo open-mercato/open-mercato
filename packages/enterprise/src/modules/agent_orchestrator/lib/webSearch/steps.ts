@@ -56,9 +56,10 @@ function resolveProgressCorrelationId(scope: Pick<WebSearchProgressScope, 'runId
 
 export function toProgressPayload(step: SearchStep, scope: WebSearchProgressScope): WebSearchProgressPayload {
   const detail = step.detail ?? null
+  const normalizedRunId = scope.runId?.trim() || null
   return {
     id: resolveProgressCorrelationId(scope),
-    runId: scope.runId,
+    runId: normalizedRunId,
     agentId: scope.agentId,
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,

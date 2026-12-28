@@ -1,6 +1,6 @@
+import { describe, expect, it } from '@jest/globals'
 import { projectClientEventPayload } from '@open-mercato/events/client-event-payload'
-import { getDeclaredEvent } from '@open-mercato/shared/modules/events'
-import { getGlobalEventBus, setGlobalEventBus } from '@open-mercato/shared/modules/events'
+import { getDeclaredEvent, getGlobalEventBus, setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import { eventsConfig } from '../events'
 import { createStepEmitter, toProgressPayload } from '../lib/webSearch/steps'
 

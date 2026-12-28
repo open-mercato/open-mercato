@@ -88,6 +88,37 @@ describe('toProgressPayload', () => {
     expect(firstPayload.id).not.toContain('secret-search-marker')
   })
 
+  it('normalizes whitespace-only runId and searchId to an opaque correlation id and null runId', () => {
+    mockEmit.mockClear()
+    const payload = toProgressPayload(step(), {
+      ...scope,
+      runId: '   ',
+      searchId: '  ',
+      query: 'secret-whitespace-query',
+    })
+    expect(payload.runId).toBeNull()
+    expect(payload.id.trim().length).toBeGreaterThan(0)
+    expect(payload.id).not.toContain('secret-whitespace-query')
+
+    const emit = createStepEmitter({
+      ...scope,
+      runId: '   ',
+      searchId: '  ',
+      query: 'secret-whitespace-query',
+    })
+    emit(step({ seq: 1, event: 'started' }))
+    emit(step({ seq: 2, event: 'ok' }))
+
+    expect(mockEmit).toHaveBeenCalledTimes(2)
+    const first = mockEmit.mock.calls[0]?.[1] as { id: string; runId: string | null }
+    const second = mockEmit.mock.calls[1]?.[1] as { id: string; runId: string | null }
+    expect(first.runId).toBeNull()
+    expect(second.runId).toBeNull()
+    expect(first.id).toBe(second.id)
+    expect(first.id.trim().length).toBeGreaterThan(0)
+    expect(first.id).not.toContain('secret-whitespace-query')
+  })
+
   it('nulls absent optional fields rather than omitting them', () => {
     const payload = toProgressPayload(step({ adapterId: undefined, detail: undefined }), scope)
     expect(payload.adapterId).toBeNull()

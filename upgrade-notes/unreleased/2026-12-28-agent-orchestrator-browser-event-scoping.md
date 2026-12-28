@@ -1,8 +1,12 @@
-## Project agent_orchestrator browser SSE payloads to non-sensitive metadata (#14668)
+---
+pr: 14705
+---
+
+## Project agent_orchestrator browser SSE payloads to non-sensitive metadata (#14705)
 
 No database migration.
 
-Four `clientBroadcast: true` events in `packages/enterprise/src/modules/agent_orchestrator/events.ts` now declare explicit `clientPayloadFields` allowlists so browser SSE frames delivered over `/api/events/stream` no longer disclose free-text search queries, encrypted run error text, or business record subject descriptors to same-organization staff sessions without `agent_orchestrator` permissions:
+Fixes #14668. Four `clientBroadcast: true` events in `packages/enterprise/src/modules/agent_orchestrator/events.ts` now declare explicit `clientPayloadFields` allowlists so browser SSE frames delivered over `/api/events/stream` no longer disclose free-text search queries, encrypted run error text, or business record subject descriptors to same-organization staff sessions without `agent_orchestrator` permissions:
 
 - `agent_orchestrator.run.completed`: `['id', 'agentId', 'status', 'resultKind', 'tenantId', 'organizationId']` — omits `errorMessage`.
 - `agent_orchestrator.proposal.created`: `['id', 'runId', 'agentId', 'source', 'optionCount', 'workflowInstanceId', 'stepId', 'tenantId', 'organizationId']` — omits `subject`.
