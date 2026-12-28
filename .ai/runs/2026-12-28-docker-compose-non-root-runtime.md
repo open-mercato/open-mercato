@@ -40,6 +40,8 @@ Stop production Docker Compose stacks from overriding the `open-mercato/app` run
 
 ## Progress
 
+PR: #14706
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Production Dockerfile mount-point and cache ownership
