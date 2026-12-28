@@ -94,7 +94,6 @@ describe('api_keys data-exit GDPR return declaration', () => {
       'session_token_hash',
       'session_token',
       'session_secret_encrypted',
-      'opencode_session_id',
     ]) {
       expect(apiKeyEntity.table.columns[secretCol]).toBeDefined()
     }

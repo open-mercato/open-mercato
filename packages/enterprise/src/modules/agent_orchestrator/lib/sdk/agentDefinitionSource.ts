@@ -29,13 +29,12 @@ export function assertNotReservedCustomAgentId(id: string): void {
 }
 
 /**
- * Where an agent is authored. Entries registered before `definitionSource`
- * existed (tests, out-of-tree `registerFileAgent` callers) fall back to the old
- * signal: an OpenCode entry carrying baked source files is a file agent.
+ * Where an agent is authored. Entries registered without an explicit
+ * `definitionSource` fall back to whether baked source files are attached.
  */
 export function resolveAgentDefinitionSource(
   entry: Pick<AgentRegistryEntry, 'definitionSource' | 'runtime' | 'sourceFiles'>,
 ): AgentDefinitionSource {
   if (entry.definitionSource) return entry.definitionSource
-  return entry.runtime === 'opencode' && entry.sourceFiles ? 'file' : 'code'
+  return entry.sourceFiles ? 'file' : 'code'
 }
