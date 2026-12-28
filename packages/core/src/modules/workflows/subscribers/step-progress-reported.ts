@@ -45,6 +45,7 @@ export default async function handle(payload: unknown, ctx: SubscriberContext): 
     return
   }
 
+  // Fork a dedicated EntityManager so this ephemeral subscriber's flush is isolated from any caller UnitOfWork.
   const em = ctx.resolve<EntityManager>('em').fork()
   const result = await reportStepProgress(em, { ...body.data, ...scope.data })
   if (!result.ok) {

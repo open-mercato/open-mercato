@@ -3,6 +3,11 @@ import { randomInt } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
 import {
+  createMinimalRoleUser,
+  createMultiOrgAdmin,
+  type ScopedActor,
+} from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import {
   getCapturedOmEvents,
   installOmEventCollector,
 } from '@open-mercato/core/helpers/integration/sseEventCollector'
@@ -205,6 +210,135 @@ test.describe('TC-WF-12221: live step progress on a run', () => {
     } finally {
       await cancelWorkflowInstanceIfExists(request, token, instanceId)
       await deleteWorkflowDefinitionIfExists(request, token, definitionId)
+    }
+  })
+
+  test('enforces auth, signal permission, cross-org isolation, and multi-org selection on step-progress', async ({ request }) => {
+    test.setTimeout(120_000)
+
+    const stamp = Date.now() + randomInt(1_000)
+    let multiOrgActor: ScopedActor | null = null
+    let noSignalActor: ScopedActor | null = null
+    let definitionId: string | null = null
+    let instanceId: string | null = null
+
+    try {
+      multiOrgActor = await createMultiOrgAdmin(request, {
+        label: 'wf-step-prog-multi',
+        features: [
+          'workflows.view',
+          'workflows.definitions.view',
+          'workflows.definitions.create',
+          'workflows.definitions.delete',
+          'workflows.instances.create',
+          'workflows.instances.view',
+          'workflows.instances.signal',
+          'workflows.instances.cancel',
+        ],
+      })
+      noSignalActor = await createMinimalRoleUser(request, {
+        label: 'wf-step-prog-nosig',
+        features: ['workflows.view', 'workflows.instances.view'],
+        organizations: 'home',
+      })
+
+      const payload = buildSignalDefinitionPayload(stamp, SIGNAL_NAME, '-scoped')
+      const createDefRes = await apiRequest(request, 'POST', '/api/workflows/definitions', {
+        token: multiOrgActor.token,
+        headers: multiOrgActor.selectedOrgHeaders,
+        data: payload,
+      })
+      expect(createDefRes.status(), 'non-superadmin should create definition in selected org != home org').toBe(201)
+      definitionId = ((await createDefRes.json()).data?.id as string | undefined) ?? null
+      expect(definitionId).toBeTruthy()
+
+      const startRes = await apiRequest(request, 'POST', '/api/workflows/instances', {
+        token: multiOrgActor.token,
+        headers: multiOrgActor.selectedOrgHeaders,
+        data: { workflowId: payload.workflowId, initialContext: { probe: stamp } },
+      })
+      expect(startRes.status(), 'non-superadmin should start instance in selected org != home org').toBe(201)
+      const startBody = (await startRes.json()) as { data?: { instance?: { id?: string }; id?: string } }
+      instanceId = startBody.data?.instance?.id ?? startBody.data?.id ?? null
+      expect(instanceId).toBeTruthy()
+
+      await expect
+        .poll(
+          async () => {
+            const res = await apiRequest(
+              request,
+              'GET',
+              `/api/workflows/instances/${encodeURIComponent(instanceId!)}`,
+              { token: multiOrgActor!.token, headers: multiOrgActor!.selectedOrgHeaders },
+            )
+            if (res.status() !== 200) return null
+            const data = (await res.json()).data as { status?: string; currentStepId?: string } | undefined
+            return data?.status === 'PAUSED' && data?.currentStepId === STEP_ID ? data : null
+          },
+          { timeout: 40_000, intervals: [250, 500, 1_000] },
+        )
+        .not.toBeNull()
+
+      const progressPath = `/api/workflows/instances/${encodeURIComponent(instanceId!)}/step-progress`
+
+      const unauth = await request.post(progressPath, {
+        data: { stepId: STEP_ID, subStatus: 'dialing' },
+      })
+      expect(unauth.status(), 'unauthenticated step-progress must be rejected').toBe(401)
+
+      const forbidden = await apiRequest(request, 'POST', progressPath, {
+        token: noSignalActor.token,
+        data: { stepId: STEP_ID, subStatus: 'dialing' },
+      })
+      expect(forbidden.status(), 'actor without workflows.instances.signal must receive 403').toBe(403)
+
+      const wrongOrg = await apiRequest(request, 'POST', progressPath, {
+        token: multiOrgActor.token,
+        headers: { Cookie: `om_selected_org=${multiOrgActor.homeOrgId}` },
+        data: { stepId: STEP_ID, subStatus: 'dialing' },
+      })
+      expect(wrongOrg.status(), 'instance in otherOrg must not be reachable from homeOrg selection').toBe(404)
+
+      const rejectedOrg = await apiRequest(request, 'POST', progressPath, {
+        token: multiOrgActor.token,
+        headers: { Cookie: 'om_selected_org=00000000-0000-4000-8000-000000000099' },
+        data: { stepId: STEP_ID, subStatus: 'dialing' },
+      })
+      expect([403, 422], 'invalid/unauthorized explicit organization selection must be refused').toContain(
+        rejectedOrg.status(),
+      )
+
+      const allowed = await apiRequest(request, 'POST', progressPath, {
+        token: multiOrgActor.token,
+        headers: multiOrgActor.selectedOrgHeaders,
+        data: { stepId: STEP_ID, subStatus: 'dialing', message: 'Selected org write' },
+      })
+      expect(allowed.status(), 'non-superadmin writing in selected org != home org should succeed').toBe(200)
+      expect((await allowed.json()).data).toMatchObject({
+        stepId: STEP_ID,
+        subStatus: 'dialing',
+        subStatusChanged: true,
+        logged: true,
+      })
+    } finally {
+      if (multiOrgActor && instanceId) {
+        await apiRequest(
+          request,
+          'POST',
+          `/api/workflows/instances/${encodeURIComponent(instanceId)}/cancel`,
+          { token: multiOrgActor.token, headers: multiOrgActor.selectedOrgHeaders },
+        ).catch(() => {})
+      }
+      if (multiOrgActor && definitionId) {
+        await apiRequest(
+          request,
+          'DELETE',
+          `/api/workflows/definitions/${encodeURIComponent(definitionId)}`,
+          { token: multiOrgActor.token, headers: multiOrgActor.selectedOrgHeaders },
+        ).catch(() => {})
+      }
+      await noSignalActor?.cleanup()
+      await multiOrgActor?.cleanup()
     }
   })
 })

@@ -7,6 +7,12 @@ jest.mock('../../events', () => ({
   eventsConfig: {},
 }))
 
+const reportErrorSafely = jest.fn()
+jest.mock('../report-error-safely', () => ({
+  __esModule: true,
+  reportErrorSafely: (...args: unknown[]) => reportErrorSafely(...args),
+}))
+
 const {
   reportStepProgress,
   createStepProgressReporter,
@@ -60,7 +66,11 @@ function makeEm(options: { instance?: typeof INSTANCE | null; step?: StepRow | n
           ? instance
           : null
       }
-      if (entity.name === 'StepInstance') return step && where.id === step.id ? step : null
+      if (entity.name === 'StepInstance') {
+        if (!step || where.id !== step.id) return null
+        if (where.stepId !== undefined && where.stepId !== step.stepId) return null
+        return step
+      }
       return null
     }),
     find: jest.fn(async (entity: { name?: string }, where: Record<string, unknown>) => {
@@ -79,6 +89,7 @@ function stepChangedPayloads() {
 
 beforeEach(() => {
   emitWorkflowsEvent.mockClear()
+  reportErrorSafely.mockClear()
 })
 
 describe('reportStepProgress', () => {
@@ -181,6 +192,39 @@ describe('reportStepProgress', () => {
     })
     expect(result).toEqual({ ok: false, reason: 'step_not_found' })
   })
+
+  it('answers step_not_found when both stepInstanceId and a mismatched stepId are supplied', async () => {
+    const step = makeStep({ stepId: 'call_customer' })
+    const result = await reportStepProgress(makeEm({ step }) as never, {
+      instanceId: INSTANCE.id,
+      stepInstanceId: step.id,
+      stepId: 'different_step',
+      subStatus: 'on_call',
+      ...SCOPE,
+    })
+    expect(result).toEqual({ ok: false, reason: 'step_not_found' })
+    expect(step.subStatus).toBeNull()
+  })
+
+  it('reuses a matching resolvedInstance without querying WorkflowInstance again', async () => {
+    const step = makeStep()
+    const em = makeEm({ step })
+    const result = await reportStepProgress(
+      em as never,
+      {
+        instanceId: INSTANCE.id,
+        stepInstanceId: step.id,
+        subStatus: 'ringing',
+        ...SCOPE,
+      },
+      { resolvedInstance: { ...INSTANCE, deletedAt: null } as never },
+    )
+    expect(result).toMatchObject({ ok: true, subStatus: 'ringing', subStatusChanged: true })
+    const workflowInstanceQueries = em.findOne.mock.calls.filter(
+      ([entity]) => (entity as { name?: string })?.name === 'WorkflowInstance',
+    )
+    expect(workflowInstanceQueries).toHaveLength(0)
+  })
 })
 
 describe('stepProgressBodySchema', () => {
@@ -212,5 +256,23 @@ describe('createStepProgressReporter', () => {
     await expect(report({ subStatus: 'Not A Key' })).resolves.toBe(false)
     await expect(report({ subStatus: 'processing', message: 'Halfway there' })).resolves.toBe(true)
     expect(step.subStatus).toBe('processing')
+  })
+
+  it('reports unexpected errors via reportErrorSafely instead of swallowing them silently', async () => {
+    const step = makeStep()
+    const em = makeEm({ step })
+    const boom = new Error('deadlock detected')
+    em.flush.mockRejectedValueOnce(boom)
+    const report = createStepProgressReporter(em as never, {
+      instanceId: INSTANCE.id,
+      stepInstanceId: step.id,
+      ...SCOPE,
+    })
+
+    await expect(report({ subStatus: 'processing' })).resolves.toBe(false)
+    expect(reportErrorSafely).toHaveBeenCalledWith(boom, {
+      module: 'workflows',
+      code: 'workflows.step_progress.report_failed',
+    })
   })
 })

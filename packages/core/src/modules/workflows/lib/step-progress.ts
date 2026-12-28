@@ -18,8 +18,12 @@
 
 import type { EntityManager } from '@mikro-orm/core'
 import { z } from 'zod'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { StepInstance, WorkflowEvent, WorkflowInstance } from '../data/entities'
+import { reportErrorSafely } from './report-error-safely'
 import { emitStepChanged } from './step-state-events'
+
+const logger = createLogger('workflows')
 
 export const STEP_PROGRESS_EVENT_TYPE = 'STEP_PROGRESS' as const
 
@@ -87,7 +91,11 @@ async function resolveStepInstance(
     organizationId: input.organizationId,
   }
   if (input.stepInstanceId) {
-    return em.findOne(StepInstance, { ...scope, id: input.stepInstanceId })
+    return em.findOne(StepInstance, {
+      ...scope,
+      id: input.stepInstanceId,
+      ...(input.stepId ? { stepId: input.stepId } : {}),
+    })
   }
   const [latest] = await em.find(
     StepInstance,
@@ -110,14 +118,23 @@ async function resolveStepInstance(
  */
 export async function reportStepProgress(
   em: EntityManager,
-  input: ReportStepProgressInput
+  input: ReportStepProgressInput,
+  options?: { resolvedInstance?: WorkflowInstance }
 ): Promise<ReportStepProgressResult> {
-  const instance = await em.findOne(WorkflowInstance, {
-    id: input.instanceId,
-    tenantId: input.tenantId,
-    organizationId: input.organizationId,
-    deletedAt: null,
-  })
+  const preloaded = options?.resolvedInstance
+  const instance =
+    preloaded &&
+    preloaded.id === input.instanceId &&
+    preloaded.tenantId === input.tenantId &&
+    preloaded.organizationId === input.organizationId &&
+    preloaded.deletedAt == null
+      ? preloaded
+      : await em.findOne(WorkflowInstance, {
+          id: input.instanceId,
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          deletedAt: null,
+        })
   if (!instance) return { ok: false, reason: 'instance_not_found' }
 
   const stepInstance = await resolveStepInstance(em, input)
@@ -222,7 +239,16 @@ export function createStepProgressReporter(
         userId: target.userId ?? null,
       })
       return result.ok
-    } catch {
+    } catch (error) {
+      logger.warn('Failed to report workflow step progress from EXECUTE_FUNCTION', {
+        instanceId: target.instanceId,
+        stepInstanceId: target.stepInstanceId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      reportErrorSafely(error, {
+        module: 'workflows',
+        code: 'workflows.step_progress.report_failed',
+      })
       return false
     }
   }

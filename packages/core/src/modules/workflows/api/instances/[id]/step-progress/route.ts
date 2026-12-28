@@ -18,13 +18,19 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { WorkflowInstance } from '../../../../data/entities'
 import { reportErrorSafely } from '../../../../lib/report-error-safely'
-import { workflowRouteAuth, type WorkflowRouteAuth, isWorkflowUuid } from '../../../../lib/route-context'
+import {
+  workflowRouteAuth,
+  type WorkflowRouteAuth,
+  resolveWorkflowOrganizationId,
+  isWorkflowUuid,
+} from '../../../../lib/route-context'
 import { reportStepProgress, stepProgressBodySchema } from '../../../../lib/step-progress'
 import { workflowsTag, workflowErrorSchema } from '../../../openapi'
 
@@ -68,39 +74,9 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    if (!tenantId) {
-      return NextResponse.json({ error: 'Missing tenant context' }, { status: 400 })
-    }
-    const orgFilter = resolveOrganizationScopeFilter(scope, auth)
-    const { translate } = await resolveTranslations()
-
-    const rawBody = await request.json().catch(() => null)
-    const validation = stepProgressBodySchema.safeParse(rawBody)
-    if (!validation.success) {
-      return NextResponse.json(
-        { error: translate('errors.invalid_input', 'Invalid input'), details: validation.error.issues },
-        { status: 400 },
-      )
-    }
-
-    const instance = await findOneWithDecryption(
-      em,
-      WorkflowInstance,
-      { deletedAt: null, id: params.id, tenantId, ...orgFilter.where },
-      undefined,
-      {
-        tenantId,
-        organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null,
-      },
-    )
-    if (!instance) {
-      return NextResponse.json(
-        {
-          error: translate('workflows.stepProgress.errors.instanceNotFound', 'Workflow instance not found'),
-          code: REFUSAL_CODE.instance_not_found,
-        },
-        { status: 404 },
-      )
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
+    if (!tenantId || !organizationId) {
+      return NextResponse.json({ error: 'Missing tenant or organization context' }, { status: 400 })
     }
 
     const rbacService = container.resolve('rbacService') as {
@@ -112,10 +88,38 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
     }
     const hasPermission = await rbacService.userHasAllFeatures(auth.sub, [FEATURE], {
       tenantId,
-      organizationId: instance.organizationId,
+      organizationId,
     })
     if (!hasPermission) {
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
+    }
+
+    const { translate } = await resolveTranslations()
+
+    const rawBody = await readJsonSafe(request, null)
+    const validation = stepProgressBodySchema.safeParse(rawBody)
+    if (!validation.success) {
+      return NextResponse.json(
+        { error: translate('errors.invalid_input', 'Invalid input'), details: validation.error.issues },
+        { status: 400 },
+      )
+    }
+
+    const instance = await findOneWithDecryption(
+      em,
+      WorkflowInstance,
+      { deletedAt: null, id: params.id, tenantId, organizationId },
+      undefined,
+      { tenantId, organizationId },
+    )
+    if (!instance) {
+      return NextResponse.json(
+        {
+          error: translate('workflows.stepProgress.errors.instanceNotFound', 'Workflow instance not found'),
+          code: REFUSAL_CODE.instance_not_found,
+        },
+        { status: 404 },
+      )
     }
 
     const guarded = await runRouteMutationGuards({
@@ -129,15 +133,27 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
         mutationPayload: validation.data,
       },
     })
-    if (!guarded.ok) return NextResponse.json(guarded.errorBody, { status: guarded.errorStatus })
+    if (!guarded.ok) return guarded.response
 
-    const result = await reportStepProgress(em, {
-      ...validation.data,
-      instanceId: instance.id,
-      tenantId,
-      organizationId: instance.organizationId,
-      userId: auth.sub,
-    })
+    const finalValidation = stepProgressBodySchema.safeParse(guarded.modifiedPayload ?? validation.data)
+    if (!finalValidation.success) {
+      return NextResponse.json(
+        { error: translate('errors.invalid_input', 'Invalid input'), details: finalValidation.error.issues },
+        { status: 400 },
+      )
+    }
+
+    const result = await reportStepProgress(
+      em,
+      {
+        ...finalValidation.data,
+        instanceId: instance.id,
+        tenantId,
+        organizationId: instance.organizationId,
+        userId: auth.sub,
+      },
+      { resolvedInstance: instance },
+    )
 
     if (!result.ok) {
       const messages = {
@@ -168,6 +184,9 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
       },
     })
   } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(error.body, { status: error.status })
+    }
     logger.error('Error reporting workflow step progress', { err: error })
     reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.instances_by_id_step_progress.post' })
     return NextResponse.json({ error: 'Failed to report step progress' }, { status: 500 })
@@ -210,6 +229,11 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 409,
           description: 'A sub-status was reported for a step attempt that is no longer ACTIVE (code WORKFLOW_STEP_NOT_ACTIVE)',
+          schema: refusalSchema,
+        },
+        {
+          status: 422,
+          description: 'Selected organization is invalid or mutation blocked by a guard',
           schema: refusalSchema,
         },
         { status: 500, description: 'Internal server error', schema: workflowErrorSchema },

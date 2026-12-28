@@ -31,6 +31,7 @@ export const WorkflowEventTypes = {
   STEP_EXITED: 'STEP_EXITED',
   STEP_FAILED: 'STEP_FAILED',
   STEP_SKIPPED: 'STEP_SKIPPED',
+  STEP_PROGRESS: 'STEP_PROGRESS',
 
   // Transition events
   TRANSITION_EXECUTED: 'TRANSITION_EXECUTED',
@@ -445,6 +446,11 @@ function generateEventSummary(event: WorkflowEvent): string {
       return `Step failed: ${data.stepName || data.stepId || 'unknown'}${
         data.error ? ` - ${data.error}` : ''
       }`
+
+    case WorkflowEventTypes.STEP_PROGRESS:
+      return `Step progress: ${data.stepId || 'unknown'}${
+        data.subStatus ? ` (${data.subStatus})` : ''
+      }${data.message ? ` — ${data.message}` : ''}`
 
     case WorkflowEventTypes.TRANSITION_EXECUTED:
       return `Transition: ${data.fromStepId} → ${data.toStepId}`
