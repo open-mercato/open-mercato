@@ -109,7 +109,6 @@ services:
         - OPEN_MERCATO_DOCKER_REGISTRY_HOST=host.docker.internal
       extra_hosts:
         - "host.docker.internal:host-gateway"
-    user: "0"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     command:
@@ -409,7 +408,9 @@ services:
       extra_hosts:
         - "host.docker.internal:host-gateway"
     restart: unless-stopped
-    user: "0"
+    # Runs as image default omuser (1001); group 54817 allows chgrp 54817 on the shared MCP transport key.
+    group_add:
+      - "54817"
     command:
       - /bin/sh
       - -lc
