@@ -9,8 +9,10 @@ const TOLERANCE = 0.000001
 const FAILURE_LIMIT = 25
 
 function relationId(value: unknown): string | null {
-  if (typeof value === 'string') return value
-  if (value && typeof value === 'object' && 'id' in value && typeof value.id === 'string') return value.id
+  if (typeof value === 'string') return value.length > 0 ? value : null
+  if (value && typeof value === 'object' && 'id' in value && typeof value.id === 'string') {
+    return value.id.length > 0 ? value.id : null
+  }
   return null
 }
 
@@ -33,7 +35,7 @@ export async function verifyEncryptedWmsInventory(input: {
     const seenBalances = new Set<string>()
     let afterMovementId: string | null = null
     for (;;) {
-      const rows = await findWithDecryption(
+      const rows: InventoryMovement[] = await findWithDecryption(
         em.fork(),
         InventoryMovement,
         { ...scope, warehouse: warehouseId, deletedAt: null, ...(afterMovementId ? { id: { $gt: afterMovementId } } : {}) },
@@ -65,15 +67,17 @@ export async function verifyEncryptedWmsInventory(input: {
 
     let afterReservationId: string | null = null
     for (;;) {
-      const rows = await findWithDecryption(
+      const rows: InventoryReservation[] = await findWithDecryption(
         em.fork(),
         InventoryReservation,
-        { ...scope, warehouse: warehouseId, deletedAt: null, status: 'active', ...(afterReservationId ? { id: { $gt: afterReservationId } } : {}) },
+        { ...scope, warehouse: warehouseId, deletedAt: null, status: 'active' as const, ...(afterReservationId ? { id: { $gt: afterReservationId } } : {}) },
         { limit: CHUNK_SIZE, orderBy: { id: 'ASC' } },
         { ...scope, encryptionService: service },
       )
       for (const reservation of rows) {
-        const rawMetadata = parseDecryptedFieldValue(reservation.metadata)
+        const rawMetadata: unknown = typeof reservation.metadata === 'string'
+          ? parseDecryptedFieldValue(reservation.metadata)
+          : reservation.metadata
         const metadata = rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)
           ? rawMetadata as Record<string, unknown>
           : {}
@@ -99,7 +103,7 @@ export async function verifyEncryptedWmsInventory(input: {
 
     let afterBalanceId: string | null = null
     for (;;) {
-      const rows = await findWithDecryption(
+      const rows: InventoryBalance[] = await findWithDecryption(
         em.fork(),
         InventoryBalance,
         { ...scope, warehouse: warehouseId, deletedAt: null, ...(afterBalanceId ? { id: { $gt: afterBalanceId } } : {}) },

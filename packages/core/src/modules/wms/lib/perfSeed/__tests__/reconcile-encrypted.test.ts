@@ -115,4 +115,21 @@ describe('encrypted WMS bucket reconciliation', () => {
     expect(calls[1][2]).toMatchObject({ id: { $gt: 'movement-00999' } })
     expect(calls[2][2]).toMatchObject({ id: { $gt: 'movement-01999' } })
   })
+
+  it('handles null/undefined and JSON-string reservation metadata as well as empty-string lotId', async () => {
+    rowsByEntity.set(InventoryReservation, [
+      { ...baseRow('reservation-null'), status: 'active', metadata: null },
+      { ...baseRow('reservation-undef'), status: 'active', metadata: undefined },
+      {
+        ...baseRow('reservation-1'),
+        status: 'active',
+        metadata: JSON.stringify({
+          allocationState: 'reserved',
+          allocatedBuckets: [{ locationId: LOCATION, lotId: '', serialNumber: SERIAL, quantity: 3 }],
+        }),
+      },
+      reservation('reservation-2', 'allocated', 2),
+    ])
+    await expect(verify()).resolves.toEqual([])
+  })
 })
