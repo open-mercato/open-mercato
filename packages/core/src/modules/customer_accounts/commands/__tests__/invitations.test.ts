@@ -87,21 +87,46 @@ describe('cancel invitation command', () => {
     expect(await cancelInvitationCommand.buildLog?.({ input: { id }, result, ctx, snapshots: {} })).toMatchObject({ resourceId: id })
   })
 
-  it('ignores selected organization overrides for the write, event, and audit', async () => {
+  it('honors the authorized selected organization for the write, event, and audit', async () => {
     const selectedId = '77777777-7777-4777-8777-777777777777'
     const selectedContext = { ...ctx, selectedOrganizationId: selectedId, organizationScope: { tenantId, selectedId, filterIds: [selectedId], allowedIds: [organizationId, selectedId] } }
     const result = await cancelInvitationCommand.execute({ id }, selectedContext)
-    expect(mockCancel).toHaveBeenCalledWith(id, { tenantId, organizationId })
-    expect(mockAuthorized).toHaveBeenCalledWith('staff', ['customer_accounts.invite'], { tenantId, organizationId })
-    expect(mockEmit).toHaveBeenCalledWith('customer_accounts.invitation.cancelled', { invitationId: id, tenantId, organizationId })
-    expect(await cancelInvitationCommand.buildLog?.({ input: { id }, result, ctx: selectedContext, snapshots: {} })).toMatchObject({ tenantId, organizationId, resourceKind: 'customer_accounts:customer_user_invitation' })
+    expect(result).toEqual({ cancelled: true, tenantId, organizationId: selectedId })
+    expect(mockCancel).toHaveBeenCalledWith(id, { tenantId, organizationId: selectedId })
+    expect(mockAuthorized).toHaveBeenCalledWith('staff', ['customer_accounts.invite'], { tenantId, organizationId: selectedId })
+    expect(mockEmit).toHaveBeenCalledWith('customer_accounts.invitation.cancelled', { invitationId: id, tenantId, organizationId: selectedId })
+    expect(await cancelInvitationCommand.buildLog?.({ input: { id }, result, ctx: selectedContext, snapshots: {} })).toMatchObject({ tenantId, organizationId: selectedId, resourceKind: 'customer_accounts:customer_user_invitation' })
     expect(mockResolveScope).not.toHaveBeenCalled()
   })
 
-  it.each([{ sub: 'staff', tenantId: null, orgId: organizationId }, { sub: 'staff', tenantId, orgId: null }])('rejects incomplete authenticated scope despite a supplied organization context', async (auth) => {
-    const selectedContext = { ...ctx, auth, organizationScope: { tenantId, selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId] } }
+  it('denies a selected organization when the actor lacks invite permission there without mutating or emitting', async () => {
+    const selectedId = '77777777-7777-4777-8777-777777777777'
+    mockAuthorized.mockResolvedValueOnce(false)
+    const selectedContext = { ...ctx, selectedOrganizationId: selectedId, organizationScope: { tenantId, selectedId, filterIds: [selectedId], allowedIds: [selectedId] } }
     await expect(cancelInvitationCommand.execute({ id }, selectedContext)).rejects.toMatchObject({ status: 403 })
+    expect(mockAuthorized).toHaveBeenCalledWith('staff', ['customer_accounts.invite'], { tenantId, organizationId: selectedId })
     expect(mockCancel).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('rejects missing tenant despite a supplied organization context and rejects unresolved organization scope', async () => {
+    const missingTenantCtx = {
+      ...ctx,
+      auth: { sub: 'staff', tenantId: null, orgId: organizationId },
+      selectedOrganizationId: organizationId,
+      organizationScope: { tenantId, selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId] },
+    }
+    await expect(cancelInvitationCommand.execute({ id }, missingTenantCtx)).rejects.toMatchObject({ status: 403 })
+
+    const unresolvedOrgCtx = {
+      ...ctx,
+      auth: { sub: 'staff', tenantId, orgId: null },
+      selectedOrganizationId: null,
+      organizationScope: null,
+    }
+    await expect(cancelInvitationCommand.execute({ id }, unresolvedOrgCtx)).rejects.toMatchObject({ status: 403 })
+    expect(mockCancel).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
   })
 
   it('records only real cancellations and disables replay of withdrawn credentials', async () => {

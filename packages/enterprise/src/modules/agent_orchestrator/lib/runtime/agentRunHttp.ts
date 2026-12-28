@@ -17,6 +17,7 @@ import {
   isAgentInvokeDeniedError,
   isAgentPrincipalMissingError,
   isAgentRunCancelledError,
+  isAgentRuntimeUnsupportedError,
   isRuntimeOverrideDisabledError,
 } from './errors'
 import type { AiAgentHttpCallSettings } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
@@ -48,6 +49,11 @@ export const guardrailBlockedErrorSchema = agentRunErrorSchema.extend({
 /** 422 body when per-call model settings target an agent whose runtime cannot apply them. */
 export const callSettingsUnsupportedErrorSchema = agentRunErrorSchema.extend({
   code: z.literal('agent_call_settings_unsupported'),
+})
+
+/** 422 body when an agent declares features (such as native artifact or file-plane) unsupported on its runtime. */
+export const runtimeUnsupportedErrorSchema = agentRunErrorSchema.extend({
+  code: z.literal('agent_runtime_unsupported'),
 })
 
 /** 400 body when per-call model settings target an agent declaring `allowRuntimeOverride: false`. */
@@ -227,6 +233,12 @@ export async function agentRunErrorResponse(
   if (isAgentCallSettingsUnsupportedError(err)) {
     return NextResponse.json(
       { error: 'This agent does not accept per-call model settings', code: 'agent_call_settings_unsupported' },
+      { status: 422 },
+    )
+  }
+  if (isAgentRuntimeUnsupportedError(err)) {
+    return NextResponse.json(
+      { error: 'This agent cannot run on the native runtime', code: 'agent_runtime_unsupported' },
       { status: 422 },
     )
   }

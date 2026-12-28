@@ -78,7 +78,7 @@ const events = [
   // a transient echo must never drive a workflow.
   { id: 'agent_orchestrator.web_search.progress', label: 'Agent Web Search Progress', entity: 'run', category: 'lifecycle', clientBroadcast: true, excludeFromTriggers: true },
   // File plane overlay (spec 2026-06-26). `artifact.captured` fires after a
-  // file-enabled OpenCode run's outputs are hashed + stored (clientBroadcast so
+  // run's artifact outputs are hashed + stored (clientBroadcast so
   // the run-detail Artifacts panel live-updates). `artifact.promoted` fires when
   // an approved `attachments.attach_artifact` proposal materializes a durable
   // Attachment from a captured artifact.
