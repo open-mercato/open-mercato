@@ -10,11 +10,16 @@ import {
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildWorkbook } from '../../__integration__/helpers/xlsxWorkbook'
 import { PdfExpansionBudgetExceededError } from '../pdfExpansionBudget'
+import { DocxExtractionOverloadedError, DocxExtractionTimeoutError } from '../docxWorker'
 
-// Mock mammoth for DOCX extraction tests.
-jest.mock('mammoth', () => ({
-  extractRawText: jest.fn().mockResolvedValue({ value: '' }),
-}))
+// Mock isolated DOCX worker for unit tests (real worker coverage lives in docxWorker.test.ts).
+jest.mock('../docxWorker', () => {
+  const actual = jest.requireActual<typeof import('../docxWorker')>('../docxWorker')
+  return {
+    ...actual,
+    extractDocxRawTextInWorker: jest.fn().mockResolvedValue(''),
+  }
+})
 
 // Mock pdfjs-dist for PDF extraction tests.
 // The mock must cover both the dynamic import path and the module resolve call
@@ -78,7 +83,13 @@ async function writeTempWorkbook(name: string, rows: string[][]): Promise<string
   return filePath
 }
 
-const extractionSources = ['../textExtraction.ts', '../spreadsheetText.ts', '../pdfExpansionBudget.ts']
+const extractionSources = [
+  '../textExtraction.ts',
+  '../spreadsheetText.ts',
+  '../pdfExpansionBudget.ts',
+  '../docxExpansionBudget.ts',
+  '../docxWorker.ts',
+]
 
 // ────────────────────────────────────────────────────────────────────────────
 // REGRESSION GUARD — source must not reference child_process or markitdown
@@ -130,11 +141,12 @@ describe('spreadsheet library boundary', () => {
 // Extraction behaviour
 // ────────────────────────────────────────────────────────────────────────────
 describe('extractAttachmentContent', () => {
-  const getMammothMock = () => jest.requireMock<{ extractRawText: jest.Mock }>('mammoth')
+  const getDocxWorkerMock = () =>
+    jest.requireMock<{ extractDocxRawTextInWorker: jest.Mock }>('../docxWorker')
   const getPdfMock = () => jest.requireMock<{ getDocument: jest.Mock }>('pdfjs-dist/legacy/build/pdf.mjs')
 
   afterEach(() => {
-    getMammothMock().extractRawText.mockReset()
+    getDocxWorkerMock().extractDocxRawTextInWorker.mockReset()
     getPdfMock().getDocument.mockReset()
   })
 
@@ -143,7 +155,7 @@ describe('extractAttachmentContent', () => {
     const filePath = await writeTempFile('photo.png', 'binary')
     const result = await extractAttachmentContent({ filePath, mimeType: 'image/png' })
     expect(result).toBeNull()
-    expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
   })
 
   it('reads plain text files directly from disk — no shell-out', async () => {
@@ -151,7 +163,7 @@ describe('extractAttachmentContent', () => {
     const filePath = await writeTempFile('readme.txt', 'hello world')
     const result = await extractAttachmentContent({ filePath, mimeType: 'text/plain' })
     expect(result).toBe('hello world')
-    expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
   })
 
   it('reads text/csv directly — no shell-out', async () => {
@@ -159,7 +171,7 @@ describe('extractAttachmentContent', () => {
     const filePath = await writeTempFile('data.csv', 'a,b\n1,2')
     const result = await extractAttachmentContent({ filePath, mimeType: 'text/csv' })
     expect(result).toBe('a,b\n1,2')
-    expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
   })
 
   it('strips U+0000 from plain text and keeps every other character', async () => {
@@ -189,7 +201,7 @@ describe('extractAttachmentContent', () => {
   })
 
   it('strips U+0000 from DOCX text', async () => {
-    getMammothMock().extractRawText.mockResolvedValue({ value: 'wo\u0000rd\u0000' })
+    getDocxWorkerMock().extractDocxRawTextInWorker.mockResolvedValue('wo\u0000rd\u0000')
     const filePath = await writeTempFile('nul.docx', await docxArchive())
     const { extractAttachmentContent } = await import('../textExtraction')
     const result = await extractAttachmentContent({
@@ -199,15 +211,18 @@ describe('extractAttachmentContent', () => {
     expect(result).toBe('word')
   })
 
-  it('extracts DOCX content via mammoth (pure-JS) — HUNT-PARSER-01 marker path', async () => {
-    getMammothMock().extractRawText.mockResolvedValue({ value: 'HUNT-PARSER-01-MARKER extracted text' })
+  it('extracts DOCX content via isolated worker (pure-JS) — HUNT-PARSER-01 marker path', async () => {
+    getDocxWorkerMock().extractDocxRawTextInWorker.mockResolvedValue('HUNT-PARSER-01-MARKER extracted text')
     const filePath = await writeTempFile('document.docx', await docxArchive())
     const { extractAttachmentContent } = await import('../textExtraction')
     const result = await extractAttachmentContent({
       filePath,
       mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     })
-    expect(getMammothMock().extractRawText).toHaveBeenCalledWith({ buffer: await fs.readFile(filePath) })
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).toHaveBeenCalledWith(
+      await fs.readFile(filePath),
+      expect.objectContaining({ maxOutputChars: expect.any(Number) }),
+    )
     expect(result).toBe('HUNT-PARSER-01-MARKER extracted text')
   })
 
@@ -216,7 +231,7 @@ describe('extractAttachmentContent', () => {
     const { extractAttachmentContent } = await import('../textExtraction')
     const result = await extractAttachmentContent({ filePath, mimeType: 'application/msword' })
     expect(result).toBeNull()
-    expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
   })
 
   it('returns null for .doc by extension regardless of mime type', async () => {
@@ -224,11 +239,11 @@ describe('extractAttachmentContent', () => {
     const { extractAttachmentContent } = await import('../textExtraction')
     const result = await extractAttachmentContent({ filePath, mimeType: 'application/vnd.ms-word' })
     expect(result).toBeNull()
-    expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
   })
 
-  it('returns null when mammoth returns empty string for DOCX', async () => {
-    getMammothMock().extractRawText.mockResolvedValue({ value: '   ' })
+  it('returns null when worker returns empty string for DOCX', async () => {
+    getDocxWorkerMock().extractDocxRawTextInWorker.mockResolvedValue('   ')
     const filePath = await writeTempFile('empty.docx', await docxArchive())
     const { extractAttachmentContent } = await import('../textExtraction')
     const result = await extractAttachmentContent({
@@ -238,8 +253,8 @@ describe('extractAttachmentContent', () => {
     expect(result).toBeNull()
   })
 
-  it('returns null when mammoth throws — does not propagate', async () => {
-    getMammothMock().extractRawText.mockRejectedValue(new Error('corrupt docx'))
+  it('returns null when worker throws — does not propagate', async () => {
+    getDocxWorkerMock().extractDocxRawTextInWorker.mockRejectedValue(new Error('corrupt docx'))
     const filePath = await writeTempFile('bad.docx', await docxArchive())
     const { extractAttachmentContent } = await import('../textExtraction')
     const result = await extractAttachmentContent({
@@ -257,7 +272,7 @@ describe('extractAttachmentContent', () => {
       mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     })
     expect(result).toBe('## Oferta\nIndeks\tCena\nCEM-42\t23.50')
-    expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
   })
 
   it('detects macro-enabled workbooks by extension when the MIME type is generic', async () => {
@@ -312,7 +327,7 @@ describe('extractAttachmentContent', () => {
       mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     })
     expect(result).toBeNull()
-    expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
   })
 
   it('returns null for MSG (Outlook) — no safe extractor, no shell-out', async () => {
@@ -320,7 +335,7 @@ describe('extractAttachmentContent', () => {
     const filePath = await writeTempFile('email.msg', 'placeholder')
     const result = await extractAttachmentContent({ filePath, mimeType: 'application/vnd.ms-outlook' })
     expect(result).toBeNull()
-    expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
   })
 
   it('returns null for unknown binary MIME types', async () => {
@@ -328,7 +343,7 @@ describe('extractAttachmentContent', () => {
     const filePath = await writeTempFile('binary.bin', 'some bytes')
     const result = await extractAttachmentContent({ filePath, mimeType: 'application/x-custom-binary' })
     expect(result).toBeNull()
-    expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
   })
 
   it('extracts PDF text via pdfjs-dist — no shell-out', async () => {
@@ -349,7 +364,7 @@ describe('extractAttachmentContent', () => {
     expect(mockPage.reader.releaseLock).toHaveBeenCalledTimes(1)
     expect(mockPage.cleanup).toHaveBeenCalledTimes(1)
     expect(destroy).toHaveBeenCalledTimes(1)
-    expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
   })
 
   it('caps PDF page iteration at OM_ATTACHMENT_OCR_MAX_PAGES', async () => {
@@ -389,7 +404,7 @@ describe('extractAttachmentContent', () => {
     const { extractAttachmentContent } = await import('../textExtraction')
     await expect(extractAttachmentContent({ filePath })).resolves.toBeNull()
     expect(getPdfMock().getDocument).not.toHaveBeenCalled()
-    expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
   })
 
   it('counts PDF page separators and drains the current stream after the character budget is exhausted', async () => {
@@ -461,13 +476,13 @@ describe('extractAttachmentContent', () => {
     expect(destroy).toHaveBeenCalledTimes(1)
   })
 
-  it('rejects DOCX input whose expanded size exceeds the limit before invoking Mammoth', async () => {
+  it('rejects DOCX input whose expanded size exceeds the limit before invoking Mammoth worker', async () => {
     const archive = await docxArchive(' '.repeat(1024))
     process.env.OM_ATTACHMENT_TEXT_EXTRACTION_MAX_BYTES = String(archive.length)
     const filePath = await writeTempFile('over-budget.docx', archive)
     const { extractAttachmentContent } = await import('../textExtraction')
     await expect(extractAttachmentContent({ filePath })).resolves.toBeNull()
-    expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
   })
 
   it('counts DOCX expansion across entries', async () => {
@@ -479,12 +494,52 @@ describe('extractAttachmentContent', () => {
     const filePath = await writeTempFile('aggregate.docx', archive)
     const { extractAttachmentContent } = await import('../textExtraction')
     await expect(extractAttachmentContent({ filePath })).resolves.toBeNull()
-    expect(getMammothMock().extractRawText).not.toHaveBeenCalled()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
   })
 
-  it('truncates Mammoth output when a DOCX passes the expanded-input check', async () => {
+  it('rejects DOCX files with too many distinct tag names or oversized xmlns before invoking worker', async () => {
+    const manyTags = await docxArchive(
+      `<w:document>${Array.from({ length: 500 }, (_, i) => `<x${i}>`).join('')}</w:document>`,
+    )
+    const longNs = await docxArchive(
+      `<w:document xmlns:p="http://example.com/${'a'.repeat(4_096)}"><w:body/></w:document>`,
+    )
+    const manyTagsPath = await writeTempFile('many-tags.docx', manyTags)
+    const longNsPath = await writeTempFile('long-ns.docx', longNs)
+    const { extractAttachmentContent } = await import('../textExtraction')
+
+    await expect(extractAttachmentContent({ filePath: manyTagsPath })).resolves.toBeNull()
+    await expect(extractAttachmentContent({ filePath: longNsPath })).resolves.toBeNull()
+    expect(getDocxWorkerMock().extractDocxRawTextInWorker).not.toHaveBeenCalled()
+  })
+
+  it('returns null and reports telemetry without leaking filePath when DOCX worker times out or overloads', async () => {
+    const reportError = jest.fn()
+    registerTelemetryRuntime(createMockTelemetryRuntime(reportError))
+    const filePath = await writeTempFile('slow.docx', await docxArchive())
+    const { extractAttachmentContent } = await import('../textExtraction')
+
+    const timeoutError = new DocxExtractionTimeoutError(10_000)
+    getDocxWorkerMock().extractDocxRawTextInWorker.mockRejectedValueOnce(timeoutError)
+    await expect(extractAttachmentContent({ filePath })).resolves.toBeNull()
+    expect(reportError).toHaveBeenLastCalledWith(timeoutError, {
+      module: 'attachments',
+      code: 'attachments.docx_text_extraction_timeout',
+    })
+    expect(JSON.stringify(reportError.mock.calls.at(-1)?.[1])).not.toContain(filePath)
+
+    const overloadError = new DocxExtractionOverloadedError()
+    getDocxWorkerMock().extractDocxRawTextInWorker.mockRejectedValueOnce(overloadError)
+    await expect(extractAttachmentContent({ filePath })).resolves.toBeNull()
+    expect(reportError).toHaveBeenLastCalledWith(overloadError, {
+      module: 'attachments',
+      code: 'attachments.docx_text_extraction_overloaded',
+    })
+  })
+
+  it('truncates Mammoth worker output when a DOCX passes the expanded-input check', async () => {
     process.env.OM_ATTACHMENT_TEXT_EXTRACTION_MAX_CHARS = '4'
-    getMammothMock().extractRawText.mockResolvedValue({ value: 'document text' })
+    getDocxWorkerMock().extractDocxRawTextInWorker.mockResolvedValue('document text')
     const filePath = await writeTempFile('truncated.docx', await docxArchive())
     const { extractAttachmentContent } = await import('../textExtraction')
     await expect(extractAttachmentContent({ filePath })).resolves.toBe('docu')
