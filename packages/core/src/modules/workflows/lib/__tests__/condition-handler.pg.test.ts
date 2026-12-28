@@ -390,6 +390,7 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
     expect(state.stepStatus).toBe('COMPLETED')
     expect(state.eventTypes.filter((type) => type === 'CONDITION_MET')).toHaveLength(1)
     expect(jest.mocked(emitWorkflowsEvent).mock.calls.map(([id]) => id)).toEqual([
+      'workflows.step.changed',
       'workflows.instance.milestone_reached',
       'workflows.instance.resumed',
     ])
@@ -412,6 +413,7 @@ describeWithPostgres('WAIT_FOR_CONDITION claim against concurrent deliveries on 
     expect(await readState(seedRow)).toMatchObject({ instanceStatus: 'RUNNING', stepStatus: 'COMPLETED' })
     expect(await evaluateWaitCondition(rootEm(), container, options)).toMatchObject({ outcome: 'noop' })
     expect(jest.mocked(emitWorkflowsEvent).mock.calls.map(([id]) => id)).toEqual([
+      'workflows.step.changed',
       'workflows.instance.milestone_reached',
       'workflows.instance.resumed',
     ])
