@@ -284,7 +284,7 @@ test.describe('TC-CACC-INVITE-CANCEL-001: staff withdrawal of pending invitation
     }
   })
 
-  test('cancels the authenticated organization invitation when the selected organization cookie differs', async ({ request }) => {
+  test('isolates invitation listing and cancellation to the authorized selected organization', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const scope = getTokenContext(adminToken)
     let roleId: string | null = null
@@ -295,15 +295,25 @@ test.describe('TC-CACC-INVITE-CANCEL-001: staff withdrawal of pending invitation
       const invitation = await createInvitation(request, adminToken, roleId)
       invitationIds.push(invitation.id)
       otherOrgId = await createOrganizationInDb({ name: `Cancellation cookie ${uniqueSuffix()}`, tenantId: scope.tenantId })
-      const headers = { cookie: `om_selected_org=${otherOrgId}` }
-      const listing = await apiRequest(request, 'GET', `${endpoint}?email=${encodeURIComponent(invitation.email)}`, { token: adminToken, headers })
+      const otherHeaders = { cookie: `om_selected_org=${otherOrgId}` }
+      const listingOther = await apiRequest(request, 'GET', `${endpoint}?email=${encodeURIComponent(invitation.email)}`, { token: adminToken, headers: otherHeaders })
+      expect([200, 403, 422]).toContain(listingOther.status())
+      if (listingOther.status() === 200) {
+        expect((await listingOther.json() as { items: Array<{ id: string }> }).items.map((item) => item.id)).not.toContain(invitation.id)
+      }
+      const deleteOther = await apiRequest(request, 'DELETE', `${endpoint}?id=${invitation.id}`, { token: adminToken, headers: otherHeaders })
+      expect([200, 403, 422]).toContain(deleteOther.status())
+      expect((await invitationState(invitation.id)).cancelled_at).toBeNull()
+
+      const homeHeaders = { cookie: `om_selected_org=${scope.organizationId}` }
+      const listing = await apiRequest(request, 'GET', `${endpoint}?email=${encodeURIComponent(invitation.email)}`, { token: adminToken, headers: homeHeaders })
       expect(listing.status()).toBe(200)
       expect((await listing.json() as { items: Array<{ id: string }> }).items.map((item) => item.id)).toContain(invitation.id)
-      const response = await apiRequest(request, 'DELETE', `${endpoint}?id=${invitation.id}`, { token: adminToken, headers })
+      const response = await apiRequest(request, 'DELETE', `${endpoint}?id=${invitation.id}`, { token: adminToken, headers: homeHeaders })
       expect(response.status()).toBe(200)
       expect(await response.json()).toEqual({ ok: true })
       expect((await invitationState(invitation.id)).cancelled_at).not.toBeNull()
-      const pending = await apiRequest(request, 'GET', `${endpoint}?email=${encodeURIComponent(invitation.email)}`, { token: adminToken, headers })
+      const pending = await apiRequest(request, 'GET', `${endpoint}?email=${encodeURIComponent(invitation.email)}`, { token: adminToken, headers: homeHeaders })
       expect((await pending.json() as { items: unknown[] }).items).toEqual([])
     } finally {
       await deleteInvitations(invitationIds)
