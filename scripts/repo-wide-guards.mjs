@@ -196,6 +196,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/__tests__/gdpr-enterprise-inert.test.ts',
         scans: 'OSS and Enterprise modules across packages/* and apps/* — Enterprise GDPR features stay inert when Enterprise modules are disabled (#11961)',
       },
+      {
+        path: 'src/__tests__/route-auth-org-id-coverage.test.ts',
+        scans: 'every packages/*/src/modules/*/api tree and hardened scope helpers — direct auth.orgId, resolveActiveOrganizationId(auth), and resolveOrganizationScopeFilter(scope, auth) bypasses (#13899)',
+      },
     ],
   },
   {

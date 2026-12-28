@@ -357,20 +357,29 @@ Patches usually ship with the generated notes, so **every PR needs a category la
 3. **Tag ruleset** (required; Settings → Rules → New tag ruleset), target `v*`: Restrict creations, updates and deletions ✅, bypass list = the **Open Mercato Assistant** app, mode *Always*. This protects the refs admitted to `production`.
 4. **Deployment environments** (Settings → Environments). Set *Deployment branches and tags* to **Selected branches and tags** for each environment. Keep `main` and `release/v*` protected by their branch rulesets.
 
-   | Environment | Allowed refs | Jobs |
-   |---|---|---|
-   | `release-automation` | Branches `main` and `release/v*` | Release cut, Release, Backport, Merge queue guard |
-   | `npm-snapshot` | Branch `main` | Main Snapshot Release |
-   | `production` | Tags `v*` | Release publish |
-   | `npm-preview` | Branch `main` | NPM Snapshot Preview ([setup](#npm-snapshot-preview-security-setup)) |
-   | `docs-production` | Branch `main` | Docs Deploy |
-   | `dokploy-dev` | Branch `main` | Deploy to Dokploy Dev |
-   | `dokploy-qa` | Branch `main` | Deploy to Dokploy QA, Stop QA slot on merge |
-   | `preview-sandbox` | Branch `main` | Deploy Preview Environment |
+   | Environment | Allowed refs | Required reviewers | Environment secrets | Jobs |
+   |---|---|---|---|---|
+   | `release-automation` | Branches `main` and `release/v*` | None | `RELEASE_ENV_APP_PRIVATE_KEY` | Release cut, Release, Backport, Merge queue guard |
+   | `npm-snapshot` | Branch `main` | None | None | Main Snapshot Release |
+   | `production` | Tags `v*` | Yes | `RELEASE_ENV_APP_PRIVATE_KEY` | Release publish |
+   | `npm-preview` | Branch `main` | Yes | None | NPM Snapshot Preview ([setup](#npm-snapshot-preview-security-setup)) |
+   | `docs-production` | Branch `main` | None | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Docs Deploy |
+   | `dokploy-dev` | Branch `main` | Optional | `DOKPLOY_API_KEY_DEV_DEPLOY`, `DOKPLOY_DEV_COMPOSE_ID`, `DOKPLOY_URL` | Deploy to Dokploy Dev |
+   | `dokploy-qa` | Branch `main` | None | `DOKPLOY_API_KEY`, `DOKPLOY_URL`, `GHCR_USERNAME`, `GHCR_TOKEN` | Deploy to Dokploy QA, Stop QA slot on merge |
+   | `preview-sandbox` | Branch `main` | Optional | `MERCATO_API_TOKEN` | Deploy Preview Environment |
+
+   Disable **Allow administrators to bypass configured protection rules** on every environment. Where reviewers are required, also enable **Prevent self-review**. Environments marked *None* run unattended, so a reviewer would hold every backport, snapshot, docs deploy or slot cleanup.
+
+   The `if:` ref checks in the workflows only stop accidental runs from the wrong ref. A branch can carry an edited workflow without them, so the branch policy is what keeps the secrets and npm publishing out of its reach. GitHub creates a missing environment without any protection the first time a job names it, so configure the environment before merging a job that uses it. Check the live settings with:
+
+   ```bash
+   gh api repos/open-mercato/open-mercato/environments --jq '.environments[] | {name, can_admins_bypass, deployment_branch_policy, rules: [.protection_rules[] | {type, prevent_self_review}]}'
+   gh api repos/open-mercato/open-mercato/environments/<name>/deployment-branch-policies --jq '.branch_policies[] | {type, name}'
+   ```
 
    Store each workflow's secrets in its environment, never at repository or organization level: a repository secret is readable by any workflow pushed to any branch. Dispatch the deploy workflows from `main` and pick the branch to deploy with the `branch` input.
 
-   Require reviewers for `production`, enable **Prevent self-review**, and disable administrator bypass. Release publish needs approval for each tag. For two-person control across Release and Release publish, choose production reviewers who cannot dispatch Release. GitHub checks self-review against the publish run's initiator, which is the release app for automated tag pushes. Branch policies allow snapshots, backports, and merge-queue guard runs automatically from the allowed refs.
+   Release publish needs approval for each tag. For two-person control across Release and Release publish, choose production reviewers who cannot dispatch Release. GitHub checks self-review against the publish run's initiator, which is the release app for automated tag pushes. Branch policies allow snapshots, backports, and merge-queue guard runs automatically from the allowed refs.
 
 5. **[npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)**. For each public workspace package under `packages/`, including `create-mercato-app`, register these GitHub Actions publishers for `open-mercato/open-mercato` on npmjs.com. Restrict each environment to its allowed refs (step 4) first. Allow `npm publish` for all of them and allow `npm dist-tag` for `release-publish.yml` so it can reconcile tags after a partial release.
 
