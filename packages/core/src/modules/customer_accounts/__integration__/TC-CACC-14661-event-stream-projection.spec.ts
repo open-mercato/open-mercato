@@ -3,8 +3,10 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   createCustomerCompanyFixture,
+  createCustomerRoleFixture,
   createCustomerUserFixture,
   deleteCustomerCompanyFixture,
+  deleteCustomerRoleFixture,
   deleteCustomerUserFixture,
   uniqueSuffix,
 } from '@open-mercato/core/helpers/integration/customerAccountsFixtures'
@@ -101,6 +103,7 @@ test('TC-CACC-14661: staff SSE stream omits portal user email and customerEntity
   let createdUserId: string | null = null
   let invitedId: string | null = null
   let companyId: string | null = null
+  let roleId: string | null = null
 
   try {
     stream = await openStaffEventStream(employeeToken)
@@ -109,6 +112,8 @@ test('TC-CACC-14661: staff SSE stream omits portal user email and customerEntity
     const createdEmail = `qa-sse-created-${suffix}@example.com`
     const invitedEmail = `qa-sse-invited-${suffix}@example.com`
 
+    const role = await createCustomerRoleFixture(request, adminToken)
+    roleId = role.id
     companyId = await createCustomerCompanyFixture(request, adminToken, `QA SSE Company ${suffix}`)
     const createdUser = await createCustomerUserFixture(request, adminToken, {
       email: createdEmail,
@@ -123,6 +128,7 @@ test('TC-CACC-14661: staff SSE stream omits portal user email and customerEntity
         email: invitedEmail,
         displayName: `QA SSE Invited ${suffix}`,
         customerEntityId: companyId,
+        roleIds: [roleId],
       },
     })
     expect(inviteRes.status(), 'admin invitation succeeds').toBe(201)
@@ -191,5 +197,6 @@ test('TC-CACC-14661: staff SSE stream omits portal user email and customerEntity
     }
     await deleteCustomerUserFixture(request, adminToken, createdUserId)
     await deleteCustomerCompanyFixture(request, adminToken, companyId)
+    await deleteCustomerRoleFixture(request, adminToken, roleId)
   }
 })
