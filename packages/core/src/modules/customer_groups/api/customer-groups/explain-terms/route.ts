@@ -103,8 +103,14 @@ export async function GET(req: Request) {
     // visible in the caller's organization scope (see `lib/customerScope.ts`).
     // Same fallback as `makeCrudRoute`: an unresolvable scope narrows to the account org.
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req }).catch(() => null)
+<<<<<<< HEAD:packages/core/src/modules/customer_groups/api/customer-groups/explain-terms/route.ts
     const organizationIds = organizationIdsFromScope(scope, scope?.selectedId ?? auth.orgId ?? null)
     if (!(await isCustomerInScope(em, customerId, { tenantId, organizationIds }))) {
+=======
+    const organizationIds = organizationIdsFromScope(scope, scope ? (scope.selectedId ?? null) : (auth.orgId ?? null))
+    const customer = await findCustomerInScope(em, customerId, { tenantId, organizationIds })
+    if (!customer) {
+>>>>>>> e9e14fb3ef (fix(auth): deny out-of-scope home organization fallback across inline routes (#13898) (#14597)):packages/customer-groups/src/modules/customer_groups/api/customer-groups/explain-terms/route.ts
       throw notFound(translate('customer_groups.errors.customerNotFound', 'Customer not found.'))
     }
 

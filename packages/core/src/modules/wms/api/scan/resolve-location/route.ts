@@ -5,7 +5,12 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+<<<<<<< HEAD
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+=======
+import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+>>>>>>> e9e14fb3ef (fix(auth): deny out-of-scope home organization fallback across inline routes (#13898) (#14597))
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { scanResolveLocationSchema } from '../../../data/validators'
@@ -37,7 +42,7 @@ export async function POST(request: Request) {
       auth,
       request,
     })
-    const organizationId = organizationScope?.selectedId ?? auth.orgId ?? null
+    const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null
     if (!organizationId) {
       throw new CrudHttpError(400, { error: 'organization_scope_required' })
     }
@@ -85,6 +90,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 404, description: 'Location not found', schema: errorSchema },
       ],
     },

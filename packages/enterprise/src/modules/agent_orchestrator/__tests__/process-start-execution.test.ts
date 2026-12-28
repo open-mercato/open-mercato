@@ -212,6 +212,137 @@ describe('agent_orchestrator.processes.startExecution', () => {
     expect(storeFor(ProcessInstance)[0].triggeredBy).toEqual({ kind: 'schedule' })
   })
 
+<<<<<<< HEAD
+=======
+  it('503s with workflows_unavailable and creates no execution, event or job when workflows is disabled', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedDefinition(storeFor)
+
+    let caught: unknown
+    try {
+      await startProcessExecutionCommand.execute(
+        { ...baseInput, idempotencyKey: 'no-workflows-1' },
+        makeCtx(em, { workflowsAvailable: false }),
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(CrudHttpError)
+    expect((caught as CrudHttpError).status).toBe(503)
+    expect((caught as CrudHttpError).body).toMatchObject({
+      code: 'workflows_unavailable',
+      error: expect.any(String),
+    })
+    expect(storeFor(ProcessInstance)).toHaveLength(0)
+    expect(emitAgentOrchestratorEvent).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    {
+      idempotencyKey: 'new-start',
+      status: 503,
+      body: { code: 'workflows_unavailable', error: expect.any(String) },
+    },
+    {
+      idempotencyKey: 'accepted-start',
+      status: 202,
+      body: { executionId: '00000000-0000-4000-8000-000000000001' },
+    },
+  ])('returns $status over HTTP for $idempotencyKey when workflows is disabled', async ({
+    idempotencyKey,
+    status,
+    body,
+  }) => {
+    const { em, storeFor } = createFakeEm()
+    seedDefinition(storeFor)
+    const acceptedExecution = {
+      id: '00000000-0000-4000-8000-000000000001',
+      tenantId: TENANT,
+      organizationId: ORG,
+      processDefinitionId: TASK_ID,
+      idempotencyKey: 'accepted-start',
+      status: 'running',
+    }
+    storeFor(ProcessInstance).push(acceptedExecution)
+    const container = createContainer().register({
+      em: asValue(em),
+      commandBus: asValue({
+        async execute(
+          id: string,
+          args: { input: Parameters<typeof startProcessExecutionCommand.execute>[0]; ctx: CommandRuntimeContext },
+        ) {
+          expect(id).toBe(startProcessExecutionCommand.id)
+          return { result: await startProcessExecutionCommand.execute(args.input, args.ctx) }
+        },
+      }),
+    })
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: baseInput.triggeredBy.ref,
+      tenantId: TENANT,
+      orgId: ORG,
+    })
+    jest.mocked(createRequestContainer).mockResolvedValue(container)
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: ORG,
+      filterIds: [ORG],
+      allowedIds: [ORG],
+      tenantId: TENANT,
+    })
+
+    const response = await startProcessExecution(
+      new Request(`http://localhost/api/agent_orchestrator/processes/${TASK_ID}/executions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ idempotencyKey }),
+      }),
+      { params: Promise.resolve({ id: TASK_ID }) },
+    )
+
+    expect(response.status).toBe(status)
+    expect(await response.json()).toEqual(body)
+    expect(storeFor(ProcessInstance)).toEqual([acceptedExecution])
+    expect(emitAgentOrchestratorEvent).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 over HTTP when home org A is outside a role limited to org B with no selection (#13898)', async () => {
+    const { em, storeFor } = createFakeEm()
+    seedDefinition(storeFor)
+    const commandBusExecute = jest.fn()
+    const container = createContainer().register({
+      em: asValue(em),
+      commandBus: asValue({ execute: commandBusExecute }),
+    })
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: baseInput.triggeredBy.ref,
+      tenantId: TENANT,
+      orgId: ORG,
+    })
+    jest.mocked(createRequestContainer).mockResolvedValue(container)
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: null,
+      filterIds: [OTHER_ORG],
+      allowedIds: [OTHER_ORG],
+      tenantId: TENANT,
+    })
+
+    const response = await startProcessExecution(
+      new Request(`http://localhost/api/agent_orchestrator/processes/${TASK_ID}/executions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
+      { params: Promise.resolve({ id: TASK_ID }) },
+    )
+
+    expect(response.status).toBe(403)
+    expect(commandBusExecute).not.toHaveBeenCalled()
+    expect(storeFor(ProcessInstance)).toHaveLength(0)
+  })
+
+>>>>>>> e9e14fb3ef (fix(auth): deny out-of-scope home organization fallback across inline routes (#13898) (#14597))
   it('409s a disabled definition', async () => {
     const { em, storeFor } = createFakeEm()
     seedDefinition(storeFor, { enabled: false })
