@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 
 const require = createRequire(import.meta.url)
 const consumerRequire = createRequire(require.resolve('@parse/node-apn'))
 const forge = consumerRequire('node-forge')
+const forgePackage = consumerRequire('node-forge/package.json')
 
 function createClient(errors = []) {
   return forge.tls.createConnection({
@@ -17,6 +19,35 @@ function createClient(errors = []) {
     error(connection, error) { errors.push(error) },
   })
 }
+
+function compareSemver(left, right) {
+  const leftParts = left.split('.').map(Number)
+  const rightParts = right.split('.').map(Number)
+  for (let index = 0; index < 3; index += 1) {
+    if (leftParts[index] > rightParts[index]) return 1
+    if (leftParts[index] < rightParts[index]) return -1
+  }
+  return 0
+}
+
+test('GHSA-9qhm-wq3j-j774: resolved node-forge is 1.5.0 or later', () => {
+  assert.ok(
+    compareSemver(forgePackage.version, '1.5.0') >= 0,
+    `node-forge ${forgePackage.version} is still in the GHSA-9qhm-wq3j-j774 affected range`
+  )
+})
+
+test('GHSA-9qhm-wq3j-j774: default HTTP verify matches subjectAltName before commonName', () => {
+  const httpSource = fs.readFileSync(consumerRequire.resolve('node-forge/lib/http'), 'utf8')
+  assert.match(httpSource, /_matchesHost/)
+  assert.match(httpSource, /subjectAltName/)
+  assert.match(httpSource, /_defaultCertificateVerify/)
+  assert.match(
+    httpSource,
+    /if\(!_matchesHost\(certs\[0\], client\.url\.hostname\)\)/,
+    'default HTTP verify must compare the URL host with the certificate host names'
+  )
+})
 
 test('GHSA-j8rw-jp99-435v: TLS records without a client session do not throw', () => {
   const serverHello = forge.util.hexToBytes('160301000402000000')
