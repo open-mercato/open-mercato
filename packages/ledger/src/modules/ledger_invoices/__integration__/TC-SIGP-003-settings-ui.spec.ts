@@ -170,7 +170,7 @@ test.describe('TC-SIGP-003: sales invoice GL posting settings browser UI', () =>
 
       const receivableInput = page.getByLabel(/receivable account/i);
       const vatInput = page.getByLabel(/output vat account/i);
-      const postingCheckbox = page.getByRole('checkbox', { name: /prepare this organization for sales invoice posting/i });
+      const postingCheckbox = page.getByRole('checkbox', { name: /enable sales invoice posting for this organization/i });
 
       await expect(receivableInput).toBeVisible({ timeout: 10_000 });
       await receivableInput.click();
@@ -192,7 +192,7 @@ test.describe('TC-SIGP-003: sales invoice GL posting settings browser UI', () =>
       await expect(page.getByLabel(/receivable account/i)).toHaveValue(new RegExp(receivableNum), { timeout: 10_000 });
       await expect(page.getByLabel(/output vat account/i)).toHaveValue(new RegExp(vatNum), { timeout: 10_000 });
       await expect(postingCheckbox).toBeChecked();
-      await expect(page.getByText(/invoice posting is not available yet/i)).toBeVisible();
+      await expect(page.getByText(/saving these settings does not post any invoice/i)).toBeVisible();
 
       // 2. Concurrent API update advances updatedAt; browser save with stale version must hit 409.
       const currentRes = await apiRequest(request, 'GET', SETTINGS_API_PATH, { token: superadminToken, headers });
