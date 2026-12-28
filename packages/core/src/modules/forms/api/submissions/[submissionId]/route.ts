@@ -11,6 +11,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { resolveAuthorizedFormsScope } from '../../authorized-scope'
 import { SubmissionService } from '../../../services/submission-service'
 import { mapSubmissionError, serializeActor, serializeRevision, serializeSubmission } from '../../runtime-helpers'
 import { resolveAccessAuditActorId } from '../../../services/access-audit-logger'
@@ -27,20 +28,22 @@ export async function GET(
   if (!auth) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
   }
-  if (!auth.tenantId || !auth.orgId) {
+  if (!auth.tenantId) {
     return NextResponse.json({ error: 'Tenant scope required' }, { status: 403 })
   }
   const params = await Promise.resolve(context.params)
   const submissionId = String(params.submissionId)
 
   const container = await createRequestContainer()
+  const resolvedScope = await resolveAuthorizedFormsScope({ container, auth, request: req })
+  if (!resolvedScope.ok) return resolvedScope.response
   const service = container.resolve('formsSubmissionService') as SubmissionService
 
   try {
     const view = await service.getCurrent({
       submissionId,
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
+      organizationId: resolvedScope.organizationId,
+      tenantId: resolvedScope.tenantId,
       viewerRole: 'admin',
       viewerUserId: auth.sub,
       auditActorId: resolveAccessAuditActorId(auth),

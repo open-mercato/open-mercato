@@ -53,6 +53,7 @@ describe('wms sales order enrichers', () => {
       return []
     })
     const forkedEm = {
+      execute: jest.fn(async () => []),
       persist: jest.fn(),
       create: jest.fn((_, data: unknown) => data),
       flush: jest.fn().mockResolvedValue(undefined),
@@ -255,7 +256,73 @@ describe('wms sales order enrichers', () => {
     ])
   })
 
-  it('excludes staging/dock balances from Available and populates location', async () => {
+  it.each([
+    { heldB: 0, expected: 'partially_reserved' },
+    { heldB: 1, expected: 'fully_reserved' },
+  ])('does not use excess allocations for A to cover B with $heldB held', async ({ heldB, expected }) => {
+    const queryEngine = createQueryEngine((entity) => entity === E.sales.sales_order_line
+      ? [['A', '0.25'], ['B', '1'], ['A', '0.75']].map(([variant, quantity]) => ({
+        order_id: 'order-1', kind: 'product', product_variant_id: variant, quantity,
+      }))
+      : [])
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity !== InventoryReservation) return []
+      return [
+        { id: 'one', sourceId: 'order-1', catalogVariantId: 'A', quantity: '2', status: 'active', metadata: { allocationState: 'allocated' } },
+        { id: 'other', sourceId: 'order-1', catalogVariantId: 'other', quantity: '50', status: 'active' },
+        ...(heldB ? [{ id: 'two', sourceId: 'order-1', catalogVariantId: 'B', quantity: String(heldB), status: 'active' }] : []),
+      ] as InventoryReservation[]
+    })
+    const [order] = await salesOrderInventoryEnricher!.enrichMany!([{ id: 'order-1' }], createContext(true, queryEngine))
+    expect(order._wms.reservationSummary.status).toBe(expected)
+    expect(order._wms.stockSummary).toEqual([
+      { catalogVariantId: 'A', reserved: '0', available: '0', excess: '1' },
+      { catalogVariantId: 'B', reserved: '0', available: '0' },
+      { catalogVariantId: 'other', reserved: '0', available: '0', excess: '50' },
+    ])
+  })
+
+  it('displays a remaining allocation after its order line was removed without crediting it to a new line', async () => {
+    const queryEngine = createQueryEngine((entity) => entity === E.sales.sales_order_line
+      ? [{ order_id: 'order-1', kind: 'product', product_variant_id: 'B', quantity: '2' }]
+      : [])
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => {
+      if (entity === InventoryReservation) {
+        return [{ id: 'one', sourceId: 'order-1', catalogVariantId: 'A', quantity: '2', status: 'active' }] as InventoryReservation[]
+      }
+      if (entity === InventoryBalance) {
+        return [{ catalogVariantId: 'A', quantityOnHand: '5', quantityAllocated: '2', quantityReserved: '0' }] as InventoryBalance[]
+      }
+      return []
+    })
+    const [order] = await salesOrderInventoryEnricher!.enrichMany!([{ id: 'order-1' }], createContext(true, queryEngine))
+    expect(order._wms.reservationSummary.status).toBe('unreserved')
+    expect(order._wms.stockSummary).toContainEqual({ catalogVariantId: 'A', available: '3', reserved: '0', excess: '2' })
+  })
+
+  it.each([
+    { unit: 'pc', held: '2', expected: 'partially_reserved', mismatch: false },
+    { unit: 'pc', held: '24', expected: 'fully_reserved', mismatch: false },
+    { unit: 'box', held: '2', expected: 'fully_reserved', mismatch: false },
+    { unit: 'kg', held: '24', expected: 'unreserved', mismatch: true },
+  ])('compares $held held in $unit to two boxes using the saved conversion', async ({ unit, held, expected, mismatch }) => {
+    const queryEngine = createQueryEngine((entity) => entity === E.sales.sales_order_line ? [
+      { order_id: 'order-1', kind: 'product', product_variant_id: 'variant', quantity: '2', quantity_unit: 'box', normalized_quantity: '24', normalized_unit: 'pc' },
+    ] : [])
+    const context = createContext(true, queryEngine)
+    const profileRead = context.em.fork().execute
+    profileRead.mockResolvedValue([{ id: 'variant', default_uom: unit }] as never)
+    findWithDecryptionMock.mockImplementation(async (_em, entity) => entity === InventoryReservation
+      ? [{ id: 'one', sourceId: 'order-1', catalogVariantId: 'variant', quantity: held, status: 'active' }] as InventoryReservation[]
+      : [])
+    const [order] = await salesOrderInventoryEnricher!.enrichMany!([{ id: 'order-1' }], context)
+    expect(order._wms.reservationSummary.status).toBe(expected)
+    expect(order._wms.stockSummary[0].unitMismatch === true).toBe(mismatch)
+    expect(order._wms.stockSummary[0]).not.toHaveProperty('excess')
+    expect(profileRead).toHaveBeenCalledWith(expect.stringContaining('wms_product_inventory_profiles'), ['tenant-1', 'org-1', 'variant'])
+  })
+
+  it('excludes staging, dock, ineligible lots and inactive warehouses from Available', async () => {
     const queryEngine = createQueryEngine((entityId) => {
       if (entityId === E.sales.sales_order_line) {
         return [
@@ -300,6 +367,16 @@ describe('wms sales order enrichers', () => {
             quantityAllocated: '0',
             location: { id: 'loc-dock', type: 'dock' },
           } as InventoryBalance,
+          ...[
+            { lot: { status: 'quarantine' } },
+            { lot: { status: 'hold' } },
+            { lot: { status: 'available', expiresAt: new Date('2001-01-01') } },
+            { lot: { status: 'available', deletedAt: new Date() } },
+            { warehouse: { isActive: false } },
+            { location: { type: 'bin', deletedAt: new Date() } },
+          ].map((details) => ({
+            catalogVariantId: 'variant-1', quantityOnHand: '9', quantityReserved: '0', quantityAllocated: '0', ...details,
+          } as InventoryBalance)),
         ]
       }
       return []
@@ -311,7 +388,7 @@ describe('wms sales order enrichers', () => {
     )
 
     const balanceCall = findWithDecryptionMock.mock.calls.find((call) => call[1] === InventoryBalance)
-    expect(balanceCall?.[3]).toEqual({ populate: ['location'] })
+    expect(balanceCall?.[3]).toEqual({ populate: ['location', 'warehouse', 'lot'] })
     expect(result[0]?._wms?.stockSummary).toEqual([
       { catalogVariantId: 'variant-1', available: '10', reserved: '0' },
     ])
@@ -364,6 +441,14 @@ describe('wms sales order enrichers', () => {
             quantityOnHand: '10',
             quantityReserved: '2',
             quantityAllocated: '0',
+            warehouse: { id: 'warehouse-explicit' },
+          } as InventoryBalance,
+          {
+            catalogVariantId: 'variant-1',
+            quantityOnHand: '100',
+            quantityReserved: '15',
+            quantityAllocated: '0',
+            warehouse: { id: 'warehouse-other' },
           } as InventoryBalance,
         ]
       }

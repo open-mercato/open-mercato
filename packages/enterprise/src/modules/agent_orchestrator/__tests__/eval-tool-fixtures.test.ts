@@ -392,18 +392,6 @@ describe('eval tool record/replay', () => {
     expect(byKey('case-a').errorMessage).toContain('tool_fixture_invalid')
   })
 
-  it('reports OpenCode runs as unsupported_runtime and writes no fixture', async () => {
-    const { store } = memoryStore()
-    const { suite } = await runSuite({
-      caseKeys: ['case-a'],
-      plan: {},
-      runtimeKind: 'opencode',
-      toolFixtures: { mode: 'record', store },
-    })
-    expect(store.save).not.toHaveBeenCalled()
-    expect(readEvalRunToolMode(suite.toolSummary)).toBe('unsupported_runtime')
-  })
-
   it('stores nothing and leaves the tool mode live without fixture options', async () => {
     const { suite, handler } = await runSuite({
       caseKeys: ['case-a'],

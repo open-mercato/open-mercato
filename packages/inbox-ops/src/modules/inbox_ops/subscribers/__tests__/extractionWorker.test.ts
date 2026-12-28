@@ -25,6 +25,7 @@ const mockLogger = jest.requireMock('@open-mercato/shared/lib/logger').createLog
 
 const mockReportError = jest.fn()
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
 }))
 
@@ -371,13 +372,14 @@ describe('extractionWorker', () => {
       await handle(basePayload, mockCtx as any)
 
       expect(email.status).toBe('failed')
-      expect(email.processingError).toContain('API rate limit exceeded')
+      expect(email.processingError).toBe('LLM extraction failed')
+      expect(email.processingError).not.toContain('API rate limit exceeded')
       expect(mockFlush).toHaveBeenCalled()
       expect(mockEmitInboxOpsEvent).toHaveBeenCalledWith(
         'inbox_ops.email.failed',
         expect.objectContaining({
           emailId: 'email-1',
-          error: expect.stringContaining('API rate limit exceeded'),
+          error: 'LLM extraction failed',
         }),
         { tenantId: 'tenant-1', organizationId: 'org-1' },
       )

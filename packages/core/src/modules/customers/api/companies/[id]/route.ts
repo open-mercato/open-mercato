@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { createRequestContainer, type AppContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   CustomerEntity,
@@ -33,7 +33,8 @@ import {
   mergeCompanyCustomFieldValues,
 } from '../../../lib/customFieldRouting'
 import { isOpenInteractionStatus, TERMINAL_INTERACTION_STATUS_LIST } from '../../../lib/interactionStatus'
-import { isOpenDealStatus, isWonDealStatus } from '../../../lib/dealStatus'
+import { moneyInputSchema } from '@open-mercato/shared/lib/money'
+import { summarizeCompanyDealKpis } from '../../../lib/companyDealKpis'
 import { DEAL_STATUS_VOCABULARY_RESOURCE_KIND, resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
 import {
   CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE,
@@ -116,14 +117,6 @@ function buildCompanyDetailCacheTags(tenantId: string | null, organizationId: st
   return Array.from(tags)
 }
 
-function pickDealCurrency(deals: CustomerDeal[]): string | null {
-  for (const deal of deals) {
-    const code = typeof deal.valueCurrency === 'string' ? deal.valueCurrency.trim() : ''
-    if (code) return code
-  }
-  return null
-}
-
 async function applyBaseCurrencyFallback<T extends Record<string, unknown>>(
   payload: T,
   container: AppContainer,
@@ -132,10 +125,8 @@ async function applyBaseCurrencyFallback<T extends Record<string, unknown>>(
 ): Promise<T> {
   const kpis = payload.kpis
   if (!kpis || typeof kpis !== 'object' || Array.isArray(kpis)) return payload
-  const summary = kpis as { dealCurrency?: unknown; ltvCurrency?: unknown; ltvValue?: unknown }
-  const needsDealCurrency = 'dealCurrency' in summary && summary.dealCurrency === null
-  const needsLtvCurrency = 'ltvCurrency' in summary && summary.ltvCurrency === null && typeof summary.ltvValue === 'number'
-  if (!needsDealCurrency && !needsLtvCurrency) return payload
+  const summary = kpis as { dealCurrency?: unknown; activeDealsCount?: unknown }
+  if (summary.activeDealsCount !== 0 || summary.dealCurrency !== null) return payload
   if (!tenantId || !organizationId) return payload
   const baseCurrency = await resolveOptionalBaseCurrencyCode(container, tenantId, organizationId)
   if (!baseCurrency) return payload
@@ -143,8 +134,7 @@ async function applyBaseCurrencyFallback<T extends Record<string, unknown>>(
     ...payload,
     kpis: {
       ...kpis,
-      ...(needsDealCurrency ? { dealCurrency: baseCurrency } : {}),
-      ...(needsLtvCurrency ? { ltvCurrency: baseCurrency } : {}),
+      dealCurrency: baseCurrency,
     },
   }
 }
@@ -170,7 +160,7 @@ function buildCompanyDetailCacheKey(parts: {
   const allowedIds = parts.allowedIds ? sortKeys(parts.allowedIds).join(',') : 'all'
   const includeTokens = sortKeys(parts.includeTokens).join(',')
   return [
-    'customers:companies:detail:v4',
+    'customers:companies:detail:v5',
     `tenant:${parts.tenantId ?? 'null'}`,
     `org:${parts.organizationId ?? 'null'}`,
     `company:${parts.companyId}`,
@@ -261,27 +251,10 @@ function readCustomField(record: Record<string, unknown>, key: string): unknown 
   return undefined
 }
 
-type CompanyDetailKpiSummary = {
-  activeDealsCount: number
-  activeDealsValue: number | null
-  dealCurrency: string | null
+type CompanyDetailKpiSummary = ReturnType<typeof summarizeCompanyDealKpis> & {
   activityCount: number
   activityTrend: { value: number; direction: 'up' | 'down' | 'unchanged' } | null
-  ltvValue: number | null
-  ltvCurrency: string | null
-  completedDealsCount: number
   clientTenureYears: number | null
-}
-
-function parseDealAmount(value: string | number | null | undefined): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) return value
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    if (!trimmed.length) return null
-    const parsed = Number(trimmed)
-    return Number.isNaN(parsed) ? null : parsed
-  }
-  return null
 }
 
 function computeActivityTrend(
@@ -482,8 +455,11 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   const interactionMode = interactionFlags.unified ? 'canonical' : 'legacy'
 
   const tenantScope = resolveCustomerDetailTenantScope(parse.data.id, 'company', auth)
-  if (!tenantScope.allowed) return notFound('Company not found')
+  if (!tenantScope.allowed || scope?.selectionRejected || isExplicitlyEmptyOrganizationScope(scope)) return notFound('Company not found')
 
+  // Multi-organization readers may see this company without access to their
+  // home organization. Use the record scope once the read is authorized.
+  const selectedOrganizationId = scope?.selectedId ?? null
   const company = await findOneWithDecryption(
     em,
     CustomerEntity,
@@ -491,7 +467,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     { populate: ['companyProfile'] },
     {
       tenantId: auth.tenantId ?? null,
-      organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+      organizationId: selectedOrganizationId,
     },
   )
   if (!company) return notFound('Company not found')
@@ -512,7 +488,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
 
   const companyScope = {
     tenantId: company.tenantId ?? auth.tenantId ?? null,
-    organizationId: company.organizationId ?? resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+    organizationId: company.organizationId ?? selectedOrganizationId,
   }
 
   const { view, include, cacheAccess } = await resolveCustomerDetailView(
@@ -588,7 +564,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         organizationId: companyScope.organizationId,
         companyId: company.id,
         updatedAt: company.updatedAt.toISOString(),
-        selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+        selectedOrganizationId,
         filterIds: scope?.filterIds ?? null,
         allowedIds: scope?.allowedIds ?? null,
         isSuperAdmin: auth.isSuperAdmin === true,
@@ -727,7 +703,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         em,
         container,
         auth,
-        selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+        selectedOrganizationId: companyScope.organizationId,
         interactions: canonicalActiveInteractions,
         enrich: includeInteractions,
       })
@@ -765,7 +741,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         em,
         container,
         auth,
-        selectedOrganizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
+        selectedOrganizationId: companyScope.organizationId,
         interactions: plannedPreviewRows,
         enrich: true,
       })
@@ -890,6 +866,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           (deal): deal is CustomerDeal =>
             !!deal &&
             typeof deal !== 'string' &&
+            !deal.deletedAt &&
             deal.tenantId === company.tenantId &&
             deal.organizationId === company.organizationId,
         ),
@@ -897,10 +874,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     )
   }
 
-  const peopleUnionScope = {
-    tenantId: company.tenantId ?? auth.tenantId ?? null,
-    organizationId: company.organizationId ?? resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
-  }
+  const peopleUnionScope = companyScope
   let relatedPeople: CompanyPersonUnionEntry[] = []
   if (includePeople) {
     relatedPeople = await recordAccess.filterRows(
@@ -1024,12 +998,26 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       .filter((value) => value.length > 0),
   )
   const { vocabulary } = await resolveDealStatusVocabulary(container, company.tenantId)
-  const activeDeals = deals.filter((deal) => isOpenDealStatus(deal.status, vocabulary))
-  const wonDeals = deals.filter((deal) => isWonDealStatus(deal.status, vocabulary))
-  const activeDealsValue = activeDeals.reduce((sum, deal) => sum + (parseDealAmount(deal.valueAmount) ?? 0), 0)
-  const ltvValue = wonDeals.length
-    ? wonDeals.reduce((sum, deal) => sum + (parseDealAmount(deal.valueAmount) ?? 0), 0)
-    : null
+  const visibleDeals = await recordAccess.projectRows(E.customers.customer_deal, deals.map((deal) => ({
+    id: deal.id,
+    status: deal.status,
+    closureOutcome: deal.closureOutcome ?? null,
+    valueAmount: deal.valueAmount,
+    valueCurrency: deal.valueCurrency,
+    ...(includeDeals ? {
+      title: deal.title,
+      pipelineStage: deal.pipelineStage,
+      pipelineId: deal.pipelineId ?? null,
+      pipelineStageId: deal.pipelineStageId ?? null,
+      probability: deal.probability,
+      expectedCloseAt: deal.expectedCloseAt?.toISOString() ?? null,
+      closedAt: deal.closedAt?.toISOString() ?? null,
+      ownerUserId: deal.ownerUserId,
+      source: deal.source,
+      createdAt: deal.createdAt.toISOString(),
+      updatedAt: deal.updatedAt.toISOString(),
+    } : {}),
+  })))
   const earliestInteractionTime = kpiInteractionRows.reduce<number | null>((earliest, interaction) => {
     const candidate = interaction.occurredAt ?? interaction.scheduledAt ?? interaction.createdAt
     const time = candidate instanceof Date ? candidate.getTime() : new Date(candidate).getTime()
@@ -1038,14 +1026,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     return Math.min(earliest, time)
   }, null)
   const companyKpis: Partial<CompanyDetailKpiSummary> = {
-    ...(view.deals ? {
-      activeDealsCount: activeDeals.length,
-      activeDealsValue: activeDeals.length ? activeDealsValue : null,
-      dealCurrency: pickDealCurrency(activeDeals) ?? pickDealCurrency(deals),
-      ltvValue,
-      ltvCurrency: pickDealCurrency(wonDeals),
-      completedDealsCount: wonDeals.length,
-    } : {}),
+    ...(view.deals ? summarizeCompanyDealKpis(visibleDeals, vocabulary) : {}),
     ...(view.activities ? { activityCount } : {}),
     ...(view.interactions ? {
       activityTrend,
@@ -1201,24 +1182,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     interactions: includeInteractions
       ? canonicalInteractions
       : [],
-      deals: includeDeals
-        ? deals.map((deal) => ({
-            id: deal.id,
-            title: deal.title,
-            status: deal.status,
-            pipelineStage: deal.pipelineStage,
-            pipelineId: deal.pipelineId ?? null,
-            pipelineStageId: deal.pipelineStageId ?? null,
-            valueAmount: deal.valueAmount,
-            valueCurrency: deal.valueCurrency,
-            probability: deal.probability,
-          expectedCloseAt: deal.expectedCloseAt ? deal.expectedCloseAt.toISOString() : null,
-          ownerUserId: deal.ownerUserId,
-          source: deal.source,
-          createdAt: deal.createdAt.toISOString(),
-          updatedAt: deal.updatedAt.toISOString(),
-        }))
-      : [],
+    deals: includeDeals ? visibleDeals : [],
     todos: includeTodos
       ? (
           interactionFlags.unified
@@ -1293,7 +1257,6 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   payload.profile = payload.profile
     ? await recordAccess.projectRecord(E.customers.customer_company_profile, payload.profile)
     : null
-  payload.deals = await recordAccess.projectRows(E.customers.customer_deal, payload.deals)
   payload.people = await recordAccess.projectRows(E.customers.customer_entity, payload.people)
   payload.interactions = await recordAccess.projectRows(E.customers.customer_interaction, payload.interactions)
 
@@ -1320,7 +1283,22 @@ const companyDetailQuerySchema = z.object({
     .describe('Comma-separated list of relations to include (addresses, comments, activities, interactions, deals, todos, people).'),
 }).passthrough()
 
+const dealBreakdownSchema = z.object({
+  totals: z.array(moneyInputSchema),
+  missingCurrencyCount: z.number().int().nonnegative(),
+})
+
 const companyDetailResponseSchema = z.object({
+  kpis: z.object({
+    activeDealsCount: z.number().int().optional(),
+    activeDealsValue: z.number().nullable().optional(),
+    dealCurrency: z.string().nullable().optional(),
+    activeDealsBreakdown: dealBreakdownSchema.optional(),
+    completedDealsCount: z.number().int().optional(),
+    ltvValue: z.number().nullable().optional(),
+    ltvCurrency: z.string().nullable().optional(),
+    ltvBreakdown: dealBreakdownSchema.optional(),
+  }).passthrough().optional(),
   interactionMode: z.enum(['canonical', 'legacy']),
   parentCompanyId: z.string().uuid().nullable(),
   parentCompany: companyRefSchema.nullable(),
@@ -1468,6 +1446,8 @@ const companyDetailResponseSchema = z.object({
       id: z.string().uuid(),
       title: z.string().nullable().optional(),
       status: z.string().nullable().optional(),
+      closureOutcome: z.enum(['won', 'lost']).nullable().optional(),
+      closedAt: z.string().datetime().nullable().optional(),
       pipelineStage: z.string().nullable().optional(),
       valueAmount: z.number().nullable().optional(),
       valueCurrency: z.string().nullable().optional(),

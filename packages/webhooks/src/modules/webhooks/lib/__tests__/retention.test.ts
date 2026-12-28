@@ -10,6 +10,7 @@ import {
   resetRetentionWindowWarnings,
 } from '@open-mercato/shared/lib/retention/windows'
 import {
+  clearExpiredWebhookPreviousSecretsBatch,
   DEFAULT_WEBHOOK_DELIVERIES_RETENTION_DAYS,
   DEFAULT_WEBHOOK_INGESTIONS_RETENTION_DAYS,
   deleteTerminalWebhookDeliveriesBatch,
@@ -25,7 +26,9 @@ import {
   WEBHOOK_INGESTIONS_TABLE,
   WEBHOOKS_MODULE_ID,
   WEBHOOKS_RETENTION_SCHEDULE_KEY,
+  WEBHOOKS_TABLE,
 } from '../retention'
+import { DEFAULT_WEBHOOK_SECRET_ROTATION_GRACE_MS } from '../secret-rotation'
 
 function createMockEm(execute: jest.Mock) {
   const transactional = jest.fn(async <T>(cb: (txEm: EntityManager) => Promise<T>) =>
@@ -47,7 +50,7 @@ describe('webhooks retention library', () => {
   })
 
   describe('environment window parsing', () => {
-    it('defaults both webhook tables to 30 days when unset or blank', () => {
+    it('defaults all webhook retention tables to 30 days when unset or blank', () => {
       expect(readWebhookDeliveriesRetentionDays({ env: {} })).toBe(DEFAULT_WEBHOOK_DELIVERIES_RETENTION_DAYS)
       expect(readWebhookDeliveriesRetentionDays({ env: { [WEBHOOK_DELIVERIES_RETENTION_ENV_VAR]: '  ' } })).toBe(30)
       expect(readWebhookIngestionsRetentionDays({ env: {} })).toBe(DEFAULT_WEBHOOK_INGESTIONS_RETENTION_DAYS)
@@ -167,17 +170,38 @@ describe('webhooks retention library', () => {
       expect(sql).not.toContain('webhook_inbound_receipts')
       expect(params).toEqual([cutoff, 250, cutoff])
     })
+
+    it('clears expired previous_secret values on webhooks past the rotation grace window', async () => {
+      const execute = jest.fn().mockResolvedValue({ affectedRows: 3 })
+      const now = new Date('2026-12-14T03:00:00.000Z')
+      const cutoff = new Date(now.getTime() - DEFAULT_WEBHOOK_SECRET_ROTATION_GRACE_MS)
+
+      const cleared = await clearExpiredWebhookPreviousSecretsBatch(
+        { execute } as unknown as EntityManager,
+        { cutoff, now, batchSize: 100 },
+      )
+
+      expect(cleared).toBe(3)
+      const [sql, params, mode] = execute.mock.calls[0] as [string, unknown[], string]
+      expect(mode).toBe('run')
+      expect(sql).toMatch(/update webhooks/i)
+      expect(sql).toMatch(/previous_secret = null/i)
+      expect(sql).toMatch(/previous_secret_set_at = null/i)
+      expect(params).toEqual([now, cutoff, 100, cutoff])
+    })
   })
 
   describe('pruneWebhooksOperationalData', () => {
-    it('runs both table rules with 30-day defaults, 500-row batches, and logs summary without ids or payloads', async () => {
+    it('runs all webhook retention rules with 30-day defaults, 500-row batches, and logs summary without ids or payloads', async () => {
       const execute = jest
         .fn()
         .mockResolvedValueOnce({ affectedRows: 4 })
         .mockResolvedValueOnce({ affectedRows: 3 })
+        .mockResolvedValueOnce({ affectedRows: 1 })
       const { em, transactional } = createMockEm(execute)
       const now = new Date('2026-12-14T03:00:00.000Z')
       const expectedCutoff = new Date(now.getTime() - 30 * DAY_MS)
+      const expectedSecretCutoff = new Date(now.getTime() - DEFAULT_WEBHOOK_SECRET_ROTATION_GRACE_MS)
       const info = jest.fn()
       const warn = jest.fn()
       const error = jest.fn()
@@ -191,11 +215,11 @@ describe('webhooks retention library', () => {
       })
 
       expect(result.moduleId).toBe(WEBHOOKS_MODULE_ID)
-      expect(result.totalAffected).toBe(7)
+      expect(result.totalAffected).toBe(8)
       expect(result.errors).toEqual([])
       expect(result.hasMore).toBe(false)
       expect(result.continuationQueued).toBe(false)
-      expect(transactional).toHaveBeenCalledTimes(2)
+      expect(transactional).toHaveBeenCalledTimes(3)
       expect(execute).toHaveBeenNthCalledWith(
         1,
         expect.stringContaining('delete from webhook_deliveries'),
@@ -208,7 +232,14 @@ describe('webhooks retention library', () => {
         [expectedCutoff, DEFAULT_RETENTION_BATCH_SIZE, expectedCutoff],
         'run',
       )
-      expect(info).toHaveBeenCalledTimes(2)
+      expect(execute).toHaveBeenNthCalledWith(
+        3,
+        expect.stringContaining('update webhooks'),
+        [now, expectedSecretCutoff, DEFAULT_RETENTION_BATCH_SIZE, expectedSecretCutoff],
+        'run',
+      )
+      expect(execute.mock.calls.some(([sql]) => String(sql).includes('webhook_inbound_receipts'))).toBe(false)
+      expect(info).toHaveBeenCalledTimes(3)
       expect(info.mock.calls[0]?.[1]).toMatchObject({
         moduleId: WEBHOOKS_MODULE_ID,
         table: WEBHOOK_DELIVERIES_TABLE,
@@ -225,10 +256,20 @@ describe('webhooks retention library', () => {
         affected: 3,
         continuationQueued: false,
       })
+      expect(info.mock.calls[2]?.[1]).toMatchObject({
+        moduleId: WEBHOOKS_MODULE_ID,
+        table: WEBHOOKS_TABLE,
+        cutoff: expectedSecretCutoff.toISOString(),
+        affected: 1,
+        continuationQueued: false,
+      })
     })
 
     it('honors 0 opt-off independently per table without opening a transaction for disabled rules', async () => {
-      const execute = jest.fn().mockResolvedValueOnce({ affectedRows: 2 })
+      const execute = jest
+        .fn()
+        .mockResolvedValueOnce({ affectedRows: 2 })
+        .mockResolvedValueOnce({ affectedRows: 0 })
       const { em, transactional } = createMockEm(execute)
 
       const result = await pruneWebhooksOperationalData({
@@ -241,7 +282,7 @@ describe('webhooks retention library', () => {
         logReport: false,
       })
 
-      expect(transactional).toHaveBeenCalledTimes(1)
+      expect(transactional).toHaveBeenCalledTimes(2)
       expect(result.results[0]).toMatchObject({
         table: WEBHOOK_DELIVERIES_TABLE,
         disabled: true,
@@ -254,6 +295,12 @@ describe('webhooks retention library', () => {
         disabled: false,
         windowDays: 15,
         affected: 2,
+        batches: 1,
+      })
+      expect(result.results[2]).toMatchObject({
+        table: WEBHOOKS_TABLE,
+        disabled: false,
+        affected: 0,
         batches: 1,
       })
     })
@@ -286,11 +333,12 @@ describe('webhooks retention library', () => {
       )
     })
 
-    it('isolates per-table failures so webhook_ingestions still prunes when webhook_deliveries fails', async () => {
+    it('isolates per-table failures so remaining rules still prune when webhook_deliveries fails', async () => {
       const execute = jest
         .fn()
         .mockRejectedValueOnce(new Error('deliveries lock timeout'))
         .mockResolvedValueOnce({ affectedRows: 5 })
+        .mockResolvedValueOnce({ affectedRows: 1 })
       const { em } = createMockEm(execute)
 
       const result = await pruneWebhooksOperationalData({
@@ -302,12 +350,16 @@ describe('webhooks retention library', () => {
 
       expect(result.errors).toHaveLength(1)
       expect(result.errors[0]?.table).toBe(WEBHOOK_DELIVERIES_TABLE)
-      expect(result.results).toHaveLength(1)
+      expect(result.results).toHaveLength(2)
       expect(result.results[0]).toMatchObject({
         table: WEBHOOK_INGESTIONS_TABLE,
         affected: 5,
       })
-      expect(result.totalAffected).toBe(5)
+      expect(result.results[1]).toMatchObject({
+        table: WEBHOOKS_TABLE,
+        affected: 1,
+      })
+      expect(result.totalAffected).toBe(6)
     })
   })
 

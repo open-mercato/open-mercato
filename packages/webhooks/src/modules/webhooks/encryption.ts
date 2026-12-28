@@ -6,6 +6,15 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     fields: [
       { field: 'secret' },
       { field: 'previous_secret' },
+      { field: 'custom_headers' },
+    ],
+  },
+  {
+    entityId: 'webhooks:webhook_delivery_entity',
+    fields: [
+      { field: 'payload' },
+      { field: 'response_body' },
+      { field: 'response_headers' },
     ],
   },
   {

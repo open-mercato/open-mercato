@@ -12,7 +12,7 @@ import { HealthRow } from './HealthRow'
 import { HealthStateBadge } from './HealthStateBadge'
 import { HEALTH_INDICATOR_LABEL_KEY, formatProbeAge } from './vocabulary'
 
-const RUNTIME_ORDER: HealthIndicatorId[] = ['mcp', 'opencode', 'opencodeMcp']
+const RUNTIME_ORDER: HealthIndicatorId[] = ['mcp']
 
 export type SystemHealthPanelProps = {
   indicators: readonly HealthIndicator[]
