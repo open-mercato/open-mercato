@@ -262,7 +262,10 @@ const createOfferCommand: CommandHandler<OfferCreateInput, { offerId: string }> 
   }),
 }
 
-const updateOfferCommand: CommandHandler<OfferUpdateInput, { offerId: string; updatedAt: string }> = {
+const updateOfferCommand: CommandHandler<
+  OfferUpdateInput,
+  { offerId: string; updatedAt: string; organizationId: string }
+> = {
   id: 'catalog.offers.update',
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
@@ -369,7 +372,11 @@ const updateOfferCommand: CommandHandler<OfferUpdateInput, { offerId: string; up
       tenantId: record.tenantId,
       action: 'updated',
     })
-    return { offerId: record.id, updatedAt: record.updatedAt.toISOString() }
+    return {
+      offerId: record.id,
+      updatedAt: record.updatedAt.toISOString(),
+      organizationId: record.organizationId,
+    }
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()

@@ -438,6 +438,36 @@ export async function decorateOffersWithDetails(
   })
 }
 
+export async function ensureOfferUpdateTargetInScope(
+  offerId: string,
+  ctx: CrudCtx,
+  translate: (key: string, fallback?: string) => string,
+): Promise<void> {
+  const currentOrg = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  if (currentOrg || ctx.auth?.isSuperAdmin === true) return
+  const scope = ctx.organizationScope
+  if (!scope) {
+    throw new CrudHttpError(400, {
+      error: translate('catalog.errors.organization_required', 'Organization context is required.'),
+    })
+  }
+  const allowedIds = scope.allowedIds
+  if (!Array.isArray(allowedIds)) return
+  const tenantId = ctx.auth?.tenantId ?? scope.tenantId ?? null
+  if (!tenantId) return
+  const em = ctx.container.resolve('em') as EntityManager
+  const row = await em.findOne(
+    CatalogOffer,
+    { id: offerId, tenantId, deletedAt: null },
+    { fields: ['id', 'organizationId'] },
+  )
+  if (row && !allowedIds.includes(row.organizationId)) {
+    throw new CrudHttpError(404, {
+      error: translate('api.errors.notFound', 'Catalog offer not found'),
+    })
+  }
+}
+
 const crud = makeCrudRoute({
   metadata: routeMetadata,
   orm: {
@@ -509,7 +539,11 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(offerUpdateSchema, raw ?? {}, ctx, translate)
+        const input = parseScopedCommandInput(offerUpdateSchema, raw ?? {}, ctx, translate, {
+          requireOrganization: false,
+        })
+        await ensureOfferUpdateTargetInScope(input.id, ctx, translate)
+        return input
       },
       response: ({ result }) => ({ ok: true, updatedAt: result?.updatedAt }),
     },

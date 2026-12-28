@@ -154,6 +154,9 @@ export function ChannelOfferForm({ channelId: lockedChannelId, offerId, mode }: 
   // Map of the loaded price-override id → its `updatedAt`, so deletes during the
   // offer save can send the price's own optimistic-lock version (#2332).
   const initialPriceVersionsRef = React.useRef<Map<string, string | null>>(new Map())
+  // Persisted organization of the loaded offer in edit mode, so saving the offer
+  // and its price overrides under "All organizations" keeps the offer's scope (#14718).
+  const offerOrganizationIdRef = React.useRef<string | null>(null)
   const [currentProductId, setCurrentProductId] = React.useState<string | null>(null)
   React.useEffect(() => {
     if (initialValues) {
@@ -290,10 +293,14 @@ export function ChannelOfferForm({ channelId: lockedChannelId, offerId, mode }: 
   }, [])
 
   React.useEffect(() => {
-    if (mode !== 'edit' || !offerId) return
+    if (mode !== 'edit' || !offerId) {
+      offerOrganizationIdRef.current = null
+      return
+    }
     const offerKey = offerId
     let cancelled = false
     async function loadOffer() {
+      offerOrganizationIdRef.current = null
       setLoading(true)
       setError(null)
       setIsNotFound(false)
@@ -308,6 +315,7 @@ export function ChannelOfferForm({ channelId: lockedChannelId, offerId, mode }: 
           if (!cancelled) setIsNotFound(true)
           return
         }
+        const loadedOrganizationId = resolveOfferOrganizationId(offer)
         const values = mapOfferToFormValues(offer, lockedChannelId)
         const pricePayload = await readApiResultOrThrow<PriceResponse>(
           `/api/catalog/prices?offerId=${encodeURIComponent(offer.id as string)}&pageSize=${MAX_LIST_PAGE_SIZE}`,
@@ -347,6 +355,7 @@ export function ChannelOfferForm({ channelId: lockedChannelId, offerId, mode }: 
           }
         }
         if (!cancelled) {
+          offerOrganizationIdRef.current = loadedOrganizationId
           setInitialValues(values)
           setProductSummary(preloadedSummary)
           setVariantPreviews(preloadedVariants)
@@ -619,6 +628,7 @@ export function ChannelOfferForm({ channelId: lockedChannelId, offerId, mode }: 
     })
     const deletedIds = Array.from(deletedIdSet)
     const deletedVersions = new Map(deletedIds.map((id) => [id, initialPriceVersionsRef.current.get(id) ?? null]))
+    const targetOrganizationId = mode === 'edit' ? offerOrganizationIdRef.current : null
     let savedId = offerId ?? null
     try {
       if (mode === 'create') {
@@ -627,9 +637,17 @@ export function ChannelOfferForm({ channelId: lockedChannelId, offerId, mode }: 
         })
         savedId = res?.result?.offerId ?? res?.result?.id ?? null
       } else if (offerId) {
-        await updateCrud('catalog/offers', { id: offerId, ...basePayload }, {
-          errorMessage: t('sales.channels.offers.errors.save', 'Failed to save offer.'),
-        })
+        await updateCrud(
+          'catalog/offers',
+          {
+            ...basePayload,
+            id: offerId,
+            ...(targetOrganizationId ? { organizationId: targetOrganizationId } : {}),
+          },
+          {
+            errorMessage: t('sales.channels.offers.errors.save', 'Failed to save offer.'),
+          },
+        )
         savedId = offerId
       }
     } catch (err) {
@@ -666,6 +684,7 @@ export function ChannelOfferForm({ channelId: lockedChannelId, offerId, mode }: 
         offerId: savedId,
         channelId,
         productId,
+        organizationId: targetOrganizationId,
       })
       initialPriceVersionsRef.current = collectPriceVersions(overrides)
     }
@@ -720,6 +739,17 @@ export function ChannelOfferForm({ channelId: lockedChannelId, offerId, mode }: 
       />
     </div>
   )
+}
+
+function resolveOfferOrganizationId(item: Record<string, unknown> | null | undefined): string | null {
+  if (!item) return null
+  if (typeof item.organizationId === 'string' && item.organizationId.trim().length > 0) {
+    return item.organizationId.trim()
+  }
+  if (typeof item.organization_id === 'string' && item.organization_id.trim().length > 0) {
+    return item.organization_id.trim()
+  }
+  return null
 }
 
 function mapOfferToFormValues(item: Record<string, unknown>, lockedChannelId?: string | null): OfferFormValues {
@@ -828,8 +858,9 @@ async function syncPriceOverrides(params: {
   offerId: string
   channelId: string
   productId: string
+  organizationId?: string | null
 }) {
-  const { overrides, deletedIds, deletedVersions, offerId, channelId, productId } = params
+  const { overrides, deletedIds, deletedVersions, offerId, channelId, productId, organizationId } = params
   for (const draft of overrides) {
     if (!draft.priceKindId || !draft.amount) continue
     const amount = Number(draft.amount)
@@ -840,6 +871,7 @@ async function syncPriceOverrides(params: {
       channelId,
       priceKindId: draft.priceKindId,
       currencyCode: draft.currencyCode ?? undefined,
+      ...(organizationId ? { organizationId } : {}),
     }
     if (draft.displayMode === 'including-tax') {
       payload.unitPriceGross = amount
