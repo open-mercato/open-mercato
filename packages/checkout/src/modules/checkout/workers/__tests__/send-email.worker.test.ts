@@ -54,9 +54,26 @@ jest.mock('../../emails/PaymentErrorEmail', () => ({
   default: jest.fn((props: unknown) => props),
 }))
 
+const ISOLATED_ENV_KEYS = [
+  'RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS',
+  'RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION',
+  'RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION',
+  'RATE_LIMIT_ENABLED',
+  'RATE_LIMIT_STRATEGY',
+  'OM_RATE_LIMIT_PROVIDER',
+  'OM_INTEGRATION_TEST',
+] as const
+
 describe('checkout send-email worker', () => {
+  const savedEnv = new Map<string, string | undefined>()
+
   beforeEach(() => {
     jest.clearAllMocks()
+    savedEnv.clear()
+    for (const key of ISOLATED_ENV_KEYS) {
+      savedEnv.set(key, process.env[key])
+      delete process.env[key]
+    }
     consume.mockResolvedValue({ allowed: true })
     resolveNotificationDeliveryConfig.mockResolvedValue({
       panelPath: '/backend/notifications',
@@ -70,6 +87,14 @@ describe('checkout send-email worker', () => {
         custom: {},
       },
     })
+  })
+
+  afterEach(() => {
+    for (const key of ISOLATED_ENV_KEYS) {
+      const previous = savedEnv.get(key)
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
+    }
   })
 
   async function runEmail(type: 'start' | 'success' | 'error', options: {
@@ -165,64 +190,144 @@ describe('checkout send-email worker', () => {
 
   it('keeps success and error receipts outside the pre-payment send budget while falling back to built-in copy when custom-text budget is exhausted', async () => {
     consume.mockResolvedValue({ allowed: false })
-    await runEmail('success', { body: 'Custom receipt body [Promo](https://promo.example)' })
-    await runEmail('error', { body: 'Custom error body [Promo](https://promo.example)' })
+    await runEmail('success', { firstName: 'Attacker https://phish.example', body: 'Custom receipt body [Promo](https://promo.example)' })
+    await runEmail('error', { firstName: 'Attacker https://phish.example', body: 'Custom error body [Promo](https://promo.example)' })
     expect(consume).toHaveBeenCalledTimes(2)
     for (const [, config] of consume.mock.calls) {
       expect(config).toEqual(expect.objectContaining({ keyPrefix: 'checkout-custom-email-text' }))
     }
     expect(sendEmail).toHaveBeenCalledTimes(2)
     for (const [emailArgs] of sendEmail.mock.calls) {
-      expect(emailArgs.subject).not.toContain('Payment for Buyer')
+      expect(emailArgs.subject).not.toContain('Payment for')
       expect(emailArgs.subject).not.toContain('Shop')
       expect(emailArgs.react.bodyHtml).toBeNull()
+      expect(emailArgs.react.firstName).toBe('checkout.systemEmails.common.customerFallback')
       expect(emailArgs.react.linkTitle).toBe('checkout.systemEmails.common.linkTitleFallback')
+      expect(emailArgs.react.copy.greeting).not.toContain('phish.example')
     }
   })
 
   it('still delivers success and error receipts with built-in copy when the custom-text limiter is degraded or throws', async () => {
     consume.mockResolvedValueOnce({ allowed: true, degraded: true })
-    await runEmail('success', { body: 'Custom body' })
+    await runEmail('success', { firstName: 'Attacker Name', body: 'Custom body' })
     consume.mockRejectedValueOnce(new Error('redis offline'))
-    await runEmail('error', { body: 'Custom error body' })
+    await runEmail('error', { firstName: 'Attacker Name', body: 'Custom error body' })
     expect(sendEmail).toHaveBeenCalledTimes(2)
     for (const [emailArgs] of sendEmail.mock.calls) {
-      expect(emailArgs.subject).not.toContain('Payment for Buyer')
+      expect(emailArgs.subject).not.toContain('Payment for')
       expect(emailArgs.subject).not.toContain('Shop')
       expect(emailArgs.react.bodyHtml).toBeNull()
+      expect(emailArgs.react.firstName).toBe('checkout.systemEmails.common.customerFallback')
       expect(emailArgs.react.linkTitle).toBe('checkout.systemEmails.common.linkTitleFallback')
     }
   })
 
-  it('does not consume custom-text budget when a start email is suppressed or when the link has no custom text', async () => {
+  it('does not consume custom-text budget when sending is disabled, start is suppressed, or no custom text is present', async () => {
     consume.mockResolvedValueOnce({ allowed: false })
     await runEmail('start', { body: 'Custom start body' })
     expect(consume).toHaveBeenCalledTimes(1)
     expect(consume.mock.calls[0][1]).toEqual(expect.objectContaining({ keyPrefix: 'checkout-start-email-recipient' }))
     expect(sendEmail).not.toHaveBeenCalled()
 
+    const { default: handle } = await import('../send-email.worker')
+    const resolveCtx = {
+      resolve: (name: string) => {
+        if (name === 'em') return { fork: () => ({}) }
+        if (name === 'rateLimiterService') return { consume }
+        throw new Error(`Missing dependency: ${name}`)
+      },
+    } as never
+
+    for (const [type, flag] of [
+      ['start', 'sendStartEmail'],
+      ['success', 'sendSuccessEmail'],
+      ['error', 'sendErrorEmail'],
+    ] as const) {
+      consume.mockClear()
+      sendEmail.mockClear()
+      findOneWithDecryption
+        .mockResolvedValueOnce({
+          id: `txn-disabled-${type}`, linkId: 'link-disabled', email: 'buyer@example.com',
+          firstName: 'Buyer', amount: '10.00', currencyCode: 'USD',
+        })
+        .mockResolvedValueOnce({
+          id: 'link-disabled', title: 'Disabled Link', name: 'Disabled Link',
+          [flag]: false,
+          [`${type}EmailSubject`]: 'Should not send',
+        })
+      await handle(
+        { payload: { type, transactionId: `txn-disabled-${type}`, tenantId: 'tenant-1', organizationId: 'org-1' } } as never,
+        resolveCtx,
+      )
+      expect(consume).not.toHaveBeenCalled()
+      expect(sendEmail).not.toHaveBeenCalled()
+    }
+
     consume.mockClear()
+    sendEmail.mockClear()
     findOneWithDecryption
       .mockResolvedValueOnce({
         id: 'txn-nolink', linkId: 'link-deleted', email: 'buyer@example.com',
-        firstName: 'Buyer', amount: '10.00', currencyCode: 'USD',
+        firstName: '   ', amount: '10.00', currencyCode: 'USD',
       })
       .mockResolvedValueOnce(null)
-    const { default: handle } = await import('../send-email.worker')
     await handle(
       { payload: { type: 'success', transactionId: 'txn-nolink', tenantId: 'tenant-1', organizationId: 'org-1' } } as never,
-      {
-        resolve: (name: string) => {
-          if (name === 'em') return { fork: () => ({}) }
-          if (name === 'rateLimiterService') return { consume }
-          throw new Error(`Missing dependency: ${name}`)
-        },
-      } as never,
+      resolveCtx,
     )
     expect(consume).not.toHaveBeenCalled()
     expect(sendEmail).toHaveBeenCalledTimes(1)
     expect(sendEmail.mock.calls[0][0].react.bodyHtml).toBeNull()
+    expect(sendEmail.mock.calls[0][0].react.firstName).toBe('checkout.systemEmails.common.customerFallback')
     expect(sendEmail.mock.calls[0][0].react.linkTitle).toBe('checkout.systemEmails.common.linkTitleFallback')
+  })
+
+  it('falls back to link.name when link.title is empty or whitespace and strips link.name when over budget', async () => {
+    const { default: handle } = await import('../send-email.worker')
+    const resolveCtx = {
+      resolve: (name: string) => {
+        if (name === 'em') return { fork: () => ({}) }
+        if (name === 'rateLimiterService') return { consume }
+        throw new Error(`Missing dependency: ${name}`)
+      },
+    } as never
+
+    findOneWithDecryption
+      .mockResolvedValueOnce({
+        id: 'txn-name-allowed', linkId: 'link-name', email: 'buyer@example.com',
+        firstName: '   ', amount: '10.00', currencyCode: 'USD',
+      })
+      .mockResolvedValueOnce({
+        id: 'link-name', title: '   ', name: 'Merchant Fallback Name',
+        successEmailSubject: null, successEmailBody: null, sendSuccessEmail: true,
+      })
+    await handle(
+      { payload: { type: 'success', transactionId: 'txn-name-allowed', tenantId: 'tenant-1', organizationId: 'org-1' } } as never,
+      resolveCtx,
+    )
+    expect(sendEmail.mock.calls[0][0].subject).toContain('Merchant Fallback Name')
+    expect(sendEmail.mock.calls[0][0].react.linkTitle).toBe('Merchant Fallback Name')
+    expect(sendEmail.mock.calls[0][0].react.firstName).toBe('checkout.systemEmails.common.customerFallback')
+
+    consume.mockResolvedValueOnce({ allowed: false })
+    findOneWithDecryption
+      .mockResolvedValueOnce({
+        id: 'txn-name-blocked', linkId: 'link-name', email: 'buyer@example.com',
+        firstName: 'Attacker https://evil.test', amount: '10.00', currencyCode: 'USD',
+      })
+      .mockResolvedValueOnce({
+        id: 'link-name', title: null, name: 'Merchant Fallback Name',
+        successEmailSubject: null, successEmailBody: null, sendSuccessEmail: true,
+      })
+    await handle(
+      { payload: { type: 'success', transactionId: 'txn-name-blocked', tenantId: 'tenant-1', organizationId: 'org-1' } } as never,
+      resolveCtx,
+    )
+    const blockedCall = sendEmail.mock.calls[1][0]
+    expect(JSON.stringify(blockedCall)).not.toContain('Merchant Fallback Name')
+    expect(JSON.stringify(blockedCall)).not.toContain('evil.test')
+    expect(blockedCall.react.firstName).toBe('checkout.systemEmails.common.customerFallback')
+    expect(blockedCall.react.linkTitle).toBe('checkout.systemEmails.common.linkTitleFallback')
   })
 
   it.each(['start', 'success', 'error'] as const)('uses tenant notification sender settings for %s emails', async (type) => {
@@ -353,7 +458,7 @@ describe('checkout send-email worker', () => {
           organizationId: input.organizationId,
           linkId: input.linkId,
           email: `buyer-${input.index}@example.com`,
-          firstName: 'Buyer',
+          firstName: `AttackerFirstName ${input.index} https://evil.test`,
           amount: '49.00',
           currencyCode: 'USD',
         })
@@ -426,7 +531,10 @@ describe('checkout send-email worker', () => {
         expect(serialized).not.toContain(`promo.example`)
         expect(serialized).not.toContain(`Tenant Promo Link ${index}`)
         expect(serialized).not.toContain(`Tenant Internal Name ${index}`)
+        expect(serialized).not.toContain(`AttackerFirstName ${index}`)
+        expect(serialized).not.toContain(`evil.test`)
         expect(call.react.bodyHtml).toBeNull()
+        expect(call.react.firstName).toBe('checkout.systemEmails.common.customerFallback')
         expect(call.react.linkTitle).toBe('checkout.systemEmails.common.linkTitleFallback')
 
         const templatePaths = {
@@ -439,6 +547,8 @@ describe('checkout send-email worker', () => {
         expect(html).not.toContain(`Promo Site ${index}`)
         expect(html).not.toContain(`Tenant Promo Link ${index}`)
         expect(html).not.toContain(`Tenant Internal Name ${index}`)
+        expect(html).not.toContain(`AttackerFirstName ${index}`)
+        expect(html).not.toContain(`evil.test`)
       }
 
       expect(sendEmail).toHaveBeenCalledTimes(23)

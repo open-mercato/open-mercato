@@ -1,5 +1,6 @@
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import * as rateLimitConfig from '@open-mercato/shared/lib/ratelimit/config'
+import * as telemetryRuntime from '@open-mercato/shared/lib/telemetry/runtime'
 import { RateLimiterMemory } from 'rate-limiter-flexible'
 import {
   CHECKOUT_CUSTOM_EMAIL_TEXT_BUDGET_DEFAULTS,
@@ -11,13 +12,19 @@ jest.mock('ioredis', () => ({
   default: jest.fn().mockImplementation(() => ({ on: jest.fn(), disconnect: jest.fn() })),
 }))
 
+const ISOLATED_ENV_KEYS = [
+  'RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS',
+  'RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION',
+  'RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION',
+  'RATE_LIMIT_ENABLED',
+  'RATE_LIMIT_STRATEGY',
+  'OM_RATE_LIMIT_PROVIDER',
+  'OM_INTEGRATION_TEST',
+] as const
+
 describe('checkout custom email text budget', () => {
   const scope = { tenantId: 'tenant-1' }
-  const savedEnv = {
-    points: process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS,
-    duration: process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION,
-    blockDuration: process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION,
-  }
+  const savedEnv = new Map<string, string | undefined>()
 
   function containerFor(service: Pick<RateLimiterService, 'consume'> & { sharedEnabled?: boolean }) {
     return { resolve: <T,>() => service as T }
@@ -27,14 +34,21 @@ describe('checkout custom email text budget', () => {
     return new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'test', trustProxyDepth: 0 })
   }
 
+  beforeEach(() => {
+    savedEnv.clear()
+    for (const key of ISOLATED_ENV_KEYS) {
+      savedEnv.set(key, process.env[key])
+      delete process.env[key]
+    }
+  })
+
   afterEach(() => {
     jest.restoreAllMocks()
-    if (savedEnv.points === undefined) delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS
-    else process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS = savedEnv.points
-    if (savedEnv.duration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION
-    else process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION = savedEnv.duration
-    if (savedEnv.blockDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION
-    else process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION = savedEnv.blockDuration
+    for (const key of ISOLATED_ENV_KEYS) {
+      const previous = savedEnv.get(key)
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
+    }
   })
 
   it('allows up to the default daily tenant budget and blocks further custom text while isolating other tenants', async () => {
@@ -46,7 +60,14 @@ describe('checkout custom email text budget', () => {
     expect(await consumeCustomEmailTextBudget(container, { tenantId: 'tenant-2' })).toBe(true)
   })
 
-  it('honors RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS including zero', async () => {
+  it('rejects empty or whitespace-only tenant IDs', async () => {
+    const consume = jest.fn().mockResolvedValue({ allowed: true })
+    expect(await consumeCustomEmailTextBudget(containerFor({ consume }), { tenantId: '' })).toBe(false)
+    expect(await consumeCustomEmailTextBudget(containerFor({ consume }), { tenantId: '   ' })).toBe(false)
+    expect(consume).not.toHaveBeenCalled()
+  })
+
+  it('honors RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_{POINTS|DURATION|BLOCK_DURATION} including zero', async () => {
     const container = containerFor(createLimiter())
     process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS = '2'
     expect(await consumeCustomEmailTextBudget(container, scope)).toBe(true)
@@ -55,6 +76,18 @@ describe('checkout custom email text budget', () => {
 
     process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS = '0'
     expect(await consumeCustomEmailTextBudget(container, { tenantId: 'tenant-zero' })).toBe(false)
+
+    process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS = '5'
+    process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION = '1800'
+    process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION = '600'
+    const consume = jest.fn().mockResolvedValue({ allowed: true })
+    expect(await consumeCustomEmailTextBudget(containerFor({ consume }), scope)).toBe(true)
+    expect(consume).toHaveBeenCalledWith('tenant-1', expect.objectContaining({
+      points: 5,
+      duration: 1800,
+      blockDuration: 600,
+      keyPrefix: 'checkout-custom-email-text',
+    }))
   })
 
   it('fails closed on custom text during Redis outages without using the in-memory insurance fallback', async () => {
@@ -83,13 +116,25 @@ describe('checkout custom email text budget', () => {
     expect(await consumeCustomEmailTextBudget(containerFor(new RateLimiterService(config)), scope)).toBe(false)
   })
 
-  it('honors an explicitly disabled global limiter even when strategy is Redis or points is zero', async () => {
+  it('honors an explicitly disabled global limiter even when strategy is Redis, points is zero, or limiter is missing', async () => {
+    const reportSpy = jest.spyOn(telemetryRuntime, 'reportTelemetryError')
     const config = { enabled: false, strategy: 'redis' as const, keyPrefix: 'test', trustProxyDepth: 0 }
     jest.spyOn(rateLimitConfig, 'readRateLimitConfig').mockReturnValue(config)
     expect(await consumeCustomEmailTextBudget(containerFor(new RateLimiterService(config)), scope)).toBe(true)
 
     process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS = '0'
     expect(await consumeCustomEmailTextBudget(containerFor(new RateLimiterService(config)), scope)).toBe(true)
+
+    process.env.RATE_LIMIT_ENABLED = 'false'
+    process.env.RATE_LIMIT_STRATEGY = 'invalid-unused-strategy'
+    expect(await consumeCustomEmailTextBudget({
+      hasRegistration: () => false,
+      resolve: () => { throw new Error('should not resolve') },
+    }, scope)).toBe(true)
+    expect(await consumeCustomEmailTextBudget({
+      resolve: () => { throw new Error('missing rateLimiterService') },
+    }, scope)).toBe(true)
+    expect(reportSpy).not.toHaveBeenCalled()
   })
 
   it('requires shared enforcement for an explicitly selected shared provider even when legacy strategy is memory', async () => {
@@ -173,7 +218,11 @@ describe('checkout custom email text budget', () => {
     }
   })
 
-  it('fails closed on custom text when rateLimiterService is missing, degraded, or throws', async () => {
+  it('fails closed on custom text when rateLimiterService is missing, degraded, or throws, even if telemetry throws', async () => {
+    jest.spyOn(telemetryRuntime, 'getTelemetryRuntime').mockReturnValue({
+      reportError: () => { throw new Error('telemetry sink exploded') },
+    } as never)
+
     expect(await consumeCustomEmailTextBudget({
       hasRegistration: () => false,
       resolve: () => { throw new Error('should not resolve') },

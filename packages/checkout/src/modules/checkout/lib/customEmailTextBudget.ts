@@ -1,7 +1,11 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { readEndpointRateLimitConfig, readRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  readEndpointRateLimitConfig,
+  readRateLimitConfig,
+  readRateLimitEnabled,
+} from '@open-mercato/shared/lib/ratelimit/config'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('checkout').child({ component: 'custom-email-text-budget' })
 
@@ -20,7 +24,7 @@ function readGlobalRateLimitConfigSafe(tenantId: string): ReturnType<typeof read
   try {
     return readRateLimitConfig()
   } catch (error) {
-    getTelemetryRuntime()?.reportError(error, {
+    reportTelemetryError(error, {
       module: 'checkout',
       code: 'checkout.custom_email_text_budget_config_failed',
     })
@@ -32,22 +36,16 @@ function readGlobalRateLimitConfigSafe(tenantId: string): ReturnType<typeof read
   }
 }
 
-function resolveOptionalRateLimiter(container: RateLimiterContainer, tenantId: string): RateLimiterService | null {
+function resolveOptionalRateLimiter(
+  container: RateLimiterContainer,
+): { service: RateLimiterService | null; error?: unknown } {
   if (typeof container.hasRegistration === 'function' && !container.hasRegistration('rateLimiterService')) {
-    return null
+    return { service: null }
   }
   try {
-    return container.resolve<RateLimiterService | undefined>('rateLimiterService') ?? null
+    return { service: container.resolve<RateLimiterService | undefined>('rateLimiterService') ?? null }
   } catch (error) {
-    getTelemetryRuntime()?.reportError(error, {
-      module: 'checkout',
-      code: 'checkout.custom_email_text_budget_resolve_failed',
-    })
-    logger.warn('Checkout custom email text budget limiter is not registered; falling back to built-in email copy', {
-      tenantId,
-      err: error,
-    })
-    return null
+    return { service: null, error }
   }
 }
 
@@ -55,17 +53,29 @@ export async function consumeCustomEmailTextBudget(
   container: RateLimiterContainer,
   scope: { tenantId: string },
 ): Promise<boolean> {
+  const tenantId = typeof scope.tenantId === 'string' ? scope.tenantId.trim() : ''
+  if (!tenantId) {
+    return false
+  }
+
   const budget = readEndpointRateLimitConfig(
     'CHECKOUT_CUSTOM_EMAIL_TEXT',
     CHECKOUT_CUSTOM_EMAIL_TEXT_BUDGET_DEFAULTS,
   )
 
-  const rateLimiter = resolveOptionalRateLimiter(container, scope.tenantId)
+  const resolved = resolveOptionalRateLimiter(container)
+  const rateLimiter = resolved.service
   if (!rateLimiter) {
-    const globalConfig = readGlobalRateLimitConfigSafe(scope.tenantId)
-    if (globalConfig && !globalConfig.enabled) return true
+    if (!readRateLimitEnabled()) return true
+    if (resolved.error !== undefined) {
+      reportTelemetryError(resolved.error, {
+        module: 'checkout',
+        code: 'checkout.custom_email_text_budget_resolve_failed',
+      })
+    }
     logger.warn('Checkout custom email text budget limiter is unavailable; falling back to built-in email copy', {
-      tenantId: scope.tenantId,
+      tenantId,
+      ...(resolved.error !== undefined ? { err: resolved.error } : {}),
     })
     return false
   }
@@ -73,7 +83,7 @@ export async function consumeCustomEmailTextBudget(
   let requireShared = rateLimiter.sharedEnabled === true
   let globalEnabled = true
   if (!requireShared) {
-    const globalConfig = readGlobalRateLimitConfigSafe(scope.tenantId)
+    const globalConfig = readGlobalRateLimitConfigSafe(tenantId)
     if (!globalConfig) return false
     globalEnabled = globalConfig.enabled
     requireShared = !globalConfig.providerId && globalConfig.enabled && globalConfig.strategy === 'redis'
@@ -84,21 +94,21 @@ export async function consumeCustomEmailTextBudget(
   }
 
   try {
-    const result = await rateLimiter.consume(scope.tenantId, { ...budget, requireShared })
+    const result = await rateLimiter.consume(tenantId, { ...budget, requireShared })
     if (result.degraded) {
       logger.warn('Checkout custom email text budget limiter is degraded; falling back to built-in email copy', {
-        tenantId: scope.tenantId,
+        tenantId,
       })
       return false
     }
     return result.allowed
   } catch (error) {
-    getTelemetryRuntime()?.reportError(error, {
+    reportTelemetryError(error, {
       module: 'checkout',
       code: 'checkout.custom_email_text_budget_consume_failed',
     })
     logger.warn('Checkout custom email text budget check failed; falling back to built-in email copy', {
-      tenantId: scope.tenantId,
+      tenantId,
       err: error,
     })
     return false

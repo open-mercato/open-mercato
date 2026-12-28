@@ -142,7 +142,10 @@ export default async function handle(job: QueuedJob<CheckoutEmailJob>, ctx: Hand
   }, undefined, { organizationId: payload.organizationId, tenantId: payload.tenantId })
 
   const transactionId = transaction.id
-  const firstName = normalizeVariable(transaction.firstName ?? t('checkout.systemEmails.common.customerFallback'))
+  const defaultFirstName = normalizeVariable(t('checkout.systemEmails.common.customerFallback'))
+  const customFirstName = typeof transaction.firstName === 'string'
+    ? normalizeVariable(transaction.firstName) || null
+    : null
   const defaultLinkTitle = normalizeVariable(t('checkout.systemEmails.common.linkTitleFallback'))
   const customLinkTitle = [link?.title, link?.name]
     .map((value) => (typeof value === 'string' ? normalizeVariable(value) : ''))
@@ -169,21 +172,22 @@ export default async function handle(job: QueuedJob<CheckoutEmailJob>, ctx: Hand
     subjectField: string | null | undefined,
     bodyField: string | null | undefined,
     buildDefaultSubject: (resolvedLinkTitle: string) => string,
-  ): Promise<{ subject: string; bodyHtml: string | null; linkTitle: string }> {
+  ): Promise<{ subject: string; bodyHtml: string | null; firstName: string; linkTitle: string }> {
     const normalizedSubjectField = typeof subjectField === 'string' && subjectField.trim().length > 0
       ? subjectField
       : null
     const normalizedBodyField = typeof bodyField === 'string' && bodyField.trim().length > 0
       ? bodyField
       : null
-    const hasCustomText = Boolean(normalizedSubjectField || normalizedBodyField || customLinkTitle)
+    const hasCustomText = Boolean(normalizedSubjectField || normalizedBodyField || customLinkTitle || customFirstName)
     const allowCustomText = hasCustomText
       ? await consumeCustomEmailTextBudget(ctx, { tenantId: payload.tenantId })
       : false
 
+    const resolvedFirstName = allowCustomText && customFirstName ? customFirstName : defaultFirstName
     const resolvedLinkTitle = allowCustomText && customLinkTitle ? customLinkTitle : defaultLinkTitle
     const variables: Record<string, string> = {
-      firstName,
+      firstName: resolvedFirstName,
       amount,
       currencyCode,
       linkTitle: resolvedLinkTitle,
@@ -205,7 +209,7 @@ export default async function handle(job: QueuedJob<CheckoutEmailJob>, ctx: Hand
         .map((part) => part.startsWith('<') ? part : interpolateVariables(part, escapedVariables))
         .join('')
       : null
-    return { subject, bodyHtml, linkTitle: resolvedLinkTitle }
+    return { subject, bodyHtml, firstName: resolvedFirstName, linkTitle: resolvedLinkTitle }
   }
 
   if (payload.type === 'start') {
@@ -216,7 +220,7 @@ export default async function handle(job: QueuedJob<CheckoutEmailJob>, ctx: Hand
       tenantId: payload.tenantId,
       organizationId: payload.organizationId,
     })) return
-    const { subject, bodyHtml, linkTitle } = await resolveEmailContent(
+    const { subject, bodyHtml, firstName, linkTitle } = await resolveEmailContent(
       link?.startEmailSubject,
       link?.startEmailBody,
       (resolvedLinkTitle) => t('checkout.systemEmails.start.subject', 'Payment initiated - {linkTitle}', { linkTitle: resolvedLinkTitle }),
@@ -245,7 +249,7 @@ export default async function handle(job: QueuedJob<CheckoutEmailJob>, ctx: Hand
     })
   } else if (payload.type === 'success') {
     if (link?.sendSuccessEmail === false) return
-    const { subject, bodyHtml, linkTitle } = await resolveEmailContent(
+    const { subject, bodyHtml, firstName, linkTitle } = await resolveEmailContent(
       link?.successEmailSubject,
       link?.successEmailBody,
       (resolvedLinkTitle) => t('checkout.systemEmails.success.subject', 'Payment successful - {linkTitle}', { linkTitle: resolvedLinkTitle }),
@@ -276,7 +280,7 @@ export default async function handle(job: QueuedJob<CheckoutEmailJob>, ctx: Hand
     })
   } else if (payload.type === 'error') {
     if (link?.sendErrorEmail === false) return
-    const { subject, bodyHtml, linkTitle } = await resolveEmailContent(
+    const { subject, bodyHtml, firstName, linkTitle } = await resolveEmailContent(
       link?.errorEmailSubject,
       link?.errorEmailBody,
       (resolvedLinkTitle) => t('checkout.systemEmails.error.subject', 'Payment failed - {linkTitle}', { linkTitle: resolvedLinkTitle }),

@@ -114,7 +114,13 @@ describe('checkout distributed-budget CI configuration', () => {
 
 describeWithRedis('checkout email dispatch with real shared Redis', () => {
   const scope = { tenantId: 'tenant-one', organizationId: 'org-one' }
-  const previousEnvironment = { redis: process.env.REDIS_URL, queue: process.env.QUEUE_STRATEGY }
+  const previousEnvironment = {
+    redis: process.env.REDIS_URL,
+    queue: process.env.QUEUE_STRATEGY,
+    customTextPoints: process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS,
+    customTextDuration: process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION,
+    customTextBlockDuration: process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION,
+  }
   let proxy: Awaited<ReturnType<typeof startProxy>>
   let redis: Redis
   let services: RateLimiterService[]
@@ -130,6 +136,9 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
     prefix = 'checkout-budget-' + randomUUID()
     process.env.REDIS_URL = redisUrl
     process.env.QUEUE_STRATEGY = 'local'
+    delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS
+    delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION
+    delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION
     redis = new Redis(redisUrl!, { maxRetriesPerRequest: 1 })
     await redis.ping()
     proxy = await startProxy(redisUrl!)
@@ -168,11 +177,18 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
       else process.env.REDIS_URL = previousEnvironment.redis
       if (previousEnvironment.queue === undefined) delete process.env.QUEUE_STRATEGY
       else process.env.QUEUE_STRATEGY = previousEnvironment.queue
+      if (previousEnvironment.customTextPoints === undefined) delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS
+      else process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS = previousEnvironment.customTextPoints
+      if (previousEnvironment.customTextDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION
+      else process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION = previousEnvironment.customTextDuration
+      if (previousEnvironment.customTextBlockDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION
+      else process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION = previousEnvironment.customTextBlockDuration
     }
   })
 
   function fixture(type: CheckoutEmailJob['type'], options: {
     email?: string
+    firstName?: string
     linkId?: string
     tenantId?: string
     organizationId?: string
@@ -186,7 +202,10 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
     const transactionId = randomUUID()
     mockTransactions.set(transactionId, {
       id: transactionId, linkId, tenantId, organizationId,
-      email: options.email ?? 'Buyer@Example.com', firstName: 'Buyer', amount: '10.00', currencyCode: 'USD',
+      email: options.email ?? 'Buyer@Example.com',
+      firstName: options.firstName ?? 'Buyer',
+      amount: '10.00',
+      currencyCode: 'USD',
     })
     mockLinks.set(linkId, {
       id: linkId,
@@ -238,11 +257,13 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
     expect(mockQueues).toHaveLength(0)
     await dispatch(0, fixture('success', {
+      firstName: 'Outage Attacker https://evil.test',
       title: 'Outage Promo Title',
       customSubject: 'Outage Custom Receipt Subject',
       customBody: 'Outage Custom Receipt Body',
     }))
     await dispatch(1, fixture('error', {
+      firstName: 'Outage Attacker https://evil.test',
       title: 'Outage Error Title',
       customSubject: 'Outage Custom Error Subject',
       customBody: 'Outage Custom Error Body',
@@ -256,6 +277,9 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
       expect(html).not.toContain('Outage Custom')
       expect(html).not.toContain('Outage Promo Title')
       expect(html).not.toContain('Outage Error Title')
+      expect(html).not.toContain('Outage Attacker')
+      expect(html).not.toContain('evil.test')
+      expect(html).toContain('checkout.systemEmails.common.customerFallback')
       expect(html).toContain('checkout.systemEmails.common.linkTitleFallback')
     }
   })
@@ -266,6 +290,7 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
       const type = types[index % types.length]
       await dispatch(index % 2, fixture(type, {
         email: `buyer-${index}@example.com`,
+        firstName: `AttackerName ${index} https://evil.test`,
         linkId: `link-${index % 4}`,
         organizationId: `org-${index % 2}`,
         title: `Promo Title ${index}`,
@@ -282,6 +307,7 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
       const index = 20 + offset
       await dispatch(offset % 2, fixture(types[offset], {
         email: `buyer-${index}@example.com`,
+        firstName: `AttackerName ${index} https://evil.test`,
         linkId: `link-over-${offset}`,
         organizationId: `org-${offset % 2}`,
         title: `Promo Title ${index}`,
@@ -294,6 +320,9 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
       expect(sent.subject).not.toContain(`Promo Title ${index}`)
       expect(html).not.toContain(`Promo Body ${index}`)
       expect(html).not.toContain(`Promo Title ${index}`)
+      expect(html).not.toContain(`AttackerName ${index}`)
+      expect(html).not.toContain('evil.test')
+      expect(html).toContain('checkout.systemEmails.common.customerFallback')
       expect(html).toContain('checkout.systemEmails.common.linkTitleFallback')
     }
 
