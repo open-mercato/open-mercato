@@ -8,7 +8,11 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryption(...args),
 }))
 
-import { WorkflowBusinessKeyHeldError, reopenWorkflowInstance } from '../business-key-ownership'
+import {
+  WorkflowBusinessKeyHeldError,
+  WorkflowInstanceStatusChangedError,
+  reopenWorkflowInstance,
+} from '../business-key-ownership'
 import type { WorkflowInstance } from '../../data/entities'
 import { registerTelemetryRuntime, type TelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
@@ -35,6 +39,9 @@ function makeInstance(overrides: Record<string, unknown> = {}) {
     organizationId: 'org-1',
     workflowId: 'wf-1',
     businessKey: 'order:42',
+    retryCount: 0,
+    waitVersion: 2,
+    deletedAt: null,
     ...overrides,
   } as unknown as WorkflowInstance
 }
@@ -43,6 +50,7 @@ function makeEm() {
   const em = {
     flush: jest.fn(async () => undefined),
     refresh: jest.fn(async () => undefined),
+    nativeUpdate: jest.fn(async () => 1),
     transactional: jest.fn(async (work: (trx: unknown) => Promise<unknown>) => work(em)),
   }
   return em
@@ -114,6 +122,48 @@ describe('reopenWorkflowInstance', () => {
 
     expect(order).toEqual(['reopen', 'flush', 'audit'])
     expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(em.nativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        id: 'run-a',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        status: 'FAILED',
+        deletedAt: null,
+        retryCount: 0,
+        waitVersion: 2,
+      }),
+      expect.objectContaining({ status: 'RUNNING' }),
+    )
+  })
+
+  test('refuses with WorkflowInstanceStatusChangedError when the conditional update claims 0 rows', async () => {
+    const em = makeEm()
+    em.nativeUpdate.mockResolvedValueOnce(0)
+    const reopen = jest.fn()
+    const audit = jest.fn(async () => undefined)
+    const instance = makeInstance()
+
+    await expect(
+      reopenWorkflowInstance(em as never, instance, { expectedStatus: 'FAILED', reopen, audit }),
+    ).rejects.toBeInstanceOf(WorkflowInstanceStatusChangedError)
+
+    expect(reopen).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+    expect(audit).not.toHaveBeenCalled()
+    expect(em.refresh).not.toHaveBeenCalled()
+    expect(instance.status).toBe('FAILED')
+  })
+
+  test('does not run a conditional status claim for a non-terminal status when expectedStatus is omitted', async () => {
+    const em = makeEm()
+    const reopen = jest.fn()
+
+    await reopenWorkflowInstance(em as never, makeInstance({ status: 'RUNNING' }), { reopen })
+
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(reopen).toHaveBeenCalledTimes(1)
+    expect(em.flush).toHaveBeenCalledTimes(1)
   })
 
   test('turns a racing unique violation into the domain conflict and restores the instance', async () => {

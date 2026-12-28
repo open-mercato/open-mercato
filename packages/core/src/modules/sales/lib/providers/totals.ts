@@ -12,6 +12,10 @@ import {
   getShippingProvider,
   normalizeProviderSettings,
 } from './registry'
+import {
+  sanitizeProviderAdjustmentMetadata,
+  sanitizeProviderSettings,
+} from './sanitization'
 import type {
   PaymentMethodContext,
   ProviderAdjustment,
@@ -141,7 +145,7 @@ function normalizeAdjustments(params: {
       amountGross: decimalToNumber(amountGross),
       amountGrossExact: decimalToString(amountGross),
       currencyCode: (adj.currencyCode || params.currencyCode || '').toUpperCase() || params.currencyCode,
-      metadata: adj.metadata ?? null,
+      metadata: sanitizeProviderAdjustmentMetadata(params.calculatorKey, adj.metadata),
       position: 10_000 + index,
     }
   })
@@ -193,7 +197,10 @@ function applyProviderResult(
     amountDecimalPlaces,
   })
   if (result.metadata) {
-    next.metadata = mergeMetadata(next.metadata, calculatorKey, result.metadata)
+    const sanitizedResultMetadata = sanitizeProviderAdjustmentMetadata(calculatorKey, result.metadata)
+    if (sanitizedResultMetadata) {
+      next.metadata = mergeMetadata(next.metadata, calculatorKey, sanitizedResultMetadata)
+    }
   }
   return next
 }
@@ -240,9 +247,10 @@ export function ensureProviderTotalsCalculator() {
             amountDecimalPlaces: context.amountDecimalPlaces,
           })
         } else {
-          const rawSettings = extractProviderSettings(shippingMethod)
-          const settings =
+          const rawSettings = sanitizeProviderSettings('shipping', provider.key, extractProviderSettings(shippingMethod))
+          const normalizedSettings =
             normalizeProviderSettings('shipping', provider.key, rawSettings) ?? rawSettings ?? {}
+          const settings = sanitizeProviderSettings('shipping', provider.key, normalizedSettings) ?? {}
           const metrics = computeMetrics(working.lines)
           let result = await provider.calculate({
             method: shippingMethod,
@@ -325,9 +333,10 @@ export function ensureProviderTotalsCalculator() {
           })
         } else {
           runningAdjustments = withoutPrefix(runningAdjustments, PAYMENT_PREFIX)
-          const rawSettings = extractProviderSettings(paymentMethod)
-          const settings =
+          const rawSettings = sanitizeProviderSettings('payment', provider.key, extractProviderSettings(paymentMethod))
+          const normalizedSettings =
             normalizeProviderSettings('payment', provider.key, rawSettings) ?? rawSettings ?? {}
+          const settings = sanitizeProviderSettings('payment', provider.key, normalizedSettings) ?? {}
           let result = await provider.calculate({
             method: paymentMethod,
             settings,

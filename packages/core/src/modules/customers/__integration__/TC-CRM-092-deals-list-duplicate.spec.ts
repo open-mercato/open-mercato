@@ -34,6 +34,7 @@ type DealListItem = {
   owner_user_id?: string | null;
 };
 
+const exactAmount = '25.123456789012345678';
 const stamp = Date.now();
 const dealTitle = `QA TC-CRM-092 Deal ${stamp}`;
 const copyTitle = `${dealTitle} (copy)`;
@@ -73,7 +74,7 @@ test.describe('TC-CRM-092: Deals list duplicate row action', () => {
       pipelineId,
       pipelineStageId: stageId,
       status: 'open',
-      valueAmount: 4200,
+      valueAmount: exactAmount,
       valueCurrency: 'USD',
       ownerUserId,
     });
@@ -138,7 +139,7 @@ test.describe('TC-CRM-092: Deals list duplicate row action', () => {
     expect(copy.status).toBe('open');
     expect(copy.pipeline_id).toBe(pipelineId);
     expect(copy.pipeline_stage_id).toBe(stageId);
-    expect(Number(copy.value_amount)).toBe(4200);
+    expect(copy.value_amount).toBe(exactAmount);
     expect(copy.value_currency).toBe('USD');
     expect(copy.owner_user_id).toBe(ownerUserId);
   });

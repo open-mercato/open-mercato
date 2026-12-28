@@ -1,3 +1,6 @@
+import { reportErrorSafely } from '../../../../lib/report-error-safely'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 /**
  * Workflow Definition Test-Step API (spec §3.6 mock-first dry run)
  *
@@ -34,9 +37,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId, isWorkflowUuid } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter, resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { WorkflowDefinition, type WorkflowInstance } from '../../../../data/entities'
 import { testWorkflowStepInputSchema } from '../../../../data/validators'
 import { getActivityType } from '../../../../lib/activity-registry'
@@ -87,15 +90,14 @@ type ResolvedDefinitionRef = {
  */
 export async function POST(
   request: NextRequest,
-  context: RouteContext,
+  context: RouteContext & WorkflowRouteAuth,
 ) {
   try {
     const params = await context.params
+    if (!isWorkflowUuid(params.id) && !params.id.startsWith('code:')) return NextResponse.json({ error: 'Invalid workflow ID' }, { status: 400 })
     const container = await createRequestContainer()
-    const em = container.resolve('em') as {
-      findOne: (entity: unknown, where: Record<string, unknown>) => Promise<unknown>
-    }
-    const auth = await getAuthFromRequest(request)
+    const em = container.resolve<import('@mikro-orm/postgresql').EntityManager>('em')
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth || !auth.sub) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -103,7 +105,7 @@ export async function POST(
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth) ?? null
 
     if (!tenantId) {
       return NextResponse.json({ error: 'Missing tenant context' }, { status: 400 })
@@ -126,7 +128,7 @@ export async function POST(
       return NextResponse.json({ error: 'Insufficient permissions' }, { status: 403 })
     }
 
-    const body = await request.json()
+    const body = await readJsonSafe(request)
     const validation = testWorkflowStepInputSchema.safeParse(body)
     if (!validation.success) {
       return NextResponse.json(
@@ -150,12 +152,12 @@ export async function POST(
       }
     } else {
       const orgFilter = resolveOrganizationScopeFilter(scope, auth)
-      const definition = (await em.findOne(WorkflowDefinition, {
+      const definition = (await findOneWithDecryption(em, WorkflowDefinition, {
         id: params.id,
         tenantId,
         ...orgFilter.where,
         deletedAt: null,
-      })) as WorkflowDefinition | null
+      }, undefined, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })) as WorkflowDefinition | null
 
       if (definition) {
         definitionRef = {
@@ -241,6 +243,7 @@ export async function POST(
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     logger.error('Error running workflow test step', { err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_by_id_test_step.post' })
     return NextResponse.json(
       { error: 'Failed to run workflow test step' },
       { status: 500 },

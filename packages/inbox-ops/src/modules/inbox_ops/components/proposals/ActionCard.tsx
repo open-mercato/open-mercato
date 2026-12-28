@@ -250,6 +250,7 @@ export function ActionCard({
   action,
   discrepancies,
   actionTypeLabels,
+  busy = false,
   onAccept,
   onReject,
   onRetry,
@@ -260,6 +261,7 @@ export function ActionCard({
   action: ActionDetail
   discrepancies: DiscrepancyDetail[]
   actionTypeLabels: Record<string, string>
+  busy?: boolean
   onAccept: (id: string) => void
   onReject: (id: string) => void
   onRetry: (id: string) => void
@@ -290,7 +292,7 @@ export function ActionCard({
         {action.executionError && (
           <div className="mt-2 space-y-2">
             <p className="text-xs text-status-warning-text">{executionMessage(action.executionError)}</p>
-            <Button type="button" size="sm" variant="outline" onClick={() => onRetry(action.id)}>
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onRetry(action.id)}>
               {t('inbox_ops.action.retry_link', 'Retry linking')}
             </Button>
           </div>
@@ -338,7 +340,7 @@ export function ActionCard({
             size="sm"
             className="h-11 md:h-9"
             onClick={() => onRetry(action.id)}
-            disabled={blocked}
+            disabled={busy || blocked}
           >
             <RefreshCw className="h-4 w-4 mr-1" />
             {t('inbox_ops.action.retry', 'Retry')}
@@ -348,7 +350,7 @@ export function ActionCard({
             variant="outline"
             size="sm"
             className="h-11 md:h-9"
-            onClick={() => onEdit(action)}
+            disabled={busy} onClick={() => onEdit(action)}
           >
             <Pencil className="h-4 w-4 mr-1" />
             {t('inbox_ops.action.edit', 'Edit')}
@@ -358,7 +360,7 @@ export function ActionCard({
             variant="outline"
             size="sm"
             className="h-11 md:h-9"
-            onClick={() => onReject(action.id)}
+            disabled={busy} onClick={() => onReject(action.id)}
           >
             <XCircle className="h-4 w-4 mr-1" />
             {t('inbox_ops.action.reject', 'Reject')}
@@ -391,12 +393,12 @@ export function ActionCard({
         </div>
         <p className="text-sm text-muted-foreground">{displayDescription}</p>
         {external && (
-          <Button type="button" size="sm" variant="outline" onClick={() => onEdit(action)}>
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onEdit(action)}>
             {t('inbox_ops.action.resume', 'Resume review')}
           </Button>
         )}
         {canResume && (
-          <Button type="button" size="sm" variant="outline" onClick={() => onRetry(action.id)}>
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onRetry(action.id)}>
             {t('inbox_ops.action.retry', 'Retry')}
           </Button>
         )}
@@ -471,7 +473,7 @@ export function ActionCard({
             size="sm"
             className="h-11 md:h-9"
             onClick={() => onAccept(action.id)}
-            disabled={blocked}
+            disabled={busy || blocked}
           >
             <CheckCircle className="h-4 w-4 mr-1" />
             {t('inbox_ops.action.accept', 'Accept')}
@@ -482,7 +484,7 @@ export function ActionCard({
           variant="outline"
           size="sm"
           className="h-11 md:h-9"
-          onClick={() => onEdit(action)}
+          disabled={busy} onClick={() => onEdit(action)}
         >
           <Pencil className="h-4 w-4 mr-1" />
           {t('inbox_ops.action.edit', 'Edit')}
@@ -492,7 +494,7 @@ export function ActionCard({
           variant="outline"
           size="sm"
           className="h-11 md:h-9"
-          onClick={() => onReject(action.id)}
+          disabled={busy} onClick={() => onReject(action.id)}
         >
           <XCircle className="h-4 w-4 mr-1" />
           {t('inbox_ops.action.reject', 'Reject')}

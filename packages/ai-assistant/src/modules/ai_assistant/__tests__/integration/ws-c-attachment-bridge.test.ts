@@ -26,7 +26,8 @@ const findOneWithDecryptionMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
-  findWithDecryption: async () => [],
+  findWithDecryption: async (em: unknown, entity: unknown, where: { id: { $in: string[] } }, ...rest: unknown[]) =>
+    Promise.all((where.id?.$in ?? []).map(id => findOneWithDecryptionMock(em, entity, { ...where, id }, ...rest))),
 }))
 
 jest.mock('@open-mercato/core/modules/attachments/data/entities', () => ({
