@@ -267,19 +267,19 @@ export async function hasTenantWideChannelWriteAccess(params: {
     return false
   }
 
-  if (rbacService && typeof rbacService.resolveFeatureOrganizationAccess === 'function') {
-    try {
-      const access = await rbacService.resolveFeatureOrganizationAccess(userId, requiredFeatures, {
-        tenantId,
-      })
-      return access.unrestricted === true
-    } catch (err) {
-      reportTelemetryError(err, {
-        module: 'communication_channels',
-        code: 'communication_channels.tenant_wide_write_access_check_failed',
-      })
-      return false
-    }
+  if (!rbacService || typeof rbacService.resolveFeatureOrganizationAccess !== 'function') {
+    return false
   }
-  return true
+  try {
+    const access = await rbacService.resolveFeatureOrganizationAccess(userId, requiredFeatures, {
+      tenantId,
+    })
+    return access.unrestricted === true
+  } catch (err) {
+    reportTelemetryError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.tenant_wide_write_access_check_failed',
+    })
+    return false
+  }
 }

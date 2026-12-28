@@ -16,6 +16,10 @@ import {
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['channel_expo'],
+}
+
 /**
  * TC-CHANNEL-WRITE-ORG-SCOPE-002 — Tenant-wide push channel write and delete
  * require unrestricted access to all organizations (#14666).
@@ -271,6 +275,21 @@ test.describe('TC-CHANNEL-WRITE-ORG-SCOPE-002: tenant-wide push channel writes r
         { token: splitRoleToken, headers: { Cookie: `om_selected_org=${orgBId}` } },
       )
       expect(splitDeleteRes.status(), 'split-role admin tenant delete must return 403').toBe(403)
+
+      const splitInboundRes = await apiRequest(
+        request,
+        'PUT',
+        `/api/communication_channels/channels/${expoChannelId}/inbound-sources`,
+        {
+          token: splitRoleToken,
+          headers: { Cookie: `om_selected_org=${orgBId}` },
+          data: { inboundSources: ['INBOX'] },
+        },
+      )
+      expect(
+        splitInboundRes.status(),
+        'split-role admin PUT inbound-sources (no metadata requireFeatures) must return 403',
+      ).toBe(403)
 
       // 4. Verify the tenant push channel is untouched when listed from O1.
       const listAfterDenied = await apiRequest(request, 'GET', '/api/communication_channels/channels', {

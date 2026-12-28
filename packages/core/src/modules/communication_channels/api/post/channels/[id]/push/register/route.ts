@@ -201,7 +201,7 @@ export const openApi = {
         { status: 202, description: 'Push registration attempted; check result.pushStatus' },
         { status: 400, description: 'Invalid id, organization scope, or unsupported provider' },
         { status: 401, description: 'Unauthorized' },
-        { status: 403, description: 'Missing push.manage feature' },
+        { status: 403, description: 'Missing required feature or organization access is denied for a tenant-wide channel' },
         { status: 404, description: 'Channel not found' },
         { status: 409, description: 'Provider does not support push (IMAP)' },
         { status: 502, description: 'Provider returned an error during registration' },

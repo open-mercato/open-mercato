@@ -1446,6 +1446,99 @@ describe('communication_channels mutating/action routes follow selected organiza
       expect(mockCommandExecute).not.toHaveBeenCalled()
     })
 
+    it('fails closed with 403 when rbacService is missing resolveFeatureOrganizationAccess', async () => {
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: null,
+      })
+      const originalResolve = mockContainer.resolve.getMockImplementation()
+      mockContainer.resolve.mockImplementation((token: string) => {
+        if (token === 'rbacService') return { loadAcl: mockLoadAcl }
+        return originalResolve ? originalResolve(token) : undefined
+      })
+      try {
+        const res = await connectTenantCredentials(
+          makeRequest('POST', '/api/communication_channels/channels/connect/tenant-credentials', {
+            selectedOrgId: OTHER_ORG_ID,
+            body: { providerKey: 'fcm', displayName: 'FCM', credentials: {} },
+          }),
+        )
+        expect(res.status).toBe(403)
+        expect(mockCommandExecute).not.toHaveBeenCalled()
+      } finally {
+        if (originalResolve) mockContainer.resolve.mockImplementation(originalResolve)
+      }
+    })
+
+    it('denies a stale JWT isSuperAdmin claim when fresh ACL is org-limited, and allows a live superadmin', async () => {
+      mockGetAuthFromRequest.mockResolvedValue({
+        ...DEFAULT_AUTH,
+        isSuperAdmin: true,
+        roles: ['superadmin'],
+      })
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: [OTHER_ORG_ID],
+      })
+
+      const staleRes = await connectTenantCredentials(
+        makeRequest('POST', '/api/communication_channels/channels/connect/tenant-credentials', {
+          selectedOrgId: OTHER_ORG_ID,
+          body: { providerKey: 'fcm', displayName: 'FCM', credentials: {} },
+        }),
+      )
+      expect(staleRes.status).toBe(403)
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: true,
+        features: ['*'],
+        organizations: null,
+      })
+      mockCommandExecute.mockResolvedValueOnce({
+        result: { status: 'connected', channelId: TENANT_WIDE_CHANNEL_ID, externalIdentifier: null },
+      })
+      const liveSuperAdminRes = await connectTenantCredentials(
+        makeRequest('POST', '/api/communication_channels/channels/connect/tenant-credentials', {
+          selectedOrgId: OTHER_ORG_ID,
+          body: { providerKey: 'fcm', displayName: 'FCM', credentials: {} },
+        }),
+      )
+      expect(liveSuperAdminRes.status).toBe(201)
+    })
+
+    it('forwards api_key subject to resolveFeatureOrganizationAccess and denies org-scoped API keys with 403', async () => {
+      const apiKeySubject = 'api_key:923e4567-e89b-12d3-a456-426614174099'
+      mockGetAuthFromRequest.mockResolvedValue({
+        ...DEFAULT_AUTH,
+        sub: apiKeySubject,
+        isApiKey: true,
+        keyId: '923e4567-e89b-12d3-a456-426614174099',
+      })
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: null,
+      })
+      mockResolveFeatureOrganizationAccess.mockResolvedValueOnce({ unrestricted: false })
+
+      const res = await adminDeleteChannel(
+        makeRequest('DELETE', `/api/communication_channels/admin/channels/${TENANT_WIDE_CHANNEL_ID}`, {
+          selectedOrgId: OTHER_ORG_ID,
+        }),
+        { params: { id: TENANT_WIDE_CHANNEL_ID } },
+      )
+      expect(res.status).toBe(403)
+      expect(mockResolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+        apiKeySubject,
+        ['communication_channels.admin', 'communication_channels.manage'],
+        { tenantId: TENANT_ID },
+      )
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+    })
+
     it('denies org-limited admin with 403 on poll-now, test-send, import-history, push/register, and PUT inbound-sources for org-less tenant-wide channel', async () => {
       mockLoadAcl.mockResolvedValue({
         isSuperAdmin: false,
