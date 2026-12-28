@@ -720,6 +720,10 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
     if (!isAuto && !input.skipResume && proposal.workflowInstanceId) {
       const selectedOptionId = proposal.selectedOptionId ?? null
       const effectivePayload = input.disposition === 'edited' ? input.payload : originalProposalPayload
+      const effectiveReason =
+        input.disposition === 'edited' || input.disposition === 'rejected'
+          ? (input.reason ?? null)
+          : (proposal.dispositionReason ?? null)
       await resumeWorkflowForProposal(container, em, {
         proposalId: proposal.id,
         workflowInstanceId: proposal.workflowInstanceId,
@@ -731,6 +735,7 @@ const disposeProposalCommand: CommandHandler<DisposeProposalCommandInput, Dispos
           selectedOptionId,
           proposal.agentId,
         ),
+        reason: effectiveReason,
         tenantId: proposal.tenantId,
         organizationId: proposal.organizationId,
         userId: actorUserId,
