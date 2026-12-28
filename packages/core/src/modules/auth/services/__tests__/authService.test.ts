@@ -243,6 +243,40 @@ describe('AuthService', () => {
       expect(unscopedLookup).not.toHaveBeenCalled()
       expect(em.transactional).not.toHaveBeenCalled()
     })
+
+    it('declines password reset issuance for a deactivated account (#14643)', async () => {
+      const { em } = makeEm()
+      const deactivated = { id: 'staff-off', email, tenantId: 'tenant-1', organizationId: 'org-1', isConfirmed: false }
+      em.findOne.mockResolvedValueOnce(deactivated)
+
+      await expect(new AuthService(em).requestPasswordReset(email, 'tenant-1')).resolves.toBeNull()
+      expect(em.transactional).not.toHaveBeenCalled()
+    })
+
+    it('issues a password reset directly via requestPasswordResetForUser for an active user and declines deactivated ones', async () => {
+      const { em } = makeEm()
+      const activeUser = { id: 'staff-null-tenant', email, tenantId: null, organizationId: null, isConfirmed: true } as unknown as User
+      em.findOne.mockResolvedValueOnce(activeUser)
+
+      await expect(new AuthService(em).requestPasswordResetForUser(activeUser)).resolves.toMatchObject({ user: activeUser })
+
+      const inactiveUser = { id: 'staff-off', email, tenantId: null, organizationId: null, isConfirmed: false } as unknown as User
+      await expect(new AuthService(em).requestPasswordResetForUser(inactiveUser)).resolves.toBeNull()
+    })
+
+    it('orders findUsersByEmail deterministically oldest-first', async () => {
+      const { em } = makeEm()
+      mockFindWithDecryption.mockResolvedValueOnce([])
+
+      await new AuthService(em).findUsersByEmail(email)
+
+      expect(mockFindWithDecryption).toHaveBeenCalledWith(
+        em,
+        User,
+        expect.objectContaining({ deletedAt: null }),
+        { orderBy: { createdAt: 'asc', id: 'asc' } },
+      )
+    })
   })
 
   it('confirmPasswordReset looks up by the hashed token only', async () => {

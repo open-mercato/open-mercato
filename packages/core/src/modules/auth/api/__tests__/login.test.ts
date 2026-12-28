@@ -15,6 +15,7 @@ import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { AuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
+import { MAX_UNHINTED_STAFF_PASSWORD_CHECKS } from '@open-mercato/core/modules/auth/lib/multiTenantEmail'
 import { compare as bcryptCompare, hash as bcryptHash } from 'bcryptjs'
 import {
   PasswordHasherBusyError,
@@ -1027,20 +1028,24 @@ describe('account enumeration hardening (issue #2242)', () => {
     })
   }
 
-  test('an email registered in multiple tenants returns a uniform 401, never a 400 tenant oracle', async () => {
-    authServiceMock.findUsersByEmail.mockResolvedValueOnce([
-      { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId },
-      { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: orgId },
-    ])
+  test('an email registered in multiple tenants with colliding passwords returns a uniform 401, never a 400 tenant oracle', async () => {
+    const userA = { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId }
+    const userB = { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: orgId }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([userA, userB])
 
     const res = await POST(loginRequest())
     expect(res.status).toBe(401)
     const body = await res.json()
     expect(body).toEqual({ ok: false, error: 'Invalid email or password' })
 
-    // The ambiguous match must not resolve a single user; the password check
-    // still runs (against a null user) so latency matches the other failures.
-    expect(authServiceMock.verifyPassword).toHaveBeenCalledWith(null, 'secret')
+    // Both active candidates are verified plus fixed padding slots so timing
+    // cannot reveal account count; because both matched the same password,
+    // sign-in stays ambiguous and returns the uniform 401.
+    expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    expect(authServiceMock.verifyPassword).toHaveBeenNthCalledWith(1, userA, 'secret')
+    expect(authServiceMock.verifyPassword).toHaveBeenNthCalledWith(2, userB, 'secret')
+    expect(authServiceMock.verifyPassword).toHaveBeenNthCalledWith(3, null, 'secret')
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
   })
 
   test('unknown email, wrong password, and multi-tenant cases return byte-identical 401 bodies', async () => {
@@ -1057,7 +1062,16 @@ describe('account enumeration hardening (issue #2242)', () => {
     const wrongPasswordRes = await POST(loginRequest())
     const wrongPasswordBody = await wrongPasswordRes.json()
 
-    // Multi-tenant ambiguous match
+    // Multi-tenant wrong password
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+      { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId },
+      { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: orgId },
+    ])
+    authServiceMock.verifyPassword.mockResolvedValueOnce(false).mockResolvedValueOnce(false)
+    const multiTenantWrongRes = await POST(loginRequest())
+    const multiTenantWrongBody = await multiTenantWrongRes.json()
+
+    // Multi-tenant ambiguous same-password match
     authServiceMock.findUsersByEmail.mockResolvedValueOnce([
       { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId },
       { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: orgId },
@@ -1067,17 +1081,123 @@ describe('account enumeration hardening (issue #2242)', () => {
 
     expect(unknownRes.status).toBe(401)
     expect(wrongPasswordRes.status).toBe(401)
+    expect(multiTenantWrongRes.status).toBe(401)
     expect(multiTenantRes.status).toBe(401)
     expect(unknownBody).toEqual({ ok: false, error: 'Invalid email or password' })
     expect(wrongPasswordBody).toEqual(unknownBody)
+    expect(multiTenantWrongBody).toEqual(unknownBody)
     expect(multiTenantBody).toEqual(unknownBody)
   })
 
-  test('always runs the password comparison even for an unknown email (timing equalizer)', async () => {
+  test('always runs the fixed unhinted password comparisons even for an unknown email (timing equalizer)', async () => {
     authServiceMock.findUsersByEmail.mockResolvedValueOnce([])
     const res = await POST(loginRequest())
     expect(res.status).toBe(401)
-    expect(authServiceMock.verifyPassword).toHaveBeenCalledWith(null, 'secret')
+    expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    for (let i = 1; i <= MAX_UNHINTED_STAFF_PASSWORD_CHECKS; i += 1) {
+      expect(authServiceMock.verifyPassword).toHaveBeenNthCalledWith(i, null, 'secret')
+    }
+  })
+
+  test('signs in the matching account when two tenants share an email with distinct passwords (#14643)', async () => {
+    const otherTenantId = randomUUID()
+    const victim = { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: true }
+    const other = { id: 2, email: 'user@example.com', passwordHash: 'h2', tenantId: otherTenantId, organizationId: randomUUID(), isConfirmed: true }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([victim, other])
+    authServiceMock.verifyPassword.mockImplementationOnce(async () => true).mockImplementationOnce(async () => false)
+
+    const res = await POST(loginRequest())
+
+    expect(res.status).toBe(200)
+    expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    expect(authServiceMock.createSession).toHaveBeenCalledWith(
+      victim,
+      expect.any(Date),
+      expect.objectContaining({ email: 'user@example.com', passwordHash: 'h1' }),
+    )
+    expect(signJwt).toHaveBeenCalledWith(expect.objectContaining({ sub: '1', tenantId }))
+  })
+
+  test('ignores a passwordless colliding account (open invitation or SCIM user) during unhinted sign-in (#14643)', async () => {
+    const victim = { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: true }
+    const invited = { id: 2, email: 'user@example.com', passwordHash: null, tenantId: randomUUID(), organizationId: randomUUID(), isConfirmed: true }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([victim, invited])
+    authServiceMock.verifyPassword.mockImplementationOnce(async () => true)
+
+    const res = await POST(loginRequest())
+
+    expect(res.status).toBe(200)
+    expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalledWith(invited, expect.anything())
+    expect(authServiceMock.createSession).toHaveBeenCalledWith(victim, expect.any(Date), expect.anything())
+  })
+
+  test('ignores a deactivated colliding account with a password (SCIM delete state) during unhinted sign-in (#14643)', async () => {
+    const victim = { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: true }
+    const deactivated = { id: 2, email: 'user@example.com', passwordHash: 'h1', tenantId: randomUUID(), organizationId: randomUUID(), isConfirmed: false }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([victim, deactivated])
+    authServiceMock.verifyPassword.mockImplementationOnce(async () => true)
+
+    const res = await POST(loginRequest())
+
+    expect(res.status).toBe(200)
+    expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalledWith(deactivated, expect.anything())
+    expect(authServiceMock.createSession).toHaveBeenCalledWith(victim, expect.any(Date), expect.anything())
+  })
+
+  test('signs in the active tenant when a second colliding account belongs to an inactive tenant (#14643)', async () => {
+    const inactiveTenantId = randomUUID()
+    const victim = { id: 1, email: 'user@example.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: true }
+    const stale = { id: 2, email: 'user@example.com', passwordHash: 'h1', tenantId: inactiveTenantId, organizationId: randomUUID(), isConfirmed: true }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([victim, stale])
+    authServiceMock.verifyPassword.mockImplementation(async (candidate: unknown) => candidate !== null)
+    mockTenantLookup.mockImplementation(async (_em: unknown, _entity: unknown, where: { id?: string }) => (
+      where?.id === tenantId ? { id: tenantId } : null
+    ) as never)
+
+    try {
+      const res = await POST(loginRequest())
+
+      expect(res.status).toBe(200)
+      expect(authServiceMock.createSession).toHaveBeenCalledWith(victim, expect.any(Date), expect.anything())
+    } finally {
+      authServiceMock.verifyPassword.mockImplementation(async () => true)
+      mockTenantLookup.mockResolvedValue({ id: tenantId })
+    }
+  })
+
+  test('keeps the oldest account reachable and bounds verification count when colliding rows exceed the cap (#14643)', async () => {
+    const victim = {
+      id: 'u-victim',
+      email: 'user@example.com',
+      passwordHash: 'h-victim',
+      tenantId,
+      organizationId: orgId,
+      isConfirmed: true,
+      createdAt: new Date('2025-01-01T00:00:00.000Z'),
+    }
+    const extraUsers = Array.from({ length: MAX_UNHINTED_STAFF_PASSWORD_CHECKS + 2 }, (_, idx) => ({
+      id: `u-attacker-${idx}`,
+      email: 'user@example.com',
+      passwordHash: `h-attacker-${idx}`,
+      tenantId: randomUUID(),
+      organizationId: randomUUID(),
+      isConfirmed: true,
+      createdAt: new Date(Date.UTC(2026, 5, idx + 1)),
+    }))
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([...extraUsers, victim])
+    authServiceMock.verifyPassword.mockImplementation(async (candidate: { id?: string } | null) => candidate?.id === victim.id)
+
+    try {
+      const res = await POST(loginRequest())
+
+      expect(res.status).toBe(200)
+      expect(authServiceMock.verifyPassword).toHaveBeenCalledTimes(MAX_UNHINTED_STAFF_PASSWORD_CHECKS)
+      expect(authServiceMock.createSession).toHaveBeenCalledWith(victim, expect.any(Date), expect.anything())
+    } finally {
+      authServiceMock.verifyPassword.mockImplementation(async () => true)
+    }
   })
 })
 
@@ -1145,7 +1265,7 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
 
   const activeUser = () => ({ id: 1, email: 'user@example.com', passwordHash: storedHash, tenantId, organizationId: orgId })
 
-  test('a correct password on a deactivated or inactive-tenant account costs the same as a wrong password', async () => {
+  test('a correct password on a deactivated, inactive-tenant, or multi-tenant account costs the same as a wrong password', async () => {
     const wrongPassword = await profileOf(() => {
       authServiceMock.findUsersByEmail.mockResolvedValueOnce([activeUser()])
     }, 'wrong-password')
@@ -1159,11 +1279,43 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
       authServiceMock.findUsersByEmail.mockResolvedValueOnce([activeUser()])
       mockTenantLookup.mockResolvedValueOnce(null as never)
     }, 'secret')
+    const multiTenantWrongPassword = await profileOf(() => {
+      authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+        activeUser(),
+        { ...activeUser(), id: 2, tenantId: randomUUID() },
+      ])
+    }, 'wrong-password')
+    const multiTenantSamePassword = await profileOf(() => {
+      authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+        activeUser(),
+        { ...activeUser(), id: 2, tenantId: randomUUID() },
+      ])
+    }, 'secret')
+    const overCapAccounts = await profileOf(() => {
+      authServiceMock.findUsersByEmail.mockResolvedValueOnce(
+        Array.from({ length: MAX_UNHINTED_STAFF_PASSWORD_CHECKS + 2 }, (_, idx) => ({
+          ...activeUser(),
+          id: idx + 1,
+          tenantId: randomUUID(),
+        })),
+      )
+    }, 'wrong-password')
 
-    expect(wrongPassword).toEqual({ status: 401, work: { argon2Hash: scheduleMode === 'padding' ? 1 : 2, argon2Verify: scheduleMode === 'padding' ? 1 : 2, bcrypt: 1 } })
+    const checksPerAttempt = MAX_UNHINTED_STAFF_PASSWORD_CHECKS
+    expect(wrongPassword).toEqual({
+      status: 401,
+      work: {
+        argon2Hash: scheduleMode === 'padding' ? 1 : 2,
+        argon2Verify: (scheduleMode === 'padding' ? 1 : 2) * checksPerAttempt,
+        bcrypt: checksPerAttempt,
+      },
+    })
     expect(unknownAccount).toEqual(wrongPassword)
     expect(deactivated).toEqual(wrongPassword)
     expect(inactiveTenant).toEqual(wrongPassword)
+    expect(multiTenantWrongPassword).toEqual(wrongPassword)
+    expect(multiTenantSamePassword).toEqual(wrongPassword)
+    expect(overCapAccounts).toEqual(wrongPassword)
   })
 
   test('answers a full password-hashing queue with a generic 503 and Retry-After', async () => {

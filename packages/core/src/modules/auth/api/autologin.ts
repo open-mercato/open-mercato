@@ -9,8 +9,13 @@ import { buildSafeRedirectResponse, resolveTrustedRedirectBase } from '@open-mer
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
 import { resolveAutoLoginCredentials } from '@open-mercato/core/modules/auth/lib/autologin'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
-import { capturePasswordSessionProof, isAuthSessionRejectedError } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
+import { capturePasswordSessionProof, isAuthSessionRejectedError, type PasswordSessionProof } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
+import {
+  isInteractiveStaffUser,
+  resolveUnhintedStaffLoginCandidate,
+} from '@open-mercato/core/modules/auth/lib/multiTenantEmail'
+import type { User } from '@open-mercato/core/modules/auth/data/entities'
 
 export const metadata = { requireAuth: false }
 
@@ -41,18 +46,39 @@ export async function GET(req: Request) {
   const container = await createRequestContainer()
   const auth = container.resolve<AuthService>('authService')
 
-  let user = null
+  let user: User | null = null
+  let proof: PasswordSessionProof | null = null
   if (credentials.tenantId) {
-    user = await auth.findUserByEmailAndTenant(credentials.email, credentials.tenantId)
+    const hintedUser = await auth.findUserByEmailAndTenant(credentials.email, credentials.tenantId)
+    const hintedProof = hintedUser ? capturePasswordSessionProof(hintedUser) : null
+    const ok = await auth.verifyPassword(hintedUser, credentials.password)
+    const tenantActive = hintedUser ? await isStaffTenantActive(container.resolve('em'), hintedUser.tenantId) : false
+    if (
+      hintedUser
+      && hintedProof
+      && ok
+      && isInteractiveStaffUser(hintedUser)
+      && hintedUser.isConfirmed !== false
+      && tenantActive
+    ) {
+      user = hintedUser
+      proof = hintedProof
+    }
   } else {
     const users = await auth.findUsersByEmail(credentials.email)
-    user = users.length === 1 ? users[0] : null
+    const resolution = await resolveUnhintedStaffLoginCandidate({
+      users,
+      password: credentials.password,
+      verifyPassword: (candidate, pwd) => auth.verifyPassword(candidate, pwd),
+      isTenantActive: (candidateTenantId) => isStaffTenantActive(container.resolve('em'), candidateTenantId),
+    })
+    if (resolution.ok) {
+      user = resolution.user
+      proof = resolution.proof
+    }
   }
 
-  const proof = user ? capturePasswordSessionProof(user) : null
-  const ok = await auth.verifyPassword(user, credentials.password)
-  const tenantActive = user ? await isStaffTenantActive(container.resolve('em'), user.tenantId) : false
-  if (!user || !proof || !ok || !tenantActive) {
+  if (!user || !proof) {
     // Misconfigured demo credentials — never loop; drop to the manual form.
     logger.warn('OM_AUTOLOGIN credentials did not resolve to a single valid user; falling back to login')
     return buildSafeRedirectResponse(req, '/login')

@@ -183,4 +183,33 @@ describe('GET /api/auth/autologin', () => {
     expect(location).toContain('/backend')
     expect(location).not.toContain('evil.com')
   })
+
+  test('resolves the unique matching account when another tenant holds the same email (#14643)', async () => {
+    setAutoLoginEnv({ OM_AUTOLOGIN_EMAIL: 'superadmin@acme.com', OM_AUTOLOGIN_PASSWORD: 'secret' })
+    const victim = { id: 1, email: 'superadmin@acme.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: true }
+    const other = { id: 2, email: 'superadmin@acme.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: randomUUID(), isConfirmed: true }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([victim, other])
+    authServiceMock.verifyPassword.mockImplementationOnce(async () => true).mockImplementationOnce(async () => false)
+
+    const res = await GET(autologinRequest())
+
+    expect(res.status).toBe(307)
+    expect(res.headers.get('location')).toContain('/backend')
+    expect(res.headers.get('set-cookie') ?? '').toContain('auth_token=jwt-token')
+    expect(authServiceMock.createSession).toHaveBeenCalledWith(victim, expect.any(Date), expect.anything())
+  })
+
+  test('falls back to /login when two active accounts match the same autologin password (#14643)', async () => {
+    setAutoLoginEnv({ OM_AUTOLOGIN_EMAIL: 'superadmin@acme.com', OM_AUTOLOGIN_PASSWORD: 'secret' })
+    const userA = { id: 1, email: 'superadmin@acme.com', passwordHash: 'h1', tenantId, organizationId: orgId, isConfirmed: true }
+    const userB = { id: 2, email: 'superadmin@acme.com', passwordHash: 'h2', tenantId: randomUUID(), organizationId: randomUUID(), isConfirmed: true }
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([userA, userB])
+
+    const res = await GET(autologinRequest())
+
+    expect(res.status).toBe(307)
+    expect(res.headers.get('location')).toContain('/login')
+    expect(res.headers.get('set-cookie')).toBeNull()
+    expect(authServiceMock.createSession).not.toHaveBeenCalled()
+  })
 })
