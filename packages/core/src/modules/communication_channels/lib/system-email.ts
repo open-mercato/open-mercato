@@ -276,10 +276,9 @@ function resolveOutboundFromAddress(
   return typeof configured === 'string' && configured.trim().length > 0 ? configured : payload.from
 }
 
-function readRejectedAddresses(metadata: Record<string, unknown> | undefined): string[] {
-  const rejected = metadata?.rejected
-  if (!Array.isArray(rejected)) return []
-  return rejected.filter((entry): entry is string => typeof entry === 'string')
+function rejectedAddressKeys(value: unknown): Set<string> {
+  if (!Array.isArray(value)) return new Set()
+  return new Set(value.filter((entry): entry is string => typeof entry === 'string').map((address) => address.toLowerCase()))
 }
 
 /**
@@ -346,23 +345,24 @@ export async function deliverSystemEmail(
   if (sendResult.status !== 'failed') return { providerKey, result: { accepted: recipients, rejected: [] } }
 
   const error = sendResult.error ?? `SYSTEM_EMAIL_SEND_FAILED: ${providerKey}`
-  const rejectedKeys = new Set(readRejectedAddresses(sendResult.metadata).map((address) => address.toLowerCase()))
+  const rejectedKeys = rejectedAddressKeys(sendResult.metadata?.rejected)
+  const temporary = rejectedAddressKeys(sendResult.metadata?.rejectedTransient)
   const accepted = recipients.filter((address) => !rejectedKeys.has(address.toLowerCase()))
-  if (rejectedKeys.size === 0 || accepted.length === 0) {
+  const rejected = recipients
+    .filter((address) => rejectedKeys.has(address.toLowerCase()))
+    .map((address) => ({
+      address,
+      error,
+      ...(temporary.has(address.toLowerCase()) ? { transient: true, retryAt: sendResult.retryAt } : {}),
+    }))
+  if (rejected.length === 0 || accepted.length === 0) {
     throw new EmailSendError(error, {
       transient: sendResult.transient ?? classifyOutboundError(new Error(error)).transient,
       retryAt: sendResult.retryAt,
+      ...(rejected.length ? { rejected } : {}),
     })
   }
-  return {
-    providerKey,
-    result: {
-      accepted,
-      rejected: recipients
-        .filter((address) => rejectedKeys.has(address.toLowerCase()))
-        .map((address) => ({ address, error })),
-    },
-  }
+  return { providerKey, result: { accepted, rejected, retryAt: sendResult.retryAt } }
 }
 
 export async function sendSystemEmail(

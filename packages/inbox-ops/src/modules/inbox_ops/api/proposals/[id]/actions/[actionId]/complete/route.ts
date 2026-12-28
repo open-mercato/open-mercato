@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { LockMode } from '@mikro-orm/core'
+import { LockMode, type EntityClass } from '@mikro-orm/core'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runWithCacheTenant } from '@open-mercato/cache'
@@ -10,11 +10,13 @@ import { organizationEventScope } from '@open-mercato/shared/lib/events/organiza
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { InboxDiscrepancy, InboxProposal, InboxProposalAction } from '../../../../../../data/entities'
+import { resolveErrorTranslate } from '../../../../../../lib/errorTranslate'
 import { getActionBlockReason } from '../../../../../../lib/actionEligibility'
 import { ExecutionError } from '../../../../../../lib/executionHelpers'
 import { ACTION_EXECUTABLE_STATUSES, ensureUserCanExecuteAction, lockActiveProposal, reconcileCompletedAction, RETRY_RECONCILIATION } from '../../../../../../lib/executionEngine'
 import { formatZodErrors } from '../../../../../../lib/validation'
 import { resolveCache, invalidateCountsCache } from '../../../../../../lib/cache'
+import { guardInboxMutation } from '../../../../../mutation'
 import {
   resolveRequestContext,
   resolveActionAndProposal,
@@ -28,11 +30,19 @@ export const metadata = {
   PATCH: { requireAuth: true, requireFeatures: ['inbox_ops.proposals.manage'] },
 }
 
-const linkedTypes: Record<string, string> = {
-  create_order: 'sales_order',
-  create_quote: 'sales_quote',
-  create_product: 'catalog_product',
+type ScopedEntityRecord = {
+  id: string
+  tenantId: string
+  organizationId: string
+  deletedAt?: Date | null
 }
+
+const linkedEntities: Record<string, { entityType: string; entityToken: string }> = {
+  create_order: { entityType: 'sales_order', entityToken: 'SalesOrder' },
+  create_quote: { entityType: 'sales_quote', entityToken: 'SalesQuote' },
+  create_product: { entityType: 'catalog_product', entityToken: 'CatalogProduct' },
+}
+
 const reservationSchema = z.object({
   id: z.string().uuid(),
   userId: z.string(),
@@ -58,12 +68,13 @@ export async function PATCH(req: Request) {
     if (isErrorResponse(resolved)) return resolved
 
     const { action, proposal } = resolved
+    const translate = await resolveErrorTranslate()
 
     let body: Record<string, unknown>
     try {
       body = await req.json()
     } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+      return NextResponse.json({ error: translate('inbox_ops.errors.invalidJsonBody', 'Invalid JSON body') }, { status: 400 })
     }
 
     const parsed = requestSchema.safeParse(body)
@@ -71,16 +82,19 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: `Invalid body: ${formatZodErrors(parsed.error)}` }, { status: 400 })
     }
 
+    const guard = await guardInboxMutation(req, ctx, 'inbox_proposal_action', action.id)
+    if (!guard.ok) return guard.response
     const em = ctx.em.fork()
     const input = parsed.data
     const eventId = 'inbox_ops.action.executed'
     const where = { id: action.id, proposalId: proposal.id, ...ctx.scope, deletedAt: null }
-    const conflict = () => NextResponse.json({ error: 'Action already processed' }, { status: 409 })
+    const conflict = () => NextResponse.json({ error: translate('inbox_ops.errors.actionAlreadyProcessed', 'Action already processed') }, { status: 409 })
     const claimed = await em.transactional(async (transaction) => {
       if (!await lockActiveProposal(transaction, proposal.id, ctx.scope)) return conflict()
       const current = await findOneWithDecryption(transaction, InboxProposalAction, where,
         { refresh: true, lockMode: LockMode.PESSIMISTIC_WRITE }, ctx.scope)
       if (!current) return conflict()
+      const linked = linkedEntities[current.actionType]
       const external = reservationSchema.safeParse(current.metadata?.externalReservation)
       const owner = external.success && external.data.id === input.reservationId && external.data.userId === ctx.userId
       const versionMatches = !input.expectedUpdatedAt || current.updatedAt.getTime() === Date.parse(input.expectedUpdatedAt)
@@ -88,9 +102,15 @@ export async function PATCH(req: Request) {
       delete metadata.externalReservation
       const editable = ACTION_EXECUTABLE_STATUSES.includes(current.status) && !current.createdEntityId
       const reserved = current.status === 'processing' && owner
+      const checkBlockReason = async () => {
+        const errors = await findWithDecryption(transaction, InboxDiscrepancy, {
+          ...ctx.scope, proposalId: proposal.id, actionId: action.id, severity: 'error', resolved: false, deletedAt: null,
+        }, undefined, ctx.scope)
+        return getActionBlockReason(current, errors, translate)
+      }
 
       if (!('createdEntityId' in input)) {
-        if (!linkedTypes[current.actionType] || !versionMatches) return conflict()
+        if (!linked || !versionMatches) return conflict()
         const response = (status: string, resumed: boolean) => NextResponse.json({
           ok: true, resumed, action: { id: current.id, status, updatedAt: current.updatedAt },
         })
@@ -104,10 +124,7 @@ export async function PATCH(req: Request) {
         if (!editable && !reserved) return conflict()
         await ensureUserCanExecuteAction(current, ctx)
         if (reserved) return response('processing', true)
-        const errors = await findWithDecryption(transaction, InboxDiscrepancy, {
-          ...ctx.scope, proposalId: proposal.id, actionId: action.id, severity: 'error', resolved: false, deletedAt: null,
-        }, undefined, ctx.scope)
-        const reason = getActionBlockReason(current, errors)
+        const reason = await checkBlockReason()
         if (reason) return NextResponse.json({ error: reason }, { status: 422 })
         const updated = await transaction.nativeUpdate(InboxProposalAction, {
           ...where, status: { $in: ACTION_EXECUTABLE_STATUSES },
@@ -122,11 +139,40 @@ export async function PATCH(req: Request) {
       }
 
       const { createdEntityId, createdEntityType } = input
+      await ensureUserCanExecuteAction(current, ctx)
+      if (!linked) return conflict()
       if (current.status === 'executed' && current.createdEntityId === createdEntityId && current.createdEntityType === createdEntityType) {
         return { completed: current, reconcile: current.executionError === RETRY_RECONCILIATION }
       }
       if (!versionMatches || (input.reservationId ? !reserved : !editable)) return conflict()
-      if (reserved && linkedTypes[current.actionType] !== createdEntityType) return conflict()
+      if (linked.entityType !== createdEntityType) {
+        return NextResponse.json(
+          { error: `Invalid createdEntityType for ${current.actionType}: expected ${linked.entityType}` },
+          { status: 400 },
+        )
+      }
+      const reason = await checkBlockReason()
+      if (reason) return NextResponse.json({ error: reason }, { status: 422 })
+      const linkedEntityClass = tryResolve<EntityClass<ScopedEntityRecord>>(ctx.container, linked.entityToken)
+      if (!linkedEntityClass) {
+        return NextResponse.json(
+          { error: translate('inbox_ops.errors.linkedEntityUnavailable', 'Linked entity unavailable') },
+          { status: 503 },
+        )
+      }
+      const linkedRecord = await findOneWithDecryption(
+        transaction,
+        linkedEntityClass,
+        { id: createdEntityId, ...ctx.scope, deletedAt: null },
+        { fields: ['id'] },
+        ctx.scope,
+      )
+      if (!linkedRecord) {
+        return NextResponse.json(
+          { error: translate('inbox_ops.errors.linkedEntityNotFound', 'Linked entity not found') },
+          { status: 404 },
+        )
+      }
       const executedAt = new Date()
       const result = {
         status: 'executed' as const, executedAt, executedByUserId: ctx.userId, createdEntityId, createdEntityType,
@@ -146,7 +192,10 @@ export async function PATCH(req: Request) {
       }, transaction)
       return { completed: { ...current, ...result }, reconcile: true }
     })
-    if (claimed instanceof Response) return claimed
+    if (claimed instanceof Response) {
+      if (claimed.ok) await guard.runAfterSuccess()
+      return claimed
+    }
     const { completed, reconcile } = claimed
     const { createdEntityId, createdEntityType, executedAt } = completed
     if (reconcile) {
@@ -171,10 +220,11 @@ export async function PATCH(req: Request) {
       }
     }
 
+    await guard.runAfterSuccess()
     const freshProposal = await findOneWithDecryption(
       em,
       InboxProposal,
-      { id: proposal.id, deletedAt: null },
+      { id: proposal.id, ...ctx.scope, deletedAt: null },
       undefined,
       ctx.scope,
     )
@@ -211,11 +261,12 @@ export const openApi: OpenApiRouteDoc = {
       description: 'Linked forms reserve before creation. Release only after a definite refusal. Repeat a matching receipt to finish outstanding reconciliation.',
       responses: [
         { status: 200, description: 'Action marked as completed' },
-        { status: 400, description: 'Invalid body' },
-        { status: 404, description: 'Action not found' },
+        { status: 400, description: 'Invalid body or mismatched createdEntityType' },
         { status: 403, description: 'Target action permission required' },
+        { status: 404, description: 'Action or linked entity not found' },
         { status: 409, description: 'Action already processed, reserved or stale' },
         { status: 422, description: 'Resolve blocking review errors' },
+        { status: 503, description: 'Linked entity module unavailable' },
       ],
     },
   },

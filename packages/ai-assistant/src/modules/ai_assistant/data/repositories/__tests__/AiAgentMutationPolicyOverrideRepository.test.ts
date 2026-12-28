@@ -74,6 +74,7 @@ function mockEm() {
         em.__pendingRemove = null
       }
     },
+    execute: jest.fn().mockResolvedValue([]),
     transactional: async (fn: (tx: any) => Promise<unknown>) => fn(em),
     __pendingPersist: null as Row | null,
     __pendingRemove: null as Row | null,
@@ -192,4 +193,16 @@ describe('AiAgentMutationPolicyOverrideRepository', () => {
     expect(saved.notes).toBe('note')
     void AiAgentMutationPolicyOverride
   })
+})
+
+it('serializes competing writes and rejects stale versions', async () => {
+  const em = mockEm()
+  const repository = new AiAgentMutationPolicyOverrideRepository(em)
+  const scope = { tenantId: 't1', organizationId: 'o1' }
+  const input = { agentId: 'catalog.assistant', mutationPolicy: 'read-only' } as const
+  await repository.set({ ...input }, scope)
+  await expect(repository.set({ ...input }, { ...scope, expectedUpdatedAt: '2001-01-01T00:00:00.000Z' }))
+    .rejects.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+  expect(em.execute).toHaveBeenCalledTimes(2)
+  expect(em.execute.mock.calls[0]).toEqual(em.execute.mock.calls[1])
 })

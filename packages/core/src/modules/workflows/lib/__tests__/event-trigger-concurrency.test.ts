@@ -26,7 +26,8 @@ import type { EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
-import { WorkflowDefinition } from '../../data/entities'
+import { WorkflowDefinition, WorkflowInstance } from '../../data/entities'
+import { ACTIVE_WORKFLOW_INSTANCE_STATUSES } from '../definition-edit-safety'
 import { executeWorkflow, startWorkflow } from '../workflow-executor'
 import {
   invalidateTriggerCache,
@@ -172,6 +173,13 @@ describe('processEventTriggers — advisory lock concurrency guard (#13994)', ()
       expect.any(Function),
       { maxConcurrentHolders: 4 },
     )
+    expect(em.count).toHaveBeenCalledWith(WorkflowInstance, {
+      definitionId: def.id,
+      status: { $in: [...ACTIVE_WORKFLOW_INSTANCE_STATUSES] },
+      tenantId: TENANT,
+      organizationId: ORG_A,
+      deletedAt: null,
+    })
     expect(mockStartWorkflow).toHaveBeenCalledWith(
       em,
       expect.objectContaining({

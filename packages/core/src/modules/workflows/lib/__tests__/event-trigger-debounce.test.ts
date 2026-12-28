@@ -203,6 +203,13 @@ describe('processEventTriggers — trigger debounceMs (#5922)', () => {
     expect(mockStartWorkflow).toHaveBeenCalledTimes(2)
   })
 
+  it('stops recursive chains and refuses reserved keys in event payloads', async () => {
+    registerCodeWorkflowEntries([codeWorkflow('sales.order-followup', {})])
+    expect(await emitEvent({ _workflow: { depth: 8 } })).toEqual({ triggered: 0, skipped: 1 })
+    expect((await emitEvent({ __park: true })).triggered).toBe(0)
+    expect(mockStartWorkflow).not.toHaveBeenCalled()
+  })
+
   it('reopens the window when the concurrency limit blocked the start', async () => {
     registerCodeWorkflowEntries([
       codeWorkflow('sales.order-followup', { debounceMs: DEBOUNCE_MS, maxConcurrentInstances: 1 }),

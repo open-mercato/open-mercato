@@ -22,7 +22,7 @@ import {
  */
 export const integrationMeta = { dependsOnModules: ['workflows', 'staff'] }
 
-const ACTIVE_STATUSES = new Set(['RUNNING', 'WAITING_FOR_ACTIVITIES'])
+const ACTIVE_STATUSES = new Set(['RUNNING', 'PAUSED', 'WAITING_FOR_ACTIVITIES', 'FORKED', 'COMPENSATING'])
 const PAGE_SIZE = 100
 const SETTLE_MS = 3_000
 

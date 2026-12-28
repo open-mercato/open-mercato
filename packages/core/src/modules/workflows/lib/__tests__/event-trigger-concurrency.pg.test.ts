@@ -28,6 +28,7 @@ jest.mock('../../events', () => ({
 }))
 
 import { emitWorkflowsEvent } from '../../events'
+import { ACTIVE_WORKFLOW_INSTANCE_STATUSES } from '../definition-edit-safety'
 import { processEventTriggers, resetTriggerDebounceState } from '../event-trigger-service'
 
 const maybe = runsAgainstPostgres ? describe : describe.skip
@@ -125,7 +126,7 @@ maybe('processEventTriggers maxConcurrentInstances against PostgreSQL (#13994)',
       definitionId: definition.id,
       tenantId,
       organizationId,
-      status: { $in: ['RUNNING', 'WAITING_FOR_ACTIVITIES'] },
+      status: { $in: [...ACTIVE_WORKFLOW_INSTANCE_STATUSES] },
       deletedAt: null,
     })
     expect(persistedCount).toBe(1)
@@ -164,7 +165,7 @@ maybe('processEventTriggers maxConcurrentInstances against PostgreSQL (#13994)',
       definitionId: definition.id,
       tenantId,
       organizationId,
-      status: { $in: ['RUNNING', 'WAITING_FOR_ACTIVITIES'] },
+      status: { $in: [...ACTIVE_WORKFLOW_INSTANCE_STATUSES] },
       deletedAt: null,
     })
     expect(persistedCount).toBe(1)
@@ -200,7 +201,7 @@ maybe('processEventTriggers maxConcurrentInstances against PostgreSQL (#13994)',
       definitionId: definition.id,
       tenantId,
       organizationId,
-      status: { $in: ['RUNNING', 'WAITING_FOR_ACTIVITIES'] },
+      status: { $in: [...ACTIVE_WORKFLOW_INSTANCE_STATUSES] },
       deletedAt: null,
     })
     expect(persistedCount).toBe(2)
