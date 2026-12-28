@@ -1,5 +1,7 @@
 'use client'
 
+import { useT } from '@open-mercato/shared/lib/i18n/context'
+
 import * as React from 'react'
 import { Code, X, Trash2 } from 'lucide-react'
 import { JsonView } from 'react-json-view-lite'
@@ -21,6 +23,7 @@ interface DebugPanelProps {
 }
 
 export function DebugPanel({ events, onClear, isOpen, onToggle }: DebugPanelProps) {
+  const t = useT()
   const scrollRef = React.useRef<HTMLDivElement>(null)
 
   // Filter out text events - only show tool calls, results, errors, etc.
@@ -41,20 +44,20 @@ export function DebugPanel({ events, onClear, isOpen, onToggle }: DebugPanelProp
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <div className="flex-shrink-0 flex items-center justify-between px-3 py-2 border-b border-gray-700">
-        <span className="text-xs font-medium text-gray-300">Debug Events ({filteredEvents.length})</span>
+      <div className="flex-shrink-0 flex items-center justify-between px-3 py-2 border-b border-border">
+        <span className="text-xs font-medium text-foreground">{t('ai_assistant.palette.debugEvents')} ({filteredEvents.length})</span>
         <div className="flex gap-2">
           <button
             onClick={onClear}
-            className="text-gray-400 hover:text-gray-200"
-            title="Clear events"
+            className="text-muted-foreground hover:text-foreground"
+            title={t('ai_assistant.palette.clearEvents')}
           >
             <Trash2 className="w-3 h-3" />
           </button>
           <button
             onClick={onToggle}
-            className="text-gray-400 hover:text-gray-200"
-            title="Close debug panel"
+            className="text-muted-foreground hover:text-foreground"
+            title={t('ai_assistant.palette.closeDebug')}
           >
             <X className="w-3 h-3" />
           </button>
@@ -65,7 +68,7 @@ export function DebugPanel({ events, onClear, isOpen, onToggle }: DebugPanelProp
           <DebugEventRow key={event.id} event={event} />
         ))}
         {filteredEvents.length === 0 && (
-          <p className="text-xs text-gray-500 text-center py-4">No events yet</p>
+          <p className="text-xs text-muted-foreground text-center py-4">{t('ai_assistant.palette.noEvents')}</p>
         )}
       </div>
     </div>
@@ -73,22 +76,23 @@ export function DebugPanel({ events, onClear, isOpen, onToggle }: DebugPanelProp
 }
 
 // Recursively parse stringified JSON fields
-function parseNestedJson(data: unknown): unknown {
+function parseNestedJson(data: unknown, depth = 0): unknown {
+  if (depth >= 12) return null
   if (typeof data === 'string') {
     try {
       const parsed = JSON.parse(data)
-      return parseNestedJson(parsed)
+      return parseNestedJson(parsed, depth + 1)
     } catch {
       return data
     }
   }
   if (Array.isArray(data)) {
-    return data.map(parseNestedJson)
+    return data.map(item => parseNestedJson(item, depth + 1))
   }
   if (data && typeof data === 'object') {
     const result: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(data)) {
-      result[key] = parseNestedJson(value)
+      result[key] = parseNestedJson(value, depth + 1)
     }
     return result
   }
@@ -99,33 +103,34 @@ function parseNestedJson(data: unknown): unknown {
 const customDarkStyles: Record<string, string> = {
   container: 'bg-transparent text-overline leading-relaxed font-mono',
   basicChildStyle: 'pl-4 ml-0',
-  label: 'text-purple-400 mr-1',
-  nullValue: 'text-gray-500 italic',
-  undefinedValue: 'text-gray-500 italic',
-  stringValue: 'text-green-400',
-  booleanValue: 'text-yellow-400',
-  numberValue: 'text-blue-400',
-  otherValue: 'text-gray-300',
-  punctuation: 'text-gray-500',
-  collapseIcon: 'text-gray-400 cursor-pointer select-none mr-1',
-  expandIcon: 'text-gray-400 cursor-pointer select-none mr-1',
-  collapsedContent: 'text-gray-500',
+  label: 'text-status-info-text mr-1',
+  nullValue: 'text-muted-foreground italic',
+  undefinedValue: 'text-muted-foreground italic',
+  stringValue: 'text-status-success-text',
+  booleanValue: 'text-status-warning-text',
+  numberValue: 'text-status-info-text',
+  otherValue: 'text-foreground',
+  punctuation: 'text-muted-foreground',
+  collapseIcon: 'text-muted-foreground cursor-pointer select-none mr-1',
+  expandIcon: 'text-muted-foreground cursor-pointer select-none mr-1',
+  collapsedContent: 'text-muted-foreground',
 }
 
 function DebugEventRow({ event }: { event: DebugEvent }) {
+  const t = useT()
   const [expanded, setExpanded] = React.useState(false)
   const typeColors: Record<string, string> = {
-    'thinking': 'text-orange-400',
-    'tool-call': 'text-blue-400',
-    'tool-result': 'text-green-400',
-    'text': 'text-gray-300',
-    'error': 'text-red-400',
-    'done': 'text-purple-400',
-    'message': 'text-yellow-400',
-    'connection': 'text-cyan-400',
-    'metadata': 'text-teal-400',
-    'debug': 'text-gray-500',
-    'question': 'text-amber-400',
+    'thinking': 'text-status-warning-text',
+    'tool-call': 'text-status-info-text',
+    'tool-result': 'text-status-success-text',
+    'text': 'text-foreground',
+    'error': 'text-status-error-text',
+    'done': 'text-status-info-text',
+    'message': 'text-status-warning-text',
+    'connection': 'text-status-info-text',
+    'metadata': 'text-status-success-text',
+    'debug': 'text-muted-foreground',
+    'question': 'text-status-warning-text',
   }
 
   const formatTime = (date: Date) => {
@@ -145,23 +150,23 @@ function DebugEventRow({ event }: { event: DebugEvent }) {
     <div className="text-xs font-mono">
       <button
         onClick={() => setExpanded(!expanded)}
-        className="w-full text-left flex items-center gap-2 hover:bg-gray-800 rounded px-1 py-0.5"
+        className="w-full text-left flex items-center gap-2 hover:bg-muted rounded px-1 py-0.5"
       >
-        <span className="text-gray-500 flex-shrink-0">
+        <span className="text-muted-foreground flex-shrink-0">
           {formatTime(event.timestamp)}
         </span>
-        <span className={cn('font-medium flex-shrink-0', typeColors[event.type] || 'text-gray-400')}>
+        <span className={cn('font-medium flex-shrink-0', typeColors[event.type] || 'text-muted-foreground')}>
           {event.type}
         </span>
-        <span className="text-gray-400 truncate flex-1">
-          {getEventPreview(event)}
+        <span className="text-muted-foreground truncate flex-1">
+          {getEventPreview(event, t)}
         </span>
-        <span className="text-gray-600 flex-shrink-0">
+        <span className="text-muted-foreground flex-shrink-0">
           {expanded ? '▼' : '▶'}
         </span>
       </button>
       {expanded && (
-        <div className="bg-gray-800 rounded p-2 mt-1 overflow-x-auto max-h-[300px] overflow-y-auto">
+        <div className="bg-muted rounded p-2 mt-1 overflow-x-auto max-h-[300px] overflow-y-auto">
           <JsonView
             data={parsedData as object}
             style={customDarkStyles}
@@ -173,11 +178,11 @@ function DebugEventRow({ event }: { event: DebugEvent }) {
   )
 }
 
-function getEventPreview(event: DebugEvent): string {
+function getEventPreview(event: DebugEvent, t: ReturnType<typeof useT>): string {
   const data = event.data as Record<string, unknown>
 
   if (event.type === 'thinking') {
-    return 'Agent is processing...'
+    return t('ai_assistant.palette.processing')
   }
   if (event.type === 'tool-call') {
     const toolName = data?.toolName as string || 'unknown'
@@ -197,7 +202,7 @@ function getEventPreview(event: DebugEvent): string {
     return content.substring(0, 50) + (content.length > 50 ? '...' : '')
   }
   if (event.type === 'error') {
-    return data?.error as string || 'Unknown error'
+    return data?.error as string || t('ai_assistant.palette.unknownError')
   }
   if (event.type === 'message') {
     const role = data?.role as string || ''
@@ -215,18 +220,18 @@ function getEventPreview(event: DebugEvent): string {
     if (model) parts.push(model)
     if (tokens) parts.push(`${tokens.input || 0}→${tokens.output || 0} tokens`)
     if (durationMs) parts.push(`${(durationMs / 1000).toFixed(1)}s`)
-    return parts.join(' | ') || 'No metadata'
+    return parts.join(' | ') || t('ai_assistant.palette.noMetadata')
   }
   if (event.type === 'debug') {
     const partType = data?.partType as string || 'unknown'
-    return `Unknown part: ${partType}`
+    return t('ai_assistant.palette.unknown') + ' · ' + partType
   }
   if (event.type === 'question') {
     // Use the enriched questionText field if available (added by frontend)
     const questionText = (data?.questionText as string)
       || (data?.question as { questions?: Array<{ question: string }> })?.questions?.[0]?.question
       || (data?.header as string)
-      || 'Confirmation required'
+      || t('ai_assistant.palette.confirmation')
     return questionText.substring(0, 50) + (questionText.length > 50 ? '...' : '')
   }
   return ''
@@ -240,6 +245,7 @@ export function DebugToggleButton({
   isOpen: boolean
   onToggle: () => void
 }) {
+  const t = useT()
   return (
     <button
       type="button"
@@ -247,13 +253,13 @@ export function DebugToggleButton({
       className={cn(
         'flex items-center gap-1 text-xs transition-colors',
         isOpen
-          ? 'text-blue-500 hover:text-blue-400'
+          ? 'text-status-info-text hover:text-status-info-text'
           : 'text-muted-foreground hover:text-foreground'
       )}
-      title="Toggle debug panel"
+      title={t('ai_assistant.palette.toggleDebug')}
     >
       <Code className="w-3 h-3" />
-      <span>{isOpen ? 'Hide Debug' : 'Debug'}</span>
+      <span>{isOpen ? t('ai_assistant.palette.hideDebug') : t('ai_assistant.palette.debug')}</span>
     </button>
   )
 }

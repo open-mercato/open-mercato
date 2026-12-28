@@ -20,10 +20,25 @@ function executionSettings(schedule: ScheduledJob): string {
     schedule.targetType,
     schedule.targetQueue ?? null,
     schedule.targetCommand ?? null,
-    schedule.targetPayload ?? null,
+    canonicalizeJsonValue(schedule.targetPayload ?? null),
     schedule.requireFeature ?? null,
     schedule.isEnabled,
   ])
+}
+
+export interface ScheduleLookupScope {
+  tenantId?: string | null
+  organizationId?: string | null
+}
+
+function applyLookupScope(
+  where: Record<string, unknown>,
+  scope?: ScheduleLookupScope,
+): Record<string, unknown> {
+  if (!scope) return where
+  if (scope.tenantId !== undefined) where.tenantId = scope.tenantId
+  if (scope.organizationId !== undefined) where.organizationId = scope.organizationId
+  return where
 }
 
 export interface ScheduleRegistration {
@@ -165,6 +180,10 @@ export class SchedulerService {
     
     // Check if schedule already exists
     let schedule = await em.findOne(ScheduledJob, { id: registration.id })
+    if (schedule?.deletedAt) {
+      logger.debug('Skipping soft-deleted schedule during register', { scheduleId: schedule.id })
+      return
+    }
     const writeAction: ScheduledJobWriteAction = schedule ? 'updated' : 'created'
     const nextTenantId = registration.tenantId || null
     const nextSourceType = registration.sourceType ?? 'module'
@@ -174,82 +193,92 @@ export class SchedulerService {
     const activatesSchedule = nextSourceType === 'user' && nextIsEnabled && (schedule?.isEnabled !== true || tenantChanged || changedToUserSource)
 
     const deferSync = Boolean(options.em && options.afterCommit)
-    await withTenantActiveScheduleSlot(em, nextTenantId, activatesSchedule, () => {
-      if (schedule) {
-        const nextOrgId = registration.organizationId || null
-        const nextTimezone = registration.timezone || 'UTC'
-        const nextQueue = registration.targetQueue || null
-        const nextCommand = registration.targetCommand || null
-        const nextPayload = (registration.targetPayload as Record<string, unknown>) || null
-        const nextRequireFeature = registration.requireFeature || null
-        const nextSourceModule = registration.sourceModule || null
-        const nextEnabled = registration.isEnabled !== undefined ? registration.isEnabled : schedule.isEnabled
-        const semanticChanged = (
-          schedule.scopeType !== registration.scopeType
-          || (schedule.organizationId || null) !== nextOrgId
-          || (schedule.tenantId || null) !== nextTenantId
-          || schedule.scheduleType !== registration.scheduleType
-          || schedule.scheduleValue !== registration.scheduleValue
-          || schedule.timezone !== nextTimezone
-          || schedule.targetType !== registration.targetType
-          || (schedule.targetQueue || null) !== nextQueue
-          || (schedule.targetCommand || null) !== nextCommand
-          || JSON.stringify(schedule.targetPayload ?? null) !== JSON.stringify(nextPayload)
-          || (schedule.requireFeature || null) !== nextRequireFeature
-          || schedule.sourceType !== nextSourceType
-          || (schedule.sourceModule || null) !== nextSourceModule
-          || schedule.isEnabled !== nextEnabled
-        )
-        // Update existing
-        schedule.name = registration.name
-        schedule.description = registration.description || null
-        schedule.scopeType = registration.scopeType
-        schedule.organizationId = nextOrgId
-        schedule.tenantId = nextTenantId
-        schedule.scheduleType = registration.scheduleType
-        schedule.scheduleValue = registration.scheduleValue
-        schedule.timezone = nextTimezone
-        schedule.targetType = registration.targetType
-        schedule.targetQueue = nextQueue
-        schedule.targetCommand = nextCommand
-        schedule.targetPayload = nextPayload
-        schedule.requireFeature = nextRequireFeature
-        schedule.sourceType = nextSourceType
-        schedule.sourceModule = nextSourceModule
-        schedule.isEnabled = nextEnabled
-        if (semanticChanged) {
-          schedule.triggerRevision = (schedule.triggerRevision ?? 1) + 1
+    let deferredTemporarily = false
+    try {
+      await withTenantActiveScheduleSlot(em, nextTenantId, activatesSchedule, () => {
+        if (schedule) {
+          const nextOrgId = registration.organizationId || null
+          const nextTimezone = registration.timezone || 'UTC'
+          const nextQueue = registration.targetQueue || null
+          const nextCommand = registration.targetCommand || null
+          const nextPayload = (registration.targetPayload as Record<string, unknown>) || null
+          const nextRequireFeature = registration.requireFeature || null
+          const nextSourceModule = registration.sourceModule || null
+          const nextEnabled = registration.isEnabled !== undefined ? registration.isEnabled : schedule.isEnabled
+          const semanticChanged = (
+            schedule.scopeType !== registration.scopeType
+            || (schedule.organizationId || null) !== nextOrgId
+            || (schedule.tenantId || null) !== nextTenantId
+            || schedule.scheduleType !== registration.scheduleType
+            || schedule.scheduleValue !== registration.scheduleValue
+            || schedule.timezone !== nextTimezone
+            || schedule.targetType !== registration.targetType
+            || (schedule.targetQueue || null) !== nextQueue
+            || (schedule.targetCommand || null) !== nextCommand
+            || !stableJsonEqual(schedule.targetPayload, nextPayload)
+            || (schedule.requireFeature || null) !== nextRequireFeature
+            || schedule.sourceType !== nextSourceType
+            || (schedule.sourceModule || null) !== nextSourceModule
+            || schedule.isEnabled !== nextEnabled
+          )
+          // Update existing
+          schedule.name = registration.name
+          schedule.description = registration.description || null
+          schedule.scopeType = registration.scopeType
+          schedule.organizationId = nextOrgId
+          schedule.tenantId = nextTenantId
+          schedule.scheduleType = registration.scheduleType
+          schedule.scheduleValue = registration.scheduleValue
+          schedule.timezone = nextTimezone
+          schedule.targetType = registration.targetType
+          schedule.targetQueue = nextQueue
+          schedule.targetCommand = nextCommand
+          schedule.targetPayload = nextPayload
+          schedule.requireFeature = nextRequireFeature
+          schedule.sourceType = nextSourceType
+          schedule.sourceModule = nextSourceModule
+          schedule.isEnabled = nextEnabled
+          if (semanticChanged) {
+            schedule.triggerRevision = (schedule.triggerRevision ?? 1) + 1
+          }
+          schedule.nextRunAt = nextRunAt
+          schedule.updatedAt = new Date()
+        } else {
+          // Create new
+          schedule = em.create(ScheduledJob, {
+            id: registration.id,
+            name: registration.name,
+            description: registration.description || null,
+            scopeType: registration.scopeType,
+            organizationId: registration.organizationId || null,
+            tenantId: registration.tenantId || null,
+            scheduleType: registration.scheduleType,
+            scheduleValue: registration.scheduleValue,
+            timezone: registration.timezone || 'UTC',
+            targetType: registration.targetType,
+            targetQueue: registration.targetQueue || null,
+            targetCommand: registration.targetCommand || null,
+            targetPayload: registration.targetPayload as Record<string, unknown> || null,
+            requireFeature: registration.requireFeature || null,
+            sourceType: nextSourceType,
+            sourceModule: registration.sourceModule || null,
+            isEnabled: registration.isEnabled !== undefined ? registration.isEnabled : true,
+            nextRunAt,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          })
+          em.persist(schedule)
         }
-        schedule.nextRunAt = nextRunAt
-        schedule.updatedAt = new Date()
-      } else {
-        // Create new
-        schedule = em.create(ScheduledJob, {
-          id: registration.id,
-          name: registration.name,
-          description: registration.description || null,
-          scopeType: registration.scopeType,
-          organizationId: registration.organizationId || null,
-          tenantId: registration.tenantId || null,
-          scheduleType: registration.scheduleType,
-          scheduleValue: registration.scheduleValue,
-          timezone: registration.timezone || 'UTC',
-          targetType: registration.targetType,
-          targetQueue: registration.targetQueue || null,
-          targetCommand: registration.targetCommand || null,
-          targetPayload: registration.targetPayload as Record<string, unknown> || null,
-          requireFeature: registration.requireFeature || null,
-          sourceType: nextSourceType,
-          sourceModule: registration.sourceModule || null,
-          isEnabled: registration.isEnabled !== undefined ? registration.isEnabled : true,
-          nextRunAt,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        })
-        em.persist(schedule)
+        if (schedule) {
+          markScheduleSyncDeferred(schedule)
+          deferredTemporarily = !deferSync
+        }
+      })
+    } finally {
+      if (schedule && deferredTemporarily) {
+        clearScheduleSyncDeferred(schedule)
       }
-      if (deferSync) markScheduleSyncDeferred(schedule)
-    })
+    }
     if (!schedule) return
 
     if (deferSync && options.afterCommit) {
@@ -268,6 +297,11 @@ export class SchedulerService {
     try {
       await this.syncScheduleWithBullMQ(schedule)
     } catch (error: unknown) {
+      reportTelemetryError(error, {
+        module: 'scheduler',
+        code: 'scheduler.bullmq_sync_failed',
+        attributes: { scheduleId: schedule.id },
+      })
       logger.error('Failed to sync with BullMQ', { scheduleId: schedule.id, err: error })
       // Don't throw - DB is source of truth, BullMQ sync is best-effort
     }
@@ -309,6 +343,10 @@ export class SchedulerService {
     }
 
     let schedule = await em.findOne(ScheduledJob, { id: registration.id })
+    if (schedule?.deletedAt) {
+      logger.debug('Skipping soft-deleted module schedule during ensureModuleSchedule', { scheduleId: schedule.id })
+      return
+    }
     const nextTenantId = registration.tenantId || null
     const nextOrgId = registration.organizationId || null
     const nextSourceType = registration.sourceType ?? 'module'
@@ -487,7 +525,7 @@ export class SchedulerService {
     options?: { skipNextRunUpdate?: boolean },
   ): Promise<void> {
     if (!this.bullmqService) return
-    if (schedule.isEnabled) {
+    if (schedule.isEnabled && !schedule.deletedAt) {
       if (options) {
         await this.bullmqService.register(schedule, options)
       } else {
@@ -501,18 +539,28 @@ export class SchedulerService {
   /**
    * Unregister a schedule
    */
-  async unregister(scheduleId: string): Promise<void> {
+  async unregister(scheduleId: string, scope?: ScheduleLookupScope): Promise<void> {
     const em = this.em().fork()
-    const schedule = await em.findOne(ScheduledJob, { id: scheduleId })
+    const schedule = await em.findOne(ScheduledJob, applyLookupScope({ id: scheduleId }, scope))
     
     if (schedule) {
-      await em.remove(schedule).flush()
+      markScheduleSyncDeferred(schedule)
+      try {
+        await em.remove(schedule).flush()
+      } finally {
+        clearScheduleSyncDeferred(schedule)
+      }
       
       // Unregister from BullMQ if available
       if (this.bullmqService) {
         try {
           await this.bullmqService.unregister(scheduleId)
         } catch (error: unknown) {
+          reportTelemetryError(error, {
+            module: 'scheduler',
+            code: 'scheduler.bullmq_sync_failed',
+            attributes: { scheduleId },
+          })
           logger.error('Failed to unregister from BullMQ', { scheduleId, err: error })
         }
       }
@@ -523,9 +571,9 @@ export class SchedulerService {
   /**
    * Check if a schedule exists
    */
-  async exists(scheduleId: string): Promise<boolean> {
+  async exists(scheduleId: string, scope?: ScheduleLookupScope): Promise<boolean> {
     const em = this.em()
-    const count = await em.count(ScheduledJob, { id: scheduleId })
+    const count = await em.count(ScheduledJob, applyLookupScope({ id: scheduleId }, scope))
     return count > 0
   }
 
@@ -533,9 +581,9 @@ export class SchedulerService {
    * Check if a schedule exists and will run: not soft-deleted and enabled.
    * `exists()` counts any row, including ones an operator deleted or disabled.
    */
-  async isActive(scheduleId: string): Promise<boolean> {
+  async isActive(scheduleId: string, scope?: ScheduleLookupScope): Promise<boolean> {
     const em = this.em()
-    const count = await em.count(ScheduledJob, { id: scheduleId, deletedAt: null, isEnabled: true })
+    const count = await em.count(ScheduledJob, applyLookupScope({ id: scheduleId, deletedAt: null, isEnabled: true }, scope))
     return count > 0
   }
 
@@ -544,10 +592,11 @@ export class SchedulerService {
    */
   async update(
     scheduleId: string,
-    changes: Partial<Omit<ScheduleRegistration, 'id'>>
+    changes: Partial<Omit<ScheduleRegistration, 'id'>>,
+    scope?: ScheduleLookupScope,
   ): Promise<void> {
     const em = this.em().fork()
-    const schedule = await em.findOne(ScheduledJob, { id: scheduleId })
+    const schedule = await em.findOne(ScheduledJob, applyLookupScope({ id: scheduleId, deletedAt: null }, scope))
     
     if (!schedule) {
       throw new Error(`Schedule not found: ${scheduleId}`)
@@ -571,59 +620,65 @@ export class SchedulerService {
       )
     }
     
-    await withTenantActiveScheduleSlot(em, schedule.tenantId, activatesSchedule, () => {
-      const previousExecutionSettings = executionSettings(schedule)
-      // Apply changes
-      if (changes.name !== undefined) schedule.name = changes.name
-      if (changes.description !== undefined) schedule.description = changes.description || null
-      if (changes.scheduleType !== undefined) schedule.scheduleType = changes.scheduleType
-      if (changes.scheduleValue !== undefined) schedule.scheduleValue = changes.scheduleValue
-      if (changes.timezone !== undefined) schedule.timezone = changes.timezone
-      if (changes.targetPayload !== undefined) {
-        schedule.targetPayload = changes.targetPayload as Record<string, unknown> || null
-      }
-      if (changes.requireFeature !== undefined) schedule.requireFeature = changes.requireFeature || null
-      if (changes.isEnabled !== undefined) schedule.isEnabled = changes.isEnabled
-
-      // Handle target type changes - clear stale values when switching between queue and command
-      if (changes.targetType !== undefined) {
-        schedule.targetType = changes.targetType
-
-        if (changes.targetType === 'queue') {
-          // Switching to queue: set new queue and clear command
-          if (changes.targetQueue !== undefined) schedule.targetQueue = changes.targetQueue || null
-          schedule.targetCommand = null
-        } else if (changes.targetType === 'command') {
-          // Switching to command: set new command and clear queue
-          if (changes.targetCommand !== undefined) schedule.targetCommand = changes.targetCommand || null
-          schedule.targetQueue = null
+    try {
+      await withTenantActiveScheduleSlot(em, schedule.tenantId, activatesSchedule, () => {
+        const previousExecutionSettings = executionSettings(schedule)
+        // Apply changes
+        if (changes.name !== undefined) schedule.name = changes.name
+        if (changes.description !== undefined) schedule.description = changes.description || null
+        if (changes.scheduleType !== undefined) schedule.scheduleType = changes.scheduleType
+        if (changes.scheduleValue !== undefined) schedule.scheduleValue = changes.scheduleValue
+        if (changes.timezone !== undefined) schedule.timezone = changes.timezone
+        if (changes.targetPayload !== undefined) {
+          schedule.targetPayload = changes.targetPayload as Record<string, unknown> || null
         }
-      } else {
-        // targetType not changing, but allow updating individual target fields
-        if (changes.targetQueue !== undefined) schedule.targetQueue = changes.targetQueue || null
-        if (changes.targetCommand !== undefined) schedule.targetCommand = changes.targetCommand || null
-      }
+        if (changes.requireFeature !== undefined) schedule.requireFeature = changes.requireFeature || null
+        if (changes.isEnabled !== undefined) schedule.isEnabled = changes.isEnabled
 
-      if (executionSettings(schedule) !== previousExecutionSettings) {
-        schedule.triggerRevision = (schedule.triggerRevision ?? 1) + 1
-      }
+        // Handle target type changes - clear stale values when switching between queue and command
+        if (changes.targetType !== undefined) {
+          schedule.targetType = changes.targetType
 
-      if (nextRunAt) {
-        schedule.nextRunAt = nextRunAt
-      }
+          if (changes.targetType === 'queue') {
+            // Switching to queue: set new queue and clear command
+            if (changes.targetQueue !== undefined) schedule.targetQueue = changes.targetQueue || null
+            schedule.targetCommand = null
+          } else if (changes.targetType === 'command') {
+            // Switching to command: set new command and clear queue
+            if (changes.targetCommand !== undefined) schedule.targetCommand = changes.targetCommand || null
+            schedule.targetQueue = null
+          }
+        } else {
+          // targetType not changing, but allow updating individual target fields
+          if (changes.targetQueue !== undefined) schedule.targetQueue = changes.targetQueue || null
+          if (changes.targetCommand !== undefined) schedule.targetCommand = changes.targetCommand || null
+        }
 
-      schedule.updatedAt = new Date()
-    })
+        if (executionSettings(schedule) !== previousExecutionSettings) {
+          schedule.triggerRevision = (schedule.triggerRevision ?? 1) + 1
+        }
+
+        if (nextRunAt) {
+          schedule.nextRunAt = nextRunAt
+        }
+
+        schedule.updatedAt = new Date()
+        markScheduleSyncDeferred(schedule)
+      })
+    } finally {
+      clearScheduleSyncDeferred(schedule)
+    }
 
     // Sync with BullMQ if available
     if (this.bullmqService) {
       try {
-        if (schedule.isEnabled) {
-          await this.bullmqService.register(schedule)
-        } else {
-          await this.bullmqService.unregister(scheduleId)
-        }
+        await this.syncScheduleWithBullMQ(schedule)
       } catch (error: unknown) {
+        reportTelemetryError(error, {
+          module: 'scheduler',
+          code: 'scheduler.bullmq_sync_failed',
+          attributes: { scheduleId },
+        })
         logger.error('Failed to sync update with BullMQ', { scheduleId, err: error })
       }
     }
@@ -633,23 +688,24 @@ export class SchedulerService {
   /**
    * Find schedules by module
    */
-  async findByModule(moduleId: string, limit = 100): Promise<ScheduledJob[]> {
+  async findByModule(moduleId: string, limit = 100, scope?: ScheduleLookupScope): Promise<ScheduledJob[]> {
     const em = this.em()
-    return em.find(ScheduledJob, { sourceModule: moduleId, deletedAt: null }, { limit })
+    const lookup = scope?.tenantId ? scope : { tenantId: null, organizationId: null }
+    return em.find(ScheduledJob, applyLookupScope({ sourceModule: moduleId, deletedAt: null }, lookup), { limit })
   }
 
   /**
    * Enable a schedule
    */
-  async enable(scheduleId: string): Promise<void> {
-    await this.update(scheduleId, { isEnabled: true })
+  async enable(scheduleId: string, scope?: ScheduleLookupScope): Promise<void> {
+    await this.update(scheduleId, { isEnabled: true }, scope)
   }
 
   /**
    * Disable a schedule
    */
-  async disable(scheduleId: string): Promise<void> {
-    await this.update(scheduleId, { isEnabled: false })
+  async disable(scheduleId: string, scope?: ScheduleLookupScope): Promise<void> {
+    await this.update(scheduleId, { isEnabled: false }, scope)
   }
 
   private validateScope(registration: ScheduleRegistration): void {

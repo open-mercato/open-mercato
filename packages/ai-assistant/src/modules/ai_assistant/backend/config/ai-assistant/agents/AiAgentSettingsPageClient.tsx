@@ -48,6 +48,7 @@ import {
 import { EmptyState } from '@open-mercato/ui/backend/EmptyState'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
+import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useAiShortcuts } from '@open-mercato/ui/ai'
 import { isRuntimeOverrideConflict, writeRuntimeOverride } from '../../../../lib/runtime-override-client'
@@ -156,7 +157,6 @@ const PROMPT_SECTION_IDS = [
   'data',
   'tools',
   'attachments',
-  'mutationPolicy',
   'responseStyle',
   'overrides',
 ] as const
@@ -522,10 +522,13 @@ function MutationPolicySection({ agent }: { agent: AgentSettings }) {
     contextId: `ai-agent-mutation-policy-clear-${agent.id}`,
   })
 
+  const policyDraft = React.useRef({ dirty: false, version: null as string | null })
   React.useEffect(() => {
+    if (policyDraft.current.dirty) return
+    policyDraft.current.version = currentOverride?.updatedAt ?? null
     setSelected(currentOverride?.mutationPolicy ?? null)
     setState({ kind: 'idle' })
-  }, [agent.id, currentOverride?.mutationPolicy])
+  }, [agent.id, currentOverride?.mutationPolicy, currentOverride?.updatedAt])
 
   const codeRank = POLICY_RESTRICTIVENESS_UI[codeDeclared] ?? 0
   const isStoredOverrideIgnored = Boolean(
@@ -561,7 +564,7 @@ function MutationPolicySection({ agent }: { agent: AgentSettings }) {
             `/api/ai_assistant/ai/agents/${encodeURIComponent(agent.id)}/mutation-policy`,
             {
               method: 'POST',
-              headers: { 'content-type': 'application/json' },
+              headers: { 'content-type': 'application/json', ...buildUpsertOptimisticLockHeader(policyDraft.current.version) },
               credentials: 'include',
               body: JSON.stringify({ mutationPolicy: selected }),
             },
@@ -588,6 +591,7 @@ function MutationPolicySection({ agent }: { agent: AgentSettings }) {
       )
       setState({ kind: 'success', message: successMessage })
       flash(successMessage, 'success')
+      policyDraft.current.dirty = false
       await queryClient.invalidateQueries({
         queryKey: ['ai_assistant', 'agent_settings', 'mutation_policy', agent.id],
       })
@@ -614,6 +618,7 @@ function MutationPolicySection({ agent }: { agent: AgentSettings }) {
             `/api/ai_assistant/ai/agents/${encodeURIComponent(agent.id)}/mutation-policy`,
             {
               method: 'DELETE',
+              headers: buildUpsertOptimisticLockHeader(policyDraft.current.version),
               credentials: 'include',
             },
           )
@@ -630,6 +635,7 @@ function MutationPolicySection({ agent }: { agent: AgentSettings }) {
       )
       setState({ kind: 'success', message: successMessage })
       flash(successMessage, 'success')
+      policyDraft.current.dirty = false
       await queryClient.invalidateQueries({
         queryKey: ['ai_assistant', 'agent_settings', 'mutation_policy', agent.id],
       })
@@ -640,7 +646,7 @@ function MutationPolicySection({ agent }: { agent: AgentSettings }) {
     } finally {
       setIsClearing(false)
     }
-  }, [agent.id, isClearing, queryClient, t])
+  }, [agent.id, isClearing, queryClient, runClearPolicyMutation, t])
 
   return (
     <section
@@ -789,6 +795,7 @@ function MutationPolicySection({ agent }: { agent: AgentSettings }) {
           <RadioGroup
             value={selected ?? ''}
             onValueChange={(value) => {
+              policyDraft.current.dirty = true
               setSelected(value as MutationPolicy)
             }}
             className="flex flex-col gap-2"
@@ -815,6 +822,7 @@ function MutationPolicySection({ agent }: { agent: AgentSettings }) {
                       }`}
                       onClick={() => {
                         if (wouldEscalate) return
+                        policyDraft.current.dirty = true
                         setSelected(option)
                       }}
                       data-ai-agent-mutation-policy-option={option}
@@ -923,7 +931,7 @@ function ModerationSection({ agent }: { agent: AgentSettings }) {
   const t = useT()
   const queryClient = useQueryClient()
   const settingsQuery = useQuery<RuntimeSettingsResponse>({
-    queryKey: ['ai_assistant', 'agent_settings', 'runtime_settings'],
+    queryKey: ['ai_assistant', 'settings'],
     queryFn: fetchRuntimeSettings,
     retry: false,
   })
@@ -947,7 +955,7 @@ function ModerationSection({ agent }: { agent: AgentSettings }) {
               '/api/ai_assistant/settings',
               {
                 method: 'PUT',
-                headers: { 'content-type': 'application/json' },
+                headers: { 'content-type': 'application/json', ...buildUpsertOptimisticLockHeader(agentResolution?.override?.updatedAt) },
                 credentials: 'include',
                 body: JSON.stringify({ agentId: agent.id, inputModeration }),
               },
@@ -960,15 +968,16 @@ function ModerationSection({ agent }: { agent: AgentSettings }) {
         })
         flash(t('ai_assistant.agents.moderation.saved', 'Input moderation setting saved.'), 'success')
         await queryClient.invalidateQueries({
-          queryKey: ['ai_assistant', 'agent_settings', 'runtime_settings'],
+          queryKey: ['ai_assistant', 'settings'],
         })
+        await queryClient.invalidateQueries({ queryKey: ['ai_assistant', 'agent_settings', 'loop_override', agent.id] })
       } catch (err) {
         flash(err instanceof Error ? err.message : String(err), 'error')
       } finally {
         setIsSaving(false)
       }
     },
-    [agent.id, enforced, isSaving, queryClient, runMutation, t],
+    [agent.id, agentResolution?.override?.updatedAt, enforced, isSaving, queryClient, runMutation, t],
   )
 
   return (
@@ -1057,7 +1066,7 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
   const t = useT()
   const queryClient = useQueryClient()
   const settingsQuery = useQuery<RuntimeSettingsResponse>({
-    queryKey: ['ai_assistant', 'agent_settings', 'runtime_settings'],
+    queryKey: ['ai_assistant', 'settings'],
     queryFn: fetchRuntimeSettings,
     retry: false,
   })
@@ -1092,7 +1101,9 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
     contextId: `ai-agent-model-override-allowlist-${agent.id}`,
   })
 
+  const modelDirty = React.useRef(false)
   React.useEffect(() => {
+    if (modelDirty.current || allowlistDirty) return
     const override = agentResolution?.override
     setSelectedProviderId(override?.providerId ?? '')
     setSelectedModelId(override?.modelId ?? '')
@@ -1105,6 +1116,7 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
     setState({ kind: 'idle' })
   }, [
     agent.id,
+    allowlistDirty,
     agentResolution?.override?.modelId,
     agentResolution?.override?.providerId,
     agentResolution?.override?.updatedAt,
@@ -1149,12 +1161,14 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
         ),
         context: {},
       })
+      modelDirty.current = false
       const successMessage = t('ai_assistant.agents.model_override.saved', 'Model override saved.')
       setState({ kind: 'success', message: successMessage })
       flash(successMessage, 'success')
       await queryClient.invalidateQueries({
-        queryKey: ['ai_assistant', 'agent_settings', 'runtime_settings'],
+        queryKey: ['ai_assistant', 'settings'],
       })
+      await queryClient.invalidateQueries({ queryKey: ['ai_assistant', 'agent_settings', 'loop_override', agent.id] })
     } catch (err) {
       if (isRuntimeOverrideConflict(err)) return
       const message = err instanceof Error ? err.message : String(err)
@@ -1179,6 +1193,7 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
         ),
         context: {},
       })
+      modelDirty.current = false
       setSelectedProviderId('')
       setSelectedModelId('')
       const successMessage = t(
@@ -1188,8 +1203,9 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
       setState({ kind: 'success', message: successMessage })
       flash(successMessage, 'success')
       await queryClient.invalidateQueries({
-        queryKey: ['ai_assistant', 'agent_settings', 'runtime_settings'],
+        queryKey: ['ai_assistant', 'settings'],
       })
+      await queryClient.invalidateQueries({ queryKey: ['ai_assistant', 'agent_settings', 'loop_override', agent.id] })
     } catch (err) {
       if (isRuntimeOverrideConflict(err)) return
       const message = err instanceof Error ? err.message : String(err)
@@ -1268,8 +1284,9 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
       setState({ kind: 'success', message: successMessage })
       flash(successMessage, 'success')
       await queryClient.invalidateQueries({
-        queryKey: ['ai_assistant', 'agent_settings', 'runtime_settings'],
+        queryKey: ['ai_assistant', 'settings'],
       })
+      await queryClient.invalidateQueries({ queryKey: ['ai_assistant', 'agent_settings', 'loop_override', agent.id] })
     } catch (err) {
       if (isRuntimeOverrideConflict(err)) return
       const message = err instanceof Error ? err.message : String(err)
@@ -1368,6 +1385,7 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
               <Select
                 value={selectedProviderId}
                 onValueChange={(value) => {
+                  modelDirty.current = true
                   setSelectedProviderId(value)
                   setSelectedModelId('')
                   setState({ kind: 'idle' })
@@ -1402,6 +1420,7 @@ function AgentModelOverrideSection({ agent }: { agent: AgentSettings }) {
               <Select
                 value={selectedModelId}
                 onValueChange={(value) => {
+                  modelDirty.current = true
                   setSelectedModelId(value)
                   setState({ kind: 'idle' })
                 }}
@@ -1655,7 +1674,12 @@ function LoopPolicySection({ agent }: { agent: AgentSettings }) {
     | { kind: 'error'; message: string }
   >({ kind: 'idle' })
 
+  const loopDraft = React.useRef({ dirty: false, version: null as string | null })
+  const { runMutation } = useGuardedMutation({ contextId: 'ai-agent-loop-' + agent.id })
+
   React.useEffect(() => {
+    if (loopDraft.current.dirty) return
+    loopDraft.current.version = currentOverride?.updatedAt ?? null
     setLoopDisabled(currentOverride?.loopDisabled ?? false)
     setMaxSteps(currentOverride?.loopMaxSteps != null ? String(currentOverride.loopMaxSteps) : '')
     setMaxToolCalls(
@@ -1672,6 +1696,7 @@ function LoopPolicySection({ agent }: { agent: AgentSettings }) {
     setState({ kind: 'idle' })
   }, [
     agent.id,
+    currentOverride?.updatedAt,
     currentOverride?.loopDisabled,
     currentOverride?.loopMaxSteps,
     currentOverride?.loopMaxToolCalls,
@@ -1691,33 +1716,35 @@ function LoopPolicySection({ agent }: { agent: AgentSettings }) {
     setIsSaving(true)
     setState({ kind: 'idle' })
     try {
-      const { ok, status, result } = await apiCall<{
-        ok?: boolean
-        error?: string
-        code?: string
-      }>(
-        `/api/ai_assistant/ai/agents/${encodeURIComponent(agent.id)}/loop-override`,
-        {
-          method: 'PUT',
-          headers: { 'content-type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({
-            loopDisabled: loopDisabled || null,
-            loopMaxSteps: toNullableInt(maxSteps),
-            loopMaxToolCalls: toNullableInt(maxToolCalls),
-            loopMaxWallClockMs: toNullableInt(maxWallClockMs),
-            loopMaxTokens: toNullableInt(maxTokens),
-          }),
+      await runMutation({
+        operation: async () => {
+          const { ok, status, result } = await apiCall<{
+            ok?: boolean
+            error?: string
+            code?: string
+          }>(
+            `/api/ai_assistant/ai/agents/${encodeURIComponent(agent.id)}/loop-override`,
+            {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json', ...buildUpsertOptimisticLockHeader(loopDraft.current.version) },
+              credentials: 'include',
+              body: JSON.stringify({
+                loopDisabled: loopDisabled || null,
+                loopMaxSteps: toNullableInt(maxSteps),
+                loopMaxToolCalls: toNullableInt(maxToolCalls),
+                loopMaxWallClockMs: toNullableInt(maxWallClockMs),
+                loopMaxTokens: toNullableInt(maxTokens),
+              }),
+            },
+          )
+          if (!ok) {
+            const payload = result ?? {}
+            throw new Error(payload.error ?? `Failed to save loop policy (${status}).`)
+          }
         },
-      )
-      const payload = result ?? {}
-      if (!ok) {
-        setState({
-          kind: 'error',
-          message: payload.error ?? `Failed to save loop policy (${status}).`,
-        })
-        return
-      }
+        context: {},
+      })
+      loopDraft.current.dirty = false
       setState({
         kind: 'success',
         message: t('ai_assistant.agents.loop_policy.savedMessage', 'Loop policy override saved.'),
@@ -1725,6 +1752,7 @@ function LoopPolicySection({ agent }: { agent: AgentSettings }) {
       await queryClient.invalidateQueries({
         queryKey: ['ai_assistant', 'agent_settings', 'loop_override', agent.id],
       })
+      await queryClient.invalidateQueries({ queryKey: ['ai_assistant', 'settings'] })
     } catch (err) {
       setState({
         kind: 'error',
@@ -1733,25 +1761,27 @@ function LoopPolicySection({ agent }: { agent: AgentSettings }) {
     } finally {
       setIsSaving(false)
     }
-  }, [agent.id, isSaving, loopDisabled, maxSteps, maxToolCalls, maxWallClockMs, maxTokens, queryClient, t])
+  }, [agent.id, isSaving, loopDisabled, maxSteps, maxToolCalls, maxWallClockMs, maxTokens, queryClient, runMutation, t])
 
   const clear = React.useCallback(async () => {
     if (isClearing) return
     setIsClearing(true)
     setState({ kind: 'idle' })
     try {
-      const { ok, status, result } = await apiCall<{ ok?: boolean; error?: string }>(
-        `/api/ai_assistant/ai/agents/${encodeURIComponent(agent.id)}/loop-override`,
-        { method: 'DELETE', credentials: 'include' },
-      )
-      const payload = result ?? {}
-      if (!ok) {
-        setState({
-          kind: 'error',
-          message: payload.error ?? `Failed to clear loop override (${status}).`,
-        })
-        return
-      }
+      await runMutation({
+        operation: async () => {
+          const { ok, status, result } = await apiCall<{ ok?: boolean; error?: string }>(
+            `/api/ai_assistant/ai/agents/${encodeURIComponent(agent.id)}/loop-override`,
+            { method: 'DELETE', credentials: 'include', headers: buildUpsertOptimisticLockHeader(loopDraft.current.version) },
+          )
+          if (!ok) {
+            const payload = result ?? {}
+            throw new Error(payload.error ?? `Failed to clear loop override (${status}).`)
+          }
+        },
+        context: {},
+      })
+      loopDraft.current.dirty = false
       setState({
         kind: 'success',
         message: t(
@@ -1762,6 +1792,7 @@ function LoopPolicySection({ agent }: { agent: AgentSettings }) {
       await queryClient.invalidateQueries({
         queryKey: ['ai_assistant', 'agent_settings', 'loop_override', agent.id],
       })
+      await queryClient.invalidateQueries({ queryKey: ['ai_assistant', 'settings'] })
     } catch (err) {
       setState({
         kind: 'error',
@@ -1770,7 +1801,7 @@ function LoopPolicySection({ agent }: { agent: AgentSettings }) {
     } finally {
       setIsClearing(false)
     }
-  }, [agent.id, isClearing, queryClient, t])
+  }, [agent.id, isClearing, queryClient, runMutation, t])
 
   return (
     <section
@@ -1829,7 +1860,10 @@ function LoopPolicySection({ agent }: { agent: AgentSettings }) {
               </div>
               <Switch
                 checked={loopDisabled}
-                onCheckedChange={(next: boolean) => setLoopDisabled(next)}
+                onCheckedChange={(next: boolean) => {
+                      loopDraft.current.dirty = true
+                      setLoopDisabled(next)
+                    }}
                 aria-label={t('ai_assistant.agents.loop_policy.killSwitchLabel', 'Kill switch')}
                 data-ai-agent-loop-kill-switch
               />
@@ -1846,7 +1880,10 @@ function LoopPolicySection({ agent }: { agent: AgentSettings }) {
                   min={1}
                   max={1000}
                   value={maxSteps}
-                  onChange={(event) => setMaxSteps(event.target.value)}
+                  onChange={(event) => {
+                      loopDraft.current.dirty = true
+                      setMaxSteps(event.target.value)
+                    }}
                   placeholder={t('ai_assistant.agents.loop_policy.noOverridePlaceholder', 'No override')}
                   className="h-8 text-sm"
                   data-ai-agent-loop-max-steps
@@ -1862,7 +1899,10 @@ function LoopPolicySection({ agent }: { agent: AgentSettings }) {
                   min={1}
                   max={10000}
                   value={maxToolCalls}
-                  onChange={(event) => setMaxToolCalls(event.target.value)}
+                  onChange={(event) => {
+                      loopDraft.current.dirty = true
+                      setMaxToolCalls(event.target.value)
+                    }}
                   placeholder={t('ai_assistant.agents.loop_policy.noOverridePlaceholder', 'No override')}
                   className="h-8 text-sm"
                   data-ai-agent-loop-max-tool-calls
@@ -1878,7 +1918,10 @@ function LoopPolicySection({ agent }: { agent: AgentSettings }) {
                   min={100}
                   max={3600000}
                   value={maxWallClockMs}
-                  onChange={(event) => setMaxWallClockMs(event.target.value)}
+                  onChange={(event) => {
+                      loopDraft.current.dirty = true
+                      setMaxWallClockMs(event.target.value)
+                    }}
                   placeholder={t('ai_assistant.agents.loop_policy.noOverridePlaceholder', 'No override')}
                   className="h-8 text-sm"
                   data-ai-agent-loop-max-wall-clock-ms
@@ -1894,7 +1937,10 @@ function LoopPolicySection({ agent }: { agent: AgentSettings }) {
                   min={1}
                   max={10000000}
                   value={maxTokens}
-                  onChange={(event) => setMaxTokens(event.target.value)}
+                  onChange={(event) => {
+                      loopDraft.current.dirty = true
+                      setMaxTokens(event.target.value)
+                    }}
                   placeholder={t('ai_assistant.agents.loop_policy.noOverridePlaceholder', 'No override')}
                   className="h-8 text-sm"
                   data-ai-agent-loop-max-tokens
@@ -1970,7 +2016,6 @@ function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
     data: false,
     tools: false,
     attachments: false,
-    mutationPolicy: false,
     responseStyle: false,
     overrides: false,
   }))
@@ -1980,7 +2025,6 @@ function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
     data: '',
     tools: '',
     attachments: '',
-    mutationPolicy: '',
     responseStyle: '',
     overrides: '',
   }))
@@ -2008,7 +2052,6 @@ function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
       data: false,
       tools: false,
       attachments: false,
-      mutationPolicy: false,
       responseStyle: false,
       overrides: false,
     })
@@ -2018,7 +2061,6 @@ function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
       data: '',
       tools: '',
       attachments: '',
-      mutationPolicy: '',
       responseStyle: '',
       overrides: '',
     })
@@ -2026,8 +2068,11 @@ function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
   }, [agent.id])
 
   // Hydrate drafts when the latest override lands.
+  const promptDraft = React.useRef({ dirty: false, version: null as string | null })
   React.useEffect(() => {
+    if (promptDraft.current.dirty) return
     const latest = overrideQuery.data?.override
+    promptDraft.current.version = latest?.updatedAt ?? null
     if (!latest) return
     const nextFlags: Record<PromptSectionId, boolean> = {
       role: false,
@@ -2035,7 +2080,6 @@ function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
       data: false,
       tools: false,
       attachments: false,
-      mutationPolicy: false,
       responseStyle: false,
       overrides: false,
     }
@@ -2045,7 +2089,6 @@ function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
       data: '',
       tools: '',
       attachments: '',
-      mutationPolicy: '',
       responseStyle: '',
       overrides: '',
     }
@@ -2071,7 +2114,7 @@ function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
     return payload
   }, [overrideDrafts, overrideFlags])
 
-  const hasAnyOverride = Object.keys(activeOverrides).length > 0
+  const hasAnyOverride = Object.keys(activeOverrides).length > 0 || Object.keys(overrideQuery.data?.override?.sections ?? {}).length > 0
 
   const handleSave = React.useCallback(async () => {
     if (isSaving) return
@@ -2093,7 +2136,7 @@ function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
             `/api/ai_assistant/ai/agents/${encodeURIComponent(agent.id)}/prompt-override`,
             {
               method: 'POST',
-              headers: { 'content-type': 'application/json' },
+              headers: { 'content-type': 'application/json', ...buildUpsertOptimisticLockHeader(promptDraft.current.version) },
               credentials: 'include',
               body: JSON.stringify({
                 // Send both keys so a pre-Step-5.3 server still accepts the payload.
@@ -2128,6 +2171,7 @@ function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
           message: successMessage,
         })
         flash(successMessage, 'success')
+        promptDraft.current.dirty = false
         await queryClient.invalidateQueries({
           queryKey: ['ai_assistant', 'agent_settings', 'override', agent.id],
         })
@@ -2320,6 +2364,7 @@ function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
               overrideText={overrideDrafts[sectionId]}
               override={overrideFlags[sectionId]}
               onToggleOverride={(next) => {
+                  promptDraft.current.dirty = true
                 setOverrideFlags((prev) => ({ ...prev, [sectionId]: next }))
                 if (next) {
                   setOverrideDrafts((prev) => {
@@ -2332,9 +2377,10 @@ function AgentDetailPanel({ agent }: { agent: AgentSettings }) {
                   })
                 }
               }}
-              onOverrideChange={(next) =>
+              onOverrideChange={(next) => {
+                promptDraft.current.dirty = true
                 setOverrideDrafts((prev) => ({ ...prev, [sectionId]: next }))
-              }
+              }}
               onSaveShortcut={() => void handleSave()}
             />
           ))}
@@ -2607,7 +2653,7 @@ export function AiAgentSettingsPageClient() {
           </div>
         </section>
 
-        {selectedAgent ? <AgentDetailPanel agent={selectedAgent} /> : null}
+        {selectedAgent ? <AgentDetailPanel key={selectedAgent.id} agent={selectedAgent} /> : null}
       </div>
     </TooltipProvider>
   )

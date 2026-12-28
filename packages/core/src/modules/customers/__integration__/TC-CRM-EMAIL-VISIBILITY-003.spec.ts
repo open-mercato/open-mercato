@@ -22,8 +22,9 @@ import {
   seedConnectedChannel,
 } from '@open-mercato/core/modules/core/__integration__/helpers/communicationChannelsFixtures';
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue';
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures';
 
-export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'messages'] }
 
 /**
  * TC-CRM-EMAIL-VISIBILITY-003: owner-initiated CONVERSATION sharing
@@ -235,6 +236,8 @@ async function composePrivateEmail(
 }
 
 test.describe('TC-CRM-EMAIL-VISIBILITY-003: owner-initiated conversation sharing', () => {
+  useRaisedExternalEmailBudget();
+
   test(
     'sharing hands over history retroactively and reversibly; only the owner may share',
     async ({ request }) => {

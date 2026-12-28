@@ -701,4 +701,45 @@ describe('session secret owner eligibility', () => {
     await expect(findSessionApiKeyWithSecret(em as never, 'sess_alice')).rejects.toThrow('database unavailable')
     expect(mockDecryptWithAesGcm).not.toHaveBeenCalled()
   })
+
+  it('denies recovery before decrypting when a registered session-owner eligibility checker rejects (e.g. SSO deactivation)', async () => {
+    const {
+      registerSessionOwnerEligibilityChecker,
+      resetSessionOwnerEligibilityCheckersForTests,
+    } = await import('@open-mercato/shared/lib/auth/sessionOwnerEligibility')
+    try {
+      const { em, owner } = await fixture()
+      const checker = jest.fn(async () => false)
+      registerSessionOwnerEligibilityChecker('sso', checker)
+
+      await expect(findSessionApiKeyWithSecret(em as never, 'sess_alice')).resolves.toBeNull()
+      await expect(lookupSessionApiKeyWithSecret(em as never, 'sess_alice')).resolves.toEqual({ status: 'rejected' })
+      expect(checker).toHaveBeenCalledWith(em, {
+        userId: owner.id,
+        tenantId: TENANT,
+        organizationId: 'org-1',
+      })
+      expect(mockDecryptWithAesGcm).not.toHaveBeenCalled()
+    } finally {
+      resetSessionOwnerEligibilityCheckersForTests()
+    }
+  })
+
+  it('propagates an eligibility checker error without decrypting', async () => {
+    const {
+      registerSessionOwnerEligibilityChecker,
+      resetSessionOwnerEligibilityCheckersForTests,
+    } = await import('@open-mercato/shared/lib/auth/sessionOwnerEligibility')
+    try {
+      const { em } = await fixture()
+      registerSessionOwnerEligibilityChecker('sso', async () => {
+        throw new Error('[internal] sso lookup unavailable')
+      })
+
+      await expect(findSessionApiKeyWithSecret(em as never, 'sess_alice')).rejects.toThrow('sso lookup unavailable')
+      expect(mockDecryptWithAesGcm).not.toHaveBeenCalled()
+    } finally {
+      resetSessionOwnerEligibilityCheckersForTests()
+    }
+  })
 })

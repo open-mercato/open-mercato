@@ -1,3 +1,4 @@
+import { RAIFFEISEN_SOURCE } from './publicationDay'
 import { RateProvider, RateProviderResult, invertProviderRate, toProviderRate } from './base'
 import { fromZonedTime } from 'date-fns-tz'
 import { fetchWithTimeout, resolveTimeoutMs } from '@open-mercato/shared/lib/http/fetchWithTimeout'
@@ -36,7 +37,7 @@ interface RaiffeisenResponse {
 // 
 export class RaiffeisenPolandProvider implements RateProvider {
   readonly name = 'Raiffeisen Bank Polska'
-  readonly source = 'Raiffeisen Bank Polska'
+  readonly source = RAIFFEISEN_SOURCE
   readonly providerBaseCurrency = 'PLN'
 
   private readonly baseUrl = 'https://www.rbinternational.com.pl/rest/rates/'

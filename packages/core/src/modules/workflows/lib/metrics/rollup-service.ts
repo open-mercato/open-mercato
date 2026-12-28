@@ -32,6 +32,7 @@ import {
   buildDefinitionMetrics,
   floorToRollupBucket,
   type DefinitionMetrics,
+  type DefinitionMetricsInput,
   type WorkflowRollupWindowKey,
 } from './definition-metrics'
 
@@ -103,6 +104,28 @@ export async function listActiveWorkflowIds(
   scope: RollupScope,
   since: Date,
 ): Promise<string[]> {
+  if (typeof (em as { createQueryBuilder?: unknown }).createQueryBuilder === 'function') {
+    const rows = await em
+      .createQueryBuilder(WorkflowInstance, 'wi')
+      .select('workflowId', true)
+      .where({
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        isDryRun: false,
+        deletedAt: null,
+        startedAt: { $gte: since },
+      })
+      .orderBy({ workflowId: 'ASC' })
+      .execute<Array<{ workflowId?: string; workflow_id?: string }>>('all')
+    return Array.from(
+      new Set(
+        rows
+          .map((row) => row.workflowId ?? row.workflow_id)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ),
+    ).sort((left, right) => left.localeCompare(right))
+  }
+
   const rows = await em.find(
     WorkflowInstance,
     {
@@ -122,9 +145,8 @@ export async function listActiveWorkflowIds(
 /**
  * Compute one workflow's metrics for one window, straight from the source rows.
  *
- * Also the live-compute fallback the read route uses when no fresh rollup row
- * exists, which is what keeps the two paths from disagreeing: there is one
- * implementation of "what do these numbers mean", not two.
+ * The batched live reader below uses the same source filters, sample order and
+ * arithmetic to answer requests for multiple definitions in one query.
  */
 export async function computeDefinitionMetrics(
   em: EntityManager,
@@ -159,7 +181,7 @@ export async function computeDefinitionMetrics(
       $or: [{ completedAt: window }, { cancelledAt: window }],
     },
     {
-      orderBy: { startedAt: 'DESC' },
+      orderBy: { startedAt: 'DESC', id: 'DESC' },
       limit: ROLLUP_DURATION_SAMPLE_LIMIT,
       fields: ['id', 'status', 'outcome', 'startedAt', 'completedAt', 'cancelledAt'],
     },
@@ -188,7 +210,7 @@ export async function computeDefinitionMetrics(
           dueDate: { $ne: null },
           completedAt: window,
         },
-        { limit: ROLLUP_TASK_SAMPLE_LIMIT, fields: ['dueDate', 'completedAt'] },
+        { orderBy: { completedAt: 'DESC', id: 'DESC' }, limit: ROLLUP_TASK_SAMPLE_LIMIT, fields: ['dueDate', 'completedAt'] },
       )
     : []
 
@@ -202,11 +224,110 @@ export async function computeDefinitionMetrics(
   })
 }
 
+type BatchSample =
+  | { workflow_id: string; kind: 'started'; starts: number | string }
+  | {
+      workflow_id: string; kind: 'terminal'; status: string; outcome: WorkflowInstance['outcome']
+      first_at: Date | string | null; last_at: Date | string | null
+    }
+  | { workflow_id: string; kind: 'task'; first_at: Date | string; last_at: Date | string }
+
+const METRICS_BATCH_SIZE = 4
+
+function placeholders(values: readonly string[]): string {
+  return values.map(() => '?').join(', ')
+}
+
 /**
- * Write (or overwrite) one bucket's row.
- *
- * Read-then-write against the unique key. The constraint is the real guarantee;
- * this lookup only avoids the round trip through a conflict in the common case.
+ * Read all live misses with one statement per bounded group. Partition both
+ * sample limits by workflow so one busy definition cannot consume its siblings'
+ * budget. Keep starts uncapped and include tasks only for the sampled runs.
+ * All arithmetic is shared with the rollup worker through buildDefinitionMetrics.
+ */
+export async function computeDefinitionMetricsBatch(
+  em: EntityManager,
+  scope: MetricsReadScope,
+  args: { workflowIds: string[]; windowStart: Date; windowEnd: Date },
+): Promise<Map<string, DefinitionMetrics>> {
+  const { windowStart, windowEnd } = args
+  const ids = [...new Set(args.workflowIds)]
+  const metrics = new Map<string, DefinitionMetrics>()
+  for (let offset = 0; offset < ids.length; offset += METRICS_BATCH_SIZE) {
+    const batch = ids.slice(offset, offset + METRICS_BATCH_SIZE)
+    const inputs = new Map<string, DefinitionMetricsInput>()
+    for (const id of batch) inputs.set(id, { runsStarted: 0, terminalRuns: [], completedTasks: [] })
+    const orgs = scope.organizationIds
+    if (orgs?.length === 0) {
+      for (const [id, input] of inputs) metrics.set(id, buildDefinitionMetrics(input))
+      continue
+    }
+    const rows = await em.getConnection().execute<BatchSample[]>(
+      `with scoped as not materialized (
+         select id, tenant_id, organization_id, workflow_id, status, outcome,
+                started_at, completed_at, cancelled_at
+           from workflow_instances
+          where tenant_id = ? and is_dry_run = false and deleted_at is null
+            ${orgs ? `and organization_id in (${placeholders(orgs)})` : ''}
+            and workflow_id in (${placeholders(batch)})
+       ), terminal as (
+         select * from (
+           select scoped.*, row_number() over (
+             partition by workflow_id order by started_at desc, id desc
+           ) as sample_position
+             from scoped
+            where status in (${placeholders(WORKFLOW_TERMINAL_STATUSES)})
+              and ((completed_at >= ? and completed_at < ?) or (cancelled_at >= ? and cancelled_at < ?))
+         ) ranked where sample_position <= ?
+       ), tasks as (
+         select w.workflow_id, t.due_date, t.completed_at, row_number() over (
+           partition by w.workflow_id order by t.completed_at desc, t.id desc
+         ) as sample_position
+           from user_tasks t join terminal w
+             on t.workflow_instance_id = w.id and t.tenant_id = w.tenant_id and t.organization_id = w.organization_id
+          where t.status = 'COMPLETED' and t.due_date is not null
+            and t.completed_at >= ? and t.completed_at < ?
+       )
+       select workflow_id, 'terminal' as kind, null as starts, status, outcome,
+              started_at as first_at, coalesce(completed_at, cancelled_at) as last_at
+         from terminal
+       union all
+       select workflow_id, 'started', count(*), null, null, null, null
+         from scoped where started_at >= ? and started_at < ? group by workflow_id
+       union all
+       select workflow_id, 'task', null, null, null, due_date, completed_at
+         from tasks where sample_position <= ?`,
+      [
+        scope.tenantId, ...(orgs ?? []), ...batch, ...WORKFLOW_TERMINAL_STATUSES,
+        windowStart, windowEnd, windowStart, windowEnd, ROLLUP_DURATION_SAMPLE_LIMIT,
+        windowStart, windowEnd, windowStart, windowEnd, ROLLUP_TASK_SAMPLE_LIMIT,
+      ],
+      'all',
+      em.getTransactionContext(),
+    )
+    for (const row of rows) {
+      const input = inputs.get(row.workflow_id)
+      if (!input) continue
+      if (row.kind === 'started') input.runsStarted = Number(row.starts)
+      else if (row.kind === 'terminal') {
+        input.terminalRuns.push({
+          status: row.status,
+          outcome: row.outcome ?? null,
+          startedAt: row.first_at === null ? null : new Date(row.first_at),
+          terminalAt: row.last_at === null ? null : new Date(row.last_at),
+        })
+      } else {
+        input.completedTasks.push({ dueDate: new Date(row.first_at), completedAt: new Date(row.last_at) })
+      }
+    }
+    for (const [id, input] of inputs) metrics.set(id, buildDefinitionMetrics(input))
+  }
+  return metrics
+}
+
+/**
+ * Write (or overwrite) one bucket's row atomically against the unique bucket
+ * constraint (`workflow_definition_metric_rollups_bucket_uq`) so overlapping
+ * rollup passes across replicas upsert cleanly without 23505 conflicts.
  */
 async function upsertRollup(
   em: EntityManager,
@@ -220,6 +341,25 @@ async function upsertRollup(
     windowKey: args.bounds.windowKey,
     windowStart: args.bounds.windowStart,
   }
+  if (typeof (em as { upsert?: unknown }).upsert === 'function') {
+    await em.upsert(
+      WorkflowDefinitionMetricRollup,
+      {
+        ...key,
+        windowEnd: args.bounds.windowEnd,
+        computedAt: args.now,
+        metrics: { ...args.metrics },
+        createdAt: args.now,
+      },
+      {
+        onConflictFields: ['tenantId', 'organizationId', 'workflowId', 'windowKey', 'windowStart'],
+        onConflictAction: 'merge',
+        onConflictMergeFields: ['windowEnd', 'computedAt', 'metrics'],
+      },
+    )
+    return
+  }
+
   const existing = await em.findOne(WorkflowDefinitionMetricRollup, key)
   if (existing) {
     existing.windowEnd = args.bounds.windowEnd

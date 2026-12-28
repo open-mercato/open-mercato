@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import { createModuleEvents } from '@open-mercato/shared/modules/events'
 import { createEventBus } from '@open-mercato/events/index'
 import type { SubscriberDescriptor } from '@open-mercato/events/types'
 
@@ -52,6 +53,47 @@ describe('Event bus single-delivery (OM_EVENTS_SINGLE_DELIVERY)', () => {
     const queuePath = path.join(path.resolve('.mercato/queue', 'events'), 'queue.json')
     return JSON.parse(fs.readFileSync(queuePath, 'utf8')) as Array<Record<string, unknown>>
   }
+
+  test('resolves a scoped reference only for server subscribers, including retry delivery', async () => {
+    process.env.OM_EVENTS_SINGLE_DELIVERY = 'true'
+    const event = 'sample.reference.created'
+    createModuleEvents({
+      moduleId: 'sample',
+      events: [{ id: event, label: 'Reference', subscriberPayloadService: 'readSample' }] as const,
+    })
+    const scope = { tenantId: 'tenant', organizationId: 'org' }
+    const reference = Object.freeze({ ...scope, id: 'ref' })
+    const hydrated = { ...reference, payload: { contents: 'only-for-subscribers' } }
+    const load = jest.fn().mockResolvedValue(hydrated)
+    const resolve = jest.fn((name: string) => name === 'readSample' ? load : undefined)
+    const inline = jest.fn()
+    const worker = jest.fn()
+    const bus = createEventBus({ resolve: resolve as never })
+    bus.registerModuleSubscribers([
+      { id: 'inline', event, persistent: false, handler: inline },
+      { id: 'worker', event, persistent: true, handler: worker },
+    ])
+
+    await bus.emit(event, reference, { ...scope, persistent: true })
+    expect(inline).toHaveBeenCalledWith(hydrated, expect.objectContaining(scope))
+    expect(worker).not.toHaveBeenCalled()
+    const jobs = readQueuedJobs()
+    expect(jobs).toHaveLength(1)
+    expect(JSON.stringify(jobs)).not.toContain('only-for-subscribers')
+    expect(jobs[0].payload).toMatchObject({ event, payload: reference, options: scope })
+    const job = jobs[0].payload as { payload: typeof reference; options: typeof scope }
+    load.mockRejectedValueOnce(new Error('temporarily unavailable'))
+    await expect(bus.dispatchQueued(event, job.payload, job.options)).resolves.toMatchObject([
+      { subscriberId: 'worker', ok: false },
+    ])
+    expect(worker).not.toHaveBeenCalled()
+    await expect(bus.dispatchQueued(event, job.payload, job.options)).resolves.toEqual([
+      { subscriberId: 'worker', ok: true },
+    ])
+    expect(worker).toHaveBeenCalledWith(hydrated, expect.objectContaining(scope))
+    expect(load).toHaveBeenCalledTimes(3)
+    expect(job.payload).toStrictEqual(reference)
+  })
 
   test('flag unset (default on): a persistent subscriber is skipped inline', async () => {
     delete process.env.OM_EVENTS_SINGLE_DELIVERY

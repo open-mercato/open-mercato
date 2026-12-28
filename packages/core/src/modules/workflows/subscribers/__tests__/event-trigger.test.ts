@@ -21,6 +21,9 @@ jest.mock('../../lib/event-trigger-service', () => ({
 
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { createModuleEvents } from '@open-mercato/shared/modules/events'
+import '@open-mercato/core/modules/notifications/events'
+import { NOTIFICATION_EVENTS, NOTIFICATION_SSE_EVENTS } from '@open-mercato/core/modules/notifications/lib/events'
+import { PREFERENCE_UPDATED_EVENT } from '@open-mercato/core/modules/notifications/events'
 import handle from '../event-trigger'
 import { processEventTriggers } from '../../lib/event-trigger-service'
 
@@ -226,6 +229,51 @@ describe('workflow event-trigger subscriber', () => {
       container,
       expect.objectContaining({
         eventName: 'sales.order.created',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+      })
+    )
+  })
+
+  it.each([
+    NOTIFICATION_EVENTS.CREATED,
+    NOTIFICATION_SSE_EVENTS.CREATED,
+    NOTIFICATION_SSE_EVENTS.BATCH_CREATED,
+  ])('skips notification system event %s without resolving workflow dependencies', async (eventName) => {
+    const resolve = jest.fn(() => ({}))
+
+    await handle(
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+      {
+        eventName,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        resolve,
+      }
+    )
+
+    expect(resolve).not.toHaveBeenCalled()
+    expect(processEventTriggersMock).not.toHaveBeenCalled()
+  })
+
+  it('continues evaluating notifications.preference.updated for workflow triggers', async () => {
+    const entityManager = {}
+
+    await handle(
+      { userId: 'user-1' },
+      {
+        eventName: PREFERENCE_UPDATED_EVENT,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        resolve: jest.fn(() => entityManager),
+      }
+    )
+
+    expect(processEventTriggersMock).toHaveBeenCalledWith(
+      entityManager,
+      expect.anything(),
+      expect.objectContaining({
+        eventName: PREFERENCE_UPDATED_EVENT,
         tenantId: 'tenant-1',
         organizationId: 'org-1',
       })

@@ -211,7 +211,7 @@ describe('AiPendingActionRepository', () => {
         id: row.id,
         tenantId: tenantAlpha,
         organizationId: 'org-a',
-        $or: [{ createdByUserId: userOne }, { channel: { $ne: 'agent' } }],
+        createdByUserId: userOne,
       }),
       expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }),
     )
@@ -839,7 +839,7 @@ describe('AiPendingActionRepository', () => {
     const em = mockEm()
     const repo = new AiPendingActionRepository(em)
     const owner = { tenantId: tenantAlpha, organizationId: 'org-1', userId: userOne }
-    const approver = { tenantId: tenantAlpha, organizationId: 'org-1', userId: userTwo }
+    const approver = { tenantId: tenantAlpha, organizationId: 'org-1', userId: userTwo, canApproveAny: true }
 
     const { row: mcpRow } = await repo.create(
       baseInput({ idempotencyKey: 'mcp-approve', agentId: 'ai_assistant.raw_tool', channel: 'mcp' }),
@@ -847,6 +847,9 @@ describe('AiPendingActionRepository', () => {
     )
     const { row: chatRow } = await repo.create(baseInput({ idempotencyKey: 'chat-owner', channel: 'agent' }), owner)
 
+    await expect(
+      repo.setStatus(mcpRow.id, 'confirmed', { ...approver, canApproveAny: false }, { resolvedByUserId: userTwo }),
+    ).rejects.toThrow(/not found/)
     const approved = await repo.setStatus(mcpRow.id, 'confirmed', approver, { resolvedByUserId: userTwo })
     expect(approved.status).toBe('confirmed')
     await expect(
