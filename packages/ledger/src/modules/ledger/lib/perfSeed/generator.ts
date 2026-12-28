@@ -282,13 +282,16 @@ function buildContractorSnapshot(
   rng: Rng,
   operationDate: string,
   ordinal: number,
+  contractorIdOverride?: string | null,
 ): string {
   const prefix = CONTRACTOR_PREFIXES[ordinal % CONTRACTOR_PREFIXES.length]
   const suffix = CONTRACTOR_SUFFIXES[Math.floor(ordinal / CONTRACTOR_PREFIXES.length) % CONTRACTOR_SUFFIXES.length]
   const nipTail = String(100_000_000 + rng.int(0, 899_999_999))
   const last4 = String(1000 + rng.int(0, 8999))
   const source = ordinal % 2 === 0 ? 'vendor_invoice' : 'payment'
-  const contractorId = seedRecordId(ctx.namespace, 'contractor', ordinal)
+  const contractorId = contractorIdOverride !== undefined
+    ? contractorIdOverride
+    : seedRecordId(ctx.namespace, 'contractor', ordinal)
   const requestId = `req-perf-${ctx.scopeTag.toLowerCase()}-${String(ordinal + 1).padStart(6, '0')}`
   return JSON.stringify({
     source,
@@ -719,7 +722,7 @@ export function buildJournalEntryForIndex(
     description = `${REVENUE_DESCRIPTIONS[entryIndex % REVENUE_DESCRIPTIONS.length]} ${documentNumber}`
     const arAccount = pickTypeAccount(accounts, '200', rng, '200-1')
     const vatOutputAccount = requireAccount(accounts, '221-1', '221')
-    const snapshot = buildContractorSnapshot(ctx, rng, operationDate, invSlot)
+    const snapshot = buildContractorSnapshot(ctx, rng, operationDate, invSlot, postedContractorId)
 
     addLine(0, {
       accountId: arAccount.id,

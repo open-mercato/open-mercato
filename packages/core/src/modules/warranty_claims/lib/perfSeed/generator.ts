@@ -401,7 +401,6 @@ export type GeneratedReferenceBatch = {
 }
 
 export function buildReferenceBatch(ctx: GeneratorContext): GeneratedReferenceBatch {
-  const ns = idNamespace(ctx)
   const createdAt = new Date(ctx.anchor.getTime() - 210 * DAY_MS)
 
   const vendorPolicies: SqlRow[] = ctx.profile.vendorPolicies.map((spec) => ({
@@ -435,8 +434,6 @@ export function buildReferenceBatch(ctx: GeneratorContext): GeneratedReferenceBa
     deleted_at: null,
   }))
 
-  // Reference ns explicitly so seedRecordId determinism stays bound to namespace.
-  void ns
   return {
     rows: {
       warranty_claim_vendor_policies: vendorPolicies,
@@ -684,7 +681,7 @@ export function buildClaimBatch(
     const currencyCode = linkedOrder?.currencyCode && /^[A-Z]{3}$/.test(linkedOrder.currencyCode)
       ? linkedOrder.currencyCode
       : currencySpec.code
-    const currency = makePerfCurrency(currencyCode, currencySpec.decimalPlaces)
+    const currency = ctx.currencies?.get(currencyCode) ?? makePerfCurrency(currencyCode, currencySpec.decimalPlaces)
 
     const assigneeUserId = ctx.refs.owners.length > 0 && plan.status !== 'draft'
       ? ctx.refs.owners[index % ctx.refs.owners.length]
@@ -785,8 +782,11 @@ export function buildClaimBatch(
         : null
       // Bind each real sales_order_lines.id at most once (first pass over linked orders, without
       // wrapping lines inside the same claim) so over-claim guards never trip on linked datasets.
-      const boundLinkedLine = isFirstLinkedOrderPass && linkedOrder && lineIdx < linkedOrder.lines.length
+      const candidateLinkedLine = isFirstLinkedOrderPass && linkedOrder && lineIdx < linkedOrder.lines.length
         ? linkedOrder.lines[lineIdx]
+        : null
+      const boundLinkedLine = parseSafeLinkedQuantity(candidateLinkedLine?.quantity ?? null) !== null
+        ? candidateLinkedLine
         : null
       const productId = linkedMetaLine?.productId ?? seedRecordId(ns, 'synthetic-product', product.sku)
       const variantId = linkedMetaLine?.variantId ?? seedRecordId(ns, 'synthetic-variant', product.sku)

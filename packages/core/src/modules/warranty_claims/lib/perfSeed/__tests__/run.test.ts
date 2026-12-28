@@ -82,6 +82,8 @@ function makeSchema(): TableSchemaInfo {
   }
 }
 
+let currencyServiceAvailable = true
+
 function makeContainer(): AppContainer {
   const trxDb = {}
   const db = {
@@ -95,7 +97,13 @@ function makeContainer(): AppContainer {
     transactional: async <T>(fn: (tem: unknown) => Promise<T>) => fn(em),
   }
   return {
-    resolve: jest.fn((token: string) => (token === 'em' ? em : null)),
+    resolve: jest.fn((token: string) => {
+      if (token === 'em') return em
+      if (token === 'currencyPrecisionService' && currencyServiceAvailable) return {
+        getCurrency: async ({ code }: { code: string }) => ({ code, decimalPlaces: code === 'JPY' ? 0 : 2, symbol: null }),
+      }
+      return null
+    }),
     hasRegistration: jest.fn(() => false),
     dispose: jest.fn(async () => undefined),
   } as unknown as AppContainer
@@ -115,6 +123,7 @@ describe('warranty_claims perfSeed run orchestration', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    currencyServiceAvailable = true
     process.env.TENANT_DATA_ENCRYPTION = 'no'
     ;(validatePerfSeedScope as jest.Mock).mockResolvedValue(null)
     ;(inspectTableSchemas as jest.Mock).mockResolvedValue(makeSchema())
@@ -352,6 +361,29 @@ describe('warranty_claims perfSeed run orchestration', () => {
       const driftExit = await runPerfSeed([...baseArgs, '--resume'], makeDeps(out3, err3))
       expect(driftExit).toBe(SEED_PERF_EXIT.usage)
       expect(err3.join('\n')).toContain('Checkpoint inputs changed')
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses unresolved currencies before setup or inserts', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'wc-perf-currency-'))
+    currencyServiceAvailable = false
+    const errors: string[] = []
+    try {
+      const exit = await runPerfSeed([
+        '--tenant', SCOPE.tenantId,
+        '--org', SCOPE.organizationId,
+        '--tier', 'XS',
+        '--scale', '0.01',
+        '--anchor', '2026-11-26',
+        '--out-dir', tmpDir,
+      ], makeDeps([], errors))
+      expect(exit).toBe(SEED_PERF_EXIT.resumable)
+      expect(ensurePerfSetup).not.toHaveBeenCalled()
+      expect(insertRows).not.toHaveBeenCalled()
+      expect(reportTelemetryError).toHaveBeenCalled()
+      expect(errors.join(' ').toLowerCase()).toContain('currency')
     } finally {
       await rm(tmpDir, { recursive: true, force: true })
     }

@@ -516,6 +516,12 @@ function isPortalTaskIndex(taskIndex: number): boolean {
   return taskIndex % 5 === 0
 }
 
+function memberIndexForProject(ctx: StaffGeneratorContext, projectIndex: number, ordinal: number): number {
+  const projectCount = ctx.refs.projects.length
+  const cohortSize = Math.floor((ctx.memberCount - 1 - projectIndex) / projectCount) + 1
+  return projectIndex + (ordinal % cohortSize) * projectCount
+}
+
 export function planTask(ctx: StaffGeneratorContext, taskIndex: number): PlannedTask {
   const projectIndex = taskIndex % ctx.refs.projects.length
   const project = ctx.refs.projects[projectIndex]
@@ -538,13 +544,15 @@ export function planTask(ctx: StaffGeneratorContext, taskIndex: number): Planned
     }
   }
 
-  const assigneeMemberIndex = taskIndex % 6 === 5 ? null : taskIndex % ctx.memberCount
+  const assigneeMemberIndex = taskIndex % 6 === 5
+    ? null
+    : memberIndexForProject(ctx, projectIndex, Math.floor(taskIndex / ctx.refs.projects.length))
   const assigneeMemberId =
     assigneeMemberIndex !== null ? seedRecordId(ctx.namespace, 'member', assigneeMemberIndex) : null
 
   const title =
     source === 'portal'
-      ? `${SUPPORT_SUBJECTS[taskIndex % SUPPORT_SUBJECTS.length]} (${reference})`
+      ? `${SUPPORT_SUBJECTS[Math.floor(taskIndex / 5) % SUPPORT_SUBJECTS.length]} (${reference})`
       : `${TASK_TITLES[taskIndex % TASK_TITLES.length]} (${reference})`
 
   const supportSequenceNumber = source === 'portal' ? Math.floor(taskIndex / 5) + 1 : null
@@ -630,7 +638,7 @@ export function buildTaskBatch(
       const portalStatus: StaffSupportPortalStatus =
         SUPPORT_PORTAL_STATUS_BY_TASK_SLUG[plan.statusSlug] ?? 'received'
       const reporterCustomerUserId = seedRecordId(ctx.namespace, 'portal-user', taskIndex % 25)
-      const subject = SUPPORT_SUBJECTS[taskIndex % SUPPORT_SUBJECTS.length]
+      const subject = SUPPORT_SUBJECTS[Math.floor(taskIndex / 5) % SUPPORT_SUBJECTS.length]
       const requestSnapshot = {
         subject: `${subject} [${plan.supportReference}]`,
         body: `Customer portal inquiry for ${plan.project.customerName} (${plan.supportReference}). Please advise on timeline and next steps.`,
@@ -818,7 +826,7 @@ export function planTimeEntry(ctx: StaffGeneratorContext, entryIndex: number): P
   const id = seedRecordId(ctx.namespace, 'time-entry', entryIndex)
   const projectIndex = entryIndex % ctx.refs.projects.length
   const project = ctx.refs.projects[projectIndex]
-  const memberIndex = entryIndex % ctx.memberCount
+  const memberIndex = memberIndexForProject(ctx, projectIndex, Math.floor(entryIndex / ctx.refs.projects.length))
   const memberId = seedRecordId(ctx.namespace, 'member', memberIndex)
 
   const tasksInProject = Math.floor((ctx.taskCount - 1 - projectIndex) / ctx.refs.projects.length) + 1

@@ -147,7 +147,8 @@ export const COMMON_SEARCH_TERMS = [
 ] as const
 
 export const PREFIX_SEARCH_TERMS = [
-  'GL-',
+  'BZ-',
+  'LP-',
   'FV-',
   'FZ-',
   'WB-',

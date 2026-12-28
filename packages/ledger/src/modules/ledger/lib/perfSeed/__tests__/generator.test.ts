@@ -424,6 +424,21 @@ describe('ledger perfSeed generator', () => {
     }
   })
 
+  it('keeps posting contractor IDs aligned with journal-line snapshots', () => {
+    const ctx = makeContext({ tier: 'XS', scale: 2 })
+    const batch = buildJournalEntryBatch(ctx, 0, ctx.journalEntryCount)
+    expect(batch.rows.sales_invoice_gl_postings.length).toBeGreaterThan(64)
+    for (const posting of batch.rows.sales_invoice_gl_postings) {
+      const snapshots = batch.rows.journal_entry_lines.filter((line) =>
+        line.journal_entry_id === posting.journal_entry_id && line.contractor_snapshot,
+      )
+      expect(snapshots.length).toBeGreaterThan(0)
+      for (const line of snapshots) {
+        expect(JSON.parse(String(line.contractor_snapshot)).contractorId).toBe(posting.contractor_id)
+      }
+    }
+  })
+
   it('assertBalancedEntryLines throws on unbalanced or zero-sided lines', () => {
     const baseCurrency = toMoneyCurrency({ code: 'PLN', decimalPlaces: 2 })
     expect(() =>

@@ -105,7 +105,7 @@ function increment(map: Map<string, number>, key: string): void {
 
 function topEntries(map: Map<string, number>, limit: number): StaffSearchTerm[] {
   return Array.from(map.entries())
-    .sort((left, right) => right[1] - left[1] || (left[0] < right[0] ? -1 : 1))
+    .sort((left, right) => right[1] - left[1] || (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0))
     .slice(0, limit)
     .map(([term, expected]) => ({ term, expected }))
 }

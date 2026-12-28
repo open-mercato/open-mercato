@@ -181,6 +181,7 @@ async function runDryRun(
     anchor: parseAnchorDate(options.anchor),
     scope,
     threadCount,
+    scale: options.scale,
     refs: { owners },
     hashToken: deps.hashToken,
   }
@@ -470,6 +471,7 @@ async function runDatabaseSeed(input: {
       anchor: parseAnchorDate(options.anchor),
       scope,
       threadCount,
+      scale: options.scale,
       refs,
       hashToken: deps.hashToken,
     }

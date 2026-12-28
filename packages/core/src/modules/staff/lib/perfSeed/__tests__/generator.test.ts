@@ -70,6 +70,24 @@ function createContext(overrides: Partial<{
 }
 
 describe('staff perfSeed generator', () => {
+  it('keeps task and time-entry members in their project cohort after index wrapping', () => {
+    const { ctx } = createContext({ scale: 0.37 })
+    const memberships = buildMemberBatch(ctx, 0, ctx.memberCount).rows.staff_time_project_members
+    const membershipKeys = new Set(memberships.map((row) => `${row.time_project_id}|${row.staff_member_id}`))
+    const tasks = buildTaskBatch(ctx, 0, ctx.taskCount)
+    const entries = buildEntryBatch(ctx, 0, ctx.entryCount)
+    for (const task of tasks.rows.staff_time_tasks) {
+      if (task.assignee_staff_member_id) {
+        expect(membershipKeys.has(`${task.time_project_id}|${task.assignee_staff_member_id}`)).toBe(true)
+      }
+    }
+    for (const entry of entries.rows.staff_time_entries) {
+      expect(membershipKeys.has(`${entry.time_project_id}|${entry.staff_member_id}`)).toBe(true)
+    }
+    const ticketSubjects = new Set(tasks.rows.staff_support_tickets.map((row) => String(JSON.parse(String(row.customer_request_snapshot)).subject).split(' [')[0]))
+    expect(ticketSubjects.size).toBe(5)
+  })
+
   it('is strictly deterministic for identical inputs and isolates IDs/codes across tenants and seeds', () => {
     const first = createContext({ scale: 0.1, seed: 42 })
     const second = createContext({ scale: 0.1, seed: 42 })

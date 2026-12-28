@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { resolveCurrency } from '@open-mercato/shared/lib/money'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
@@ -374,6 +375,7 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
           options,
           profile,
           owners,
+          container,
           em,
           db,
           encryptionService: resolvePerfEncryptionService(container, em),
@@ -396,6 +398,7 @@ async function runDatabaseSeed(input: {
   options: WarrantyClaimsSeedPerfOptions
   profile: WarrantyClaimsPerfProfile
   owners: string[]
+  container: AppContainer
   em: EntityManager
   db: PerfSeedDb
   encryptionService: TenantDataEncryptionService | null
@@ -403,7 +406,7 @@ async function runDatabaseSeed(input: {
   now: () => Date
   cwd: string
 }): Promise<number> {
-  const { profile, owners, em, db, encryptionService, deps, now, cwd } = input
+  const { profile, owners, container, em, db, encryptionService, deps, now, cwd } = input
   let { options } = input
   const primaryClaimCount = resolvePrimaryClaimCount(profile, options.tier, options.scale)
   const registrationCount = resolveRegistrationCount(profile, primaryClaimCount)
@@ -542,6 +545,15 @@ async function runDatabaseSeed(input: {
       throw error
     }
 
+    const currencyCodes = Array.from(new Set([
+      ...profile.currencies.map((currency) => currency.code),
+      ...linked.orders.flatMap((order) => order.currencyCode ? [order.currencyCode] : []),
+    ])).sort((left, right) => left.localeCompare(right))
+    const currencies = new Map(await Promise.all(currencyCodes.map(async (code) => [
+      code,
+      await resolveCurrency(container, { code, ...scope }),
+    ] as const)))
+
     const setupResult = await em.transactional(async (setupEm) => {
       const setup = await ensurePerfSetup(setupEm, scope, owners, linked, now())
       const inputsChecksum = computeInputsChecksum({
@@ -550,13 +562,14 @@ async function runDatabaseSeed(input: {
         extra: {
           linkedMode: linked.mode,
           linkedFingerprint: linked.fingerprint,
+          currencies: Array.from(currencies, ([code, currency]) => [code, currency.decimalPlaces]),
         },
       })
       const checksumGuard = checkInputsChecksumGuard({
         decisionKind: decision.kind,
         savedChecksum: decision.kind === 'resume' ? decision.state.inputsChecksum : undefined,
         currentChecksum: inputsChecksum,
-        detail: 'dictionaries, owners, linked upstream pools, or encryption settings changed',
+        detail: 'dictionaries, owners, linked upstream pools, currencies, or encryption settings changed',
       })
       if (!checksumGuard.ok) {
         setupUsageError = checksumGuard.message
@@ -576,6 +589,7 @@ async function runDatabaseSeed(input: {
       registrationCount,
       refs: setupResult.refs,
       linked,
+      currencies,
     }
 
     encryptor = createRowEncryptor({

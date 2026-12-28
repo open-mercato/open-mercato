@@ -343,7 +343,7 @@ export async function loadLinkedUpstreamData(input: {
     }
   }
 
-  const customerRows = Array.from(customerRowById.values()).sort((left, right) => left.id.localeCompare(right.id))
+  const customerRows = Array.from(customerRowById.values()).sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
   if (customerRows.length < 1) {
     throw new LinkedUpstreamUsageError(
       `--link-existing expected at least 1 existing rows in customer_entities for tenant=${input.scope.tenantId} org=${input.scope.organizationId}; seed customers first or omit --link-existing.`,

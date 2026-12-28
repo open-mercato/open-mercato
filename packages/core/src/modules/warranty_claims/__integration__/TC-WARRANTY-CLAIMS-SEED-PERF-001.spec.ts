@@ -17,7 +17,7 @@ import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes
 import { inspectTenantEncryptionSecret } from '@open-mercato/shared/lib/encryption/keyPolicy'
 
 export const integrationMeta = {
-  dependsOnModules: ['warranty_claims', 'sales', 'customers', 'auth', 'directory', 'entities', 'dictionaries'],
+  dependsOnModules: ['warranty_claims', 'sales', 'customers', 'auth', 'directory', 'entities', 'dictionaries', 'currencies'],
 }
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url))
@@ -57,6 +57,17 @@ function runMercatoRaw(args: string[]) {
     encoding: 'utf8',
     env: cliEnv,
     timeout: 30_000,
+  })
+}
+
+async function seedCurrencyFixtures(tenantId: string, organizationId: string): Promise<void> {
+  await withClient(async (client) => {
+    for (const [code, decimalPlaces] of [['USD', 2], ['EUR', 2], ['GBP', 2], ['JPY', 0], ['KWD', 3]] as const) {
+      await client.query(
+        'insert into currencies (id, tenant_id, organization_id, code, name, decimal_places, is_active, is_base, created_at, updated_at) values ($1, $2, $3, $4, $4, $5, true, false, now(), now()) on conflict (organization_id, tenant_id, code) do nothing',
+        [randomUUID(), tenantId, organizationId, code, decimalPlaces],
+      )
+    }
   })
 }
 
@@ -136,6 +147,7 @@ test.describe('warranty_claims seed-perf CLI/DB integration', () => {
       // 2. Standalone seed with encryption active + ciphertext at rest + idempotent --resume
       await writeFile(ownersFile, JSON.stringify({ owners: [{ userId }] }))
       activateEncryptionMaps(tenantId, soloOrgId)
+      await seedCurrencyFixtures(tenantId, soloOrgId)
 
       const validSoloArgs = [...baseSoloArgs, '--tenant', tenantId, '--org', soloOrgId]
       expect(runMercato(validSoloArgs)).toContain('verification passed')
@@ -190,6 +202,7 @@ test.describe('warranty_claims seed-perf CLI/DB integration', () => {
         tenantId,
       })
       activateEncryptionMaps(tenantId, linkedOrgId)
+      await seedCurrencyFixtures(tenantId, linkedOrgId)
 
       // Fail closed when upstream sales_orders / customer_entities are empty
       const missingUpstream = runMercatoRaw([
@@ -286,6 +299,22 @@ test.describe('warranty_claims seed-perf CLI/DB integration', () => {
       expect(boundOrders.length).toBeGreaterThan(0)
       const expectedCustomerByOrderId = new Map(boundOrders.map((row) => [row.id, row.customer_entity_id]))
 
+      await withClient(async (client) => {
+        await client.query(
+          `with ordered as (
+             select id, row_number() over (order by id) as ordinal
+             from sales_orders where tenant_id = $1 and organization_id = $2 and deleted_at is null
+           ) update sales_orders orders
+           set currency_code = case when ordered.ordinal % 2 = 0 then 'JPY' else 'KWD' end
+           from ordered where orders.id = ordered.id`,
+          [tenantId, linkedOrgId],
+        )
+        await client.query(
+          'update sales_order_lines set unit_price_gross = 1.234 where tenant_id = $1 and organization_id = $2',
+          [tenantId, linkedOrgId],
+        )
+      })
+
       const linkedOutput = runMercato([
         'warranty_claims',
         'seed-perf',
@@ -312,6 +341,22 @@ test.describe('warranty_claims seed-perf CLI/DB integration', () => {
         linkedOutDir,
       ])
       expect(linkedOutput).toContain('verification passed')
+      const precisions = await withClient(async (client) => (
+        await client.query<{ currency_code: string; valid_precision: boolean; has_third_decimal: boolean }>(
+          `select claims.currency_code,
+             bool_and(mod(lines.credit_amount, case when claims.currency_code = 'JPY' then 1 else 0.001 end) = 0) as valid_precision,
+             bool_or(mod(lines.credit_amount, 0.01) <> 0) as has_third_decimal
+           from warranty_claim_lines lines
+           join warranty_claims claims on claims.id = lines.claim_id
+           where claims.tenant_id = $1 and claims.organization_id = $2
+           group by claims.currency_code`,
+          [tenantId, linkedOrgId],
+        )
+      ).rows)
+      expect(precisions.map((row) => row.currency_code).sort()).toEqual(['JPY', 'KWD'])
+      expect(precisions.every((row) => row.valid_precision)).toBe(true)
+      expect(precisions.find((row) => row.currency_code === 'KWD')?.has_third_decimal).toBe(true)
+
 
       // Verify linked customer_name was decrypted BEFORE snapshotting (never raw ciphertext!)
       // while contact_email is encrypted at rest and links point to real upstream IDs.

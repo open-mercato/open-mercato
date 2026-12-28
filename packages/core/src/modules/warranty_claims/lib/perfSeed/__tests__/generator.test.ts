@@ -1,3 +1,4 @@
+import { restoreMoney } from '@open-mercato/shared/lib/money'
 import {
   CLAIM_CHANNELS,
   CLAIM_CONDITION_GRADES,
@@ -72,6 +73,68 @@ function makeCtx(overrides: Partial<GeneratorContext> = {}): GeneratorContext {
 }
 
 describe('warranty_claims perfSeed generator', () => {
+  it('uses resolved zero- and three-decimal linked currencies instead of profile precision', () => {
+    for (const [currencyCode, decimalPlaces] of [['JPY', 0], ['KWD', 3]] as const) {
+      const currency = restoreMoney({ amount: '0', currencyCode, currencyDecimalPlaces: decimalPlaces }).currency
+      const ctx = makeCtx()
+      ctx.currencies = new Map([[currencyCode, currency]])
+      ctx.linked = {
+        ...ctx.linked,
+        mode: 'linked',
+        orders: [0, 1].map((index) => ({
+          id: `00000000-0000-4000-8000-00000000000${index}`,
+          orderNumber: `Linked-${index}`,
+          customerId: null,
+          currencyCode,
+          placedAt: null,
+          lines: [{
+            id: `00000000-0000-4000-8000-00000000001${index}`,
+            orderId: `00000000-0000-4000-8000-00000000000${index}`,
+            productId: null,
+            variantId: null,
+            sku: null,
+            productName: null,
+            unitPriceGross: '1.234',
+            quantity: '1',
+          }],
+        })),
+      }
+      const batch = buildClaimBatch(ctx, 0, 2)
+      const credits = batch.rows.warranty_claim_lines.map((row) => String(row.credit_amount))
+      if (currencyCode === 'KWD') expect(credits).toContain('1.234')
+      if (currencyCode === 'JPY') expect(credits.every((amount) => Number.isInteger(Number(amount)))).toBe(true)
+    }
+  })
+
+  it('does not bind linked order lines with zero or fractional available quantities', () => {
+    for (const quantity of ['0', '0.5']) {
+      const ctx = makeCtx()
+      ctx.linked = {
+        ...ctx.linked,
+        mode: 'linked',
+        orders: [{
+          id: '00000000-0000-4000-8000-000000000001',
+          orderNumber: 'Linked',
+          customerId: null,
+          currencyCode: 'USD',
+          placedAt: null,
+          lines: [{
+            id: '00000000-0000-4000-8000-000000000002',
+            orderId: '00000000-0000-4000-8000-000000000001',
+            productId: null,
+            variantId: null,
+            sku: null,
+            productName: null,
+            unitPriceGross: '1',
+            quantity,
+          }],
+        }],
+      }
+      const batch = buildClaimBatch(ctx, 0, 1)
+      expect(batch.rows.warranty_claim_lines.every((row) => row.order_line_id == null)).toBe(true)
+    }
+  })
+
   it('is strictly deterministic for identical inputs and tenant-isolates globally unique columns', () => {
     const ctxA1 = makeCtx({ scope: SCOPE_A, scale: 0.1 })
     const ctxA2 = makeCtx({ scope: SCOPE_A, scale: 0.1 })

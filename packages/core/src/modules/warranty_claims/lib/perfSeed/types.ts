@@ -1,3 +1,4 @@
+import type { Currency } from '@open-mercato/shared/lib/money'
 import type {
   BatchRange,
   LinkedReferencePool,
@@ -270,4 +271,5 @@ export type GeneratorContext = {
   registrationCount: number
   refs: SeedRefs
   linked: LinkedUpstreamData
+  currencies?: ReadonlyMap<string, Currency>
 }

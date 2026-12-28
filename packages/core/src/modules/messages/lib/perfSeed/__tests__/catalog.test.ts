@@ -89,11 +89,25 @@ describe('messages perfSeed catalog and manifest', () => {
       const actual = subjects.filter((subject) => subject.includes(entry.term.toLowerCase())).length
       expect(actual).toBe(entry.expected)
     }
+    for (const entry of catalog.searchTerms.prefix) {
+      const actual = subjects.filter((subject) => subject.includes(entry.term.toLowerCase())).length
+      expect(actual).toBe(entry.expected)
+    }
     for (const entry of catalog.searchTerms.noMatch) {
       const actual = subjects.filter((subject) => subject.includes(entry.term.toLowerCase())).length
       expect(actual).toBe(0)
       expect(entry.expected).toBe(0)
     }
+  })
+
+  it('keeps the requested manifest scale when thread counts were rounded', () => {
+    const ctx = { ...makeCtx(), scale: 0.101 }
+    const batch = buildBatch(ctx, 0, ctx.threadCount)
+    const manifest = buildManifest(ctx, batchCounts(batch), {
+      startedAt: '2026-11-26T00:00:00.000Z',
+      finishedAt: new Date('2026-11-26T00:00:01.000Z'),
+    })
+    expect(manifest.scale).toBe(0.101)
   })
 
   it('builds manifest with stable checksum and accurate timing', () => {

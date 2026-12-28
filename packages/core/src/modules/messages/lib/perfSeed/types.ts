@@ -132,6 +132,7 @@ export type GeneratorContext = {
   anchor: Date
   scope: SeedScope
   threadCount: number
+  scale?: number
   refs: MessageSeedRefs
   hashToken?: (rawToken: string) => string
 }
