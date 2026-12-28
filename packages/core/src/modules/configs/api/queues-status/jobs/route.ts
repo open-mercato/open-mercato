@@ -9,7 +9,7 @@ import { listRegisteredQueues } from '../../../lib/queue-status-registry'
 import { isQueueReadTimeoutError } from '../../../lib/queue-status'
 import { QUEUE_STATUS_ERROR_CODES, reportQueueStatusError } from '../../../lib/queue-status-telemetry'
 import type { AccessLogService } from '@open-mercato/core/modules/audit_logs/services/accessLogService'
-import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   configsTag,
   jobInspectorResponseDocSchema,
@@ -60,14 +60,13 @@ export async function GET(req: Request) {
     const container = await createRequestContainer()
     const accessLogService = container.resolve('accessLogService') as AccessLogService
     // The access-log viewer filters by the organization the user has SELECTED, so the audit row
-    // must carry that same organization or it disappears from the log while an org is selected.
-    let auditOrganizationId: string | null = auth.orgId ?? null
-    try {
-      const featureContext = await resolveFeatureCheckContext({ container, auth, request: req })
-      auditOrganizationId = featureContext.organizationId ?? null
-    } catch {
-      // Fall back to the token's organization; the audit row is still written.
-    }
+    // must carry that same authorized organization without ever falling back to raw home auth.orgId.
+    const auditOrganizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
 
     const response = await inspectRecentJobs({
       queue: parsedQuery.data.queue,
