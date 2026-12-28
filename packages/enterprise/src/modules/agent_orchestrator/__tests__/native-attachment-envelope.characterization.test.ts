@@ -9,10 +9,15 @@ const runAiAgentObjectMock = jest.fn()
 
 jest.mock('@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-runtime', () => ({
   runAiAgentObject: (...args: unknown[]) => runAiAgentObjectMock(...args),
+  resolveAgentTargetModelMetadata: jest.fn(async () => ({
+    providerId: 'anthropic',
+    modelId: 'claude-sonnet-4-6',
+    inputModalities: ['text', 'image', 'pdf'],
+  })),
 }))
 
 jest.mock('../lib/identity/resolveEffectiveToolAcl', () => ({
-  resolveEffectiveToolAcl: jest.fn(async () => ({ features: [], isSuperAdmin: false })),
+  resolveEffectiveToolAcl: jest.fn(async () => ({ features: ['attachments.view'], isSuperAdmin: false })),
 }))
 
 jest.mock('../lib/trace/capturePolicy', () => ({
@@ -27,6 +32,7 @@ jest.mock('../lib/runtime/nativeTraceCapture', () => ({
 import { NativeAgentRunner } from '../lib/runtime/nativeAgentRunner'
 import { ExternalAgentRunDispatcher } from '../lib/runtime/externalAgentRunner'
 import { registerAgentRuntimeRunner } from '../lib/runtime/runnerRegistry'
+import { AgentAttachmentError } from '../lib/runtime/errors'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -39,7 +45,7 @@ const baseCtx: AgentRunCtx = {
   userId: '33333333-3333-4333-8333-333333333333',
 }
 
-function makeNativeEntry(): AgentRegistryEntry {
+function makeNativeEntry(overrides: Partial<AgentRegistryEntry> = {}): AgentRegistryEntry {
   return {
     id: 'test.char_native',
     moduleId: 'test',
@@ -52,6 +58,7 @@ function makeNativeEntry(): AgentRegistryEntry {
     description: 'Char Native',
     instructions: 'Test',
     runtime: 'native',
+    ...overrides,
   }
 }
 
@@ -72,17 +79,17 @@ function makeExternalEntry(): AgentRegistryEntry {
   }
 }
 
-describe('__files envelope handling (characterization)', () => {
+describe('__files envelope handling (native & external runners)', () => {
   beforeEach(() => {
     runAiAgentObjectMock.mockReset()
   })
 
-  it('NativeAgentRunner currently strips and drops __files without failing', async () => {
+  it('NativeAgentRunner delivers authorized attachments via preResolvedAttachments and strips __files from AgentRun.input', async () => {
     runAiAgentObjectMock.mockResolvedValue({
       mode: 'generate',
       object: { kind: 'research', data: { ok: true } },
       finishReason: 'stop',
-      usage: { inputTokens: 1, outputTokens: 1 },
+      usage: { inputTokens: 5, outputTokens: 2 },
     })
 
     const createdInputs: unknown[] = []
@@ -96,62 +103,141 @@ describe('__files envelope handling (characterization)', () => {
       }),
     } as unknown as CommandBus
 
-    const container = {
-      resolve: jest.fn(() => ({
-        fork: () => ({
-          find: async () => [],
-          findOne: async () => null,
-          create: (_entity: unknown, data: Record<string, unknown>) => ({ ...data }),
-          persist: () => undefined,
-          flush: async () => undefined,
-        }),
+    const attachmentService = {
+      describeManyAuthorized: jest.fn(async () => [
+        {
+          id: ATT_ID,
+          fileName: 'brief.txt',
+          mimeType: 'text/plain',
+          fileSize: 11,
+          partitionCode: 'privateAttachments',
+          entityId: 'customers:person',
+          recordId: 'rec-1',
+        },
+      ]),
+      readAuthorized: jest.fn(async () => ({
+        id: ATT_ID,
+        fileName: 'brief.txt',
+        mimeType: 'text/plain',
+        fileSize: 11,
+        partitionCode: 'privateAttachments',
+        entityId: 'customers:person',
+        recordId: 'rec-1',
+        buffer: Buffer.from('hello world', 'utf8'),
       })),
+    }
+
+    const container = {
+      resolve: jest.fn((name: string) => {
+        if (name === 'attachmentService') return attachmentService
+        return {
+          fork: () => ({
+            find: async () => [],
+            findOne: async () => null,
+            create: (_entity: unknown, data: Record<string, unknown>) => ({ ...data }),
+            persist: () => undefined,
+            flush: async () => undefined,
+          }),
+        }
+      }),
     } as unknown as AwilixContainer
 
     const runner = new NativeAgentRunner({ container, commandBus })
     const result = await runner.run(
       'test.char_native',
-      makeNativeEntry(),
+      makeNativeEntry({ acceptedMediaTypes: ['file'] }),
       { prompt: 'hi', __files: { attachments: [{ attachmentId: ATT_ID }] } },
       baseCtx,
     )
 
     expect(result).toEqual({ kind: 'research', data: { ok: true } })
     expect(createdInputs).toEqual([{ prompt: 'hi' }])
-    expect(runAiAgentObjectMock).toHaveBeenCalledTimes(1)
+    expect(runAiAgentObjectMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        preResolvedAttachments: [
+          expect.objectContaining({
+            kind: 'text',
+            attachmentId: ATT_ID,
+            fileName: 'brief.txt',
+            mediaType: 'text/plain',
+            textContent: 'hello world',
+          }),
+        ],
+      }),
+    )
   })
 
-  it('ExternalAgentRunDispatcher currently strips and drops __files silently before runner.start', async () => {
-    const startMock = jest.fn(async () => ({
-      kind: 'pending' as const,
-      externalRunId: 'ext-1',
-      expiresAt: new Date(Date.now() + 60_000),
-    }))
-    const unregister = registerAgentRuntimeRunner({ key: 'char_stub', start: startMock })
-    try {
-      const commandBus = {
-        execute: jest.fn(async (id: string) => {
-          if (id === 'agent_orchestrator.runs.create') return { result: { runId: RUN_ID } }
-          if (id === 'agent_orchestrator.runs.wait_external') return { result: { runId: RUN_ID, waiting: true } }
-          return { result: { runId: RUN_ID } }
-        }),
-      } as unknown as CommandBus
-      const container = {
-        resolve: jest.fn(() => ({ fork: () => ({}) })),
-      } as unknown as AwilixContainer
+  it('NativeAgentRunner rejects non-opt-in agents, malformed __files, and ocrText:true pre-createRun', async () => {
+    const commandBus = { execute: jest.fn() } as unknown as CommandBus
+    const container = { resolve: jest.fn() } as unknown as AwilixContainer
+    const runner = new NativeAgentRunner({ container, commandBus })
 
-      const dispatcher = new ExternalAgentRunDispatcher({ container, commandBus })
-      await dispatcher.run(
-        makeExternalEntry(),
+    await expect(
+      runner.run(
+        'test.char_native',
+        makeNativeEntry(),
         { prompt: 'hi', __files: { attachments: [{ attachmentId: ATT_ID }] } },
         baseCtx,
-      )
+      ),
+    ).rejects.toMatchObject({ code: 'agent_attachment_not_accepted', httpStatus: 422 })
 
-      expect(startMock).toHaveBeenCalledWith(
-        expect.anything(),
-        { prompt: 'hi' },
-        expect.objectContaining({ runId: RUN_ID }),
-      )
+    await expect(
+      runner.run(
+        'test.char_native',
+        makeNativeEntry({ acceptedMediaTypes: ['file'] }),
+        { prompt: 'hi', __files: { attachments: [{ attachmentId: ATT_ID, ocrText: true }] } },
+        baseCtx,
+      ),
+    ).rejects.toMatchObject({ code: 'agent_attachment_envelope_invalid', httpStatus: 422 })
+
+    await expect(
+      runner.run(
+        'test.char_native',
+        makeNativeEntry({ acceptedMediaTypes: ['file'] }),
+        { prompt: 'hi', __files: { attachments: [{ attachmentId: ATT_ID }, { attachmentId: ATT_ID }] } },
+        baseCtx,
+      ),
+    ).rejects.toMatchObject({ code: 'agent_attachment_envelope_invalid', httpStatus: 422 })
+
+    expect(commandBus.execute).not.toHaveBeenCalled()
+    expect(runAiAgentObjectMock).not.toHaveBeenCalled()
+  })
+
+  it('ExternalAgentRunDispatcher rejects non-empty or malformed __files fail-closed pre-createRun', async () => {
+    const startMock = jest.fn()
+    const unregister = registerAgentRuntimeRunner({ key: 'char_stub', start: startMock })
+    try {
+      const commandBus = { execute: jest.fn() } as unknown as CommandBus
+      const container = { resolve: jest.fn(() => ({ fork: () => ({}) })) } as unknown as AwilixContainer
+
+      const dispatcher = new ExternalAgentRunDispatcher({ container, commandBus })
+
+      await expect(
+        dispatcher.run(
+          makeExternalEntry(),
+          { prompt: 'hi', __files: { attachments: [{ attachmentId: ATT_ID }] } },
+          baseCtx,
+        ),
+      ).rejects.toBeInstanceOf(AgentAttachmentError)
+
+      await expect(
+        dispatcher.run(
+          makeExternalEntry(),
+          { prompt: 'hi', __files: { attachments: [{ attachmentId: ATT_ID }] } },
+          baseCtx,
+        ),
+      ).rejects.toMatchObject({ code: 'agent_attachment_not_accepted', httpStatus: 422 })
+
+      await expect(
+        dispatcher.run(
+          makeExternalEntry(),
+          { prompt: 'hi', __files: { invalidKey: true } },
+          baseCtx,
+        ),
+      ).rejects.toMatchObject({ code: 'agent_attachment_envelope_invalid', httpStatus: 422 })
+
+      expect(commandBus.execute).not.toHaveBeenCalled()
+      expect(startMock).not.toHaveBeenCalled()
     } finally {
       unregister()
     }

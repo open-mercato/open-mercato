@@ -11,6 +11,7 @@ import { resolveActiveAgentId, resolveActiveAgentRunContext } from './lib/runtim
 import {
   AGENT_INVOKE_DENIED_CODE,
   AGENT_PRINCIPAL_MISSING_CODE,
+  isAgentAttachmentError,
   isAgentInvokeDeniedError,
   isAgentPrincipalMissingError,
 } from './lib/runtime/errors'
@@ -142,6 +143,9 @@ const delegateAgentTool: AiToolDefinition = {
       }
       if (isAgentPrincipalMissingError(err)) {
         return { ok: false as const, agentId, error: AGENT_PRINCIPAL_MISSING_CODE }
+      }
+      if (isAgentAttachmentError(err)) {
+        return { ok: false as const, agentId, error: err.code }
       }
       const message = err instanceof Error ? err.message : String(err)
       return { ok: false as const, agentId, error: message }

@@ -10,6 +10,7 @@ import {
 import type { AgentResultKind } from '../sdk/defineAgent'
 import { hasProposalOptions, normalizeProposalEnvelope } from '../../data/proposalEnvelope'
 import { AgentOutputInvalidError } from './errors'
+import { loadInvokerAcl, resolveInvoker } from '../access/agentInvokeAccess'
 import { withAuditedCommand } from '../identity/agentWriteScope'
 import { resolveRunAgentVersion } from '../trace/definitionHash'
 import type { RunManifestEntryPoint } from '../trace/runManifest'
@@ -289,21 +290,14 @@ export async function resolveCallerAcl(
   container: AwilixContainer,
   ctx: AgentRunCtx,
 ): Promise<{ features: string[]; isSuperAdmin: boolean }> {
-  try {
-    const rbac = container.resolve('rbacService') as {
-      loadAcl: (
-        userId: string,
-        scope: { tenantId: string | null; organizationId: string | null },
-      ) => Promise<{ isSuperAdmin: boolean; features: string[] }>
-    }
-    const loaded = await rbac.loadAcl(ctx.userId, {
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-    })
-    return { features: loaded.features ?? [], isSuperAdmin: !!loaded.isSuperAdmin }
-  } catch {
+  const invoker = resolveInvoker(ctx)
+  if (!invoker) {
     return { features: [], isSuperAdmin: false }
   }
+  return loadInvokerAcl(container, invoker, {
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId,
+  })
 }
 
 export async function createRun(

@@ -7,6 +7,7 @@ import {
   DELEGATE_TOOL_ID,
   FILE_AGENT_LOAD_SKILL_TOOL_ID,
   FILE_AGENT_RUN_SKILL_SCRIPT_TOOL_ID,
+  UNTRUSTED_ATTACHMENT_INSTRUCTION,
   type AgentRegistryEntry,
 } from './defineAgent'
 import { buildUntrustedInputInstruction } from '../guardrails/integrity/untrustedInput'
@@ -164,8 +165,17 @@ export function buildFileAgentAiDefinition(
     extractOutcomeProse(entry.sourceFiles),
   )
   const untrustedInputSection = buildUntrustedInputInstruction(entry.untrustedInputs)
+  const untrustedAttachmentSection =
+    entry.acceptedMediaTypes && entry.acceptedMediaTypes.length > 0 ? UNTRUSTED_ATTACHMENT_INSTRUCTION : null
   const systemPrompt = rewriteOpenCodeToolNames(
-    [entry.instructions.trim(), skillsSection, subAgentSection, untrustedInputSection, outcomeSection]
+    [
+      entry.instructions.trim(),
+      skillsSection,
+      subAgentSection,
+      untrustedInputSection,
+      untrustedAttachmentSection,
+      outcomeSection,
+    ]
       .filter((section): section is string => Boolean(section))
       .join('\n\n'),
     allowedTools,
@@ -186,5 +196,6 @@ export function buildFileAgentAiDefinition(
     loop: entry.loop,
     output: { schemaName: entry.id.replace(/\W+/g, '_'), schema: entry.modelSchema ?? entry.schema },
     ...(entry.requiredFeatures ? { requiredFeatures: entry.requiredFeatures } : {}),
+    ...(entry.acceptedMediaTypes?.length ? { acceptedMediaTypes: [...entry.acceptedMediaTypes] } : {}),
   })
 }

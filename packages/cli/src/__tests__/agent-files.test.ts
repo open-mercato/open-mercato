@@ -208,4 +208,46 @@ describe('agent-files generator (Phase 4 sub-agents)', () => {
     const extension = createAgentFilesExtension()
     expect(() => extension.scanModule(makeCtx(repo, 'agent_examples'))).toThrow(/kind: artifact/i)
   })
+
+  it('emits acceptedMediaTypes on FileAgentDescriptor and rejects invalid media types', () => {
+    const repo = makeRepo()
+    created.push(repo.root)
+    const agentDir = path.join(repo.appBase, 'agents', 'docs_reader')
+    writeAgent(agentDir, {
+      claude: [
+        '---',
+        'id: docs.reader',
+        'label: Docs reader',
+        'description: Reads PDFs and text files.',
+        'acceptedMediaTypes: [pdf, file, pdf]',
+        '---',
+        'Analyze attached documents.',
+      ].join('\n'),
+      outcome: SUB_OUTCOME,
+    })
+
+    const extension = createAgentFilesExtension()
+    extension.scanModule(makeCtx(repo, 'agent_examples'))
+    extension.generateOutput()
+
+    const manifest = fs.readFileSync(repo.manifestPath, 'utf8')
+    expect(manifest).toContain('acceptedMediaTypes: ["pdf","file"]')
+
+    const badRepo = makeRepo()
+    created.push(badRepo.root)
+    writeAgent(path.join(badRepo.appBase, 'agents', 'bad_media'), {
+      claude: [
+        '---',
+        'id: docs.bad_media',
+        'label: Bad media',
+        'description: Invalid media type.',
+        'acceptedMediaTypes: [audio]',
+        '---',
+        'body',
+      ].join('\n'),
+      outcome: SUB_OUTCOME,
+    })
+    const badExt = createAgentFilesExtension()
+    expect(() => badExt.scanModule(makeCtx(badRepo, 'agent_examples'))).toThrow(/acceptedMediaTypes/i)
+  })
 })
