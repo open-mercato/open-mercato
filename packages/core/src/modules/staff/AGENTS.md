@@ -845,6 +845,23 @@ Design of record: [`.ai/specs/2026-10-06-staff-helpdesk-support-tickets.md`](../
 - **Assigners and default assignee**: `staff_time_project_members.is_assigner` (requires a linked user) grants claim (`POST /api/staff/timesheets/tasks/{id}/claim`, conditional update, 409 on a lost race) and release. `staff_time_projects.default_assignee_staff_member_id` applies to portal tickets ONLY — staff task creation keeps US-C1 (omitted or `null` → creator).
 - **Notification chain** (`lib/time-tracking/workRecipients.ts`): type audience → active assigners → owner → `createForFeature('staff.timesheets.projects.manage', restrictRecipientsToOrganization: true)`. The actor is excluded in steps 1–3 only. A support notification that reaches nobody sets `staff_support_tickets.unnotified_at` (cleared on assignment).
 
+## Performance Fixture Seeding (`seed-perf`)
+
+Generate deterministic standalone `perf-v1` datasets (`XS`/`S`/`M`/`L`) covering teams, roles, members, addresses, job histories, comments, activities, encrypted leave requests, custom fields, time-tracking projects/statuses/tasks/support tickets (with encrypted `customer_request_snapshot` JSONB), entries/segments/tags, and draft/closed billing reports:
+
+```bash
+yarn mercato staff seed-perf --tenant <tenantId> --org <organizationId> --tier XS --dry-run
+yarn mercato staff seed-perf --tenant <tenantId> --org <organizationId> --tier XS [--owners-file owners.json] [--scale 0.1] [--out-dir .mercato/perf-seed/staff/XS]
+yarn mercato staff seed-perf --tenant <tenantId> --org <organizationId> --tier XS --resume
+```
+
+After seeding, rebuild search and query indexes so `$ilike` filters and global search see the inserted rows:
+
+```bash
+yarn mercato search reindex --tenant <tenantId> --org <organizationId> --force
+yarn mercato query_index reindex --tenant <tenantId> --force
+```
+
 ## Internal-Only Surfaces (NOT public contract)
 
 These are subject to change without deprecation; do not import them from non-staff code:
