@@ -231,9 +231,9 @@ export function hasUnrestrictedChannelOrganizationScope(
  * Verifies that the caller may mutate or delete a tenant-wide org-less channel
  * (`organization_id IS NULL`): requires unrestricted organization scope in the
  * resolved tenant, plus defense-in-depth verification via
- * `rbacService.resolveFeatureOrganizationAccess` (when available) so a caller
- * with an unrelated all-org role plus an org-limited admin role cannot bypass
- * organization boundaries.
+ * `rbacService.resolveFeatureOrganizationAccess` (required; fails closed if
+ * unavailable) so a caller with an unrelated all-org role plus an org-limited
+ * admin role cannot bypass organization boundaries.
  *
  * An all-org tenant admin who selected one organization in the top switcher
  * still has `scope.allowedIds === null`, so key rotation and other tenant-wide
