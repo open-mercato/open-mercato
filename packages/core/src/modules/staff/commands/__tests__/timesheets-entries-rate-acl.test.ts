@@ -144,6 +144,7 @@ describe('staff time-entry commands — rateOverrideAmount ACL (#13984)', () => 
         persistedEntries.push(row)
       }),
       flush: jest.fn(async () => undefined),
+      transactional: jest.fn(async (cb: (trx: unknown) => Promise<unknown>) => cb(em)),
     }
 
     const commandBus = {
