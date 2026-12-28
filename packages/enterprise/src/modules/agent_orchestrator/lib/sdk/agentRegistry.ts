@@ -442,7 +442,7 @@ export function createAgentRegistryService(deps: CreateAgentRegistryServiceDeps 
             lifecycle: 'published',
             deletedAt: null,
           },
-          { fields: NON_SENSITIVE_FIELDS as unknown as (keyof AgentDefinition)[] },
+          { fields: NON_SENSITIVE_FIELDS },
         )
         if (!row) return undefined
         meta = toCachedMeta(row)
@@ -531,7 +531,7 @@ export function createAgentRegistryService(deps: CreateAgentRegistryServiceDeps 
             deletedAt: null,
           },
           {
-            fields: NON_SENSITIVE_FIELDS as unknown as (keyof AgentDefinition)[],
+            fields: NON_SENSITIVE_FIELDS,
             orderBy: { updatedAt: 'desc' },
           },
         )
