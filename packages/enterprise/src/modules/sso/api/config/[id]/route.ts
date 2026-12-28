@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoConfigService } from '../../../services/ssoConfigService'
 import { ssoConfigAdminUpdateSchema } from '../../../data/validators'
 import { resolveSsoAdminConfigContext } from './context'
@@ -18,9 +17,8 @@ export const metadata = {
 
 export async function GET(req: Request, ctx: RouteContext) {
   try {
-    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
+    const { id, scope, container } = await resolveSsoAdminConfigContext(req, ctx.params)
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const config = await service.getById(scope, id)
 
@@ -39,7 +37,7 @@ export async function GET(req: Request, ctx: RouteContext) {
 
 export async function PUT(req: Request, ctx: RouteContext) {
   try {
-    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
+    const { id, scope, container } = await resolveSsoAdminConfigContext(req, ctx.params)
 
     const body = await req.json()
     const parsed = ssoConfigAdminUpdateSchema.safeParse(body)
@@ -47,7 +45,6 @@ export async function PUT(req: Request, ctx: RouteContext) {
       return ssoErrorResponse('sso.errors.invalidRequest', 'Invalid request', 400, { details: parsed.error.flatten() })
     }
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const config = await service.update(scope, id, parsed.data, { container, request: req })
 
@@ -59,9 +56,8 @@ export async function PUT(req: Request, ctx: RouteContext) {
 
 export async function DELETE(req: Request, ctx: RouteContext) {
   try {
-    const { id, scope } = await resolveSsoAdminConfigContext(req, ctx.params)
+    const { id, scope, container } = await resolveSsoAdminConfigContext(req, ctx.params)
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     await service.delete(scope, id, { container, request: req })
 
