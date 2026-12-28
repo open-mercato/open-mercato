@@ -4,6 +4,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { SIDEBAR_PREFERENCES_VERSION } from '@open-mercato/shared/modules/navigation/sidebarPreferences'
 import {
   deleteSidebarVariant,
@@ -30,6 +32,33 @@ const variantResponseSchema = z.object({
 
 const deleteResponseSchema = z.object({ ok: z.literal(true) })
 const errorSchema = z.object({ error: z.string() })
+
+async function resolveSidebarOrganizationId(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
+  req: Request,
+): Promise<{ ok: true; organizationId: string | null } | { ok: false; response: NextResponse }> {
+  try {
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+    return { ok: true, organizationId }
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      return {
+        ok: false,
+        response: NextResponse.json(err.body, {
+          status: err.status,
+          ...(err.headers ? { headers: err.headers } : {}),
+        }),
+      }
+    }
+    throw err
+  }
+}
 
 function serializeVariant(record: SidebarVariantRecord) {
   return {
@@ -65,14 +94,18 @@ export async function GET(req: Request) {
   const id = extractIdFromUrl(req)
   if (!id) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
 
+  const container = await createRequestContainer()
+  const orgScope = await resolveSidebarOrganizationId(container, auth, req)
+  if (!orgScope.ok) return orgScope.response
+  const organizationId = orgScope.organizationId
+
   const { locale } = await resolveTranslations()
-  const { resolve } = await createRequestContainer()
-  const em = resolve('em') as EntityManager
+  const em = container.resolve('em') as EntityManager
 
   const variant = await loadSidebarVariant(em, {
     userId: effectiveUserId,
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    organizationId,
     locale,
   }, id)
 
@@ -102,14 +135,18 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Invalid payload', details: parsed.error.flatten() }, { status: 400 })
   }
 
+  const container = await createRequestContainer()
+  const orgScope = await resolveSidebarOrganizationId(container, auth, req)
+  if (!orgScope.ok) return orgScope.response
+  const organizationId = orgScope.organizationId
+
   const { locale } = await resolveTranslations()
-  const { resolve } = await createRequestContainer()
-  const em = resolve('em') as EntityManager
+  const em = container.resolve('em') as EntityManager
 
   const variant = await updateSidebarVariant(em, {
     userId: effectiveUserId,
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    organizationId,
     locale,
   }, id, {
     name: parsed.data.name,
@@ -131,14 +168,18 @@ export async function DELETE(req: Request) {
   const id = extractIdFromUrl(req)
   if (!id) return NextResponse.json({ error: 'Invalid id' }, { status: 400 })
 
+  const container = await createRequestContainer()
+  const orgScope = await resolveSidebarOrganizationId(container, auth, req)
+  if (!orgScope.ok) return orgScope.response
+  const organizationId = orgScope.organizationId
+
   const { locale } = await resolveTranslations()
-  const { resolve } = await createRequestContainer()
-  const em = resolve('em') as EntityManager
+  const em = container.resolve('em') as EntityManager
 
   const ok = await deleteSidebarVariant(em, {
     userId: effectiveUserId,
     tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
+    organizationId,
     locale,
   }, id)
 
