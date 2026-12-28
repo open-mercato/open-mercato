@@ -37,6 +37,7 @@ test.describe('TC-INBOX-022: inbound webhook deeply nested HTML and blockquote D
     app = await startIsolatedAppInstance({
       env: {
         INBOX_OPS_WEBHOOK_SECRET: WEBHOOK_SECRET,
+        INBOX_OPS_WEBHOOK_MAX_BODY_BYTES: String(2 * 1024 * 1024),
         CACHE_STRATEGY: 'memory',
         CACHE_PROVIDER: '',
         RATE_LIMIT_ENABLED: 'true',
