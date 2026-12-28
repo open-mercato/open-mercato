@@ -782,6 +782,13 @@ describe('messages /api/messages/[id] PATCH', () => {
 
     const em = {
       fork: jest.fn().mockReturnThis(),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId: draftMessage.tenantId }))
+        }
+        return []
+      }),
       findOne: jest.fn().mockResolvedValue(draftMessage),
     }
     const commandBus = {
@@ -1010,6 +1017,13 @@ describe('messages /api/messages/[id] PATCH send on a channel thread (#6432)', (
     const lockedDraft = { ...commandDraft, visibility: options.lockedVisibility ?? commandDraft.visibility }
     const em = {
       fork: jest.fn().mockReturnThis(),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId: draftMessage.tenantId }))
+        }
+        return []
+      }),
       findOne: jest.fn().mockResolvedValue(draftMessage),
       begin: jest.fn(async () => undefined),
       flush: jest.fn(async () => undefined),
@@ -1462,6 +1476,13 @@ describe('messages /api/messages/[id] optimistic locking', () => {
     }
     const em = {
       fork: jest.fn().mockReturnThis(),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId: draftMessage.tenantId }))
+        }
+        return []
+      }),
       findOne: jest.fn().mockResolvedValue(draftMessage),
     }
     const commandBus = {

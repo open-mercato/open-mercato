@@ -85,6 +85,7 @@ import {
   type PlannedExternalParticipant,
 } from '../lib/externalParticipants'
 import { buildForwardBodyFromLegacyInput, buildForwardPreviewFromThreadSlice, buildForwardThreadSlice } from '../lib/forwarding'
+import { assertTenantRecipientUsers, filterTenantRecipientUserIds } from '../lib/recipientValidation'
 import {
   assertOrganizationAccess,
   loadMessageAggregateSnapshot,
@@ -506,6 +507,16 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
 
     const scheduledAt = input.scheduledAt ?? null
     if (scheduledAt) assertSchedulingScope(input.organizationId)
+
+    if (input.recipients.length > 0) {
+      await assertTenantRecipientUsers(
+        em,
+        input.tenantId,
+        input.recipients.map((recipient) => recipient.userId),
+        { allowDeleted: input.inboundFromChannel === true },
+      )
+    }
+
     // A scheduled message stays a draft until the release worker sends it, so every draft-hiding read path hides it too.
     const storesAsDraft = input.isDraft || scheduledAt !== null
     const externalAddressing = planComposeExternalParticipants({ ...input, isDraft: storesAsDraft })
@@ -981,16 +992,37 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       }
     }
 
+    const explicitRecipientIds = (input.recipients ?? [])
+      .map((recipient) => recipient.userId)
+      .filter((userId) => userId !== SYSTEM_SENDER_USER_ID)
+    if (explicitRecipientIds.length > 0) {
+      await assertTenantRecipientUsers(
+        em,
+        input.tenantId,
+        explicitRecipientIds,
+      )
+    }
+
     const recipientScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
     const recipientFilter = { messageId: message.id, deletedAt: null }
     if (delivery) {
+      const existingRecipients = !input.recipients && delivery.visibility !== 'public'
+        ? await findWithDecryption(em, MessageRecipient, recipientFilter, undefined, recipientScope)
+        : undefined
       const recipientCount = input.recipients
         ? input.recipients.length
         : delivery.visibility === 'public'
           ? 0
-          : (await findWithDecryption(em, MessageRecipient, recipientFilter, undefined, recipientScope)).length
+          : (existingRecipients?.length ?? 0)
       if (delivery.visibility !== 'public' && recipientCount === 0) {
         throw new Error('at least one recipient is required')
+      }
+      if (existingRecipients?.length) {
+        await assertTenantRecipientUsers(
+          em,
+          input.tenantId,
+          existingRecipients.map((recipient) => recipient.recipientUserId),
+        )
       }
       const postingToExistingThread = isSending && Boolean(message.threadId)
       if (
@@ -1104,8 +1136,18 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       preloadedRecipients = delivery && !input.recipients
         ? await findWithDecryption(em, MessageRecipient, recipientFilter, undefined, recipientScope)
         : undefined
-      if (delivery && delivery.visibility !== 'public' && (input.recipients ?? preloadedRecipients ?? []).length === 0) {
-        throw new Error('at least one recipient is required')
+      if (delivery && delivery.visibility !== 'public') {
+        const resolvedRecipients = input.recipients ?? preloadedRecipients ?? []
+        if (resolvedRecipients.length === 0) {
+          throw new Error('at least one recipient is required')
+        }
+        if (!input.recipients && preloadedRecipients?.length) {
+          await assertTenantRecipientUsers(
+            em,
+            input.tenantId,
+            preloadedRecipients.map((recipient) => recipient.recipientUserId),
+          )
+        }
       }
 
       if (input.type !== undefined) message.type = input.type
@@ -1348,6 +1390,17 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
     const messageType = getMessageTypeOrDefault(original.type)
     if (messageType.allowReply === false) throw new Error('Reply is not allowed for this message type')
 
+    const explicitRecipientIds = (input.recipients ?? [])
+      .map((recipient) => recipient.userId)
+      .filter((userId) => userId !== SYSTEM_SENDER_USER_ID)
+    if (explicitRecipientIds.length > 0) {
+      await assertTenantRecipientUsers(
+        em,
+        input.tenantId,
+        explicitRecipientIds,
+      )
+    }
+
     const originalSenderIsTechnical = originalHasTechnicalSender
       || (original.sourceEntityType === EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE
         && await isNonHumanSenderUser(em, input.tenantId, original.senderUserId))
@@ -1379,6 +1432,12 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
         if (preferredRecipient) {
           recipientIds.add(preferredRecipient.recipientUserId)
         }
+      }
+
+      if (recipientIds.size > 0) {
+        const tenantRecipientIds = await filterTenantRecipientUserIds(em, input.tenantId, Array.from(recipientIds))
+        recipientIds.clear()
+        for (const id of tenantRecipientIds) recipientIds.add(id)
       }
 
       if (recipientIds.size === 0 && isOriginalAuthor) {
@@ -1586,6 +1645,14 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
 
     const messageType = getMessageTypeOrDefault(original.type)
     if (messageType.allowForward === false) throw new Error('Forward is not allowed for this message type')
+
+    if (input.recipients.length > 0) {
+      await assertTenantRecipientUsers(
+        em,
+        input.tenantId,
+        input.recipients.map((recipient) => recipient.userId),
+      )
+    }
 
     const originalObjects = await em.find(MessageObject, { messageId: input.messageId })
     const forwardThreadSlice = await buildForwardThreadSlice(em, {

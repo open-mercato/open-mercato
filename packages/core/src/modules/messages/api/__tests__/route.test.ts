@@ -750,4 +750,22 @@ describe('messages /api/messages POST reply parent', () => {
     expect(response.status).toBe(201)
     expect(resolveReplyParentMessageMock).not.toHaveBeenCalled()
   })
+
+  it('surfaces a 400 CrudHttpError from messages.messages.compose for invalid recipients (#14638)', async () => {
+    const { CrudHttpError } = await import('@open-mercato/shared/lib/crud/errors')
+    commandBus.execute.mockRejectedValueOnce(
+      new CrudHttpError(400, {
+        error: 'One or more recipients are invalid.',
+        fieldErrors: { recipients: 'One or more recipients are invalid.' },
+      }),
+    )
+
+    const response = await POST(composeRequest({ parentMessageId: undefined }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      error: 'One or more recipients are invalid.',
+      fieldErrors: { recipients: 'One or more recipients are invalid.' },
+    })
+  })
 })
