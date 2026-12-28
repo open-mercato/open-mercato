@@ -49,9 +49,9 @@ Stop production Docker Compose stacks from overriding the `open-mercato/app` run
 
 ### Phase 2: Production Compose non-root services and upgrade note
 
-- [ ] 2.1 Remove `user: "0"` and add `group_add` in `starters/docker/compose.fullapp.yml` and `docker-compose.fullapp.yml`
-- [ ] 2.2 Remove `user: "0"` and add `group_add` in `packages/create-app/template/docker-compose.fullapp.yml`
-- [ ] 2.3 Add operator upgrade note in `upgrade-notes/unreleased/`
+- [x] 2.1 Remove `user: "0"` and add `group_add` in `starters/docker/compose.fullapp.yml` and `docker-compose.fullapp.yml` — 8f212d4b390
+- [x] 2.2 Remove `user: "0"` and add `group_add` in `packages/create-app/template/docker-compose.fullapp.yml` — 8f212d4b390
+- [x] 2.3 Add operator upgrade note in `upgrade-notes/unreleased/` — 314891ebbd7
 
 ### Phase 3: Regression tests and verification
 
