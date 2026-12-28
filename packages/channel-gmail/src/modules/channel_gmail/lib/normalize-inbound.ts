@@ -3,6 +3,7 @@ import {
   normalizeMimeInbound,
   type ParsedMail,
 } from '@open-mercato/core/modules/communication_channels/lib/email-mime'
+import { parseMimeWithTimeout } from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
 
 /**
  * Prefix for the hub conversation ref of a Gmail-threaded conversation; the raw
@@ -32,6 +33,8 @@ export interface NormalizeInboundGmailOptions {
   receivedAt?: Date
   /** Used only when neither `receivedAt` nor a usable Date header is available. */
   fallbackDate?: Date | null
+  /** Optional wall-clock limit (ms) for MIME parsing; defaults to `OM_CHANNEL_MIME_PARSE_TIMEOUT_MS` / 30s. */
+  parseTimeoutMs?: number
 }
 
 export async function normalizeInboundGmailMessage(
@@ -40,7 +43,11 @@ export async function normalizeInboundGmailMessage(
   const mailparser = (await import('mailparser')) as unknown as {
     simpleParser: (buf: Buffer | string) => Promise<ParsedMail>
   }
-  const parsed = await mailparser.simpleParser(options.rawMessage)
+  const parsed = await parseMimeWithTimeout(
+    options.rawMessage,
+    (buf) => mailparser.simpleParser(buf),
+    { timeoutMs: options.parseTimeoutMs },
+  )
 
   const gmailLabelIds = options.gmailLabelIds ?? []
   const gmailFields = {

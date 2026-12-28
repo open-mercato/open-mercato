@@ -8,6 +8,7 @@ import type {
   PrepareInboundSourcesChangeInput,
   ConvertOutboundInput,
   ChannelNativeContent,
+  FailedInboundMessage,
   FetchHistoryInput,
   GetMessageStatusInput,
   HistoryPage,
@@ -52,10 +53,11 @@ import {
   type SmtpSendResult,
 } from './smtp-client'
 import { convertOutboundForEmail } from './convert-outbound'
-import { normalizeInboundImapMessage } from './normalize-inbound'
+import { buildImapFallbackMessageId, normalizeInboundImapMessage } from './normalize-inbound'
 import { validateImapCredentials } from './validate-credentials'
 import { emailResolveContact } from '@open-mercato/core/modules/communication_channels/lib/email-contact'
-import { smtpRecipientFailure } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
+import { classifyOutboundError, smtpRecipientFailure } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
+import { buildFailedInboundMessage } from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
 import {
   decodeCursor,
   encodeCursor,
@@ -68,11 +70,14 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('channel_imap')
 
-type ImapMailboxFailureCode = 'channel_imap.mailbox_fetch_failed' | 'channel_imap.mailbox_search_failed'
+type ImapMailboxFailureCode =
+  | 'channel_imap.mailbox_fetch_failed'
+  | 'channel_imap.mailbox_search_failed'
+  | 'channel_imap.inbound_parse_failed'
 
-function reportMailboxFailure(error: unknown, code: ImapMailboxFailureCode): void {
+function reportMailboxFailure(error: unknown, code: ImapMailboxFailureCode, attributes?: Record<string, string | number>): void {
   try {
-    getTelemetryRuntime()?.reportError(error, { module: 'channel_imap', code })
+    getTelemetryRuntime()?.reportError(error, { module: 'channel_imap', code, ...(attributes ? { attributes } : {}) })
   } catch {
     logger.warn('could not report a mailbox failure', { code })
   }
@@ -348,17 +353,38 @@ class ImapChannelAdapter implements ChannelAdapter {
     }
 
     const messages: NormalizedInboundMessage[] = []
+    const failedMessages: FailedInboundMessage[] = []
     for (const item of fetched) {
-      const normalized = await normalizeInboundImapMessage({
-        rawMessage: item.rawBody,
-        uid: item.uid,
-        uidValidity,
-        accountIdentifier: credentials.fromAddress,
-        // INTERNALDATE is when the server received the message; the MIME Date
-        // header is the sender's and must not date the platform message (#6095).
-        receivedAt: item.internalDate,
-      })
-      messages.push(normalized)
+      try {
+        const normalized = await normalizeInboundImapMessage({
+          rawMessage: item.rawBody,
+          uid: item.uid,
+          uidValidity,
+          accountIdentifier: credentials.fromAddress,
+          // INTERNALDATE is when the server received the message; the MIME Date
+          // header is the sender's and must not date the platform message (#6095).
+          receivedAt: item.internalDate,
+        })
+        messages.push(normalized)
+      } catch (error) {
+        if (classifyOutboundError(error).transient) throw error
+        logger.warn('permanent IMAP inbound parse failure; skipping message for dead-letter', {
+          uid: item.uid,
+          errorName: error instanceof Error ? error.name : 'Error',
+        })
+        reportMailboxFailure(error, 'channel_imap.inbound_parse_failed', { uid: item.uid })
+        failedMessages.push(buildFailedInboundMessage({
+          externalMessageId: buildImapFallbackMessageId({
+            uid: item.uid,
+            uidValidity,
+            accountIdentifier: credentials.fromAddress,
+          }),
+          externalUid: String(item.uid),
+          error,
+          rawMessage: item.rawBody,
+          channelMetadata: { uid: item.uid },
+        }))
+      }
     }
 
     // Cursor advancement contract:
@@ -396,7 +422,7 @@ class ImapChannelAdapter implements ChannelAdapter {
     // it onto `CommunicationChannel.channelState` without depending on a hub-specific
     // contract beyond the existing `HistoryPage` shape.
     const nextCursor = encodeCursor(nextChannelState)
-    return { messages, nextCursor, hasMore }
+    return { messages, nextCursor, hasMore, ...(failedMessages.length > 0 ? { failedMessages } : {}) }
   }
 
   /**
@@ -421,6 +447,7 @@ class ImapChannelAdapter implements ChannelAdapter {
     const nextCursors = new Map<string, ImapFolderCursor>()
     const issues: InboundSourceIssue[] = []
     const messages: NormalizedInboundMessage[] = []
+    const failedMessages: FailedInboundMessage[] = []
     const seenMessageIds = new Set<string>()
     let remaining = hardCap
     let hasMore = false
@@ -478,17 +505,39 @@ class ImapChannelAdapter implements ChannelAdapter {
       if (fresh.length > remaining) hasMore = true
       remaining -= taken.length
       for (const item of taken) {
-        const normalized = await normalizeInboundImapMessage({
-          rawMessage: item.rawBody,
-          uid: item.uid,
-          accountIdentifier: credentials.fromAddress,
-          receivedAt: item.internalDate,
-          mailbox: path,
-          uidValidity,
-        })
-        if (seenMessageIds.has(normalized.externalMessageId)) continue
-        seenMessageIds.add(normalized.externalMessageId)
-        messages.push(normalized)
+        try {
+          const normalized = await normalizeInboundImapMessage({
+            rawMessage: item.rawBody,
+            uid: item.uid,
+            accountIdentifier: credentials.fromAddress,
+            receivedAt: item.internalDate,
+            mailbox: path,
+            uidValidity,
+          })
+          if (seenMessageIds.has(normalized.externalMessageId)) continue
+          seenMessageIds.add(normalized.externalMessageId)
+          messages.push(normalized)
+        } catch (error) {
+          if (classifyOutboundError(error).transient) throw error
+          logger.warn('permanent IMAP inbound parse failure in selected mailbox; skipping message for dead-letter', {
+            uid: item.uid,
+            mailbox: path,
+            errorName: error instanceof Error ? error.name : 'Error',
+          })
+          reportMailboxFailure(error, 'channel_imap.inbound_parse_failed', { uid: item.uid })
+          failedMessages.push(buildFailedInboundMessage({
+            externalMessageId: buildImapFallbackMessageId({
+              uid: item.uid,
+              mailbox: path,
+              uidValidity,
+              accountIdentifier: credentials.fromAddress,
+            }),
+            externalUid: String(item.uid),
+            error,
+            rawMessage: item.rawBody,
+            channelMetadata: { uid: item.uid, mailbox: path },
+          }))
+        }
       }
       const highest = taken.reduce((max, item) => (item.uid > max ? item.uid : max), 0)
       nextCursors.set(path, { uidValidity, uidNext: taken.length > 0 ? highest + 1 : fromUid })
@@ -515,6 +564,7 @@ class ImapChannelAdapter implements ChannelAdapter {
       nextCursor: encodeCursor(nextChannelState),
       hasMore,
       ...(issues.length > 0 ? { sourceIssues: issues } : {}),
+      ...(failedMessages.length > 0 ? { failedMessages } : {}),
     }
   }
 
@@ -591,17 +641,38 @@ class ImapChannelAdapter implements ChannelAdapter {
     const fetched = await imap.fetchUidRange(connection, uidSetExpression, { limit: PAGE_SIZE, ...epoch })
 
     const messages: NormalizedInboundMessage[] = []
+    const failedMessages: FailedInboundMessage[] = []
     for (const item of fetched) {
-      const normalized = await normalizeInboundImapMessage({
-        rawMessage: item.rawBody,
-        uid: item.uid,
-        uidValidity,
-        accountIdentifier: credentials.fromAddress,
-        // INTERNALDATE is when the server received the message; the MIME Date
-        // header is the sender's and must not date the platform message (#6095).
-        receivedAt: item.internalDate,
-      })
-      messages.push(normalized)
+      try {
+        const normalized = await normalizeInboundImapMessage({
+          rawMessage: item.rawBody,
+          uid: item.uid,
+          uidValidity,
+          accountIdentifier: credentials.fromAddress,
+          // INTERNALDATE is when the server received the message; the MIME Date
+          // header is the sender's and must not date the platform message (#6095).
+          receivedAt: item.internalDate,
+        })
+        messages.push(normalized)
+      } catch (error) {
+        if (classifyOutboundError(error).transient) throw error
+        logger.warn('permanent IMAP inbound parse failure during history import; skipping message', {
+          uid: item.uid,
+          errorName: error instanceof Error ? error.name : 'Error',
+        })
+        reportMailboxFailure(error, 'channel_imap.inbound_parse_failed', { uid: item.uid })
+        failedMessages.push(buildFailedInboundMessage({
+          externalMessageId: buildImapFallbackMessageId({
+            uid: item.uid,
+            uidValidity,
+            accountIdentifier: credentials.fromAddress,
+          }),
+          externalUid: String(item.uid),
+          error,
+          rawMessage: item.rawBody,
+          channelMetadata: { uid: item.uid },
+        }))
+      }
     }
 
     const newCollected = collectedSoFar + messages.length
@@ -610,7 +681,13 @@ class ImapChannelAdapter implements ChannelAdapter {
       ? encodeImportCursor({ remaining: stillRemaining, collected: newCollected, total: totalCandidates, uidValidity })
       : undefined
 
-    return { messages, nextCursor, hasMore, totalCandidates }
+    return {
+      messages,
+      nextCursor,
+      hasMore,
+      totalCandidates,
+      ...(failedMessages.length > 0 ? { failedMessages } : {}),
+    }
   }
 
   /**
@@ -705,6 +782,7 @@ class ImapChannelAdapter implements ChannelAdapter {
       if (!('error' in status)) currentValidity.set(status.path, status.state.uidValidity)
     }
     const messages: NormalizedInboundMessage[] = []
+    const failedMessages: FailedInboundMessage[] = []
     const droppedFolders = new Set<number>()
     for (const batch of batches) {
       const folder = cursor.folders[batch.folder]
@@ -739,16 +817,38 @@ class ImapChannelAdapter implements ChannelAdapter {
         continue
       }
       for (const item of fetched) {
-        messages.push(
-          await normalizeInboundImapMessage({
-            rawMessage: item.rawBody,
+        try {
+          messages.push(
+            await normalizeInboundImapMessage({
+              rawMessage: item.rawBody,
+              uid: item.uid,
+              accountIdentifier: credentials.fromAddress,
+              receivedAt: item.internalDate,
+              mailbox: folder.path,
+              uidValidity: folder.uidValidity,
+            }),
+          )
+        } catch (error) {
+          if (classifyOutboundError(error).transient) throw error
+          logger.warn('permanent IMAP inbound parse failure during selected-mailbox history import; skipping message', {
             uid: item.uid,
-            accountIdentifier: credentials.fromAddress,
-            receivedAt: item.internalDate,
             mailbox: folder.path,
-            uidValidity: folder.uidValidity,
-          }),
-        )
+            errorName: error instanceof Error ? error.name : 'Error',
+          })
+          reportMailboxFailure(error, 'channel_imap.inbound_parse_failed', { uid: item.uid })
+          failedMessages.push(buildFailedInboundMessage({
+            externalMessageId: buildImapFallbackMessageId({
+              uid: item.uid,
+              mailbox: folder.path,
+              uidValidity: folder.uidValidity,
+              accountIdentifier: credentials.fromAddress,
+            }),
+            externalUid: String(item.uid),
+            error,
+            rawMessage: item.rawBody,
+            channelMetadata: { uid: item.uid, mailbox: folder.path },
+          }))
+        }
       }
     }
 
@@ -756,7 +856,14 @@ class ImapChannelAdapter implements ChannelAdapter {
     const remainingGroups = droppedFolders.size > 0 ? rest.filter((group) => !droppedFolders.has(group.folder)) : rest
     const hasMore = remainingGroups.length > 0 && collected < cursor.maxMessages
     const nextCursor = hasMore ? encodeCursor({ ...cursor, remaining: remainingGroups, collected } satisfies FolderImportCursor) : undefined
-    return { messages, nextCursor, hasMore, totalCandidates, ...(issues.length > 0 ? { sourceIssues: issues } : {}) }
+    return {
+      messages,
+      nextCursor,
+      hasMore,
+      totalCandidates,
+      ...(issues.length > 0 ? { sourceIssues: issues } : {}),
+      ...(failedMessages.length > 0 ? { failedMessages } : {}),
+    }
   }
 
   async resolveContact(input: ResolveContactInput): Promise<ContactHint | null> {

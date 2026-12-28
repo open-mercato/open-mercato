@@ -668,3 +668,110 @@ describe('ImapChannelAdapter.resolveContact', () => {
     expect(hint).toBeNull()
   })
 })
+
+function buildPoisonImagePartsMime(partCount = 1100): Buffer {
+  const lines: string[] = [
+    'Message-ID: <poison-14650@example.com>',
+    'From: attacker@example.com',
+    'To: alice@example.com',
+    'Subject: Poison parts',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="b"',
+    '',
+  ]
+  for (let index = 0; index < partCount; index += 1) {
+    lines.push('--b', 'Content-Type: image/png', `Content-ID: <i${index}@example.com>`, '', 'x')
+  }
+  lines.push('--b--', '')
+  return Buffer.from(lines.join('\r\n'), 'utf-8')
+}
+
+describe('ImapChannelAdapter permanent MIME parse failure recovery (#14650)', () => {
+  afterEach(() => {
+    delete process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS
+  })
+
+  it('skips a hanging 1,100 image/png email at UID 10, returns UID 11, reports failedMessages, and advances uidNext to 12', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const poison = buildPoisonImagePartsMime()
+    const normal = buildSimpleMime('normal-11@example.com', 'Normal body')
+    setImapClient({
+      connectAndValidate: async () => ({ capabilities: [] }),
+      selectInbox: async () => ({ uidValidity: 42, uidNext: 12 }),
+      fetchUidRange: async () => [
+        { uid: 10, rawBody: poison },
+        { uid: 11, rawBody: normal },
+      ],
+      appendSent: async () => undefined,
+    })
+
+    const page = await getImapChannelAdapter().fetchHistory!({
+      conversationId: 'alice@example.com',
+      credentials,
+      channelState: { uidValidity: 42, uidNext: 10 },
+      scope: { tenantId: 't', organizationId: 'o' },
+    })
+
+    expect(page.messages).toHaveLength(1)
+    expect(page.messages[0].externalMessageId).toBe('normal-11@example.com')
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0]).toMatchObject({
+      externalUid: '10',
+      errorClass: 'MimeParseError',
+    })
+    const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as {
+      uidValidity: number
+      uidNext: number
+    }
+    expect(nextState.uidValidity).toBe(42)
+    expect(nextState.uidNext).toBe(12)
+  })
+
+  it('advances uidNext past a lone hanging email at UID 10 so the mailbox does not stall', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    setImapClient({
+      connectAndValidate: async () => ({ capabilities: [] }),
+      selectInbox: async () => ({ uidValidity: 42, uidNext: 11 }),
+      fetchUidRange: async () => [{ uid: 10, rawBody: buildPoisonImagePartsMime() }],
+      appendSent: async () => undefined,
+    })
+
+    const page = await getImapChannelAdapter().fetchHistory!({
+      conversationId: 'alice@example.com',
+      credentials,
+      channelState: { uidValidity: 42, uidNext: 10 },
+      scope: { tenantId: 't', organizationId: 'o' },
+    })
+
+    expect(page.messages).toEqual([])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0].externalUid).toBe('10')
+    const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as { uidNext: number }
+    expect(nextState.uidNext).toBe(11)
+  })
+
+  it('skips a hanging email during importHistory and still imports the normal message', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    setImapClient({
+      connectAndValidate: async () => ({ capabilities: [] }),
+      selectInbox: async () => ({ uidValidity: 42, uidNext: 12 }),
+      searchUidsByFromAndSince: async () => [10, 11],
+      fetchUidRange: async () => [
+        { uid: 11, rawBody: buildSimpleMime('normal-import@example.com', 'Normal import') },
+        { uid: 10, rawBody: buildPoisonImagePartsMime() },
+      ],
+      appendSent: async () => undefined,
+    })
+
+    const page = await getImapChannelAdapter().importHistory!({
+      credentials,
+      scope: { tenantId: 't', organizationId: 'o' },
+      sinceDays: 30,
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['normal-import@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0].externalUid).toBe('10')
+    expect(page.hasMore).toBe(false)
+  })
+})

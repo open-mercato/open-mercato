@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { ChannelIngestDeadLetter } from '../data/entities'
-import type { NormalizedInboundMessage } from './adapter'
+import type { FailedInboundMessage, NormalizedInboundMessage } from './adapter'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isInboundSourcesChangedError } from './inbound-sources-fence'
@@ -9,12 +9,47 @@ import { isInboundSourcesChangedError } from './inbound-sources-fence'
 const logger = createLogger('communication_channels').child({ component: 'dead-letter' })
 
 const DEAD_LETTER_RAW_BODY_MAX_BYTES_DEFAULT = 32_768
+const DEAD_LETTER_TRUNCATED_SUFFIX = '…[truncated]'
+
+function extractUidFromMetadata(metadata: Record<string, unknown> | undefined): string | null {
+  if (!metadata) return null
+  if (typeof metadata.uid === 'string') return metadata.uid
+  if (typeof metadata.uid === 'number') return String(metadata.uid)
+  return null
+}
 
 export function extractExternalUid(message: NormalizedInboundMessage): string | null {
-  const meta = message.channelMetadata as Record<string, unknown> | undefined
-  if (meta && typeof meta.uid === 'string') return meta.uid
-  if (meta && typeof meta.uid === 'number') return String(meta.uid)
-  return null
+  return extractUidFromMetadata(message.channelMetadata as Record<string, unknown> | undefined)
+}
+
+function resolveRawBodyCapBytes(): number {
+  const envCap = Number.parseInt(process.env.OM_CHANNEL_DEAD_LETTER_RAW_BODY_MAX_BYTES ?? '', 10)
+  return Number.isFinite(envCap) && envCap > 0 ? envCap : DEAD_LETTER_RAW_BODY_MAX_BYTES_DEFAULT
+}
+
+/**
+ * First N *bytes* of raw text or bytes, for dead-letter forensics. Counts bytes
+ * (not UTF-16 code units) so a multi-byte body cannot blow past the intended cap.
+ * Idempotent on already-truncated strings so pre-truncated adapter previews do
+ * not get a duplicate suffix.
+ */
+export function truncateRawText(input: string | Uint8Array | null | undefined): string | null {
+  if (!input) return null
+  const cap = resolveRawBodyCapBytes()
+  if (typeof input !== 'string') {
+    if (input.byteLength === 0) return null
+    const buf = Buffer.isBuffer(input) ? input : Buffer.from(input.buffer, input.byteOffset, input.byteLength)
+    if (buf.byteLength <= cap) return buf.toString('utf-8')
+    return `${buf.subarray(0, cap).toString('utf-8')}${DEAD_LETTER_TRUNCATED_SUFFIX}`
+  }
+  if (input.length === 0) return null
+  const alreadyTruncated = input.endsWith(DEAD_LETTER_TRUNCATED_SUFFIX)
+  const content = alreadyTruncated ? input.slice(0, -DEAD_LETTER_TRUNCATED_SUFFIX.length) : input
+  const buf = Buffer.from(content, 'utf-8')
+  if (buf.byteLength <= cap) {
+    return alreadyTruncated ? `${content}${DEAD_LETTER_TRUNCATED_SUFFIX}` : content
+  }
+  return `${buf.subarray(0, cap).toString('utf-8')}${DEAD_LETTER_TRUNCATED_SUFFIX}`
 }
 
 /**
@@ -22,13 +57,7 @@ export function extractExternalUid(message: NormalizedInboundMessage): string | 
  * UTF-16 code units) so a multi-byte body cannot blow past the intended cap.
  */
 export function truncateRawBody(message: NormalizedInboundMessage): string | null {
-  const envCap = Number.parseInt(process.env.OM_CHANNEL_DEAD_LETTER_RAW_BODY_MAX_BYTES ?? '', 10)
-  const cap = Number.isFinite(envCap) && envCap > 0 ? envCap : DEAD_LETTER_RAW_BODY_MAX_BYTES_DEFAULT
-  const body = message.body ?? ''
-  if (body.length === 0) return null
-  const buf = Buffer.from(body, 'utf-8')
-  if (buf.byteLength <= cap) return body
-  return `${buf.subarray(0, cap).toString('utf-8')}…[truncated]`
+  return truncateRawText(message.body)
 }
 
 export interface WriteIngestDeadLetterArgs {
@@ -46,6 +75,24 @@ export interface WriteIngestDeadLetterArgs {
    * failure.
    */
   guard?: (transaction: EntityManager) => Promise<void>
+}
+
+export interface WriteFailedInboundDeadLetterArgs {
+  em: EntityManager
+  scope: { tenantId: string; organizationId?: string | null }
+  channel: { id: string; providerKey: string }
+  failed: FailedInboundMessage
+  guard?: (transaction: EntityManager) => Promise<void>
+}
+
+interface DeadLetterRecordInput {
+  scope: { tenantId: string; organizationId?: string | null }
+  channel: { id: string; providerKey: string }
+  externalUid: string | null
+  externalMessageId: string | null
+  errorClass: string
+  errorMessage: string
+  rawBody: string | null
 }
 
 function reportDeadLetterWriteFailure(err: unknown, channelId: string): void {
@@ -72,10 +119,45 @@ function reportDeadLetterWriteFailure(err: unknown, channelId: string): void {
  * duplicate rows for the same poison message.
  */
 export async function writeIngestDeadLetter(args: WriteIngestDeadLetterArgs): Promise<void> {
-  const { em, channel, guard } = args
+  await writeDeadLetterRecord(args.em, args.guard, {
+    scope: args.scope,
+    channel: args.channel,
+    externalUid: extractExternalUid(args.message),
+    externalMessageId: args.message.externalMessageId ?? null,
+    errorClass: args.err instanceof Error ? args.err.name : 'Error',
+    errorMessage: args.errorMessage,
+    rawBody: truncateRawBody(args.message),
+  })
+}
+
+/**
+ * Persist a `ChannelIngestDeadLetter` row for an inbound message that failed
+ * permanently inside an adapter before normalization (e.g. a MIME parse
+ * timeout or corrupt payload). Shares the same fence-guard, idempotency, and
+ * best-effort insert contract as `writeIngestDeadLetter`.
+ */
+export async function writeFailedInboundDeadLetter(args: WriteFailedInboundDeadLetterArgs): Promise<void> {
+  const { failed } = args
+  await writeDeadLetterRecord(args.em, args.guard, {
+    scope: args.scope,
+    channel: args.channel,
+    externalUid: failed.externalUid ?? extractUidFromMetadata(failed.channelMetadata),
+    externalMessageId: failed.externalMessageId || null,
+    errorClass: failed.errorClass || 'Error',
+    errorMessage: failed.errorMessage || 'Inbound message failed permanent normalization',
+    rawBody: truncateRawText(failed.rawBody),
+  })
+}
+
+async function writeDeadLetterRecord(
+  em: EntityManager,
+  guard: ((transaction: EntityManager) => Promise<void>) | undefined,
+  record: DeadLetterRecordInput,
+): Promise<void> {
+  const { channel } = record
   if (!guard) {
     try {
-      await insertDeadLetter(em, args)
+      await insertDeadLetter(em, record)
     } catch (ddlErr) {
       logger.error('failed to record dead-letter for channel', { channelId: channel.id, err: ddlErr })
       reportDeadLetterWriteFailure(ddlErr, channel.id)
@@ -90,7 +172,7 @@ export async function writeIngestDeadLetter(args: WriteIngestDeadLetterArgs): Pr
     await em.fork({ clear: true }).transactional(async (transaction) => {
       await guard(transaction as EntityManager)
       inserting = true
-      await insertDeadLetter(transaction as EntityManager, args)
+      await insertDeadLetter(transaction as EntityManager, record)
     })
   } catch (ddlErr) {
     if (!inserting || isInboundSourcesChangedError(ddlErr)) throw ddlErr
@@ -99,9 +181,8 @@ export async function writeIngestDeadLetter(args: WriteIngestDeadLetterArgs): Pr
   }
 }
 
-async function insertDeadLetter(em: EntityManager, args: WriteIngestDeadLetterArgs): Promise<void> {
-  const { scope, channel, message, err, errorMessage } = args
-  const externalMessageId = message.externalMessageId ?? null
+async function insertDeadLetter(em: EntityManager, record: DeadLetterRecordInput): Promise<void> {
+  const { scope, channel, externalMessageId, externalUid, errorClass, errorMessage, rawBody } = record
   if (externalMessageId) {
     const existing = await findOneWithDecryption(
       em,
@@ -122,11 +203,11 @@ async function insertDeadLetter(em: EntityManager, args: WriteIngestDeadLetterAr
     organizationId: scope.organizationId ?? null,
     channelId: channel.id,
     providerKey: channel.providerKey,
-    externalUid: extractExternalUid(message),
+    externalUid,
     externalMessageId,
-    errorClass: err instanceof Error ? err.name : 'Error',
+    errorClass,
     errorMessage,
-    rawBody: truncateRawBody(message),
+    rawBody,
   })
   em.persist(deadLetter)
   await em.flush()

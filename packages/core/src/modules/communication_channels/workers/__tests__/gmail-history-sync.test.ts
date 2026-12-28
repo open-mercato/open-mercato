@@ -636,4 +636,37 @@ describe('gmail-history-sync worker behaviour', () => {
       })
     })
   })
+
+  it('dead-letters adapter failedMessages, ingests normal messages, and advances historyId (#14650)', async () => {
+    const channel = baseChannel({ channelState: { historyId: '100', pushStatus: 'active' } })
+    const ingestExecute = jest.fn(async () => ({ result: { status: 'created' }, logEntry: null }))
+    const applyPushNotification = jest.fn(async () => ({
+      messages: [{ externalMessageId: 'normal@example.com', body: 'hi', subject: 'ok' }],
+      failedMessages: [
+        {
+          externalMessageId: 'gmail:gm-bad@alice@gmail.com',
+          externalUid: 'gm-bad',
+          errorClass: 'MimeParseError',
+          errorMessage: 'MIME parser exceeded the 30000ms limit',
+          rawBody: 'From: attacker@example.com',
+        },
+      ],
+      nextCursor: encodeCursor({ historyId: '200' }),
+      hasMore: false,
+    }))
+    const { ctx, em } = makeCtx(channel, { providerKey: 'gmail', applyPushNotification }, ingestExecute)
+    await handler(makeJob(), ctx)
+    expect(em.create).toHaveBeenCalledWith(
+      ChannelIngestDeadLetter,
+      expect.objectContaining({
+        channelId: channel.id,
+        providerKey: 'gmail',
+        externalUid: 'gm-bad',
+        externalMessageId: 'gmail:gm-bad@alice@gmail.com',
+        errorClass: 'MimeParseError',
+      }),
+    )
+    expect(ingestExecute).toHaveBeenCalledTimes(1)
+    expect(channel.channelState).toEqual({ historyId: '200', pushStatus: 'active' })
+  })
 })

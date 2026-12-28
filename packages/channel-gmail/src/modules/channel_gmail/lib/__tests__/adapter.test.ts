@@ -1775,3 +1775,104 @@ describe('GmailChannelAdapter.importHistory', () => {
     expect((page.nextCursor ?? '').length).toBeLessThan(512)
   })
 })
+
+function buildPoisonGmailMime(partCount = 1100): Buffer {
+  const lines: string[] = [
+    'Message-ID: <poison-gmail-14650@example.com>',
+    'From: attacker@example.com',
+    'To: alice@gmail.com',
+    'Subject: Poison parts',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="b"',
+    '',
+  ]
+  for (let index = 0; index < partCount; index += 1) {
+    lines.push('--b', 'Content-Type: image/png', `Content-ID: <i${index}@example.com>`, '', 'x')
+  }
+  lines.push('--b--', '')
+  return Buffer.from(lines.join('\r\n'), 'utf-8')
+}
+
+describe('GmailChannelAdapter permanent MIME parse failure recovery (#14650)', () => {
+  afterEach(() => {
+    delete process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS
+  })
+
+  it('skips a hanging 1,100 image/png email in fetchHistory, returns subsequent normal mail, and advances historyId', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const poisonRaw = encodeBase64Url(buildPoisonGmailMime())
+    const normalRaw = encodeBase64Url(buildRawMime('normal-gmail@example.com', 'Normal Gmail body'))
+    setGmailApiClient({
+      listHistory: async () => ({
+        historyId: '250',
+        history: [
+          {
+            messagesAdded: [
+              { message: { id: 'gm-poison', threadId: 't-poison', labelIds: ['INBOX'] } },
+              { message: { id: 'gm-good', threadId: 't-good', labelIds: ['INBOX'] } },
+            ],
+          },
+        ],
+      }),
+      listMessages: async () => ({}),
+      getMessageRaw: async (_auth, id) =>
+        id === 'gm-poison'
+          ? { id: 'gm-poison', threadId: 't-poison', labelIds: ['INBOX'], raw: poisonRaw }
+          : { id: 'gm-good', threadId: 't-good', labelIds: ['INBOX'], raw: normalRaw },
+      sendRawMessage: async () => ({ id: 'x', threadId: 'x' }),
+      getProfile: async () => ({ emailAddress: 'alice@gmail.com', historyId: '250' }),
+      trashMessage: async () => undefined,
+    })
+
+    const page = await getGmailChannelAdapter().fetchHistory!({
+      conversationId: 'INBOX',
+      credentials: userCredentials,
+      channelState: { historyId: '100' },
+      scope: { tenantId: 't', organizationId: 'o' },
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['normal-gmail@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0]).toMatchObject({
+      externalMessageId: 'gmail:gm-poison@alice@gmail.com',
+      externalUid: 'gm-poison',
+      errorClass: 'MimeParseError',
+    })
+    expect(page.hasMore).toBe(false)
+    const nextState = JSON.parse(Buffer.from(page.nextCursor!, 'base64').toString('utf-8')) as { historyId: string }
+    expect(nextState.historyId).toBe('250')
+  })
+
+  it('skips a hanging email during importHistory and returns normal mail plus failedMessages', async () => {
+    process.env.OM_CHANNEL_MIME_PARSE_TIMEOUT_MS = '250'
+    const poisonRaw = encodeBase64Url(buildPoisonGmailMime())
+    const normalRaw = encodeBase64Url(buildRawMime('normal-gmail-import@example.com', 'Normal import'))
+    setGmailApiClient({
+      listHistory: async () => ({ historyId: '250' }),
+      listMessages: async () => ({
+        messages: [
+          { id: 'gm-poison', threadId: 't-poison' },
+          { id: 'gm-good', threadId: 't-good' },
+        ],
+      }),
+      getMessageRaw: async (_auth, id) =>
+        id === 'gm-poison'
+          ? { id: 'gm-poison', threadId: 't-poison', labelIds: ['INBOX'], raw: poisonRaw }
+          : { id: 'gm-good', threadId: 't-good', labelIds: ['INBOX'], raw: normalRaw },
+      sendRawMessage: async () => ({ id: 'x', threadId: 'x' }),
+      getProfile: async () => ({ emailAddress: 'alice@gmail.com', historyId: '250' }),
+      trashMessage: async () => undefined,
+    })
+
+    const page = await getGmailChannelAdapter().importHistory!({
+      credentials: userCredentials,
+      scope: { tenantId: 't', organizationId: 'o' },
+      sinceDays: 30,
+    })
+
+    expect(page.messages.map((m) => m.externalMessageId)).toEqual(['normal-gmail-import@example.com'])
+    expect(page.failedMessages).toHaveLength(1)
+    expect(page.failedMessages![0].externalUid).toBe('gm-poison')
+    expect(page.hasMore).toBe(false)
+  })
+})

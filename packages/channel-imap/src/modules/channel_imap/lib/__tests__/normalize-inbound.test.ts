@@ -1,3 +1,5 @@
+import { classifyOutboundError } from '@open-mercato/core/modules/communication_channels/lib/error-classification'
+import { isMimeParseError, type MimeParseError } from '@open-mercato/core/modules/communication_channels/lib/parse-mime'
 import { normalizeInboundImapMessage } from '../normalize-inbound'
 
 function buildMimeMessage(parts: {
@@ -157,5 +159,46 @@ describe('normalizeInboundImapMessage', () => {
     })
     expect(result.timestamp).toEqual(fallbackDate)
     expect(result.providerTimestamp).toEqual(fallbackDate)
+  })
+
+  it('settles with a non-transient MimeParseError on a 1,100 image/png Content-ID email (#14650)', async () => {
+    const parts: string[] = [
+      'Message-ID: <poison-14650@example.com>',
+      'From: attacker@example.com',
+      'To: bob@example.com',
+      'Subject: Many inline images',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="b"',
+      '',
+    ]
+    for (let index = 0; index < 1100; index += 1) {
+      parts.push(
+        '--b',
+        'Content-Type: image/png',
+        `Content-ID: <img${index}@example.com>`,
+        '',
+        'x',
+      )
+    }
+    parts.push('--b--', '')
+    const poisonMime = Buffer.from(parts.join('\r\n'), 'utf-8')
+
+    let caught: unknown
+    try {
+      await normalizeInboundImapMessage({
+        rawMessage: poisonMime,
+        uid: 10,
+        accountIdentifier: 'bob@example.com',
+        parseTimeoutMs: 250,
+      })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(isMimeParseError(caught)).toBe(true)
+    const mimeError = caught as MimeParseError
+    expect(mimeError.transient).toBe(false)
+    expect(mimeError.code).toBe('mime_parse_timeout')
+    expect(classifyOutboundError(mimeError).transient).toBe(false)
   })
 })

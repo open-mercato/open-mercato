@@ -405,6 +405,15 @@ export default async function handle(
         if (typeof issue?.source === 'string' && issue.source.length > 0) unreadableSources.add(issue.source)
       }
 
+      for (const failed of page.failedMessages ?? []) {
+        logger.warn('permanent inbound parse failure; skipping message during history import', {
+          channelId: channel.id,
+          externalMessageId: failed.externalMessageId,
+          errorClass: failed.errorClass,
+          reason: failed.errorMessage,
+        })
+      }
+
       if (page.hasMore && page.nextCursor !== undefined && page.nextCursor === requestedCursor) {
         truncationReason = 'adapter repeated the same pagination cursor'
         break
