@@ -198,18 +198,16 @@ function isAsciiAlpha(code: number): boolean {
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
 }
 
-function isTagNameChar(code: number): boolean {
-  return (
-    isAsciiAlpha(code) ||
-    (code >= 48 && code <= 57) ||
-    code === 45 || // -
-    code === 58 || // :
-    code === 95 // _
-  )
-}
-
 function isWhitespaceCode(code: number): boolean {
   return code === 32 || code === 9 || code === 10 || code === 12 || code === 13
+}
+
+function isEndOfTagSection(code: number): boolean {
+  return code === 47 || code === 62 || isWhitespaceCode(code)
+}
+
+function isEndOfClosingTagName(code: number): boolean {
+  return code === 62 || isWhitespaceCode(code)
 }
 
 function findTagEnd(html: string, start: number): { end: number; selfClosing: boolean } {
@@ -406,7 +404,7 @@ function exceedsHtmlConversionBounds(
         continue
       }
       let nameEnd = nameStart + 1
-      while (nameEnd < len && isTagNameChar(html.charCodeAt(nameEnd))) nameEnd += 1
+      while (nameEnd < len && !isEndOfClosingTagName(html.charCodeAt(nameEnd))) nameEnd += 1
       const tagName = html.slice(nameStart, nameEnd).toLowerCase()
       const close = html.indexOf('>', nameEnd)
       i = close === -1 ? len : close + 1
@@ -427,7 +425,7 @@ function exceedsHtmlConversionBounds(
     }
 
     let nameEnd = lt + 2
-    while (nameEnd < len && isTagNameChar(html.charCodeAt(nameEnd))) nameEnd += 1
+    while (nameEnd < len && !isEndOfTagSection(html.charCodeAt(nameEnd))) nameEnd += 1
     const tagName = html.slice(lt + 1, nameEnd).toLowerCase()
     const { end, selfClosing } = findTagEnd(html, nameEnd)
     i = end < len ? end + 1 : len
@@ -443,7 +441,7 @@ function exceedsHtmlConversionBounds(
     }
 
     const rawClose = RAW_TEXT_CLOSE_TAG.get(tagName)
-    if (rawClose) {
+    if (rawClose && !selfClosing) {
       i = findRawTextClose(html, i, rawClose)
       continue
     }
@@ -559,7 +557,7 @@ function convertHtmlLinear(html: string): string {
         continue
       }
       let nameEnd = nameStart + 1
-      while (nameEnd < len && isTagNameChar(html.charCodeAt(nameEnd))) nameEnd += 1
+      while (nameEnd < len && !isEndOfClosingTagName(html.charCodeAt(nameEnd))) nameEnd += 1
       const tagName = html.slice(nameStart, nameEnd).toLowerCase()
       const close = html.indexOf('>', nameEnd)
       i = close === -1 ? len : close + 1
@@ -579,12 +577,12 @@ function convertHtmlLinear(html: string): string {
     }
 
     let nameEnd = lt + 2
-    while (nameEnd < len && isTagNameChar(html.charCodeAt(nameEnd))) nameEnd += 1
+    while (nameEnd < len && !isEndOfTagSection(html.charCodeAt(nameEnd))) nameEnd += 1
     const tagName = html.slice(lt + 1, nameEnd).toLowerCase()
-    const { end } = findTagEnd(html, nameEnd)
+    const { end, selfClosing } = findTagEnd(html, nameEnd)
     i = end < len ? end + 1 : len
 
-    if (SKIP_TEXT_ELEMENTS.has(tagName)) {
+    if (SKIP_TEXT_ELEMENTS.has(tagName) && !selfClosing) {
       i = findRawTextClose(html, i, tagName)
       chunks.push(' ')
       continue
@@ -628,6 +626,7 @@ export function htmlToPlainText(html: string, options?: HtmlToPlainTextOptions):
       convert(bounded, {
         wordwrap: false,
         preserveNewlines: true,
+        limits: { maxDepth },
         selectors: [
           { selector: 'script', format: 'skip' },
           { selector: 'style', format: 'skip' },

@@ -155,4 +155,31 @@ describe('htmlToPlainText', () => {
       expect(output.length).toBeLessThanOrEqual(attack.length)
     }
   })
+
+  it('cannot be bypassed by self-closing raw-text tags or non-delimiter tag-name characters', () => {
+    const body = 'a\n'.repeat(64 * 1024)
+    const nestedQuotes = `${'<blockquote>'.repeat(400)}secret\n${body}${'</blockquote>'.repeat(400)}`
+    const attacks = [
+      `<textarea/>${nestedQuotes}`,
+      `<title/>${nestedQuotes}`,
+      `<xmp/>${nestedQuotes}`,
+      `<svg><script/>${nestedQuotes}`,
+      `<textarea a="1"/>${nestedQuotes}`,
+      `<script!>${nestedQuotes}`,
+      `<style!>${nestedQuotes}`,
+      `<textarea!>${nestedQuotes}`,
+      `<title.x>${nestedQuotes}`,
+      `<textarea=1>${nestedQuotes}`,
+      `${'<blockquote></blockquote/x>'.repeat(400)}secret\n${body}`,
+      `${'<blockquote></blockquote!>'.repeat(400)}secret\n${body}`,
+    ]
+    for (const attack of attacks) {
+      const start = performance.now()
+      const output = htmlToPlainText(attack)
+      const elapsedMs = performance.now() - start
+      expect(elapsedMs).toBeLessThan(500)
+      expect(output).toContain('secret')
+      expect(output.length).toBeLessThanOrEqual(attack.length)
+    }
+  })
 })
