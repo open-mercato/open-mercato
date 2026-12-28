@@ -49,7 +49,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { CrudHttpError, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
+import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
@@ -120,6 +121,21 @@ function resolveScope(ctx: CommandRuntimeContext, fallback?: { tenantId?: string
 
 function resolveEm(ctx: CommandRuntimeContext): EntityManager {
   return (ctx.container.resolve('em') as EntityManager).fork()
+}
+
+async function ensureOrganizationBelongsToTenant(
+  ctx: CommandRuntimeContext,
+  scope: { tenantId: string; organizationId: string },
+): Promise<void> {
+  const organizationHierarchy = ctx.container.resolve<OrganizationHierarchyService>('organizationHierarchyService')
+  const ancestorIds = await organizationHierarchy.resolveAncestorIds({
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  })
+  if (ancestorIds === null) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
+  }
 }
 
 function toJsonValue(value: Record<string, unknown> | null | undefined): JsonValue | null | undefined {
@@ -1186,6 +1202,7 @@ const createWarehouseCommand: CommandHandler<
     const { parsed, custom } = parseWithCustomFields(warehouseCreateSchema, rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
     await ensureWarehouseCodeUnique(em, parsed.tenantId, parsed.organizationId, parsed.code)
     const isActive = parsed.isActive ?? true
@@ -1630,6 +1647,7 @@ const createWarehouseZoneCommand: CommandHandler<WarehouseZoneCreateInput, { zon
     const { parsed, custom } = parseWithCustomFields(warehouseZoneCreateSchema, rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
     const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId, { requiredFeatures: ZONE_FEATURES })
     await ensureZoneCodeUnique(em, warehouse.id, warehouse.tenantId, warehouse.organizationId, parsed.code)
@@ -1870,6 +1888,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
     const parsed = warehouseLocationCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
     let location!: WarehouseLocation
     await withAtomicFlush(
@@ -2200,6 +2219,7 @@ const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
     const parsed = productInventoryProfileCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
     if (!parsed.catalogVariantId) await ensureInventoryProfileProductExists(em, parsed)
     await ensureVariantBelongsToProduct(em, parsed)
@@ -2514,6 +2534,7 @@ const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId
     const parsed = inventoryLotCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
     await ensureLotUniqueness(em, parsed)
     const lot = em.create(InventoryLot, {

@@ -20,6 +20,7 @@ export async function resolvePrimaryWarehouseId(
     em,
     Warehouse,
     {
+      tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       isPrimary: true,
       isActive: true,

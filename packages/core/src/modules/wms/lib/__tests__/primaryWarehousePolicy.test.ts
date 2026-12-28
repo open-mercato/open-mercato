@@ -35,6 +35,7 @@ describe('primary warehouse reservation policy', () => {
       {},
       Warehouse,
       {
+        tenantId: 'tenant-1',
         organizationId: 'org-1',
         isPrimary: true,
         isActive: true,
@@ -43,6 +44,19 @@ describe('primary warehouse reservation policy', () => {
       undefined,
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
+  })
+
+  it('resolvePrimaryWarehouseId returns null when only another tenant has a primary warehouse for the organization', async () => {
+    findOneWithDecryptionMock.mockImplementation(async (_em, _entity, where) => {
+      const filter = where as Record<string, unknown>
+      const stored = { id: 'warehouse-foreign', tenantId: 'tenant-2', organizationId: 'org-1', isPrimary: true, isActive: true, deletedAt: null }
+      const matches = Object.entries(filter).every(([key, value]) => (stored as Record<string, unknown>)[key] === value)
+      return matches ? (stored as unknown as Warehouse) : null
+    })
+
+    await expect(
+      resolvePrimaryWarehouseId({} as never, { tenantId: 'tenant-1', organizationId: 'org-1' }),
+    ).resolves.toBeNull()
   })
 
   it('resolvePrimaryWarehouseId returns null when no primary warehouse exists', async () => {
