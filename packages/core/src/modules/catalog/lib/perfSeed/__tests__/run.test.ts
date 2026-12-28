@@ -12,6 +12,7 @@ const ensurePerfOptionSchemasMock = jest.fn()
 const ensurePerfCategoriesMock = jest.fn()
 const ensurePerfTagsMock = jest.fn()
 const ensurePerfPriceKindsMock = jest.fn()
+const validatePerfSeedScopeMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/perfSeed', () => {
   const actual = jest.requireActual('@open-mercato/shared/lib/perfSeed')
@@ -41,6 +42,7 @@ jest.mock('../setup', () => {
     ensurePerfCategories: (...args: unknown[]) => ensurePerfCategoriesMock(...args),
     ensurePerfTags: (...args: unknown[]) => ensurePerfTagsMock(...args),
     ensurePerfPriceKinds: (...args: unknown[]) => ensurePerfPriceKindsMock(...args),
+    validatePerfSeedScope: (...args: unknown[]) => validatePerfSeedScopeMock(...args),
   }
 })
 
@@ -48,16 +50,16 @@ import type { TableSchemaInfo } from '@open-mercato/shared/lib/perfSeed'
 import catalogCli from '../../../cli'
 import { idNamespace } from '../generator'
 import { parseSeedPerfOptions } from '../options'
-import { PERF_V1 } from '../profile'
+import { PERF_V2 } from '../profile'
 import { runPerfSeed, SEED_PERF_EXIT } from '../run'
 import { buildPlaceholderRefs } from '../setup'
-import { readSeedState, STATE_FILE_NAME } from '../state'
+import { CATALOG_SEED_STATE_VERSION, readSeedState, STATE_FILE_NAME } from '../state'
 import { emptyManifestCounts } from '../types'
 import { TEST_ORG_ID, TEST_TENANT_ID } from './fixtures'
 
 const FIXTURE_REFS = buildPlaceholderRefs(
-  idNamespace({ profile: PERF_V1, seed: 42, scope: { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID } }),
-  PERF_V1,
+  idNamespace({ profile: PERF_V2, seed: 42, scope: { tenantId: TEST_TENANT_ID, organizationId: TEST_ORG_ID } }),
+  PERF_V2,
 )
 
 const EMPTY_SCHEMA: TableSchemaInfo = {
@@ -106,6 +108,7 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
     })
     ensurePerfTagsMock.mockResolvedValue(FIXTURE_REFS.tags)
     ensurePerfPriceKindsMock.mockResolvedValue(FIXTURE_REFS.priceKinds)
+    validatePerfSeedScopeMock.mockResolvedValue(null)
     insertRowsMock.mockResolvedValue(undefined)
     verifySeedMock.mockResolvedValue({ ok: true, failures: [], checked: { counts: 13, rows: 30 } })
   })
@@ -129,7 +132,7 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
         '--tenant', TEST_TENANT_ID,
         '--org', TEST_ORG_ID,
         '--tier', 'XS',
-        '--profile', 'perf-v1',
+        '--profile', 'perf-v2',
         '--owners-file', path.join(tempDir, 'unused-owners.json'),
         '--scale', '0.02', // 10 products, 1 service
         '--batch', '4',
@@ -168,6 +171,8 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
       expect(firstErrors.some((line) => line.includes('--resume'))).toBe(true)
       expect(first.dispose).toHaveBeenCalledTimes(1)
       const partialState = await readSeedState(outDir)
+      expect(partialState?.version).toBe(CATALOG_SEED_STATE_VERSION)
+      expect(partialState?.identity.profile).toBe('perf-v2')
       expect(partialState?.progress.nextProductIndex).toBe(4)
       expect(partialState?.progress.nextServiceIndex).toBe(0)
       expect(partialState?.inputsChecksum).toMatch(/^[0-9a-f]{64}$/)
@@ -203,6 +208,7 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
       const manifest = JSON.parse(await readFile(path.join(outDir, 'manifest.json'), 'utf8'))
       const catalog = JSON.parse(await readFile(path.join(outDir, 'catalog.json'), 'utf8'))
       expect(manifest.suite).toBe('catalog')
+      expect(manifest.profile).toBe('perf-v2')
       expect(manifest.tier).toBe('XS')
       expect(manifest.anchor).toBe('2026-11-26')
       expect(manifest.counts.products).toBe(10)
@@ -384,6 +390,90 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
       await expect(access(path.join(outDir, STATE_FILE_NAME))).rejects.toThrow()
       expect(seedUnits).not.toHaveBeenCalled()
       expect(second.dispose).toHaveBeenCalledTimes(1)
+      expect(third.dispose).toHaveBeenCalledTimes(1)
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses wrong tenant/org scope before writing rows or checkpoint state', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'catalog-perf-scope-'))
+    const outDir = path.join(tempDir, 'out')
+    try {
+      validatePerfSeedScopeMock.mockResolvedValueOnce('The organization must be active and belong to the selected tenant.')
+      const seedUnits = jest.fn(async () => undefined)
+      const errors: string[] = []
+      const fake = makeFakeContainer()
+
+      const code = await runPerfSeed(
+        ['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'XS', '--scale', '0.02', '--out-dir', outDir],
+        {
+          createContainer: async () => fake.container as unknown as never,
+          seedUnits,
+          writeLine: () => undefined,
+          writeError: (line) => errors.push(line),
+          now: () => now,
+          cwd: tempDir,
+        },
+      )
+
+      expect(code).toBe(SEED_PERF_EXIT.usage)
+      expect(errors.some((line) => line.includes('The organization must be active and belong to the selected tenant.'))).toBe(true)
+      expect(seedUnits).not.toHaveBeenCalled()
+      expect(insertRowsMock).not.toHaveBeenCalled()
+      await expect(access(path.join(outDir, STATE_FILE_NAME))).rejects.toThrow()
+      expect(fake.dispose).toHaveBeenCalledTimes(1)
+    } finally {
+      await rm(tempDir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects a legacy base-version v1 checkpoint on --resume before opening a DB container', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'catalog-perf-legacy-v1-'))
+    const outDir = path.join(tempDir, 'out')
+    try {
+      await mkdir(outDir, { recursive: true })
+      await writeFile(
+        path.join(outDir, STATE_FILE_NAME),
+        JSON.stringify({
+          version: 1,
+          identity: {
+            suite: 'catalog',
+            profile: 'perf-v1',
+            tier: 'XS',
+            seed: 42,
+            anchor: '2026-11-26',
+            scale: 0.02,
+            tenantId: TEST_TENANT_ID,
+            organizationId: TEST_ORG_ID,
+            productCount: 10,
+            serviceCount: 1,
+          },
+          nextProductIndex: 4,
+          nextServiceIndex: 0,
+          counts: emptyManifestCounts(),
+          baseline: emptyManifestCounts(),
+          startedAt: '2026-11-26T10:00:00.000Z',
+          updatedAt: '2026-11-26T10:01:00.000Z',
+          insertFinishedAt: null,
+        }),
+      )
+      const errors: string[] = []
+      const createContainerSpy = jest.fn()
+      const code = await runPerfSeed(
+        ['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'XS', '--scale', '0.02', '--resume', '--out-dir', outDir],
+        {
+          createContainer: createContainerSpy,
+          seedUnits: async () => undefined,
+          writeLine: () => undefined,
+          writeError: (line) => errors.push(line),
+          now: () => now,
+          cwd: tempDir,
+        },
+      )
+      expect(code).toBe(SEED_PERF_EXIT.usage)
+      expect(errors.some((line) => line.includes('Legacy catalog seed-perf v1 checkpoint') && line.includes('perf-v2'))).toBe(true)
+      expect(createContainerSpy).not.toHaveBeenCalled()
     } finally {
       await rm(tempDir, { recursive: true, force: true })
     }

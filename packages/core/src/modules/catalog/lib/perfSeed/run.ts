@@ -34,6 +34,7 @@ import {
   ensurePerfOptionSchemas,
   ensurePerfPriceKinds,
   ensurePerfTags,
+  validatePerfSeedScope,
 } from './setup'
 import {
   advanceProductState,
@@ -284,6 +285,11 @@ export async function runPerfSeed(argv: readonly string[], deps: PerfSeedDeps): 
           let encryptor: RowEncryptor
           let tableSchema: TableSchemaInfo
           try {
+            const scopeError = await validatePerfSeedScope(em, scope)
+            if (scopeError) {
+              deps.writeError(`[catalog:seed-perf] ${scopeError}`)
+              return SEED_PERF_EXIT.usage
+            }
             if (encryptionEnabled && !encryptionService) {
               throw new Error('tenant data encryption is enabled but TenantDataEncryptionService is unavailable')
             }

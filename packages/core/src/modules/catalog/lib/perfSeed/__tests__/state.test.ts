@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { parseSeedPerfOptions } from '../options'
@@ -6,12 +6,14 @@ import { runPerfSeed, SEED_PERF_EXIT } from '../run'
 import {
   advanceProductState,
   advanceServiceState,
+  CATALOG_SEED_STATE_VERSION,
   computeInputsChecksum,
   createInitialState,
   decideResume,
   pendingBatchRanges,
   readSeedState,
   resolveResumeAnchor,
+  STATE_FILE_NAME,
   writeSeedState,
   type SeedIdentity,
 } from '../state'
@@ -20,7 +22,7 @@ import { TEST_ORG_ID, TEST_TENANT_ID } from './fixtures'
 
 const identity: SeedIdentity = {
   suite: 'catalog',
-  profile: 'perf-v1',
+  profile: 'perf-v2',
   tier: 'XS',
   seed: 42,
   anchor: '2026-11-26',
@@ -79,6 +81,7 @@ describe('catalog perf seed checkpoint and resume', () => {
     await writeSeedState(outDir, state)
 
     const restored = await readSeedState(outDir)
+    expect(restored?.version).toBe(CATALOG_SEED_STATE_VERSION)
     expect(resolveResumeAnchor(restored, { resume: true, anchor: '2026-12-01', anchorProvided: false })).toBe('2026-11-26')
     expect(resolveResumeAnchor(restored, { resume: true, anchor: '2026-12-01', anchorProvided: true })).toBe('2026-12-01')
 
@@ -103,6 +106,24 @@ describe('catalog perf seed checkpoint and resume', () => {
   it('returns null when no checkpoint exists', async () => {
     expect(await readSeedState(outDir)).toBeNull()
   })
+
+  it('rejects legacy pre-migration v1 flat checkpoints with actionable perf-v2 retirement guidance', async () => {
+    await writeFile(
+      path.join(outDir, STATE_FILE_NAME),
+      JSON.stringify({
+        version: 1,
+        identity: { ...identity, profile: 'perf-v1' },
+        nextProductIndex: 200,
+        nextServiceIndex: 0,
+        counts: emptyManifestCounts(),
+        baseline: emptyManifestCounts(),
+        startedAt: '2026-11-26T10:00:00.000Z',
+        updatedAt: '2026-11-26T10:01:00.000Z',
+        insertFinishedAt: null,
+      }),
+    )
+    await expect(readSeedState(outDir)).rejects.toThrow(/Legacy catalog seed-perf v1 checkpoint.*retired.*perf-v2/)
+  })
 })
 
 describe('catalog perf seed CLI options', () => {
@@ -116,7 +137,7 @@ describe('catalog perf seed CLI options', () => {
     )
     if (!withOwners.ok) throw new Error(withOwners.message)
     expect(withOwners.options).toMatchObject({
-      profile: 'perf-v1',
+      profile: 'perf-v2',
       seed: 42,
       anchor: '2026-11-26',
       anchorProvided: false,
@@ -142,7 +163,11 @@ describe('catalog perf seed CLI options', () => {
     if (withAllow.ok) expect(withAllow.options.allowNonEmpty).toBe(true)
   })
 
-  it('rejects invalid tiers, profiles, calendar dates, and unrecognized boolean flag values', () => {
+  it('rejects retired perf-v1 profile and invalid tiers, profiles, calendar dates, and unrecognized boolean flag values', () => {
+    const retired = parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'S', '--profile', 'perf-v1'], now, '/work')
+    expect(retired.ok).toBe(false)
+    if (!retired.ok) expect(retired.message).toMatch(/perf-v1.*retired.*perf-v2/)
+
     expect(parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'XL'], now, '/work').ok).toBe(false)
     expect(parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'S', '--profile', 'perf-v9'], now, '/work').ok).toBe(false)
     expect(parseSeedPerfOptions(['--tenant', TEST_TENANT_ID, '--org', TEST_ORG_ID, '--tier', 'S', '--anchor', '2026-02-30'], now, '/work').ok).toBe(false)

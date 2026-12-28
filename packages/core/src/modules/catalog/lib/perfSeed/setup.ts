@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   CatalogOptionSchemaTemplate,
   CatalogPriceKind,
@@ -9,6 +10,21 @@ import {
 import { seedRecordId } from '@open-mercato/shared/lib/perfSeed'
 import { TAG_GROUPS, TAG_NAMES, type PerfProfile } from './profile'
 import type { CategoryRef, OptionSchemaRef, PriceKindRef, SeedRefs, SeedScope, TagRef } from './types'
+
+export async function validatePerfSeedScope(
+  em: EntityManager,
+  scope: SeedScope,
+): Promise<string | null> {
+  const organization = await findOneWithDecryption(
+    em,
+    Organization,
+    { id: scope.organizationId, tenant: scope.tenantId, isActive: true, deletedAt: null },
+    { fields: ['id'] },
+    scope,
+  )
+  if (!organization) return 'The organization must be active and belong to the selected tenant.'
+  return null
+}
 
 export function perfTagSlugs(profile: PerfProfile): string[] {
   return Array.from({ length: profile.tagCount }, (_, position) => `perf-tag-${String(position + 1).padStart(2, '0')}`)
