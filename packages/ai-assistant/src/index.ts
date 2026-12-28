@@ -73,6 +73,8 @@ export {
   type AiAgentRunDispatchUsage,
   type AiAgentRunDispatchVia,
   type AiAgentDispatchDeniedCode,
+  type AiAgentDispatchAttachmentHttpStatus,
+  type AiAgentDispatchDeniedOptions,
 } from './modules/ai_assistant/lib/agent-run-dispatcher'
 
 // Additive AI tool builder

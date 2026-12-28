@@ -583,7 +583,7 @@ export function resolveAllowRuntimeOverride(input: {
   return true
 }
 
-function resolveModelSelection(input: AiModelFactoryInput, registry: AiModelFactoryRegistry, env: EnvLookup) {
+export function resolveModelSelection(input: AiModelFactoryInput, registry: AiModelFactoryRegistry, env: EnvLookup) {
   const hasModule = typeof input.moduleId === 'string' && input.moduleId.length > 0
   // When allowRuntimeOverride (or its deprecated alias allowRuntimeModelOverride)
   // is explicitly false, skip steps 1 (requestOverride) and 3 (tenantOverride).

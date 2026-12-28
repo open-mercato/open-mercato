@@ -220,6 +220,28 @@ function principalMissingResponse(): NextResponse {
   return jsonError(409, 'No principal is available to run this agent.', 'agent_principal_missing')
 }
 
+function attachmentErrorResponse(error: { httpStatus?: number; detailCode?: string }): NextResponse {
+  const status =
+    error.httpStatus === 403 ||
+    error.httpStatus === 404 ||
+    error.httpStatus === 422 ||
+    error.httpStatus === 503 ||
+    error.httpStatus === 504
+      ? error.httpStatus
+      : 422
+  const message =
+    status === 403
+      ? 'Access to one or more attachments is denied.'
+      : status === 404
+        ? 'One or more attachments could not be found.'
+        : status === 503
+          ? 'Attachment storage is temporarily unavailable.'
+          : status === 504
+            ? 'Attachment access verification timed out.'
+            : 'The requested attachment input is invalid or unsupported.'
+  return jsonError(status, message, error.detailCode ?? 'agent_attachment_error')
+}
+
 async function dispatchRunObject(params: {
   dispatcher: AiAgentRunDispatcher
   agentId: string
@@ -273,6 +295,7 @@ async function dispatchRunObject(params: {
     if (isAiAgentDispatchDeniedError(error)) {
       if (error.code === 'agent_principal_missing') return principalMissingResponse()
       if (error.code === 'agent_call_settings_unsupported') return unsupportedDispatchOptionResponse()
+      if (error.code === 'agent_attachment_error') return attachmentErrorResponse(error)
       return jsonError(403, 'Access to this agent is denied.', 'agent_features_denied')
     }
     throw error

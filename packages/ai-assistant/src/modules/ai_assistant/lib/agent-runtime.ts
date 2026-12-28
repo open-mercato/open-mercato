@@ -1,5 +1,5 @@
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { createContainer } from 'awilix'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -28,7 +28,15 @@ import {
 } from 'ai'
 import type { StopCondition } from 'ai'
 import type { ZodTypeAny } from 'zod'
-import { createModelFactory, resolveAllowRuntimeOverride } from './model-factory'
+import {
+  AiModelFactoryError,
+  createModelFactory,
+  parseSlashShorthand,
+  resolveAllowRuntimeOverride,
+  resolveModelSelection,
+  type AiModelFactoryInput,
+} from './model-factory'
+import { getModelFactoryOverride } from './model-factory-context'
 import type {
   AiAgentCallObserver,
   AiAgentCallSettings,
@@ -98,7 +106,7 @@ import type { TenantAllowlistSnapshot } from './model-allowlist'
 import { composeSystemPromptWithOverride } from './prompt-override-merge'
 import { extractStepMeta, extractStepToolCalls } from './loop-step-extraction'
 import type { RawStepEvent, ToolCallTimings } from './loop-step-extraction'
-import { isAgentTaskPlanEnabled } from './agent-registry'
+import { getAgent, isAgentTaskPlanEnabled } from './agent-registry'
 import { createAgentRunCapture, stopWhenKinds } from './agent-run-capture'
 import type { AgentRunLoopParams, AgentRunModelSource } from './agent-run-recorder'
 import { isKnownMutationPolicy } from './agent-policy'
@@ -1370,6 +1378,172 @@ function serializeObjectOutput(value: unknown): string | null {
     return JSON.stringify(value)
   } catch {
     return null
+  }
+}
+
+export type ResolveAgentTargetModelMetadataInput = {
+  agentId: string
+  agent?: Pick<
+    AiAgentDefinition,
+    'id' | 'moduleId' | 'defaultModel' | 'defaultProvider' | 'allowRuntimeOverride' | 'allowRuntimeModelOverride'
+  >
+  container?: AwilixContainer
+  tenantId: string | null
+  organizationId: string | null
+  modelOverride?: string
+  providerOverride?: string
+  requestOverride?: { providerId?: string | null; modelId?: string | null; baseURL?: string | null } | null
+  env?: EnvLookup
+}
+
+export type ResolvedAgentTargetModelMetadata = {
+  providerId: string
+  modelId: string
+  inputModalities?: readonly ('text' | 'image' | 'pdf')[]
+}
+
+function normalizeMetadataToken(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function resolveCatalogMetadataWithoutCredentials(
+  input: AiModelFactoryInput,
+  env: EnvLookup,
+): ResolvedAgentTargetModelMetadata | null {
+  const runtimeOverridesAllowed = resolveAllowRuntimeOverride(input)
+  const hasModule = typeof input.moduleId === 'string' && input.moduleId.length > 0
+  const moduleUpper = hasModule ? input.moduleId!.toUpperCase() : ''
+
+  const resolveProviderById = (raw: string | null): ReturnType<typeof llmProviderRegistry.get> => {
+    if (!raw) return null
+    return llmProviderRegistry.get(raw) ?? llmProviderRegistry.get(raw.toLowerCase()) ?? null
+  }
+
+  const parseToken = (rawModel: string | null, tierProviderRaw: string | null): { providerId: string | null; modelId: string } | null => {
+    if (!rawModel) return null
+    const tierProvider = resolveProviderById(tierProviderRaw)
+    if (tierProvider?.usesVendorPrefixedModelIds) {
+      const prefix = `${tierProvider.id}/`
+      return {
+        providerId: tierProvider.id,
+        modelId: rawModel.startsWith(prefix) ? rawModel.slice(prefix.length) : rawModel,
+      }
+    }
+    const parsed = parseSlashShorthand(rawModel, llmProviderRegistry)
+    return {
+      providerId: parsed.providerHint ?? tierProvider?.id ?? null,
+      modelId: parsed.modelId,
+    }
+  }
+
+  const requestProvider = runtimeOverridesAllowed ? normalizeMetadataToken(input.requestOverride?.providerId) : null
+  const requestModel = runtimeOverridesAllowed ? normalizeMetadataToken(input.requestOverride?.modelId) : null
+  const callerProvider = normalizeMetadataToken(input.providerOverride)
+  const callerModel = normalizeMetadataToken(input.callerOverride)
+  const tenantProvider = runtimeOverridesAllowed ? normalizeMetadataToken(input.tenantOverride?.providerId) : null
+  const tenantModel = runtimeOverridesAllowed ? normalizeMetadataToken(input.tenantOverride?.modelId) : null
+  const moduleProvider = hasModule
+    ? normalizeMetadataToken(env[`OM_AI_${moduleUpper}_PROVIDER`]) ?? normalizeMetadataToken(env[`${moduleUpper}_AI_PROVIDER`])
+    : null
+  const moduleModel = hasModule
+    ? normalizeMetadataToken(env[`OM_AI_${moduleUpper}_MODEL`]) ?? normalizeMetadataToken(env[`${moduleUpper}_AI_MODEL`])
+    : null
+  const agentProvider = normalizeMetadataToken(input.agentDefaultProvider)
+  const agentModel = normalizeMetadataToken(input.agentDefaultModel)
+  const globalProvider = normalizeMetadataToken(env.OM_AI_PROVIDER)
+  const globalModel = normalizeMetadataToken(env.OM_AI_MODEL)
+
+  const parsedTiers = [
+    { parsed: parseToken(requestModel, requestProvider), provider: requestProvider },
+    { parsed: parseToken(callerModel, callerProvider), provider: callerProvider },
+    { parsed: parseToken(tenantModel, tenantProvider), provider: tenantProvider },
+    { parsed: parseToken(moduleModel, moduleProvider), provider: moduleProvider },
+    { parsed: parseToken(agentModel, agentProvider), provider: agentProvider },
+    { parsed: parseToken(globalModel, globalProvider), provider: globalProvider },
+  ]
+
+  const winningModelTier = parsedTiers.find((tier) => tier.parsed !== null)
+  const winningProviderId =
+    parsedTiers
+      .flatMap((tier) => [tier.parsed?.providerId ?? null, resolveProviderById(tier.provider)?.id ?? null])
+      .find((id): id is string => id !== null) ?? null
+
+  const provider = resolveProviderById(winningProviderId)
+  if (provider) {
+    const modelId = winningModelTier?.parsed?.modelId || provider.defaultModel
+    const modelInfo = provider.defaultModels.find((model) => model.id === modelId)
+    return {
+      providerId: provider.id,
+      modelId,
+      ...(modelInfo?.inputModalities ? { inputModalities: modelInfo.inputModalities } : {}),
+    }
+  }
+
+  if (winningModelTier?.parsed?.modelId) {
+    const modelId = winningModelTier.parsed.modelId
+    for (const candidate of llmProviderRegistry.list()) {
+      const modelInfo = candidate.defaultModels.find((model) => model.id === modelId)
+      if (modelInfo) {
+        return {
+          providerId: candidate.id,
+          modelId,
+          ...(modelInfo.inputModalities ? { inputModalities: modelInfo.inputModalities } : {}),
+        }
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Pure metadata-only model resolution for pre-flight capability checks.
+ * Shares the exact override + allowlist resolution chain as `resolveAgentModel`
+ * without calling `resolveApiKey`, `createModel`, or consuming offline
+ * `getModelFactoryOverride()` replay slots.
+ */
+export async function resolveAgentTargetModelMetadata(
+  input: ResolveAgentTargetModelMetadataInput,
+): Promise<ResolvedAgentTargetModelMetadata | null> {
+  const agent = input.agent ?? getAgent(input.agentId)
+  const [tenantRuntimeOverride, tenantAllowlistSnapshot] = await Promise.all([
+    resolveRuntimeModelOverride(input.agentId, input.container, input.tenantId, input.organizationId),
+    resolveTenantAllowlistSnapshot(input.container, input.tenantId, input.organizationId),
+  ])
+
+  const factoryInput: AiModelFactoryInput = {
+    moduleId: agent?.moduleId,
+    agentDefaultModel: agent?.defaultModel,
+    agentDefaultProvider: agent?.defaultProvider,
+    callerOverride: input.modelOverride,
+    providerOverride: input.providerOverride,
+    allowRuntimeOverride: agent ? resolveAllowRuntimeOverride(agent) : true,
+    tenantOverride: tenantRuntimeOverride ?? undefined,
+    requestOverride: input.requestOverride ?? undefined,
+    tenantAllowlist: tenantAllowlistSnapshot ?? null,
+  }
+  const env = input.env ?? process.env
+
+  if (getModelFactoryOverride()) {
+    return resolveCatalogMetadataWithoutCredentials(factoryInput, env)
+  }
+
+  try {
+    const { allowlistResult } = resolveModelSelection(factoryInput, llmProviderRegistry, env)
+    const provider = allowlistResult.provider
+    const modelId = allowlistResult.modelId
+    const modelInfo = provider.defaultModels.find((model) => model.id === modelId)
+    return {
+      providerId: provider.id,
+      modelId,
+      ...(modelInfo?.inputModalities ? { inputModalities: modelInfo.inputModalities } : {}),
+    }
+  } catch (error) {
+    if (error instanceof AiModelFactoryError && error.code === 'no_provider_configured') {
+      return null
+    }
+    throw error
   }
 }
 
@@ -2691,6 +2865,85 @@ export interface RunAiAgentObjectOutputOverride<TSchema = ZodTypeAny> {
   mode?: 'generate' | 'stream'
 }
 
+export type AiPreResolvedAttachmentPart =
+  | { kind: 'file'; attachmentId: string; fileName: string; mediaType: string; data: Uint8Array }
+  | { kind: 'text'; attachmentId: string; fileName: string; mediaType: string; textContent: string }
+
+const UNTRUSTED_ATTACHMENT_TAG_RE = /<(\/?)(untrusted_attachment)/gi
+
+function escapeUntrustedAttachmentAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+function escapeUntrustedAttachmentBody(value: string): string {
+  return value.replace(UNTRUSTED_ATTACHMENT_TAG_RE, '&lt;$1$2')
+}
+
+function formatPreResolvedTextAttachment(
+  part: Extract<AiPreResolvedAttachmentPart, { kind: 'text' }>,
+  nonce: string,
+): string {
+  const safeName = escapeUntrustedAttachmentAttr(part.fileName)
+  const safeMediaType = escapeUntrustedAttachmentAttr(part.mediaType)
+  const safeBody = escapeUntrustedAttachmentBody(part.textContent)
+  return `<untrusted_attachment nonce="${nonce}" name="${safeName}" media_type="${safeMediaType}">\n${safeBody}\n</untrusted_attachment>`
+}
+
+function appendPreResolvedAttachmentsToModelMessages(
+  modelMessages: Awaited<ReturnType<typeof convertToModelMessages>>,
+  preResolvedAttachments: readonly AiPreResolvedAttachmentPart[],
+): Awaited<ReturnType<typeof convertToModelMessages>> {
+  if (preResolvedAttachments.length === 0) return modelMessages
+  const nonce = randomBytes(12).toString('hex')
+  const appendedParts: Array<Record<string, unknown>> = preResolvedAttachments.map((part) => {
+    if (part.kind === 'file') {
+      return {
+        type: 'file',
+        mediaType: part.mediaType,
+        filename: part.fileName,
+        data: part.data,
+      }
+    }
+    return {
+      type: 'text',
+      text: formatPreResolvedTextAttachment(part, nonce),
+    }
+  })
+
+  const next = [...modelMessages]
+  for (let index = next.length - 1; index >= 0; index -= 1) {
+    const candidate = next[index] as unknown as { role?: string; content?: unknown }
+    if (candidate?.role !== 'user') continue
+    if (typeof candidate.content === 'string') {
+      next[index] = {
+        ...candidate,
+        content: [{ type: 'text', text: candidate.content }, ...appendedParts],
+      } as (typeof next)[number]
+    } else if (Array.isArray(candidate.content)) {
+      next[index] = {
+        ...candidate,
+        content: [...candidate.content, ...appendedParts],
+      } as (typeof next)[number]
+    } else {
+      next[index] = {
+        ...candidate,
+        content: appendedParts,
+      } as (typeof next)[number]
+    }
+    return next
+  }
+
+  next.push({
+    role: 'user',
+    content: appendedParts,
+  } as unknown as (typeof next)[number])
+  return next
+}
+
 export interface RunAiAgentObjectInput<TSchema = ZodTypeAny> {
   agentId: string
   /**
@@ -2700,6 +2953,14 @@ export interface RunAiAgentObjectInput<TSchema = ZodTypeAny> {
    */
   input: string | UIMessage[]
   attachmentIds?: string[]
+  /**
+   * Pre-authorized, pre-validated attachments (e.g. from agent_orchestrator's
+   * NativeAttachmentResolver). When non-empty, skips `resolveAttachmentPartsForAgent`
+   * and `formatAttachmentContextForUserMessage`, leaves the system prompt untouched,
+   * and appends binary `FilePart`s (`Uint8Array`) and escaped `<untrusted_attachment>`
+   * text parts to the last user `ModelMessage` after `convertToModelMessages`.
+   */
+  preResolvedAttachments?: readonly AiPreResolvedAttachmentPart[]
   pageContext?: AgentRequestPageContext
   /**
    * Same Phase-1 shim as {@link RunAiAgentTextInput.authContext}. Required until
@@ -2983,12 +3244,18 @@ export async function runAiAgentObject<TSchema = unknown>(
 
   const resolvedOutput = resolveStructuredOutput(agent, input.output)
 
-  const resolvedAttachments = await resolveAttachmentPartsForAgent({
-    agent,
-    attachmentIds: input.attachmentIds,
-    authContext: input.authContext,
-    container: input.container,
-  })
+  const preResolvedAttachments = Array.isArray(input.preResolvedAttachments) && input.preResolvedAttachments.length > 0
+    ? input.preResolvedAttachments
+    : null
+
+  const resolvedAttachments = preResolvedAttachments
+    ? []
+    : await resolveAttachmentPartsForAgent({
+        agent,
+        attachmentIds: input.attachmentIds,
+        authContext: input.authContext,
+        container: input.container,
+      })
 
   const composedPrompt = await composeSystemPromptWithMeta(
     agent,
@@ -3000,7 +3267,9 @@ export async function runAiAgentObject<TSchema = unknown>(
   )
   // Untrusted attachment extracts are injected into delimited user message parts
   // (never into the privileged system prompt) to prevent prompt injection (`AI-11`).
-  const attachmentUserContext = formatAttachmentContextForUserMessage(resolvedAttachments)
+  const attachmentUserContext = preResolvedAttachments
+    ? null
+    : formatAttachmentContextForUserMessage(resolvedAttachments)
   const systemPrompt = appendRuntimeMutationPolicy(
     appendRuntimeTaskPlanPrompt(composedPrompt.prompt, agent),
     agent,
@@ -3049,7 +3318,7 @@ export async function runAiAgentObject<TSchema = unknown>(
     systemPrompt,
     promptOverride: composedPrompt.promptOverride,
     pageContextHydrated: composedPrompt.pageContextHydrated,
-    attachmentCount: resolvedAttachments.length,
+    attachmentCount: preResolvedAttachments ? preResolvedAttachments.length : resolvedAttachments.length,
     provider: resolvedObjectModel.providerId ?? null,
     modelId: resolvedObjectModel.modelId ?? null,
   }
@@ -3076,11 +3345,13 @@ export async function runAiAgentObject<TSchema = unknown>(
     attachmentContext: attachmentUserContext,
   })
 
-  const hydratedMessages = attachAttachmentsToMessages(
-    normalizedMessages,
-    resolvedAttachments,
-  )
-  const modelMessages = await convertToModelMessages(hydratedMessages)
+  const hydratedMessages = preResolvedAttachments
+    ? normalizedMessages
+    : attachAttachmentsToMessages(normalizedMessages, resolvedAttachments)
+  const convertedModelMessages = await convertToModelMessages(hydratedMessages)
+  const modelMessages = preResolvedAttachments
+    ? appendPreResolvedAttachmentsToModelMessages(convertedModelMessages, preResolvedAttachments)
+    : convertedModelMessages
   const objectResponseFormat = objectObserve && !isLightweightCallObserver(objectObserve)
     ? buildObjectResponseFormat(resolvedOutput.schemaName, resolvedOutput.schema)
     : undefined

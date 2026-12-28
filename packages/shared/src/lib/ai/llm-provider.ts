@@ -17,6 +17,8 @@
 
 export type EnvLookup = Record<string, string | undefined>
 
+export type LlmInputModality = 'text' | 'image' | 'pdf'
+
 /**
  * Metadata describing a single model available in an LLM provider.
  *
@@ -44,6 +46,12 @@ export interface LlmModelInfo {
    * (`flagship`, `budget`, `reasoning`, `coding`, `vision`).
    */
   tags?: readonly string[]
+  /**
+   * Optional input modalities natively accepted by this model through this
+   * provider adapter (`text`, `image`, `pdf`). Used by pre-flight attachment
+   * capability checks without instantiating a model client.
+   */
+  inputModalities?: readonly LlmInputModality[]
 }
 
 /**

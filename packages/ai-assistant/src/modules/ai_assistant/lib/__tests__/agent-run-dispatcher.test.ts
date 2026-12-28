@@ -79,6 +79,19 @@ describe('AiAgentDispatchDeniedError', () => {
     expect(error.message).toBe('[internal] no principal')
     expect(isAiAgentDispatchDeniedError(new Error('other'))).toBe(false)
   })
+
+  it('supports agent_attachment_error with optional httpStatus and detailCode', () => {
+    const error = new AiAgentDispatchDeniedError(
+      'agent_attachment_error',
+      'ops.triage',
+      '[internal] attachment rejected',
+      { httpStatus: 422, detailCode: 'agent_attachment_limit_exceeded' },
+    )
+    expect(error.code).toBe('agent_attachment_error')
+    expect(error.httpStatus).toBe(422)
+    expect(error.detailCode).toBe('agent_attachment_limit_exceeded')
+    expect(isAiAgentDispatchDeniedError(error)).toBe(true)
+  })
 })
 
 describe('resolveDispatchOwner', () => {

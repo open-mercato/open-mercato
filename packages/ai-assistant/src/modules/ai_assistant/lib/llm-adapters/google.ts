@@ -25,12 +25,14 @@ const DEFAULT_MODELS: readonly LlmModelInfo[] = [
     name: 'Gemini 3 Flash (Preview)',
     contextWindow: 1048576,
     tags: ['budget'],
+    inputModalities: ['text', 'image', 'pdf'],
   },
   {
     id: 'gemini-3.1-pro-preview',
     name: 'Gemini 3.1 Pro (Preview)',
     contextWindow: 1048576,
     tags: ['flagship'],
+    inputModalities: ['text', 'image', 'pdf'],
   },
 ] as const
 

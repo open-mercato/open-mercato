@@ -35,18 +35,21 @@ const DEFAULT_MODELS: readonly LlmModelInfo[] = [
     name: 'GPT-5 Mini',
     contextWindow: 128000,
     tags: ['budget'],
+    inputModalities: ['text', 'image', 'pdf'],
   },
   {
     id: 'gpt-5',
     name: 'GPT-5',
     contextWindow: 128000,
     tags: ['flagship'],
+    inputModalities: ['text', 'image', 'pdf'],
   },
   {
     id: 'gpt-5.5',
     name: 'GPT-5.5',
     contextWindow: 128000,
     tags: ['flagship', 'reasoning'],
+    inputModalities: ['text', 'image', 'pdf'],
   },
 ] as const
 
