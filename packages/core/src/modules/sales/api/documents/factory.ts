@@ -94,6 +94,51 @@ const normalizeJsonRecord = (value: unknown): Record<string, unknown> | null => 
     : null
 }
 
+// Full exports (`exportScope=full`) serialize raw query rows without calling `transformItem`,
+// so `afterList` must redact payment/shipping method snapshots on any item carrying them (#14637).
+const sanitizeDocumentMethodSnapshots = (payload: { items?: Array<Record<string, unknown>> }) => {
+  const items = Array.isArray(payload?.items) ? payload.items : []
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue
+    if (
+      Object.prototype.hasOwnProperty.call(item, 'payment_method_snapshot')
+      && item.payment_method_snapshot !== undefined
+    ) {
+      item.payment_method_snapshot = sanitizeMethodSnapshot(
+        'payment',
+        normalizeJsonRecord(item.payment_method_snapshot),
+      )
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(item, 'shipping_method_snapshot')
+      && item.shipping_method_snapshot !== undefined
+    ) {
+      item.shipping_method_snapshot = sanitizeMethodSnapshot(
+        'shipping',
+        normalizeJsonRecord(item.shipping_method_snapshot),
+      )
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(item, 'paymentMethodSnapshot')
+      && item.paymentMethodSnapshot !== undefined
+    ) {
+      item.paymentMethodSnapshot = sanitizeMethodSnapshot(
+        'payment',
+        normalizeJsonRecord(item.paymentMethodSnapshot),
+      )
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(item, 'shippingMethodSnapshot')
+      && item.shippingMethodSnapshot !== undefined
+    ) {
+      item.shippingMethodSnapshot = sanitizeMethodSnapshot(
+        'shipping',
+        normalizeJsonRecord(item.shippingMethodSnapshot),
+      )
+    }
+  }
+}
+
 const resolveCustomerName = (snapshot: Record<string, unknown> | null, fallback?: string | null) => {
   if (!snapshot) return fallback ?? null
   const customer = snapshot.customer as Record<string, unknown> | undefined
@@ -840,6 +885,7 @@ export function buildDocumentCrudOptions(binding: DocumentBinding) {
         payload: { items?: Array<Record<string, unknown>> },
         ctx: CrudCtx & { query?: ListQuery },
       ) => {
+        sanitizeDocumentMethodSnapshots(payload)
         await attachTags(payload, { ...ctx, bindingKind: binding.kind })
         await attachChannelNames(payload, ctx)
         await attachRecurrences(payload, ctx, binding.kind)
