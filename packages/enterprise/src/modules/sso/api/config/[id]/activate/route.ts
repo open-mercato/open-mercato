@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { SsoConfigService } from '../../../../services/ssoConfigService'
 import { ssoActivateSchema } from '../../../../data/validators'
 import { resolveSsoAdminContext } from '../../../admin-context'
@@ -14,8 +13,12 @@ export const metadata = {
 
 export async function POST(req: Request, ctx: RouteContext) {
   try {
+<<<<<<< HEAD
     const { id } = await ctx.params
     const { scope } = await resolveSsoAdminContext(req)
+=======
+    const { id, scope, container } = await resolveSsoAdminConfigContext(req, ctx.params)
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
 
     const body = await req.json()
     const parsed = ssoActivateSchema.safeParse(body)
@@ -23,7 +26,6 @@ export async function POST(req: Request, ctx: RouteContext) {
       return NextResponse.json({ error: 'Invalid request' }, { status: 400 })
     }
 
-    const container = await createRequestContainer()
     const service = container.resolve<SsoConfigService>('ssoConfigService')
     const config = await service.activate(scope, id, parsed.data.active)
 

@@ -18,9 +18,20 @@ jest.mock('@open-mercato/shared/lib/entities/system-entities', () => ({
   flattenSystemEntityIds: (...args: unknown[]) => mockFlattenSystemEntityIds(...args),
 }))
 
+let lastResolvedScope: { selectedId?: string | null; allowedIds?: string[] | null } | null = null
 const mockResolveOrganizationScopeForRequest = jest.fn()
+const mockResolveAuthorizedOrganizationIdForRequest = jest.fn(async () =>
+  lastResolvedScope?.selectedId
+    ?? (Array.isArray(lastResolvedScope?.allowedIds) ? lastResolvedScope.allowedIds[0] ?? null : null),
+)
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScopeForRequest(...args),
+  resolveOrganizationScopeForRequest: async (...args: unknown[]) => {
+    const scope = await mockResolveOrganizationScopeForRequest(...args)
+    lastResolvedScope = scope ?? null
+    return scope
+  },
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) =>
+    mockResolveAuthorizedOrganizationIdForRequest(...args),
 }))
 
 const mockReadCoverageSnapshots = jest.fn()
@@ -160,6 +171,7 @@ describe('query_index status route — entity listing and coverage semantics', (
 
   beforeEach(() => {
     jest.clearAllMocks()
+    lastResolvedScope = null
     delete process.env.OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING
     delete process.env.DISABLE_VECTOR_SEARCH_AUTOINDEXING
     mockGetAuthFromRequest.mockResolvedValue({ tenantId: 'tenant-1', orgId: 'org-1', sub: 'user-1' })

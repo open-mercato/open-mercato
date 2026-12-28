@@ -31,7 +31,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { EntityManager } from '@mikro-orm/core'
 import { ScheduledJob } from '../data/entities.js'
-import { resolveScheduleAccess } from '../lib/scheduleAccess.js'
+import { resolveScheduleAccess, resolveScopedSchedulerOrganizationId } from '../lib/scheduleAccess.js'
 import {
   assertSchedulerSafeCommandAuthorized,
   SchedulerCommandAuthorizationError,
@@ -99,9 +99,25 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
     const schedule = await em.findOne(ScheduledJob, { id: input.id, deletedAt: null })
     if (!schedule) return refusedTrigger(input.id, 'not_found')
 
+<<<<<<< HEAD
     // Single source of truth for schedule visibility, shared with update, delete,
     // list and executions. Its `not_found` vs `forbidden` split is deliberate.
     const access = resolveScheduleAccess(schedule, ctx.auth)
+=======
+    // Single source of truth for schedule visibility, shared with executions and
+    // queue-jobs. Its `not_found` vs `forbidden` split is deliberate; manual runs
+    // of tenant-wide schedules additionally require access to all organizations (#13945).
+    const actor = ctx.auth
+      ? {
+          ...ctx.auth,
+          orgId: resolveScopedSchedulerOrganizationId(ctx),
+        }
+      : ctx.auth
+    const access = resolveScheduleAccess(schedule, actor, ctx.organizationScope, {
+      requireAllOrganizationsForTenantScope: true,
+      organizationIds: ctx.organizationIds,
+    })
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
     if (access === 'not_found') return refusedTrigger(input.id, 'not_found')
     if (access === 'forbidden') return refusedTrigger(input.id, 'forbidden')
 
@@ -242,7 +258,7 @@ const triggerScheduleCommand: CommandHandler<ScheduleTriggerInput, TriggerSchedu
       // because the action-log reader filters organization_id by strict equality,
       // file the row where the caller's own auditors could never read it.
       tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      organizationId: resolveScopedSchedulerOrganizationId(ctx),
       payload: {
         scheduleName: result.scheduleName,
         targetType: result.targetType,

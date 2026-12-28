@@ -93,8 +93,17 @@ export class SsoConfigService {
   }
 
   async create(scope: SsoAdminScope, input: SsoConfigAdminCreateInput): Promise<SsoConfigPublic> {
+<<<<<<< HEAD
     const orgId = scope.isSuperAdmin ? input.organizationId : scope.organizationId!
     const tenId = scope.isSuperAdmin ? (input.tenantId ?? null) : scope.tenantId
+=======
+    if (!scope.isSuperAdmin && !scope.organizationId) {
+      throw new SsoConfigError('Organization context is required', 403, { key: 'sso.errors.organizationRequired' })
+    }
+    const result = await this.em.transactional(async (tx) => {
+      const orgId = scope.isSuperAdmin ? input.organizationId : scope.organizationId!
+      const tenId = scope.isSuperAdmin ? (input.tenantId ?? null) : scope.tenantId
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
 
     const existing = await this.em.findOne(SsoConfig, {
       organizationId: orgId,
@@ -294,8 +303,18 @@ export class SsoConfigService {
     return this.toPublic(config)
   }
 
+<<<<<<< HEAD
   async delete(scope: SsoAdminScope, id: string): Promise<void> {
     const config = await this.resolveConfig(scope, id)
+=======
+  async delete(scope: SsoAdminScope, id: string, context?: SsoConfigWriteContext): Promise<void> {
+    const config = await this.em.transactional(async (txEm) => {
+      const tx = txEm as EntityManager
+      await this.lockActiveDomainMutation(tx, id)
+      const target = await this.resolveConfig(scope, id, tx, true)
+      await this.authorizeFeature(tx, target, scope, 'sso.config.manage')
+      await enforceConfigVersion(target, context)
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
 
     if (config.isActive) {
       throw new SsoConfigError('Cannot delete an active SSO configuration — deactivate it first', 400)
@@ -315,7 +334,15 @@ export class SsoConfigService {
     return this.em.transactional(async (txEm) => {
       const tx = txEm as EntityManager
       await this.lockActiveDomainMutation(tx, id)
+<<<<<<< HEAD
       const config = await this.resolveConfig(scope, id, tx)
+=======
+      const config = await this.resolveConfig(scope, id, tx, true)
+
+      if (active) await this.authorizeConfiguration(tx, config, scope)
+      else await this.authorizeFeature(tx, config, scope, 'sso.config.manage')
+      await enforceConfigVersion(config, context)
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
 
       if (active) {
         if (config.allowedDomains.length === 0) {
@@ -444,6 +471,30 @@ export class SsoConfigService {
     return config
   }
 
+<<<<<<< HEAD
+=======
+  private async authorizeConfiguration(em: EntityManager, config: SsoConfig, scope: SsoAdminScope): Promise<void> {
+    if (!this.ssoAuthorizationService) {
+      const { translate } = await resolveTranslations()
+      throw forbidden(translate('sso.errors.authorizationDenied', 'SSO authorization is unavailable.'))
+    }
+    await this.ssoAuthorizationService.assertConfiguration(em, config, scope.actorUserId ?? null)
+  }
+
+  private async authorizeFeature(
+    em: EntityManager,
+    config: SsoConfig,
+    scope: SsoAdminScope,
+    feature: 'sso.config.manage' | 'sso.scim.manage',
+  ): Promise<void> {
+    if (!this.ssoAuthorizationService) {
+      const { translate } = await resolveTranslations()
+      throw forbidden(translate('sso.errors.authorizationDenied', 'SSO authorization is unavailable.'))
+    }
+    await this.ssoAuthorizationService.assertFeature(em, config, scope.actorUserId ?? null, feature)
+  }
+
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
   private async testConnectionInternal(config: SsoConfig): Promise<{ ok: boolean; error?: string }> {
     const provider = this.ssoProviderRegistry.resolve(config.protocol)
     if (!provider) return { ok: false, error: `No provider for protocol: ${config.protocol}` }

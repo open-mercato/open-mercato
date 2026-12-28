@@ -17,7 +17,12 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: (
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: () => mockContainer() }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({ resolveTranslations: async () => ({ t: (key: string) => key }) }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+<<<<<<< HEAD
   resolveOrganizationScopeForRequest: async () => ({ selectedId: null, filterIds: null, allowedIds: null }),
+=======
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { tenantId: string } }) => ({ selectedId: null, filterIds: null, allowedIds: null, tenantId: auth.tenantId }),
+  resolveAuthorizedOrganizationIdForRequest: async () => null,
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
 }))
 jest.mock('../../lib/global-search-config', () => ({ resolveGlobalSearchStrategies: async () => ['vector'] }))
 jest.mock('../../lib/provider-probe', () => ({

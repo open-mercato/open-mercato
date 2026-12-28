@@ -20,6 +20,49 @@ import {
   validateSchedulerTargetPayload,
 } from '../lib/safeQueueTargets.js'
 import type { SchedulerTargetRbacService } from '../lib/safeQueueTargets.js'
+<<<<<<< HEAD
+=======
+import { hasAllOrganizationsAccess, resolveScopedSchedulerOrganizationId } from '../lib/scheduleAccess.js'
+import {
+  assertSchedulerSafeCommandAuthorized,
+  SchedulerCommandAuthorizationError,
+  type SchedulerCommandRbacService,
+} from '../lib/scheduler-safe-commands.js'
+import { SCHEDULED_JOB_INDEX_ENTITY_TYPE } from '../lib/scheduledJobSideEffects.js'
+
+async function emitScheduledJobCrudSideEffects(
+  ctx: CommandRuntimeContext,
+  action: 'created' | 'updated' | 'deleted',
+  entity: ScheduledJob | null | undefined,
+  mode: 'execute' | 'undo' = 'execute',
+): Promise<void> {
+  if (!entity) return
+  let dataEngine: DataEngine | null = null
+  try {
+    dataEngine = ctx.container?.resolve<DataEngine>('dataEngine') ?? null
+  } catch {
+    dataEngine = null
+  }
+  if (!dataEngine || typeof dataEngine.markOrmEntityChange !== 'function') return
+  const payload = {
+    dataEngine,
+    action,
+    entity,
+    identifiers: {
+      id: entity.id,
+      organizationId: entity.organizationId ?? null,
+      tenantId: entity.tenantId ?? null,
+    },
+    indexer: { entityType: SCHEDULED_JOB_INDEX_ENTITY_TYPE },
+  }
+  if (mode === 'undo') {
+    await emitCrudUndoSideEffects(payload)
+  } else {
+    await emitCrudSideEffects(payload)
+  }
+}
+
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
 /**
  * Snapshot of a schedule for undo/redo
  */
@@ -133,8 +176,13 @@ async function assertQueueTargetAuthorizedForActor(
   const reason = await assertSchedulerQueueTargetAuthorized({
     queue,
     actorUserId: resolveCommandActorUserId(ctx),
+<<<<<<< HEAD
     tenantId: ctx.auth?.tenantId ?? null,
     organizationId: ctx.auth?.orgId ?? null,
+=======
+    tenantId: targetScope ? targetScope.tenantId ?? null : ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+    organizationId: targetScope ? targetScope.organizationId ?? null : resolveScopedSchedulerOrganizationId(ctx),
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
     isSuperAdmin: ctx.auth?.isSuperAdmin === true,
     rbacService,
   })
@@ -235,6 +283,261 @@ function ensureCanManageSystemScopedJob(
   })
 }
 
+<<<<<<< HEAD
+=======
+async function tenantScopeError(): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  return new CrudHttpError(403, {
+    error: translate('scheduler.error.tenant_scope_required', 'Tenant-scoped schedules require unrestricted organization access'),
+  })
+}
+
+type TenantWideScheduleRbacService = {
+  resolveFeatureOrganizationAccess?: (
+    userId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<{ unrestricted: boolean }>
+}
+
+function normalizeNonEmptyOrganizationId(organizationId: string | null | undefined): string | null {
+  if (typeof organizationId !== 'string') return null
+  const trimmed = organizationId.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+// Non-system schedules without an organization apply across the whole tenant, so
+// updating, deleting, or replaying them requires access to all organizations (#13945).
+async function ensureCanManageTenantWideJob(
+  ctx: CommandRuntimeContext,
+  job: { scopeType?: string | null; tenantId?: string | null; organizationId?: string | null },
+  options: { skipRbacFeatureCheck?: boolean } = {},
+): Promise<void> {
+  if (job.scopeType === 'system' || job.tenantId == null) return
+  if (normalizeNonEmptyOrganizationId(job.organizationId) !== null) return
+  if (!ctx.auth) throw await tenantScopeError()
+  if (isSuperAdminActor(ctx)) return
+
+  const actor = {
+    tenantId: ctx.auth.tenantId ?? null,
+    orgId: resolveScopedSchedulerOrganizationId(ctx),
+    isSuperAdmin: false,
+  }
+  if (!hasAllOrganizationsAccess(actor, ctx.organizationScope, ctx.organizationIds)) {
+    throw await tenantScopeError()
+  }
+
+  if (options.skipRbacFeatureCheck) return
+  await assertTenantWideManageFeatureUnrestricted(ctx, job.tenantId)
+}
+
+async function assertTenantWideManageFeatureUnrestricted(
+  ctx: CommandRuntimeContext,
+  tenantId: string,
+): Promise<void> {
+  if (!ctx.auth || isSuperAdminActor(ctx)) return
+  const subject = typeof ctx.auth.sub === 'string' && ctx.auth.sub.trim().length > 0
+    ? ctx.auth.sub.trim()
+    : null
+  if (!subject) return
+  const rbacService = (() => {
+    try {
+      return ctx.container?.resolve<TenantWideScheduleRbacService>('rbacService') ?? null
+    } catch {
+      return null
+    }
+  })()
+  if (rbacService && typeof rbacService.resolveFeatureOrganizationAccess === 'function') {
+    const access = await rbacService.resolveFeatureOrganizationAccess(subject, ['scheduler.jobs.manage'], {
+      tenantId,
+    })
+    if (!access.unrestricted) {
+      throw await tenantScopeError()
+    }
+  }
+}
+
+type ScheduleReplayCommandKind = 'create' | 'update' | 'delete'
+
+type ScheduleAuthorizationTarget = {
+  scopeType?: string | null
+  tenantId?: string | null
+  organizationId?: string | null
+  targetType?: string | null
+  targetQueue?: string | null
+  targetCommand?: string | null
+  targetPayload?: Record<string, unknown> | null
+  sourceType?: string | null
+}
+
+async function authorizeScheduleTargets(
+  ctx: CommandRuntimeContext,
+  targets: readonly ScheduleAuthorizationTarget[],
+  options: { payloadTargets?: readonly ScheduleAuthorizationTarget[] } = {},
+): Promise<void> {
+  if (targets.length === 0) {
+    ensureCanManageSystemScopedJob(ctx, { scopeType: 'system', tenantId: null })
+    return
+  }
+
+  const queuesToAuthorize = new Map<string, { queue: string; tenantId: string | null; organizationId: string | null }>()
+  const commandsToAuthorize = new Map<string, { commandId: string; tenantId: string | null; organizationId: string | null }>()
+  const tenantWideTenantsToAuthorize = new Set<string>()
+  for (const target of targets) {
+    if (target.tenantId) ensureTenantScope(ctx, target.tenantId)
+    ensureCanManageSystemScopedJob(ctx, target)
+    const targetOrgId = normalizeNonEmptyOrganizationId(target.organizationId)
+    if (targetOrgId) {
+      ensureOrganizationScope(ctx, targetOrgId)
+    } else {
+      await ensureCanManageTenantWideJob(ctx, target, { skipRbacFeatureCheck: true })
+      if (target.scopeType !== 'system' && target.tenantId) {
+        tenantWideTenantsToAuthorize.add(target.tenantId)
+      }
+    }
+    if (
+      target.targetType === 'queue'
+      && typeof target.targetQueue === 'string'
+      && target.targetQueue.trim().length > 0
+    ) {
+      const queue = target.targetQueue.trim()
+      const key = `${queue}:${target.tenantId ?? ''}:${target.organizationId ?? ''}`
+      queuesToAuthorize.set(key, {
+        queue,
+        tenantId: target.tenantId ?? null,
+        organizationId: target.organizationId ?? null,
+      })
+    }
+    if (
+      target.targetType === 'command'
+      && typeof target.targetCommand === 'string'
+      && target.targetCommand.trim().length > 0
+    ) {
+      const commandId = target.targetCommand.trim()
+      const key = `${commandId}:${target.tenantId ?? ''}:${target.organizationId ?? ''}`
+      commandsToAuthorize.set(key, {
+        commandId,
+        tenantId: target.tenantId ?? null,
+        organizationId: target.organizationId ?? null,
+      })
+    }
+  }
+
+  for (const tenantId of tenantWideTenantsToAuthorize) {
+    await assertTenantWideManageFeatureUnrestricted(ctx, tenantId)
+  }
+
+  for (const entry of queuesToAuthorize.values()) {
+    await assertQueueTargetAuthorizedForActor(ctx, entry.queue, {
+      tenantId: entry.tenantId,
+      organizationId: entry.organizationId,
+    })
+  }
+
+  for (const entry of commandsToAuthorize.values()) {
+    await assertCommandTargetAuthorizedForActor(ctx, entry)
+  }
+
+  for (const payloadTarget of options.payloadTargets ?? []) {
+    if (
+      payloadTarget.sourceType !== 'module'
+      && payloadTarget.targetType === 'queue'
+      && typeof payloadTarget.targetQueue === 'string'
+      && payloadTarget.targetQueue.trim().length > 0
+    ) {
+      await assertQueueTargetPayloadAllowed(payloadTarget.targetQueue.trim(), payloadTarget.targetPayload)
+    }
+  }
+}
+
+async function authorizeScheduleReplay(
+  commandKind: ScheduleReplayCommandKind,
+  { operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>,
+): Promise<void> {
+  const undoPayload = extractUndoPayload<UndoPayload<ScheduleSnapshot>>(logEntry)
+  const before = undoPayload?.before ?? null
+  const after = undoPayload?.after ?? (operation === 'redo' && commandKind === 'create'
+    ? resolveRedoSnapshot<ScheduleSnapshot>(logEntry)
+    : null)
+  const inputRecord = input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : null
+  const inputId = typeof inputRecord?.id === 'string' && inputRecord.id.trim().length > 0 ? inputRecord.id : null
+  const primarySnapshot = commandKind === 'create' ? after : before
+  const scheduleId = primarySnapshot?.id ?? before?.id ?? after?.id ?? inputId ?? logEntry?.resourceId ?? null
+
+  const em = ctx.transactionalEm ?? ctx.container.resolve<EntityManager>('em')
+  const existing = scheduleId ? await em.findOne(ScheduledJob, { id: scheduleId }) : null
+
+  const targets: ScheduleAuthorizationTarget[] = []
+  if (existing) targets.push(existing)
+  if (before) targets.push(before)
+  if (after) targets.push(after)
+
+  let createInputTarget: ScheduleAuthorizationTarget | null = null
+  let effectiveRedoUpdateTarget: ScheduleAuthorizationTarget | null = null
+  if (operation === 'redo' && inputRecord) {
+    if (commandKind === 'create') {
+      const base = after ?? existing
+      createInputTarget = {
+        scopeType: typeof inputRecord.scopeType === 'string' ? inputRecord.scopeType : (base?.scopeType ?? null),
+        tenantId: inputRecord.tenantId !== undefined
+          ? (typeof inputRecord.tenantId === 'string' ? inputRecord.tenantId : null)
+          : (base?.tenantId ?? null),
+        organizationId: inputRecord.organizationId !== undefined
+          ? (typeof inputRecord.organizationId === 'string' ? inputRecord.organizationId : null)
+          : (base?.organizationId ?? null),
+        targetType: typeof inputRecord.targetType === 'string' ? inputRecord.targetType : (base?.targetType ?? null),
+        targetQueue: inputRecord.targetQueue !== undefined
+          ? (typeof inputRecord.targetQueue === 'string' ? inputRecord.targetQueue : null)
+          : (base?.targetQueue ?? null),
+        targetCommand: inputRecord.targetCommand !== undefined
+          ? (typeof inputRecord.targetCommand === 'string' ? inputRecord.targetCommand : null)
+          : (base?.targetCommand ?? null),
+        targetPayload: inputRecord.targetPayload !== undefined
+          ? (inputRecord.targetPayload as Record<string, unknown> | null)
+          : (base?.targetPayload ?? null),
+        sourceType: base?.sourceType ?? 'user',
+      }
+      targets.push(createInputTarget)
+    } else if (commandKind === 'update') {
+      const base = existing ?? after ?? before
+      effectiveRedoUpdateTarget = {
+        scopeType: base?.scopeType ?? null,
+        tenantId: base?.tenantId ?? null,
+        organizationId: base?.organizationId ?? null,
+        targetType: typeof inputRecord.targetType === 'string' ? inputRecord.targetType : (base?.targetType ?? null),
+        targetQueue: inputRecord.targetQueue !== undefined
+          ? (typeof inputRecord.targetQueue === 'string' ? inputRecord.targetQueue : null)
+          : (base?.targetQueue ?? null),
+        targetCommand: inputRecord.targetCommand !== undefined
+          ? (typeof inputRecord.targetCommand === 'string' ? inputRecord.targetCommand : null)
+          : (base?.targetCommand ?? null),
+        targetPayload: inputRecord.targetPayload !== undefined
+          ? (inputRecord.targetPayload as Record<string, unknown> | null)
+          : (base?.targetPayload ?? null),
+        sourceType: base?.sourceType ?? null,
+      }
+      targets.push(effectiveRedoUpdateTarget)
+    }
+  }
+
+  const payloadTargets: ScheduleAuthorizationTarget[] = []
+  if (operation === 'redo' && commandKind === 'create') {
+    const createTarget = after ?? createInputTarget
+    if (createTarget) payloadTargets.push(createTarget)
+  } else if (operation === 'undo' && commandKind === 'update') {
+    if (before) payloadTargets.push(before)
+  } else if (operation === 'redo' && commandKind === 'update') {
+    if (effectiveRedoUpdateTarget) payloadTargets.push(effectiveRedoUpdateTarget)
+  } else if (operation === 'undo' && commandKind === 'delete') {
+    if (existing ?? before) payloadTargets.push((existing ?? before)!)
+  }
+
+  await authorizeScheduleTargets(ctx, targets, { payloadTargets })
+}
+
+>>>>>>> dc96b8ff31 (fix(security): scope custom API routes and SSO admin context to authorized organization (#13899) (#14600))
 /**
  * CREATE SCHEDULE COMMAND
  */
