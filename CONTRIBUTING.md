@@ -363,6 +363,12 @@ Patches usually ship with the generated notes, so **every PR needs a category la
    | `npm-snapshot` | Branch `main` | Main Snapshot Release |
    | `production` | Tags `v*` | Release publish |
    | `npm-preview` | Branch `main` | NPM Snapshot Preview ([setup](#npm-snapshot-preview-security-setup)) |
+   | `docs-production` | Branch `main` | Docs Deploy |
+   | `dokploy-dev` | Branch `main` | Deploy to Dokploy Dev |
+   | `dokploy-qa` | Branch `main` | Deploy to Dokploy QA, Stop QA slot on merge |
+   | `preview-sandbox` | Branch `main` | Deploy Preview Environment |
+
+   Store each workflow's secrets in its environment, never at repository or organization level: a repository secret is readable by any workflow pushed to any branch. Dispatch the deploy workflows from `main` and pick the branch to deploy with the `branch` input.
 
    Require reviewers for `production`, enable **Prevent self-review**, and disable administrator bypass. Release publish needs approval for each tag. For two-person control across Release and Release publish, choose production reviewers who cannot dispatch Release. GitHub checks self-review against the publish run's initiator, which is the release app for automated tag pushes. Branch policies allow snapshots, backports, and merge-queue guard runs automatically from the allowed refs.
 

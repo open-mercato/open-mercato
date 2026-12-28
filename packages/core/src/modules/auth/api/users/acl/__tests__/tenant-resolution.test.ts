@@ -151,16 +151,43 @@ describe('user ACL tenant resolution', () => {
     expect(aclLookup?.[1]).toMatchObject({ tenantId: TARGET_TENANT_ID, deletedAt: null })
   })
 
-  it('does not read the target user when the actor has a tenant', async () => {
-    // The fallback short-circuits on the actor's tenant, so the common path was
-    // paying for a decrypting read it discarded — and decrypting a possibly
-    // foreign user under the actor's scope while doing it.
+  it('does not read the target user on GET when the actor has a tenant', async () => {
+    // The fallback short-circuits on the actor's tenant, so GET skips any User
+    // read when the scope is already known.
     mockGetAuthFromRequest.mockResolvedValue({ sub: 'admin-1', tenantId: ACTOR_TENANT_ID, orgId: 'org-1' })
     wireEm({ targetUserTenantId: TARGET_TENANT_ID })
 
-    await PUT(putRequest())
+    await GET(getRequest())
 
     expect(mockEm.findOne.mock.calls.some(([ctor]) => ctor === User)).toBe(false)
+  })
+
+  it('scopes the target user existence check to the actor tenant on PUT for non-superadmins (#13964)', async () => {
+    mockRbacService.loadAcl.mockResolvedValue({ isSuperAdmin: false })
+    mockGetAuthFromRequest.mockResolvedValue({ sub: 'admin-1', tenantId: ACTOR_TENANT_ID, orgId: 'org-1' })
+    mockEm.findOne.mockImplementation(async (ctor: unknown, where: { tenantId?: string | null } | undefined) => {
+      if (ctor === User) {
+        return where?.tenantId === ACTOR_TENANT_ID ? null : { id: TARGET_USER_ID, tenantId: TARGET_TENANT_ID }
+      }
+      return null
+    })
+
+    const res = await PUT(putRequest({ features: [] }))
+
+    expect(res.status).toBe(404)
+    const userLookup = mockEm.findOne.mock.calls.find(([ctor]) => ctor === User)
+    expect(userLookup?.[1]).toMatchObject({ id: TARGET_USER_ID, tenantId: ACTOR_TENANT_ID, deletedAt: null })
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('returns 404 on PUT when the target user does not exist for a tenant-less super admin (#13964)', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ sub: 'admin-1', tenantId: null, orgId: null })
+    mockEm.findOne.mockResolvedValue(null)
+
+    const res = await PUT(putRequest({ features: [] }))
+
+    expect(res.status).toBe(404)
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
 
   it('strips the actor organization when the override lands in another tenant', async () => {

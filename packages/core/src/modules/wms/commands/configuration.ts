@@ -97,6 +97,10 @@ import {
   normalizeOptionalString,
   requireId,
   toNumericString,
+  translateInventoryProfileNotFound,
+  translateWarehouseLocationNotFound,
+  translateWarehouseNotFound,
+  translateWarehouseZoneNotFound,
   warehouseCrudIndexer,
   warehouseZoneCrudIndexer,
 } from './shared'
@@ -170,15 +174,17 @@ async function loadWarehouse(
     options?.lock ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
     resolveScope(ctx),
   )
-  if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-  await assertRecordCommandFeatures(ctx, warehouse, options?.requiredFeatures ?? WAREHOUSE_FEATURES)
+  const notFoundMsg = await translateWarehouseNotFound()
+  if (!warehouse) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, warehouse, options?.requiredFeatures ?? WAREHOUSE_FEATURES, notFoundMsg)
   return warehouse
 }
 
 async function loadZone(em: EntityManager, ctx: CommandRuntimeContext, id: string) {
   const zone = await findOneWithDecryption(em, WarehouseZone, { id, deletedAt: null }, undefined, resolveScope(ctx))
-  if (!zone) throw new CrudHttpError(404, { error: 'Warehouse zone not found.' })
-  await assertRecordCommandFeatures(ctx, zone, ZONE_FEATURES)
+  const notFoundMsg = await translateWarehouseZoneNotFound()
+  if (!zone) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, zone, ZONE_FEATURES, notFoundMsg)
   return zone
 }
 
@@ -195,15 +201,17 @@ async function loadLocation(
     options?.lock ? { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } : undefined,
     resolveScope(ctx),
   )
-  if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
-  await assertRecordCommandFeatures(ctx, location, LOCATION_FEATURES)
+  const notFoundMsg = await translateWarehouseLocationNotFound()
+  if (!location) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, location, LOCATION_FEATURES, notFoundMsg)
   return location
 }
 
 async function loadProfile(em: EntityManager, ctx: CommandRuntimeContext, id: string) {
   const profile = await findOneWithDecryption(em, ProductInventoryProfile, { id, deletedAt: null }, undefined, resolveScope(ctx))
-  if (!profile) throw new CrudHttpError(404, { error: 'Inventory profile not found.' })
-  await assertRecordCommandFeatures(ctx, profile, INVENTORY_FEATURES)
+  const notFoundMsg = await translateInventoryProfileNotFound()
+  if (!profile) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, profile, INVENTORY_FEATURES, notFoundMsg)
   return profile
 }
 
@@ -215,7 +223,7 @@ async function missingInventoryLot(): Promise<never> {
 async function loadLot(em: EntityManager, ctx: CommandRuntimeContext, id: string) {
   const lot = await findOneWithDecryption(em, InventoryLot, { id, deletedAt: null }, undefined, resolveScope(ctx))
   if (!lot) return missingInventoryLot()
-  await assertRecordCommandFeatures(ctx, lot, INVENTORY_FEATURES)
+  await assertRecordCommandFeatures(ctx, lot, INVENTORY_FEATURES, 'wms.backend.lot.errors.notFound')
   return lot
 }
 
@@ -375,7 +383,7 @@ async function loadWarehouseSnapshot(
 ): Promise<WarehouseSnapshot | null> {
   const record = await findOneWithDecryption(em, Warehouse, { id }, undefined, resolveScope(ctx))
   if (!record) return null
-  await assertRecordCommandFeatures(ctx, record, WAREHOUSE_FEATURES)
+  await assertRecordCommandFeatures(ctx, record, WAREHOUSE_FEATURES, await translateWarehouseNotFound())
   const snapshot = snapshotWarehouse(record)
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: E.wms.warehouse,
@@ -410,7 +418,7 @@ async function loadWarehouseZoneSnapshot(
 ): Promise<WarehouseZoneSnapshot | null> {
   const record = await findOneWithDecryption(em, WarehouseZone, { id }, undefined, resolveScope(ctx))
   if (!record) return null
-  await assertRecordCommandFeatures(ctx, record, ZONE_FEATURES)
+  await assertRecordCommandFeatures(ctx, record, ZONE_FEATURES, await translateWarehouseZoneNotFound())
   const snapshot = snapshotWarehouseZone(record)
   // The snapshot always carries custom values because undo has to restore them, and
   // every caller (prepare on update/delete, captureAfter on create/update) feeds undo.
@@ -528,7 +536,7 @@ async function loadWarehouseLocationSnapshot(
 ): Promise<WarehouseLocationSnapshot | null> {
   const record = await findOneWithDecryption(em, WarehouseLocation, { id }, undefined, resolveScope(ctx))
   if (!record) return null
-  await assertRecordCommandFeatures(ctx, record, LOCATION_FEATURES)
+  await assertRecordCommandFeatures(ctx, record, LOCATION_FEATURES, await translateWarehouseLocationNotFound())
   return snapshotWarehouseLocation(record)
 }
 
@@ -559,7 +567,7 @@ async function loadInventoryProfileSnapshot(
 ): Promise<ProductInventoryProfileSnapshot | null> {
   const record = await findOneWithDecryption(em, ProductInventoryProfile, { id }, undefined, resolveScope(ctx))
   if (!record) return null
-  await assertRecordCommandFeatures(ctx, record, INVENTORY_FEATURES)
+  await assertRecordCommandFeatures(ctx, record, INVENTORY_FEATURES, await translateInventoryProfileNotFound())
   return snapshotInventoryProfile(record)
 }
 
@@ -589,7 +597,7 @@ async function loadInventoryLotSnapshot(
 ): Promise<InventoryLotSnapshot | null> {
   const record = await findOneWithDecryption(em, InventoryLot, { id }, undefined, resolveScope(ctx))
   if (!record) return null
-  await assertRecordCommandFeatures(ctx, record, INVENTORY_FEATURES)
+  await assertRecordCommandFeatures(ctx, record, INVENTORY_FEATURES, 'wms.backend.lot.errors.notFound')
   return snapshotInventoryLot(record)
 }
 
@@ -1986,7 +1994,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
           const locationIdsToLock = parsed.parentId ? [parsed.id, parsed.parentId] : [parsed.id]
           const lockedLocations = await lockLocationsInOrder(em, ctx, locationIdsToLock, scope)
           const location = lockedLocations.get(parsed.id)
-          if (!location) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
+          if (!location) throw new CrudHttpError(404, { error: await translateWarehouseLocationNotFound() })
           const currentWarehouseId = getLocationWarehouseId(location)
           if (!lockedWarehouses.has(currentWarehouseId)) {
             await throwLocationMovedConflict()
@@ -1994,10 +2002,11 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
           let warehouse: Warehouse | null = null
           if (parsed.warehouseId !== undefined) {
             const candidate = lockedWarehouses.get(parsed.warehouseId) ?? null
+            const warehouseNotFoundMsg = await translateWarehouseNotFound()
             if (!candidate || candidate.deletedAt) {
-              throw new CrudHttpError(404, { error: 'Warehouse not found.' })
+              throw new CrudHttpError(404, { error: warehouseNotFoundMsg })
             }
-            ensureTenantScope(ctx, candidate.tenantId)
+            ensureTenantScope(ctx, candidate.tenantId, warehouseNotFoundMsg)
             ensureOrganizationScope(ctx, candidate.organizationId)
             warehouse = candidate
           }
@@ -2013,8 +2022,9 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
               parent = null
             } else {
               const lockedParent = lockedLocations.get(parsed.parentId)
-              if (!lockedParent) throw new CrudHttpError(404, { error: 'Warehouse location not found.' })
-              ensureTenantScope(ctx, lockedParent.tenantId)
+              const locationNotFoundMsg = await translateWarehouseLocationNotFound()
+              if (!lockedParent) throw new CrudHttpError(404, { error: locationNotFoundMsg })
+              ensureTenantScope(ctx, lockedParent.tenantId, locationNotFoundMsg)
               ensureOrganizationScope(ctx, lockedParent.organizationId)
               if (getLocationWarehouseId(lockedParent) !== warehouseId) {
                 await throwLocationParentWarehouseMismatch()
