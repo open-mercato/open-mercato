@@ -16,7 +16,7 @@ Children scope through their parent message; email counters/windows are tenant-s
 
 ## Data Models
 
-Writes 9 existing messaging tables; introduces no entity, table, column or migration. Existing Money storage is preserved; generator arithmetic uses Money, and existing amount columns receive serialized results at the SQL boundary. Sensitive mapped text/JSONB fields pass through TenantDataEncryptionService and fail closed when encryption cannot be performed. No new privacy classification or Data Exit export surface is introduced.
+Writes 9 existing messaging tables; introduces no entity, table, column or migration. This module introduces no monetary values or financial calculations. Sensitive mapped text/JSONB fields pass through TenantDataEncryptionService and fail closed when encryption cannot be performed. No new privacy classification or Data Exit export surface is introduced.
 
 ## API Contracts
 
@@ -26,20 +26,20 @@ The output directory contains `seed-state.json`, `manifest.json` and `catalog.js
 
 ## Migration & Backward Compatibility
 
-This CLI command is additive under BACKWARD_COMPATIBILITY.md category 12; existing commands, options, schemas, API responses, events and ACL identifiers remain unchanged. No existing import path is moved. No database migration or deprecation bridge is required. Checkpoints belong to the exact profile/input semantics: after generator or currency-precision changes, an incompatible checkpoint is refused; operators should use a new dedicated scope/output directory rather than force a mismatched resume. Seeding does not erase unrelated records.
+This CLI command is additive under BACKWARD_COMPATIBILITY.md category 12; existing commands, options, schemas, API responses, events and ACL identifiers remain unchanged. No existing import path is moved. No database migration or deprecation bridge is required. Checkpoints belong to the exact profile/input semantics: after generator changes, an incompatible checkpoint is refused; operators should use a new dedicated scope/output directory rather than force a mismatched resume. Seeding does not erase unrelated records.
 
 ## Risks & Impact Review
 
-| Risk | Mitigation | Residual risk |
-|---|---|---|
-| Wrong tenant, organization or owner | Validate organization/owner scope before writes; scoped lookups and negative integration controls | Operator must choose a dedicated performance scope |
-| Interrupted batch or concurrent run | Advisory lock, deterministic IDs, transactional batch and input-checksum resume guards | Partial datasets remain until resume completes |
-| Encryption or financial drift | Fail-closed encryption, Money arithmetic, ciphertext and domain-invariant verification | This is synthetic benchmark data, not a financial or production-data migration |
-| Catalog drift | Generate catalog from the same deterministic plan and verify sampled records/counts | Sampling is bounded rather than an exhaustive database audit |
+| Risk | Severity | Affected area | Mitigation | Residual risk |
+|---|---|---|---|---|
+| Wrong tenant, organization or owner | High | Tenant/organization fixture ownership | Validate organization/owner scope before writes; scoped lookups and negative integration controls | Operator must choose a dedicated performance scope |
+| Interrupted batch or concurrent run | High | Database batches/checkpoints | Advisory lock, deterministic IDs, transactional batch and input-checksum resume guards | Partial datasets remain until resume completes |
+| Encryption or payload drift | High | Stored sensitive message text and JSONB | Fail-closed encryption, ciphertext and payload-invariant verification | This is synthetic benchmark data, not a production-data migration |
+| Catalog drift | Medium | Benchmark query inputs | Generate catalog from the same deterministic plan and verify sampled records/counts | Sampling is bounded rather than an exhaustive database audit |
 
 ## Integration Coverage
 
-Ship `TC-MESSAGES-SEED-PERF-001.spec.ts` in the owning module's `__integration__/` directory. It exercises the real CLI against a disposable organization, rejects wrong-tenant ownership, verifies generated database/encryption invariants and idempotent resume, and cleans up created records. Module-local generator, run, options, catalog and verification suites cover deterministic and failure behavior. No changed HTTP path needs a new API contract test and there is no new browser flow. Where generated data is inspected through existing product pages, prior QA evidence remains separate from CLI coverage.
+Ship `packages/core/src/modules/messages/__integration__/TC-MESSAGES-SEED-PERF-001.spec.ts`. It exercises the real CLI against a disposable organization, rejects wrong-tenant ownership, verifies generated database/encryption invariants and idempotent resume, and cleans up created records. Module-local generator, run, options, catalog and verification suites cover deterministic and failure behavior. No changed HTTP path needs a new API contract test and there is no new browser flow. Where generated data is inspected through existing product pages, prior QA evidence remains separate from CLI coverage.
 
 ## Implementation Plan and Final Compliance Report
 

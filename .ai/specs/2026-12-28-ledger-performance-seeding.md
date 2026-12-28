@@ -30,16 +30,16 @@ This CLI command is additive under BACKWARD_COMPATIBILITY.md category 12; existi
 
 ## Risks & Impact Review
 
-| Risk | Mitigation | Residual risk |
-|---|---|---|
-| Wrong tenant, organization or owner | Validate organization/owner scope before writes; scoped lookups and negative integration controls | Operator must choose a dedicated performance scope |
-| Interrupted batch or concurrent run | Advisory lock, deterministic IDs, transactional batch and input-checksum resume guards | Partial datasets remain until resume completes |
-| Encryption or financial drift | Fail-closed encryption, Money arithmetic, ciphertext and domain-invariant verification | This is synthetic benchmark data, not a financial or production-data migration |
-| Catalog drift | Generate catalog from the same deterministic plan and verify sampled records/counts | Sampling is bounded rather than an exhaustive database audit |
+| Risk | Severity | Affected area | Mitigation | Residual risk |
+|---|---|---|---|---|
+| Wrong tenant, organization or owner | High | Tenant/organization fixture ownership | Validate organization/owner scope before writes; scoped lookups and negative integration controls | Operator must choose a dedicated performance scope |
+| Interrupted batch or concurrent run | High | Database batches/checkpoints | Advisory lock, deterministic IDs, transactional batch and input-checksum resume guards | Partial datasets remain until resume completes |
+| Encryption or financial drift | High | Stored sensitive fields and generated amounts | Fail-closed encryption, Money arithmetic, ciphertext and domain-invariant verification | This is synthetic benchmark data, not a financial or production-data migration |
+| Catalog drift | Medium | Benchmark query inputs | Generate catalog from the same deterministic plan and verify sampled records/counts | Sampling is bounded rather than an exhaustive database audit |
 
 ## Integration Coverage
 
-Ship `TC-LEDGER-SEED-PERF-001.spec.ts` in the owning module's `__integration__/` directory. It exercises the real CLI against a disposable organization, rejects wrong-tenant ownership, verifies generated database/encryption invariants and idempotent resume, and cleans up created records. Module-local generator, run, options, catalog and verification suites cover deterministic and failure behavior. No changed HTTP path needs a new API contract test and there is no new browser flow. Where generated data is inspected through existing product pages, prior QA evidence remains separate from CLI coverage.
+Ship `packages/ledger/src/modules/ledger/__integration__/TC-LEDGER-SEED-PERF-001.spec.ts`. It exercises the real CLI against a disposable organization, rejects wrong-tenant ownership, verifies generated database/encryption invariants and idempotent resume, and cleans up created records. Module-local generator, run, options, catalog and verification suites cover deterministic and failure behavior. No changed HTTP path needs a new API contract test and there is no new browser flow. Where generated data is inspected through existing product pages, prior QA evidence remains separate from CLI coverage.
 
 ## Implementation Plan and Final Compliance Report
 
