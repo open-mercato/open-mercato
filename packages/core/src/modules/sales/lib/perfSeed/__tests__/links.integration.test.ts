@@ -5,7 +5,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { MikroORM } from '@mikro-orm/postgresql'
-import { asValue, createContainer } from 'awilix'
+import { asValue } from 'awilix'
+import { CurrencyNotResolvedError } from '@open-mercato/shared/lib/money'
 import { sql } from 'kysely'
 import type { StartedTestContainer } from 'testcontainers'
 import * as catalogEntities from '@open-mercato/core/modules/catalog/data/entities'
@@ -32,7 +33,7 @@ import { orderBatchCounts, runPerfSeed, SEED_PERF_EXIT } from '../run'
 import { ensurePerfSetup } from '../setup'
 import { computeLegacySalesInputsChecksum, STATE_FILE_NAME } from '../state'
 import { emptyManifestCounts, ORDER_BATCH_TABLES, type GeneratorContext, type PerfSeedDatabase } from '../types'
-import { TEST_ANCHOR } from './fixtures'
+import { makeTestCurrencyContainer, TEST_ANCHOR } from './fixtures'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
@@ -253,9 +254,21 @@ describeWithPostgres('sales perfSeed --link-existing against PostgreSQL', () => 
         ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', null, ${productId}, null, ${priceKindId}, ${orgId}, ${tenantId}, 'USD', 'regular', 1, '75.00', '80.25', null, null, null, null, null, null, null, ${now}, ${now})
     `.execute(db)
 
+    await expect(loadSalesLinkedPools({
+      db,
+      scope: { tenantId, organizationId: orgId },
+      container: makeTestCurrencyContainer({ tenantId, organizationId: orgId }, {}),
+      customersCatalog: null,
+      catalogCatalog: null,
+      encryptionService,
+      em,
+      profileCurrencies: PERF_PROFILES['perf-v1'].currencies,
+    })).rejects.toThrow(CurrencyNotResolvedError)
+
     const pools = await loadSalesLinkedPools({
       db,
       scope: { tenantId, organizationId: orgId },
+      container: makeTestCurrencyContainer({ tenantId, organizationId: orgId }),
       customersCatalog: null,
       catalogCatalog: null,
       encryptionService,
@@ -294,6 +307,7 @@ describeWithPostgres('sales perfSeed --link-existing against PostgreSQL', () => 
       loadSalesLinkedPools({
         db,
         scope: { tenantId, organizationId: orgId },
+        container: makeTestCurrencyContainer({ tenantId, organizationId: orgId }),
         customersCatalog: null,
         catalogCatalog: null,
         encryptionService: wrongService,
@@ -328,6 +342,7 @@ describeWithPostgres('sales perfSeed --link-existing against PostgreSQL', () => 
       const filtered = await loadSalesLinkedPools({
         db,
         scope: { tenantId, organizationId: orgId },
+        container: makeTestCurrencyContainer({ tenantId, organizationId: orgId }),
         customersCatalog,
         catalogCatalog,
         encryptionService,
@@ -388,7 +403,7 @@ describeWithPostgres('sales perfSeed --link-existing against PostgreSQL', () => 
 
     const dir = await mkdtemp(path.join(os.tmpdir(), 'sales-perf-pg-e2e-'))
     const makeContainer = async (): Promise<AppContainer> => {
-      const container = createContainer()
+      const container = makeTestCurrencyContainer({ tenantId, organizationId: orgId })
       container.register({ em: asValue(orm.em.fork()) })
       return container as unknown as AppContainer
     }
@@ -586,7 +601,7 @@ describeWithPostgres('sales perfSeed --link-existing against PostgreSQL', () => 
         isolatedKeyCache: true,
         defaultEncryptionMaps: [...customerEncryptionMaps, ...salesEncryptionMaps],
       })
-      const container = createContainer()
+      const container = makeTestCurrencyContainer({ tenantId, organizationId: orgId })
       container.register({
         em: asValue(containerEm),
         tenantEncryptionService: asValue(service),
@@ -660,7 +675,7 @@ describeWithPostgres('sales perfSeed --link-existing against PostgreSQL', () => 
     const profile = PERF_PROFILES['perf-v1']
     const scope = { tenantId, organizationId: orgId }
     const makeContainer = async (): Promise<AppContainer> => {
-      const container = createContainer()
+      const container = makeTestCurrencyContainer({ tenantId, organizationId: orgId })
       container.register({ em: asValue(orm.em.fork()) })
       return container as unknown as AppContainer
     }

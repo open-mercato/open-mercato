@@ -2,19 +2,16 @@ import { sql } from 'kysely'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { E as CoreEntities } from '#generated/entities.ids.generated'
-import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import {
   CurrencyNotResolvedError,
-  MAX_MONEY_DECIMAL_PLACES,
   createMoney,
   isNegativeMoney,
   multiplyMoney,
   resolveCurrency,
-  restoreMoney,
   roundMoney,
   snapshotMoney,
   type Currency,
@@ -157,54 +154,14 @@ async function resolveCatalogPriceCurrency(input: {
   const cached = input.cache.get(normalized)
   if (cached) return cached
 
-  if (input.container) {
-    try {
-      const resolved = await resolveCurrency(input.container, {
-        code: normalized,
-        tenantId: input.scope.tenantId,
-        organizationId: input.scope.organizationId,
-      })
-      input.cache.set(normalized, resolved)
-      return resolved
-    } catch (error) {
-      if (!(error instanceof CurrencyNotResolvedError)) throw error
-    }
-    const configured = await resolveCurrencyDecimalPlaces(input.container, {
-      code: normalized,
-      tenantId: input.scope.tenantId,
-      organizationId: input.scope.organizationId,
-    })
-    if (
-      typeof configured === 'number' &&
-      Number.isInteger(configured) &&
-      configured >= 0 &&
-      configured <= MAX_MONEY_DECIMAL_PLACES
-    ) {
-      const restored = restoreMoney({
-        amount: '0',
-        currencyCode: normalized,
-        currencyDecimalPlaces: configured,
-      }).currency
-      input.cache.set(normalized, restored)
-      return restored
-    }
-  }
-
-  const profilePlaces = input.profileCurrencies?.find((entry) => entry.code === normalized)?.decimalPlaces
-  const decimalPlaces =
-    typeof profilePlaces === 'number' &&
-    Number.isInteger(profilePlaces) &&
-    profilePlaces >= 0 &&
-    profilePlaces <= MAX_MONEY_DECIMAL_PLACES
-      ? profilePlaces
-      : 2
-  const fallback = restoreMoney({
-    amount: '0',
-    currencyCode: normalized,
-    currencyDecimalPlaces: decimalPlaces,
-  }).currency
-  input.cache.set(normalized, fallback)
-  return fallback
+  if (!input.container) throw new CurrencyNotResolvedError(normalized)
+  const resolved = await resolveCurrency(input.container, {
+    code: normalized,
+    tenantId: input.scope.tenantId,
+    organizationId: input.scope.organizationId,
+  })
+  input.cache.set(normalized, resolved)
+  return resolved
 }
 
 function parseCatalogPriceMoney(value: unknown, currency: Currency): Money | null {

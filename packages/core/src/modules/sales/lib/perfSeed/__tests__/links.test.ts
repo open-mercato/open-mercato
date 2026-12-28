@@ -4,7 +4,7 @@ import path from 'node:path'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import { restoreMoney } from '@open-mercato/shared/lib/money'
+import { CurrencyNotResolvedError, restoreMoney } from '@open-mercato/shared/lib/money'
 import { createSalesCalculationRegistry } from '../../calculations'
 import { buildCatalog, buildManifest } from '../catalog'
 import { buildOrderBatch, buildQuoteBatch } from '../generator'
@@ -19,7 +19,7 @@ import {
 } from '../links'
 import { computeSalesInputsChecksum } from '../state'
 import { emptyManifestCounts, type LinkedCustomerRef, type LinkedProductRef, type PerfSeedDb } from '../types'
-import { makeTestContext, TEST_ANCHOR, TEST_SCOPE } from './fixtures'
+import { makeTestContext, makeTestCurrencyContainer, TEST_ANCHOR, TEST_SCOPE } from './fixtures'
 
 const ORIGINAL_ENCRYPTION = process.env.TENANT_DATA_ENCRYPTION
 
@@ -262,6 +262,7 @@ describe('sales perfSeed --link-existing helpers', () => {
       const pools = await loadSalesLinkedPools({
         db,
         scope: TEST_SCOPE,
+        container: makeTestCurrencyContainer(TEST_SCOPE),
         customersCatalog,
         catalogCatalog,
         encryptionService: service,
@@ -318,6 +319,7 @@ describe('sales perfSeed --link-existing helpers', () => {
       loadSalesLinkedPools({
         db,
         scope: TEST_SCOPE,
+        container: makeTestCurrencyContainer(TEST_SCOPE),
         customersCatalog: null,
         catalogCatalog: null,
         encryptionService: null,
@@ -335,6 +337,7 @@ describe('sales perfSeed --link-existing helpers', () => {
       loadSalesLinkedPools({
         db: emptyCustomersDb,
         scope: TEST_SCOPE,
+        container: makeTestCurrencyContainer(TEST_SCOPE),
         customersCatalog: null,
         catalogCatalog: null,
         encryptionService: null,
@@ -349,6 +352,7 @@ describe('sales perfSeed --link-existing helpers', () => {
       loadSalesLinkedPools({
         db: emptyProductsDb,
         scope: TEST_SCOPE,
+        container: makeTestCurrencyContainer(TEST_SCOPE),
         customersCatalog: null,
         catalogCatalog: null,
         encryptionService: null,
@@ -385,6 +389,7 @@ describe('sales perfSeed --link-existing helpers', () => {
     const pools = await loadSalesLinkedPools({
       db,
       scope: TEST_SCOPE,
+      container: makeTestCurrencyContainer(TEST_SCOPE),
       customersCatalog: null,
       catalogCatalog: null,
       encryptionService: { createFieldDecryptor } as unknown as TenantDataEncryptionService,
@@ -399,6 +404,7 @@ describe('sales perfSeed --link-existing helpers', () => {
       loadSalesLinkedPools({
         db,
         scope: TEST_SCOPE,
+        container: makeTestCurrencyContainer(TEST_SCOPE),
         customersCatalog: null,
         catalogCatalog: null,
         encryptionService: sealedService,
@@ -423,6 +429,7 @@ describe('sales perfSeed --link-existing helpers', () => {
         loadSalesLinkedPools({
           db,
           scope: TEST_SCOPE,
+          container: makeTestCurrencyContainer(TEST_SCOPE),
           customersCatalog: wrongSuitePath,
           catalogCatalog: null,
           encryptionService: null,
@@ -447,6 +454,7 @@ describe('sales perfSeed --link-existing helpers', () => {
           ],
         }),
         scope: TEST_SCOPE,
+        container: makeTestCurrencyContainer(TEST_SCOPE),
         customersCatalog: null,
         catalogCatalog: null,
         encryptionService: null,
@@ -463,6 +471,40 @@ describe('sales perfSeed --link-existing helpers', () => {
     expect(eurSubCentChanged.products.fingerprint).not.toBe(eurSubCentHalfUp.products.fingerprint)
     expect(baseline.customers.fingerprint).not.toBe(cityChanged.customers.fingerprint)
   })
+
+  it.each(['missing container', 'missing resolver', 'unknown or inactive currency', 'lookup failure'])(
+    'refuses catalog prices when scoped Currency resolution fails: %s',
+    async (failure) => {
+      process.env.TENANT_DATA_ENCRYPTION = 'false'
+      const container = failure === 'missing container'
+        ? undefined
+        : failure === 'missing resolver'
+          ? { resolve: () => null } as unknown as AppContainer
+          : failure === 'lookup failure'
+            ? {
+                resolve: () => ({
+                  getCurrency: async () => { throw new Error('[internal] currency lookup unavailable') },
+                  getDecimalPlaces: async () => 2,
+                }),
+              } as unknown as AppContainer
+            : makeTestCurrencyContainer(TEST_SCOPE, {})
+      await expect(loadSalesLinkedPools({
+        db: makeMockDb({
+          customer_entities: [{ id: CUSTOMER_1, kind: 'company', display_name: 'Acme' }],
+          catalog_product_variants: [{ variant_id: VARIANT_1, product_id: PRODUCT_1, product_title: 'Widget' }],
+          catalog_product_variant_prices: [
+            { variant_id: VARIANT_1, product_id: PRODUCT_1, currency_code: 'USD', unit_price_net: '12.345' },
+          ],
+        }),
+        scope: TEST_SCOPE,
+        customersCatalog: null,
+        catalogCatalog: null,
+        encryptionService: null,
+        container,
+        profileCurrencies: [{ code: 'USD', decimalPlaces: 2, weight: 1 }],
+      })).rejects.toThrow(CurrencyNotResolvedError)
+    },
+  )
 
   it('parses catalog prices into exact Money with resolved tenant Currency, rounds half-up at the legacy boundary, and enforces range bounds', async () => {
     process.env.TENANT_DATA_ENCRYPTION = 'false'
