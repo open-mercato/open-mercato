@@ -67,6 +67,15 @@ export interface RuntimeClient {
     fieldKey: string,
     file: File,
   ): Promise<RunnerFileAttachmentRef>
+  /**
+   * Soft-removes a previously uploaded attachment on an editable submission so
+   * single-file fields can be replaced and active attachment slots freed.
+   * Throws a `RunnerLoadError` on failure.
+   */
+  deleteAttachment?(
+    submissionId: string,
+    attachmentId: string,
+  ): Promise<void>
   /** Returns a URL the participant can open to download their own upload. */
   attachmentDownloadUrl(submissionId: string, attachmentId: string): string
   /**
@@ -109,8 +118,8 @@ function readFilename(response: Response): string | null {
   return match ? match[1] : null
 }
 
-function makeError(code: RunnerErrorCode, message: string): RunnerLoadError {
-  return { code, message }
+function makeError(code: RunnerErrorCode, message: string, serverCode?: string): RunnerLoadError {
+  return serverCode ? { code, message, serverCode } : { code, message }
 }
 
 function viewToStarted(view: RunnerSubmissionView): RuntimeStartedState {
@@ -226,14 +235,24 @@ export function createAuthRuntimeClient(args: CreateAuthRuntimeClientArgs): Runt
 
     async uploadAttachment(submissionId, fieldKey, file) {
       const formData = buildUploadForm(fieldKey, file)
-      const response = await apiCall<RunnerFileAttachmentRef>(
+      const response = await apiCall<RunnerFileAttachmentRef | ApiErrorPayload>(
         `/api/forms/form-submissions/${encodeURIComponent(submissionId)}/attachments`,
         { method: 'POST', body: formData },
       )
-      if (!response.ok || !response.result) {
-        throw uploadError(response.status)
+      if (!response.ok || !response.result || !isAttachmentRef(response.result)) {
+        throw uploadError(response.status, response.result)
       }
       return response.result
+    },
+
+    async deleteAttachment(submissionId, attachmentId) {
+      const response = await apiCall<{ id?: string; removed?: boolean } | ApiErrorPayload>(
+        `/api/forms/form-submissions/${encodeURIComponent(submissionId)}/attachments/${encodeURIComponent(attachmentId)}`,
+        { method: 'DELETE' },
+      )
+      if (!response.ok) {
+        throw deleteAttachmentError(response.status, response.result)
+      }
     },
 
     attachmentDownloadUrl(submissionId, attachmentId) {
@@ -255,11 +274,106 @@ function buildUploadForm(fieldKey: string, file: File): FormData {
   return formData
 }
 
-function uploadError(status: number): RunnerLoadError {
-  if (status === 401) return makeError('UNAUTHORIZED', 'Your session for this form has expired.')
-  if (status === 413) return makeError('VALIDATION', 'The file is too large.')
-  if (status === 422) return makeError('VALIDATION', 'The file type is not allowed.')
-  return makeError('UNKNOWN', `Upload failed (status ${status}).`)
+type ApiErrorPayload = {
+  error?: string
+  message?: string
+}
+
+function isAttachmentRef(value: unknown): value is RunnerFileAttachmentRef {
+  return Boolean(
+    value
+    && typeof value === 'object'
+    && typeof (value as { id?: unknown }).id === 'string'
+    && (value as { id: string }).id.length > 0,
+  )
+}
+
+function readServerError(payload: unknown): { code?: string; message?: string } {
+  if (!payload || typeof payload !== 'object') return {}
+  const record = payload as Record<string, unknown>
+  const code = typeof record.error === 'string' && record.error.length > 0 ? record.error : undefined
+  const message = typeof record.message === 'string' && record.message.length > 0 ? record.message : undefined
+  return { code, message }
+}
+
+function uploadError(status: number, payload?: unknown): RunnerLoadError {
+  const { code: serverCode, message: serverMessage } = readServerError(payload)
+  if (status === 401) return makeError('UNAUTHORIZED', 'Your session for this form has expired.', serverCode)
+  if (status === 409) {
+    return makeError(
+      'CONFLICT',
+      'This form submission is no longer available.',
+      serverCode ?? 'SUBMISSION_ERASED',
+    )
+  }
+  if (status === 413) {
+    if (serverCode === 'EMPTY') {
+      return makeError('VALIDATION', 'The selected file is empty.', 'EMPTY')
+    }
+    return makeError('VALIDATION', 'The file is too large.', serverCode ?? 'TOO_LARGE')
+  }
+  if (status === 422) {
+    if (serverCode === 'TOO_MANY_FILES') {
+      return makeError('VALIDATION', 'The maximum number of files has been reached.', 'TOO_MANY_FILES')
+    }
+    if (serverCode === 'INVALID_STATUS') {
+      return makeError(
+        'VALIDATION',
+        'This form has already been submitted and files can no longer be changed.',
+        'INVALID_STATUS',
+      )
+    }
+    if (serverCode === 'SCAN_REJECTED') {
+      return makeError('VALIDATION', 'The file was rejected by the security scan.', 'SCAN_REJECTED')
+    }
+    if (serverCode === 'DISALLOWED_TYPE') {
+      return makeError('VALIDATION', 'The file type is not allowed.', 'DISALLOWED_TYPE')
+    }
+    if (serverCode === 'INVALID_FIELD') {
+      return makeError('VALIDATION', 'This field does not accept file uploads.', 'INVALID_FIELD')
+    }
+    return makeError('VALIDATION', serverMessage ?? 'The file could not be uploaded.', serverCode)
+  }
+  if (status === 429) {
+    return makeError(
+      'VALIDATION',
+      'Too many requests. Please try again in a moment.',
+      serverCode ?? 'RATE_LIMITED',
+    )
+  }
+  return makeError('UNKNOWN', `Upload failed (status ${status}).`, serverCode)
+}
+
+function deleteAttachmentError(status: number, payload?: unknown): RunnerLoadError {
+  const { code: serverCode, message: serverMessage } = readServerError(payload)
+  if (status === 401) return makeError('UNAUTHORIZED', 'Your session for this form has expired.', serverCode)
+  if (status === 403) return makeError('UNAUTHORIZED', 'You cannot modify files on this form.', serverCode ?? 'FORBIDDEN')
+  if (status === 404) return makeError('NOT_FOUND', 'Attachment not found.', serverCode ?? 'NOT_FOUND')
+  if (status === 409) {
+    return makeError(
+      'CONFLICT',
+      'This form submission is no longer available.',
+      serverCode ?? 'SUBMISSION_ERASED',
+    )
+  }
+  if (status === 422) {
+    if (serverCode === 'INVALID_STATUS') {
+      return makeError(
+        'VALIDATION',
+        'This form has already been submitted and files can no longer be changed.',
+        'INVALID_STATUS',
+      )
+    }
+    return makeError('VALIDATION', serverMessage ?? 'Could not remove file.', serverCode)
+  }
+  if (status === 429) {
+    return makeError(
+      'VALIDATION',
+      'Too many requests. Please try again in a moment.',
+      serverCode ?? 'RATE_LIMITED',
+    )
+  }
+  return makeError('UNKNOWN', `Could not remove file (status ${status}).`, serverCode)
 }
 
 function normalizeLocaleTag(value: string): string {
@@ -505,14 +619,24 @@ export function createAnonymousRuntimeClient(
 
     async uploadAttachment(submissionId, fieldKey, file) {
       const formData = buildUploadForm(fieldKey, file)
-      const response = await apiCall<RunnerFileAttachmentRef>(
+      const response = await apiCall<RunnerFileAttachmentRef | ApiErrorPayload>(
         `/api/forms/public/submissions/${encodeURIComponent(submissionId)}/attachments`,
         { method: 'POST', headers: authHeaders(accessToken), body: formData },
       )
-      if (!response.ok || !response.result) {
-        throw uploadError(response.status)
+      if (!response.ok || !response.result || !isAttachmentRef(response.result)) {
+        throw uploadError(response.status, response.result)
       }
       return response.result
+    },
+
+    async deleteAttachment(submissionId, attachmentId) {
+      const response = await apiCall<{ id?: string; removed?: boolean } | ApiErrorPayload>(
+        `/api/forms/public/submissions/${encodeURIComponent(submissionId)}/attachments/${encodeURIComponent(attachmentId)}`,
+        { method: 'DELETE', headers: authHeaders(accessToken) },
+      )
+      if (!response.ok) {
+        throw deleteAttachmentError(response.status, response.result)
+      }
     },
 
     attachmentDownloadUrl(submissionId, attachmentId) {

@@ -26,6 +26,7 @@ import type { UploadScanner } from './upload-scanner'
 import {
   evaluateUploadGate,
   resolveMaxAttachmentsPerSubmission,
+  resolveMaxTotalAttachmentsPerSubmission,
   resolveMaxUploadBytes,
 } from './upload-validation'
 
@@ -110,14 +111,32 @@ export type ReadAttachmentResult = {
   bytes: Buffer
 }
 
+export type RemoveAttachmentArgs = Scope & {
+  submissionId: string
+  attachmentId: string
+  /**
+   * Optional field-level authorization guard evaluated inside the transaction
+   * against the resolved attachment's `fieldKey`. Returning `false` fails
+   * closed with `404 NOT_FOUND` so hidden/read-only fields are not enumerated.
+   */
+  canWriteField?: (fieldKey: string) => boolean
+}
+
+export type RemovedAttachment = {
+  id: string
+  fieldKey: string
+}
+
 export type AttachmentServiceOptions = {
   emFactory: () => EntityManager
   encryptionService: EncryptionService
   scanner: UploadScanner
   /** Override the env-resolved hard ceiling (tests). */
   hardCeilingBytes?: number
-  /** Override the env-resolved per-submission attachment cap (tests). */
+  /** Override the env-resolved per-submission active attachment cap (tests). */
   maxAttachmentsPerSubmission?: number
+  /** Override the env-resolved per-submission lifetime (active + removed) upload cap (tests). */
+  maxTotalAttachmentsPerSubmission?: number
 }
 
 export class AttachmentService {
@@ -126,6 +145,7 @@ export class AttachmentService {
   private readonly scanner: UploadScanner
   private readonly hardCeilingBytes: number
   private readonly maxAttachmentsPerSubmission: number
+  private readonly maxTotalAttachmentsPerSubmission: number
 
   constructor(options: AttachmentServiceOptions) {
     this.emFactory = options.emFactory
@@ -138,16 +158,58 @@ export class AttachmentService {
       && options.maxAttachmentsPerSubmission > 0
         ? Math.floor(options.maxAttachmentsPerSubmission)
         : resolveMaxAttachmentsPerSubmission(process.env)
+    this.maxTotalAttachmentsPerSubmission =
+      typeof options.maxTotalAttachmentsPerSubmission === 'number'
+      && Number.isFinite(options.maxTotalAttachmentsPerSubmission)
+      && options.maxTotalAttachmentsPerSubmission > 0
+        ? Math.max(Math.floor(options.maxTotalAttachmentsPerSubmission), this.maxAttachmentsPerSubmission)
+        : resolveMaxTotalAttachmentsPerSubmission(this.maxAttachmentsPerSubmission, process.env)
   }
 
   /**
    * Validates, scans, encrypts, and persists an upload. Returns the reference
-   * the renderer puts into the field value. The submission row is locked with
-   * `PESSIMISTIC_WRITE` so status checks and file-count caps serialize cleanly
-   * against concurrent submits and parallel uploads.
+   * the renderer puts into the field value.
+   *
+   * Pure-CPU upload validation, an unlocked pre-check, malware scanning, and
+   * encryption all execute BEFORE acquiring the `PESSIMISTIC_WRITE` row lock so
+   * invalid uploads and external AV/KMS I/O never hold a database lock. The
+   * transactional write then locks and refreshes the `FormSubmission` row
+   * inside a cleared IdentityMap (`{ clear: true }`) and re-verifies status and
+   * count caps atomically against concurrent submits and parallel uploads.
    */
   async storeUpload(args: StoreUploadArgs): Promise<StoredAttachment> {
+    const sizeBytes = args.bytes.length
+    const gate = evaluateUploadGate({
+      contentType: args.contentType,
+      sizeBytes,
+      accept: args.accept ?? null,
+      fieldMaxSizeBytes: args.fieldMaxSizeBytes ?? null,
+      hardCeilingBytes: this.hardCeilingBytes,
+    })
+    if (!gate.ok) {
+      throw new AttachmentServiceError(gate.code, gate.message, gate.status)
+    }
+
     const em = this.emFactory()
+    const prechecked = await this.findScopedSubmission(em, args)
+    this.assertSubmissionEditable(prechecked, 'upload')
+    await this.assertUploadCaps(em, prechecked, args)
+
+    const scan = await this.scanner.scan({
+      bytes: args.bytes,
+      contentType: args.contentType,
+      filename: args.filename,
+    })
+    if (!scan.clean) {
+      throw new AttachmentServiceError(
+        'SCAN_REJECTED',
+        scan.reason && scan.reason.length > 0 ? scan.reason : 'Upload rejected by malware scan.',
+        422,
+      )
+    }
+
+    const ciphertext = await this.encryption.encrypt(prechecked.organizationId, args.bytes)
+
     return em.transactional(async (trx) => {
       const submission = await trx.findOne(
         FormSubmission,
@@ -157,85 +219,14 @@ export class AttachmentService {
           tenantId: args.tenantId,
           deletedAt: null,
         },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       )
       if (!submission) {
         throw new AttachmentServiceError('NOT_FOUND', 'Submission not found.', 404)
       }
-      if (submission.erasedAt) {
-        throw new AttachmentServiceError(
-          'SUBMISSION_ERASED',
-          'Submission has been erased and cannot accept uploads.',
-          409,
-        )
-      }
-      if (!EDITABLE_SUBMISSION_STATUSES.has(submission.status)) {
-        const message =
-          submission.status === 'submitted'
-            ? 'Submission is already submitted — reopen it before uploading files.'
-            : submission.status === 'archived'
-              ? 'Submission is archived.'
-              : `Submission with status "${submission.status}" cannot accept uploads.`
-        throw new AttachmentServiceError('INVALID_STATUS', message, 422)
-      }
+      this.assertSubmissionEditable(submission, 'upload')
+      await this.assertUploadCaps(trx, submission, args)
 
-      const sizeBytes = args.bytes.length
-      const gate = evaluateUploadGate({
-        contentType: args.contentType,
-        sizeBytes,
-        accept: args.accept ?? null,
-        fieldMaxSizeBytes: args.fieldMaxSizeBytes ?? null,
-        hardCeilingBytes: this.hardCeilingBytes,
-      })
-      if (!gate.ok) {
-        throw new AttachmentServiceError(gate.code, gate.message, gate.status)
-      }
-
-      if (args.multiple !== true) {
-        const existingForField = await trx.count(FormAttachment, {
-          submissionId: submission.id,
-          organizationId: submission.organizationId,
-          fieldKey: args.fieldKey,
-          kind: 'user_upload',
-          removedAt: null,
-        })
-        if (existingForField >= 1) {
-          throw new AttachmentServiceError(
-            'TOO_MANY_FILES',
-            `Field "${args.fieldKey}" accepts only a single file.`,
-            422,
-          )
-        }
-      }
-
-      const existingForSubmission = await trx.count(FormAttachment, {
-        submissionId: submission.id,
-        organizationId: submission.organizationId,
-        kind: 'user_upload',
-        removedAt: null,
-      })
-      if (existingForSubmission >= this.maxAttachmentsPerSubmission) {
-        throw new AttachmentServiceError(
-          'TOO_MANY_FILES',
-          `Submission has reached the maximum of ${this.maxAttachmentsPerSubmission} uploaded files.`,
-          422,
-        )
-      }
-
-      const scan = await this.scanner.scan({
-        bytes: args.bytes,
-        contentType: args.contentType,
-        filename: args.filename,
-      })
-      if (!scan.clean) {
-        throw new AttachmentServiceError(
-          'SCAN_REJECTED',
-          scan.reason && scan.reason.length > 0 ? scan.reason : 'Upload rejected by malware scan.',
-          422,
-        )
-      }
-
-      const ciphertext = await this.encryption.encrypt(submission.organizationId, args.bytes)
       const attachment = trx.create(FormAttachment, {
         submissionId: submission.id,
         organizationId: submission.organizationId,
@@ -257,7 +248,137 @@ export class AttachmentService {
         contentType: args.contentType,
         sizeBytes,
       }
+    }, { clear: true })
+  }
+
+  /**
+   * Soft-removes an active `user_upload` attachment on an editable submission
+   * (`draft` or `reopened`), clearing `payloadInline` to release blob storage
+   * while preserving the metadata audit row (`removedAt`). Locks and refreshes
+   * the `FormSubmission` row inside a cleared transaction so removals serialize
+   * cleanly with concurrent submits and uploads.
+   */
+  async removeUpload(args: RemoveAttachmentArgs): Promise<RemovedAttachment> {
+    const em = this.emFactory()
+    return em.transactional(async (trx) => {
+      const submission = await trx.findOne(
+        FormSubmission,
+        {
+          id: args.submissionId,
+          organizationId: args.organizationId,
+          tenantId: args.tenantId,
+          deletedAt: null,
+        },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      if (!submission) {
+        throw new AttachmentServiceError('NOT_FOUND', 'Submission not found.', 404)
+      }
+      if (submission.erasedAt) {
+        throw new AttachmentServiceError(
+          'SUBMISSION_ERASED',
+          'Submission has been erased and cannot be modified.',
+          409,
+        )
+      }
+
+      const attachment = await trx.findOne(FormAttachment, {
+        id: args.attachmentId,
+        submissionId: submission.id,
+        organizationId: submission.organizationId,
+        kind: 'user_upload',
+        removedAt: null,
+      })
+      if (!attachment) {
+        throw new AttachmentServiceError('NOT_FOUND', 'Attachment not found.', 404)
+      }
+      if (args.canWriteField && !args.canWriteField(attachment.fieldKey)) {
+        throw new AttachmentServiceError('NOT_FOUND', 'Attachment not found.', 404)
+      }
+
+      this.assertSubmissionEditable(submission, 'modify')
+
+      attachment.removedAt = new Date()
+      attachment.payloadInline = null
+      await trx.flush()
+
+      return {
+        id: attachment.id,
+        fieldKey: attachment.fieldKey,
+      }
+    }, { clear: true })
+  }
+
+  private assertSubmissionEditable(submission: FormSubmission, action: 'upload' | 'modify'): void {
+    if (submission.erasedAt) {
+      throw new AttachmentServiceError(
+        'SUBMISSION_ERASED',
+        action === 'upload'
+          ? 'Submission has been erased and cannot accept uploads.'
+          : 'Submission has been erased and cannot be modified.',
+        409,
+      )
+    }
+    if (!EDITABLE_SUBMISSION_STATUSES.has(submission.status)) {
+      const verb = action === 'upload' ? 'uploading files' : 'modifying files'
+      const message =
+        submission.status === 'submitted'
+          ? `Submission is already submitted — reopen it before ${verb}.`
+          : submission.status === 'archived'
+            ? 'Submission is archived.'
+            : `Submission with status "${submission.status}" cannot accept ${action === 'upload' ? 'uploads' : 'changes'}.`
+      throw new AttachmentServiceError('INVALID_STATUS', message, 422)
+    }
+  }
+
+  private async assertUploadCaps(
+    em: EntityManager,
+    submission: FormSubmission,
+    args: Pick<StoreUploadArgs, 'fieldKey' | 'multiple'>,
+  ): Promise<void> {
+    if (args.multiple !== true) {
+      const existingForField = await em.count(FormAttachment, {
+        submissionId: submission.id,
+        organizationId: submission.organizationId,
+        fieldKey: args.fieldKey,
+        kind: 'user_upload',
+        removedAt: null,
+      })
+      if (existingForField >= 1) {
+        throw new AttachmentServiceError(
+          'TOO_MANY_FILES',
+          `Field "${args.fieldKey}" accepts only a single file.`,
+          422,
+        )
+      }
+    }
+
+    const existingForSubmission = await em.count(FormAttachment, {
+      submissionId: submission.id,
+      organizationId: submission.organizationId,
+      kind: 'user_upload',
+      removedAt: null,
     })
+    if (existingForSubmission >= this.maxAttachmentsPerSubmission) {
+      throw new AttachmentServiceError(
+        'TOO_MANY_FILES',
+        `Submission has reached the maximum of ${this.maxAttachmentsPerSubmission} uploaded files.`,
+        422,
+      )
+    }
+
+    const totalForSubmission = await em.count(FormAttachment, {
+      submissionId: submission.id,
+      organizationId: submission.organizationId,
+      kind: 'user_upload',
+    })
+    if (totalForSubmission >= this.maxTotalAttachmentsPerSubmission) {
+      throw new AttachmentServiceError(
+        'TOO_MANY_FILES',
+        `Submission has reached the lifetime upload limit of ${this.maxTotalAttachmentsPerSubmission} files.`,
+        422,
+      )
+    }
   }
 
   /**

@@ -15,6 +15,14 @@ export const DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024
  */
 export const DEFAULT_MAX_ATTACHMENTS_PER_SUBMISSION = 20
 
+/**
+ * Default multiplier for the lifetime (active + removed) `user_upload` row cap
+ * per submission when `FORMS_MAX_TOTAL_ATTACHMENTS_PER_SUBMISSION` is unset.
+ * Bounds metadata table growth under repeated upload + remove cycles while
+ * leaving ample headroom for normal file replacements.
+ */
+export const DEFAULT_MAX_TOTAL_ATTACHMENTS_MULTIPLIER = 5
+
 export type UploadGateInput = {
   contentType: string
   sizeBytes: number
@@ -54,6 +62,27 @@ export function resolveMaxAttachmentsPerSubmission(env: NodeJS.ProcessEnv = proc
   const parsed = Number.parseInt(raw.trim(), 10)
   if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_MAX_ATTACHMENTS_PER_SUBMISSION
   return parsed
+}
+
+/**
+ * Resolves the server-side lifetime cap on total `user_upload` rows (active
+ * plus soft-removed) per submission. Never lower than `activeCap` so callers
+ * can always fill up to the active cap.
+ */
+export function resolveMaxTotalAttachmentsPerSubmission(
+  activeCap: number,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const safeActive =
+    Number.isFinite(activeCap) && activeCap > 0
+      ? Math.floor(activeCap)
+      : DEFAULT_MAX_ATTACHMENTS_PER_SUBMISSION
+  const fallback = safeActive * DEFAULT_MAX_TOTAL_ATTACHMENTS_MULTIPLIER
+  const raw = env.FORMS_MAX_TOTAL_ATTACHMENTS_PER_SUBMISSION
+  if (typeof raw !== 'string' || raw.trim().length === 0) return fallback
+  const parsed = Number.parseInt(raw.trim(), 10)
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback
+  return Math.max(parsed, safeActive)
 }
 
 /**

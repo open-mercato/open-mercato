@@ -158,6 +158,8 @@ export type RunnerErrorCode =
 export type RunnerLoadError = {
   code: RunnerErrorCode
   message: string
+  /** Optional server domain error code (e.g. `TOO_MANY_FILES`, `INVALID_STATUS`). */
+  serverCode?: string
 }
 
 /**
@@ -183,6 +185,11 @@ export type RunnerAttachmentUploader = {
     fieldKey: string
     file: File
   }): Promise<RunnerFileAttachmentRef>
+  /** Soft-removes an uploaded attachment on the server before clearing the field ref. */
+  remove?(args: {
+    submissionId: string
+    attachmentId: string
+  }): Promise<void>
   downloadUrl(submissionId: string, attachmentId: string): string
 }
 

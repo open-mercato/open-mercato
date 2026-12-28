@@ -6,6 +6,7 @@ const parseUploadBody = jest.fn()
 const enforcePublicRateLimit = jest.fn(async () => null)
 const readUpload = jest.fn()
 const storeUpload = jest.fn()
+const removeUpload = jest.fn()
 const emFindOne = jest.fn()
 const ensureSnapshot = jest.fn()
 const readSnapshotForViewer = jest.fn()
@@ -52,7 +53,10 @@ jest.mock('../services/pdf-snapshot-service', () => {
 })
 
 import { POST as uploadAttachment } from '../api/public/submissions/[id]/attachments/route'
-import { GET as downloadAttachment } from '../api/public/submissions/[id]/attachments/[attachmentId]/route'
+import {
+  GET as downloadAttachment,
+  DELETE as deleteAttachment,
+} from '../api/public/submissions/[id]/attachments/[attachmentId]/route'
 import { GET as downloadPdf } from '../api/public/submissions/[id]/pdf/route'
 import { FormAttachment, FormSubmission, FormVersion } from '../data/entities'
 import { AttachmentServiceError } from '../services/attachment-service'
@@ -104,6 +108,10 @@ function downloadRequest(): Request {
   return new Request('http://test/api/forms/public/submissions/sub-1/attachments/attachment-1')
 }
 
+function deleteRequest(): Request {
+  return new Request('http://test/api/forms/public/submissions/sub-1/attachments/attachment-1', { method: 'DELETE' })
+}
+
 const principal = {
   source: 'token',
   principal: '00000000-0000-0000-0000-000000000004',
@@ -130,6 +138,7 @@ describe('Forms public attachment routes', () => {
       return null
     })
     storeUpload.mockResolvedValue({ id: 'attachment-1', filename: 'scan.png', contentType: 'image/png', sizeBytes: 4 })
+    removeUpload.mockResolvedValue({ id: 'attachment-1', fieldKey: 'public_scan' })
     readUpload.mockResolvedValue({
       id: 'attachment-1', filename: 'scan.png', contentType: 'image/png', sizeBytes: 4, bytes: Buffer.from('scan'),
     })
@@ -138,7 +147,7 @@ describe('Forms public attachment routes', () => {
         if (name === 'em') return { findOne: emFindOne }
         if (name === 'formVersionCompiler') return compiler
         if (name === 'formsRolePolicyService') return rolePolicy
-        if (name === 'formsAttachmentService') return { readUpload, storeUpload }
+        if (name === 'formsAttachmentService') return { readUpload, storeUpload, removeUpload }
         if (name === 'formsPdfSnapshotService') return { ensureSnapshot, readSnapshotForViewer }
         throw new Error(`[internal] unexpected dependency ${name}`)
       },
@@ -391,5 +400,40 @@ describe('Forms public attachment routes', () => {
       error: 'TOO_MANY_FILES',
       message: 'Field "public_scan" accepts only a single file.',
     })
+  })
+
+  it('soft-removes an attachment via DELETE with role write guard and maps status errors', async () => {
+    const ok = await deleteAttachment(deleteRequest() as never, {
+      params: { id: 'sub-1', attachmentId: 'attachment-1' },
+    })
+    expect(ok.status).toBe(200)
+    expect(await ok.json()).toEqual({ id: 'attachment-1', removed: true })
+    expect(removeUpload).toHaveBeenCalledWith(expect.objectContaining({
+      organizationId: principal.organizationId,
+      tenantId: principal.tenantId,
+      submissionId: 'sub-1',
+      attachmentId: 'attachment-1',
+      canWriteField: expect.any(Function),
+    }))
+    const canWriteField = removeUpload.mock.calls[0][0].canWriteField as (fieldKey: string) => boolean
+    expect(canWriteField('public_scan')).toBe(true)
+    expect(canWriteField('shared_scan')).toBe(false)
+    expect(canWriteField('private_scan')).toBe(false)
+
+    removeUpload.mockRejectedValueOnce(new AttachmentServiceError('INVALID_STATUS', 'Submission is already submitted.', 422))
+    const submitted = await deleteAttachment(deleteRequest() as never, {
+      params: { id: 'sub-1', attachmentId: 'attachment-1' },
+    })
+    expect(submitted.status).toBe(422)
+    expect(await submitted.json()).toEqual({
+      error: 'INVALID_STATUS',
+      message: 'Submission is already submitted.',
+    })
+
+    resolveRuntimePrincipal.mockResolvedValueOnce(null)
+    const unauth = await deleteAttachment(deleteRequest() as never, {
+      params: { id: 'sub-1', attachmentId: 'attachment-1' },
+    })
+    expect(unauth.status).toBe(401)
   })
 })

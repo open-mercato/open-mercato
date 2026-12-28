@@ -159,6 +159,10 @@ export function FormRunner(props: FormRunnerProps) {
     () => ({
       upload: ({ submissionId, fieldKey, file }) =>
         client.uploadAttachment(submissionId, fieldKey, file),
+      remove: client.deleteAttachment
+        ? ({ submissionId, attachmentId }) =>
+            client.deleteAttachment!(submissionId, attachmentId)
+        : undefined,
       downloadUrl: (submissionId, attachmentId) =>
         client.attachmentDownloadUrl(submissionId, attachmentId),
     }),

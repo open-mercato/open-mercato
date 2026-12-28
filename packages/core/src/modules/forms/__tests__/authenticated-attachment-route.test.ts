@@ -4,6 +4,7 @@ const createRequestContainer = jest.fn()
 const getCustomerAuthFromRequest = jest.fn()
 const parseUploadBody = jest.fn()
 const storeUpload = jest.fn()
+const removeUpload = jest.fn()
 const emFindOne = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -28,12 +29,14 @@ jest.mock('../api/attachment-helpers', () => {
 })
 
 import { POST as uploadAttachment } from '../api/form-submissions/[id]/attachments/route'
+import { DELETE as deleteAttachment } from '../api/form-submissions/[id]/attachments/[attachmentId]/route'
 import { FormSubmission, FormSubmissionActor, FormVersion } from '../data/entities'
 import { AttachmentServiceError } from '../services/attachment-service'
 import { FormVersionCompiler } from '../services/form-version-compiler'
 import { RolePolicyService } from '../services/role-policy-service'
 
 const submissionId = '00000000-0000-4000-8000-000000000010'
+const attachmentId = '00000000-0000-4000-8000-000000000020'
 const auth = {
   sub: '00000000-0000-4000-8000-000000000004',
   orgId: '00000000-0000-4000-8000-000000000001',
@@ -81,6 +84,10 @@ function uploadRequest(): Request {
   return new Request(`http://test/api/forms/form-submissions/${submissionId}/attachments`, { method: 'POST' })
 }
 
+function deleteRequest(subId = submissionId, attId = attachmentId): Request {
+  return new Request(`http://test/api/forms/form-submissions/${subId}/attachments/${attId}`, { method: 'DELETE' })
+}
+
 describe('Forms authenticated attachment upload route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
@@ -99,12 +106,13 @@ describe('Forms authenticated attachment upload route', () => {
       return null
     })
     storeUpload.mockResolvedValue({ id: 'attachment-1', filename: 'scan.png', contentType: 'image/png', sizeBytes: 4 })
+    removeUpload.mockResolvedValue({ id: attachmentId, fieldKey: 'public_scan' })
     createRequestContainer.mockResolvedValue({
       resolve: (name: string) => {
         if (name === 'em') return { findOne: emFindOne }
         if (name === 'formVersionCompiler') return new FormVersionCompiler()
         if (name === 'formsRolePolicyService') return new RolePolicyService()
-        if (name === 'formsAttachmentService') return { storeUpload }
+        if (name === 'formsAttachmentService') return { storeUpload, removeUpload }
         throw new Error(`[internal] unexpected dependency ${name}`)
       },
     })
@@ -184,5 +192,49 @@ describe('Forms authenticated attachment upload route', () => {
 
     expect(response.status).toBe(403)
     expect(storeUpload).not.toHaveBeenCalled()
+  })
+
+  it('DELETE soft-removes an attachment for an active actor with role write guard and validates UUIDs', async () => {
+    const ok = await deleteAttachment(deleteRequest() as never, {
+      params: { id: submissionId, attachmentId },
+    })
+    expect(ok.status).toBe(200)
+    expect(await ok.json()).toEqual({ id: attachmentId, removed: true })
+    expect(removeUpload).toHaveBeenCalledWith(expect.objectContaining({
+      organizationId: auth.orgId,
+      tenantId: auth.tenantId,
+      submissionId,
+      attachmentId,
+      canWriteField: expect.any(Function),
+    }))
+    const canWriteField = removeUpload.mock.calls[0][0].canWriteField as (fieldKey: string) => boolean
+    expect(canWriteField('public_scan')).toBe(true)
+    expect(canWriteField('shared_scan')).toBe(false)
+    expect(canWriteField('private_scan')).toBe(false)
+
+    // Invalid UUIDs fail closed with 404 before resolving container.
+    const badAtt = await deleteAttachment(deleteRequest(submissionId, 'not-a-uuid') as never, {
+      params: { id: submissionId, attachmentId: 'not-a-uuid' },
+    })
+    expect(badAtt.status).toBe(404)
+
+    // Non-actor caller is rejected with 403.
+    actorRow = null
+    const forbidden = await deleteAttachment(deleteRequest() as never, {
+      params: { id: submissionId, attachmentId },
+    })
+    expect(forbidden.status).toBe(403)
+
+    // Submitted status maps to 422 INVALID_STATUS.
+    actorRow = { role: 'patient' }
+    removeUpload.mockRejectedValueOnce(new AttachmentServiceError('INVALID_STATUS', 'Submission is already submitted.', 422))
+    const submitted = await deleteAttachment(deleteRequest() as never, {
+      params: { id: submissionId, attachmentId },
+    })
+    expect(submitted.status).toBe(422)
+    expect(await submitted.json()).toEqual({
+      error: 'INVALID_STATUS',
+      message: 'Submission is already submitted.',
+    })
   })
 })

@@ -490,11 +490,77 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+function resolveFileErrorMessage(
+  error: unknown,
+  action: 'upload' | 'remove',
+  t: ReturnType<typeof useT>,
+): string {
+  const record = error && typeof error === 'object' ? (error as Record<string, unknown>) : null
+  const serverCode = typeof record?.serverCode === 'string' ? record.serverCode : null
+  const code = typeof record?.code === 'string' ? record.code : null
+
+  if (serverCode === 'TOO_MANY_FILES') {
+    return t('forms.runner.file.too_many_files', {
+      fallback: 'The maximum number of files has been reached.',
+    })
+  }
+  if (serverCode === 'INVALID_STATUS') {
+    return t('forms.runner.file.invalid_status', {
+      fallback: 'This form has already been submitted and files can no longer be changed.',
+    })
+  }
+  if (serverCode === 'DISALLOWED_TYPE') {
+    return t('forms.runner.file.disallowed_type', {
+      fallback: 'The file type is not allowed.',
+    })
+  }
+  if (serverCode === 'SCAN_REJECTED') {
+    return t('forms.runner.file.scan_rejected', {
+      fallback: 'The file was rejected by the security scan.',
+    })
+  }
+  if (serverCode === 'EMPTY') {
+    return t('forms.runner.file.empty', {
+      fallback: 'The selected file is empty.',
+    })
+  }
+  if (serverCode === 'TOO_LARGE') {
+    return t('forms.runner.file.too_large', {
+      fallback: 'File is too large.',
+    })
+  }
+  if (serverCode === 'SUBMISSION_ERASED') {
+    return t('forms.runner.file.submission_erased', {
+      fallback: 'This form submission is no longer available.',
+    })
+  }
+  if (serverCode === 'RATE_LIMITED') {
+    return t('forms.runner.file.rate_limited', {
+      fallback: 'Too many requests. Please try again in a moment.',
+    })
+  }
+  if (code === 'UNAUTHORIZED') {
+    return t('forms.runner.file.unauthorized', {
+      fallback: 'Your session for this form has expired.',
+    })
+  }
+  if (error instanceof Error && error.message.length > 0) {
+    return error.message
+  }
+  if (typeof record?.message === 'string' && record.message.length > 0) {
+    return record.message
+  }
+  return action === 'remove'
+    ? t('forms.runner.file.remove_failed', { fallback: 'Could not remove file.' })
+    : t('forms.runner.file.upload_failed', { fallback: 'Upload failed.' })
+}
+
 export const FileRenderer: ComponentType<RunnerFieldRendererProps> = (props) => {
   const { value, onChange, disabled, fieldNode, uploader, submissionId, inputId } = props
   const t = useT()
   const inputRef = React.useRef<HTMLInputElement | null>(null)
   const [uploading, setUploading] = React.useState(false)
+  const [removingId, setRemovingId] = React.useState<string | null>(null)
   const [uploadError, setUploadError] = React.useState<string | null>(null)
 
   const allowMultiple = fieldNode['x-om-multiple'] === true
@@ -502,7 +568,8 @@ export const FileRenderer: ComponentType<RunnerFieldRendererProps> = (props) => 
   const maxSizeBytes =
     typeof fieldNode['x-om-max-size-bytes'] === 'number' ? (fieldNode['x-om-max-size-bytes'] as number) : null
   const refs = React.useMemo<FileAttachmentRef[]>(() => readFileRefs(value) ?? [], [value])
-  const canUpload = Boolean(uploader && submissionId) && !disabled && (allowMultiple || refs.length === 0)
+  const busy = uploading || removingId !== null
+  const canUpload = Boolean(uploader && submissionId) && !disabled && !busy && (allowMultiple || refs.length === 0)
 
   const handleFiles = React.useCallback(
     async (files: FileList | null) => {
@@ -526,11 +593,7 @@ export const FileRenderer: ComponentType<RunnerFieldRendererProps> = (props) => 
         }
         onChange(allowMultiple ? [...refs, ...uploaded] : uploaded)
       } catch (error) {
-        setUploadError(
-          error instanceof Error
-            ? error.message
-            : t('forms.runner.file.upload_failed', { fallback: 'Upload failed.' }),
-        )
+        setUploadError(resolveFileErrorMessage(error, 'upload', t))
       } finally {
         setUploading(false)
         if (inputRef.current) inputRef.current.value = ''
@@ -539,10 +602,34 @@ export const FileRenderer: ComponentType<RunnerFieldRendererProps> = (props) => 
     [allowMultiple, maxSizeBytes, onChange, props.field.key, refs, submissionId, t, uploader],
   )
 
-  const removeAt = (index: number) => {
-    const next = refs.filter((_, idx) => idx !== index)
-    onChange(next)
-  }
+  const removeAt = React.useCallback(
+    async (index: number) => {
+      const target = refs[index]
+      if (!target || uploading || removingId !== null) return
+      setUploadError(null)
+      if (uploader?.remove && submissionId) {
+        setRemovingId(target.id)
+        try {
+          await uploader.remove({ submissionId, attachmentId: target.id })
+        } catch (error) {
+          const code =
+            error && typeof error === 'object' && 'code' in error
+              ? String((error as { code: unknown }).code)
+              : null
+          // If the server already reports the attachment absent, clear the stale ref.
+          if (code !== 'NOT_FOUND') {
+            setUploadError(resolveFileErrorMessage(error, 'remove', t))
+            return
+          }
+        } finally {
+          setRemovingId(null)
+        }
+      }
+      const next = refs.filter((_, idx) => idx !== index)
+      onChange(next)
+    },
+    [onChange, refs, removingId, submissionId, t, uploader, uploading],
+  )
 
   return (
     <FieldShell {...props} sensitiveLabel={SENSITIVE_KEY}>
@@ -578,10 +665,17 @@ export const FileRenderer: ComponentType<RunnerFieldRendererProps> = (props) => 
                     type="button"
                     variant="ghost"
                     size="sm"
-                    onClick={() => removeAt(index)}
+                    disabled={busy}
+                    onClick={() => {
+                      void removeAt(index)
+                    }}
                     aria-label={t('forms.runner.file.remove', { fallback: 'Remove file' })}
                   >
-                    <X aria-hidden="true" className="h-4 w-4" />
+                    {removingId === ref.id ? (
+                      <Spinner className="h-4 w-4" />
+                    ) : (
+                      <X aria-hidden="true" className="h-4 w-4" />
+                    )}
                   </Button>
                 ) : null}
               </li>
@@ -593,7 +687,7 @@ export const FileRenderer: ComponentType<RunnerFieldRendererProps> = (props) => 
             type="button"
             variant="outline"
             size="sm"
-            disabled={uploading}
+            disabled={busy}
             onClick={() => inputRef.current?.click()}
           >
             {uploading ? (
