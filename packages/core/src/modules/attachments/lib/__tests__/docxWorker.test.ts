@@ -208,6 +208,19 @@ describe('docxWorker — isolated DOCX extraction runner', () => {
     expect((await bundledRunner.extractRawText(docx)).trim()).toBe('Quarterly Worker Report')
   }, REAL_WORKER_TEST_TIMEOUT_MS)
 
+  it('extracts DOCX when the host process uses main-thread-only V8 flags', async () => {
+    const previousExecArgv = process.execArgv
+    process.execArgv = [...previousExecArgv, '--max-old-space-size=256']
+    try {
+      const runner = createDocxExtractionRunner({ timeoutMs: REAL_WORKER_TIMEOUT_MS })
+      const docx = await buildMinimalDocx('Host memory flags preserve extraction')
+      expect((await runner.extractRawText(docx)).trim()).toBe('Host memory flags preserve extraction')
+      expect(await runner.convertToHtml(docx)).toContain('Host memory flags preserve extraction')
+    } finally {
+      process.execArgv = previousExecArgv
+    }
+  }, REAL_WORKER_TEST_TIMEOUT_MS)
+
   it('terminates a real CPU-bound worker after the timeout while main-thread timers keep firing', async () => {
     const runner = createDocxExtractionRunner(
       { timeoutMs: 150 },

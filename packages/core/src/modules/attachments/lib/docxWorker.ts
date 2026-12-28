@@ -194,7 +194,7 @@ function defaultWorkerFactory(
     workerData: input,
     transferList,
     resourceLimits: DOCX_WORKER_RESOURCE_LIMITS,
-    execArgv: process.execArgv.filter((arg) => !arg.startsWith('--input-type')),
+    execArgv: [],
   })
 }
 
