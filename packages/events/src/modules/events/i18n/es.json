@@ -1,4 +1,5 @@
 {
+  "events.errors.invalidQuery": "Parámetros de consulta no válidos",
   "events.optionalRequires.workflows": "Catálogo de eventos para disparadores de flujos de trabajo",
   "events.stream.transportUnavailable": "Transporte de eventos no disponible"
 }

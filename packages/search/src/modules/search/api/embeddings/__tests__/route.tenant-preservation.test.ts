@@ -62,10 +62,15 @@ describe('tenant embedding updates preserve the shared index', () => {
     const container = createContainer()
     container.register({
       moduleConfigService: asValue(service),
+      rbacService: asValue({
+        loadAcl: async () => ({ isSuperAdmin: false, organizations: null }),
+        resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+      }),
       commandOptimisticLockGuardService: asValue({ enforce: enforceRecordLock }),
       vectorDrivers: asValue([{ id: 'pgvector', getTableDimension, recreateWithDimension, count: async () => rows.get(tenantId)?.length ?? 0 }]),
       vectorEmbeddingService: asValue({ updateConfig }),
       em: asValue({
+        find: async () => [],
         transactional: async <T,>(callback: () => Promise<T>): Promise<T> => {
           const snapshot = new Map(configs)
           try {

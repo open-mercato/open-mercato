@@ -115,12 +115,13 @@ function buildHarness() {
     getReference: (_entity: unknown, id: unknown) => ({ id }),
   }
 
+  const emit = jest.fn(async () => undefined)
   const container = createContainer({ injectionMode: InjectionMode.PROXY })
   container.register({
     em: asValue(em),
     dataEngine: asValue({}),
     eventBus: asValue({
-      emit: async () => undefined,
+      emit,
       emitEvent: async () => undefined,
     }),
     salesCalculationService: asValue(new DefaultSalesCalculationService(null)),
@@ -141,7 +142,7 @@ function buildHarness() {
     organizationIds: [TEST_ORG_ID],
   }
 
-  return { createdOrders, createdLines, generatedNumbers, ctx }
+  return { createdOrders, createdLines, generatedNumbers, ctx, emit }
 }
 
 function buildInput(extra: Record<string, unknown> = {}) {
@@ -205,9 +206,9 @@ describe('sales.orders.create — deprecated payment ledger input (#4695)', () =
   }
 
   it('reports notification failures without failing direct order creation', async () => {
-    const { ctx } = buildHarness()
+    const { ctx, emit } = buildHarness()
     const failure = new Error('notification unavailable')
-    mockCreateForFeature.mockRejectedValueOnce(failure)
+    emit.mockRejectedValueOnce(failure)
 
     const { orderId } = await getHandler().execute(buildInput(), ctx)
 

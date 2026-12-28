@@ -1,4 +1,14 @@
-import { buildInboundExtraParticipants } from '../inbound-participants'
+import { buildInboundExtraParticipants, sameInboundRecipients } from '../inbound-participants'
+
+describe('sameInboundRecipients', () => {
+  it('ignores order and case but preserves the recipient role and multiplicity', () => {
+    const stored = { to: ['Zed@example.com', 'ann@example.com'], cc: ['team@example.com'] }
+    const replay = { to: [{ address: ' ANN@example.com ' }, 'zed@example.com'], cc: stored.cc }
+    expect(sameInboundRecipients(stored, replay)).toBe(true)
+    expect(sameInboundRecipients(stored, { ...replay, cc: [], bcc: stored.cc })).toBe(false)
+    expect(sameInboundRecipients(stored, { ...replay, cc: [...stored.cc, ...stored.cc] })).toBe(false)
+  })
+})
 
 describe('buildInboundExtraParticipants', () => {
   it('keeps extra To/CC and drops the sender and the channel mailbox', () => {

@@ -25,6 +25,7 @@
   "assisted_selling.errors.unauthorized": "Unauthorized",
   "assisted_selling.errors.unexpected": "Something went wrong. Try again.",
   "assisted_selling.errors.version_required": "Reload the conversation and try again.",
+  "assisted_selling.optionalRequires.customer_accounts": "Customer sign-in for identified buyer conversations",
   "assisted_selling.optionalRequires.scheduler": "Hourly idle-close and daily retention sweeps of selling conversations",
   "assisted_selling.participants.roleLabel.customer": "Customer",
   "assisted_selling.participants.roleLabel.formerTeamMember": "Former team member",

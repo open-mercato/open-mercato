@@ -10,6 +10,7 @@
   "query_index.errors.guardTargetChanged": "Eine Schutzprüfung für Änderungen kann das Ziel der Indexbereinigung nicht ändern.",
   "query_index.errors.invalidEntityType": "Der Parameter entityType ist ungültig.",
   "query_index.errors.missingEntityType": "Der Parameter entityType fehlt.",
+  "query_index.errors.organizationAccessDenied": "Zugriff auf Organisation verweigert.",
   "query_index.nav.queryIndexes": "Abfrageindizes",
   "query_index.table.actions.fulltextPurge": "Volltextsuche bereinigen",
   "query_index.table.actions.fulltextReindex": "Volltextsuche neu indizieren",

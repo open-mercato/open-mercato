@@ -17,6 +17,7 @@ import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { InboxSettings, InboxEmail } from '../../data/entities'
 import type { ResendInboundAttachment } from '../../data/validators'
 import { emailContentHash, legacyContentHash, parseAddressListField, parseInboundEmail, type ParsedEmail } from '../../lib/emailParser'
+import { resolveErrorTranslate } from '../../lib/errorTranslate'
 import { createInboundResendClient } from '../../lib/resendClient'
 import {
   reportInboundAttachmentError,
@@ -182,11 +183,6 @@ function authenticateWebhookHeaders(req: Request, rawBody: string):
   const svixId = req.headers.get('svix-id')
 
   if (customSig) {
-    const webhookSecret = process.env.INBOX_OPS_WEBHOOK_SECRET
-    if (!webhookSecret) {
-      logger.error('INBOX_OPS_WEBHOOK_SECRET not configured')
-      return { ok: false, response: NextResponse.json({ error: 'Service unavailable' }, { status: 503 }) }
-    }
     const timestamp = req.headers.get('x-webhook-timestamp') || ''
     // Cheap, secret-independent gate first: reject replayed/stale requests
     // before rate limiting or parsing. The HMAC itself is verified later,
@@ -233,7 +229,7 @@ function parseJsonObject(rawBody: string): Record<string, unknown> | null {
 export async function POST(req: Request) {
   const hasCustomSecret = Boolean(process.env.INBOX_OPS_WEBHOOK_SECRET)
   const hasResendSecret = Boolean(process.env.RESEND_WEBHOOK_SIGNING_SECRET)
-  if (!hasCustomSecret && !hasResendSecret) {
+  if (!hasCustomSecret && !hasResendSecret && !req.headers.get('x-webhook-signature')) {
     logger.error('Neither INBOX_OPS_WEBHOOK_SECRET nor RESEND_WEBHOOK_SIGNING_SECRET is configured')
     return NextResponse.json({ error: 'Service unavailable' }, { status: 503 })
   }
@@ -253,7 +249,12 @@ export async function POST(req: Request) {
     return verified.response
   }
 
+  if (verified.data.kind === 'custom' && !extractHmacHex(verified.data.signature)) {
+    const translate = await resolveErrorTranslate()
+    return NextResponse.json({ error: translate('inbox_ops.errors.invalidSignature', 'Invalid signature') }, { status: 400 })
+  }
   const container = await createRequestContainer()
+  const limiter = tryResolve<RateLimiterService>(container, 'rateLimiterService')
 
   let cache: CacheStrategy | null = null
   try {
@@ -268,7 +269,6 @@ export async function POST(req: Request) {
   const globalSecret = process.env.INBOX_OPS_WEBHOOK_SECRET || ''
   let admissionBucketKey = 'webhook:resend'
   if (verified.data.kind === 'custom') {
-    const limiter = tryResolve<RateLimiterService>(container, 'rateLimiterService')
     const clientIp = getClientIp(req, limiter?.trustProxyDepth)
     if (clientIp && isIP(clientIp)) {
       admissionBucketKey = `webhook:admission:custom:ip:${clientIp}`
@@ -283,7 +283,10 @@ export async function POST(req: Request) {
       admissionBucketKey = 'webhook:admission:custom:unverified'
     }
   }
-  const admissionRateCheck = await checkRateLimit(cache, admissionBucketKey)
+  const anonymous = admissionBucketKey === 'webhook:admission:custom:unverified'
+  const admissionRateCheck = anonymous
+    ? await checkRateLimit(cache, admissionBucketKey, undefined, { maxPerMinute: 300, maxPerHour: 3000, maxPerDay: 30000 }, limiter)
+    : await checkRateLimit(cache, admissionBucketKey, undefined, undefined, limiter)
   if (!admissionRateCheck.allowed) {
     return rateLimitedResponse(admissionRateCheck.retryAfterSeconds)
   }
@@ -293,9 +296,6 @@ export async function POST(req: Request) {
   let providerEmailId: string | null = null
 
   if (verified.data.kind === 'custom') {
-    if (!extractHmacHex(verified.data.signature)) {
-      return NextResponse.json({ error: 'Invalid signature' }, { status: 400 })
-    }
     const payload = parseJsonObject(rawBody)
     if (!payload) {
       return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
@@ -352,6 +352,14 @@ export async function POST(req: Request) {
 
   const recipients = [...new Set(parsedRecipients.map(({ email }) => email))]
 
+  if (anonymous) {
+    for (const recipient of recipients) {
+      const key = `webhook:admission:custom:inbox:${secretFingerprint(recipient.toLowerCase())}`
+      const allowed = await checkRateLimit(cache, key, undefined, undefined, limiter)
+      if (!allowed.allowed) return rateLimitedResponse(allowed.retryAfterSeconds)
+    }
+  }
+
   const rootEm = container.resolve('em') as EntityManager
   const em = rootEm.fork()
 
@@ -370,6 +378,10 @@ export async function POST(req: Request) {
   // behaves as an unauthenticated probe oracle.
   if (verified.data.kind === 'custom') {
     const inboxSecret = settings?.webhookSecret || ''
+    if (!inboxSecret && !globalSecret) {
+      const translate = await resolveErrorTranslate()
+      return NextResponse.json({ error: translate('inbox_ops.errors.serviceUnavailable', 'Service unavailable') }, { status: 503 })
+    }
     const acceptableSecrets = inboxSecret ? [inboxSecret] : [globalSecret]
     const signatureValid = verifyHmacAgainstAny(
       rawBody,
@@ -378,13 +390,14 @@ export async function POST(req: Request) {
       acceptableSecrets,
     )
     if (!signatureValid) {
-      return NextResponse.json({ error: 'Invalid signature' }, { status: 400 })
+      const translate = await resolveErrorTranslate()
+      return NextResponse.json({ error: translate('inbox_ops.errors.invalidSignature', 'Invalid signature') }, { status: 400 })
     }
 
     const verifiedBucketKey = settings
       ? `webhook:verified:custom:inbox:${settings.id}`
       : `webhook:verified:custom:${secretFingerprint(globalSecret)}`
-    const verifiedRateCheck = await checkRateLimit(cache, verifiedBucketKey, settings?.tenantId)
+    const verifiedRateCheck = await checkRateLimit(cache, verifiedBucketKey, settings?.tenantId, undefined, limiter)
     if (!verifiedRateCheck.allowed) {
       return rateLimitedResponse(verifiedRateCheck.retryAfterSeconds)
     }
@@ -403,6 +416,7 @@ export async function POST(req: Request) {
     cache,
     `webhook:tenant:${settings.tenantId}`,
     settings.tenantId,
+    undefined, limiter,
   )
   if (!tenantRateCheck.allowed) {
     return rateLimitedResponse(tenantRateCheck.retryAfterSeconds)

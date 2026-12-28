@@ -221,7 +221,7 @@ describe('GET /api/workflows/instances/[id]/steps', () => {
         id: testInstanceId,
         tenantId: testTenantId,
         organizationId: { $in: [testOrgId] },
-      })
+      }), undefined
     )
   })
 

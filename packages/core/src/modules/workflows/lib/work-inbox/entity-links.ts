@@ -17,6 +17,7 @@
  * `module.entity` (`resourceKind`). Both must resolve to the same target.
  */
 
+import { isSafeTaskCompletionHref } from '../task-completion'
 import {
   TASK_ENTITY_TYPE_ALIAS_GROUPS,
   normalizeTaskEntityTypeSpelling,
@@ -86,16 +87,6 @@ export function buildEntityRecordHref(
   return `${ENTITY_DETAIL_PATHS[canonical]}/${encodeURIComponent(entityId)}`
 }
 
-function isSameOriginPath(href: unknown): href is string {
-  return (
-    typeof href === 'string' &&
-    href.startsWith('/') &&
-    !href.startsWith('//') &&
-    !href.startsWith('/\\') &&
-    !/[\u0000-\u001f\s]/.test(href)
-  )
-}
-
 /**
  * Backend detail href for a bound record, including types whose owning module
  * registered a link builder (`registerTaskEntityLinkBuilders`).
@@ -122,7 +113,7 @@ export function resolveEntityRecordHref(
   if (!buildHref) return null
   try {
     const href = buildHref(entityId)
-    return isSameOriginPath(href) ? href : null
+    return isSafeTaskCompletionHref(href) ? href : null
   } catch (error) {
     getTelemetryRuntime()?.reportError(error, {
       module: 'workflows',

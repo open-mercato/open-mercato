@@ -15,12 +15,19 @@ import { isIsoDate } from '../lib/accountBalances'
 // behavior — specifically to gain that hook.
 const MONEY_PATTERN = /^\d+(\.\d{1,4})?$/
 const moneyStringSchema = z.string().refine((value) => MONEY_PATTERN.test(value), {
+  abort: true,
   message: 'Amount must be a non-negative decimal with at most 4 decimal places.',
   params: {
     i18nKey: 'ledger.errors.amountInvalidFormat',
     i18nFallback: 'Amount must be a non-negative decimal with at most 4 decimal places.',
   },
 })
+
+const accountingDateSchema = z.union([
+  z.date(),
+  z.iso.date(),
+  z.iso.datetime({ local: true, offset: true }),
+]).pipe(z.coerce.date())
 
 // Converts a `moneyStringSchema`-shaped decimal string (non-negative, at
 // most 4 fractional digits) to an exact integer count of ten-thousandths,
@@ -90,10 +97,10 @@ export const postJournalEntrySchema = z
     tenantId: z.uuid(),
     // Art. 23 ust. 2 Ustawy o rachunkowości — required on every entry (see
     // Design decisions). Server-sets `postedAt`; the caller never supplies it.
-    operationDate: z.coerce.date(),
+    operationDate: accountingDateSchema,
     documentType: z.string().max(100).nullable().optional(),
     documentNumber: z.string().max(200).nullable().optional(),
-    documentDate: z.coerce.date().nullable().optional(),
+    documentDate: accountingDateSchema.nullable().optional(),
     description: z.string().min(1).max(1000),
     type: z.enum(['NORMAL', 'OPENING', 'CLOSING']).optional(),
     currencyId: z.uuid(),
@@ -160,11 +167,11 @@ export const reverseJournalEntrySchema = z.object({
   organizationId: z.uuid(),
   tenantId: z.uuid(),
   journalEntryId: z.uuid(),
-  operationDate: z.coerce.date(),
+  operationDate: accountingDateSchema,
   description: z.string().min(1).max(1000).optional(),
   documentType: z.string().max(100).nullable().optional(),
   documentNumber: z.string().max(200).nullable().optional(),
-  documentDate: z.coerce.date().nullable().optional(),
+  documentDate: accountingDateSchema.nullable().optional(),
 })
 
 export type ReverseJournalEntryInput = z.infer<typeof reverseJournalEntrySchema>
@@ -176,8 +183,8 @@ export const createFiscalPeriodSchema = z
   .object({
     organizationId: z.uuid(),
     tenantId: z.uuid(),
-    startDate: z.coerce.date(),
-    endDate: z.coerce.date(),
+    startDate: accountingDateSchema,
+    endDate: accountingDateSchema,
   })
   .refine((data) => data.endDate.getTime() >= data.startDate.getTime(), {
     message: 'endDate must not be before startDate.',
@@ -194,7 +201,7 @@ export const generateFiscalPeriodsSchema = z
   .object({
     organizationId: z.uuid(),
     tenantId: z.uuid(),
-    startDate: z.coerce.date(),
+    startDate: accountingDateSchema,
   })
   .refine((data) => data.startDate.getUTCDate() === 1, {
     message: 'startDate must be the first day of a month.',

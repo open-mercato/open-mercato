@@ -3,6 +3,8 @@ import { after } from 'next/server'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 
 const mockRequestPasswordReset = jest.fn()
+const mockFindUsersByEmail = jest.fn()
+const mockFindUserByEmailAndTenant = jest.fn()
 const mockLoggerError = jest.fn()
 const mockReportError = jest.fn()
 const mockSendStaffCredentialEmail = jest.fn()
@@ -30,7 +32,11 @@ jest.mock('@open-mercato/shared/lib/logger', () => {
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
-    resolve: (name: string) => (name === 'authService' ? { requestPasswordReset: mockRequestPasswordReset } : null),
+    resolve: (name: string) => (name === 'authService' ? {
+      requestPasswordReset: mockRequestPasswordReset,
+      findUsersByEmail: mockFindUsersByEmail,
+      findUserByEmailAndTenant: mockFindUserByEmailAndTenant,
+    } : null),
   })),
 }))
 
@@ -46,6 +52,10 @@ jest.mock('@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail', () => 
 
 jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
   checkAuthRateLimit: jest.fn(async () => ({ error: null })),
+}))
+
+jest.mock('@open-mercato/core/modules/auth/lib/resetEmailBudget', () => ({
+  consumeStaffResetEmailBudget: jest.fn(async () => true),
 }))
 
 jest.mock('@open-mercato/core/modules/auth/events', () => ({
@@ -79,8 +89,12 @@ describe('POST /api/auth/reset — no tenant encryption key (D45)', () => {
     { email: 'existing@example.com', error: new Error('provider details including sensitive information'), code: 'auth.reset_failed' },
     { email: 'unknown@example.com', error: null, code: null },
   ])('keeps the generic response and reports deferred failures with safe diagnostics ($code)', async ({ email, error, code }) => {
-    if (error) mockRequestPasswordReset.mockRejectedValueOnce(error)
-    else mockRequestPasswordReset.mockResolvedValueOnce(null)
+    if (error) {
+      mockFindUsersByEmail.mockResolvedValueOnce([{ id: 'user-1', email }])
+      mockRequestPasswordReset.mockRejectedValueOnce(error)
+    } else {
+      mockFindUsersByEmail.mockResolvedValueOnce([])
+    }
 
     const response = await POST(resetRequest(email))
 
@@ -93,7 +107,8 @@ describe('POST /api/auth/reset — no tenant encryption key (D45)', () => {
     if (typeof callback !== 'function') throw new Error('Expected a reset callback')
     await callback()
 
-    expect(mockRequestPasswordReset).toHaveBeenCalledWith(email, undefined)
+    if (error) expect(mockRequestPasswordReset).toHaveBeenCalledWith(email, undefined)
+    else expect(mockRequestPasswordReset).not.toHaveBeenCalled()
     expect(mockSendStaffCredentialEmail).not.toHaveBeenCalled()
     if (code) {
       expect(mockLoggerError).toHaveBeenCalledWith('Password reset background work failed', { code })

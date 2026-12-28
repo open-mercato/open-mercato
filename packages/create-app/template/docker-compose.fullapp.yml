@@ -333,6 +333,9 @@ services:
   # it (the app container does on boot) before starting opencode, and restart
   # opencode after regenerating — it reads them once at startup.
   opencode:
+    # Read-only access to the transport key written by mcp-entrypoint.sh.
+    group_add:
+      - "54817"
     profiles:
       - agents
     # No local build: OpenCode is pre-installed in the published base image and
