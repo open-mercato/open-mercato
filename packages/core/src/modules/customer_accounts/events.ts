@@ -1,7 +1,14 @@
 import { createModuleEvents } from '@open-mercato/shared/modules/events'
 
 const events = [
-  { id: 'customer_accounts.user.created', label: 'Customer User Created', entity: 'user', category: 'crud', clientBroadcast: true },
+  {
+    id: 'customer_accounts.user.created',
+    label: 'Customer User Created',
+    entity: 'user',
+    category: 'crud',
+    clientBroadcast: true,
+    clientPayloadFields: ['id', 'tenantId', 'organizationId'],
+  },
   { id: 'customer_accounts.user.updated', label: 'Customer User Updated', entity: 'user', category: 'crud', portalBroadcast: true },
   { id: 'customer_accounts.user.deleted', label: 'Customer User Deleted', entity: 'user', category: 'crud' },
   { id: 'customer_accounts.user.crm_link_ambiguous', label: 'Multiple CRM People Match Customer User', entity: 'user', category: 'lifecycle' },
@@ -18,7 +25,14 @@ const events = [
   { id: 'customer_accounts.role.created', label: 'Customer Role Created', entity: 'role', category: 'crud' },
   { id: 'customer_accounts.role.updated', label: 'Customer Role Updated', entity: 'role', category: 'crud', portalBroadcast: true },
   { id: 'customer_accounts.role.deleted', label: 'Customer Role Deleted', entity: 'role', category: 'crud' },
-  { id: 'customer_accounts.user.invited', label: 'Customer User Invited', entity: 'user', category: 'lifecycle', clientBroadcast: true },
+  {
+    id: 'customer_accounts.user.invited',
+    label: 'Customer User Invited',
+    entity: 'user',
+    category: 'lifecycle',
+    clientBroadcast: true,
+    clientPayloadFields: ['invitationId', 'tenantId', 'organizationId'],
+  },
   { id: 'customer_accounts.invitation.accepted', label: 'Customer Invitation Accepted', category: 'lifecycle', clientBroadcast: true },
   { id: 'customer_accounts.invitation.cancelled', label: 'Customer Invitation Cancelled', category: 'lifecycle', clientBroadcast: true },
   { id: 'customer_accounts.password_reset.requested', label: 'Customer Password Reset Requested', category: 'lifecycle' },

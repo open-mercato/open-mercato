@@ -1675,7 +1675,15 @@ Signup and verification keep their existing response shapes, routes, and event I
 
 Invitation acceptance can retire an active, unverified registration that has never signed in within the invitation's organization. Acceptance creates a separate verified identity with the invitation's roles and scope. Verified, previously used, inactive, and other-organization accounts still conflict. Previously verified accounts retain their existing credentials.
 
+## Migration & Backward Compatibility for browser SSE event projection (#14661)
+
+`customer_accounts.user.created` and `customer_accounts.user.invited` now declare `clientPayloadFields` allowlists (`['id', 'tenantId', 'organizationId']` and `['invitationId', 'tenantId', 'organizationId']`) so browser SSE frames on `/api/events/stream` omit portal user `email` addresses and linked `customerEntityId` metadata from staff sessions lacking `customer_accounts.view`. Server-side event subscribers continue to receive the complete payload unchanged. Event IDs, routes, and database schema are unchanged. Retaining unprojected browser payloads across a bridge release would keep the personal-data leak exploitable; deprecation steps 1–3 are requested under the Emergency Security Exception in [the security exception record](../../../upgrade-notes/security-exceptions/2026-12-28-customer-accounts-browser-event-scoping.md) and [upgrade note](../../../upgrade-notes/unreleased/2026-12-28-customer-accounts-browser-event-scoping.md).
+
 ## Changelog
+
+### 2026-12-28 — Browser SSE payload projection for user creation and invitations (#14661)
+
+Added `clientPayloadFields` allowlists to `customer_accounts.user.created` and `customer_accounts.user.invited` so `/api/events/stream` delivers only scope and entity/invitation IDs to staff browsers while keeping full server-side subscriber payloads intact.
 
 ### 2026-12-14 — Reset link retirement on password changes (#12569)
 
