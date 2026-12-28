@@ -29,8 +29,12 @@ function makeEm() {
   return { em, calls }
 }
 
-function makeCtx(em: unknown) {
-  return { resolve: <T = unknown>(name: string): T => (name === 'em' ? (em as T) : (undefined as unknown as T)) }
+function makeCtx(em: object, reader: object | null = { resolveBuyerCustomerIds: async () => [] }) {
+  const dependencies: Record<string, unknown> = {
+    em: { ...em, transactional: (work: (transaction: object) => Promise<void>) => work(em) },
+    customerReferenceReader: reader,
+  }
+  return { resolve: <T = unknown>(name: string): T => dependencies[name] as T }
 }
 
 describe('sales reconcile subscribers on CRM delete', () => {
@@ -65,6 +69,67 @@ describe('sales reconcile subscribers on CRM delete', () => {
     expect(orderCall?.data).toEqual({ customerEntityId: null })
     expect(quoteCall?.where).toEqual({ customerEntityId: entityId, tenantId })
     expect(quoteCall?.data).toEqual({ customerEntityId: null })
+  })
+
+  test('clears only matching live references, including contacts on another customer’s document', async () => {
+    const { em, calls } = makeEm()
+    const scope = { tenantId: 'tenant', organizationId: 'org' }
+    const deletedAddressIds = ['billing', 'shipping']
+    const event = { ...scope, entityId: 'person', id: 'profile', deletedAddressIds }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      calls.length = 0
+      await reconcileOnCustomerDelete(event, makeCtx(em))
+      for (const document of [SalesOrder, SalesQuote]) {
+        expect(calls.filter(call => call.entity === document)).toEqual([
+          { entity: document, where: { ...scope, customerEntityId: 'person' }, data: { customerEntityId: null } },
+          { entity: document, where: { ...scope, customerContactId: 'profile' }, data: { customerContactId: null } },
+          { entity: document, where: { ...scope, billingAddressId: { $in: deletedAddressIds } }, data: { billingAddressId: null } },
+          { entity: document, where: { ...scope, shippingAddressId: { $in: deletedAddressIds } }, data: { shippingAddressId: null } },
+        ])
+      }
+    }
+  })
+
+  test('ignores a retried deletion after undo restored the person and their address IDs', async () => {
+    const { em, calls } = makeEm()
+    const scope = { tenantId: 'tenant', organizationId: 'org' }
+    const event = { ...scope, entityId: 'person', id: 'profile', deletedAddressIds: ['address'] }
+    const resolveBuyerCustomerIds = jest.fn().mockResolvedValueOnce([]).mockResolvedValueOnce(['person', 'company'])
+    const ctx = makeCtx(em, { resolveBuyerCustomerIds })
+    await reconcileOnCustomerDelete(event, ctx)
+    expect(calls).toHaveLength(8)
+    calls.length = 0
+    await reconcileOnCustomerDelete(event, ctx)
+    expect(resolveBuyerCustomerIds).toHaveBeenNthCalledWith(2, em, scope, 'person')
+    expect(calls).toHaveLength(0)
+  })
+
+  test('respects the trusted delivery scope and legacy customer readers', async () => {
+    const { em, calls } = makeEm()
+    const scope = { tenantId: 'tenant', organizationId: 'org' }
+    const resolveCustomerSnapshot = jest.fn().mockResolvedValue({ customer: { id: 'person' } })
+    const ctx = { ...makeCtx(em, { resolveCustomerSnapshot }), ...scope }
+    const event = { tenantId: scope.tenantId, entityId: 'person', id: 'profile' }
+    await reconcileOnCustomerDelete({ ...event, organizationId: 'other' }, ctx)
+    await reconcileOnCustomerDelete({ ...event, tenantId: 'other' }, ctx)
+    expect(resolveCustomerSnapshot).not.toHaveBeenCalled()
+    await reconcileOnCustomerDelete(event, ctx)
+    expect(resolveCustomerSnapshot).toHaveBeenCalledWith(em, scope, 'person')
+    expect(calls).toHaveLength(0)
+  })
+
+  test('does not clear references when the scoped customer read is unavailable', async () => {
+    const { em, calls } = makeEm()
+    const event = { tenantId: 'tenant', organizationId: 'org', entityId: 'person', id: 'profile' }
+    await reconcileOnCustomerDelete(event, makeCtx(em, null))
+    const resolveBuyerCustomerIds = jest.fn().mockRejectedValue(new Error('read failed'))
+    await expect(reconcileOnCustomerDelete(event, makeCtx(em, { resolveBuyerCustomerIds }))).rejects.toThrow('read failed')
+    expect(calls).toHaveLength(0)
+  })
+
+  test('propagates person cleanup failures for retry by the persistent subscriber', async () => {
+    const em = { nativeUpdate: jest.fn().mockRejectedValue(new Error('db down')) }
+    await expect(reconcileOnCustomerDelete({ tenantId: 'tenant', id: 'person' }, makeCtx(em))).rejects.toThrow('db down')
   })
 
   test('person delete falls back to payload.id when entityId is missing', async () => {

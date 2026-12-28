@@ -45,6 +45,8 @@ const SANDBOXED_FILE_ROUTE_SOURCES = [
   '/api/staff/portal/support-tickets/:ticketId/attachments',
   '/api/warranty_claims/portal/attachments',
   '/api/storage-providers/s3/download',
+  '/api/storage-providers/public/:path*',
+  '/api/storage-providers/:provider/objects/download',
 ]
 
 type SecurityHeadersOptions = {

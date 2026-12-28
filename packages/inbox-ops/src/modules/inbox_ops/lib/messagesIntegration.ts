@@ -1,5 +1,7 @@
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getRecipientUserIdsForFeature } from '@open-mercato/core/modules/notifications/lib/notificationRecipients'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -44,37 +46,21 @@ interface DraftReplyData {
 
 const SYSTEM_USER_ID = '00000000-0000-0000-0000-000000000000'
 
-/**
- * Resolve a real user ID to use as the message sender.
- * Tries to find the forwarding user by email in the auth users table,
- * then falls back to the first recipient (admin with proposals.view).
- * Last resort: SYSTEM_USER_ID (zero UUID).
- */
 export async function resolveMessageSenderUserId(
-  em: EntityManager,
-  forwardedByEmail: string,
-  recipientUserIds: string[],
-  scope: { tenantId: string; organizationId: string },
+  _em: EntityManager,
+  _forwardedByEmail: string,
+  _recipientUserIds: string[],
+  _scope: { tenantId: string; organizationId: string },
 ): Promise<string> {
-  try {
-    // users.email is a plaintext login field, not encrypted at field level,
-    // so findOneWithDecryption is unnecessary here.
-    const db = em.getKysely<any>() as any
-    const normalizedEmail = forwardedByEmail.trim().toLowerCase()
-    if (normalizedEmail) {
-      const row = await db
-        .selectFrom('users')
-        .select('id')
-        .where('email', '=', normalizedEmail)
-        .where('deleted_at', 'is', null)
-        .executeTakeFirst() as { id?: string } | undefined
-      if (row?.id) return row.id
-    }
-  } catch {
-    // User lookup failed — fall through
-  }
-  if (recipientUserIds.length > 0) return recipientUserIds[0]
   return SYSTEM_USER_ID
+}
+
+async function resolveMessageRecipients(em: EntityManager, ctx: MessagesIntegrationContext) {
+  const feature = 'inbox_ops.proposals.view'
+  const candidates = await getRecipientUserIdsForFeature(em.getKysely(), ctx.scope.tenantId, feature)
+  if (candidates.length === 0) return []
+  const rbac = ctx.container.resolve<RbacService>('rbacService')
+  return rbac.filterUsersByOrganizationFeatures(candidates, ctx.scope, [feature])
 }
 
 function resolveCommandBus(container: ResolverLike): CommandBus | null {
@@ -104,19 +90,14 @@ export async function createMessageRecordForEmail(
     if (!commandBus) return null
 
     const em = ctx.container.resolve('em') as EntityManager
-    const db = em.getKysely<any>()
-    const recipientUserIds = await getRecipientUserIdsForFeature(
-      db, ctx.scope.tenantId, 'inbox_ops.proposals.view',
-    )
+    const recipientUserIds = await resolveMessageRecipients(em, ctx)
+    if (recipientUserIds.length === 0) return null
 
     const recipients = recipientUserIds.map((userId) => ({ userId, type: 'to' as const }))
     // Use rawText (full thread) instead of cleanedText (stripped quotes) so
     // the Messages module preserves the complete email conversation.
     const bodyText = email.rawText || email.cleanedText || ''
 
-    // Resolve a real user as sender — prefer the forwarding user, fall back
-    // to the first recipient (admin with proposals.view feature) so the
-    // Messages UI can display an actual user name instead of the zero UUID.
     const senderUserId = await resolveMessageSenderUserId(
       em, email.forwardedByAddress, recipientUserIds, ctx.scope,
     )
@@ -124,7 +105,8 @@ export async function createMessageRecordForEmail(
     const { result } = await commandBus.execute('messages.messages.compose', {
       input: {
         type: 'inbox_ops.email',
-        visibility: recipients.length > 0 ? 'internal' as const : 'public' as const,
+        visibility: 'internal' as const,
+        idempotencyKey: `inbox_ops:email:${email.id}`,
         sourceEntityType: 'inbox_ops:inbox_email',
         sourceEntityId: email.id,
         externalEmail: email.forwardedByAddress,
@@ -161,6 +143,7 @@ export async function createMessageRecordForEmail(
     const messageId = (result as { id: string })?.id ?? null
     return messageId
   } catch (err) {
+    reportTelemetryError(err, { module: 'inbox_ops', code: 'inbox_ops.message_compose_failed' })
     logger.error('Failed to create message record for email', { err })
     return null
   }
@@ -176,10 +159,7 @@ export async function createMessageRecordForReply(
     if (!commandBus) return null
 
     const em = ctx.container.resolve('em') as EntityManager
-    const db = em.getKysely<any>()
-    const recipientUserIds = await getRecipientUserIdsForFeature(
-      db, ctx.scope.tenantId, 'inbox_ops.proposals.view',
-    )
+    const recipientUserIds = await resolveMessageRecipients(em, ctx)
     if (recipientUserIds.length === 0) return null
 
     const recipients = recipientUserIds.map((userId) => ({ userId, type: 'to' as const }))
@@ -225,6 +205,7 @@ export async function createMessageRecordForReply(
     if (!messageId) return null
     return { messageId }
   } catch (err) {
+    reportTelemetryError(err, { module: 'inbox_ops', code: 'inbox_ops.message_compose_failed' })
     logger.error('Failed to create reply message record', { err })
     return null
   }

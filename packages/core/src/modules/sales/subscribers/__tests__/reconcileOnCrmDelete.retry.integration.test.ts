@@ -100,7 +100,7 @@ describeWithPostgres('sales CRM delete cleanup retries & tenant scoping (real Po
     return queue!.process(async (job, jobCtx) => {
       observedAttempts.push({ jobId: job.id, attemptNumber: jobCtx.attemptNumber })
       const realEm = rootEm()
-      const guardedEm = new Proxy(realEm, {
+      const wrapEm = (sourceEm: EntityManager): EntityManager => new Proxy(sourceEm, {
         get(target, prop, receiver) {
           if (prop === 'nativeUpdate') {
             return async (...args: Parameters<EntityManager['nativeUpdate']>) => {
@@ -111,10 +111,15 @@ describeWithPostgres('sales CRM delete cleanup retries & tenant scoping (real Po
               return target.nativeUpdate(...args)
             }
           }
+          if (prop === 'transactional') {
+            return async (cb: (tx: EntityManager) => Promise<unknown>, options?: unknown) =>
+              target.transactional((tx) => cb(wrapEm(tx)), options as never)
+          }
           const value = Reflect.get(target, prop, receiver)
           return typeof value === 'function' ? value.bind(target) : value
         },
       })
+      const guardedEm = wrapEm(realEm)
       const ctx = {
         resolve: <T,>(name: string): T => {
           if (name === 'em') return guardedEm as T

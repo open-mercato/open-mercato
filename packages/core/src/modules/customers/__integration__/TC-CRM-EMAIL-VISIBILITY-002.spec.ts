@@ -22,8 +22,9 @@ import {
   seedConnectedChannel,
 } from '@open-mercato/core/modules/core/__integration__/helpers/communicationChannelsFixtures';
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue';
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures';
 
-export const integrationMeta = { dependsOnModules: ['communication_channels'] }
+export const integrationMeta = { dependsOnModules: ['communication_channels', 'messages'] }
 
 /**
  * TC-CRM-EMAIL-VISIBILITY-002: per-email visibility on the Person Emails tab
@@ -145,6 +146,8 @@ async function composeAndResolveLinkId(
 }
 
 test.describe('TC-CRM-EMAIL-VISIBILITY-002: per-email visibility on /email-threads', () => {
+  useRaisedExternalEmailBudget();
+
   test(
     'shared emails appear for teammates; private emails are author-only (no admin bypass)',
     async ({ request }) => {
