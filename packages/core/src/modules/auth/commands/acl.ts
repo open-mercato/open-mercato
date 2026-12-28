@@ -552,7 +552,7 @@ const updateUserAclCommand = createAclUpdateCommand<UserAclUpdateInput>({
   },
   invalidate: async ({ ctx, input }) => {
     const rbacService = ctx.container.resolve('rbacService') as RbacService
-    await rbacService.invalidateUserCache(input.userId)
+    await rbacService.invalidateUserCache(input.userId, input.tenantId)
     await deleteCacheTags(ctx, [`rbac:user:${input.userId}`])
     await pruneChannelInboxStatesAfterAclChange(ctx, input.tenantId, input.userId)
   },

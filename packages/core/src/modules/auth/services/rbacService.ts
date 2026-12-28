@@ -588,7 +588,7 @@ export class RbacService {
    * 
    * @param userId - The ID of the user whose cache should be invalidated
    */
-  async invalidateUserCache(userId: string): Promise<void> {
+  async invalidateUserCache(userId: string, tenantId?: string): Promise<void> {
     invalidateStaffAuth(userId)
     this.globalSuperAdminCache.delete(userId)
     // Also drop the directory OrganizationScope cache for this user. That scope's
@@ -596,7 +596,10 @@ export class RbacService {
     // permission change that invalidates the RBAC cache must invalidate the
     // resolved scope too. This is the missing `org-scope:user:*` caller required
     // before the cross-request scope TTL can be safely enabled (issue #2259).
-    await this.deleteCacheByTags([this.getUserTag(userId), buildOrgScopeUserCacheTag(userId)])
+    await this.deleteCacheByTags(
+      [this.getUserTag(userId), buildOrgScopeUserCacheTag(userId)],
+      tenantId ? [tenantId] : undefined,
+    )
   }
 
   /**

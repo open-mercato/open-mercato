@@ -90,7 +90,7 @@ describe('auth ACL audit commands', () => {
     removed: AclRow[]
     calls: { begin: number; commit: number; rollback: number; flush: number; actorAclLoads: number }
     invalidatedTenants: string[]
-    invalidatedUsers: string[]
+    invalidatedUsers: Array<{ userId: string; tenantId: string }>
     deletedTags: string[]
     order: string[]
     findOneFilters: unknown[]
@@ -126,7 +126,7 @@ describe('auth ACL audit commands', () => {
     const removed: AclRow[] = []
     const calls = { begin: 0, commit: 0, rollback: 0, flush: 0, actorAclLoads: 0 }
     const invalidatedTenants: string[] = []
-    const invalidatedUsers: string[] = []
+    const invalidatedUsers: Array<{ userId: string; tenantId: string }> = []
     const deletedTags: string[] = []
     const prunedChannelStates: Array<{ tenantId: string; userId?: string }> = []
     const order: string[] = []
@@ -207,9 +207,9 @@ describe('auth ACL audit commands', () => {
         invalidatedTenants.push(id)
         order.push('invalidateTenant')
       },
-      invalidateUserCache: async (id: string) => {
+      invalidateUserCache: async (id: string, targetTenantId: string) => {
         if (options.failInvalidate) throw new Error('cache adapter unavailable')
-        invalidatedUsers.push(id)
+        invalidatedUsers.push({ userId: id, tenantId: targetTenantId })
         order.push('invalidateUser')
       },
     }
@@ -733,7 +733,7 @@ describe('auth ACL audit commands', () => {
       const harness = makeHarness(null)
       await userHandler().execute(userInput, harness.ctx)
 
-      expect(harness.invalidatedUsers).toEqual([userId])
+      expect(harness.invalidatedUsers).toEqual([{ userId, tenantId }])
       expect(harness.deletedTags).toEqual([`rbac:user:${userId}`])
       expect(harness.order).toEqual(['commit', 'invalidateUser', 'deleteByTags'])
     })
