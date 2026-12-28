@@ -75,6 +75,8 @@ type MdastNodeLike = {
   type: string
   name?: string | null
   value?: string
+  url?: string
+  alt?: string | null
   attributes?: MdxJsxAnyAttribute[]
   children?: MdastNodeLike[]
 }
@@ -93,7 +95,11 @@ const ALLOWED_HTML_FORMATTING_TOKENS = new Set([
   '</sub>',
 ])
 const ALLOWED_IMAGE_ATTRIBUTES = new Set(['src', 'alt', 'title', 'width', 'height'])
-const DIMENSION_ATTRIBUTE_PATTERN = /^\d+(?:\.\d+)?(?:px)?$/i
+const MAX_IMAGE_DIMENSION_PX = 10_000
+const DIMENSION_ATTRIBUTE_PATTERN = /^(\d+)(?:px)?$/i
+const UNSAFE_IMAGE_SRC_CHARS_PATTERN = /[\u0000-\u001f\u007f\s"'<>`\\]/
+const SAFE_DATA_IMAGE_PATTERN = /^data:image\/(png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)[;,]/i
+const ALLOWED_LINK_SCHEMES = new Set(['http', 'https', 'mailto', 'tel'])
 const VOID_HTML_TAGS = new Set([
   'area',
   'base',
@@ -130,44 +136,66 @@ const FLOW_CONTAINER_TYPES = new Set([
   'footnoteDefinition',
 ])
 
+function extractSchemeBeforeDelimiters(trimmedUrl: string): string | null {
+  const colonIndex = trimmedUrl.indexOf(':')
+  if (colonIndex === -1) return null
+  const prefix = trimmedUrl.slice(0, colonIndex)
+  if (/[/?#]/.test(prefix)) return null
+  return prefix.toLowerCase()
+}
+
 function isSafeImageSrc(rawSrc: string): boolean {
   const trimmed = rawSrc.trim()
   if (!trimmed) return false
-  const normalized = trimmed.replace(/[\u0000-\u001f\u007f\s]+/g, '').toLowerCase()
-  if (/^(javascript|vbscript|file):/.test(normalized)) return false
-  if (
-    normalized.startsWith('data:')
-    && !/^data:image\/(png|jpe?g|gif|webp|avif|bmp|ico)[;,]/.test(normalized)
-  ) {
-    return false
-  }
-  return true
+  if (UNSAFE_IMAGE_SRC_CHARS_PATTERN.test(trimmed)) return false
+  const scheme = extractSchemeBeforeDelimiters(trimmed)
+  if (scheme === null) return true
+  if (scheme === 'http' || scheme === 'https') return true
+  if (scheme === 'data') return SAFE_DATA_IMAGE_PATTERN.test(trimmed)
+  return false
+}
+
+function isSafeLinkHref(rawHref: string): boolean {
+  const trimmed = rawHref.trim()
+  if (!trimmed) return true
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return false
+  const scheme = extractSchemeBeforeDelimiters(trimmed)
+  if (scheme === null) return true
+  return ALLOWED_LINK_SCHEMES.has(scheme)
 }
 
 function filterSafeImageAttributes(attributes: MdxJsxAnyAttribute[] | undefined): MdxJsxAttribute[] | null {
   if (!attributes) return null
   const filtered: MdxJsxAttribute[] = []
-  let hasValidSrc = false
+  const seenAttributes = new Set<string>()
 
   for (const attr of attributes) {
-    if (attr.type !== 'mdxJsxAttribute' || typeof attr.value !== 'string') continue
-    if (!ALLOWED_IMAGE_ATTRIBUTES.has(attr.name)) continue
+    if (attr.type !== 'mdxJsxAttribute') continue
     if (attr.name === 'src') {
-      if (!isSafeImageSrc(attr.value)) return null
-      hasValidSrc = true
-      filtered.push({ type: 'mdxJsxAttribute', name: 'src', value: attr.value })
+      if (typeof attr.value !== 'string' || seenAttributes.has('src')) return null
+      const trimmedSrc = attr.value.trim()
+      if (!isSafeImageSrc(trimmedSrc)) return null
+      seenAttributes.add('src')
+      filtered.push({ type: 'mdxJsxAttribute', name: 'src', value: trimmedSrc })
       continue
     }
+    if (typeof attr.value !== 'string') continue
+    if (!ALLOWED_IMAGE_ATTRIBUTES.has(attr.name) || seenAttributes.has(attr.name)) continue
     if (attr.name === 'width' || attr.name === 'height') {
       const trimmed = attr.value.trim()
-      if (!DIMENSION_ATTRIBUTE_PATTERN.test(trimmed)) continue
-      filtered.push({ type: 'mdxJsxAttribute', name: attr.name, value: trimmed })
+      const match = DIMENSION_ATTRIBUTE_PATTERN.exec(trimmed)
+      if (!match) continue
+      const parsed = Number.parseInt(match[1], 10)
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > MAX_IMAGE_DIMENSION_PX) continue
+      seenAttributes.add(attr.name)
+      filtered.push({ type: 'mdxJsxAttribute', name: attr.name, value: String(parsed) })
       continue
     }
+    seenAttributes.add(attr.name)
     filtered.push({ type: 'mdxJsxAttribute', name: attr.name, value: attr.value })
   }
 
-  return hasValidSrc ? filtered : null
+  return seenAttributes.has('src') ? filtered : null
 }
 
 function formatJsxAttribute(attr: MdxJsxAnyAttribute): string {
@@ -254,7 +282,50 @@ function wrapPhrasingRunsInParagraphs(nodes: MdastNodeLike[]): MdastNodeLike[] {
   return result
 }
 
+function flattenToPhrasing(nodes: MdastNodeLike[]): MdastNodeLike[] {
+  const flattened: MdastNodeLike[] = []
+  for (const node of nodes) {
+    if (node.type === 'paragraph' && Array.isArray(node.children)) {
+      flattened.push(...flattenToPhrasing(node.children))
+    } else {
+      flattened.push(node)
+    }
+  }
+  return flattened
+}
+
 function transformNode(node: MdastNodeLike, context: AstContext): MdastNodeLike[] {
+  if (node.type === 'image') {
+    const rawUrl = typeof node.url === 'string' ? node.url : ''
+    if (!isSafeImageSrc(rawUrl)) {
+      const rawAlt = typeof node.alt === 'string' ? node.alt : ''
+      const textNode: MdastNodeLike = { type: 'text', value: `![${rawAlt}](${rawUrl})` }
+      return context === 'flow' ? [{ type: 'paragraph', children: [textNode] }] : [textNode]
+    }
+    return [{ ...node, url: rawUrl.trim() }]
+  }
+
+  if (node.type === 'link') {
+    const rawUrl = typeof node.url === 'string' ? node.url : ''
+    const rawChildren = Array.isArray(node.children) ? node.children : []
+    const transformedChildren = transformChildren(rawChildren, 'phrasing')
+    if (!isSafeLinkHref(rawUrl)) {
+      const parts: MdastNodeLike[] = [
+        { type: 'text', value: '[' },
+        ...transformedChildren,
+        { type: 'text', value: `](${rawUrl})` },
+      ]
+      return context === 'flow'
+        ? [{ type: 'paragraph', children: mergeAdjacentTextNodes(parts) }]
+        : mergeAdjacentTextNodes(parts)
+    }
+    return [{
+      ...node,
+      url: rawUrl.trim(),
+      children: transformedChildren,
+    }]
+  }
+
   if (node.type === 'html') {
     const rawHtml = typeof node.value === 'string' ? node.value : ''
     if (context === 'phrasing' && ALLOWED_HTML_FORMATTING_TOKENS.has(rawHtml)) {
@@ -300,7 +371,9 @@ function transformNode(node: MdastNodeLike, context: AstContext): MdastNodeLike[
     }
 
     const childContext: AstContext = node.type === 'mdxJsxFlowElement' && context === 'flow' ? 'flow' : 'phrasing'
-    const transformedChildren = transformChildren(rawChildren, childContext)
+    const transformedChildren = childContext === 'phrasing'
+      ? flattenToPhrasing(transformChildren(rawChildren, 'phrasing'))
+      : transformChildren(rawChildren, 'flow')
     const openingText: MdastNodeLike = {
       type: 'text',
       value: formatOpeningTag(node.name, node.attributes),

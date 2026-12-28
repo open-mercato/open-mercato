@@ -389,7 +389,7 @@ describe('showHtmlAsText', () => {
             { type: 'mdxJsxAttribute', name: 'alt', value: 'Logo' },
             { type: 'mdxJsxAttribute', name: 'title', value: 'Brand' },
             { type: 'mdxJsxAttribute', name: 'width', value: '120' },
-            { type: 'mdxJsxAttribute', name: 'height', value: '40px' },
+            { type: 'mdxJsxAttribute', name: 'height', value: '40' },
           ],
           children: [],
         },
@@ -404,6 +404,154 @@ describe('showHtmlAsText', () => {
         {
           type: 'paragraph',
           children: [{ type: 'text', value: '<img alt="No source" />' }],
+        },
+      ],
+    })
+  })
+
+  it('neutralizes img attribute/tag breakout payloads, duplicate/expression src, and out-of-range dimensions', () => {
+    const result = runTransform({
+      type: 'root',
+      children: [
+        {
+          type: 'mdxJsxFlowElement',
+          name: 'img',
+          attributes: [
+            { type: 'mdxJsxAttribute', name: 'src', value: '/a.png" style="position:fixed;inset:0' },
+            { type: 'mdxJsxAttribute', name: 'width', value: '100' },
+          ],
+          children: [],
+        },
+        {
+          type: 'mdxJsxFlowElement',
+          name: 'img',
+          attributes: [
+            { type: 'mdxJsxAttribute', name: 'src', value: '/a.png" /><iframe srcdoc="x"></iframe><img x="' },
+            { type: 'mdxJsxAttribute', name: 'width', value: '100' },
+          ],
+          children: [],
+        },
+        {
+          type: 'mdxJsxFlowElement',
+          name: 'img',
+          attributes: [
+            {
+              type: 'mdxJsxAttribute',
+              name: 'src',
+              value: { type: 'mdxJsxAttributeValueExpression', value: 'evil' },
+            },
+            { type: 'mdxJsxAttribute', name: 'src', value: '/ok.png' },
+          ],
+          children: [],
+        },
+        {
+          type: 'mdxJsxFlowElement',
+          name: 'img',
+          attributes: [
+            { type: 'mdxJsxAttribute', name: 'src', value: '/first.png' },
+            { type: 'mdxJsxAttribute', name: 'src', value: '/second.png' },
+          ],
+          children: [],
+        },
+        {
+          type: 'mdxJsxFlowElement',
+          name: 'img',
+          attributes: [
+            { type: 'mdxJsxAttribute', name: 'src', value: '  data:image/x-icon;base64,AAAB  ' },
+            { type: 'mdxJsxAttribute', name: 'width', value: '0' },
+            { type: 'mdxJsxAttribute', name: 'height', value: '999999' },
+            { type: 'mdxJsxAttribute', name: 'alt', value: 'First alt' },
+            { type: 'mdxJsxAttribute', name: 'alt', value: 'Duplicate alt' },
+          ],
+          children: [],
+        },
+        {
+          type: 'mdxJsxFlowElement',
+          name: 'img',
+          attributes: [
+            { type: 'mdxJsxAttribute', name: 'src', value: 'data:image/svg+xml,<svg onload=alert(1)>' },
+          ],
+          children: [],
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      type: 'root',
+      children: [
+        {
+          type: 'paragraph',
+          children: [{ type: 'text', value: '<img src=\'/a.png" style="position:fixed;inset:0\' width="100" />' }],
+        },
+        {
+          type: 'paragraph',
+          children: [{ type: 'text', value: '<img src=\'/a.png" /><iframe srcdoc="x"></iframe><img x="\' width="100" />' }],
+        },
+        {
+          type: 'paragraph',
+          children: [{ type: 'text', value: '<img src={evil} src="/ok.png" />' }],
+        },
+        {
+          type: 'paragraph',
+          children: [{ type: 'text', value: '<img src="/first.png" src="/second.png" />' }],
+        },
+        {
+          type: 'mdxJsxFlowElement',
+          name: 'img',
+          attributes: [
+            { type: 'mdxJsxAttribute', name: 'src', value: 'data:image/x-icon;base64,AAAB' },
+            { type: 'mdxJsxAttribute', name: 'alt', value: 'First alt' },
+          ],
+          children: [],
+        },
+        {
+          type: 'paragraph',
+          children: [{ type: 'text', value: '<img src="data:image/svg+xml,<svg onload=alert(1)>" />' }],
+        },
+      ],
+    })
+  })
+
+  it('neutralizes unsafe Markdown image and link nodes while preserving safe URLs', () => {
+    const result = runTransform({
+      type: 'root',
+      children: [
+        {
+          type: 'paragraph',
+          children: [
+            { type: 'image', alt: 'Breakout', url: '/a.png" style="position:fixed' },
+            { type: 'text', value: ' ' },
+            { type: 'image', alt: 'Safe', url: ' https://example.com/a.png ' },
+            { type: 'text', value: ' ' },
+            { type: 'link', url: 'javascript:alert(1)', children: [{ type: 'text', value: 'BadJs' }] },
+            { type: 'text', value: ' ' },
+            { type: 'link', url: 'data:text/html,hi', children: [{ type: 'text', value: 'BadData' }] },
+            { type: 'text', value: ' ' },
+            { type: 'link', url: 'https://example.com/docs', children: [{ type: 'text', value: 'Docs' }] },
+            { type: 'text', value: ' ' },
+            { type: 'link', url: 'mailto:support@example.com', children: [{ type: 'text', value: 'Email' }] },
+            { type: 'text', value: ' ' },
+            { type: 'link', url: '/backend/catalog/products', children: [{ type: 'text', value: 'Products' }] },
+          ],
+        },
+      ],
+    })
+
+    expect(result).toEqual({
+      type: 'root',
+      children: [
+        {
+          type: 'paragraph',
+          children: [
+            { type: 'text', value: '![Breakout](/a.png" style="position:fixed) ' },
+            { type: 'image', alt: 'Safe', url: 'https://example.com/a.png' },
+            { type: 'text', value: ' [BadJs](javascript:alert(1)) [BadData](data:text/html,hi) ' },
+            { type: 'link', url: 'https://example.com/docs', children: [{ type: 'text', value: 'Docs' }] },
+            { type: 'text', value: ' ' },
+            { type: 'link', url: 'mailto:support@example.com', children: [{ type: 'text', value: 'Email' }] },
+            { type: 'text', value: ' ' },
+            { type: 'link', url: '/backend/catalog/products', children: [{ type: 'text', value: 'Products' }] },
+          ],
         },
       ],
     })

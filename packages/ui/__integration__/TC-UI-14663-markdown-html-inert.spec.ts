@@ -30,6 +30,10 @@ test.describe('TC-UI-14663: Markdown editor shows stored HTML as inert text', ()
       '',
       '<img src="/favicon.ico" alt="Safe marker image" class="fixed inset-0" style="position:fixed;inset:0" width="32" height="32" />',
       '',
+      '<img src=\'/favicon.ico" style="position:fixed;inset:0\' width="32" />',
+      '',
+      'Unsafe link [BadLink](javascript:alert(1)) and safe link [SafeLink](https://example.com)',
+      '',
       'Formatting: <u>underlined word</u>, <code>inline html code</code>, H<sub>2</sub>O, x<sup>2</sup>',
       '',
       '```html',
@@ -122,6 +126,10 @@ test.describe('TC-UI-14663: Markdown editor shows stored HTML as inert text', ()
           hasSub: Array.from(root.querySelectorAll('sub')).some((el) => el.textContent === '2'),
           hasSup: Array.from(root.querySelectorAll('sup')).some((el) => el.textContent === '2'),
           hasCode: Array.from(root.querySelectorAll('code')).some((el) => el.textContent === 'inline html code'),
+          hasBadAnchor: Array.from(root.querySelectorAll('a')).some((el) => (el.textContent ?? '').trim() === 'BadLink'),
+          hasSafeAnchor: Array.from(root.querySelectorAll('a')).some(
+            (el) => (el.textContent ?? '').trim() === 'SafeLink' && el.getAttribute('href') === 'https://example.com',
+          ),
           xssMarker: (window as unknown as { __omXssMarker?: unknown }).__omXssMarker ?? null,
         }
       })
@@ -133,6 +141,8 @@ test.describe('TC-UI-14663: Markdown editor shows stored HTML as inert text', ()
       expect(domAudit.links).toBe(0)
       expect(domAudit.injectedButtons).toBe(0)
       expect(domAudit.fixedElements).toEqual([])
+      expect(domAudit.hasBadAnchor).toBe(false)
+      expect(domAudit.hasSafeAnchor).toBe(true)
       expect(domAudit.xssMarker).toBeNull()
 
       // Safe image attributes preserved, dangerous class/style stripped
@@ -154,6 +164,8 @@ test.describe('TC-UI-14663: Markdown editor shows stored HTML as inert text', ()
       await expect(prose).toContainText('Fixed div marker')
       await expect(prose).toContainText('Fixed span marker')
       await expect(prose).toContainText('<script>window.__omXssMarker = true</script>')
+      await expect(prose).toContainText('<img src=\'/favicon.ico" style="position:fixed;inset:0\' width="32" />')
+      await expect(prose).toContainText('[BadLink](javascript:alert(1))')
       await expect(prose).toContainText('<form><button>CellInjected</button></form>')
       await expect(prose.locator('.cm-content')).toContainText(`<iframe srcdoc="code-block-${stamp}"></iframe>`)
 
