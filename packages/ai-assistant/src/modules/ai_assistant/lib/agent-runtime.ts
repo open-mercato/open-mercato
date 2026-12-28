@@ -1974,7 +1974,7 @@ async function resolveModerationOverrideValues(
   container: AwilixContainer | undefined,
   tenantId: string | null,
   organizationId: string | null,
-  agentId: string,
+  agentId: string | null,
 ): Promise<{ perAgentOverride: boolean | null; tenantWideOverride: boolean | null }> {
   const empty = { perAgentOverride: null, tenantWideOverride: null }
   if (!tenantId || !container) return empty
@@ -1989,7 +1989,7 @@ async function resolveModerationOverrideValues(
     const repo = new AiAgentRuntimeOverrideRepository(em)
     const hasGetExact = typeof (repo as { getExact?: unknown }).getExact === 'function'
     const [agentRow, tenantRow] = await Promise.all([
-      hasGetExact
+      agentId !== null && hasGetExact
         ? repo.getExact({ tenantId, organizationId: organizationId ?? null, agentId })
         : Promise.resolve(null),
       repo.getDefault({ tenantId, organizationId: organizationId ?? null, agentId: null }),
@@ -2000,7 +2000,7 @@ async function resolveModerationOverrideValues(
     }
   } catch (error) {
     logger.error('Moderation override lookup failed; failing safe with moderation enabled', { agentId, err: error })
-    reportAiAssistantError(error, 'ai_assistant.moderation_override_lookup_failed', { agentId })
+    reportAiAssistantError(error, 'ai_assistant.moderation_override_lookup_failed', { agentId: agentId ?? '(tenant-default)' })
     return { perAgentOverride: true, tenantWideOverride: true }
   }
 }
@@ -2083,6 +2083,7 @@ async function executeInputModerationGateForAgent(params: {
   }
   normalizedMessages: UIMessage[]
   attachmentContext: string | null
+  skipPerAgentOverride?: boolean
 }): Promise<void> {
   let moderationService: ModerationService | null = null
   try {
@@ -2096,7 +2097,7 @@ async function executeInputModerationGateForAgent(params: {
           params.container,
           params.authContext.tenantId,
           params.authContext.organizationId,
-          params.agent.id,
+          params.skipPerAgentOverride ? null : params.agent.id,
         )
       : { perAgentOverride: null, tenantWideOverride: null }
 
@@ -3135,6 +3136,7 @@ export async function runAiAgentObject<TSchema = unknown>(
     resolvedModel: resolvedObjectModel,
     normalizedMessages,
     attachmentContext: attachmentUserContext,
+    skipPerAgentOverride: hasPerCallDefinition,
   })
 
   const hydratedMessages = attachAttachmentsToMessages(
