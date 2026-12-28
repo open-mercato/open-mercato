@@ -16,12 +16,40 @@ const MAX_OBJSTM_OBJECTS = 16_384
 const MAX_IMAGE_DIMENSION = 32_768
 const DEFAULT_MONOCHROME_MAX_COMPRESSION_RATIO = 500
 const CCITT_DEFAULT_COLUMNS = 1728
-const MAX_DO_LEXER_TOKEN_BYTES = 1024
+const MAX_DO_LEXER_TOKEN_BYTES = 64 * 1024
+const MAX_DO_NAME_STACK = 4_096
+const MAX_SMALL_STREAM_CAPTURE_BYTES = 2_048
+const MAX_BOUNDARY_SLICE_BYTES = 256
+const MAX_TOTAL_CAPTURED_STREAM_BYTES = 2 * 1024 * 1024
 const MAX_FORM_NESTING_DEPTH = 64
-const MAX_PAGE_TREE_VISITS = 10_000
+const MAX_PAGE_TREE_VISITS = 50_000
 const MAX_PARENT_RESOURCES_DEPTH = 32
 const MAX_FORM_REF_CHAIN_DEPTH = 8
 const MAX_FORM_WORK_STEPS = 65_536
+const TRAILER_TOKEN = Buffer.from('trailer', 'ascii')
+const FORM_STRUCTURAL_KEYS = new Set([
+  'Type',
+  'Subtype',
+  'Root',
+  'Pages',
+  'Kids',
+  'Parent',
+  'Contents',
+  'Resources',
+  'XObject',
+  'Annots',
+  'AP',
+  'N',
+  'R',
+  'D',
+  'ExtGState',
+  'SMask',
+  'G',
+  'Pattern',
+  'PatternType',
+  'Font',
+  'CharProcs',
+])
 const STREAM_TOKEN = Buffer.from('stream', 'ascii')
 const ENDSTREAM_TOKEN = Buffer.from('endstream', 'ascii')
 const OBJ_TOKEN = Buffer.from('obj', 'ascii')
@@ -142,17 +170,34 @@ function hexNibble(byte: number): number {
 }
 
 function decodePdfName(buf: Buffer, start: number, end: number): string {
+  // Match pdfjs-dist `Lexer.getName()`: consume 1 or 2 bytes after `#` when invalid hex
+  // digits appear so malformed sequences like `/#4#46` decode identically (`#4#46`).
   let decoded = ''
   for (let index = start; index < end; index += 1) {
     const byte = buf[index]
-    if (byte === 0x23 && index + 2 < end) {
-      const hi = hexNibble(buf[index + 1])
-      const lo = hexNibble(buf[index + 2])
-      if (hi >= 0 && lo >= 0) {
-        decoded += String.fromCharCode((hi << 4) | lo)
-        index += 2
+    if (byte === 0x23 && index + 1 < end) {
+      const hiByte = buf[index + 1]
+      const hi = hexNibble(hiByte)
+      if (hi >= 0) {
+        if (index + 2 < end) {
+          const loByte = buf[index + 2]
+          const lo = hexNibble(loByte)
+          if (lo >= 0) {
+            decoded += String.fromCharCode((hi << 4) | lo)
+            index += 2
+            continue
+          }
+          decoded += `#${String.fromCharCode(hiByte)}${String.fromCharCode(loByte)}`
+          index += 2
+          continue
+        }
+        decoded += `#${String.fromCharCode(hiByte)}`
+        index += 1
         continue
       }
+      decoded += `#${String.fromCharCode(hiByte)}`
+      index += 1
+      continue
     }
     decoded += String.fromCharCode(byte)
   }
@@ -219,12 +264,66 @@ type ParsePdfValueStatus =
   | { status: 'depth_exceeded'; consumed: number }
   | { status: 'invalid'; consumed: number }
 
+function skipBalancedValueIterative(
+  buf: Buffer,
+  start: number,
+  end: number,
+): { ok: boolean; next: number; consumed: number } {
+  const pos = skipWhitespaceAndComments(buf, start, end)
+  if (pos >= end) return { ok: false, next: end, consumed: Math.max(1, end - start) }
+  const first = buf[pos]
+  if (first !== 0x5b && !(first === 0x3c && pos + 1 < end && buf[pos + 1] === 0x3c)) {
+    return { ok: false, next: pos, consumed: 1 }
+  }
+  let cursor = first === 0x5b ? pos + 1 : pos + 2
+  let nesting = 1
+  while (cursor < end && nesting > 0) {
+    const byte = buf[cursor]
+    if (byte === 0x25) {
+      cursor += 1
+      while (cursor < end && buf[cursor] !== 0x0a && buf[cursor] !== 0x0d) cursor += 1
+      continue
+    }
+    if (byte === 0x28) {
+      cursor = skipLiteralString(buf, cursor, end)
+      continue
+    }
+    if (byte === 0x3c) {
+      if (cursor + 1 < end && buf[cursor + 1] === 0x3c) {
+        nesting += 1
+        cursor += 2
+      } else {
+        cursor = skipHexString(buf, cursor, end)
+      }
+      continue
+    }
+    if (byte === 0x3e && cursor + 1 < end && buf[cursor + 1] === 0x3e) {
+      nesting -= 1
+      cursor += 2
+      continue
+    }
+    if (byte === 0x5b) {
+      nesting += 1
+      cursor += 1
+      continue
+    }
+    if (byte === 0x5d) {
+      nesting -= 1
+      cursor += 1
+      continue
+    }
+    cursor += 1
+  }
+  return { ok: nesting === 0, next: cursor, consumed: Math.max(1, cursor - start) }
+}
+
 function parsePdfValueWithStatus(
   buf: Buffer,
   start: number,
   end: number,
   depth: number,
   allowStrayClosingDelim = false,
+  skipDeepNonStructural = false,
 ): ParsePdfValueStatus {
   if (depth > MAX_DICT_NESTING_DEPTH) return { status: 'depth_exceeded', consumed: 1 }
   const pos = skipWhitespaceAndComments(buf, start, end)
@@ -264,7 +363,7 @@ function parsePdfValueWithStatus(
         }
         continue
       }
-      const keyResult = parsePdfValueWithStatus(buf, cursor, end, depth + 1)
+      const keyResult = parsePdfValueWithStatus(buf, cursor, end, depth + 1, false, skipDeepNonStructural)
       if (keyResult.status === 'depth_exceeded') {
         return { status: 'depth_exceeded', consumed: Math.max(1, cursor - start + keyResult.consumed) }
       }
@@ -275,14 +374,23 @@ function parsePdfValueWithStatus(
         cursor = keyResult.next
         continue
       }
-      const valResult = parsePdfValueWithStatus(buf, keyResult.next, end, depth + 1, true)
+      const keyName = keyResult.value.value
+      const valResult = parsePdfValueWithStatus(buf, keyResult.next, end, depth + 1, true, skipDeepNonStructural)
       if (valResult.status === 'depth_exceeded') {
+        if (skipDeepNonStructural && !FORM_STRUCTURAL_KEYS.has(keyName)) {
+          const skipped = skipBalancedValueIterative(buf, keyResult.next, end)
+          if (skipped.ok) {
+            entries.set(keyName, { kind: 'other' })
+            cursor = skipped.next
+            continue
+          }
+        }
         return { status: 'depth_exceeded', consumed: Math.max(1, keyResult.next - start + valResult.consumed) }
       }
       if (valResult.status !== 'ok') {
         return { status: 'invalid', consumed: Math.max(1, keyResult.next - start + valResult.consumed) }
       }
-      entries.set(keyResult.value.value, valResult.value)
+      entries.set(keyName, valResult.value)
       cursor = valResult.next
     }
     return { status: 'invalid', consumed: Math.max(1, end - start) }
@@ -306,7 +414,7 @@ function parsePdfValueWithStatus(
       cursor = skipWhitespaceAndComments(buf, cursor, end)
       if (cursor >= end) return { status: 'invalid', consumed: Math.max(1, end - start) }
       if (buf[cursor] === 0x5d) return { status: 'ok', value: { kind: 'array', items }, next: cursor + 1 }
-      const elem = parsePdfValueWithStatus(buf, cursor, end, depth + 1)
+      const elem = parsePdfValueWithStatus(buf, cursor, end, depth + 1, false, skipDeepNonStructural)
       if (elem.status === 'depth_exceeded') {
         return { status: 'depth_exceeded', consumed: Math.max(1, cursor - start + elem.consumed) }
       }
@@ -1333,9 +1441,13 @@ function createSlabBufferWriter(maxOutputBytes: number, keepOutput: boolean): Sl
 
 type DoScanResult = {
   counts: Map<string, number>
-  leadingDo: boolean
-  trailingName: string | null
-  isEmpty: boolean
+  unattributedDoCount: number
+  gsCounts: Map<string, number>
+  unattributedGsCount: number
+  patternCounts: Map<string, number>
+  smallBuf: Buffer | null
+  headBytes: Buffer | null
+  tailBytes: Buffer | null
 }
 
 type StageDecodeResult =
@@ -1348,51 +1460,209 @@ type StageDecodeResult =
     }
   | { ok: false; code: 'limit' | 'data' | 'aborted' }
 
+const NAME_CONSUMING_NON_INVOKING_OPS = new Set(['Tf', 'cs', 'CS', 'sh', 'BMC', 'BDC'])
+
 class DoOperatorScanner {
-  private mode: 'normal' | 'comment' | 'string' | 'string_escape' | 'hex_string' | 'name' | 'token' | 'lt_pending' = 'normal'
+  private mode:
+    | 'normal'
+    | 'comment'
+    | 'string'
+    | 'string_escape'
+    | 'hex_string'
+    | 'name'
+    | 'token'
+    | 'lt_pending'
+    | 'gt_pending' = 'normal'
+  private inlineState: 'none' | 'dict' | 'id_ws' | 'id_cr' | 'data' | 'data_ws' | 'data_e' | 'data_ei' = 'none'
   private parenDepth = 0
-  private lastName: string | null = null
+  private dictDepth = 0
+  private nameStack: Array<string | null> = []
   private tokenBuf: number[] = []
   private tokenTruncated = false
-  private sawLeadingItem = false
-  private leadingDo = false
-  private isEmpty = true
+  private totalFedBytes = 0
+  private smallChunks: Buffer[] | null
+  private headChunks: Buffer[] = []
+  private headLen = 0
+  private tailBuf: Buffer = Buffer.alloc(0)
   readonly counts = new Map<string, number>()
+  readonly gsCounts = new Map<string, number>()
+  readonly patternCounts = new Map<string, number>()
+  unattributedDoCount = 0
+  unattributedGsCount = 0
+
+  constructor(private readonly captureBoundaryBytes = true) {
+    this.smallChunks = captureBoundaryBytes ? [] : null
+  }
+
+  private pushName(name: string | null): void {
+    if (this.nameStack.length >= MAX_DO_NAME_STACK) {
+      this.nameStack.shift()
+    }
+    this.nameStack.push(name)
+  }
 
   private finishName(): void {
-    this.sawLeadingItem = true
-    if (this.tokenTruncated) {
-      this.lastName = null
-    } else {
-      const raw = Buffer.from(this.tokenBuf)
-      this.lastName = decodePdfName(raw, 0, raw.length)
+    if (this.inlineState === 'none' && this.dictDepth === 0) {
+      if (this.tokenTruncated) {
+        this.pushName(null)
+      } else {
+        const raw = Buffer.from(this.tokenBuf)
+        this.pushName(decodePdfName(raw, 0, raw.length))
+      }
     }
     this.tokenBuf.length = 0
     this.tokenTruncated = false
   }
 
-  private finishToken(): void {
-    const isDo =
-      !this.tokenTruncated
-      && this.tokenBuf.length === 2
-      && this.tokenBuf[0] === 0x44
-      && this.tokenBuf[1] === 0x6f
-    if (isDo) {
-      if (this.lastName !== null) {
-        this.counts.set(this.lastName, (this.counts.get(this.lastName) ?? 0) + 1)
-      } else if (!this.sawLeadingItem) {
-        this.leadingDo = true
-      }
-    }
-    this.sawLeadingItem = true
-    this.lastName = null
+  private finishToken(): boolean {
+    const token = !this.tokenTruncated && this.tokenBuf.length <= 16
+      ? Buffer.from(this.tokenBuf).toString('latin1')
+      : null
     this.tokenBuf.length = 0
     this.tokenTruncated = false
+
+    if (this.inlineState === 'dict') {
+      if (token === 'ID') {
+        this.inlineState = 'id_ws'
+        return true
+      }
+      return false
+    }
+    if (this.dictDepth > 0 || token === null) return false
+
+    if (token === 'BI') {
+      this.inlineState = 'dict'
+      return false
+    }
+    if (token === 'Do') {
+      if (this.nameStack.length > 0) {
+        const target = this.nameStack.pop() ?? null
+        if (target !== null) {
+          this.counts.set(target, (this.counts.get(target) ?? 0) + 1)
+        } else {
+          this.unattributedDoCount += 1
+        }
+      } else {
+        this.unattributedDoCount += 1
+      }
+      return false
+    }
+    if (token === 'gs') {
+      if (this.nameStack.length > 0) {
+        const target = this.nameStack.pop() ?? null
+        if (target !== null) {
+          this.gsCounts.set(target, (this.gsCounts.get(target) ?? 0) + 1)
+        } else {
+          this.unattributedGsCount += 1
+        }
+      } else {
+        this.unattributedGsCount += 1
+      }
+      return false
+    }
+    if (token === 'scn' || token === 'SCN') {
+      if (this.nameStack.length > 0) {
+        const target = this.nameStack.pop() ?? null
+        if (target !== null) {
+          this.patternCounts.set(target, (this.patternCounts.get(target) ?? 0) + 1)
+        }
+      }
+      return false
+    }
+    if (NAME_CONSUMING_NON_INVOKING_OPS.has(token)) {
+      if (this.nameStack.length > 0) {
+        this.nameStack.pop()
+      }
+    }
+    return false
+  }
+
+  private recordBoundaryChunk(chunk: Buffer): void {
+    if (!this.captureBoundaryBytes || chunk.length === 0) return
+    this.totalFedBytes += chunk.length
+    if (this.smallChunks !== null) {
+      if (this.totalFedBytes <= MAX_SMALL_STREAM_CAPTURE_BYTES) {
+        this.smallChunks.push(Buffer.from(chunk))
+      } else {
+        // Transition from small capture to head + rolling tail capture
+        const existing = Buffer.concat(this.smallChunks)
+        this.smallChunks = null
+        const headSlice = existing.subarray(0, Math.min(existing.length, MAX_BOUNDARY_SLICE_BYTES))
+        if (headSlice.length > 0) {
+          this.headChunks.push(Buffer.from(headSlice))
+          this.headLen = headSlice.length
+        }
+        const combined = Buffer.concat([existing, chunk])
+        const tailStart = Math.max(0, combined.length - MAX_BOUNDARY_SLICE_BYTES)
+        this.tailBuf = Buffer.from(combined.subarray(tailStart))
+      }
+      return
+    }
+    if (this.headLen < MAX_BOUNDARY_SLICE_BYTES) {
+      const take = Math.min(chunk.length, MAX_BOUNDARY_SLICE_BYTES - this.headLen)
+      this.headChunks.push(Buffer.from(chunk.subarray(0, take)))
+      this.headLen += take
+    }
+    if (chunk.length >= MAX_BOUNDARY_SLICE_BYTES) {
+      this.tailBuf = Buffer.from(chunk.subarray(chunk.length - MAX_BOUNDARY_SLICE_BYTES))
+    } else {
+      const combined = Buffer.concat([this.tailBuf, chunk])
+      const tailStart = Math.max(0, combined.length - MAX_BOUNDARY_SLICE_BYTES)
+      this.tailBuf = Buffer.from(combined.subarray(tailStart))
+    }
   }
 
   feed(chunk: Buffer): void {
+    this.recordBoundaryChunk(chunk)
     for (let index = 0; index < chunk.length; index += 1) {
       const byte = chunk[index]
+
+      if (this.inlineState === 'id_ws') {
+        if (byte === 0x0d) {
+          this.inlineState = 'id_cr'
+          continue
+        }
+        if (isPdfWhitespace(byte)) {
+          this.inlineState = 'data_ws'
+          continue
+        }
+        this.inlineState = 'data_ws'
+        // Fall through into data_ws with this byte
+      } else if (this.inlineState === 'id_cr') {
+        this.inlineState = 'data_ws'
+        if (byte === 0x0a) continue
+        // Fall through into data_ws with this byte
+      }
+
+      if (this.inlineState === 'data_ei') {
+        if (isPdfBoundary(byte)) {
+          this.inlineState = 'none'
+          this.mode = 'normal'
+          // Fall through to process this boundary byte in normal mode
+        } else {
+          this.inlineState = isPdfWhitespace(byte) ? 'data_ws' : 'data'
+          continue
+        }
+      } else if (this.inlineState === 'data_e') {
+        if (byte === 0x49) {
+          this.inlineState = 'data_ei'
+        } else {
+          this.inlineState = isPdfWhitespace(byte) ? 'data_ws' : 'data'
+        }
+        continue
+      } else if (this.inlineState === 'data_ws') {
+        if (byte === 0x45) {
+          this.inlineState = 'data_e'
+        } else if (!isPdfWhitespace(byte)) {
+          this.inlineState = 'data'
+        }
+        continue
+      } else if (this.inlineState === 'data') {
+        if (isPdfWhitespace(byte)) {
+          this.inlineState = 'data_ws'
+        }
+        continue
+      }
 
       if (this.mode === 'comment') {
         if (byte === 0x0a || byte === 0x0d) this.mode = 'normal'
@@ -1422,12 +1692,26 @@ class DoOperatorScanner {
       }
 
       if (this.mode === 'lt_pending') {
-        if (byte === 0x3c || byte === 0x3e) {
+        if (byte === 0x3c) {
+          this.dictDepth += 1
+          this.mode = 'normal'
+          continue
+        }
+        if (byte === 0x3e) {
           this.mode = 'normal'
           continue
         }
         this.mode = 'hex_string'
         continue
+      }
+
+      if (this.mode === 'gt_pending') {
+        this.mode = 'normal'
+        if (byte === 0x3e) {
+          if (this.dictDepth > 0) this.dictDepth -= 1
+          continue
+        }
+        // Fall through to process this byte in normal mode
       }
 
       if (this.mode === 'name') {
@@ -1444,8 +1728,21 @@ class DoOperatorScanner {
         }
       } else if (this.mode === 'token') {
         if (isPdfWhitespace(byte) || isPdfDelimiter(byte)) {
-          this.finishToken()
+          const enteredInlineData = this.finishToken()
           this.mode = 'normal'
+          if (enteredInlineData) {
+            // Consume the single whitespace/delimiter byte following `ID` before raw image bytes.
+            if (byte === 0x0d) {
+              this.inlineState = 'id_cr'
+              continue
+            }
+            if (isPdfWhitespace(byte)) {
+              this.inlineState = 'data_ws'
+              continue
+            }
+            this.inlineState = 'data_ws'
+            continue
+          }
         } else {
           if (this.tokenBuf.length < MAX_DO_LEXER_TOKEN_BYTES) {
             this.tokenBuf.push(byte)
@@ -1461,18 +1758,17 @@ class DoOperatorScanner {
         this.mode = 'comment'
         continue
       }
-      this.isEmpty = false
       if (byte === 0x28) {
-        this.sawLeadingItem = true
-        this.lastName = null
         this.parenDepth = 1
         this.mode = 'string'
         continue
       }
       if (byte === 0x3c) {
-        this.sawLeadingItem = true
-        this.lastName = null
         this.mode = 'lt_pending'
+        continue
+      }
+      if (byte === 0x3e) {
+        if (this.dictDepth > 0) this.mode = 'gt_pending'
         continue
       }
       if (byte === 0x2f) {
@@ -1482,8 +1778,6 @@ class DoOperatorScanner {
         continue
       }
       if (isPdfDelimiter(byte)) {
-        this.sawLeadingItem = true
-        this.lastName = null
         continue
       }
       this.tokenBuf.length = 0
@@ -1494,6 +1788,9 @@ class DoOperatorScanner {
   }
 
   finish(): DoScanResult {
+    if (this.inlineState === 'data_ei') {
+      this.inlineState = 'none'
+    }
     if (this.mode === 'token') {
       this.finishToken()
       this.mode = 'normal'
@@ -1501,21 +1798,25 @@ class DoOperatorScanner {
       this.finishName()
       this.mode = 'normal'
     }
+    const smallBuf = this.smallChunks !== null ? Buffer.concat(this.smallChunks) : null
+    const headBytes = smallBuf === null && this.headChunks.length > 0 ? Buffer.concat(this.headChunks) : null
+    const tailBytes = smallBuf === null && this.tailBuf.length > 0 ? this.tailBuf : null
     return {
       counts: this.counts,
-      leadingDo: this.leadingDo,
-      trailingName: this.lastName,
-      isEmpty: this.isEmpty,
+      unattributedDoCount: this.unattributedDoCount,
+      gsCounts: this.gsCounts,
+      unattributedGsCount: this.unattributedGsCount,
+      patternCounts: this.patternCounts,
+      smallBuf,
+      headBytes,
+      tailBytes,
     }
   }
 }
 
-function scanDoOperatorsInBuffer(buf: Buffer): DoScanResult | null {
-  if (buf.length === 0) {
-    return { counts: new Map(), leadingDo: false, trailingName: null, isEmpty: true }
-  }
-  const scanner = new DoOperatorScanner()
-  scanner.feed(buf)
+function scanDoOperatorsInBuffer(buf: Buffer, captureBoundaryBytes = true): DoScanResult {
+  const scanner = new DoOperatorScanner(captureBoundaryBytes)
+  if (buf.length > 0) scanner.feed(buf)
   return scanner.finish()
 }
 
@@ -1758,7 +2059,18 @@ function decompressStreamBounded(
       expandedBytes: 0,
       output: keepOutput ? Buffer.alloc(0) : null,
       inlineCandidate: null,
-      doScan: scanDoOperators ? { counts: new Map(), leadingDo: false, trailingName: null, isEmpty: true } : null,
+      doScan: scanDoOperators
+        ? {
+            counts: new Map(),
+            unattributedDoCount: 0,
+            gsCounts: new Map(),
+            unattributedGsCount: 0,
+            patternCounts: new Map(),
+            smallBuf: Buffer.alloc(0),
+            headBytes: null,
+            tailBytes: null,
+          }
+        : null,
     })
   }
   if (maxOutputBytes <= 0) {
@@ -2537,9 +2849,14 @@ type EvaluatedStreamRecord = {
   objKey: string | null
   dict: Map<string, PdfValue>
   doCounts: Map<string, number> | null
-  leadingDo: boolean
-  trailingName: string | null
-  isEmpty: boolean
+  unattributedDoCount: number
+  gsCounts: Map<string, number> | null
+  unattributedGsCount: number
+  patternCounts: Map<string, number> | null
+  smallBuf: Buffer | null
+  headBytes: Buffer | null
+  tailBytes: Buffer | null
+  hasOpaqueContentCodec: boolean
 }
 
 type StreamBudgetContext = {
@@ -2561,6 +2878,7 @@ type StreamBudgetContext = {
   totalImagePixels: number
   evaluatedStreams: EvaluatedStreamRecord[]
   streamsByKey: Map<string, EvaluatedStreamRecord[]>
+  capturedStreamBytesRemaining: number
 }
 
 function recordEvaluatedStream(
@@ -2568,15 +2886,37 @@ function recordEvaluatedStream(
   objKey: string | null,
   dict: Map<string, PdfValue>,
   doScan: DoScanResult | null,
+  hasOpaqueContentCodec: boolean,
 ): void {
+  let smallBuf: Buffer | null = null
+  let headBytes: Buffer | null = null
+  let tailBytes: Buffer | null = null
+  if (doScan && !hasOpaqueContentCodec) {
+    if (doScan.smallBuf !== null && doScan.smallBuf.length <= ctx.capturedStreamBytesRemaining) {
+      smallBuf = doScan.smallBuf
+      ctx.capturedStreamBytesRemaining -= smallBuf.length
+    } else if (doScan.headBytes !== null || doScan.tailBytes !== null) {
+      const needed = (doScan.headBytes?.length ?? 0) + (doScan.tailBytes?.length ?? 0)
+      if (needed <= ctx.capturedStreamBytesRemaining) {
+        headBytes = doScan.headBytes
+        tailBytes = doScan.tailBytes
+        ctx.capturedStreamBytesRemaining -= needed
+      }
+    }
+  }
   const record: EvaluatedStreamRecord = {
     id: ctx.evaluatedStreams.length,
     objKey,
     dict,
     doCounts: doScan && doScan.counts.size > 0 ? doScan.counts : null,
-    leadingDo: doScan?.leadingDo === true,
-    trailingName: doScan?.trailingName ?? null,
-    isEmpty: doScan?.isEmpty === true,
+    unattributedDoCount: doScan?.unattributedDoCount ?? 0,
+    gsCounts: doScan && doScan.gsCounts.size > 0 ? doScan.gsCounts : null,
+    unattributedGsCount: doScan?.unattributedGsCount ?? 0,
+    patternCounts: doScan && doScan.patternCounts.size > 0 ? doScan.patternCounts : null,
+    smallBuf,
+    headBytes,
+    tailBytes,
+    hasOpaqueContentCodec,
   }
   ctx.evaluatedStreams.push(record)
   if (objKey !== null) {
@@ -2619,7 +2959,7 @@ async function evaluateStreamPayload(
       if (objStmFailure) return objStmFailure
     }
     if (trackFormStream) {
-      recordEvaluatedStream(ctx, objKey, dict, scanDoOperatorsInBuffer(rawSlice))
+      recordEvaluatedStream(ctx, objKey, dict, scanDoOperatorsInBuffer(rawSlice), false)
     }
     if (inlineDepth < MAX_INLINE_IMAGE_DEPTH) {
       return scanInlineImagesInStream(ctx, rawSlice, inlineDepth + 1)
@@ -2852,8 +3192,9 @@ async function evaluateStreamPayload(
     if (objStmFailure) return objStmFailure
   }
 
-  if (trackFormStream && !hasImageCodecFilter) {
-    recordEvaluatedStream(ctx, objKey, dict, finalDoScan)
+  if (trackFormStream) {
+    const hasOpaqueContentCodec = hasImageCodecFilter || maxPredictorRowBytes > 0
+    recordEvaluatedStream(ctx, objKey, dict, finalDoScan, hasOpaqueContentCodec)
   }
 
   if (shouldScanInlineImages && inlineCandidate && inlineCandidate.length > 0) {
@@ -3107,15 +3448,60 @@ type DiscoveredStream = {
   dict: Map<string, PdfValue>
 }
 
-type XObjectResourceMap = {
+type ResourceScope = {
   id: number
-  entries: Map<string, EvaluatedStreamRecord[]>
+  xobjects: Map<string, EvaluatedStreamRecord[]>
+  smasks: Map<string, EvaluatedStreamRecord[]>
+  patterns: Map<string, EvaluatedStreamRecord[]>
+  type3CharProcs: EvaluatedStreamRecord[]
 }
 
-function collectTrailerRootRefs(buf: Buffer): Array<{ objNum: number; genNum: number }> {
+function collectTrailerRootRefs(
+  buf: Buffer,
+  discoveredStreams: readonly DiscoveredStream[],
+): Array<{ objNum: number; genNum: number }> {
   const roots: Array<{ objNum: number; genNum: number }> = []
   const seen = new Set<string>()
+  const addRef = (val: PdfValue | undefined) => {
+    if (!val || val.kind !== 'ref') return
+    const key = `${val.objNum}:${val.genNum}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      roots.push({ objNum: val.objNum, genNum: val.genNum })
+    }
+  }
+
+  // 1. Check `/Root` in every discovered stream dict (covers PDF 1.5+ `/Type /XRef` streams,
+  // whose keys were already decoded with `decodePdfName`, including hex-escaped `/R#6fot`).
+  for (const stream of discoveredStreams) {
+    addRef(stream.dict.get('Root'))
+  }
+
+  // 2. Parse every `trailer << ... >>` dictionary using `parsePdfValueWithStatus` so
+  // hex-escaped keys such as `/R#6fot` are decoded identically to pdfjs-dist.
   const lineScanner = new LineCommentScanner(buf)
+  let trailerPos = 0
+  let trailerScanBudget = Math.max(4 * buf.length, 1024 * 1024)
+  while (trailerPos < buf.length && trailerScanBudget > 0) {
+    const idx = buf.indexOf(TRAILER_TOKEN, trailerPos)
+    if (idx < 0) break
+    trailerPos = idx + TRAILER_TOKEN.length
+    if (idx > 0 && !isPdfBoundary(buf[idx - 1])) continue
+    if (!isPdfBoundary(buf[trailerPos])) continue
+    if (lineScanner.isInsideComment(idx)) continue
+    const dictStart = skipWhitespaceAndComments(buf, trailerPos, buf.length)
+    if (dictStart + 1 >= buf.length || buf[dictStart] !== 0x3c || buf[dictStart + 1] !== 0x3c) continue
+    const limit = Math.min(buf.length, dictStart + trailerScanBudget)
+    const parsed = parsePdfValueWithStatus(buf, dictStart, limit, 0, false, true)
+    if (parsed.status === 'ok') {
+      trailerScanBudget -= Math.min(trailerScanBudget, Math.max(1, parsed.next - dictStart))
+      if (parsed.value.kind === 'dict') addRef(parsed.value.entries.get('Root'))
+    } else {
+      trailerScanBudget -= Math.min(trailerScanBudget, Math.max(1, parsed.consumed))
+    }
+  }
+
+  // 3. Fallback scan for literal `/Root` outside parsed trailers (e.g. malformed trailers).
   let pos = 0
   while (pos < buf.length) {
     const idx = buf.indexOf('/Root', pos, 'latin1')
@@ -3127,27 +3513,19 @@ function collectTrailerRootRefs(buf: Buffer): Array<{ objNum: number; genNum: nu
     const valStart = skipWhitespaceAndComments(buf, afterIdx, buf.length)
     if (valStart >= buf.length) continue
     const parsed = parsePdfValue(buf, valStart, Math.min(buf.length, valStart + 128), 0)
-    if (parsed && parsed.value.kind === 'ref') {
-      const key = `${parsed.value.objNum}:${parsed.value.genNum}`
-      if (!seen.has(key)) {
-        seen.add(key)
-        roots.push({ objNum: parsed.value.objNum, genNum: parsed.value.genNum })
-      }
-    }
+    if (parsed) addRef(parsed.value)
   }
   return roots
 }
 
 function checkPdfFormInvocationBudget(
   ctx: StreamBudgetContext,
+  discoveredStreams: readonly DiscoveredStream[],
   streamHeaderBodyStarts: ReadonlySet<number>,
 ): PdfExpansionBudgetFailureReason | null {
   const { buf, maxFormInvocations, signal, evaluatedStreams, streamsByKey } = ctx
   const indirectIndex = ctx.getIndex()
 
-  const hasAnyDo = evaluatedStreams.some(
-    (stream) => (stream.doCounts !== null && stream.doCounts.size > 0) || stream.leadingDo,
-  )
   let formParseBudget = Math.max(8 * buf.length, 4 * 1024 * 1024)
   let formWorkUsed = 0
   type OffsetParseOutcome =
@@ -3174,7 +3552,7 @@ function checkPdfFormInvocationBudget(
       return outcome
     }
     const limit = Math.min(buf.length, offset + formParseBudget)
-    const parsed = parsePdfValueWithStatus(buf, offset, limit, 0)
+    const parsed = parsePdfValueWithStatus(buf, offset, limit, 0, false, true)
     if (parsed.status === 'ok') {
       formParseBudget -= Math.min(formParseBudget, Math.max(1, parsed.next - offset))
       const outcome: OffsetParseOutcome = { kind: 'ok', value: parsed.value }
@@ -3182,7 +3560,7 @@ function checkPdfFormInvocationBudget(
       return outcome
     }
     if (parsed.status === 'depth_exceeded') {
-      const skipped = skipBalancedDictIterative(buf, skipWhitespaceAndComments(buf, offset, limit), limit)
+      const skipped = skipBalancedValueIterative(buf, offset, limit)
       formParseBudget -= Math.min(formParseBudget, Math.max(1, skipped.consumed))
       const outcome: OffsetParseOutcome = { kind: 'depth_exceeded' }
       parsedOffsetCache.set(offset, outcome)
@@ -3198,30 +3576,37 @@ function checkPdfFormInvocationBudget(
     key: string,
     depth: number,
     visiting: Set<string>,
-  ): { ok: true; values: PdfValue[] } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+  ): { ok: true; values: PdfValue[]; hitCycle: boolean } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
     const workFailure = consumeFormWork()
     if (workFailure) return { ok: false, reason: workFailure }
-    if (depth >= MAX_FORM_REF_CHAIN_DEPTH || visiting.has(key)) return { ok: true, values: [] }
+    if (depth >= MAX_FORM_REF_CHAIN_DEPTH) {
+      return { ok: false, reason: 'too_many_indirect_references' }
+    }
+    if (visiting.has(key)) return { ok: true, values: [], hitCycle: true }
 
-    const memoized = resolvedKeyMemo.get(key)
-    if (memoized !== undefined) return { ok: true, values: memoized }
+    const remainingDepth = MAX_FORM_REF_CHAIN_DEPTH - depth
+    const memoKey = `${key}@${remainingDepth}`
+    const memoized = resolvedKeyMemo.get(memoKey)
+    if (memoized !== undefined) return { ok: true, values: memoized, hitCycle: false }
 
     const offsets = indirectIndex.byKey.get(key)
     const objStmVals = indirectIndex.objStmByKey.get(key)
     if ((!offsets || offsets.length === 0) && (!objStmVals || objStmVals.length === 0)) {
-      resolvedKeyMemo.set(key, [])
-      return { ok: true, values: [] }
+      resolvedKeyMemo.set(memoKey, [])
+      return { ok: true, values: [], hitCycle: false }
     }
 
     visiting.add(key)
     try {
       const results: PdfValue[] = []
       const seenValues = new Set<PdfValue>()
+      let hitCycle = false
       const addCandidate = (candidate: PdfValue): PdfExpansionBudgetFailureReason | null => {
         if (candidate.kind === 'ref') {
           const nestedKey = `${candidate.objNum}:${candidate.genNum}`
           const nested = resolveKeyValues(nestedKey, depth + 1, visiting)
           if (!nested.ok) return nested.reason
+          if (nested.hitCycle) hitCycle = true
           for (const item of nested.values) {
             if (!seenValues.has(item)) {
               seenValues.add(item)
@@ -3257,8 +3642,10 @@ function checkPdfFormInvocationBudget(
         }
       }
 
-      resolvedKeyMemo.set(key, results)
-      return { ok: true, values: results }
+      if (!hitCycle) {
+        resolvedKeyMemo.set(memoKey, results)
+      }
+      return { ok: true, values: results, hitCycle }
     } finally {
       visiting.delete(key)
     }
@@ -3269,7 +3656,8 @@ function checkPdfFormInvocationBudget(
   ): { ok: true; values: PdfValue[] } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
     if (!value) return { ok: true, values: [] }
     if (value.kind !== 'ref') return { ok: true, values: [value] }
-    return resolveKeyValues(`${value.objNum}:${value.genNum}`, 0, new Set())
+    const res = resolveKeyValues(`${value.objNum}:${value.genNum}`, 0, new Set())
+    return res.ok ? { ok: true, values: res.values } : res
   }
 
   const isFormStream = (
@@ -3289,23 +3677,46 @@ function checkPdfFormInvocationBudget(
     return { ok: true, isForm }
   }
 
-  let hasAnyFormStream = false
+  const isTilingPatternStream = (
+    stream: EvaluatedStreamRecord,
+  ): { ok: true; isTiling: boolean } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    const patternTypeVal = stream.dict.get('PatternType')
+    if (!patternTypeVal) return { ok: true, isTiling: false }
+    const resolved = resolveValues(patternTypeVal)
+    if (!resolved.ok) return resolved
+    return {
+      ok: true,
+      isTiling: resolved.values.some((entry) => entry.kind === 'number' && entry.value === 1),
+    }
+  }
+
+  let hasAnyPotentiallyExecutable = false
   for (const stream of evaluatedStreams) {
-    const check = isFormStream(stream)
-    if (!check.ok) return check.reason
-    if (check.isForm) {
-      hasAnyFormStream = true
+    if (
+      (stream.doCounts !== null && stream.doCounts.size > 0)
+      || stream.unattributedDoCount > 0
+      || (stream.gsCounts !== null && stream.gsCounts.size > 0)
+      || stream.unattributedGsCount > 0
+      || (stream.patternCounts !== null && stream.patternCounts.size > 0)
+      || stream.hasOpaqueContentCodec
+    ) {
+      hasAnyPotentiallyExecutable = true
+      break
+    }
+    const formCheck = isFormStream(stream)
+    if (!formCheck.ok) return formCheck.reason
+    if (formCheck.isForm) {
+      hasAnyPotentiallyExecutable = true
+      break
+    }
+    const patCheck = isTilingPatternStream(stream)
+    if (!patCheck.ok) return patCheck.reason
+    if (patCheck.isTiling) {
+      hasAnyPotentiallyExecutable = true
       break
     }
   }
-  if (!hasAnyFormStream) return null
-  if (!hasAnyDo) {
-    // Still check page /Annots /AP only if there could be > maxFormInvocations appearance refs;
-    // otherwise no Do operators exist anywhere in the document.
-    if (indirectIndex.headers.length + indirectIndex.objStmByKey.size <= maxFormInvocations) {
-      return null
-    }
-  }
+  if (!hasAnyPotentiallyExecutable) return null
 
   const resolveStreamTargets = (
     value: PdfValue | undefined,
@@ -3316,7 +3727,10 @@ function checkPdfFormInvocationBudget(
     const workFailure = consumeFormWork()
     if (workFailure) return { ok: false, reason: workFailure }
     const key = `${value.objNum}:${value.genNum}`
-    if (depth >= MAX_FORM_REF_CHAIN_DEPTH || visiting.has(key)) return { ok: true, streams: [] }
+    if (depth >= MAX_FORM_REF_CHAIN_DEPTH) {
+      return { ok: false, reason: 'too_many_indirect_references' }
+    }
+    if (visiting.has(key)) return { ok: true, streams: [] }
 
     const directStreams = streamsByKey.get(key)
     const collected: EvaluatedStreamRecord[] = []
@@ -3375,89 +3789,267 @@ function checkPdfFormInvocationBudget(
     return { ok: true, streams: collected }
   }
 
-  let nextResourceMapId = 1
-  const EMPTY_XOBJ_MAP: XObjectResourceMap = { id: 0, entries: new Map() }
-  const resourceMapByRefKey = new Map<string, XObjectResourceMap | null>()
-  const resourceMapByDictObj = new WeakMap<Map<string, PdfValue>, XObjectResourceMap>()
+  let nextResourceScopeId = 1
+  const EMPTY_RESOURCE_SCOPE: ResourceScope = {
+    id: 0,
+    xobjects: new Map(),
+    smasks: new Map(),
+    patterns: new Map(),
+    type3CharProcs: [],
+  }
 
-  const buildResourceMapFromDicts = (
+  type ResolvedOwnResources = {
+    scope: ResourceScope | null
+    canFallBackToCaller: boolean
+  }
+
+  const ownResourcesByRefKey = new Map<string, ResolvedOwnResources>()
+  const ownResourcesByDictObj = new WeakMap<Map<string, PdfValue>, ResourceScope>()
+  const mergedScopeCache = new Map<string, ResourceScope>()
+
+  const pushUniqueStream = (
+    map: Map<string, EvaluatedStreamRecord[]>,
+    name: string,
+    stream: EvaluatedStreamRecord,
+  ) => {
+    let list = map.get(name)
+    if (!list) {
+      list = []
+      map.set(name, list)
+    }
+    if (!list.includes(stream)) {
+      list.push(stream)
+    }
+  }
+
+  const mergeResourceScopes = (primary: ResourceScope, fallback: ResourceScope): ResourceScope => {
+    if (fallback.id === 0) return primary
+    if (primary.id === 0) return fallback
+    if (primary.id === fallback.id) return primary
+    const cacheKey = `${primary.id}+${fallback.id}`
+    const cached = mergedScopeCache.get(cacheKey)
+    if (cached) return cached
+
+    const xobjects = new Map<string, EvaluatedStreamRecord[]>()
+    for (const [k, v] of primary.xobjects) xobjects.set(k, [...v])
+    for (const [k, v] of fallback.xobjects) {
+      for (const s of v) pushUniqueStream(xobjects, k, s)
+    }
+
+    const smasks = new Map<string, EvaluatedStreamRecord[]>()
+    for (const [k, v] of primary.smasks) smasks.set(k, [...v])
+    for (const [k, v] of fallback.smasks) {
+      for (const s of v) pushUniqueStream(smasks, k, s)
+    }
+
+    const patterns = new Map<string, EvaluatedStreamRecord[]>()
+    for (const [k, v] of primary.patterns) patterns.set(k, [...v])
+    for (const [k, v] of fallback.patterns) {
+      for (const s of v) pushUniqueStream(patterns, k, s)
+    }
+
+    const type3Set = new Set<EvaluatedStreamRecord>(primary.type3CharProcs)
+    for (const s of fallback.type3CharProcs) type3Set.add(s)
+
+    const merged: ResourceScope = {
+      id: nextResourceScopeId,
+      xobjects,
+      smasks,
+      patterns,
+      type3CharProcs: [...type3Set],
+    }
+    nextResourceScopeId += 1
+    mergedScopeCache.set(cacheKey, merged)
+    return merged
+  }
+
+  const buildResourceScopeFromDicts = (
     resDicts: readonly Map<string, PdfValue>[],
-  ): { ok: true; map: XObjectResourceMap } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
-    const entries = new Map<string, EvaluatedStreamRecord[]>()
+  ): { ok: true; scope: ResourceScope } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    const xobjects = new Map<string, EvaluatedStreamRecord[]>()
+    const smasks = new Map<string, EvaluatedStreamRecord[]>()
+    const patterns = new Map<string, EvaluatedStreamRecord[]>()
+    const type3CharProcSet = new Set<EvaluatedStreamRecord>()
+
     for (const resDict of resDicts) {
       const xobjRaw = resDict.get('XObject')
-      if (!xobjRaw || xobjRaw.kind === 'null') continue
-      const resolvedXobjs = resolveValues(xobjRaw)
-      if (!resolvedXobjs.ok) return resolvedXobjs
-      for (const xobjCandidate of resolvedXobjs.values) {
-        if (xobjCandidate.kind !== 'dict') continue
-        for (const [name, targetVal] of xobjCandidate.entries) {
-          const targetRes = resolveStreamTargets(targetVal)
-          if (!targetRes.ok) return targetRes
-          for (const candidateStream of targetRes.streams) {
-            const formCheck = isFormStream(candidateStream)
-            if (!formCheck.ok) return formCheck
-            if (!formCheck.isForm) continue
-            let list = entries.get(name)
-            if (!list) {
-              list = []
-              entries.set(name, list)
+      if (xobjRaw && xobjRaw.kind !== 'null') {
+        const resolvedXobjs = resolveValues(xobjRaw)
+        if (!resolvedXobjs.ok) return resolvedXobjs
+        for (const xobjCandidate of resolvedXobjs.values) {
+          if (xobjCandidate.kind !== 'dict') continue
+          for (const [name, targetVal] of xobjCandidate.entries) {
+            const targetRes = resolveStreamTargets(targetVal)
+            if (!targetRes.ok) return targetRes
+            for (const candidateStream of targetRes.streams) {
+              const formCheck = isFormStream(candidateStream)
+              if (!formCheck.ok) return formCheck
+              if (!formCheck.isForm) continue
+              pushUniqueStream(xobjects, name, candidateStream)
             }
-            if (!list.includes(candidateStream)) {
-              list.push(candidateStream)
+          }
+        }
+      }
+
+      // ExtGState `/SMask /G` streams (pdfjs-dist `handleSMask` executes `/G` via `buildFormXObject`
+      // without requiring `/Subtype /Form`).
+      const extGStateRaw = resDict.get('ExtGState')
+      if (extGStateRaw && extGStateRaw.kind !== 'null') {
+        const resolvedExt = resolveValues(extGStateRaw)
+        if (!resolvedExt.ok) return resolvedExt
+        for (const extCandidate of resolvedExt.values) {
+          if (extCandidate.kind !== 'dict') continue
+          for (const [gsName, gsVal] of extCandidate.entries) {
+            const gsResolved = resolveValues(gsVal)
+            if (!gsResolved.ok) return gsResolved
+            for (const gsDict of gsResolved.values) {
+              if (gsDict.kind !== 'dict') continue
+              const smaskRaw = gsDict.entries.get('SMask')
+              if (!smaskRaw || smaskRaw.kind === 'null' || smaskRaw.kind === 'name') continue
+              const smaskResolved = resolveValues(smaskRaw)
+              if (!smaskResolved.ok) return smaskResolved
+              for (const smaskVal of smaskResolved.values) {
+                if (smaskVal.kind !== 'dict') continue
+                const groupRef = smaskVal.entries.get('G')
+                if (!groupRef) continue
+                const targetRes = resolveStreamTargets(groupRef)
+                if (!targetRes.ok) return targetRes
+                for (const smaskStream of targetRes.streams) {
+                  pushUniqueStream(smasks, gsName, smaskStream)
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Tiling patterns (`/PatternType 1`) execute arbitrary content streams in `getOperatorList`.
+      const patternRaw = resDict.get('Pattern')
+      if (patternRaw && patternRaw.kind !== 'null') {
+        const resolvedPat = resolveValues(patternRaw)
+        if (!resolvedPat.ok) return resolvedPat
+        for (const patDict of resolvedPat.values) {
+          if (patDict.kind !== 'dict') continue
+          for (const [patName, patVal] of patDict.entries) {
+            const targetRes = resolveStreamTargets(patVal)
+            if (!targetRes.ok) return targetRes
+            for (const patStream of targetRes.streams) {
+              const tilingCheck = isTilingPatternStream(patStream)
+              if (!tilingCheck.ok) return tilingCheck
+              if (!tilingCheck.isTiling) continue
+              pushUniqueStream(patterns, patName, patStream)
+            }
+          }
+        }
+      }
+
+      // Type 3 font `/CharProcs` glyph streams execute arbitrary content streams in `getOperatorList`.
+      const fontRaw = resDict.get('Font')
+      if (fontRaw && fontRaw.kind !== 'null') {
+        const resolvedFonts = resolveValues(fontRaw)
+        if (!resolvedFonts.ok) return resolvedFonts
+        for (const fontMapCandidate of resolvedFonts.values) {
+          if (fontMapCandidate.kind !== 'dict') continue
+          for (const fontRef of fontMapCandidate.entries.values()) {
+            const fontResolved = resolveValues(fontRef)
+            if (!fontResolved.ok) return fontResolved
+            for (const fontVal of fontResolved.values) {
+              if (fontVal.kind !== 'dict') continue
+              const subtypeResolved = resolveValues(fontVal.entries.get('Subtype'))
+              if (!subtypeResolved.ok) return subtypeResolved
+              const isType3 = subtypeResolved.values.some(
+                (entry) => entry.kind === 'name' && entry.value === 'Type3',
+              )
+              if (!isType3) continue
+              const charProcsResolved = resolveValues(fontVal.entries.get('CharProcs'))
+              if (!charProcsResolved.ok) return charProcsResolved
+              for (const charProcsVal of charProcsResolved.values) {
+                if (charProcsVal.kind !== 'dict') continue
+                for (const glyphRef of charProcsVal.entries.values()) {
+                  const targetRes = resolveStreamTargets(glyphRef)
+                  if (!targetRes.ok) return targetRes
+                  for (const glyphStream of targetRes.streams) {
+                    type3CharProcSet.add(glyphStream)
+                  }
+                }
+              }
             }
           }
         }
       }
     }
-    const id = nextResourceMapId
-    nextResourceMapId += 1
-    return { ok: true, map: { id, entries } }
+
+    const id = nextResourceScopeId
+    nextResourceScopeId += 1
+    return {
+      ok: true,
+      scope: { id, xobjects, smasks, patterns, type3CharProcs: [...type3CharProcSet] },
+    }
   }
 
   // Matches pdfjs-dist `localResources instanceof Dict ? localResources : resources`:
-  // returns `null` when `/Resources` is absent or does not resolve to a dict, so callers
-  // inherit the enclosing `/Resources`.
-  const resolveXObjectResourceMap = (
+  // returns `canFallBackToCaller: true` whenever `/Resources` is absent, `null`, or has any
+  // non-dict candidate (e.g. shadowed incremental `8 0 obj << >>` + active `8 0 obj null`).
+  const resolveOwnResources = (
     resourcesVal: PdfValue | undefined,
-  ): { ok: true; map: XObjectResourceMap | null } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
-    if (!resourcesVal || resourcesVal.kind === 'null') return { ok: true, map: null }
+  ): { ok: true; resolved: ResolvedOwnResources } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    if (!resourcesVal || resourcesVal.kind === 'null') {
+      return { ok: true, resolved: { scope: null, canFallBackToCaller: true } }
+    }
     if (resourcesVal.kind === 'dict') {
-      const cached = resourceMapByDictObj.get(resourcesVal.entries)
-      if (cached) return { ok: true, map: cached }
-      const built = buildResourceMapFromDicts([resourcesVal.entries])
+      const cached = ownResourcesByDictObj.get(resourcesVal.entries)
+      if (cached) return { ok: true, resolved: { scope: cached, canFallBackToCaller: false } }
+      const built = buildResourceScopeFromDicts([resourcesVal.entries])
       if (!built.ok) return built
-      resourceMapByDictObj.set(resourcesVal.entries, built.map)
-      return { ok: true, map: built.map }
+      ownResourcesByDictObj.set(resourcesVal.entries, built.scope)
+      return { ok: true, resolved: { scope: built.scope, canFallBackToCaller: false } }
     }
     if (resourcesVal.kind === 'ref') {
       const refKey = `${resourcesVal.objNum}:${resourcesVal.genNum}`
-      if (resourceMapByRefKey.has(refKey)) {
-        return { ok: true, map: resourceMapByRefKey.get(refKey) ?? null }
-      }
+      const cached = ownResourcesByRefKey.get(refKey)
+      if (cached) return { ok: true, resolved: cached }
       const resolved = resolveValues(resourcesVal)
       if (!resolved.ok) return resolved
       const dicts: Array<Map<string, PdfValue>> = []
+      let hasNonDict = resolved.values.length === 0
       for (const candidate of resolved.values) {
         if (candidate.kind === 'dict') dicts.push(candidate.entries)
+        else hasNonDict = true
       }
       if (dicts.length === 0) {
-        resourceMapByRefKey.set(refKey, null)
-        return { ok: true, map: null }
+        const entry: ResolvedOwnResources = { scope: null, canFallBackToCaller: true }
+        ownResourcesByRefKey.set(refKey, entry)
+        return { ok: true, resolved: entry }
       }
-      const built = buildResourceMapFromDicts(dicts)
+      const built = buildResourceScopeFromDicts(dicts)
       if (!built.ok) return built
-      resourceMapByRefKey.set(refKey, built.map)
-      return { ok: true, map: built.map }
+      const entry: ResolvedOwnResources = { scope: built.scope, canFallBackToCaller: hasNonDict }
+      ownResourcesByRefKey.set(refKey, entry)
+      return { ok: true, resolved: entry }
     }
-    return { ok: true, map: null }
+    return { ok: true, resolved: { scope: null, canFallBackToCaller: true } }
+  }
+
+  const resolveEffectiveScope = (
+    resourcesVal: PdfValue | undefined,
+    callerScope: ResourceScope,
+    alwaysMergeWithCaller = false,
+  ): { ok: true; scope: ResourceScope } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    const own = resolveOwnResources(resourcesVal)
+    if (!own.ok) return own
+    if (own.resolved.scope === null) return { ok: true, scope: callerScope }
+    if (alwaysMergeWithCaller || own.resolved.canFallBackToCaller) {
+      return { ok: true, scope: mergeResourceScopes(own.resolved.scope, callerScope) }
+    }
+    return { ok: true, scope: own.resolved.scope }
   }
 
   const resolveParentInheritedResources = (
     dict: Map<string, PdfValue>,
-  ): { ok: true; map: XObjectResourceMap | null } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+  ): { ok: true; scope: ResourceScope | null } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
     let currentParent = dict.get('Parent')
     const visitedParents = new Set<string>()
+    let accumulated: ResourceScope | null = null
     for (let depth = 0; depth < MAX_PARENT_RESOURCES_DEPTH && currentParent; depth += 1) {
       if (currentParent.kind === 'ref') {
         const key = `${currentParent.objNum}:${currentParent.genNum}`
@@ -3467,68 +4059,159 @@ function checkPdfFormInvocationBudget(
       const resolved = resolveValues(currentParent)
       if (!resolved.ok) return resolved
       let nextParent: PdfValue | undefined
+      let mustContinueUp = false
       for (const candidate of resolved.values) {
         if (candidate.kind !== 'dict') continue
-        const ownRes = resolveXObjectResourceMap(candidate.entries.get('Resources'))
-        if (!ownRes.ok) return ownRes
-        if (ownRes.map !== null) return ownRes
-        if (!nextParent) nextParent = candidate.entries.get('Parent')
+        const own = resolveOwnResources(candidate.entries.get('Resources'))
+        if (!own.ok) return own
+        if (own.resolved.scope !== null) {
+          accumulated = accumulated ? mergeResourceScopes(accumulated, own.resolved.scope) : own.resolved.scope
+        }
+        if (own.resolved.scope === null || own.resolved.canFallBackToCaller) {
+          mustContinueUp = true
+          if (!nextParent) nextParent = candidate.entries.get('Parent')
+        }
       }
+      if (!mustContinueUp) break
       currentParent = nextParent
     }
-    return { ok: true, map: null }
+    return { ok: true, scope: accumulated }
   }
 
   const formNestedCostMemo = new Map<string, number>()
   const visitingForms = new Set<string>()
 
-  const countDoMap = (
-    doCounts: Map<string, number>,
-    effectiveResources: XObjectResourceMap,
+  const countOperatorInvocations = (
+    doCounts: Map<string, number> | null,
+    unattributedDoCount: number,
+    gsCounts: Map<string, number> | null,
+    unattributedGsCount: number,
+    patternCounts: Map<string, number> | null,
+    effectiveScope: ResourceScope,
     maxAllowed: number,
     depth: number,
   ): { ok: true; count: number } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
     let total = 0
-    for (const [xobjName, repeatCount] of doCounts) {
-      if (signal?.aborted) return { ok: false, reason: 'aborted' }
-      const candidates = effectiveResources.entries.get(xobjName)
-      if (!candidates || candidates.length === 0) continue
 
+    const chargeTargetCandidates = (
+      candidates: readonly EvaluatedStreamRecord[],
+      repeatCount: number,
+      mergeCallerForChild: boolean,
+    ): PdfExpansionBudgetFailureReason | null => {
       let maxCandidateCost = 0
-      for (const targetForm of candidates) {
+      for (const targetStream of candidates) {
         if (total + repeatCount > maxAllowed) {
-          return { ok: false, reason: 'too_many_form_invocations' }
+          return 'too_many_form_invocations'
         }
         const childMaxNested = Math.floor((maxAllowed - total - repeatCount) / repeatCount)
-        const childRes = computeFormNestedCost(targetForm, effectiveResources, childMaxNested, depth + 1)
-        if (!childRes.ok) return childRes
+        const childRes = computeFormNestedCost(
+          targetStream,
+          effectiveScope,
+          childMaxNested,
+          depth + 1,
+          mergeCallerForChild,
+        )
+        if (!childRes.ok) return childRes.reason
         const candidateCost = repeatCount * (1 + childRes.nestedCost)
         if (candidateCost > maxCandidateCost) maxCandidateCost = candidateCost
       }
-
       total += maxCandidateCost
-      if (total > maxAllowed) {
-        return { ok: false, reason: 'too_many_form_invocations' }
+      return total > maxAllowed ? 'too_many_form_invocations' : null
+    }
+
+    if (doCounts) {
+      for (const [xobjName, repeatCount] of doCounts) {
+        if (signal?.aborted) return { ok: false, reason: 'aborted' }
+        const candidates = effectiveScope.xobjects.get(xobjName)
+        if (!candidates || candidates.length === 0) continue
+        const failure = chargeTargetCandidates(candidates, repeatCount, false)
+        if (failure) return { ok: false, reason: failure }
       }
     }
+
+    if (unattributedDoCount > 0 && effectiveScope.xobjects.size > 0) {
+      const allForms: EvaluatedStreamRecord[] = []
+      const seen = new Set<number>()
+      for (const list of effectiveScope.xobjects.values()) {
+        for (const stream of list) {
+          if (!seen.has(stream.id)) {
+            seen.add(stream.id)
+            allForms.push(stream)
+          }
+        }
+      }
+      const failure = chargeTargetCandidates(allForms, unattributedDoCount, false)
+      if (failure) return { ok: false, reason: failure }
+    }
+
+    if (gsCounts) {
+      for (const [gsName, repeatCount] of gsCounts) {
+        if (signal?.aborted) return { ok: false, reason: 'aborted' }
+        const candidates = effectiveScope.smasks.get(gsName)
+        if (!candidates || candidates.length === 0) continue
+        const failure = chargeTargetCandidates(candidates, repeatCount, false)
+        if (failure) return { ok: false, reason: failure }
+      }
+    }
+
+    if (unattributedGsCount > 0 && effectiveScope.smasks.size > 0) {
+      const allSmasks: EvaluatedStreamRecord[] = []
+      const seen = new Set<number>()
+      for (const list of effectiveScope.smasks.values()) {
+        for (const stream of list) {
+          if (!seen.has(stream.id)) {
+            seen.add(stream.id)
+            allSmasks.push(stream)
+          }
+        }
+      }
+      const failure = chargeTargetCandidates(allSmasks, unattributedGsCount, false)
+      if (failure) return { ok: false, reason: failure }
+    }
+
+    if (effectiveScope.patterns.size > 0) {
+      for (const [patName, candidates] of effectiveScope.patterns) {
+        if (signal?.aborted) return { ok: false, reason: 'aborted' }
+        const explicitCount = patternCounts?.get(patName) ?? 0
+        const repeatCount = Math.max(1, explicitCount)
+        const failure = chargeTargetCandidates(candidates, repeatCount, true)
+        if (failure) return { ok: false, reason: failure }
+      }
+    }
+
+    if (effectiveScope.type3CharProcs.length > 0) {
+      for (const glyphStream of effectiveScope.type3CharProcs) {
+        if (signal?.aborted) return { ok: false, reason: 'aborted' }
+        if (total + 1 > maxAllowed) return { ok: false, reason: 'too_many_form_invocations' }
+        const childRes = computeFormNestedCost(glyphStream, effectiveScope, maxAllowed - total - 1, depth + 1, true)
+        if (!childRes.ok) return childRes
+        total += childRes.nestedCost
+        if (total > maxAllowed) return { ok: false, reason: 'too_many_form_invocations' }
+      }
+    }
+
     return { ok: true, count: total }
   }
 
   const computeFormNestedCost = (
     form: EvaluatedStreamRecord,
-    callerResources: XObjectResourceMap,
+    callerScope: ResourceScope,
     maxAllowedNested: number,
     depth: number,
+    mergeCallerResources = false,
   ): { ok: true; nestedCost: number } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
     if (signal?.aborted) return { ok: false, reason: 'aborted' }
+    if (form.hasOpaqueContentCodec) {
+      return { ok: false, reason: 'too_many_form_invocations' }
+    }
     if (depth > MAX_FORM_NESTING_DEPTH) {
       return { ok: false, reason: 'too_many_form_invocations' }
     }
 
-    const ownRes = resolveXObjectResourceMap(form.dict.get('Resources'))
-    if (!ownRes.ok) return ownRes
-    const effectiveResources = ownRes.map ?? callerResources
-    const stateKey = `${form.id}@${effectiveResources.id}`
+    const effRes = resolveEffectiveScope(form.dict.get('Resources'), callerScope, mergeCallerResources)
+    if (!effRes.ok) return effRes
+    const effectiveScope = effRes.scope
+    const stateKey = `${form.id}@${effectiveScope.id}`
 
     if (visitingForms.has(stateKey)) {
       return { ok: false, reason: 'too_many_form_invocations' }
@@ -3542,14 +4225,30 @@ function checkPdfFormInvocationBudget(
       return { ok: true, nestedCost: cached }
     }
 
-    if (!form.doCounts || form.doCounts.size === 0) {
+    const hasNoOps =
+      (!form.doCounts || form.doCounts.size === 0)
+      && form.unattributedDoCount === 0
+      && (!form.gsCounts || form.gsCounts.size === 0)
+      && form.unattributedGsCount === 0
+      && effectiveScope.patterns.size === 0
+      && effectiveScope.type3CharProcs.length === 0
+    if (hasNoOps) {
       formNestedCostMemo.set(stateKey, 0)
       return { ok: true, nestedCost: 0 }
     }
 
     visitingForms.add(stateKey)
     try {
-      const res = countDoMap(form.doCounts, effectiveResources, maxAllowedNested, depth)
+      const res = countOperatorInvocations(
+        form.doCounts,
+        form.unattributedDoCount,
+        form.gsCounts,
+        form.unattributedGsCount,
+        form.patternCounts,
+        effectiveScope,
+        maxAllowedNested,
+        depth,
+      )
       if (!res.ok) return res
       formNestedCostMemo.set(stateKey, res.count)
       return { ok: true, nestedCost: res.count }
@@ -3560,104 +4259,123 @@ function checkPdfFormInvocationBudget(
 
   let totalFormInvocations = 0
 
-  const collectContentsStreamRefs = (
+  const collectContentsStreamGroups = (
     contentsVal: PdfValue | undefined,
     depth = 0,
     visiting = new Set<string>(),
-  ): { ok: true; refs: PdfValue[] } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
-    if (!contentsVal || contentsVal.kind === 'null') return { ok: true, refs: [] }
-    if (depth >= MAX_FORM_REF_CHAIN_DEPTH) return { ok: true, refs: [] }
+  ): { ok: true; groups: EvaluatedStreamRecord[][] } | { ok: false; reason: PdfExpansionBudgetFailureReason } => {
+    if (!contentsVal || contentsVal.kind === 'null') return { ok: true, groups: [] }
+    if (depth >= MAX_FORM_REF_CHAIN_DEPTH) return { ok: false, reason: 'too_many_indirect_references' }
     if (contentsVal.kind === 'array') {
-      const refs: PdfValue[] = []
+      const groups: EvaluatedStreamRecord[][] = []
       for (const item of contentsVal.items) {
-        if (item.kind === 'ref') {
-          const itemKey = `${item.objNum}:${item.genNum}`
-          if (streamsByKey.has(itemKey)) {
-            refs.push(item)
-          } else {
-            const nested = collectContentsStreamRefs(item, depth + 1, visiting)
-            if (!nested.ok) return nested
-            refs.push(...nested.refs)
-          }
-        } else if (item.kind === 'array') {
-          const nested = collectContentsStreamRefs(item, depth + 1, visiting)
-          if (!nested.ok) return nested
-          refs.push(...nested.refs)
-        }
+        const nested = collectContentsStreamGroups(item, depth + 1, visiting)
+        if (!nested.ok) return nested
+        groups.push(...nested.groups)
       }
-      return { ok: true, refs }
+      return { ok: true, groups }
     }
     if (contentsVal.kind === 'ref') {
       const key = `${contentsVal.objNum}:${contentsVal.genNum}`
-      if (streamsByKey.has(key)) return { ok: true, refs: [contentsVal] }
-      if (visiting.has(key)) return { ok: true, refs: [] }
+      if (visiting.has(key)) return { ok: true, groups: [] }
+      const targetRes = resolveStreamTargets(contentsVal)
+      if (!targetRes.ok) return targetRes
+      const groups: EvaluatedStreamRecord[][] = []
+      if (targetRes.streams.length > 0) {
+        groups.push(targetRes.streams)
+      }
+      // Also inspect non-stream definitions at `key` (covers arrays of stream refs and shadowed keys).
       visiting.add(key)
       try {
-        const resolved = resolveValues(contentsVal)
-        if (!resolved.ok) return resolved
-        const refs: PdfValue[] = []
-        for (const candidate of resolved.values) {
-          if (candidate.kind === 'array' || candidate.kind === 'ref') {
-            const nested = collectContentsStreamRefs(candidate, depth + 1, visiting)
-            if (!nested.ok) return nested
-            refs.push(...nested.refs)
+        const offsets = indirectIndex.byKey.get(key)
+        if (offsets) {
+          for (const offset of offsets) {
+            if (streamHeaderBodyStarts.has(offset)) continue
+            const parsedOutcome = parseOffsetFull(offset)
+            if (parsedOutcome.kind === 'depth_exceeded') {
+              return { ok: false, reason: 'too_many_indirect_references' }
+            }
+            if (parsedOutcome.kind === 'ok' && (parsedOutcome.value.kind === 'array' || parsedOutcome.value.kind === 'ref')) {
+              const nested = collectContentsStreamGroups(parsedOutcome.value, depth + 1, visiting)
+              if (!nested.ok) return nested
+              groups.push(...nested.groups)
+            }
           }
         }
-        return { ok: true, refs }
+        const objStmVals = indirectIndex.objStmByKey.get(key)
+        if (objStmVals) {
+          for (const entry of objStmVals) {
+            if (entry.kind === 'array' || entry.kind === 'ref') {
+              const nested = collectContentsStreamGroups(entry, depth + 1, visiting)
+              if (!nested.ok) return nested
+              groups.push(...nested.groups)
+            }
+          }
+        }
       } finally {
         visiting.delete(key)
       }
+      return { ok: true, groups }
     }
-    return { ok: true, refs: [] }
+    return { ok: true, groups: [] }
   }
 
   const countAppearanceEntry = (
     apEntryVal: PdfValue | undefined,
-    pageResources: XObjectResourceMap,
+    pageScope: ResourceScope,
   ): PdfExpansionBudgetFailureReason | null => {
     if (!apEntryVal || apEntryVal.kind === 'null') return null
-    const refsToCheck: PdfValue[] = []
+    const streamCandidates: EvaluatedStreamRecord[] = []
+    const seenIds = new Set<number>()
+    const addStreams = (streams: readonly EvaluatedStreamRecord[]) => {
+      for (const stream of streams) {
+        if (!seenIds.has(stream.id)) {
+          seenIds.add(stream.id)
+          streamCandidates.push(stream)
+        }
+      }
+    }
+
     if (apEntryVal.kind === 'ref') {
-      const key = `${apEntryVal.objNum}:${apEntryVal.genNum}`
-      if (streamsByKey.has(key)) {
-        refsToCheck.push(apEntryVal)
-      } else {
-        const resolved = resolveValues(apEntryVal)
-        if (!resolved.ok) return resolved.reason
-        for (const candidate of resolved.values) {
-          if (candidate.kind === 'dict') {
-            for (const subVal of candidate.entries.values()) {
-              if (subVal.kind === 'ref') refsToCheck.push(subVal)
+      const targetRes = resolveStreamTargets(apEntryVal)
+      if (!targetRes.ok) return targetRes.reason
+      addStreams(targetRes.streams)
+      const resolved = resolveValues(apEntryVal)
+      if (!resolved.ok) return resolved.reason
+      for (const candidate of resolved.values) {
+        if (candidate.kind === 'dict') {
+          for (const subVal of candidate.entries.values()) {
+            if (subVal.kind === 'ref') {
+              const subTargetRes = resolveStreamTargets(subVal)
+              if (!subTargetRes.ok) return subTargetRes.reason
+              addStreams(subTargetRes.streams)
             }
           }
         }
       }
     } else if (apEntryVal.kind === 'dict') {
       for (const subVal of apEntryVal.entries.values()) {
-        if (subVal.kind === 'ref') refsToCheck.push(subVal)
+        if (subVal.kind === 'ref') {
+          const subTargetRes = resolveStreamTargets(subVal)
+          if (!subTargetRes.ok) return subTargetRes.reason
+          addStreams(subTargetRes.streams)
+        }
       }
     }
 
-    for (const refVal of refsToCheck) {
-      const targetRes = resolveStreamTargets(refVal)
-      if (!targetRes.ok) return targetRes.reason
-      let maxCost = 0
-      for (const candidateStream of targetRes.streams) {
-        const formCheck = isFormStream(candidateStream)
-        if (!formCheck.ok) return formCheck.reason
-        if (!formCheck.isForm) continue
-        if (totalFormInvocations + 1 > maxFormInvocations) return 'too_many_form_invocations'
-        const nestedRes = computeFormNestedCost(
-          candidateStream,
-          pageResources,
-          maxFormInvocations - totalFormInvocations - 1,
-          1,
-        )
-        if (!nestedRes.ok) return nestedRes.reason
-        const cost = 1 + nestedRes.nestedCost
-        if (cost > maxCost) maxCost = cost
-      }
-      totalFormInvocations += maxCost
+    for (const candidateStream of streamCandidates) {
+      const formCheck = isFormStream(candidateStream)
+      if (!formCheck.ok) return formCheck.reason
+      if (!formCheck.isForm) continue
+      if (totalFormInvocations + 1 > maxFormInvocations) return 'too_many_form_invocations'
+      const nestedRes = computeFormNestedCost(
+        candidateStream,
+        pageScope,
+        maxFormInvocations - totalFormInvocations - 1,
+        1,
+      )
+      if (!nestedRes.ok) return nestedRes.reason
+      totalFormInvocations += 1 + nestedRes.nestedCost
       if (totalFormInvocations > maxFormInvocations) return 'too_many_form_invocations'
     }
     return null
@@ -3665,64 +4383,139 @@ function checkPdfFormInvocationBudget(
 
   const evaluatePageDict = (
     pageDict: Map<string, PdfValue>,
-    inheritedResources: XObjectResourceMap | null,
+    inheritedScope: ResourceScope | null,
   ): PdfExpansionBudgetFailureReason | null => {
     if (signal?.aborted) return 'aborted'
-    const ownRes = resolveXObjectResourceMap(pageDict.get('Resources'))
-    if (!ownRes.ok) return ownRes.reason
-    let pageResources = ownRes.map ?? inheritedResources
-    if (pageResources === null) {
+    let baseScope = inheritedScope
+    if (baseScope === null) {
       const parentRes = resolveParentInheritedResources(pageDict)
       if (!parentRes.ok) return parentRes.reason
-      pageResources = parentRes.map
+      baseScope = parentRes.scope
     }
-    const effectiveResources = pageResources ?? EMPTY_XOBJ_MAP
+    const effRes = resolveEffectiveScope(pageDict.get('Resources'), baseScope ?? EMPTY_RESOURCE_SCOPE)
+    if (!effRes.ok) return effRes.reason
+    const effectiveScope = effRes.scope
 
-    const contentsRes = collectContentsStreamRefs(pageDict.get('Contents'))
+    const contentsRes = collectContentsStreamGroups(pageDict.get('Contents'))
     if (!contentsRes.ok) return contentsRes.reason
-    let carryTrailingNames = new Set<string>()
-    for (const contentRef of contentsRes.refs) {
-      const targetRes = resolveStreamTargets(contentRef)
-      if (!targetRes.ok) return targetRes.reason
+
+    const streamGroups = contentsRes.groups
+    if (streamGroups.length === 1) {
       let maxStreamCost = 0
-      const nextCarryNames = new Set<string>()
-      let anyEmptyCandidate = false
-      for (const contentStream of targetRes.streams) {
-        let candidateCost = 0
-        if (contentStream.leadingDo && carryTrailingNames.size > 0) {
-          const leadingMap = new Map<string, number>()
-          for (const carriedName of carryTrailingNames) {
-            leadingMap.set(carriedName, 1)
-          }
-          const leadingRes = countDoMap(
-            leadingMap,
-            effectiveResources,
-            maxFormInvocations - totalFormInvocations,
-            0,
-          )
-          if (!leadingRes.ok) return leadingRes.reason
-          candidateCost += leadingRes.count
-        }
-        if (contentStream.doCounts && contentStream.doCounts.size > 0) {
-          const countRes = countDoMap(
-            contentStream.doCounts,
-            effectiveResources,
-            maxFormInvocations - totalFormInvocations - candidateCost,
-            0,
-          )
-          if (!countRes.ok) return countRes.reason
-          candidateCost += countRes.count
-        }
-        if (candidateCost > maxStreamCost) maxStreamCost = candidateCost
-        if (contentStream.trailingName !== null) nextCarryNames.add(contentStream.trailingName)
-        if (contentStream.isEmpty) anyEmptyCandidate = true
+      for (const contentStream of streamGroups[0]) {
+        if (contentStream.hasOpaqueContentCodec) return 'too_many_form_invocations'
+        const countRes = countOperatorInvocations(
+          contentStream.doCounts,
+          contentStream.unattributedDoCount,
+          contentStream.gsCounts,
+          contentStream.unattributedGsCount,
+          contentStream.patternCounts,
+          effectiveScope,
+          maxFormInvocations - totalFormInvocations,
+          0,
+        )
+        if (!countRes.ok) return countRes.reason
+        if (countRes.count > maxStreamCost) maxStreamCost = countRes.count
       }
       totalFormInvocations += maxStreamCost
       if (totalFormInvocations > maxFormInvocations) return 'too_many_form_invocations'
-      if (anyEmptyCandidate) {
-        for (const carriedName of carryTrailingNames) nextCarryNames.add(carriedName)
+    } else if (streamGroups.length > 1) {
+      // Multiple `/Contents` streams are concatenated byte-for-byte by pdfjs-dist
+      // (`StreamsSequenceStream`). Stream small chunks through one combined scanner so tokens
+      // split across stream boundaries (e.g. `/F1 D` + `o` or `/F` + `1 Do`) are counted accurately.
+      const allSingleSmall = streamGroups.every(
+        (group) => group.length === 1 && !group[0].hasOpaqueContentCodec && group[0].smallBuf !== null,
+      )
+      if (allSingleSmall) {
+        const combinedScanner = new DoOperatorScanner(false)
+        for (const group of streamGroups) {
+          combinedScanner.feed(group[0].smallBuf!)
+        }
+        const combined = combinedScanner.finish()
+        const countRes = countOperatorInvocations(
+          combined.counts.size > 0 ? combined.counts : null,
+          combined.unattributedDoCount,
+          combined.gsCounts.size > 0 ? combined.gsCounts : null,
+          combined.unattributedGsCount,
+          combined.patternCounts.size > 0 ? combined.patternCounts : null,
+          effectiveScope,
+          maxFormInvocations - totalFormInvocations,
+          0,
+        )
+        if (!countRes.ok) return countRes.reason
+        totalFormInvocations += countRes.count
+        if (totalFormInvocations > maxFormInvocations) return 'too_many_form_invocations'
+      } else {
+        let prevBoundaryChunks: Buffer[] = []
+        for (const group of streamGroups) {
+          let maxStreamCost = 0
+          const nextBoundaryChunks: Buffer[] = []
+          for (const contentStream of group) {
+            if (contentStream.hasOpaqueContentCodec) return 'too_many_form_invocations'
+            let candidateCost = 0
+            // Check boundary junction with previous stream(s) when a split token may span them.
+            const headChunk = contentStream.smallBuf ?? contentStream.headBytes
+            if (prevBoundaryChunks.length > 0 && headChunk && headChunk.length > 0) {
+              let maxJunctionCost = 0
+              for (const prevTail of prevBoundaryChunks) {
+                const junctionScanner = new DoOperatorScanner(false)
+                junctionScanner.feed(prevTail)
+                junctionScanner.feed(headChunk)
+                const junction = junctionScanner.finish()
+                const junctionRes = countOperatorInvocations(
+                  junction.counts.size > 0 ? junction.counts : null,
+                  junction.unattributedDoCount,
+                  junction.gsCounts.size > 0 ? junction.gsCounts : null,
+                  junction.unattributedGsCount,
+                  junction.patternCounts.size > 0 ? junction.patternCounts : null,
+                  effectiveScope,
+                  maxFormInvocations - totalFormInvocations,
+                  0,
+                )
+                if (!junctionRes.ok) return junctionRes.reason
+                if (junctionRes.count > maxJunctionCost) maxJunctionCost = junctionRes.count
+              }
+              candidateCost += maxJunctionCost
+            }
+            const countRes = countOperatorInvocations(
+              contentStream.doCounts,
+              contentStream.unattributedDoCount,
+              contentStream.gsCounts,
+              contentStream.unattributedGsCount,
+              contentStream.patternCounts,
+              effectiveScope,
+              maxFormInvocations - totalFormInvocations - candidateCost,
+              0,
+            )
+            if (!countRes.ok) return countRes.reason
+            candidateCost += countRes.count
+            if (candidateCost > maxStreamCost) maxStreamCost = candidateCost
+            const tailChunk = contentStream.smallBuf ?? contentStream.tailBytes
+            if (tailChunk && tailChunk.length > 0) {
+              nextBoundaryChunks.push(tailChunk)
+            }
+          }
+          totalFormInvocations += maxStreamCost
+          if (totalFormInvocations > maxFormInvocations) return 'too_many_form_invocations'
+          if (nextBoundaryChunks.length > 0) {
+            prevBoundaryChunks = nextBoundaryChunks
+          }
+        }
       }
-      carryTrailingNames = nextCarryNames
+    } else if (effectiveScope.patterns.size > 0 || effectiveScope.type3CharProcs.length > 0) {
+      const res = countOperatorInvocations(
+        null,
+        0,
+        null,
+        0,
+        null,
+        effectiveScope,
+        maxFormInvocations - totalFormInvocations,
+        0,
+      )
+      if (!res.ok) return res.reason
+      totalFormInvocations += res.count
+      if (totalFormInvocations > maxFormInvocations) return 'too_many_form_invocations'
     }
 
     const annotsRaw = pageDict.get('Annots')
@@ -3743,7 +4536,7 @@ function checkPdfFormInvocationBudget(
             for (const apVal of apResolved.values) {
               if (apVal.kind !== 'dict') continue
               for (const apKey of ['N', 'R', 'D'] as const) {
-                const apFailure = countAppearanceEntry(apVal.entries.get(apKey), effectiveResources)
+                const apFailure = countAppearanceEntry(apVal.entries.get(apKey), effectiveScope)
                 if (apFailure) return apFailure
               }
             }
@@ -3756,11 +4549,12 @@ function checkPdfFormInvocationBudget(
   }
 
   const reachedPageObjKeys = new Set<string>()
+  const walkedTreeObjKeys = new Set<string>()
   let pageTreeVisits = 0
 
   const walkPageTreeNode = (
     nodeRef: PdfValue | undefined,
-    inheritedResources: XObjectResourceMap | null,
+    inheritedScope: ResourceScope | null,
     activePath: Set<string>,
   ): PdfExpansionBudgetFailureReason | null => {
     if (!nodeRef || nodeRef.kind === 'null') return null
@@ -3779,9 +4573,16 @@ function checkPdfFormInvocationBudget(
       for (const candidate of resolved.values) {
         if (candidate.kind !== 'dict') continue
         const dict = candidate.entries
-        const ownRes = resolveXObjectResourceMap(dict.get('Resources'))
+        const ownRes = resolveOwnResources(dict.get('Resources'))
         if (!ownRes.ok) return ownRes.reason
-        const currentResources = ownRes.map ?? inheritedResources
+        let currentScope: ResourceScope | null
+        if (ownRes.resolved.scope === null) {
+          currentScope = inheritedScope
+        } else if (ownRes.resolved.canFallBackToCaller && inheritedScope !== null) {
+          currentScope = mergeResourceScopes(ownRes.resolved.scope, inheritedScope)
+        } else {
+          currentScope = ownRes.resolved.scope
+        }
 
         const typeResolved = resolveValues(dict.get('Type'))
         if (!typeResolved.ok) return typeResolved.reason
@@ -3790,18 +4591,19 @@ function checkPdfFormInvocationBudget(
           || (dict.has('Kids') && !dict.has('Contents'))
 
         if (isPagesNode) {
+          if (refKey) walkedTreeObjKeys.add(refKey)
           const kidsResolved = resolveValues(dict.get('Kids'))
           if (!kidsResolved.ok) return kidsResolved.reason
           for (const kidsVal of kidsResolved.values) {
             if (kidsVal.kind !== 'array') continue
             for (const kid of kidsVal.items) {
-              const kidFailure = walkPageTreeNode(kid, currentResources, activePath)
+              const kidFailure = walkPageTreeNode(kid, currentScope, activePath)
               if (kidFailure) return kidFailure
             }
           }
         } else {
           if (refKey) reachedPageObjKeys.add(refKey)
-          const pageFailure = evaluatePageDict(dict, currentResources)
+          const pageFailure = evaluatePageDict(dict, currentScope)
           if (pageFailure) return pageFailure
         }
       }
@@ -3811,9 +4613,9 @@ function checkPdfFormInvocationBudget(
     }
   }
 
-  // Pass 1: Walk from trailer `/Root` -> `/Pages` -> `/Kids` so inherited `/Resources`
-  // and repeated `/Kids` references are counted identically to pdfjs-dist.
-  const rootRefs = collectTrailerRootRefs(buf)
+  // Pass 1: Walk from trailer / XRef-stream `/Root` -> `/Pages` -> `/Kids` so inherited
+  // `/Resources` and repeated `/Kids` references are counted identically to pdfjs-dist.
+  const rootRefs = collectTrailerRootRefs(buf, discoveredStreams)
   for (const rootRef of rootRefs) {
     const catalogRes = resolveValues({ kind: 'ref', objNum: rootRef.objNum, genNum: rootRef.genNum })
     if (!catalogRes.ok) return catalogRes.reason
@@ -3826,45 +4628,78 @@ function checkPdfFormInvocationBudget(
     }
   }
 
-  // Pass 2: Fallback scan for any `/Type /Page` (or dict with `/Contents`) not reached
-  // via trailer `/Root` (handles broken/missing trailers or xref recovery paths).
-  const checkFallbackPageDict = (
-    objKey: string,
-    dict: Map<string, PdfValue>,
-  ): PdfExpansionBudgetFailureReason | null => {
-    if (reachedPageObjKeys.has(objKey)) return null
+  // Pass 2a: Walk any unvisited `/Type /Catalog` or root `/Type /Pages` nodes found in objects
+  // or ObjStm (handles missing/corrupt trailers while preserving repeated `/Kids` counting).
+  const collectCandidateDicts = (): Array<{ objKey: string; dict: Map<string, PdfValue> }> => {
+    const found: Array<{ objKey: string; dict: Map<string, PdfValue> }> = []
+    for (let i = 0; i < indirectIndex.headers.length; i += 1) {
+      if ((i & 0x7f) === 0 && signal?.aborted) return found
+      const header = indirectIndex.headers[i]
+      if (streamHeaderBodyStarts.has(header.bodyStart)) continue
+      const dictStart = skipWhitespaceAndComments(buf, header.bodyStart, buf.length)
+      if (dictStart + 1 >= buf.length || buf[dictStart] !== 0x3c || buf[dictStart + 1] !== 0x3c) continue
+      const parsedOutcome = parseOffsetFull(header.bodyStart)
+      if (parsedOutcome.kind === 'ok' && parsedOutcome.value.kind === 'dict') {
+        found.push({ objKey: header.key, dict: parsedOutcome.value.entries })
+      }
+    }
+    for (const [objKey, values] of indirectIndex.objStmByKey) {
+      for (const val of values) {
+        if (val.kind === 'dict') found.push({ objKey, dict: val.entries })
+      }
+    }
+    return found
+  }
+
+  const candidateDicts = collectCandidateDicts()
+  if (signal?.aborted) return 'aborted'
+
+  for (const { dict } of candidateDicts) {
+    const typeResolved = resolveValues(dict.get('Type'))
+    if (!typeResolved.ok) return typeResolved.reason
+    const isCatalog = typeResolved.values.some((entry) => entry.kind === 'name' && entry.value === 'Catalog')
+    if (isCatalog) {
+      const pagesVal = dict.get('Pages')
+      if (pagesVal && pagesVal.kind === 'ref' && !walkedTreeObjKeys.has(`${pagesVal.objNum}:${pagesVal.genNum}`)) {
+        const treeFailure = walkPageTreeNode(pagesVal, null, new Set())
+        if (treeFailure) return treeFailure
+      }
+    }
+  }
+
+  for (const { objKey, dict } of candidateDicts) {
+    if (walkedTreeObjKeys.has(objKey)) continue
+    const typeResolved = resolveValues(dict.get('Type'))
+    if (!typeResolved.ok) return typeResolved.reason
+    const isRootPages =
+      typeResolved.values.some((entry) => entry.kind === 'name' && entry.value === 'Pages')
+      && !dict.has('Parent')
+    if (isRootPages) {
+      const [objNumStr, genNumStr] = objKey.split(':')
+      const treeFailure = walkPageTreeNode(
+        { kind: 'ref', objNum: Number(objNumStr), genNum: Number(genNumStr) },
+        null,
+        new Set(),
+      )
+      if (treeFailure) return treeFailure
+    }
+  }
+
+  // Pass 2b: Fallback scan for any orphan `/Type /Page` (or dict with `/Contents`) not reached
+  // via any `/Catalog` or `/Pages` tree.
+  for (const { objKey, dict } of candidateDicts) {
+    if (signal?.aborted) return 'aborted'
+    if (reachedPageObjKeys.has(objKey)) continue
     const typeResolved = resolveValues(dict.get('Type'))
     if (!typeResolved.ok) return typeResolved.reason
     const isPage = typeResolved.values.some((entry) => entry.kind === 'name' && entry.value === 'Page')
     const isCatalogOrPages = typeResolved.values.some(
       (entry) => entry.kind === 'name' && (entry.value === 'Catalog' || entry.value === 'Pages'),
     )
-    if (!isPage && (!dict.has('Contents') || isCatalogOrPages)) return null
+    if (!isPage && (!dict.has('Contents') || isCatalogOrPages)) continue
     reachedPageObjKeys.add(objKey)
-    return evaluatePageDict(dict, null)
-  }
-
-  for (let i = 0; i < indirectIndex.headers.length; i += 1) {
-    if ((i & 0x7f) === 0 && signal?.aborted) return 'aborted'
-    const header = indirectIndex.headers[i]
-    if (streamHeaderBodyStarts.has(header.bodyStart)) continue
-    if (reachedPageObjKeys.has(header.key)) continue
-    const dictStart = skipWhitespaceAndComments(buf, header.bodyStart, buf.length)
-    if (dictStart + 1 >= buf.length || buf[dictStart] !== 0x3c || buf[dictStart + 1] !== 0x3c) continue
-    const parsedOutcome = parseOffsetFull(header.bodyStart)
-    if (parsedOutcome.kind !== 'ok' || parsedOutcome.value.kind !== 'dict') continue
-    const failure = checkFallbackPageDict(header.key, parsedOutcome.value.entries)
+    const failure = evaluatePageDict(dict, null)
     if (failure) return failure
-  }
-
-  for (const [objKey, values] of indirectIndex.objStmByKey) {
-    if (signal?.aborted) return 'aborted'
-    if (reachedPageObjKeys.has(objKey)) continue
-    for (const val of values) {
-      if (val.kind !== 'dict') continue
-      const failure = checkFallbackPageDict(objKey, val.entries)
-      if (failure) return failure
-    }
   }
 
   return null
@@ -3942,6 +4777,7 @@ export async function checkPdfExpansionBudget(
     totalImagePixels: 0,
     evaluatedStreams: [],
     streamsByKey: new Map(),
+    capturedStreamBytesRemaining: MAX_TOTAL_CAPTURED_STREAM_BYTES,
   }
 
   const fail = (reason: PdfExpansionBudgetFailureReason): PdfExpansionBudgetResult => ({
@@ -3958,6 +4794,7 @@ export async function checkPdfExpansionBudget(
   // `streamKeywordPos` first, while genuine wrapper-embedded `N G obj` streams at
   // distinct `streamKeywordPos` positions are also discovered.
   const matchedStreamPositions = new Set<number>()
+  const claimedStreamObjKeys = new Set<string>()
   const streamHeaderBodyStarts = new Set<number>()
   const discoveredStreams: DiscoveredStream[] = []
   let lastStreamKeywordPos = -1
@@ -4023,7 +4860,9 @@ export async function checkPdfExpansionBudget(
       && buf.subarray(afterDict, afterDict + STREAM_TOKEN.length).equals(STREAM_TOKEN)
       && isPdfBoundary(buf[afterDict + STREAM_TOKEN.length])
     ) {
-      if (!matchedStreamPositions.has(afterDict)) {
+      const claimKey = `${afterDict}@${header.key}`
+      if (!claimedStreamObjKeys.has(claimKey)) {
+        claimedStreamObjKeys.add(claimKey)
         matchedStreamPositions.add(afterDict)
         streamHeaderBodyStarts.add(header.bodyStart)
         discoveredStreams.push({ objKey: header.key, streamKeywordPos: afterDict, dict: parsed.value.entries })
@@ -4183,7 +5022,7 @@ export async function checkPdfExpansionBudget(
     if (failure) return fail(failure)
   }
 
-  const formInvocationFailure = checkPdfFormInvocationBudget(ctx, streamHeaderBodyStarts)
+  const formInvocationFailure = checkPdfFormInvocationBudget(ctx, discoveredStreams, streamHeaderBodyStarts)
   if (formInvocationFailure) return fail(formInvocationFailure)
 
   return {

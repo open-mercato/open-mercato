@@ -1,7 +1,9 @@
+import { execFileSync } from 'node:child_process'
 import { promises as fs } from 'fs'
 import { join, resolve, sep } from 'path'
 import { tmpdir } from 'os'
 import { deflateSync } from 'node:zlib'
+import { PDFDocument, StandardFonts } from 'pdf-lib'
 import JSZip from 'jszip'
 import {
   registerTelemetryRuntime,
@@ -406,7 +408,8 @@ describe('extractAttachmentContent', () => {
     await expect(extractAttachmentContent({ filePath })).resolves.toBe('first\nse')
     expect(getPage).toHaveBeenCalledTimes(2)
     expect(secondPage.reader.read).toHaveBeenCalledTimes(1)
-    expect(secondPage.reader.cancel).not.toHaveBeenCalled()
+    expect(secondPage.reader.cancel).toHaveBeenCalledTimes(1)
+    expect(secondPage.reader.cancel).toHaveBeenCalledWith(expect.any(Error))
     expect(secondPage.reader.releaseLock).toHaveBeenCalledTimes(1)
     expect(firstPage.cleanup).toHaveBeenCalledTimes(1)
     expect(secondPage.cleanup).toHaveBeenCalledTimes(1)
@@ -442,7 +445,8 @@ describe('extractAttachmentContent', () => {
     await expect(extractAttachmentContent({ filePath })).resolves.toBe('first')
     expect(getPage).toHaveBeenCalledTimes(1)
     expect(firstPage.reader.read).toHaveBeenCalledTimes(1)
-    expect(firstPage.reader.cancel).not.toHaveBeenCalled()
+    expect(firstPage.reader.cancel).toHaveBeenCalledTimes(1)
+    expect(firstPage.reader.cancel).toHaveBeenCalledWith(expect.any(Error))
   })
 
   it('releases the PDF reader and document when a text stream read fails', async () => {
@@ -455,7 +459,8 @@ describe('extractAttachmentContent', () => {
     const filePath = await writeTempFile('read-error.pdf', '%PDF-1.4 placeholder')
     const { extractAttachmentContent } = await import('../textExtraction')
     await expect(extractAttachmentContent({ filePath })).resolves.toBeNull()
-    expect(page.reader.cancel).not.toHaveBeenCalled()
+    expect(page.reader.cancel).toHaveBeenCalledTimes(1)
+    expect(page.reader.cancel).toHaveBeenCalledWith(expect.any(Error))
     expect(page.reader.releaseLock).toHaveBeenCalledTimes(1)
     expect(page.cleanup).toHaveBeenCalledTimes(1)
     expect(destroy).toHaveBeenCalledTimes(1)
@@ -599,4 +604,38 @@ describe('extractAttachmentContent', () => {
     await expect(extractAttachmentContent({ filePath, mimeType: 'application/pdf' })).resolves.toBeNull()
     expect(reportError).toHaveBeenCalledTimes(1)
   })
+
+  it('cancels the real pdfjs-dist stream cleanly on early character-budget truncation without deadlocking destroy()', async () => {
+    const doc = await PDFDocument.create()
+    const font = await doc.embedFont(StandardFonts.Helvetica)
+    const page = doc.addPage([612, 792])
+    // 1,500 text items exceeds pdfjs-dist's streamTextContent highWaterMark (100)
+    for (let i = 0; i < 1_500; i += 1) {
+      page.drawText(`Item_${i}`, { x: 20 + (i % 10) * 55, y: 780 - (i % 70) * 10, size: 6, font })
+    }
+    const filePath = await writeTempFile('backpressure.pdf', Buffer.from(await doc.save()))
+    const modulePath = resolve(__dirname, '../textExtraction.ts')
+    const script = `
+      import { pathToFileURL } from 'node:url'
+      const [modPath, pdfPath] = process.argv.slice(1)
+      process.env.OM_ATTACHMENT_TEXT_EXTRACTION_MAX_CHARS = '40'
+      const { extractAttachmentContent } = await import(pathToFileURL(modPath).href)
+      const text = await extractAttachmentContent({ filePath: pdfPath, mimeType: 'application/pdf' })
+      process.stdout.write(JSON.stringify({ text }))
+    `
+    const output = execFileSync(
+      process.execPath,
+      ['--import', 'tsx', '--input-type=module', '-e', script, modulePath, filePath],
+      {
+        cwd: resolve(__dirname, '../../../../../..'),
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 30_000,
+      },
+    )
+    const parsed = JSON.parse(output) as { text: string | null }
+    expect(parsed.text).toBeTruthy()
+    expect(parsed.text!.length).toBeLessThanOrEqual(40)
+    expect(parsed.text).toContain('Item_0')
+  }, 35_000)
 })
